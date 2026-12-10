@@ -9,7 +9,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
 
 use chasm_config::Config;
 use chasm_model::Harness;
@@ -267,6 +266,7 @@ fn ran_by_chasm(
 pub(crate) fn run_harness_env(
     db: &rusqlite::Connection,
     source: &crate::source::RunSource,
+    config: &Config,
     session: &str,
     run: chasm_model::RunSeq,
 ) -> Result<BTreeMap<String, String>, String> {
@@ -277,7 +277,7 @@ pub(crate) fn run_harness_env(
             .filter(|(key, _)| HARNESS_VARS.contains(&key.as_str()))
             .collect());
     }
-    Ok(of_session(db, &current_config(), session)?.harness_env())
+    Ok(of_session(db, config, session)?.harness_env())
 }
 
 /// The profile of project `project`, whose agents, shells, hooks and
@@ -630,15 +630,9 @@ pub(crate) fn common_git_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The config in force, as last read, for what resolves a profile
-/// without chasmd's [`Settings`](crate::config::Settings) at hand.
-static CURRENT: RwLock<Option<Arc<Config>>> = RwLock::new(None);
-
-/// Notes `config`, now in force ([`current_config`]).
-/// Learns the GitHub Enterprise hosts of each profile's `gh`, which
-/// chasmd's own configuration may not know.
-pub(crate) fn note_config(config: &Arc<Config>) {
-    *CURRENT.write().unwrap() = Some(config.clone());
+/// Learns the GitHub Enterprise hosts of each profile's `gh` in `config`,
+/// which chasmd's own configuration may not know.
+pub(crate) fn learn_hosts(config: &Config) {
     for p in config.profiles.iter().flatten() {
         let profile = Profile {
             id: p.id.clone(),
@@ -651,17 +645,6 @@ pub(crate) fn note_config(config: &Arc<Config>) {
             chasm_catalog::github::learn_host(host);
         }
     }
-}
-
-/// The config in force, or the defaults before one is read.
-pub(crate) fn current_config() -> Arc<Config> {
-    CURRENT.read().unwrap().clone().unwrap_or_default()
-}
-
-/// Whether the config in force has a `profiles` section: then nothing
-/// chasmd starts takes its own credentials.
-pub(crate) fn configured_now() -> bool {
-    current_config().profiles.is_some()
 }
 
 /// What says where a harness keeps its files.

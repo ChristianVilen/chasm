@@ -546,11 +546,12 @@ impl HarnessDriver for Codex {
         &self,
         db: &Connection,
         source: &RunSource,
+        config: &chasm_config::Config,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
     ) -> Result<(), String> {
-        let env = crate::profile::run_harness_env(db, source, session, run)?;
+        let env = crate::profile::run_harness_env(db, source, config, session, run)?;
         let file = provider
             .filter(|p| self.valid_native_id(p))
             .and_then(|p| rollout(&env, p));

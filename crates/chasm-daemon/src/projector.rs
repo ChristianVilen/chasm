@@ -792,6 +792,7 @@ mod tests {
                 &self,
                 _: &Connection,
                 _: &RunSource,
+                _: &chasm_config::Config,
                 _: &str,
                 _: RunSeq,
                 _: Option<&str>,

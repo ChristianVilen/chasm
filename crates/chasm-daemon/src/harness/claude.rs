@@ -398,11 +398,12 @@ impl HarnessDriver for Claude {
         &self,
         db: &Connection,
         source: &RunSource,
+        config: &chasm_config::Config,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,
     ) -> Result<(), String> {
-        claude_jsonl::capture(db, source, session, run, provider)
+        claude_jsonl::capture(db, source, config, session, run, provider)
     }
 
     fn observer(

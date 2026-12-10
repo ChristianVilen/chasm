@@ -22,23 +22,23 @@ const IDENTITY: &str = "git has no name and email to commit with. Run git config
      user.name \"…\" and git config --global user.email \"…\", then try again.";
 
 /// The paths being made now: one call at a time makes each.
-static MAKING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+pub(crate) type Making = Mutex<BTreeSet<PathBuf>>;
 
-/// A path of [`MAKING`], until dropped.
-struct Making(PathBuf);
+/// A path of a [`Making`], until dropped.
+struct Claim<'a>(&'a Making, PathBuf);
 
-impl Making {
-    fn claim(path: &Path) -> Option<Self> {
-        let mut making = MAKING.lock().unwrap_or_else(|e| e.into_inner());
-        making
+impl<'a> Claim<'a> {
+    fn new(making: &'a Making, path: &Path) -> Option<Self> {
+        let mut paths = making.lock().unwrap_or_else(|e| e.into_inner());
+        paths
             .insert(path.to_owned())
-            .then(|| Self(path.to_owned()))
+            .then(|| Self(making, path.to_owned()))
     }
 }
 
-impl Drop for Making {
+impl Drop for Claim<'_> {
     fn drop(&mut self) {
-        (MAKING.lock().unwrap_or_else(|e| e.into_inner())).remove(&self.0);
+        (self.0.lock().unwrap_or_else(|e| e.into_inner())).remove(&self.1);
     }
 }
 
@@ -56,7 +56,7 @@ pub(crate) fn create(
     let home = crate::folder::home();
     let shown = |p: &Path| tilde(p, home.as_deref());
     let refused = |why: String| format!("Can't set up {}: {why}", shown(&path));
-    let Some(_making) = Making::claim(&path) else {
+    let Some(_making) = Claim::new(&shared.making, &path) else {
         return Err(refused("it is being made already".into()));
     };
     match (new_project::check(&path, home.as_deref()), init) {
@@ -146,7 +146,7 @@ fn tools(shared: &Shared, path: &Path) -> Tools {
     crate::profile::for_new(shared, parent)
         .ok()
         .and_then(|p| crate::worktree::tools_for(&p).ok())
-        .or_else(|| crate::worktree::tools().ok())
+        .or_else(|| crate::worktree::tools(shared).ok())
         .unwrap_or_else(Tools::inherit)
 }
 

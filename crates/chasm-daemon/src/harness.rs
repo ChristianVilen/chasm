@@ -285,6 +285,7 @@ pub(crate) trait HarnessDriver: Sync {
         &self,
         db: &Connection,
         source: &RunSource,
+        config: &chasm_config::Config,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,

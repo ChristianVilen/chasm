@@ -27,6 +27,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::Duration;
@@ -147,6 +148,7 @@ pub fn spawn(
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
     prs: Sender<super::pr::PrMsg>,
+    settings: Arc<crate::config::Settings>,
     rx: Receiver<Load>,
 ) {
     thread::spawn(move || {
@@ -177,7 +179,7 @@ pub fn spawn(
                 }
                 continue;
             }
-            let config = crate::profile::current_config();
+            let config = settings.config();
             let registered = register(&db, &tools, &path, open, project.as_ref(), &config);
             generation += 1;
             let loaded = match registered {

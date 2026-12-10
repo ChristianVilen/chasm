@@ -131,14 +131,17 @@ fn row(status: String, detail: Option<String>, top: Option<String>) -> rusqlite:
 /// instead. A dispatch tried again, as other turns may have run since,
 /// takes it again in place of the first.
 pub(crate) fn before_turn(shared: &Shared, session: &str, action: &str, cwd: &Path) {
-    let tools = match crate::worktree::tools() {
+    let tools = match crate::worktree::tools(shared) {
         Ok(tools) => tools,
         Err(e) => {
             record(
                 shared,
                 session,
                 action,
-                Err(Unavailable::Failed { message: e }),
+                Err(Unavailable::Failed {
+                    message: e,
+                    cut_short: false,
+                }),
             );
             return;
         }
@@ -235,6 +238,7 @@ fn capture(
             })
             .map_err(|e| Unavailable::Failed {
                 message: format!("cannot start a checkpoint: {e}"),
+                cut_short: false,
             })?;
     }
     match rx.recv_timeout(deadline) {
@@ -246,6 +250,7 @@ fn capture(
                 Ok(outcome) => outcome,
                 Err(_) => Err(Unavailable::Failed {
                     message: SLOW.to_owned(),
+                    cut_short: false,
                 }),
             }
         }
@@ -366,7 +371,7 @@ pub(crate) fn stale(shared: &Shared) -> Result<u64, String> {
     if gone.is_empty() {
         return Ok(0);
     }
-    let tools = crate::worktree::tools()?;
+    let tools = crate::worktree::tools(shared)?;
     let mut deleted = 0;
     for Stale {
         action,
@@ -442,7 +447,7 @@ pub(crate) fn forget_worktree(shared: &Shared, main_root: &Path, path: &Path) {
             return;
         }
     };
-    let deleted = crate::worktree::tools().and_then(|tools| {
+    let deleted = crate::worktree::tools(shared).and_then(|tools| {
         let mut refs = dropped;
         for session in &sessions {
             refs.extend(
@@ -451,7 +456,7 @@ pub(crate) fn forget_worktree(shared: &Shared, main_root: &Path, path: &Path) {
                     .map(|(name, _)| name),
             );
         }
-        checkpoint::delete(&tools, main_root, &refs)
+        Ok(checkpoint::delete(&tools, main_root, &refs)?)
     });
     if let Err(e) = deleted {
         eprintln!("chasmd: cannot delete the checkpoints of {path}: {e}");
@@ -480,8 +485,10 @@ fn record(
         Ok((top, _)) => ("ready", None, Some(top.to_string_lossy().into_owned())),
         Err(Unavailable::NotGit) => ("not_git", None, None),
         Err(e @ Unavailable::Conflicted { .. }) => ("conflicted", Some(e.to_string()), None),
-        Err(Unavailable::Failed { message }) if message == SLOW => ("slow", Some(message), None),
-        Err(Unavailable::Failed { message } | Unavailable::Unfinished { message }) => {
+        Err(Unavailable::Failed { message, .. }) if message == SLOW => {
+            ("slow", Some(message), None)
+        }
+        Err(Unavailable::Failed { message, .. } | Unavailable::Unfinished { message }) => {
             ("failed", Some(message), None)
         }
     };
@@ -534,7 +541,7 @@ mod tests {
                 checkpoint::load(&tools, &top, &cp.reference).unwrap(),
                 Some(cp)
             ),
-            Err(Unavailable::Failed { message }) => {
+            Err(Unavailable::Failed { message, .. }) => {
                 assert_eq!(message, SLOW);
                 // The thread deletes its ref once it notices.
                 for _ in 0..100 {

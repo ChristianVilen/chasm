@@ -49,7 +49,7 @@ pub mod snapshot;
 pub mod trash;
 
 pub use create::{CreatePlan, CreateRequest, Source, Step};
-pub use git::{lend as lend_git_lease, take_cut_short as git_cut_short};
+pub use git::{Error as GitError, lend as lend_git_lease};
 pub use hooks::{FailKind, StepCtx, StepError};
 pub use inspect::{Inspection, Token};
 pub use remove::{BranchOutcome, RemoveError, RemovePlan, RemoveStep, Removed};

@@ -229,7 +229,7 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
         root: root.into(),
     };
     let listed =
-        chasm_catalog::list_worktrees(&crate::worktree::tools()?, &project).map_err(|e| {
+        chasm_catalog::list_worktrees(&crate::worktree::tools(shared)?, &project).map_err(|e| {
             format!(
                 "cannot list the worktrees of {}: {e}",
                 project.root.display()

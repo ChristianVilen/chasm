@@ -159,6 +159,10 @@ pub struct Shared {
     publisher: Publisher,
     /// Worktree operations running now.
     worktree_ops: worktree::Running,
+    /// The detached actions running ([`command::act_detached`]).
+    pub(crate) detached: command::Detached,
+    /// The project paths being made ([`create::create`]).
+    pub(crate) making: create::Making,
     /// Sessions being resumed, one resume each ([`resume::Permit`]).
     resuming: Mutex<HashSet<String>>,
     /// Sessions the scheduler is looking at on a thread of their own.
@@ -170,7 +174,7 @@ pub struct Shared {
     /// Indexes and searches every harness's past sessions.
     history: history::History,
     /// The config file's settings in force.
-    pub(crate) settings: config::Settings,
+    pub(crate) settings: Arc<config::Settings>,
     /// The machine kept awake while agents work.
     pub(crate) awake: power::Assertion,
     /// When the idle sweep first saw runs waiting.
@@ -316,7 +320,7 @@ impl Daemon {
             paths: paths.clone(),
         });
         // Read first: the engine and History resolve profiles from it.
-        let settings = config::Settings::load(paths.channel.as_str());
+        let settings = Arc::new(config::Settings::load(paths.channel.as_str()));
         // Every actor's queue exists before the engine and `Shared`, so a
         // message sent while chasmd starts waits for its actor.
         let (publisher, inboxes) = Publisher::channels();
@@ -331,9 +335,9 @@ impl Daemon {
             catalog: publisher.catalog.clone(),
             prs: publisher.prs.clone(),
         };
-        let engine = Engine::start(paths.clone(), source, outlets)
+        let engine = Engine::start(paths.clone(), source, outlets, settings.clone())
             .map_err(|e| other("cannot start the session engine", &e))?;
-        let history = history::History::start(&paths);
+        let history = history::History::start(&paths, settings.clone());
         let shared = Arc::new(Shared {
             paths,
             epoch,
@@ -343,6 +347,8 @@ impl Daemon {
             feeds: Mutex::default(),
             publisher,
             worktree_ops: worktree::Running::default(),
+            detached: Default::default(),
+            making: Default::default(),
             resuming: Mutex::default(),
             stops,
             schedule_wake,
@@ -447,7 +453,9 @@ impl Daemon {
         let owners = move || {
             let shared = weak.upgrade()?;
             let source = shared.engine().source().clone();
-            if let Err(e) = claude_jsonl::record_reports(&shared.db, source.as_ref()) {
+            if let Err(e) =
+                claude_jsonl::record_reports(&shared.db, source.as_ref(), &shared.settings)
+            {
                 eprintln!("chasmd: {e}");
             }
             let config = shared.settings.config();

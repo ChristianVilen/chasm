@@ -289,7 +289,7 @@ fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>
     if let Some(name) = folder {
         return Some((Some(name), Some(real), None));
     }
-    let tools = crate::worktree::tools().ok()?;
+    let tools = crate::worktree::tools(shared).ok()?;
     let catalog = chasm_catalog::Catalog::load(&tools, cwd).ok()?;
     let worktree = (catalog.worktrees.iter())
         .filter(|w| real.starts_with(&w.path))

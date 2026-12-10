@@ -424,7 +424,7 @@ fn settle(shared: &Shared, intent: &Intent, since: i64) {
 
 /// The snapshot this intent's removal took, at or after `since`.
 fn taken(shared: &Shared, intent: &Intent, since: i64) -> Result<Option<String>, String> {
-    let tools = crate::worktree::tools()?;
+    let tools = crate::worktree::tools(shared)?;
     let Some(project) = crate::worktree::project_of(shared, &intent.project)? else {
         return Ok(None);
     };
@@ -624,7 +624,7 @@ fn verdict(shared: &Shared, intent: &Intent) -> Verdict {
 }
 
 fn inspect(shared: &Shared, intent: &Intent) -> Result<WorktreeInspection, String> {
-    let tools = crate::worktree::tools()?;
+    let tools = crate::worktree::tools(shared)?;
     let project =
         crate::worktree::project_of(shared, &intent.project)?.ok_or("its project is gone")?;
     let found = chasm_worktree::inspect::inspect(&tools, &project, Path::new(&intent.path))?;

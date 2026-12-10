@@ -332,7 +332,7 @@ pub(crate) fn merge_evidence(
     found: &Inspection,
 ) -> Option<MergeEvidence> {
     let (branch, head) = (found.branch.as_deref()?, found.head.as_deref()?);
-    let tools = crate::worktree::tools().ok()?;
+    let tools = crate::worktree::tools(shared).ok()?;
     let refs = chasm_catalog::github::Refs::read(&tools, &found.path, EVIDENCE_TIMEOUT).ok();
     let deadline = std::time::Instant::now() + EVIDENCE_TIMEOUT;
     evidence(
@@ -375,7 +375,14 @@ pub(crate) fn evidence(
     let pr = refs.and_then(|refs| {
         let target = refs.target(branch)?;
         shared
-            .with_db(|db| Ok::<_, ()>(crate::publish::pr::answer(db, project, &target.lookup)))
+            .with_db(|db| {
+                Ok::<_, ()>(crate::publish::pr::answer(
+                    &shared.publisher.gh,
+                    db,
+                    project,
+                    &target.lookup,
+                ))
+            })
             .ok()?
     });
     // Only a merged one's head is evidence.
@@ -579,7 +586,10 @@ pub(crate) fn inspection(
     });
     let processes = processes(shared, &others);
     let committed = (found.head.as_ref()).and_then(|_| {
-        chasm_worktree::inspect::head_committed_ms(&crate::worktree::tools().ok()?, &found.path)
+        chasm_worktree::inspect::head_committed_ms(
+            &crate::worktree::tools(shared).ok()?,
+            &found.path,
+        )
     });
     let last_activity_ms = crate::cleanup::activity(shared, &found.path, committed);
     let facts = crate::cleanup::Facts {

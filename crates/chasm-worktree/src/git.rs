@@ -1,7 +1,6 @@
 //! git as the lifecycle runs it: in an explicit directory, with the tools'
 //! environment, output captured.
 
-use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
 use std::os::fd::RawFd;
@@ -57,7 +56,7 @@ pub fn leased(tools: &Tools, dir: &Path) -> Command {
 
 /// Runs git in `dir`; its stdout, or an error naming the command with git's
 /// stderr.
-pub fn run<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Vec<u8>, String>
+pub fn run<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Vec<u8>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -66,7 +65,7 @@ where
 }
 
 /// [`run`], holding the lease as [`leased`] git does.
-pub fn run_leased<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Vec<u8>, String>
+pub fn run_leased<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Vec<u8>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -75,7 +74,7 @@ where
 }
 
 /// Runs `cmd` with `args`, as [`run`] does.
-pub fn run_with<I, S>(mut cmd: Command, args: I) -> Result<Vec<u8>, String>
+pub fn run_with<I, S>(mut cmd: Command, args: I) -> Result<Vec<u8>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -85,12 +84,12 @@ where
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        Err(failed(&cmd, &output))
+        Err(Error::ended(failed(&cmd, &output), output.status))
     }
 }
 
 /// Runs git in `dir` and returns its trimmed stdout as text.
-pub fn text<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<String, String>
+pub fn text<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<String, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -104,7 +103,7 @@ pub fn text_by<I, S>(
     dir: &Path,
     args: I,
     deadline: Option<Instant>,
-) -> Result<String, String>
+) -> Result<String, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -113,14 +112,14 @@ where
     cmd.args(args);
     let output = output_by(&mut cmd, deadline)?;
     if !output.status.success() {
-        return Err(failed(&cmd, &output));
+        return Err(Error::ended(failed(&cmd, &output), output.status));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
 /// Runs git in `dir`: `Some(stdout)` on success, `None` when it exits 1
 /// (a `--verify --quiet` that finds nothing, say), an error otherwise.
-pub fn maybe<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Option<String>, String>
+pub fn maybe<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Option<String>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -134,7 +133,7 @@ pub fn maybe_by<I, S>(
     dir: &Path,
     args: I,
     deadline: Option<Instant>,
-) -> Result<Option<String>, String>
+) -> Result<Option<String>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -147,18 +146,14 @@ where
             String::from_utf8_lossy(&output.stdout).trim().to_owned(),
         )),
         Some(1) => Ok(None),
-        _ => Err(failed(&cmd, &output)),
+        _ => Err(Error::ended(failed(&cmd, &output), output.status)),
     }
 }
 
 /// Runs git in `dir` and returns its trimmed stdout, or `None` when git
 /// exits 128 saying `dir` is outside any repository. Any other failure is
 /// an error.
-pub fn text_in_repository<I, S>(
-    tools: &Tools,
-    dir: &Path,
-    args: I,
-) -> Result<Option<String>, String>
+pub fn text_in_repository<I, S>(tools: &Tools, dir: &Path, args: I) -> Result<Option<String>, Error>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
@@ -176,57 +171,91 @@ where
     {
         return Ok(None);
     }
-    Err(failed(&cmd, &output))
+    Err(Error::ended(failed(&cmd, &output), output.status))
 }
 
-thread_local! {
-    /// Whether the last git this thread ran was cut short.
-    static CUT_SHORT: Cell<bool> = const { Cell::new(false) };
+/// Why a git command failed, and whether it was cut short from outside,
+/// rather than ending of itself: killed by a signal, or not started for
+/// want of processes or memory. Run again, a command cut short may well
+/// succeed; one that exited with an error would fail the same way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub message: String,
+    pub cut_short: bool,
 }
 
-/// Whether the last git command this thread ran was cut short from
-/// outside, rather than ending of itself: killed by a signal, or not
-/// started for want of processes or memory. Run again, it may well
-/// succeed; a git that exited with an error would fail the same way.
-/// Reading it forgets it, so a caller that runs no git sees `false`.
-pub fn take_cut_short() -> bool {
-    CUT_SHORT.take()
+impl Error {
+    pub(crate) fn of(message: String) -> Self {
+        Self {
+            message,
+            cut_short: false,
+        }
+    }
+
+    /// For a git that couldn't start, `message` saying what it was to do.
+    pub(crate) fn not_started(message: String, e: &io::Error) -> Self {
+        Self {
+            message,
+            cut_short: matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::ENOMEM)),
+        }
+    }
+
+    /// For a git that ended with `message`, as `status`.
+    pub(crate) fn ended(message: String, status: ExitStatus) -> Self {
+        Self {
+            message,
+            cut_short: status.signal().is_some(),
+        }
+    }
 }
 
-/// Notes that a git couldn't start, for [`take_cut_short`].
-pub(crate) fn not_started(e: &io::Error) {
-    let short = matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::ENOMEM));
-    CUT_SHORT.set(short);
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
-/// Notes how a git ended, for [`take_cut_short`].
-pub(crate) fn ended(status: ExitStatus) {
-    CUT_SHORT.set(status.signal().is_some());
+impl std::error::Error for Error {}
+
+impl std::ops::Deref for Error {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.message
+    }
 }
 
-fn output(cmd: &mut Command) -> Result<Output, String> {
-    let output = chasm_core::spawn::output(cmd).map_err(|e| {
-        not_started(&e);
-        format!("cannot run {}: {e}", describe(cmd))
-    })?;
-    ended(output.status);
-    Ok(output)
+impl From<String> for Error {
+    fn from(message: String) -> Self {
+        Self::of(message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Self {
+        Self::of(message.to_owned())
+    }
+}
+
+impl From<Error> for String {
+    fn from(e: Error) -> Self {
+        e.message
+    }
+}
+
+fn output(cmd: &mut Command) -> Result<Output, Error> {
+    chasm_core::spawn::output(cmd)
+        .map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(cmd)), &e))
 }
 
 /// [`output`], git stopped at `deadline` if given.
-fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, String> {
+fn output_by(cmd: &mut Command, deadline: Option<Instant>) -> Result<Output, Error> {
     let Some(deadline) = deadline else {
         return output(cmd);
     };
-    let output = chasm_catalog::proc::output_by(cmd, deadline).map_err(|e| {
-        not_started(&e);
-        format!("cannot run {}: {e}", describe(cmd))
-    })?;
+    let output = chasm_catalog::proc::output_by(cmd, deadline)
+        .map_err(|e| Error::not_started(format!("cannot run {}: {e}", describe(cmd)), &e))?;
     // Stopped at the caller's deadline, it would be again.
-    CUT_SHORT.set(false);
-    let output = output.ok_or_else(|| format!("{} took too long", describe(cmd)))?;
-    ended(output.status);
-    Ok(output)
+    output.ok_or_else(|| Error::of(format!("{} took too long", describe(cmd))))
 }
 
 fn failed(cmd: &Command, output: &Output) -> String {
@@ -249,7 +278,7 @@ fn describe(cmd: &Command) -> String {
 }
 
 /// The commit `rev` names, if it names one.
-pub fn commit(tools: &Tools, dir: &Path, rev: &str) -> Result<Option<String>, String> {
+pub fn commit(tools: &Tools, dir: &Path, rev: &str) -> Result<Option<String>, Error> {
     commit_by(tools, dir, rev, None)
 }
 
@@ -259,7 +288,7 @@ pub fn commit_by(
     dir: &Path,
     rev: &str,
     deadline: Option<Instant>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Error> {
     maybe_by(
         tools,
         dir,
@@ -274,7 +303,7 @@ pub fn commit_by(
 }
 
 /// Whether local branch `branch` exists.
-pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, String> {
+pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, Error> {
     Ok(maybe(
         tools,
         dir,
@@ -344,16 +373,11 @@ mod tests {
         let mut tools = Tools::inherit();
         tools.git = killed;
         let e = run(&tools, tmp.path(), ["status"]).unwrap_err();
-        assert!(take_cut_short(), "{e}");
-        assert!(!take_cut_short(), "read once");
-        assert!(run(&tools, tmp.path(), ["status"]).is_err());
+        assert!(e.cut_short, "{e}");
         let real = Tools::inherit();
         run(&real, tmp.path(), ["--version"]).unwrap();
-        assert!(!take_cut_short());
-
-        assert!(run(&tools, tmp.path(), ["status"]).is_err());
         let e = run(&real, tmp.path(), ["rev-parse", "--verify", "nothing"]).unwrap_err();
         assert!(e.contains("fatal"), "{e}");
-        assert!(!take_cut_short(), "{e}");
+        assert!(!e.cut_short, "{e}");
     }
 }

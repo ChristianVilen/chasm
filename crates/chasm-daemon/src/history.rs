@@ -69,11 +69,14 @@ const MAX_MESSAGES: u32 = 100;
 
 /// Why History can't fork `harness`'s sessions of `profile` (the default
 /// profile's when unknown) into a chasm session; `None` when it can.
-fn no_fork(harness: chasm_model::Harness, profile: Option<&str>) -> Option<String> {
-    let config = crate::profile::current_config();
+fn no_fork(
+    config: &chasm_config::Config,
+    harness: chasm_model::Harness,
+    profile: Option<&str>,
+) -> Option<String> {
     let profile = match profile {
-        Some(id) => Profile::resolve(&config, id),
-        None => Profile::default_of(&config),
+        Some(id) => Profile::resolve(config, id),
+        None => Profile::default_of(config),
     };
     let profile = match profile {
         Ok(profile) => profile,
@@ -144,7 +147,7 @@ pub(crate) struct History {
 
 impl History {
     /// Starts the search thread. Nothing is indexed until [`Self::index`].
-    pub(crate) fn start(paths: &ChannelPaths) -> Self {
+    pub(crate) fn start(paths: &ChannelPaths, settings: Arc<crate::config::Settings>) -> Self {
         let (searches, rx) = mpsc::channel();
         let flags = Arc::new(Flags::default());
         let stores = Stores::new(chasm_history::adapters::env_stores());
@@ -155,6 +158,7 @@ impl History {
             adapters: chasm_history::adapters_with(stores.clone()),
             searcher: None,
             chasm: None,
+            settings,
         };
         thread::Builder::new()
             .name("history-search".into())
@@ -574,6 +578,7 @@ struct SearchWorker {
     searcher: Option<Searcher>,
     /// chasm.sqlite, read-only.
     chasm: Option<Connection>,
+    settings: Arc<crate::config::Settings>,
 }
 
 impl SearchWorker {
@@ -668,9 +673,7 @@ impl SearchWorker {
             _ => None,
         };
         // Only a profile config.yaml sets shows its sessions.
-        if asked.is_some_and(|p| {
-            !crate::ownership::known(&crate::profile::current_config()).contains(p)
-        }) {
+        if asked.is_some_and(|p| !crate::ownership::known(&self.settings.config()).contains(p)) {
             return Err(FetchError::NotFound {});
         }
         let answered = match req {
@@ -735,13 +738,16 @@ impl SearchWorker {
                 });
             }
         };
+        let config = self.settings.config();
         Ok(match answered {
             Answer::Search(hits, page) => {
                 let mut forks = HashMap::new();
                 let hits = (hits.into_iter())
                     .map(|hit| {
                         let no_fork = (forks.entry((hit.harness, hit.profile.clone())))
-                            .or_insert_with(|| no_fork(hit.harness, hit.profile.as_deref()))
+                            .or_insert_with(|| {
+                                no_fork(&config, hit.harness, hit.profile.as_deref())
+                            })
                             .clone();
                         HistoryHit {
                             no_fork,
@@ -760,7 +766,7 @@ impl SearchWorker {
             }
             Answer::Session(None) | Answer::Messages(None) => return Err(FetchError::NotFound {}),
             Answer::Session(Some(hit)) => {
-                let no_fork = no_fork(hit.harness, hit.profile.as_deref());
+                let no_fork = no_fork(&config, hit.harness, hit.profile.as_deref());
                 FetchBody::HistorySession {
                     hit: Box::new(HistoryHit {
                         no_fork,

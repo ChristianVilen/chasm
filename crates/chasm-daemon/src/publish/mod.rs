@@ -530,6 +530,8 @@ pub struct Publisher {
     pub prs: Sender<pr::PrMsg>,
     pub jobs: Sender<crate::jobs::JobsMsg>,
     pub meta: Arc<global::MetaInbox>,
+    /// Where `gh` can't answer, as the pull request poller found.
+    pub gh: Arc<pr::Gh>,
 }
 
 impl Drop for Publisher {
@@ -562,6 +564,7 @@ impl Publisher {
                 prs,
                 jobs,
                 meta: Arc::default(),
+                gh: Arc::default(),
             },
             Inboxes {
                 global: global_rx,
@@ -580,11 +583,18 @@ impl Inboxes {
         let publisher = &shared.publisher;
         let db_path = shared.paths.data_dir.join(crate::db::DB_FILE);
         let db = crate::db::open(&db_path).map_err(|e| e.to_string())?;
-        pr::spawn(db_path.clone(), publisher.global.clone(), self.prs);
+        pr::spawn(
+            db_path.clone(),
+            publisher.global.clone(),
+            shared.settings.clone(),
+            publisher.gh.clone(),
+            self.prs,
+        );
         catalog::spawn(
             db_path,
             publisher.global.clone(),
             publisher.prs.clone(),
+            shared.settings.clone(),
             self.catalog,
         );
         let setup = global::Setup {
@@ -595,6 +605,7 @@ impl Inboxes {
             projection_epoch: shared.engine().projection_epoch(),
             catalog: publisher.catalog.clone(),
             meta: publisher.meta.clone(),
+            settings: shared.settings.clone(),
         };
         let rx = self.global;
         thread::Builder::new()

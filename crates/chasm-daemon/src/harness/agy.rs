@@ -352,6 +352,7 @@ impl HarnessDriver for Agy {
         &self,
         db: &Connection,
         source: &RunSource,
+        _config: &chasm_config::Config,
         session: &str,
         run: RunSeq,
         provider: Option<&str>,

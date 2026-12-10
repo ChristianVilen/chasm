@@ -34,6 +34,7 @@ use chasm_model::{
     TaskStatus, TurnState,
 };
 use chasm_protocol::{FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview};
+use chasm_worktree::GitError;
 use chasm_worktree::checkpoint::{self, Checkpoint, Unavailable};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -468,7 +469,7 @@ fn files(shared: &Shared, session: &str, prompt: ActionId) -> Result<Files, Stri
         }
         None => return Err("there is no checkpoint before that prompt".to_owned()),
     };
-    let tools = crate::worktree::tools()?;
+    let tools = crate::worktree::tools(shared)?;
     let reference = crate::checkpoints::reference(session, &prompt.to_string());
     let checkpoint = checkpoint::load(&tools, &top, &reference)?
         .ok_or("the checkpoint before that prompt was deleted")?;
@@ -837,7 +838,12 @@ pub(crate) fn finish(shared: &Shared, action: ActionId) {
                 "chasmd: session {}: rewind {action}: {message}",
                 step.session
             );
-            (RewoundFiles::Failed { message }, None)
+            (
+                RewoundFiles::Failed {
+                    message: message.message,
+                },
+                None,
+            )
         }
         Err(Unrestored::Unfinished(message)) => {
             // The step stays, and its fence: the files may be changed, and
@@ -915,11 +921,11 @@ fn restore_files(
     run: RunSeq,
     changing: &mut bool,
 ) -> Result<u32, Unrestored> {
-    let unfinished = |e: String| {
-        Unrestored::Unfinished(format!(
-            "{e}; the files the rewind found are kept in {}",
-            step.keep
-        ))
+    let unfinished = |e: GitError| {
+        Unrestored::Unfinished(GitError {
+            message: format!("{e}; the files the rewind found are kept in {}", step.keep),
+            cut_short: e.cut_short,
+        })
     };
     // A copy kept by an attempt cut short holds the only files found
     // first, which may be changed already: a failure keeps it, and the
@@ -928,26 +934,30 @@ fn restore_files(
     let there = step
         .top
         .try_exists()
-        .map_err(|e| unfinished(e.to_string()))?;
+        .map_err(|e| unfinished(e.to_string().into()))?;
     let (tools, found) = match there {
         true => {
-            let tools = crate::worktree::tools().map_err(unfinished)?;
+            let tools = crate::worktree::tools(shared).map_err(|e| unfinished(e.into()))?;
             let found = checkpoint::load(&tools, &step.top, &step.keep).map_err(unfinished)?;
             (Ok(tools), found)
         }
-        false => (crate::worktree::tools(), None),
+        false => (crate::worktree::tools(shared), None),
     };
     let had_copy = found.is_some();
-    let as_were = |e: String| match had_copy {
+    let as_were = |e: GitError| match had_copy {
         true => unfinished(e),
-        false => Unrestored::AsWere(format!("{e}; the files are as they were")),
+        false => Unrestored::AsWere(GitError {
+            message: format!("{e}; the files are as they were"),
+            cut_short: e.cut_short,
+        }),
     };
-    ended(shared, &step.session, run).map_err(as_were)?;
-    if let Some(busy) = busy_there(shared, &step.session, &step.top).map_err(as_were)? {
-        return Err(as_were(busy));
+    let uncut = |e: String| as_were(e.into());
+    ended(shared, &step.session, run).map_err(uncut)?;
+    if let Some(busy) = busy_there(shared, &step.session, &step.top).map_err(uncut)? {
+        return Err(uncut(busy));
     }
     crate::kill_point("rewind-files");
-    let tools = tools.map_err(as_were)?;
+    let tools = tools.map_err(uncut)?;
     let Some(target) = checkpoint::load(&tools, &step.top, &step.target).map_err(as_were)? else {
         let gone = "the checkpoint before that prompt was deleted";
         // An attempt cut short may have changed the files: they go back
@@ -956,10 +966,13 @@ fn restore_files(
         *changing = found.is_some();
         return Err(match &found {
             Some(found) => match checkpoint::put_back(&tools, &step.top, found) {
-                Ok(()) => Unrestored::AsWere(format!("{gone}; the files are as they were")),
-                Err(e) => unfinished(format!("{gone}, and the files found can't go back: {e}")),
+                Ok(()) => Unrestored::AsWere(format!("{gone}; the files are as they were").into()),
+                Err(e) => unfinished(GitError {
+                    message: format!("{gone}, and the files found can't go back: {e}"),
+                    cut_short: e.cut_short,
+                }),
             },
-            None => as_were(gone.into()),
+            None => uncut(gone.into()),
         });
     };
     // Counted before anything changes: from the copy, which holds the
@@ -968,7 +981,12 @@ fn restore_files(
         Some(found) => checkpoint::changes(&tools, &step.top, found, &target).map_err(as_were)?,
         None => {
             checkpoint::preview(&tools, &step.top, &target)
-                .map_err(|e| as_were(e.to_string()))?
+                .map_err(|e| {
+                    as_were(GitError {
+                        message: e.to_string(),
+                        cut_short: e.cut_short(),
+                    })
+                })?
                 .paths
         }
     };
@@ -976,11 +994,21 @@ fn restore_files(
     match checkpoint::restore(&tools, &step.top, &target, &step.keep, now_ms()) {
         Ok(_) => {}
         Err(e @ Unavailable::Unfinished { .. }) => {
-            return Err(Unrestored::Unfinished(e.to_string()));
+            return Err(Unrestored::Unfinished(e.to_string().into()));
         }
         // The restore says the files are as they were if it changed them.
-        Err(e) if had_copy => return Err(unfinished(e.to_string())),
-        Err(e) => return Err(Unrestored::AsWere(e.to_string())),
+        Err(e) if had_copy => {
+            return Err(unfinished(GitError {
+                message: e.to_string(),
+                cut_short: e.cut_short(),
+            }));
+        }
+        Err(e) => {
+            return Err(Unrestored::AsWere(GitError {
+                message: e.to_string(),
+                cut_short: e.cut_short(),
+            }));
+        }
     }
     crate::kill_point("rewind-restored");
     Ok(paths.len() as u32)
@@ -1001,14 +1029,14 @@ fn restore_retrying(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Un
     let mut waits = RETRY_AFTER.into_iter();
     loop {
         let mut changing = false;
-        chasm_worktree::git_cut_short();
         let restored = restore_files(shared, step, run, &mut changing);
-        let Err(Unrestored::AsWere(message) | Unrestored::Unfinished(message)) = &restored else {
+        let Err(Unrestored::AsWere(failure) | Unrestored::Unfinished(failure)) = &restored else {
             return restored;
         };
-        if changing || !chasm_worktree::git_cut_short() {
+        if changing || !failure.cut_short {
             return restored;
         }
+        let message = &failure.message;
         let Some(wait) = waits.next() else {
             return restored;
         };
@@ -1023,9 +1051,9 @@ fn restore_retrying(shared: &Shared, step: &Step, run: RunSeq) -> Result<u32, Un
 /// Why a rewind's files weren't put back.
 enum Unrestored {
     /// They are as they were.
-    AsWere(String),
+    AsWere(GitError),
     /// They may be changed; the copy kept holds them as they were.
-    Unfinished(String),
+    Unfinished(GitError),
 }
 
 /// How long the run a rewind stops gets to end before its files go back.
@@ -1090,7 +1118,7 @@ pub(crate) fn recover(shared: &Arc<Shared>, steps: Vec<Step>) {
 /// kept, and the step ends all the same: a fence nothing lifts would hold
 /// the worktree for good.
 fn roll_back(shared: &Shared, step: &Step) {
-    let back = crate::worktree::tools().and_then(|tools| {
+    let back = crate::worktree::tools(shared).and_then(|tools| {
         // A worktree removed since has no files to put back.
         if !step.top.exists() {
             return Ok(());
@@ -1251,22 +1279,23 @@ pub(crate) fn put_back(
         return Ok(None);
     };
     let put = || -> Result<bool, Unrestored> {
-        let as_were = Unrestored::AsWere;
+        let as_were = |e: GitError| Unrestored::AsWere(e);
+        let uncut = |e: String| as_were(e.into());
         // A session there that went on before the fence went up.
-        if let Some(busy) = busy_there(shared, &id, &step.top).map_err(as_were)? {
-            return Err(as_were(busy));
+        if let Some(busy) = busy_there(shared, &id, &step.top).map_err(uncut)? {
+            return Err(uncut(busy));
         }
-        let tools = crate::worktree::tools().map_err(as_were)?;
+        let tools = crate::worktree::tools(shared).map_err(uncut)?;
         let found = checkpoint::load(&tools, &step.top, &step.target)
             .map_err(as_were)?
-            .ok_or_else(|| as_were("the files the rewind found were deleted".into()))?;
+            .ok_or_else(|| uncut("the files the rewind found were deleted".into()))?;
         let left = checkpoint::load(&tools, &step.top, &restored).map_err(as_were)?;
         let replaced = match checkpoint::restore(&tools, &step.top, &found, &step.keep, now_ms()) {
             Ok(replaced) => replaced,
             Err(e @ Unavailable::Unfinished { .. }) => {
-                return Err(Unrestored::Unfinished(e.to_string()));
+                return Err(Unrestored::Unfinished(e.to_string().into()));
             }
-            Err(e) => return Err(as_were(e.to_string())),
+            Err(e) => return Err(uncut(e.to_string())),
         };
         Ok(left.is_some_and(|l| {
             (&l.index_tree, &l.work_tree) == (&replaced.index_tree, &replaced.work_tree)
@@ -1280,8 +1309,12 @@ pub(crate) fn put_back(
         Err(Unrestored::AsWere(message)) => {
             eprintln!("chasmd: session {id}: undo {action}: cannot put the files back: {message}");
             // They are as they were: nothing to keep, and the step ends.
-            let gone = crate::worktree::tools().and_then(|tools| {
-                checkpoint::delete(&tools, &step.top, std::slice::from_ref(&step.keep))
+            let gone = crate::worktree::tools(shared).and_then(|tools| {
+                Ok(checkpoint::delete(
+                    &tools,
+                    &step.top,
+                    std::slice::from_ref(&step.keep),
+                )?)
             });
             if let Err(e) = gone {
                 eprintln!("chasmd: cannot delete {}: {e}", step.keep);
@@ -1425,8 +1458,8 @@ pub(crate) fn delete_dropped(shared: &Shared) -> u64 {
     for (top, refs) in by_top {
         let there = Path::new(&top).exists();
         if there {
-            let gone = crate::worktree::tools()
-                .and_then(|tools| checkpoint::delete(&tools, Path::new(&top), &refs));
+            let gone = crate::worktree::tools(shared)
+                .and_then(|tools| Ok(checkpoint::delete(&tools, Path::new(&top), &refs)?));
             if let Err(e) = gone {
                 eprintln!("chasmd: cannot delete {refs:?} in {top}: {e}");
                 continue;
@@ -1480,7 +1513,7 @@ pub(crate) fn preview(
     let files = match files(shared, &id, target.prompt) {
         Err(reason) => RewindFiles::Unavailable { reason },
         Ok(files) => {
-            let tools = crate::worktree::tools().map_err(internal)?;
+            let tools = crate::worktree::tools(shared).map_err(internal)?;
             match checkpoint::preview(&tools, &files.top, &files.checkpoint) {
                 Err(e) => RewindFiles::Unavailable {
                     reason: e.to_string(),

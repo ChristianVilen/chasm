@@ -119,7 +119,10 @@ pub fn take(
     if let Some(pr) = &pr {
         trailers.push_str(&format!("Chasm-Pr: {pr}\n"));
     }
-    let message = format!("chasm: removed worktree {}\n\n{trailers}", inspection.handle);
+    let message = format!(
+        "chasm: removed worktree {}\n\n{trailers}",
+        inspection.handle
+    );
     let mut parents = head_parent.clone();
     parents.push(&index);
     let oid = commit(&token.work_tree, &parents, &message)?;
@@ -144,7 +147,7 @@ pub fn take(
         }
         // The empty old value makes it create-only.
         if let Err(e) = git::run(tools, root, ["update-ref", &reference, &oid, ""]) {
-            last_error = e;
+            last_error = e.into();
             continue;
         }
         return Ok(Snapshot {
@@ -224,6 +227,7 @@ pub fn delete(tools: &Tools, root: &Path, snapshot: &Snapshot) -> Result<(), Str
         ["update-ref", "-d", &snapshot.reference, &snapshot.oid],
     )
     .map(drop)
+    .map_err(String::from)
 }
 
 /// Deletes the snapshots older than [`EXPIRY_MS`] at `now_ms` but those
@@ -253,7 +257,7 @@ pub fn expire(
                         ["show-ref", "--verify", "-q", &snapshot.reference],
                     )?
                     .is_none() => {}
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
             }
         }
     }

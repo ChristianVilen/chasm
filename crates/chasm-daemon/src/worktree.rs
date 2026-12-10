@@ -1098,7 +1098,7 @@ pub(crate) fn catalog_of(
     let Some(git_dir) = git_dir else {
         return Err(crate::folder::no_git(&name, crate::folder::kind_of(&kind)));
     };
-    let tools = tools()?;
+    let tools = tools(shared)?;
     let catalog =
         Catalog::load_by(&tools, Path::new(&root), deadline).map_err(|e| e.to_string())?;
     if catalog.project.git_dir != Path::new(&git_dir) {
@@ -1430,8 +1430,8 @@ pub(crate) fn pending(db: &Connection, action_id: ActionId) -> rusqlite::Result<
 /// git as chasmd runs it for itself: [`tools_for`] the implicit profile,
 /// or, once profiles are configured, with no profile's accounts or
 /// credentials, as git needs none.
-pub(crate) fn tools() -> Result<Tools, String> {
-    let bare = crate::profile::configured_now();
+pub(crate) fn tools(shared: &Shared) -> Result<Tools, String> {
+    let bare = shared.settings.config().profiles.is_some();
     tools_with(&Profile::implicit(), bare)
 }
 
@@ -3012,7 +3012,7 @@ pub(crate) fn removed_snapshots(
     let Some(project) = project_of(shared, id)? else {
         return Ok(Vec::new());
     };
-    let listed = chasm_worktree::snapshot::list(&tools()?, &project.root)?;
+    let listed = chasm_worktree::snapshot::list(&tools(shared)?, &project.root)?;
     let mut out: Vec<(String, Option<String>)> = Vec::new();
     // Newest first: the first of a path is its last removal.
     for s in listed {

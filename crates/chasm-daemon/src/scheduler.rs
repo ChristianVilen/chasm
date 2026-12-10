@@ -977,6 +977,7 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     let harness_env = crate::profile::run_harness_env(
         &shared.db(),
         shared.engine().source().as_ref(),
+        &shared.settings.config(),
         session,
         seq,
     )?;
@@ -1330,6 +1331,7 @@ fn prepare(
     let env = crate::profile::run_harness_env(
         &shared.db(),
         shared.engine().source().as_ref(),
+        &shared.settings.config(),
         session,
         seq,
     )?;

@@ -481,7 +481,7 @@ impl CreatePlan {
             // one taken meanwhile, gives way to the next.
             match git::run(tools, &self.main_root, ["branch", "-m", old, &name]) {
                 Ok(_) => return Ok(Ok(name)),
-                Err(e) => refused = e,
+                Err(e) => refused = e.into(),
             }
         }
         Ok(Err(format!(
@@ -1068,7 +1068,9 @@ fn relative(to: &Path, from: &Path) -> PathBuf {
 /// the key workmux reads.
 pub fn set_base(tools: &Tools, root: &Path, branch: &str, base: &str) -> Result<(), String> {
     let key = format!("branch.{branch}.workmux-base");
-    git::run(tools, root, ["config", "--local", &key, base]).map(drop)
+    git::run(tools, root, ["config", "--local", &key, base])
+        .map(drop)
+        .map_err(String::from)
 }
 
 #[cfg(test)]

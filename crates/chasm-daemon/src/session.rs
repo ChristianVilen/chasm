@@ -204,6 +204,8 @@ pub struct Engine {
     slash: Arc<crate::slash::Slash>,
     /// The side questions asked of sessions.
     asides: Arc<crate::aside::Asides>,
+    /// The config in force, which resolves each session's profile.
+    settings: Arc<crate::config::Settings>,
 }
 
 /// Where an [`Engine`] sends what its actors learn. The queues exist before
@@ -239,6 +241,7 @@ impl Engine {
         paths: ChannelPaths,
         source: Arc<RunSource>,
         out: Outlets,
+        settings: Arc<crate::config::Settings>,
     ) -> Result<Arc<Self>, String> {
         crate::aside::sweep(&paths.data_dir);
         let cache_path = paths.data_dir.join(cache::CACHE_FILE);
@@ -261,6 +264,7 @@ impl Engine {
             out,
             slash: Arc::default(),
             asides: Arc::default(),
+            settings,
         }))
     }
 
@@ -452,7 +456,7 @@ impl Engine {
 
     /// The profile of `session` ([`crate::profile::of_session`]).
     pub(crate) fn profile_of(&self, session: &str) -> Result<crate::profile::Profile, String> {
-        let config = crate::profile::current_config();
+        let config = self.settings.config();
         crate::profile::of_session(&self.db.lock().unwrap(), &config, session)
     }
 
@@ -1144,7 +1148,7 @@ impl Actor {
     /// The session's profile, whose directories its agent keeps its files
     /// in; `None`, said why, if it can't be resolved.
     fn profile(&mut self) -> Option<crate::profile::Profile> {
-        let config = crate::profile::current_config();
+        let config = self.engine.settings.config();
         let session = self.session.clone();
         let db = self.db().ok()?;
         crate::profile::of_session(db, &config, &session)
@@ -1463,9 +1467,11 @@ impl Actor {
         }
         let source = self.engine.source.clone();
         let session = self.session.clone();
+        let config = self.engine.settings.config();
         self.projector().driver().capture(
             self.db()?,
             &source,
+            &config,
             &session,
             run,
             provider.as_deref(),
@@ -2144,7 +2150,7 @@ mod tests {
             catalog: mpsc::channel().0,
             prs: mpsc::channel().0,
         };
-        Engine::start(paths, source, out).unwrap()
+        Engine::start(paths, source, out, Arc::default()).unwrap()
     }
 
     fn actor(engine: &Arc<Engine>) -> Actor {

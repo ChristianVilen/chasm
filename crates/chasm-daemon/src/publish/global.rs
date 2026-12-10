@@ -245,6 +245,7 @@ pub struct Setup {
     pub projection_epoch: u64,
     pub catalog: Sender<super::catalog::Load>,
     pub meta: Arc<MetaInbox>,
+    pub settings: Arc<crate::config::Settings>,
 }
 
 struct SessionEntry {
@@ -313,16 +314,19 @@ struct Index {
     /// The profiles config.yaml sets, whose rows are shown; the rows of
     /// others are kept but not published.
     known: BTreeSet<String>,
+    /// The config in force, for the profiles and harnesses it sets.
+    settings: Arc<crate::config::Settings>,
 }
 
 impl Index {
     fn daemon(&self) -> Option<DaemonRow> {
+        let config = self.settings.config();
         Some(DaemonRow {
             phase: self.phase.clone()?,
-            harnesses: harnesses(),
+            harnesses: harnesses(&config),
             usage: self.usage.clone(),
             plugin_problem: self.plugin_problem.clone(),
-            profiles: profiles(),
+            profiles: profiles(&config),
         })
     }
 
@@ -451,9 +455,13 @@ struct WorkspaceState {
 impl WorkspaceState {
     /// Reads it in one transaction, so it is one committed state, with
     /// `config` as chasmd holds it.
-    fn read(db: &Connection, config: Option<AppConfig>) -> rusqlite::Result<Self> {
+    fn read(
+        db: &Connection,
+        profiles: &chasm_config::Config,
+        config: Option<AppConfig>,
+    ) -> rusqlite::Result<Self> {
         let tx = db.unchecked_transaction()?;
-        let profile = crate::profile::active(&tx, &crate::profile::current_config())?;
+        let profile = crate::profile::active(&tx, profiles)?;
         let state = Self {
             ui_state: crate::layout::ui_state_of(&tx, &profile)?,
             config,
@@ -511,6 +519,7 @@ impl WorkspaceState {
 }
 
 pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
+    let settings = setup.settings.clone();
     let mut actor = Actor {
         setup,
         welcomed: HashMap::new(),
@@ -519,7 +528,10 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         sessions: BTreeMap::new(),
         cataloged: HashSet::new(),
         terminals: Terminals::default(),
-        index: Index::default(),
+        index: Index {
+            settings,
+            ..Index::default()
+        },
         published: WorkspaceState::default(),
         stale: Vec::new(),
         catch_up_retry: HashMap::new(),
@@ -593,8 +605,9 @@ impl Actor {
     /// Reads the `Workspace` topic again and publishes what changed. A
     /// failed read publishes nothing: the next one catches up.
     fn reload_workspace(&mut self) {
-        let config = self.setup.shared.upgrade().map(|s| s.settings.app());
-        let next = match WorkspaceState::read(&self.setup.db, config) {
+        let config = Some(self.setup.settings.app());
+        let next = match WorkspaceState::read(&self.setup.db, &self.setup.settings.config(), config)
+        {
             Ok(next) => next,
             Err(e) => return eprintln!("chasmd: cannot read the workspace: {e}"),
         };
@@ -632,7 +645,7 @@ impl Actor {
     /// Reads every session and project chasmd knows, and asks the catalog
     /// for their worktrees.
     fn load(&mut self) {
-        self.index.known = crate::ownership::known(&crate::profile::current_config());
+        self.index.known = crate::ownership::known(&self.setup.settings.config());
         if let Err(e) = self.load_sessions() {
             eprintln!("chasmd: cannot list sessions for the index: {e}");
         }
@@ -1552,7 +1565,7 @@ impl Actor {
         let defaults = matches!(entry.facts.status, SessionStatus::New {})
             .then(|| {
                 let cwd = Path::new(&entry.cwd);
-                let config = crate::profile::current_config();
+                let config = self.setup.settings.config();
                 let profile = crate::profile::of_session(&self.setup.db, &config, &id.to_string())
                     .inspect_err(|e| eprintln!("chasmd: session {id}: {e}"))
                     .ok()?;
@@ -1689,7 +1702,7 @@ impl Actor {
     /// new snapshot, the rows of profiles config.yaml no longer sets gone
     /// and those it sets again back.
     fn reprofile(&mut self) {
-        self.index.known = crate::ownership::known(&crate::profile::current_config());
+        self.index.known = crate::ownership::known(&self.setup.settings.config());
         match projects(&self.setup.db) {
             // The snapshot below carries the new rows.
             Ok(rows) => {
@@ -1920,8 +1933,7 @@ fn run_approvals(
 
 /// The profiles config.yaml sets, with whether each can start each
 /// harness's agents.
-fn profiles() -> Vec<ProfileRow> {
-    let config = crate::profile::current_config();
+fn profiles(config: &chasm_config::Config) -> Vec<ProfileRow> {
     let Some(profiles) = &config.profiles else {
         return Vec::new();
     };
@@ -1934,16 +1946,14 @@ fn profiles() -> Vec<ProfileRow> {
                 .map(|r| r.to_string_lossy().into_owned())
                 .collect(),
             default: p.default,
-            harnesses: harness_rows(crate::profile::Profile::resolve(&config, &p.id)),
+            harnesses: harness_rows(crate::profile::Profile::resolve(config, &p.id)),
         })
         .collect()
 }
 
 /// Whether chasmd can start each harness's agents in the default profile.
-fn harnesses() -> Vec<HarnessRow> {
-    harness_rows(crate::profile::Profile::default_of(
-        &crate::profile::current_config(),
-    ))
+fn harnesses(config: &chasm_config::Config) -> Vec<HarnessRow> {
+    harness_rows(crate::profile::Profile::default_of(config))
 }
 
 /// Whether chasmd can start each harness's agents in `profile`.

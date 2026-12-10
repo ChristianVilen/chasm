@@ -455,11 +455,11 @@ impl RemovePlan {
                                 &self.main_root,
                                 ["config", "--local", "--remove-section", &section],
                             ) {
-                                config_error = Some(e);
+                                config_error = Some(e.into());
                             }
                         }
                         Ok(None) => {}
-                        Err(e) => config_error = Some(e),
+                        Err(e) => config_error = Some(e.into()),
                     }
                 }
                 RemoveStep::Branch => {
@@ -525,7 +525,7 @@ impl RemovePlan {
             return match now {
                 Ok(Some(now)) if now != *head => not("it moved since the inspection".into()),
                 Ok(None) => not("it no longer exists".into()),
-                _ => not(e),
+                _ => not(e.into()),
             };
         }
         // Its config, workmux's record of its base among it, goes too.
@@ -560,6 +560,7 @@ pub fn unlock(tools: &Tools, project: &Project, path: &Path) -> Result<(), Strin
         ["worktree".as_ref(), "unlock".as_ref(), path.as_os_str()],
     )
     .map(drop)
+    .map_err(String::from)
 }
 
 /// Why the `paths` of dirty submodules stop a removal, with what to do.

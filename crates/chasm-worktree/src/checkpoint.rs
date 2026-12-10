@@ -45,17 +45,15 @@ pub enum Unavailable {
     /// It isn't inside a git worktree.
     NotGit,
     /// The index has merge conflicts, which a tree can't hold.
-    Conflicted {
-        paths: Vec<String>,
-    },
+    Conflicted { paths: Vec<String> },
     Failed {
         message: String,
+        /// Git was cut short from outside ([`git::Error::cut_short`]).
+        cut_short: bool,
     },
     /// Writing the files failed and putting them back did too: they are
     /// neither as they were nor as asked, and the copy kept holds them.
-    Unfinished {
-        message: String,
-    },
+    Unfinished { message: String },
 }
 
 impl std::fmt::Display for Unavailable {
@@ -65,21 +63,38 @@ impl std::fmt::Display for Unavailable {
             Unavailable::Conflicted { paths } => {
                 write!(f, "merge conflicts in {}", paths.join(", "))
             }
-            Unavailable::Failed { message } | Unavailable::Unfinished { message } => {
+            Unavailable::Failed { message, .. } | Unavailable::Unfinished { message } => {
                 f.write_str(message)
             }
         }
     }
 }
 
-impl From<String> for Unavailable {
-    fn from(message: String) -> Self {
-        Unavailable::Failed { message }
+impl Unavailable {
+    /// Whether git was cut short from outside ([`git::Error::cut_short`]):
+    /// run again, it may succeed.
+    pub fn cut_short(&self) -> bool {
+        matches!(
+            self,
+            Unavailable::Failed {
+                cut_short: true,
+                ..
+            }
+        )
+    }
+}
+
+impl From<git::Error> for Unavailable {
+    fn from(e: git::Error) -> Self {
+        Unavailable::Failed {
+            message: e.message,
+            cut_short: e.cut_short,
+        }
     }
 }
 
 /// The top of the worktree `dir` is in, or `None` outside one.
-pub fn top(tools: &Tools, dir: &Path) -> Result<Option<PathBuf>, String> {
+pub fn top(tools: &Tools, dir: &Path) -> Result<Option<PathBuf>, git::Error> {
     // Outside a repository git exits 128; any other failure is an error.
     // A bare one or a `.git` directory says false.
     match git::text_in_repository(tools, dir, ["rev-parse", "--is-inside-work-tree"])? {
@@ -112,7 +127,7 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     /// A copy of the index of the worktree at `top`.
-    pub(crate) fn new(tools: &Tools, top: &Path) -> Result<Self, String> {
+    pub(crate) fn new(tools: &Tools, top: &Path) -> Result<Self, git::Error> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let index = dir.path().join("index");
         let real = PathBuf::from(git::text(tools, top, ["rev-parse", "--git-path", "index"])?);
@@ -124,7 +139,7 @@ impl Scratch {
         match copy_keeping_mtime(&real, &index) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot copy {}: {e}", real.display())),
+            Err(e) => return Err(format!("cannot copy {}: {e}", real.display()).into()),
         }
         Ok(Self {
             _dir: dir,
@@ -142,7 +157,7 @@ impl Scratch {
 
     /// The index as a tree, then every file git doesn't ignore as a tree,
     /// which leaves the copy holding those files.
-    pub(crate) fn trees(&self, tools: &Tools) -> Result<(String, String), String> {
+    pub(crate) fn trees(&self, tools: &Tools) -> Result<(String, String), git::Error> {
         let index_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
         git::run_with(self.git(tools), ["add", "-A", "--", "."])?;
         let work_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
@@ -152,7 +167,7 @@ impl Scratch {
     /// For a checkout that never finished: HEAD as the index, then the
     /// files there over HEAD as a tree, so a file never written is no
     /// change.
-    pub(crate) fn trees_over_head(&self, tools: &Tools) -> Result<OverHead, String> {
+    pub(crate) fn trees_over_head(&self, tools: &Tools) -> Result<OverHead, git::Error> {
         git::run_with(self.git(tools), ["read-tree", "HEAD"])?;
         let index_tree = text(git::run_with(self.git(tools), ["write-tree"])?);
         git::run_with(self.git(tools), ["add", "--ignore-removal", "--", "."])?;
@@ -205,7 +220,7 @@ fn text(out: Vec<u8>) -> String {
 /// The ignored files and directories under `top` that putting `tree` in
 /// place would write over: a checkpoint keeps only what git doesn't
 /// ignore, so they couldn't be put back.
-fn overwritten_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<Vec<String>, String> {
+fn overwritten_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<Vec<String>, git::Error> {
     let split = |out: Vec<u8>| -> Vec<String> {
         String::from_utf8_lossy(&out)
             .split('\0')
@@ -268,11 +283,12 @@ fn keeps_ignored(tools: &Tools, top: &Path, tree: &str) -> Result<(), Unavailabl
             "it would overwrite files git ignores, which can't be kept to undo it: {}",
             ignored.join(", ")
         ),
+        cut_short: false,
     })
 }
 
 /// Paths with merge conflicts in the worktree at `top`.
-fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, String> {
+fn conflicted(tools: &Tools, top: &Path) -> Result<Vec<String>, git::Error> {
     let out = git::run(tools, top, ["diff", "--name-only", "--diff-filter=U", "-z"])?;
     Ok(String::from_utf8_lossy(&out)
         .split('\0')
@@ -322,7 +338,7 @@ pub fn snapshot(
 }
 
 /// Points `checkpoint`'s reference at it, in place of what it named.
-pub fn publish(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), String> {
+pub fn publish(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), git::Error> {
     git::run(
         tools,
         dir,
@@ -348,9 +364,9 @@ fn commit(
     work_tree: String,
     now_ms: i64,
     update: Ref,
-) -> Result<Checkpoint, String> {
+) -> Result<Checkpoint, git::Error> {
     let head = git::commit(tools, top, "HEAD")?;
-    let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, String> {
+    let commit = |tree: &str, parents: &[&str], message: &str| -> Result<String, git::Error> {
         let mut cmd = git::command(tools, top);
         let date = format!("@{} +0000", now_ms.div_euclid(1000));
         cmd.env("GIT_AUTHOR_NAME", "chasm")
@@ -372,8 +388,9 @@ fn commit(
     let index = commit(&index_tree, &head_parent, "chasm: checkpoint index")?;
     let mut parents = head_parent;
     parents.push(&index);
-    let message =
-        format!("chasm: checkpoint\n\nChasm-Checkpoint: {FORMAT}\nChasm-Index-Tree: {index_tree}\n");
+    let message = format!(
+        "chasm: checkpoint\n\nChasm-Checkpoint: {FORMAT}\nChasm-Index-Tree: {index_tree}\n"
+    );
     let oid = commit(&work_tree, &parents, &message)?;
     if update == Ref::Create
         && let Err(e) = git::run(tools, top, ["update-ref", reference, &oid, ""])
@@ -392,7 +409,7 @@ fn commit(
 }
 
 /// The checkpoint `reference` names, if it names one.
-pub fn load(tools: &Tools, dir: &Path, reference: &str) -> Result<Option<Checkpoint>, String> {
+pub fn load(tools: &Tools, dir: &Path, reference: &str) -> Result<Option<Checkpoint>, git::Error> {
     load_by(tools, dir, reference, None)
 }
 
@@ -402,7 +419,7 @@ pub fn load_by(
     dir: &Path,
     reference: &str,
     deadline: Option<Instant>,
-) -> Result<Option<Checkpoint>, String> {
+) -> Result<Option<Checkpoint>, git::Error> {
     let Some(oid) = git::commit_by(tools, dir, reference, deadline)? else {
         return Ok(None);
     };
@@ -418,7 +435,7 @@ pub fn load_by(
             .map(str::to_owned)
     };
     if trailer("Chasm-Checkpoint").as_deref() != Some(FORMAT) {
-        return Err(format!("{reference} isn't a chasm checkpoint"));
+        return Err(format!("{reference} isn't a chasm checkpoint").into());
     }
     let index_tree = trailer("Chasm-Index-Tree").ok_or("a checkpoint without its index")?;
     let head = match parents.as_slice() {
@@ -497,7 +514,7 @@ pub fn changes(
     dir: &Path,
     from: &Checkpoint,
     to: &Checkpoint,
-) -> Result<Vec<(char, String)>, String> {
+) -> Result<Vec<(char, String)>, git::Error> {
     changed(tools, dir, (&from.index_tree, &from.work_tree), to)
 }
 
@@ -509,7 +526,7 @@ fn changed(
     top: &Path,
     from: (&str, &str),
     to: &Checkpoint,
-) -> Result<Vec<(char, String)>, String> {
+) -> Result<Vec<(char, String)>, git::Error> {
     let mut changed: std::collections::BTreeMap<String, char> =
         (diff(tools, top, from.1, &to.work_tree)?.into_iter())
             .map(|(status, path)| (path, status))
@@ -525,7 +542,12 @@ fn changed(
 
 /// The paths that differ from tree `from` to tree `to`, with how: `M`
 /// changed, `D` only in `from`, `A` only in `to`.
-fn diff(tools: &Tools, top: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>, String> {
+fn diff(
+    tools: &Tools,
+    top: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<(char, String)>, git::Error> {
     if from == to {
         return Ok(Vec::new());
     }
@@ -590,6 +612,7 @@ pub fn restore(
         return Err(match back {
             Ok(()) => Unavailable::Failed {
                 message: format!("{e}; the files are as they were"),
+                cut_short: e.cut_short,
             },
             Err(b) => Unavailable::Unfinished {
                 message: format!(
@@ -604,14 +627,15 @@ pub fn restore(
 /// Puts the files of the worktree `dir` is in back to `checkpoint`
 /// without keeping what they are: for going back to a copy [`restore`]
 /// kept, after it was cut short.
-pub fn put_back(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), String> {
+pub fn put_back(tools: &Tools, dir: &Path, checkpoint: &Checkpoint) -> Result<(), git::Error> {
     let top = top(tools, dir)?.ok_or("the directory isn't in a git repository")?;
     let ignored = overwritten_ignored(tools, &top, &checkpoint.work_tree)?;
     if !ignored.is_empty() {
         return Err(format!(
             "it would overwrite files git ignores: {}",
             ignored.join(", ")
-        ));
+        )
+        .into());
     }
     let scratch = Scratch::new(tools, &top)?;
     scratch.trees(tools)?;
@@ -625,7 +649,7 @@ fn put(
     top: &Path,
     scratch: &Scratch,
     checkpoint: &Checkpoint,
-) -> Result<(), String> {
+) -> Result<(), git::Error> {
     git::run_with(
         scratch.git(tools),
         ["read-tree", "--reset", "-u", &checkpoint.work_tree],
@@ -641,7 +665,7 @@ fn put(
 
 /// The refs under `prefix` (which starts with [`PREFIX`]) in the
 /// repository `dir` is in, with their commit times in ms.
-pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)>, String> {
+pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)>, git::Error> {
     let out = git::text(
         tools,
         dir,
@@ -662,7 +686,7 @@ pub fn list(tools: &Tools, dir: &Path, prefix: &str) -> Result<Vec<(String, i64)
 
 /// Deletes `refs` in the repository `dir` is in, in one transaction; a
 /// ref already gone is no error.
-pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), String> {
+pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), git::Error> {
     if refs.is_empty() {
         return Ok(());
     }
@@ -672,10 +696,8 @@ pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), String> 
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let mut child = chasm_core::spawn::spawn(&mut cmd).map_err(|e| {
-        git::not_started(&e);
-        format!("cannot run git: {e}")
-    })?;
+    let mut child = chasm_core::spawn::spawn(&mut cmd)
+        .map_err(|e| git::Error::not_started(format!("cannot run git: {e}"), &e))?;
     let mut input = Vec::new();
     for reference in refs {
         // An empty old value would demand the ref be missing; none
@@ -690,17 +712,19 @@ pub fn delete(tools: &Tools, dir: &Path, refs: &[String]) -> Result<(), String> 
         .take()
         .expect("piped")
         .write_all(&input)
-        .map_err(|e| format!("cannot write to git: {e}"))?;
+        .map_err(|e| git::Error::of(format!("cannot write to git: {e}")))?;
     let out = child
         .wait_with_output()
-        .map_err(|e| format!("cannot run git: {e}"))?;
-    git::ended(out.status);
+        .map_err(|e| git::Error::not_started(format!("cannot run git: {e}"), &e))?;
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "git update-ref --stdin failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+        Err(git::Error::ended(
+            format!(
+                "git update-ref --stdin failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+            out.status,
         ))
     }
 }

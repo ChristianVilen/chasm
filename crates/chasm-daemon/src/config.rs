@@ -54,6 +54,22 @@ struct Current {
     diagnostics: Vec<Diagnostic>,
 }
 
+/// No file: the defaults.
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            path: None,
+            home: PathBuf::new(),
+            channel: String::new(),
+            current: Mutex::new(Current {
+                config: Arc::new(Config::default()),
+                diagnostics: Vec::new(),
+            }),
+            io: Mutex::new(()),
+        }
+    }
+}
+
 impl Settings {
     /// Reads the file `chasm_config::path_from_process` names, for
     /// `channel`.
@@ -191,12 +207,15 @@ impl Settings {
                 .map_or_else(|| current.config.clone(), Arc::new),
             diagnostics: parsed.diagnostics,
         };
-        crate::profile::note_config(&next.config);
-        if next == *current {
-            return false;
+        let config = next.config.clone();
+        let changed = next != *current;
+        if changed {
+            *current = next;
         }
-        *current = next;
-        true
+        drop(current);
+        // Reads each profile's gh files: not under the lock readers take.
+        crate::profile::learn_hosts(&config);
+        changed
     }
 }
 

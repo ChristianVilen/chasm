@@ -819,7 +819,7 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         action,
         Action::NewSession { .. } | Action::SetHarness { .. }
     ) {
-        prepared.default_modes = shared.settings.config().agents.default_mode.clone();
+        prepared.default_modes = prepared.config.agents.default_mode.clone();
     }
     match action {
         Action::Send {
@@ -1572,6 +1572,7 @@ fn decide(
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
             crate::layout::decide(
                 tx,
+                &prepared.config,
                 layout,
                 prepared.worktree.as_ref(),
                 prepared.owner.as_ref(),
@@ -2000,6 +2001,13 @@ pub(crate) fn stop_task(
     result
 }
 
+/// What a detached action's replays wait for: its result, once it has one.
+type Slot = Arc<(std::sync::Mutex<Option<ActResult>>, std::sync::Condvar)>;
+
+/// The detached actions running now, by id and payload hash
+/// ([`act_detached`]).
+pub(crate) type Detached = std::sync::Mutex<Vec<(ActionId, Vec<u8>, Slot)>>;
+
 /// Answers `action` on a thread of its own with what `work` decides, for
 /// an action that waits, so the connection's other actions don't. A
 /// replay gets the stored receipt, or waits for the run it repeats; the
@@ -2012,9 +2020,6 @@ pub(crate) fn act_detached(
     action: &Action,
     work: DetachedWork,
 ) {
-    type Slot = Arc<(std::sync::Mutex<Option<ActResult>>, std::sync::Condvar)>;
-    static RUNNING: std::sync::Mutex<Vec<(ActionId, Vec<u8>, Slot)>> =
-        std::sync::Mutex::new(Vec::new());
     let ack = move |conn: &Conn, result| {
         conn.push_global(ServerMsg::Ack { action_id, result });
     };
@@ -2030,7 +2035,7 @@ pub(crate) fn act_detached(
         }));
     };
     let (shared, conn, action) = (shared.clone(), conn.clone(), action.clone());
-    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut running = shared.detached.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, ran, slot)) = running.iter().find(|(id, ..)| *id == action_id) {
         if *ran != hash {
             return ack(&conn, rejected(Rejection::PayloadMismatch {}));
@@ -2084,7 +2089,8 @@ pub(crate) fn act_detached(
         *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.clone());
         done.notify_all();
         // After the receipt is stored, so a replay finds one or the other.
-        (RUNNING.lock().unwrap_or_else(|e| e.into_inner())).retain(|(id, ..)| *id != action_id);
+        (shared.detached.lock().unwrap_or_else(|e| e.into_inner()))
+            .retain(|(id, ..)| *id != action_id);
         queue_ack(&shared, &conn, result);
     });
 }

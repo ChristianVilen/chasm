@@ -140,7 +140,7 @@ pub(crate) fn fetch(
             "chasmd was too busy to read the changes in time".into(),
         ));
     }
-    let tools = crate::worktree::tools().map_err(internal)?;
+    let tools = crate::worktree::tools(shared).map_err(internal)?;
     match what {
         FetchReq::Changes {
             worktree,
@@ -336,7 +336,7 @@ pub(crate) fn files_moved(
 ) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
     let wait = || {
-        let tools = crate::worktree::tools().map_err(internal)?;
+        let tools = crate::worktree::tools(shared).map_err(internal)?;
         let (catalog, at) = checkout(shared, worktree, deadline())?;
         let top = &catalog.worktrees[at].path;
         let moved = (shared.watches)
@@ -451,7 +451,7 @@ fn ends_in(
                 let reference = crate::checkpoints::reference(&session, action);
                 let loaded =
                     chasm_worktree::checkpoint::load_by(tools, top, &reference, Some(deadline));
-                match loaded.map_err(internal)? {
+                match loaded.map_err(|e| internal(e.into()))? {
                     Some(checkpoint) => Ok(Ok(checkpoint.work_tree)),
                     None => reason("it was deleted".to_owned()),
                 }

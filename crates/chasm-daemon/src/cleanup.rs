@@ -268,7 +268,7 @@ pub(crate) fn candidates(shared: &Shared, project: Option<&ProjectId>) -> FetchB
         Some(id) => vec![id.clone()],
         None => shared
             .with_db(|db| {
-                let active = crate::profile::active(db, &crate::profile::current_config())?;
+                let active = crate::profile::active(db, &shared.settings.config())?;
                 shown_projects(db, &active)
             })
             .unwrap_or_else(|e| {
@@ -301,7 +301,7 @@ fn shown_projects(db: &rusqlite::Connection, active: &str) -> rusqlite::Result<V
 
 fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, String> {
     let project = crate::worktree::project_of(shared, id)?.ok_or("the project is gone")?;
-    let tools = crate::worktree::tools()?;
+    let tools = crate::worktree::tools(shared)?;
     let config = shared.settings.config();
     let now = now_ms();
     let worktrees = chasm_catalog::list_worktrees(&tools, &project).map_err(|e| e.to_string())?;
@@ -471,7 +471,7 @@ pub(crate) fn size(
         sizes.generations.get(&project.root).copied().unwrap_or(0)
     };
     let before = generation(shared);
-    let tools = crate::worktree::tools().map_err(internal)?;
+    let tools = crate::worktree::tools(shared).map_err(internal)?;
     let listed =
         chasm_catalog::list_worktrees(&tools, &project).map_err(|e| internal(e.to_string()))?;
     let checkout = |w: &chasm_catalog::Worktree| w.path == key.1 && !w.bare && w.prunable.is_none();

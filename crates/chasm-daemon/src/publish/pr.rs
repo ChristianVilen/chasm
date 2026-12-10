@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -353,6 +354,8 @@ impl Project {
 }
 
 struct Worker {
+    gh_state: Arc<Gh>,
+    settings: Arc<crate::config::Settings>,
     tools: Tools,
     gh: PathBuf,
     db: Connection,
@@ -367,20 +370,17 @@ struct Worker {
 /// signed in to a profile's account on a host, by profile and host. A
 /// lookup it can't answer shows no pull request, and its stored answer
 /// isn't evidence for removing anything meanwhile.
-struct Unavailable {
+#[derive(Default)]
+pub struct Unavailable {
     missing: bool,
     signed_out: Vec<(String, String)>,
 }
 
-static UNAVAILABLE: std::sync::Mutex<Unavailable> = std::sync::Mutex::new(Unavailable {
-    missing: false,
-    signed_out: Vec::new(),
-});
+/// [`Unavailable`], shared by the poller that finds it and what reads it.
+pub type Gh = std::sync::Mutex<Unavailable>;
 
-fn unavailable() -> std::sync::MutexGuard<'static, Unavailable> {
-    UNAVAILABLE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn unavailable(gh: &Gh) -> std::sync::MutexGuard<'_, Unavailable> {
+    gh.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The profile of `project`, whose accounts `gh` reads its pull requests
@@ -397,9 +397,9 @@ fn account(db: &Connection, project: &ProjectId) -> Option<String> {
 
 /// Whether `gh` can't answer `project`'s lookups on `host`
 /// ([`Unavailable`]).
-fn answers_unavailable(db: &Connection, project: &ProjectId, host: &str) -> bool {
+fn answers_unavailable(gh: &Gh, db: &Connection, project: &ProjectId, host: &str) -> bool {
     let (missing, signed_out) = {
-        let unavailable = unavailable();
+        let unavailable = unavailable(gh);
         (unavailable.missing, unavailable.signed_out.clone())
     };
     missing
@@ -409,7 +409,13 @@ fn answers_unavailable(db: &Connection, project: &ProjectId, host: &str) -> bool
 
 /// Starts the PR thread, which reads and writes `chasm.sqlite` at `db_path`
 /// and takes the messages sent to `rx`.
-pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>, rx: Receiver<PrMsg>) {
+pub fn spawn(
+    db_path: PathBuf,
+    global: Sender<GlobalMsg>,
+    settings: Arc<crate::config::Settings>,
+    gh_state: Arc<Gh>,
+    rx: Receiver<PrMsg>,
+) {
     thread::spawn(move || {
         let db = match crate::db::open(&db_path) {
             Ok(db) => db,
@@ -425,6 +431,8 @@ pub fn spawn(db_path: PathBuf, global: Sender<GlobalMsg>, rx: Receiver<PrMsg>) {
             eprintln!("chasmd: cannot forget old pull requests: {e}");
         }
         let mut worker = Worker {
+            gh_state,
+            settings,
             tools: Tools::inherit(),
             gh: gh_bin(),
             db,
@@ -647,8 +655,9 @@ impl Worker {
             .iter()
             .filter(|(path, _)| which(path))
             .map(|(path, branch)| {
-                let pr = (project.targets.get(path))
-                    .filter(|(_, t)| !answers_unavailable(&self.db, id, &t.lookup.head.host));
+                let pr = (project.targets.get(path)).filter(|(_, t)| {
+                    !answers_unavailable(&self.gh_state, &self.db, id, &t.lookup.head.host)
+                });
                 let pr = pr.and_then(|(_, t)| {
                     self.schedule
                         .known(&(id.clone(), t.lookup.clone()))
@@ -694,7 +703,7 @@ impl Worker {
     /// The account and tools `gh` and git run with for `project`: its
     /// profile's, or without profiles chasmd's own, its tokens included.
     fn tools_of(&self, project: &ProjectId) -> Result<(String, Tools), String> {
-        let config = crate::profile::current_config();
+        let config = self.settings.config();
         let profile = crate::profile::of_project_in(&self.db, &config, project);
         let account = profile.as_ref().map(|p| p.id.clone()).unwrap_or_default();
         let tools = profile.and_then(|profile| match profile.is_configured() {
@@ -750,7 +759,7 @@ impl Worker {
                         self.log(&e.to_string());
                         if matches!(e, GhError::Missing) {
                             self.schedule.pause(now);
-                            if !std::mem::replace(&mut unavailable().missing, true) {
+                            if !std::mem::replace(&mut unavailable(&self.gh_state).missing, true) {
                                 self.publish_all();
                             }
                             return;
@@ -765,7 +774,7 @@ impl Worker {
                             self.schedule
                                 .pause_some(now, |(p, l)| l.head.host == host && ids.contains(p));
                             let first = {
-                                let mut unavailable = unavailable();
+                                let mut unavailable = unavailable(&self.gh_state);
                                 let signed_out = (account.clone(), host);
                                 let first = !unavailable.signed_out.contains(&signed_out);
                                 if first {
@@ -789,7 +798,7 @@ impl Worker {
                 };
                 self.logged = None;
                 let (missing, signed_in) = {
-                    let mut unavailable = unavailable();
+                    let mut unavailable = unavailable(&self.gh_state);
                     let before = unavailable.signed_out.len();
                     unavailable
                         .signed_out
@@ -884,8 +893,13 @@ fn convert(pr: github::PullRequest) -> PullRequest {
 
 /// The pull request last found for `lookup` of `project`, as stored;
 /// none while `gh` can't answer for it.
-pub(crate) fn answer(db: &Connection, project: &ProjectId, lookup: &Lookup) -> Option<PullRequest> {
-    if answers_unavailable(db, project, &lookup.head.host) {
+pub(crate) fn answer(
+    gh: &Gh,
+    db: &Connection,
+    project: &ProjectId,
+    lookup: &Lookup,
+) -> Option<PullRequest> {
+    if answers_unavailable(gh, db, project, &lookup.head.host) {
         return None;
     }
     stored(db, &(project.clone(), lookup.clone()))?.0

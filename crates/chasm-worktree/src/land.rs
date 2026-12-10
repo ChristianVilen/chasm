@@ -600,4 +600,5 @@ fn advance(
         }
     }
     .map(|_| ())
+    .map_err(String::from)
 }

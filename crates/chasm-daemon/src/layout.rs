@@ -343,7 +343,7 @@ type Listed = (ProjectId, PathBuf, ProjectKind);
 /// Index; if `strict`, only a project whose git directory is gone has
 /// none, and failing to list another is an error.
 fn listed(shared: &Shared, strict: bool, profile: Option<&str>) -> Result<Vec<Listed>, String> {
-    let config = crate::profile::current_config();
+    let config = shared.settings.config();
     let db = shared.db();
     let active = match profile {
         Some(profile) => profile.to_owned(),
@@ -362,7 +362,7 @@ fn listed(shared: &Shared, strict: bool, profile: Option<&str>) -> Result<Vec<Li
         })
         .map_err(|e| e.to_string())?;
     drop(db);
-    let tools = crate::worktree::tools()?;
+    let tools = crate::worktree::tools(shared)?;
     let mut listed = Vec::new();
     for (project, root, git_dir, kind) in projects {
         let Some(git_dir) = git_dir else {
@@ -666,8 +666,10 @@ fn done(created: Option<Created>) -> ActResult {
 /// [`prepare`] readied. The runs to start or end once it commits go to
 /// `effects`, the sessions a close discarded to `discarded`. A rejection
 /// may leave rows written: the caller rolls them back.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decide(
     tx: &Connection,
+    config: &chasm_config::Config,
     action: &LayoutAction,
     resolved: Option<&Target>,
     owner: Option<&WorktreeRef>,
@@ -689,7 +691,7 @@ pub(crate) fn decide(
             let Some(worktree) = key(worktree) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
-            select_worktree(tx, worktree, *base_rev)
+            select_worktree(tx, config, worktree, *base_rev)
         }
         LayoutAction::Place {
             target,
@@ -1325,12 +1327,12 @@ fn store(tx: &Connection, layout: &WorktreeLayout, bytes: Option<usize>) -> rusq
 
 fn select_worktree(
     tx: &Connection,
+    config: &chasm_config::Config,
     worktree: WorktreeRef,
     base_rev: Option<LayoutRev>,
 ) -> rusqlite::Result<ActResult> {
     // The active profile's selection, the one the app shows; a project
     // of a profile config.yaml doesn't set can't be selected.
-    let config = crate::profile::current_config();
     let owner: Option<String> = tx
         .query_row(
             "SELECT profile_id FROM projects WHERE project_id = ?1",
@@ -1339,10 +1341,10 @@ fn select_worktree(
         )
         .optional()?
         .flatten();
-    if owner.is_some_and(|id| !crate::ownership::known(&config).contains(&id)) {
+    if owner.is_some_and(|id| !crate::ownership::known(config).contains(&id)) {
         return Ok(rejected(Rejection::NotFound {}));
     }
-    let profile = crate::profile::active(tx, &config)?;
+    let profile = crate::profile::active(tx, config)?;
     let current = selection_of(tx, &profile)?;
     let rev = current.as_ref().map(|s| s.rev);
     if rev != base_rev {
@@ -1501,6 +1503,7 @@ mod tests {
         // Every session belongs to `/w`.
         decide(
             conn,
+            &chasm_config::Config::default(),
             &action,
             None,
             Some(&worktree("/w")),
@@ -1515,6 +1518,7 @@ mod tests {
     fn decided(conn: &Connection, action: &LayoutAction) -> ActResult {
         decide(
             conn,
+            &chasm_config::Config::default(),
             action,
             None,
             None,
@@ -1726,6 +1730,7 @@ mod tests {
             let discarded = &mut Vec::new();
             decide(
                 &conn,
+                &chasm_config::Config::default(),
                 &action,
                 None,
                 Some(&worktree("/w")),

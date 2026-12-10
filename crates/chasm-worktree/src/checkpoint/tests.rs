@@ -239,7 +239,7 @@ fn restore_refuses_to_overwrite_a_file_ignored_since() {
 
     let refused = restore(&tools(), dir, &cp, "refs/chasm/checkpoints/s/undo-1", 2_000);
     assert!(
-        matches!(&refused, Err(Unavailable::Failed { message }) if message.contains("local.env")),
+        matches!(&refused, Err(Unavailable::Failed { message, .. }) if message.contains("local.env")),
         "{refused:?}"
     );
     assert_eq!(read(dir, "local.env").as_deref(), Some("private\n"));
@@ -264,13 +264,13 @@ fn restore_refuses_to_replace_a_directory_holding_ignored_files() {
     // The preview says so before a rewind is asked for.
     let previewed = preview(&tools(), dir, &cp);
     assert!(
-        matches!(&previewed, Err(Unavailable::Failed { message })
+        matches!(&previewed, Err(Unavailable::Failed { message, .. })
             if message.contains("build/local.env")),
         "{previewed:?}"
     );
     let refused = restore(&tools(), dir, &cp, "refs/chasm/checkpoints/s/undo-1", 2_000);
     assert!(
-        matches!(&refused, Err(Unavailable::Failed { message })
+        matches!(&refused, Err(Unavailable::Failed { message, .. })
             if message.contains("build/local.env")),
         "{refused:?}"
     );

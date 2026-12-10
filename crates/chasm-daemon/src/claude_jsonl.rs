@@ -12,6 +12,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use chasm_config::Config;
 use chasm_model::RunSeq;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -83,6 +84,7 @@ pub fn record_linked(
 pub fn capture(
     db: &Connection,
     source: &RunSource,
+    config: &Config,
     session: &str,
     run: RunSeq,
     provider_session: Option<&str>,
@@ -120,8 +122,7 @@ pub fn capture(
     }
     // Where this run's Claude kept it, or, for a run that ended before
     // Claude reported where, an earlier run's.
-    let own =
-        crate::profile::of_session(db, &crate::profile::current_config(), session)?.claude_dir();
+    let own = crate::profile::of_session(db, config, session)?.claude_dir();
     let Some(found) = locate(source, Some(session), sid, &own)
         .map_err(|e| format!("cannot look for the transcript of run {run}: {e}"))?
     else {
@@ -320,7 +321,11 @@ pub(crate) fn locate(
 /// the run ended, or now. A run whose output can't be read is left for
 /// the next time. `db` is taken only while it is read or written, not
 /// while the runs' output is.
-pub(crate) fn record_reports(db: &Mutex<Connection>, source: &RunSource) -> Result<(), String> {
+pub(crate) fn record_reports(
+    db: &Mutex<Connection>,
+    source: &RunSource,
+    settings: &crate::config::Settings,
+) -> Result<(), String> {
     let todo: Vec<(String, String, Option<i64>)> = {
         let db = db.lock().unwrap();
         let mut stmt = db
@@ -363,7 +368,8 @@ pub(crate) fn record_reports(db: &Mutex<Connection>, source: &RunSource) -> Resu
     }
     let mut db = db.lock().unwrap();
     let tx = db.transaction().map_err(|e| e.to_string())?;
-    let profiles = crate::profile::current_config();
+    // As in force now, after the scan above, as when each is recorded.
+    let profiles = settings.config();
     for (session, run, config, at) in found {
         if let Some(config) = &config {
             warn_unlike_profile(&tx, &profiles, &session, &run, config);
@@ -788,7 +794,7 @@ mod tests {
         fs::remove_file(&out).unwrap();
         fs::create_dir(&out).unwrap();
         ended("C", 1);
-        record_reports(&db, &source).unwrap();
+        record_reports(&db, &source, &crate::config::Settings::default()).unwrap();
         let rows = |db: &Connection| -> Vec<(String, String, Option<String>)> {
             db.prepare("SELECT session_id, run_id, config_dir FROM claude_configs ORDER BY 1, 2")
                 .unwrap()
@@ -806,7 +812,7 @@ mod tests {
         assert_eq!(rows(&db.lock().unwrap()), recorded);
         // A running run's report is recorded once it is written.
         run_of(&source, "A", 3, json!({}), &initialized_at("A", 3, &work));
-        record_reports(&db, &source).unwrap();
+        record_reports(&db, &source, &crate::config::Settings::default()).unwrap();
         assert_eq!(rows(&db.lock().unwrap()).len(), 4);
 
         let db = db.lock().unwrap();
@@ -859,7 +865,7 @@ mod tests {
 
         // What it left is copied from there.
         let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
-        capture(&db, &source, "S", RunSeq(1), Some(SID)).unwrap();
+        capture(&db, &source, &Config::default(), "S", RunSeq(1), Some(SID)).unwrap();
         let copy = latest(&db, "S", SID).unwrap().unwrap();
         assert_eq!(copy.source_path, path);
         assert_eq!(
@@ -881,7 +887,7 @@ mod tests {
         );
         // A run that ended before Claude reported where still has its
         // transcript copied, from where an earlier run's Claude kept it.
-        capture(&db, &source, "S", RunSeq(2), Some(SID)).unwrap();
+        capture(&db, &source, &Config::default(), "S", RunSeq(2), Some(SID)).unwrap();
         assert_eq!(latest(&db, "S", SID).unwrap().unwrap().run, "2");
         let named = tmp.path().join("named");
         run(&source, 3, json!({"CLAUDE_CONFIG_DIR": named}), "");
