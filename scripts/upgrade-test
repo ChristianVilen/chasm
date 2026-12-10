@@ -12,7 +12,7 @@ usage() {
 Usage: scripts/upgrade-test [--old REV] [--keep] | --dry-run-cleanup DIR
 
 Builds chasm, chasmd and chasm-shim at REV (default $default_old,
-a commit at chasm-protocol 46) in a temporary git worktree, and at
+the commit before the last chasm-protocol bump) in a temporary git worktree, and at
 this checkout. On a throwaway channel it starts an agent session (fake-claude)
 and a terminal with the old binaries, swaps the new ones into their place in
 one rename, and runs the new \`chasm ctl start\`, which asks the old chasmd to

@@ -478,6 +478,11 @@ pub struct WorktreeInspection {
     /// removed until they are resolved.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicted: Vec<String>,
+    /// Populated submodules with changes or untracked files of their own,
+    /// which a snapshot can't keep, as it records only the commit each is
+    /// at: it isn't removed until they are committed or discarded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub submodules: Vec<String>,
     /// Commits on HEAD that no remote-tracking branch, tag or other local
     /// branch has, newest first; at most a few, of `unpushed_count`. With
     /// a branch, only deleting it loses them.
@@ -506,7 +511,7 @@ pub struct WorktreeInspection {
     #[serde(default, skip_serializing_if = "is_false")]
     pub processes_incomplete: bool,
     /// Opaque; passed back in `RemoveWorktree`. None while it has merge
-    /// conflicts.
+    /// conflicts or dirty submodules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
     /// What keeps it from being removed, or removed without a look.

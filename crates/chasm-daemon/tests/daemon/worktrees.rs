@@ -1664,6 +1664,77 @@ fn a_locked_worktree_fails_before_its_terminals_are_closed() {
     assert!(wt.exists());
 }
 
+/// A submodule's own changes, which a snapshot can't keep, are shown and
+/// stop the removal before anything in it is stopped.
+#[test]
+fn a_dirty_submodule_stops_the_removal_before_its_terminals_are_closed() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let lib = fx.dir.join("lib");
+    fs::create_dir(&lib).unwrap();
+    git(&lib, &["init", "-q", "-b", "main"]);
+    fs::write(lib.join("lib.txt"), "v1\n").unwrap();
+    git(&lib, &["add", "-A"]);
+    git(&lib, &["commit", "-q", "-m", "lib"]);
+    let file = ["-c", "protocol.file.allow=always"];
+    let url = lib.to_string_lossy().into_owned();
+    git(
+        &fx.root,
+        &[&file[..], &["submodule", "add", "-q", &url, "lib"]].concat(),
+    );
+    git(&fx.root, &["commit", "-q", "-m", "add lib"]);
+    created(&app.act(fx.create("submod", false)));
+    let wt = fx.path("submod");
+    git(
+        &wt,
+        &[&file[..], &["submodule", "update", "-q", "--init"]].concat(),
+    );
+    let worktree = fx.worktree("submod");
+    let terminal = match app.act(Action::CreateShell {
+        worktree: worktree.clone(),
+    }) {
+        ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } => terminal,
+        other => panic!("{other:?}"),
+    };
+    let clean = inspect(&mut app, worktree.clone());
+    fs::write(wt.join("lib/lib.txt"), "mine\n").unwrap();
+    let shown = inspect(&mut app, worktree.clone());
+    assert_eq!(shown.submodules, ["lib"]);
+    assert_eq!(shown.token, None);
+    // A token from before the submodule changed shows it changed.
+    let (changes, now) = changed(app.act(Action::RemoveWorktree {
+        worktree,
+        token: clean.token.unwrap(),
+        delete_branch: false,
+        policy: RemovalPolicy::Manual {
+            allow_processes: true,
+        },
+    }));
+    assert_eq!(
+        changes,
+        ["submodule lib has changes a snapshot can't keep; commit or discard them first"]
+    );
+    assert_eq!(now.submodules, ["lib"]);
+    let closed: Option<i64> = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT closed_at FROM terminals WHERE terminal_id = ?1",
+            [terminal.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(closed, None, "left open");
+    assert_eq!(
+        fs::read_to_string(wt.join("lib/lib.txt")).unwrap(),
+        "mine\n"
+    );
+}
+
 /// The new worktree's agent runs the harness asked for: one chasmd can't
 /// start is refused before anything is made.
 #[test]

@@ -1852,19 +1852,26 @@ fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
     let sb = Sandbox::new("");
     for (branch, file) in [("edited", "lib.txt"), ("untracked", "new.txt")] {
         let wt = with_submodule(&sb, branch);
+        let clean = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
         fs::write(wt.join("lib").join(file), "mine\n").unwrap();
         let shown = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
         assert_eq!(shown.submodules, ["lib"]);
-        match sb.remove(&wt, shown.token.as_ref().unwrap(), false) {
-            Err(RemoveError::Failed {
-                step: 0,
-                error,
+        assert!(shown.token.is_none(), "a snapshot can't keep it");
+        // A token from before the submodule changed shows it changed.
+        match sb.remove(&wt, clean.token.as_ref().unwrap(), false) {
+            Err(RemoveError::Changed {
+                changes,
+                inspection,
                 snapshot: None,
-            }) => assert!(
-                error.message.contains("submodule lib has changes"),
-                "{}",
-                error.message
-            ),
+            }) => {
+                assert_eq!(
+                    changes,
+                    [
+                        "submodule lib has changes a snapshot can't keep; commit or discard them first"
+                    ]
+                );
+                assert_eq!(inspection.submodules, ["lib"]);
+            }
             other => panic!("{other:?}"),
         }
         assert_eq!(
@@ -1887,7 +1894,10 @@ fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
         Err(RemoveError::Changed {
             changes, snapshot, ..
         }) => {
-            assert_eq!(changes, ["submodule lib has changes a snapshot can't keep"]);
+            assert_eq!(
+                changes,
+                ["submodule lib has changes a snapshot can't keep; commit or discard them first"]
+            );
             assert!(snapshot.is_some());
         }
         other => panic!("{other:?}"),

@@ -50,8 +50,15 @@ pub(super) fn review(
             i.conflicted.join(", ")
         );
     }
+    if !i.submodules.is_empty() {
+        let _ = writeln!(
+            text,
+            "{}",
+            chasm_worktree::remove::submodules_unkept(&i.submodules)
+        );
+    }
     match risky {
-        false if !i.conflicted.is_empty() => {}
+        false if !i.conflicted.is_empty() || !i.submodules.is_empty() => {}
         false => {
             let _ = writeln!(
                 text,

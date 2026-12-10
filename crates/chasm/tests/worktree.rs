@@ -403,3 +403,37 @@ fn remove_stops_for_what_would_be_lost_unless_yes() {
     chasm.ok(&["worktree", "remove", "three"]);
     assert!(!path.exists());
 }
+
+#[test]
+fn remove_refuses_a_dirty_submodule_even_with_yes() {
+    let chasm = Chasm::start("submodule");
+    let lib = chasm.repo.parent().unwrap().join("lib");
+    std::fs::create_dir(&lib).unwrap();
+    chasm.git(&lib, &["init", "-q", "-b", "main"]);
+    chasm.commit(&lib, "lib.txt", "v1\n");
+    let file = ["-c", "protocol.file.allow=always"];
+    let url = lib.to_str().unwrap();
+    chasm.git(
+        &chasm.repo,
+        &[&file[..], &["submodule", "add", "-q", url, "lib"]].concat(),
+    );
+    chasm.git(&chasm.repo, &["commit", "-q", "-m", "add lib"]);
+    let path = chasm.worktree("feat");
+    chasm.git(
+        &path,
+        &[&file[..], &["submodule", "update", "-q", "--init"]].concat(),
+    );
+    std::fs::write(path.join("lib/lib.txt"), "mine\n").unwrap();
+
+    let out = chasm.run(&["worktree", "remove", "feat", "--yes", "--keep-branch"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("submodule lib has changes a snapshot can't keep"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(
+        std::fs::read_to_string(path.join("lib/lib.txt")).unwrap(),
+        "mine\n"
+    );
+}

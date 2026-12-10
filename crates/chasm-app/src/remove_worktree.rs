@@ -543,6 +543,16 @@ impl RemoveWorktree {
                 rows,
             ));
         }
+        if !inspection.submodules.is_empty() {
+            c = c.child(note(
+                &format!(
+                    "Changes in {} can't be kept by a snapshot, so it can't be removed \
+                     until they are committed or discarded.",
+                    inspection.submodules.join(", ")
+                ),
+                style::fail(),
+            ));
+        }
         if let Some(merge) = inspection.merge.as_ref().filter(|m| m.merged_differs())
             && let Some(pr) = &merge.pr
         {
@@ -551,8 +561,10 @@ impl RemoveWorktree {
                 style::wait(),
             ));
         }
-        // "Nothing to lose" isn't said of a checkout with conflicts.
-        if inspection.conflicted.is_empty() || risky(inspection, self.delete_branch) {
+        // "Nothing to lose" isn't said of a checkout with what a snapshot
+        // can't keep.
+        let unkept = !inspection.conflicted.is_empty() || !inspection.submodules.is_empty();
+        if !unkept || risky(inspection, self.delete_branch) {
             c = c.child(loss(inspection, self.delete_branch));
         }
         if !running.is_empty() {

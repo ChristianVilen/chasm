@@ -53,6 +53,12 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
     if let Some(why) = inspection.locked.as_ref().filter(|_| !inspection.unlocks()) {
         bail!("git has {name} locked, so it isn't removed: {why}");
     }
+    if !inspection.submodules.is_empty() {
+        bail!(
+            "{name} isn't removed: {}",
+            chasm_worktree::remove::submodules_unkept(&inspection.submodules)
+        );
+    }
     let Some(token) = inspection.token.clone() else {
         bail!(
             "{name} has merge conflicts ({}), which a snapshot can't keep; resolve them first",

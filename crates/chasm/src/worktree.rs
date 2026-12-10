@@ -560,6 +560,11 @@ fn remove_merged(
         Some(other) => bail!(crate::unexpected("fetch result", other)),
         None => return Ok(false),
     };
+    if !inspection.submodules.is_empty() {
+        let why = chasm_worktree::remove::submodules_unkept(&inspection.submodules);
+        eprintln!("chasm: merged, but not removed; {why}");
+        return Ok(false);
+    }
     let Some(token) = inspection.token else {
         eprintln!("chasm: merged, but not removed; resolve its merge conflicts first");
         return Ok(false);
@@ -880,6 +885,11 @@ pub fn run(paths: &ChannelPaths, command: Worktree) -> Result<bool> {
                 None => return Ok(false),
             };
             eprintln!("{}", serde_json::to_string_pretty(&inspection)?);
+            if !inspection.submodules.is_empty() {
+                let why = chasm_worktree::remove::submodules_unkept(&inspection.submodules);
+                eprintln!("chasm: not removed; {why}");
+                return Ok(false);
+            }
             let Some(token) = inspection.token else {
                 eprintln!("chasm: not removed; resolve its merge conflicts first");
                 return Ok(false);

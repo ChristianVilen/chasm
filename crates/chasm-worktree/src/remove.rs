@@ -292,7 +292,7 @@ impl RemovePlan {
                         .map_err(|e| failed(StepError::failed(e), &None))?;
                     let mut changes = match &now.token {
                         Some(now) => token.changes(now),
-                        None => vec![CONFLICTED.to_owned()],
+                        None => unkept(&now.submodules),
                     };
                     if self.complete_scan && !now.processes_complete {
                         changes.push(SCAN_INCOMPLETE.to_owned());
@@ -315,15 +315,6 @@ impl RemovePlan {
                         };
                         return Err(failed(
                             StepError::failed(format!("it is locked{why}; unlock it first")),
-                            &None,
-                        ));
-                    }
-                    if !now.submodules.is_empty() {
-                        return Err(failed(
-                            StepError::failed(format!(
-                                "{}; commit or discard them first",
-                                submodules_unkept(&now.submodules)
-                            )),
                             &None,
                         ));
                     }
@@ -360,7 +351,7 @@ impl RemovePlan {
                         .map_err(|e| failed(StepError::failed(e), &snapshot))?;
                     let Some(now_token) = now.token.clone() else {
                         return Err(RemoveError::Changed {
-                            changes: vec![CONFLICTED.to_owned()],
+                            changes: unkept(&now.submodules),
                             inspection: Box::new(now),
                             snapshot: snapshot.map(Box::new),
                         });
@@ -373,9 +364,6 @@ impl RemovePlan {
                         changes.push("it was locked".to_owned());
                     }
                     unlock = now.unlocks();
-                    if !now.submodules.is_empty() {
-                        changes.push(submodules_unkept(&now.submodules));
-                    }
                     if now_token.head != kept.head
                         || now.branch != inspection.as_ref().and_then(|i| i.branch.clone())
                     {
@@ -574,16 +562,25 @@ pub fn unlock(tools: &Tools, project: &Project, path: &Path) -> Result<(), Strin
     .map(drop)
 }
 
-/// Why the `paths` of dirty submodules stop a removal.
-fn submodules_unkept(paths: &[String]) -> String {
+/// Why the `paths` of dirty submodules stop a removal, with what to do.
+pub fn submodules_unkept(paths: &[String]) -> String {
     let (noun, verb) = match paths.len() {
         1 => ("submodule", "has"),
         _ => ("submodules", "have"),
     };
     format!(
-        "{noun} {} {verb} changes a snapshot can't keep",
+        "{noun} {} {verb} changes a snapshot can't keep; commit or discard them first",
         paths.join(", ")
     )
+}
+
+/// What keeps an inspection with dirty `submodules` from having a token,
+/// as changes: those submodules, else merge conflicts.
+pub fn unkept(submodules: &[String]) -> Vec<String> {
+    match submodules.is_empty() {
+        true => vec![CONFLICTED.to_owned()],
+        false => vec![submodules_unkept(submodules)],
+    }
 }
 
 fn regex_escape(text: &str) -> String {

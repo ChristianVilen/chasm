@@ -60,8 +60,8 @@ pub struct Inspection {
     pub processes: Vec<Process>,
     /// Whether every process could be read.
     pub processes_complete: bool,
-    /// What to remove it by; none while it has merge conflicts, which a
-    /// snapshot can't keep.
+    /// What to remove it by; none while it has merge conflicts or dirty
+    /// submodules, which a snapshot can't keep.
     pub token: Option<Token>,
 }
 
@@ -185,7 +185,7 @@ pub fn inspect(tools: &Tools, project: &Project, path: &Path) -> Result<Inspecti
     };
     // Hashed before the process scan, so a process that starts working
     // in it meanwhile is found.
-    let trees = match status.conflicted.is_empty() {
+    let trees = match status.conflicted.is_empty() && status.submodules.is_empty() {
         true if interrupted => {
             let scratch = crate::checkpoint::Scratch::new(tools, &path)?;
             let over = scratch.trees_over_head(tools)?;
