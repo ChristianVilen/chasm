@@ -2012,6 +2012,7 @@ pub(crate) mod tests {
                     resume_at: None,
                 },
             },
+            text_total: None,
         }
     }
 
@@ -3112,6 +3113,7 @@ pub(crate) mod tests {
                     source: None,
                 },
             },
+            text_total: None,
         };
         {
             use chasm_client::Event;

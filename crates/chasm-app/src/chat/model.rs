@@ -764,6 +764,7 @@ mod tests {
                 at_ms: 0,
                 body,
             },
+            text_total: None,
         }
     }
 

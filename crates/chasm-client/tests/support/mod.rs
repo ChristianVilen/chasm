@@ -392,6 +392,7 @@ impl Publisher {
                 at_ms: 0,
                 body,
             },
+            text_total: None,
         };
         self.timeline.insert(pos, row);
         vec![Change::Row(pos), Change::Len]

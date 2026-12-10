@@ -49,6 +49,12 @@ const PAGE_ROWS: usize = 200;
 const MAX_TAIL: u32 = 2000;
 /// Bytes of one `ItemContent` chunk at most.
 const CHUNK_BYTES: u32 = 1 << 20;
+/// Bytes of one item's text a published row carries at most; the rest of a
+/// longer text is read by `ItemContent`.
+const ROW_TEXT_BYTES: usize = 256 << 10;
+/// Bytes a row's encoding takes beside its item, counted against a window's
+/// budget: the position, revision and the envelope around them.
+const ROW_ENVELOPE: usize = 256;
 /// Tool outputs kept read, for their next chunks, at most; and their bytes
 /// at most, though the newest is kept whatever its size until its last
 /// chunk is read.
@@ -93,16 +99,16 @@ impl Items<'_> {
         cache::item(self.cache(), self.session, id.as_str())
     }
 
-    /// The newest `limit` items of `scope` before `before`, oldest first, at
-    /// most `max_bytes` of them (but at least one), and whether older ones
-    /// exist.
+    /// The newest `limit` items of `scope` before `before`, oldest first, as
+    /// published (see [`clip`]), at most `max_bytes` of their encoded rows
+    /// (but at least one), and whether older ones exist.
     fn window(
         &self,
         scope: &ScopeId,
         before: Option<ItemSeq>,
         limit: usize,
         max_bytes: usize,
-    ) -> Result<(Vec<(ItemSeq, Item)>, bool), String> {
+    ) -> Result<(Vec<Clipped>, bool), String> {
         // One more than asked tells whether there are older ones. The newest
         // `limit + 1` of the cache's and the newer items together are the
         // scope's newest, as every newer item is in the merge.
@@ -122,16 +128,44 @@ impl Items<'_> {
             let Some((seq, item)) = merged.pop_last() else {
                 break;
             };
-            bytes += serde_json::to_vec(&item).map_or(0, |v| v.len());
+            let (item, text_total) = clip(item);
+            bytes += ROW_ENVELOPE + serde_json::to_vec(&item).map_or(0, |v| v.len());
             if bytes > max_bytes && !rows.is_empty() {
                 break;
             }
-            rows.push((seq, item));
+            rows.push((seq, item, text_total));
         }
         let more = total > rows.len();
         rows.reverse();
         Ok((rows, more))
     }
+}
+
+/// A published item and its seq, and the length of its whole text if that
+/// is cut short.
+type Clipped = (ItemSeq, Item, Option<u64>);
+
+/// `item` as published: a text over [`ROW_TEXT_BYTES`] is cut to a preview,
+/// and its whole length returned.
+fn clip(mut item: Item) -> (Item, Option<u64>) {
+    let text = match &mut item.body {
+        ItemBody::AssistantText { text, .. }
+        | ItemBody::Reasoning { text }
+        | ItemBody::UserMessage { text, .. }
+        | ItemBody::SkillInstructions { text } => text,
+        ItemBody::Plan { markdown } => markdown,
+        _ => return (item, None),
+    };
+    let total = text.len();
+    if total <= ROW_TEXT_BYTES {
+        return (item, None);
+    }
+    let mut end = ROW_TEXT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    (item, Some(total as u64))
 }
 
 /// Items per scope, by [`cache::scope_key`], and the seq the next new item
@@ -270,11 +304,12 @@ impl SessionPub {
         }
     }
 
-    fn row(&self, seq: ItemSeq, item: Item) -> TimelineRow {
+    fn row(&self, (seq, item, text_total): Clipped) -> TimelineRow {
         TimelineRow {
             pos: TimelinePos(seq.0),
             rev: self.rev(&item.id),
             item,
+            text_total,
         }
     }
 
@@ -324,12 +359,9 @@ impl SessionPub {
             (len.unwrap_or(0), counts.next)
         };
         let (rows, more) = items.window(scope, None, tail as usize, SNAPSHOT_BYTES)?;
-        let older = more.then(|| self.cursor(rows.first().map_or(next, |(seq, _)| *seq)));
+        let older = more.then(|| self.cursor(rows.first().map_or(next, |(seq, ..)| *seq)));
         Ok(TopicSnapshot::Timeline {
-            rows: rows
-                .into_iter()
-                .map(|(seq, item)| self.row(seq, item))
-                .collect(),
+            rows: rows.into_iter().map(|clipped| self.row(clipped)).collect(),
             len,
             older,
         })
@@ -506,11 +538,8 @@ impl SessionPub {
                 return;
             }
         };
-        let older = more.then(|| self.cursor(rows.first().map_or(before, |(seq, _)| *seq)));
-        let rows = rows
-            .into_iter()
-            .map(|(seq, item)| self.row(seq, item))
-            .collect();
+        let older = more.then(|| self.cursor(rows.first().map_or(before, |(seq, ..)| *seq)));
+        let rows = rows.into_iter().map(|clipped| self.row(clipped)).collect();
         let s = &mut self.subs[ix];
         if s.conn.push_page(sub, rows, older) {
             s.kind = SubKind::Timeline { scope, older };
@@ -635,10 +664,12 @@ impl SessionPub {
             for (change, rev) in changes.iter().zip(&revs) {
                 match change {
                     ItemChange::Upsert { seq, item } if item.scope == *scope && *seq >= low => {
+                        let (item, text_total) = clip(item.clone());
                         ops.push(Op::Upsert(Box::new(Row::Item(TimelineRow {
                             pos: TimelinePos(seq.0),
                             rev: *rev,
-                            item: item.clone(),
+                            item,
+                            text_total,
                         }))));
                     }
                     ItemChange::Append {
@@ -649,12 +680,25 @@ impl SessionPub {
                     } if item_scope == scope
                         && items.newer(id).is_some_and(|(seq, _)| seq >= low) =>
                     {
-                        ops.push(Op::Append {
-                            id: id.clone(),
-                            rev: *rev,
-                            base_len: *base_len as u32,
-                            text: text.clone(),
-                        });
+                        if base_len + text.len() <= ROW_TEXT_BYTES {
+                            ops.push(Op::Append {
+                                id: id.clone(),
+                                rev: *rev,
+                                base_len: *base_len as u32,
+                                text: text.clone(),
+                            });
+                        } else if *base_len <= ROW_TEXT_BYTES {
+                            // The text just outgrew its preview: the row
+                            // is sent again, cut. Later appends aren't.
+                            let (seq, item) = items.newer(id).expect("checked above");
+                            let (item, text_total) = clip(item.clone());
+                            ops.push(Op::Upsert(Box::new(Row::Item(TimelineRow {
+                                pos: TimelinePos(seq.0),
+                                rev: *rev,
+                                item,
+                                text_total,
+                            }))));
+                        }
                     }
                     _ => {}
                 }
@@ -899,9 +943,7 @@ impl SessionPub {
         } else {
             let limit = tail.min(MAX_TAIL) as usize;
             let (rows, _) = items.window(&ScopeId::Main {}, None, limit, SNAPSHOT_BYTES)?;
-            rows.into_iter()
-                .map(|(seq, item)| self.row(seq, item))
-                .collect()
+            rows.into_iter().map(|clipped| self.row(clipped)).collect()
         };
         Ok(FetchBody::Peek {
             rows,
@@ -1084,6 +1126,196 @@ mod tests {
             FetchBody::ItemContent { text, offset, .. } => (text, offset),
             other => panic!("{other:?}"),
         }
+    }
+
+    fn reply(id: &str, text: String, status: chasm_model::ItemStatus) -> Item {
+        Item {
+            id: ItemId::user(id),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status,
+            at_ms: 0,
+            body: ItemBody::AssistantText {
+                text,
+                resume_at: None,
+            },
+        }
+    }
+
+    /// A reply far over the frame cap is published as a preview that
+    /// carries its length, and the snapshot encodes into one frame.
+    #[test]
+    fn an_oversized_reply_is_published_as_a_preview() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        use chasm_protocol::queue::Limits;
+        use chasm_protocol::wire;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(cache::CACHE_FILE);
+        let _cache = cache::open(&path, "1").unwrap();
+        let reader = cache::open_reader(&path).unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let whole = "é".repeat(10 << 20);
+        let big = reply("big", whole.clone(), chasm_model::ItemStatus::Complete);
+        let items = Items {
+            cache: &reader,
+            session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+            newer: vec![(ItemSeq(0), &big)],
+        };
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut peer = BufReader::new(peer);
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let writer = conn.clone();
+        std::thread::spawn(move || writer.run_writer());
+
+        let mut publish = SessionPub::new(session, 1);
+        let topic = Topic::Timeline {
+            session,
+            scope: ScopeId::Main {},
+            tail: 10,
+        };
+        publish.subscribe(
+            conn.clone(),
+            SubId(0),
+            topic,
+            &items,
+            &LiveState::default(),
+            &db,
+        );
+        let Some(ServerMsg::Snapshot {
+            body: TopicSnapshot::Timeline { rows, .. },
+            ..
+        }) = wire::read::<ServerMsg>(&mut peer).unwrap()
+        else {
+            panic!("no timeline snapshot")
+        };
+        let [row] = rows.as_slice() else {
+            panic!("{} rows", rows.len())
+        };
+        assert_eq!(row.text_total, Some(whole.len() as u64));
+        let ItemBody::AssistantText { text, .. } = &row.item.body else {
+            panic!("{:?}", row.item.body)
+        };
+        assert!(text.len() <= ROW_TEXT_BYTES && whole.starts_with(text.as_str()));
+
+        // The frame the writer sends fits the cap.
+        let msg = ServerMsg::Snapshot {
+            sub: SubId(0),
+            seq: 0,
+            body: TopicSnapshot::Timeline {
+                rows,
+                len: 1,
+                older: None,
+            },
+        };
+        assert!(serde_json::to_vec(&msg).unwrap().len() < (1 << 20));
+    }
+
+    /// Streaming text is appended until it outgrows its preview; the row
+    /// is then sent again, cut, and later appends aren't sent.
+    #[test]
+    fn a_reply_streaming_past_its_preview_is_sent_cut_once() {
+        use std::io::BufReader;
+        use std::os::unix::net::UnixStream;
+        use std::time::Duration;
+
+        use chasm_model::ItemStatus;
+        use chasm_protocol::queue::Limits;
+        use chasm_protocol::wire;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(cache::CACHE_FILE);
+        let _cache = cache::open(&path, "1").unwrap();
+        let reader = cache::open_reader(&path).unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let session: SessionId = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let start = reply("r", "a".repeat(ROW_TEXT_BYTES - 10), ItemStatus::Streaming);
+        let first = Items {
+            cache: &reader,
+            session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+            newer: vec![(ItemSeq(0), &start)],
+        };
+        let (stream, peer) = UnixStream::pair().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut peer = BufReader::new(peer);
+        let conn = Arc::new(Conn::new(stream, Limits::default()));
+        let writer = conn.clone();
+        std::thread::spawn(move || writer.run_writer());
+        let mut publish = SessionPub::new(session, 1);
+        let topic = Topic::Timeline {
+            session,
+            scope: ScopeId::Main {},
+            tail: 10,
+        };
+        publish.subscribe(conn, SubId(0), topic, &first, &LiveState::default(), &db);
+        let Some(ServerMsg::Snapshot { .. }) = wire::read::<ServerMsg>(&mut peer).unwrap() else {
+            panic!("no snapshot")
+        };
+
+        let mut len = ROW_TEXT_BYTES - 10;
+        let mut text = "a".repeat(len);
+        let mut step = |publish: &mut SessionPub, add: &str| {
+            let append = ItemChange::Append {
+                id: start.id.clone(),
+                scope: ScopeId::Main {},
+                base_len: len,
+                text: add.to_owned(),
+            };
+            len += add.len();
+            text.push_str(add);
+            let now = reply("r", text.clone(), ItemStatus::Streaming);
+            let items = Items {
+                cache: &reader,
+                session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+                newer: vec![(ItemSeq(0), &now)],
+            };
+            publish.changes(&[append], &items);
+        };
+        let ops = |peer: &mut BufReader<UnixStream>| match wire::read::<ServerMsg>(peer).unwrap() {
+            Some(ServerMsg::Delta { ops, .. }) => ops,
+            other => panic!("{other:?}"),
+        };
+        // Within the preview: appended.
+        step(&mut publish, "bbb");
+        assert!(matches!(ops(&mut peer).as_slice(), [Op::Append { .. }]));
+        // Past it: the row, cut.
+        step(&mut publish, &"c".repeat(100));
+        let got = ops(&mut peer);
+        let [Op::Upsert(row)] = got.as_slice() else {
+            panic!("{got:?}")
+        };
+        let Row::Item(row) = row.as_ref() else {
+            panic!("{row:?}")
+        };
+        assert_eq!(row.text_total, Some(ROW_TEXT_BYTES as u64 + 93));
+        // Later: nothing for the text, so the next delta is the marker's.
+        step(&mut publish, "dddd");
+        step(&mut publish, "eeee");
+        let marker = reply("marker", "m".into(), ItemStatus::Complete);
+        let after = Items {
+            cache: &reader,
+            session: "01M91M5TCT9HJRT52DHQ2HS1QE",
+            newer: vec![(ItemSeq(1), &marker)],
+        };
+        publish.changes(
+            &[ItemChange::Upsert {
+                seq: ItemSeq(1),
+                item: marker.clone(),
+            }],
+            &after,
+        );
+        let got = ops(&mut peer);
+        assert!(
+            matches!(got.as_slice(), [Op::Upsert(r), Op::Len { .. }]
+                if matches!(r.as_ref(), Row::Item(r) if r.item.id == marker.id)),
+            "{got:?}"
+        );
     }
 
     /// A live subscription opened in the same actor turn as a state change

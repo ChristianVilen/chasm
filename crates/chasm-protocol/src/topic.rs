@@ -227,6 +227,13 @@ pub struct TimelineRow {
     pub pos: TimelinePos,
     pub rev: ItemRev,
     pub item: Item,
+    /// The length in UTF-8 bytes of the item's whole text, when its text
+    /// (an assistant reply, reasoning, a prompt, a plan) is cut short to a
+    /// preview; [`FetchReq::ItemContent`](crate::FetchReq::ItemContent)
+    /// reads the whole. No [`Op::Append`] follows a cut text: the row is
+    /// sent again if its preview changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_total: Option<u64>,
 }
 
 /// An item's place in its scope: increasing in timeline order, fixed for the

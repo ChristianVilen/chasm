@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use chasm_model::{ItemId, SpoolPos};
+use chasm_model::{ItemId, RunSeq, SpoolFile, SpoolPos};
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq};
 use std::time::Duration;
 
@@ -13,6 +13,18 @@ use super::ChatView;
 
 /// The most bytes asked of chasmd at once.
 pub(super) const CHUNK: u32 = 256 * 1024;
+
+/// The key for reading the whole text of an item whose row carries only a
+/// preview of it, `total` bytes long. It names no spool line; a text that
+/// grew has another key, so it is read again.
+pub(super) fn whole_text(total: u64) -> SpoolPos {
+    SpoolPos {
+        run: RunSeq(0),
+        file: SpoolFile::Out,
+        offset: 0,
+        len: total,
+    }
+}
 
 /// What reading an item's output needs next.
 #[derive(Debug, PartialEq)]

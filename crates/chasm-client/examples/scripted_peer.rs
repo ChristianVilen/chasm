@@ -70,6 +70,7 @@ fn row(epoch: u64, pos: u64, text: &str) -> TimelineRow {
                 resume_at: None,
             },
         },
+        text_total: None,
     }
 }
 

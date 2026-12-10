@@ -937,6 +937,7 @@ pub(super) mod tests {
                     source: None,
                 },
             },
+            text_total: None,
         }
     }
 

@@ -232,7 +232,10 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                self.text_part(item, text, 0, ix, &me, cx)
+                match row.text_total {
+                    None => self.text_part(item, text, 0, ix, &me, cx),
+                    Some(total) => self.clipped_text(item, text, total, ix, &me, cx),
+                }
             }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
@@ -1333,6 +1336,61 @@ impl ChatView {
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
     /// caret, or the note on a reply cut off, under it, or the reply's
     /// actions (`.macts`), shown on hover.
+    /// A reply of which the row carries the start, `total` bytes long
+    /// whole: the start with a button that reads the rest, then all of it.
+    fn clipped_text(
+        &mut self,
+        item: &Item,
+        preview: &str,
+        total: u64,
+        ix: usize,
+        me: &WeakEntity<ChatView>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let whole = super::output::whole_text(total);
+        let read = self.outputs.get(&item.id, &whole);
+        if let Some(super::output::Output::Loaded(full)) = read {
+            let full = full.to_owned();
+            return self.text_part(item, &full, 0, ix, me, cx);
+        }
+        let (loading, failed) = (
+            matches!(read, Some(super::output::Output::Loading)),
+            matches!(read, Some(super::output::Output::Failed)),
+        );
+        let part = self.text_part(item, preview, 0, ix, me, cx);
+        let ask = |label: &'static str| {
+            let (id, whole) = (item.id.clone(), whole.clone());
+            div()
+                .id("load-text")
+                .px(style::r(7.))
+                .rounded(style::radius::R5)
+                .text_color(style::muted())
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.load_output(id.clone(), whole.clone(), cx)
+                }))
+                .child(label)
+        };
+        let note = div()
+            .flex()
+            .items_center()
+            .gap(style::space::S5)
+            .py(style::space::S5)
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint());
+        let note = match (loading, failed) {
+            (true, _) => note.child("Loading the rest of the reply…"),
+            (_, true) => note
+                .child("Couldn't load the rest of the reply")
+                .child(ask("Try again")),
+            _ => note
+                .child("Later text not shown")
+                .child(ask("Show the rest")),
+        };
+        div().child(part).child(note).into_any_element()
+    }
+
     fn text_part(
         &mut self,
         item: &Item,
@@ -4203,6 +4261,7 @@ mod tests {
                     live_tail: None,
                 },
             },
+            text_total: None,
         }
     }
 

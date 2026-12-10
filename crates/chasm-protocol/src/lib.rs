@@ -16,7 +16,8 @@
 //!   is no resume.
 //! - Every published row is bounded in size: previews stand in for large
 //!   content, which [`FetchReq::ItemContent`] reads in chunks, so a snapshot
-//!   stays far below the frame cap.
+//!   stays far below the frame cap. A text too long to publish whole is cut,
+//!   and its row says how long it is ([`TimelineRow::text_total`]).
 //! - Timeline rows carry an [`ItemRev`] and a [`TimelinePos`]. The position
 //!   orders rows and never changes while the epoch holds, except that a
 //!   rewind projects the session's timeline again and resets its

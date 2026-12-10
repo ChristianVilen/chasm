@@ -702,6 +702,7 @@ mod tests {
                     resume_at: None,
                 },
             },
+            text_total: None,
         })
     }
 

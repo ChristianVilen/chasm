@@ -33,6 +33,7 @@ fn row(pos: u64) -> TimelineRow {
                 resume_at: None,
             },
         },
+        text_total: None,
     }
 }
 
