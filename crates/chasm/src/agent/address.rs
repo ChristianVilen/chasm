@@ -388,6 +388,8 @@ mod tests {
             locked: false,
             prunable: false,
             diff: None,
+            uncommitted: None,
+            commits: 0,
             pr: None,
         })
     }

@@ -36,7 +36,7 @@ use chasm_catalog::{Catalog, Tools, Worktree};
 use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::global::GlobalMsg;
+use super::global::{GlobalMsg, WorktreeDiffs};
 
 /// Time for reading one worktree's diff stat.
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
@@ -315,13 +315,18 @@ fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, u6
                 .zip(stats)
                 .filter(|(w, _)| !w.bare)
                 .map(|(w, stat)| {
-                    let stat = stat.map(|s| DiffStat {
+                    let stat3 = |s: chasm_catalog::DiffStat| DiffStat {
                         files: s.files,
                         added: s.added,
                         deleted: s.deleted,
-                    });
-                    let base = chasm_worktree::land::base(&tools, &catalog.project, w);
-                    (w.path.to_string_lossy().into_owned(), stat, base)
+                    };
+                    WorktreeDiffs {
+                        path: w.path.to_string_lossy().into_owned(),
+                        diff: stat.map(|s| stat3(s.branch)),
+                        uncommitted: stat.map(|s| stat3(s.uncommitted)),
+                        commits: stat.map_or(0, |s| s.commits),
+                        base: chasm_worktree::land::base(&tools, &catalog.project, w),
+                    }
                 })
                 .collect();
             let msg = GlobalMsg::Diffs {
@@ -456,6 +461,8 @@ fn registered(
             locked: w.locked.is_some(),
             prunable: w.prunable.is_some(),
             diff: None,
+            uncommitted: None,
+            commits: 0,
             pr: None,
         })
         .collect();
@@ -529,6 +536,8 @@ fn folder_worktree(row: &ProjectRow) -> WorktreeRow {
         locked: false,
         prunable: false,
         diff: None,
+        uncommitted: None,
+        commits: 0,
         pr: None,
     }
 }

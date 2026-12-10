@@ -11,6 +11,7 @@ mod lines;
 pub mod menu;
 pub mod model;
 pub mod peek;
+pub(crate) mod stats;
 pub mod traversal;
 pub mod worktree_hover;
 
@@ -65,6 +66,9 @@ pub enum SidebarEvent {
     Select(Selection),
     /// A worktree's line: its last tab.
     SelectWorktree(WorktreeRef),
+    /// A diff stat of a worktree's line: its changes panel at the scope
+    /// the stat counts.
+    OpenChanges(WorktreeRef, chasm_protocol::ChangeScope),
     /// A quiet worktree's line: a shell in it, as it has no tab.
     OpenQuiet(WorktreeRef),
     NewShell(WorktreeRef),
@@ -941,27 +945,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         _ if on => style::text(),
         _ => style::text2(),
     };
-    let diff = group.diff.filter(|d| d.files > 0).map(|d| {
-        let stat = |text: String, color| {
-            div()
-                .flex_none()
-                .text_color(color)
-                .child(SharedString::from(text))
-        };
-        let row = div()
-            .flex_none()
-            .flex()
-            .gap(style::r(6.))
-            .ty(style::ty::CAPTION.mono());
-        if d.added == 0 && d.deleted == 0 {
-            // Binary or mode changes only.
-            let files = if d.files == 1 { "file" } else { "files" };
-            row.child(stat(format!("{} {files}", d.files), style::muted()))
-        } else {
-            row.child(stat(format!("+{}", d.added), style::run()))
-                .child(stat(format!("−{}", d.deleted), style::fail()))
-        }
-    });
+    let diff = stats::view(group, worktree, cx);
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();

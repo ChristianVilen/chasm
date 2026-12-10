@@ -159,6 +159,11 @@ After the prefix, `⌃X` runs `remove-worktree`, `⌃M` runs
 `merge-and-remove-worktree`, `⌃W` runs `clean-up-worktrees` and `⌃E` runs
 `maximise-changes`.
 
+In the changes panel, `⇥` switches between the Uncommitted and Branch scopes. The
+Branch scope counts uncommitted work too, as the dimmed stat on a worktree's
+line does; a click on either stat there opens its scope. The panel starts on
+Uncommitted, or on Branch when nothing is uncommitted.
+
 `merge-worktree` merges the selected worktree's branch into its base and keeps
 the worktree. `merge-and-remove-worktree` opens the Remove worktree sheet
 instead: `↵` merges the branch, then removes the worktree and deletes the

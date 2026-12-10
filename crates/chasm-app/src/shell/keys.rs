@@ -781,6 +781,29 @@ impl Shell {
         window.focus(&view.focus_handle(cx), cx);
     }
 
+    /// Shows the changes panel on `worktree`'s `scope`, and gives it the
+    /// keys.
+    pub(super) fn open_changes_at(
+        &mut self,
+        worktree: WorktreeRef,
+        scope: chasm_protocol::ChangeScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_history(cx);
+        // The panel follows the selection.
+        self.select_worktree(worktree, cx);
+        if !self.changes.as_ref().is_some_and(|c| c.open) {
+            self.toggle_changes(window, cx);
+        }
+        self.aim_changes(cx);
+        let Some(view) = self.shown_changes().cloned() else {
+            return;
+        };
+        view.update(cx, |view, cx| view.show_scope(scope, cx));
+        window.focus(&view.focus_handle(cx), cx);
+    }
+
     /// Hides the changes panel; what's selected takes the keys again.
     pub(super) fn close_changes(&mut self, cx: &mut Context<Self>) {
         if let Some(changes) = &mut self.changes

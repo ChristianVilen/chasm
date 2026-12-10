@@ -252,6 +252,8 @@ mod tests {
                 locked: false,
                 prunable: false,
                 diff: None,
+                uncommitted: None,
+                commits: 0,
                 pr: pr.then(|| PullRequest {
                     number: 7,
                     url: "https://example.com/pr/7".into(),

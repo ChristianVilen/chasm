@@ -3,7 +3,8 @@
 //! one prompt.
 //!
 //! It shows one of three scopes ([`ChangeScope`]): the branch's changes
-//! since its base, the uncommitted ones, or one turn of the agent it
+//! since its base (uncommitted ones included, as the sidebar's dimmed
+//! stat counts them), the uncommitted ones, or one turn of the agent it
 //! sends to, stepped through with ‹ and ›. chasmd lists the files; the
 //! diff shows one of them, or all of them in one scroll under their
 //! headers, the one at the top held above the rows. Rows are drawn as the
@@ -85,12 +86,13 @@ const NARROW: f32 = 400.;
 /// asking failed.
 const WATCH_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
-actions!(changes, [Close, AddComment, CancelComment]);
+actions!(changes, [Close, AddComment, CancelComment, ToggleScope]);
 
 pub fn init(cx: &mut App) {
     let comment = format!("{COMMENT_CONTEXT} > Editor");
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
+        KeyBinding::new("tab", ToggleScope, Some("Changes && !Editor")),
         KeyBinding::new("enter", AddComment, Some(comment.as_str())),
         KeyBinding::new("escape", CancelComment, Some(comment.as_str())),
     ]);
@@ -267,6 +269,9 @@ pub struct ChangesView {
     folder: Option<NoGit>,
     recipient: Option<Recipient>,
     scope: ChangeScope,
+    /// The scope is the default for the worktree, not one picked: it
+    /// falls back to the branch's changes when nothing is uncommitted.
+    scope_default: bool,
     listing: Listing,
     /// The list asked for and not answered yet: one at a time.
     listing_req: Option<(FetchId, FetchReq)>,
@@ -404,7 +409,8 @@ impl ChangesView {
             worktree: None,
             folder: None,
             recipient: None,
-            scope: ChangeScope::Branch {},
+            scope: ChangeScope::Uncommitted {},
+            scope_default: true,
             listing: Listing::Loading,
             listing_req: None,
             listing_dirty: false,
@@ -574,7 +580,8 @@ impl ChangesView {
             self.viewing = None;
         }
         if moved || turn_gone {
-            self.scope = ChangeScope::Branch {};
+            self.scope = ChangeScope::Uncommitted {};
+            self.scope_default = true;
             self.clear();
         }
         cx.notify();
@@ -762,7 +769,23 @@ impl ChangesView {
         cx.notify();
     }
 
+    /// Shows `scope`, as picked: the sidebar's stats open the scope they
+    /// count.
+    pub fn show_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
+        self.set_scope(scope, cx);
+    }
+
+    /// Switches between the uncommitted changes and the branch's.
+    fn toggle_scope(&mut self, cx: &mut Context<Self>) {
+        let next = match self.scope {
+            ChangeScope::Uncommitted {} => ChangeScope::Branch {},
+            _ => ChangeScope::Uncommitted {},
+        };
+        self.set_scope(next, cx);
+    }
+
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
+        self.scope_default = false;
         self.viewing = None;
         if scope == self.scope {
             return self.refresh(cx);
@@ -829,6 +852,14 @@ impl ChangesView {
 
     fn listed(&mut self, changes: Changes, cx: &mut Context<Self>) {
         self.turns = changes.turns.clone();
+        if std::mem::take(&mut self.scope_default)
+            && self.scope == (ChangeScope::Uncommitted {})
+            && changes.files.is_empty()
+            && changes.omitted == 0
+            && changes.unavailable.is_none()
+        {
+            return self.set_scope(ChangeScope::Branch {}, cx);
+        }
         if changes.turn_gone {
             // A rewind discarded the turn shown: the latest left, else the
             // branch's changes.
@@ -1797,6 +1828,7 @@ impl Render for ChangesView {
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(ChangesEvent::Close)))
+            .on_action(cx.listener(|this, _: &ToggleScope, _, cx| this.toggle_scope(cx)))
             .size_full()
             .flex()
             .flex_col()

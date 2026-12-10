@@ -1564,6 +1564,7 @@ impl Shell {
             SidebarEvent::OpenProject
             | SidebarEvent::Search
             | SidebarEvent::History
+            | SidebarEvent::OpenChanges(..)
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             SidebarEvent::OpenMenu(target, at) => {

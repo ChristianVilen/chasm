@@ -26,9 +26,17 @@ impl ChangesView {
             .flex()
             .gap(style::space::S2)
             .child(
-                tab("changes-branch", "Branch", *scope == ChangeScope::Branch {}).on_click(
-                    cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Branch {}, cx)),
-                ),
+                tab("changes-branch", "Branch", *scope == ChangeScope::Branch {})
+                    .tooltip_beside(|_, cx| {
+                        crate::tooltip::keyed(
+                            "Everything since the base, uncommitted included",
+                            Some("⇥"),
+                            cx,
+                        )
+                    })
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Branch {}, cx)),
+                    ),
             )
             .child(
                 tab(
@@ -36,6 +44,9 @@ impl ChangesView {
                     "Uncommitted",
                     *scope == ChangeScope::Uncommitted {},
                 )
+                .tooltip_beside(|_, cx| {
+                    crate::tooltip::keyed("Edits not committed yet", Some("⇥"), cx)
+                })
                 .on_click(
                     cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Uncommitted {}, cx)),
                 ),

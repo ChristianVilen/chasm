@@ -580,6 +580,9 @@ impl Render for SidebarView {
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 sidebar::SidebarEvent::History => this.open_history(window, cx),
+                sidebar::SidebarEvent::OpenChanges(worktree, scope) => {
+                    this.open_changes_at(worktree, scope, window, cx)
+                }
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
                 event => this.sidebar_event(event, cx),
             });
@@ -1197,6 +1200,8 @@ pub(super) mod tests {
                 locked: false,
                 prunable: false,
                 diff: None,
+                uncommitted: None,
+                commits: 0,
                 pr: None,
             }));
             for _ in 0..agents {

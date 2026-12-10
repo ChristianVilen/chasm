@@ -106,7 +106,12 @@ pub struct WorktreeGroup {
     pub main: bool,
     /// The branch it rebases onto; see [`WorktreeRow::base`].
     pub base: Option<String>,
+    /// Everything since the base; see [`WorktreeRow::diff`].
     pub diff: Option<DiffStat>,
+    /// The part not committed; see [`WorktreeRow::uncommitted`].
+    pub uncommitted: Option<DiffStat>,
+    /// Commits from the base to HEAD.
+    pub commits: u64,
     pub pr: Option<PullRequest>,
     pub agents: Vec<AgentRow>,
     /// The shells created in it, wherever they `cd` to.
@@ -363,6 +368,8 @@ impl SidebarModel {
                     main: w.main,
                     base: w.base.clone(),
                     diff: w.diff,
+                    uncommitted: w.uncommitted,
+                    commits: w.commits,
                     pr: w.pr.clone(),
                     agents: Vec::new(),
                     shells: Vec::new(),
@@ -834,6 +841,8 @@ pub(crate) mod tests {
             locked: false,
             prunable: false,
             diff: None,
+            uncommitted: None,
+            commits: 0,
             pr: None,
         })
     }

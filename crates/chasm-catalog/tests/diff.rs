@@ -7,12 +7,20 @@ mod support;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use chasm_catalog::{Catalog, DiffStat, Tools};
+use chasm_catalog::{Catalog, DiffStat, Tools, WorktreeStat};
 use support::Sandbox;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Each worktree's branch stat.
 fn stats(tools: &Tools, repo: &Path) -> Vec<Option<DiffStat>> {
+    split(tools, repo)
+        .iter()
+        .map(|s| s.map(|s| s.branch))
+        .collect()
+}
+
+fn split(tools: &Tools, repo: &Path) -> Vec<Option<WorktreeStat>> {
     Catalog::load(tools, repo)
         .unwrap()
         .diff_stats(tools, TIMEOUT)
@@ -111,7 +119,14 @@ fn detached_worktree_counts_against_the_merge_base() {
         .position(|w| w.path == std::fs::canonicalize(&detached).unwrap())
         .unwrap();
     assert!(catalog.worktrees[i].detached);
-    assert_eq!(stats[i], stat(2, 1, 1));
+    assert_eq!(
+        stats[i].unwrap().branch,
+        DiffStat {
+            files: 2,
+            added: 1,
+            deleted: 1
+        }
+    );
 }
 
 #[test]
@@ -235,4 +250,78 @@ fn a_worktree_that_was_never_checked_out_has_no_stat() {
     let stats = catalog.diff_stats(&sandbox.tools, TIMEOUT);
     assert_eq!(stats[at], None);
     assert_eq!(stats.iter().filter(|s| s.is_some()).count(), 2);
+}
+
+fn ds(files: u64, added: u64, deleted: u64) -> DiffStat {
+    DiffStat {
+        files,
+        added,
+        deleted,
+    }
+}
+
+#[test]
+fn committed_only_work_has_no_uncommitted_stat() {
+    let sandbox = Sandbox::new();
+    let (repo, feature) = diverged(&sandbox);
+    write(&feature.join("b.txt"), "b1\nb2\n");
+    sandbox.git(&feature, &["add", "b.txt"]);
+    sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
+    write(&feature.join("c.txt"), "c\n");
+    sandbox.git(&feature, &["add", "c.txt"]);
+    sandbox.git(&feature, &["commit", "-q", "-m", "c"]);
+
+    let got = split(&sandbox.tools, &repo)[1].unwrap();
+    assert_eq!(
+        got,
+        WorktreeStat {
+            branch: ds(2, 3, 0),
+            uncommitted: ds(0, 0, 0),
+            commits: 2,
+        }
+    );
+}
+
+#[test]
+fn uncommitted_only_work_equals_the_branch_stat() {
+    let sandbox = Sandbox::new();
+    let (repo, feature) = diverged(&sandbox);
+    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
+
+    let got = split(&sandbox.tools, &repo)[1].unwrap();
+    assert_eq!(got.uncommitted, ds(1, 1, 1));
+    assert_eq!(got.branch, got.uncommitted);
+    assert_eq!(got.commits, 0);
+}
+
+#[test]
+fn both_count_apart_and_the_branch_stat_holds_the_uncommitted_work() {
+    let sandbox = Sandbox::new();
+    let (repo, feature) = diverged(&sandbox);
+    write(&feature.join("b.txt"), "b1\nb2\n");
+    sandbox.git(&feature, &["add", "b.txt"]);
+    sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
+    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
+    sandbox.git(&feature, &["add", "a.txt"]);
+    write(&feature.join("a.txt"), "one\nTWO\nthree\nfour\n");
+
+    let got = split(&sandbox.tools, &repo)[1].unwrap();
+    // The commit adds b.txt (+2); the edit adds +2 -1 to a.txt.
+    assert_eq!(got.uncommitted, ds(1, 2, 1));
+    assert_eq!(got.branch, ds(2, 4, 1));
+    assert_eq!(got.commits, 1);
+}
+
+#[test]
+fn untracked_files_count_as_uncommitted() {
+    let sandbox = Sandbox::new();
+    let (repo, feature) = diverged(&sandbox);
+    write(&feature.join("new.txt"), "n1\nn2\nn3\n");
+
+    let got = split(&sandbox.tools, &repo)[1].unwrap();
+    assert_eq!(got.uncommitted, ds(1, 3, 0));
+    assert_eq!(got.commits, 0);
+    // The main checkout is its own base: both stats are its edits.
+    let main = split(&sandbox.tools, &repo)[0].unwrap();
+    assert_eq!(main.branch, main.uncommitted);
 }

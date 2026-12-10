@@ -240,23 +240,7 @@ impl Table<'_> {
     /// first in the popover; then the path.
     fn head(&self, project: bool) -> [Div; 2] {
         let g = self.group;
-        let diff = g.diff.filter(|d| d.files > 0).map(|d| {
-            div()
-                .flex_none()
-                .flex()
-                .gap(style::r(6.))
-                .ty(style::ty::CAPTION.mono())
-                .child(
-                    div()
-                        .text_color(style::run())
-                        .child(format!("+{}", d.added)),
-                )
-                .child(
-                    div()
-                        .text_color(style::fail())
-                        .child(format!("−{}", d.deleted)),
-                )
-        });
+        let diff = sidebar::stats::describe(g, sidebar::WIDTH);
         let top = div()
             .flex()
             .items_center()

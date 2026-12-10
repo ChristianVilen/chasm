@@ -440,10 +440,18 @@ pub struct WorktreeRow {
     pub locked: bool,
     #[serde(default)]
     pub prunable: bool,
-    /// Changes against the worktree's base; absent until read or when git
-    /// couldn't tell.
+    /// Everything since the worktree's base, committed or not, which is
+    /// the Branch scope of the changes panel; absent until read or when
+    /// git couldn't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<DiffStat>,
+    /// The part of the changes not committed yet, against HEAD: the
+    /// Uncommitted scope of the changes panel. Absent with `diff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<DiffStat>,
+    /// Commits from the base to HEAD; 0 for the main checkout.
+    #[serde(default, skip_serializing_if = "no_commits")]
+    pub commits: u64,
     /// The branch's pull request on GitHub; absent when it has none, or
     /// chasmd can't tell (no GitHub remote, no `gh`, not signed in).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -562,6 +570,10 @@ pub enum Review {
     Approved,
     ChangesRequested,
     Required,
+}
+
+fn no_commits(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A worktree's changes, committed, staged, unstaged, and untracked files

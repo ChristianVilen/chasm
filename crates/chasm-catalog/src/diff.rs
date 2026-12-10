@@ -6,7 +6,11 @@
 //! worktree's index, and one `git diff <base>` compares that commit with the
 //! worktree. Commits since the base, staged and unstaged edits, and
 //! untracked files count together, and an edit that undoes an earlier one
-//! cancels it. Untracked nested repositories don't count. A worktree whose
+//! cancels it. Untracked nested repositories don't count.
+//!
+//! A worktree has two stats: the branch's, from the base, and the
+//! uncommitted one, from its own HEAD, counted through the same private
+//! index (workmux's split: the branch stat includes the uncommitted work). A worktree whose
 //! index is empty or missing, never checked out, has no stat: every file
 //! of its HEAD would count as deleted.
 
@@ -38,15 +42,27 @@ pub struct DiffStat {
     pub deleted: u64,
 }
 
+/// A worktree's two diff stats, and how far its HEAD is past the base.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorktreeStat {
+    /// Everything since the base, uncommitted work and untracked files
+    /// included.
+    pub branch: DiffStat,
+    /// Staged and unstaged edits and untracked files, against HEAD.
+    pub uncommitted: DiffStat,
+    /// Commits from the base to HEAD.
+    pub commits: u64,
+}
+
 impl Catalog {
-    /// The diff stat of each worktree, aligned with `worktrees`. A worktree
+    /// The diff stats of each worktree, aligned with `worktrees`. A worktree
     /// gets `None` when it is bare, prunable, or unborn, when its base can't
     /// be found, when git fails, or when its `timeout` runs out, after which
     /// its git processes are killed.
     ///
     /// Four worktrees at most are read at once; each one's
     /// `timeout` starts when its reading does.
-    pub fn diff_stats(&self, tools: &Tools, timeout: Duration) -> Vec<Option<DiffStat>> {
+    pub fn diff_stats(&self, tools: &Tools, timeout: Duration) -> Vec<Option<WorktreeStat>> {
         let main = self.worktrees.first();
         let next = AtomicUsize::new(0);
         let stats: Vec<_> = self.worktrees.iter().map(|_| OnceLock::new()).collect();
@@ -83,7 +99,7 @@ fn diff_stat(
     worktree: &Worktree,
     main: Option<&Worktree>,
     deadline: Instant,
-) -> Result<DiffStat, String> {
+) -> Result<WorktreeStat, String> {
     let base = base(tools, worktree, main, deadline)?;
     let live = Live::new(tools, &worktree.path, &[], deadline)?;
     // A checkout that never finished, or was made with `--no-checkout`,
@@ -95,28 +111,53 @@ fn diff_stat(
     {
         return Err("the worktree isn't checked out".into());
     }
-    let numstat = git(
-        tools,
-        &worktree.path,
-        &[
-            "-c",
-            "core.splitIndex=false",
-            "diff",
-            "--numstat",
-            "-z",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-relative",
-            "--find-renames",
-            "--ignore-submodules=dirty",
-            &base,
-            "--",
-        ],
-        &live.env(),
-        deadline,
-    )?;
-    parse_numstat(&numstat)
+    let env = live.env();
+    let numstat = |from: &str| {
+        let out = git(
+            tools,
+            &worktree.path,
+            &[
+                "-c",
+                "core.splitIndex=false",
+                "diff",
+                "--numstat",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-relative",
+                "--find-renames",
+                "--ignore-submodules=dirty",
+                from,
+                "--",
+            ],
+            &env,
+            deadline,
+        )?;
+        parse_numstat(&out)
+    };
+    let branch = numstat(&base)?;
+    let head = commit(worktree).ok_or("unborn HEAD")?;
+    let (uncommitted, commits) = if base == head {
+        (branch, 0)
+    } else {
+        let count = git(
+            tools,
+            &worktree.path,
+            &["rev-list", "--count", &format!("{base}..{head}")],
+            &[],
+            deadline,
+        )?;
+        let commits = String::from_utf8_lossy(trim_newline(&count))
+            .parse()
+            .map_err(|_| "rev-list printed no count".to_owned())?;
+        (numstat(head)?, commits)
+    };
+    Ok(WorktreeStat {
+        branch,
+        uncommitted,
+        commits,
+    })
 }
 
 /// The commit `worktree`'s changes are counted from: HEAD for the main

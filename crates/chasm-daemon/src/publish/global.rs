@@ -98,6 +98,15 @@ const WALL_CLOCK_WAIT: Duration = Duration::from_secs(30);
 const CATCH_UP_RETRY: Duration = Duration::from_secs(2);
 const CATCH_UP_RETRY_MAX: Duration = Duration::from_secs(300);
 
+/// A worktree's diff stats and base, as read.
+pub struct WorktreeDiffs {
+    pub path: String,
+    pub diff: Option<DiffStat>,
+    pub uncommitted: Option<DiffStat>,
+    pub commits: u64,
+    pub base: Option<String>,
+}
+
 pub enum GlobalMsg {
     /// Queues `Welcome` with the current phase and starts broadcasting to
     /// `conn`; answers on `done` once queued.
@@ -151,7 +160,7 @@ pub enum GlobalMsg {
     Diffs {
         project: ProjectId,
         generation: u64,
-        diffs: Vec<(String, Option<DiffStat>, Option<String>)>,
+        diffs: Vec<WorktreeDiffs>,
     },
     /// Pull requests of a project's worktrees, by worktree path, for the
     /// branch it had when they were read.
@@ -1335,6 +1344,8 @@ impl Actor {
                 && (worktree.main || same_main)
             {
                 worktree.diff = old.diff;
+                worktree.uncommitted = old.uncommitted;
+                worktree.commits = old.commits;
             }
             if old != Some(&worktree) {
                 self.index.worktrees.insert(key, worktree.clone());
@@ -1425,18 +1436,19 @@ impl Actor {
         Some(ops)
     }
 
-    fn diffs(
-        &mut self,
-        project: ProjectId,
-        diffs: Vec<(String, Option<DiffStat>, Option<String>)>,
-    ) {
+    fn diffs(&mut self, project: ProjectId, diffs: Vec<WorktreeDiffs>) {
         let mut ops = Vec::new();
-        for (path, diff, base) in diffs {
-            if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), path))
-                && (worktree.diff != diff || worktree.base != base)
+        for new in diffs {
+            if let Some(worktree) = self.index.worktrees.get_mut(&(project.clone(), new.path))
+                && (worktree.diff != new.diff
+                    || worktree.uncommitted != new.uncommitted
+                    || worktree.commits != new.commits
+                    || worktree.base != new.base)
             {
-                worktree.diff = diff;
-                worktree.base = base;
+                worktree.diff = new.diff;
+                worktree.uncommitted = new.uncommitted;
+                worktree.commits = new.commits;
+                worktree.base = new.base;
                 ops.push(Op::Upsert(Box::new(Row::Worktree(worktree.clone()))));
             }
         }
