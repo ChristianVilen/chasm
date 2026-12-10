@@ -23,8 +23,10 @@ use crate::style;
 use crate::style::Typed as _;
 
 /// A paste longer than this many characters becomes a chip rather than
-/// text in the composer, as the prototype's does.
-pub const LARGE_PASTE: usize = 2000;
+/// text in the composer: a log or a file's worth, about 150 lines. A
+/// prompt written elsewhere stays text to edit, and ⇧⌘V pastes a longer
+/// one as text too.
+pub const LARGE_PASTE: usize = 10_000;
 /// The most bytes an image is sent as: base64 of it stays under the 5 MB
 /// Claude takes.
 const MAX_IMAGE_BYTES: usize = 3_750_000;
@@ -375,7 +377,7 @@ fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyE
 
 /// A pasted text's whole contents, as UTF-8 with any invalid bytes
 /// replaced; `None` once its file is gone.
-fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {
+pub fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {
     let paths = paths(cx)?;
     let bytes = std::fs::read(chasm_core::attachments::path(&paths, blob.as_str())).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
@@ -442,25 +444,45 @@ fn opener(open: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// A pasted text's contents under its chip: a header with Copy over
-/// `body`, whose text is [`pasted_body`]. One whose file is gone says so.
-pub fn pasted_panel(id: ElementId, blob: &BlobId, shown: Option<&Shown>, body: AnyElement) -> Div {
+/// What Edit as text does.
+pub type OnEdit = Box<dyn Fn(&mut gpui::Window, &mut App)>;
+
+/// A pasted text's contents under its chip: a header with Copy, and Edit
+/// as text if `on_edit` is given, over `body`, whose text is
+/// [`pasted_body`]. One whose file is gone says so.
+pub fn pasted_panel(
+    id: SharedString,
+    blob: &BlobId,
+    shown: Option<&Shown>,
+    body: AnyElement,
+    on_edit: Option<OnEdit>,
+) -> Div {
     let blob = blob.clone();
-    let copy = div()
-        .id(id)
-        .flex_none()
-        .px(style::space::S7)
-        .py(style::r(3.))
-        .rounded(style::radius::R5)
-        .ty(style::ty::CAPTION)
-        .text_color(style::muted())
-        .cursor_pointer()
-        .hover(|s| s.bg(style::hover()).text_color(style::text()))
-        .on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            copy_pasted(&blob, cx)
-        })
-        .child("Copy");
+    let button = |id: ElementId, label: &'static str| {
+        div()
+            .id(id)
+            .flex_none()
+            .px(style::space::S7)
+            .py(style::r(3.))
+            .rounded(style::radius::R5)
+            .ty(style::ty::CAPTION)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .child(label)
+    };
+    let edit = on_edit.filter(|_| shown.is_some()).map(|on_edit| {
+        button(ElementId::NamedInteger(id.clone(), 1), "Edit as text").on_click(
+            move |_, window, cx| {
+                cx.stop_propagation();
+                on_edit(window, cx)
+            },
+        )
+    });
+    let copy = button(ElementId::NamedInteger(id.clone(), 0), "Copy").on_click(move |_, _, cx| {
+        cx.stop_propagation();
+        copy_pasted(&blob, cx)
+    });
     let header = div()
         .flex()
         .items_center()
@@ -472,6 +494,7 @@ pub fn pasted_panel(id: ElementId, blob: &BlobId, shown: Option<&Shown>, body: A
         .text_color(style::faint())
         .child("Pasted text")
         .child(div().flex_1())
+        .children(edit)
         .children(shown.is_some().then_some(copy));
     let cut = shown.is_some_and(|s| s.cut);
     div()
@@ -557,12 +580,14 @@ fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div>
 }
 
 /// A composer chip (`.chip`) for `a`, its × removing it. A pasted text's
-/// opens its contents on a click, `open` if they show.
+/// opens its contents on a click, `open` if they show, and its pencil
+/// puts it into the message as text.
 pub fn chip(
     id: usize,
     a: &Attachment,
     open: bool,
     on_open: impl Fn(&mut App) + 'static,
+    on_edit: impl Fn(&mut gpui::Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
     cx: &mut App,
 ) -> Stateful<Div> {
@@ -620,6 +645,21 @@ pub fn chip(
                 .hover(|s| s.bg(style::panel2()))
                 .child(div().flex_none().child(opener(open)))
                 .on_click(move |_, _, cx| on_open(cx))
+                .child(
+                    div()
+                        .id(("attachment-edit", id))
+                        .flex_none()
+                        .p(style::r(3.))
+                        .rounded(style::radius::R4)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::panel2()))
+                        .child(icon(Icon::Pencil, style::icon::I11).text_color(style::muted()))
+                        .tooltip(|_, cx| crate::tabs::tip("Edit as text", cx))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_edit(window, cx)
+                        }),
+                )
         })
         .child(
             div()

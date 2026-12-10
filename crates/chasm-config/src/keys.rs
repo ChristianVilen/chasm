@@ -457,7 +457,15 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
 
 /// Keys a terminal or the composer takes for itself; a direct binding
 /// of one hides it.
-pub const PANE_KEYS: &[&str] = &["cmd-v", "cmd-c", "cmd-x", "cmd-a", "cmd-z", "shift-cmd-z"];
+pub const PANE_KEYS: &[&str] = &[
+    "cmd-v",
+    "shift-cmd-v",
+    "cmd-c",
+    "cmd-x",
+    "cmd-a",
+    "cmd-z",
+    "shift-cmd-z",
+];
 
 /// Keys that can't be the prefix: it would break copy, paste, quit and the
 /// like.

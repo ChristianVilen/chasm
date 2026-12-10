@@ -46,7 +46,7 @@
 //! - `paste PATH|text:TEXT` pastes into the focused view as ⌘V would: the
 //!   image file at PATH (by its extension) or the file's text, or TEXT,
 //!   read through the editor's clipboard override, so the user's clipboard
-//!   is left alone.
+//!   is left alone. `paste-as-text` pastes it as ⇧⌘V would.
 //! - `drop X Y PATH...` drops the files at (X, Y) as Finder would, without
 //!   activating the app as a real drop does.
 //! - `capture PATH`, in a build with the `demo-capture` feature, draws
@@ -404,8 +404,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             })
             .await
         }
-        (Some("paste"), [what, ..]) => {
-            let rest = line.trim_start()["paste".len()..].trim_start();
+        (Some(command @ ("paste" | "paste-as-text")), [what, ..]) => {
+            let rest = line.trim_start()[command.len()..].trim_start();
             let item = match what.strip_prefix("text:") {
                 Some(_) => gpui::ClipboardItem::new_string(rest["text:".len()..].to_owned()),
                 None => clipboard_file(std::path::Path::new(rest))?,
@@ -413,7 +413,10 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             cx.update(|cx| {
                 cx.set_global(chasm_editor::ClipboardOverride(Some(item)));
             });
-            let key = Keystroke::parse("cmd-v")?;
+            let key = match command {
+                "paste" => Keystroke::parse("cmd-v")?,
+                _ => Keystroke::parse("cmd-shift-v")?,
+            };
             window.update(cx, |_, window, cx| {
                 window.dispatch_keystroke(key.clone(), cx);
                 release(key, window, cx);
@@ -462,7 +465,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
              back, capture PATH (with demo-capture), \
              keys KEY..., move X Y, click X Y [right|double|triple], \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
-             moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, drop X Y PATH..., \
+             moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, paste-as-text PATH|text:TEXT, drop X Y PATH..., \
              mark TEXT, info"
         ),
     }

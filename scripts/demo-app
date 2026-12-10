@@ -18,7 +18,7 @@ Usage:
   scripts/demo-app move --state DIR X Y
   scripts/demo-app click --state DIR X Y [right|double|triple]
   scripts/demo-app drag --state DIR X Y X2 Y2
-  scripts/demo-app paste --state DIR FILE
+  scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
   scripts/demo-app shot --state DIR [--size WxH] [--scale N] PATH
   scripts/demo-app back --state DIR
@@ -188,8 +188,9 @@ permission:
                and release it there, with no frame between, as a quick
                flick does.
   paste        Paste FILE into the focused view as ⌘V would: an image by
-               its extension, or else its text. The user's clipboard is
-               left alone.
+               its extension, or else its text. With --as-text, as ⇧⌘V
+               would, which pastes a long text into the composer as text.
+               The user's clipboard is left alone.
   drop         Drop the FILEs at X, Y as Finder would, without
                activating the app.
   shot         Resize as front does, then draw the window offscreen and
@@ -231,6 +232,7 @@ case "${1:-}" in
     ;;
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
+as_text=false
 scenario=lab clock="" paused=false hold=false scenes="" leaving=""
 args=()
 while (($#)); do
@@ -240,6 +242,7 @@ while (($#)); do
     --control) control=true ;;
     --dry-run) dry_run=true ;;
     --visible) visible=true ;;
+    --as-text) as_text=true ;;
     --paused) paused=true ;;
     --hold) hold=true ;;
     --size | --scale | --scenario | --clock | --scenes | --leaving)
@@ -779,7 +782,11 @@ case "$command" in
       paste)
         file="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"
         [[ -f "$file" ]] || die "no file ${args[0]}"
-        control "paste $file" >/dev/null
+        if $as_text; then
+          control "paste-as-text $file" >/dev/null
+        else
+          control "paste $file" >/dev/null
+        fi
         ;;
       drop)
         files=()

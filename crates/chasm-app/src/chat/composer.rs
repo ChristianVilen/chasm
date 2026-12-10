@@ -172,6 +172,12 @@ pub(super) struct Completing {
     _searching: Option<Task<()>>,
 }
 
+/// The editor's key that pastes a long text as text, not as a chip.
+#[cfg(target_os = "macos")]
+const PASTE_AS_TEXT: &str = "shift-cmd-v";
+#[cfg(not(target_os = "macos"))]
+const PASTE_AS_TEXT: &str = "ctrl-shift-v";
+
 /// How tall the composer's open pasted text grows before it scrolls.
 const DRAFT_PASTED_MAX: f32 = 200.;
 
@@ -286,7 +292,13 @@ impl ChatView {
             });
         });
         cx.subscribe(&editor, |this, editor, event: &EditorEvent, cx| {
+            match *event {
+                EditorEvent::Undone(mark) => this.unconvert(mark, cx),
+                EditorEvent::Redone(mark) => this.reconvert(mark, cx),
+                _ => {}
+            }
             if *event == EditorEvent::Edited {
+                this.fresh_paste = false;
                 let text = editor.read(cx).text().to_owned();
                 if let Some((request, qi)) = this.answering.clone() {
                     this.own_edited(&request, qi, &text, cx);
@@ -364,6 +376,8 @@ impl ChatView {
                 attachments::Intake::Files(files) => match &answering {
                     Some((request, qi)) => self.attach_to_own(request.clone(), *qi, files, cx),
                     None => {
+                        self.fresh_paste =
+                            (files.iter()).any(|f| matches!(f, attachments::Pending::Text(_)));
                         let session = self.session;
                         self.actions
                             .update(cx, |a, cx| a.import(session, files, cx));
@@ -925,6 +939,7 @@ impl ChatView {
     }
 
     fn detach(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
+        self.fresh_paste = false;
         if let Some((request, qi)) = self.answering.clone() {
             let own = self.own_mut(&request, qi);
             if let Some(ix) = own.attachments.iter().position(|a| a == attachment) {
@@ -939,6 +954,67 @@ impl ChatView {
             list.remove(ix);
             self.actions
                 .update(cx, |a, cx| a.set_attachments(session, list, cx));
+        }
+    }
+
+    /// Puts pasted text `attachment` of the draft into its text at the
+    /// caret, in place of its chip, as one undo step that brings the chip
+    /// back.
+    pub(super) fn edit_as_text(
+        &mut self,
+        attachment: &Attachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mode != Mode::Active || self.answering.is_some() {
+            return;
+        }
+        let list = self.draft_attachments(cx);
+        let Some(ix) = list.iter().position(|a| a == attachment) else {
+            return;
+        };
+        let Some(text) = attachments::pasted_text(attachment.blob(), cx) else {
+            return;
+        };
+        if self.draft_pasted.as_ref() == Some(attachment.blob()) {
+            self.draft_pasted = None;
+        }
+        let mark = self.converted.len() as u64;
+        self.converted.insert(mark, (attachment.clone(), ix));
+        let handle = self.editor.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        self.editor
+            .update(cx, |e, cx| e.paste_text_marked(&text, mark, window, cx));
+        // The draft takes the text before it loses the chip, or it would
+        // show its text without either.
+        let (session, text) = (self.session, self.editor.read(cx).text().to_owned());
+        self.actions
+            .update(cx, |a, cx| a.edited(session, &text, cx));
+        self.detach(attachment, cx);
+    }
+
+    /// Brings back the chip whose Edit as text made edit `mark`, now
+    /// undone, where it was.
+    fn unconvert(&mut self, mark: u64, cx: &mut Context<Self>) {
+        let Some((attachment, ix)) = self.converted.get(&mark).cloned() else {
+            return;
+        };
+        let mut list = self.draft_attachments(cx);
+        if self.answering.is_some() || list.contains(&attachment) {
+            return;
+        }
+        list.insert(ix.min(list.len()), attachment);
+        let session = self.session;
+        self.actions
+            .update(cx, |a, cx| a.set_attachments(session, list, cx));
+    }
+
+    /// Takes the chip of edit `mark`, now redone, away again.
+    fn reconvert(&mut self, mark: u64, cx: &mut Context<Self>) {
+        if let Some((attachment, _)) = self.converted.get(&mark).cloned()
+            && self.answering.is_none()
+        {
+            self.detach(&attachment, cx);
         }
     }
 
@@ -980,8 +1056,9 @@ impl ChatView {
             .iter()
             .enumerate()
             .map(|(ix, a)| {
-                let (opener, chat) = (chat.clone(), chat.clone());
+                let (opener, editor, chat) = (chat.clone(), chat.clone(), chat.clone());
                 let (blob, attachment) = (a.blob().clone(), a.clone());
+                let edited = a.clone();
                 attachments::chip(
                     ix,
                     a,
@@ -989,6 +1066,11 @@ impl ChatView {
                     move |cx| {
                         opener
                             .update(cx, |this, cx| this.toggle_draft_pasted(&blob, cx))
+                            .ok();
+                    },
+                    move |window, cx| {
+                        editor
+                            .update(cx, |this, cx| this.edit_as_text(&edited, window, cx))
                             .ok();
                     },
                     move |cx| {
@@ -1000,7 +1082,18 @@ impl ChatView {
                 .into_any_element()
             })
             .collect();
+        // Until the paste's chip comes, it is what is attaching.
+        let fresh = self.fresh_paste
+            && self.answering.is_none()
+            && (importing || matches!(list.last(), Some(Attachment::Text { .. })));
         let panel = open.cloned().map(|blob| {
+            let on_edit = (list.iter().find(|a| *a.blob() == blob).cloned()).map(|attachment| {
+                let chat = chat.clone();
+                Box::new(move |window: &mut Window, cx: &mut App| {
+                    chat.update(cx, |this, cx| this.edit_as_text(&attachment, window, cx))
+                        .ok();
+                }) as attachments::OnEdit
+            });
             let shown = attachments::shown_text(&blob, cx);
             let select = chasm_ui::selectable::Select {
                 state: self.draft_pasted_selection.clone(),
@@ -1022,10 +1115,26 @@ impl ChatView {
                     &blob,
                     shown.as_ref(),
                     body.into_any_element(),
+                    on_edit,
                 ))
         });
         if importing {
             chips.push(attachments::attaching().into_any_element());
+        }
+        if fresh {
+            chips.push(
+                div()
+                    .flex_none()
+                    .h(style::height::H26)
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S6)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(kbd(crate::keymap::display_key(PASTE_AS_TEXT), Cap::Outline))
+                    .child("pastes as text")
+                    .into_any_element(),
+            );
         }
         Some(
             div()

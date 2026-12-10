@@ -210,6 +210,13 @@ pub struct ChatView {
     /// The selection and the scroll of the composer's open pasted text.
     draft_pasted_selection: Entity<TextSelection>,
     draft_pasted_scroll: ScrollHandle,
+    /// The pasted texts Edit as text put into the draft, by the mark of
+    /// that edit in the composer's undo history, each with its chip's
+    /// index: undoing the edit brings the chip back. Marks count up from 0.
+    converted: HashMap<u64, (chasm_model::Attachment, usize)>,
+    /// Whether the draft's last paste made a pasted text's chip and the
+    /// text is unchanged since: the chips then say how to paste as text.
+    fresh_paste: bool,
     /// Which well the current scroll gesture belongs to.
     latch: latch::Latch,
     /// The transcript's stretch past its ends.
@@ -460,6 +467,8 @@ impl ChatView {
             draft_pasted: None,
             draft_pasted_selection,
             draft_pasted_scroll,
+            converted: HashMap::new(),
+            fresh_paste: false,
             latch: latch::Latch::default(),
             bounce: Rc::default(),
             selection,
@@ -2660,6 +2669,84 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("tab");
         assert_eq!(text(&chat, cx), "/compact ");
         assert_eq!(sent(cx), 0);
+    }
+
+    /// An attachment store in a temporary home, for pasted texts.
+    fn store(cx: &mut VisualTestContext) -> (tempfile::TempDir, chasm_core::channel::ChannelPaths) {
+        let home = tempfile::tempdir().unwrap();
+        let channel = chasm_core::channel::Channel::parse("dev-attach").unwrap();
+        let paths = chasm_core::channel::ChannelPaths::new(channel, home.path(), 501);
+        cx.update(|_, cx| attachments::init(paths.clone(), cx));
+        (home, paths)
+    }
+
+    fn chips(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<chasm_model::Attachment> {
+        chat.read_with(cx, |chat, cx| chat.draft_attachments(cx))
+    }
+
+    #[gpui::test]
+    fn edit_as_text_swaps_a_chip_for_its_text_as_one_undo_step(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, paths) = store(cx);
+        let pending = attachments::Pending::Text("one\ntwo".into());
+        let pasted = attachments::import(&paths, pending).unwrap();
+        cx.simulate_input("see ");
+        chat.update(cx, |chat, cx| {
+            let session = chat.session;
+            (chat.actions).update(cx, |a, cx| {
+                a.set_attachments(session, vec![pasted.clone()], cx)
+            });
+        });
+
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
+        chat.update_in(cx, |chat, window, cx| {
+            chat.edit_as_text(&pasted, window, cx)
+        });
+        assert_eq!(text(&chat, cx), "see one\ntwo");
+        assert!(chips(&chat, cx).is_empty());
+        // Typing after it is a step of its own.
+        cx.simulate_input("!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "see one\ntwo");
+        assert!(chips(&chat, cx).is_empty());
+        // Undone, the chip is back in place of the text; redone, it goes.
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "see ");
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert_eq!(text(&chat, cx), "see one\ntwo");
+        assert!(chips(&chat, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_long_paste_is_a_chip_unless_pasted_as_text(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, _paths) = store(cx);
+        let long = "a line of a long paste\n".repeat(attachments::LARGE_PASTE / 10);
+        let paste = |keys: &str, cx: &mut VisualTestContext| {
+            let item = gpui::ClipboardItem::new_string(long.clone());
+            cx.update(|_, cx| cx.set_global(chasm_editor::ClipboardOverride(Some(item))));
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        };
+
+        paste(chasm_editor::secondary!("shift-v"), cx);
+        assert_eq!(text(&chat, cx), long);
+        assert!(chips(&chat, cx).is_empty());
+
+        chat.update(cx, |chat, cx| {
+            chat.editor.update(cx, |e, cx| e.set_text("", cx))
+        });
+        paste(chasm_editor::secondary!("v"), cx);
+        assert_eq!(text(&chat, cx), "");
+        assert!(matches!(
+            chips(&chat, cx)[..],
+            [chasm_model::Attachment::Text { .. }]
+        ));
+        // The new chip says how to paste as text, until the text changes.
+        assert!(chat.read_with(cx, |chat, _| chat.fresh_paste));
+        cx.simulate_input("x");
+        assert!(!chat.read_with(cx, |chat, _| chat.fresh_paste));
     }
 
     #[gpui::test]

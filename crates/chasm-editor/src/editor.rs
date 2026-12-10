@@ -82,6 +82,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PasteAsText,
         Undo,
         Redo,
         ShowCharacterPalette,
@@ -165,6 +166,7 @@ fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-c", Copy, ctx),
         KeyBinding::new("cmd-x", Cut, ctx),
         KeyBinding::new("cmd-v", Paste, ctx),
+        KeyBinding::new("cmd-shift-v", PasteAsText, ctx),
         // Without a context, so the host can undo from outside an editor.
         KeyBinding::new("cmd-z", Undo, None),
         KeyBinding::new("cmd-shift-z", Redo, None),
@@ -220,6 +222,7 @@ fn ctrl_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-c", Copy, ctx),
         KeyBinding::new("ctrl-x", Cut, ctx),
         KeyBinding::new("ctrl-v", Paste, ctx),
+        KeyBinding::new("ctrl-shift-v", PasteAsText, ctx),
         // Without a context, so the host can undo from outside an editor.
         KeyBinding::new("ctrl-z", Undo, None),
         KeyBinding::new("ctrl-shift-z", Redo, None),
@@ -249,6 +252,10 @@ pub enum EditorEvent {
     SelectionChanged(Range<usize>),
     /// The extra selections changed; see [`Editor::extra_selections`].
     ExtraSelectionsChanged,
+    /// An edit [`Editor::paste_text_marked`] made was undone, by its mark.
+    Undone(u64),
+    /// An edit [`Editor::paste_text_marked`] made was redone, by its mark.
+    Redone(u64),
 }
 
 /// Fonts, colours and metrics. The default is the light draft editor.
@@ -574,12 +581,12 @@ impl Editor {
     /// Undoes the last edit, as the Undo action does with the editor
     /// focused. Returns false when read-only or there's nothing to undo.
     pub fn undo(&mut self, cx: &mut Context<Self>) -> bool {
-        self.history_step(None, cx, Buffer::undo)
+        self.history_step(None, cx, true)
     }
 
     /// Redoes the last undone edit; see [`Editor::undo`].
     pub fn redo(&mut self, cx: &mut Context<Self>) -> bool {
-        self.history_step(None, cx, Buffer::redo)
+        self.history_step(None, cx, false)
     }
 
     /// Tints `ranges` of the current text, which are in document order and
@@ -771,17 +778,31 @@ impl Editor {
         self.after_change(Some(window), true, cx);
     }
 
-    /// Undoes or redoes one step unless read-only. Returns whether it did.
+    /// Undoes (`undo`) or redoes one step unless read-only, reporting a
+    /// marked one's mark. Returns whether it did.
     fn history_step(
         &mut self,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
-        f: impl FnOnce(&mut Buffer) -> bool,
+        undo: bool,
     ) -> bool {
-        if self.read_only || !f(&mut self.buffer) {
+        if self.read_only {
+            return false;
+        }
+        let (mark, stepped) = match undo {
+            true => (self.buffer.undo_mark(), self.buffer.undo()),
+            false => (self.buffer.redo_mark(), self.buffer.redo()),
+        };
+        if !stepped {
             return false;
         }
         self.after_change(window, true, cx);
+        if let Some(mark) = mark {
+            cx.emit(match undo {
+                true => EditorEvent::Undone(mark),
+                false => EditorEvent::Redone(mark),
+            });
+        }
         true
     }
 
@@ -837,10 +858,40 @@ impl Editor {
         }
     }
 
+    /// Pastes the clipboard's text as it is, past the paste handler; a
+    /// clipboard without text pastes as usual.
+    fn paste_as_text(&mut self, _: &PasteAsText, window: &mut Window, cx: &mut Context<Self>) {
+        match peek_clipboard(cx).and_then(|item| item.text()) {
+            Some(text) if !text.is_empty() => {
+                take_clipboard(cx);
+                self.paste_text(&text, window, cx);
+            }
+            _ => self.paste(&Paste, window, cx),
+        }
+    }
+
     /// Inserts `text` at the selection, as a paste of it would.
     pub fn paste_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.read_only && !text.is_empty() {
             self.user_edit(window, cx, |b| b.paste(text));
+        }
+    }
+
+    /// Inserts `text` at the selection as [`Editor::paste_text`] does, as
+    /// an undo step of its own whose undoing and redoing emit
+    /// [`EditorEvent::Undone`] and [`EditorEvent::Redone`] with `mark`.
+    pub fn paste_text_marked(
+        &mut self,
+        text: &str,
+        mark: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.read_only && !text.is_empty() {
+            self.user_edit(window, cx, |b| {
+                b.paste(text);
+                b.mark_last(mark);
+            });
         }
     }
 
@@ -953,6 +1004,13 @@ impl Editor {
                     || item.text().is_some_and(|text| !text.is_empty())
             });
             items.push(item("Paste", Box::new(Paste), can_paste));
+            // Only a host that turns pastes into something else needs it.
+            if handles {
+                let has_text = peek_clipboard(cx)
+                    .and_then(|item| item.text())
+                    .is_some_and(|text| !text.is_empty());
+                items.push(item("Paste as Text", Box::new(PasteAsText), has_text));
+            }
         }
         items.push(ContextMenuItem {
             label: SharedString::default(),
@@ -1273,12 +1331,12 @@ impl Render for Editor {
             }))
             // With nothing to undo here, the host may undo something else.
             .on_action(cx.listener(|this, _: &Undo, window, cx| {
-                if !this.history_step(Some(window), cx, Buffer::undo) {
+                if !this.history_step(Some(window), cx, true) {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, window, cx| {
-                if !this.history_step(Some(window), cx, Buffer::redo) {
+                if !this.history_step(Some(window), cx, false) {
                     cx.propagate();
                 }
             }))
@@ -1364,6 +1422,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_as_text))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))

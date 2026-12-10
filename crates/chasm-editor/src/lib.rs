@@ -12,5 +12,6 @@ pub mod timing;
 
 pub use editor::{
     ClipboardOverride, ContextMenuItem, ContextMenuRenderer, DeleteToLineStart, DismissMenu,
-    Editor, EditorEvent, EditorStyle, Redo, Right, Undo, action_for, init, take_clipboard,
+    Editor, EditorEvent, EditorStyle, PasteAsText, Redo, Right, Undo, action_for, init,
+    take_clipboard,
 };

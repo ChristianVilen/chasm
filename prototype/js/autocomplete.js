@@ -197,7 +197,7 @@ $('input').addEventListener('input', () => { S.hidx = -1; composing(); renderCom
 $('input').addEventListener('focus', composing);
 $('input').addEventListener('blur', () => { document.body.classList.remove('cmdheld'); composing(); renderComposer(); });
 // a paste this large becomes an attachment instead of filling the composer
-$('input').addEventListener('paste', e => { const t = e.clipboardData.getData('text'); if (t.length > 2000) { e.preventDefault(); S.paste = { lines: t.split('\n').length, kb: Math.max(1, Math.round(t.length / 1024)) }; renderComposer(); } });
+$('input').addEventListener('paste', e => { const t = e.clipboardData.getData('text'); if (t.length > 10000) { e.preventDefault(); S.paste = { lines: t.split('\n').length, kb: Math.max(1, Math.round(t.length / 1024)) }; renderComposer(); } });
 // a transcript read at its end stays at its end when the composer grows or shrinks (docks, chips, a longer draft)
 new ResizeObserver(() => { const c = $('conv'); if (!S.detached && !S.sub) c.scrollTop = c.scrollHeight; }).observe($('composer'));
 // the same holds when the chat pane itself is resized by a divider, and the minimap and find bar follow it

@@ -87,6 +87,8 @@ struct Transaction {
     changes: Vec<Change>,
     before: Selection,
     after: Selection,
+    /// The host's mark for the step; see [`Buffer::mark_last`].
+    mark: Option<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -320,6 +322,7 @@ impl Buffer {
                 changes: vec![change],
                 before,
                 after,
+                mark: None,
             });
         }
         self.can_coalesce = kind != EditKind::Atomic;
@@ -383,6 +386,25 @@ impl Buffer {
             text.replace_range(change.start..change.start + change.new.len(), &change.old);
         }
         text == self.text
+    }
+
+    /// Marks the last undo step with `mark`, which undoing or redoing it
+    /// reports, and keeps later edits from joining it.
+    pub fn mark_last(&mut self, mark: u64) {
+        if let Some(top) = self.undo.last_mut() {
+            top.mark = Some(mark);
+            self.can_coalesce = false;
+        }
+    }
+
+    /// The mark of the step [`Buffer::undo`] would undo next.
+    pub fn undo_mark(&self) -> Option<u64> {
+        self.undo.last().and_then(|t| t.mark)
+    }
+
+    /// The mark of the step [`Buffer::redo`] would redo next.
+    pub fn redo_mark(&self) -> Option<u64> {
+        self.redo.last().and_then(|t| t.mark)
     }
 
     pub fn undo(&mut self) -> bool {
@@ -729,6 +751,27 @@ mod tests {
         let mut b = Buffer::new("");
         b.paste("a\r\nb\rc");
         assert_eq!(b.text(), "a\nb\nc");
+    }
+
+    #[test]
+    fn a_marked_step_reports_its_mark_both_ways() {
+        let mut b = Buffer::new("");
+        type_str(&mut b, "ab");
+        b.paste("cd");
+        b.mark_last(7);
+        assert_eq!(b.undo_mark(), Some(7));
+        b.undo();
+        assert_eq!(
+            (b.text(), b.redo_mark(), b.undo_mark()),
+            ("ab", Some(7), None)
+        );
+        b.redo();
+        assert_eq!((b.text(), b.undo_mark()), ("abcd", Some(7)));
+        // Typing after it is a step of its own, unmarked.
+        type_str(&mut b, "e");
+        assert_eq!(b.undo_mark(), None);
+        b.undo();
+        assert_eq!((b.text(), b.undo_mark()), ("abcd", Some(7)));
     }
 
     #[test]

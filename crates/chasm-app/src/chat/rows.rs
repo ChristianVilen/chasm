@@ -1015,10 +1015,11 @@ impl ChatView {
             let text = self.capped(key, Well::Pasted(i), text, false, cx);
             out.push(
                 super::attachments::pasted_panel(
-                    ElementId::Name(format!("pasted-copy-{i}").into()),
+                    format!("pasted-copy-{i}").into(),
                     a.blob(),
                     shown.as_ref(),
                     text,
+                    None,
                 )
                 .into_any_element(),
             );
