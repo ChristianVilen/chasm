@@ -1725,6 +1725,70 @@ fn a_target_checked_out_nowhere_advances_without_touching_the_main_worktree() {
 }
 
 #[test]
+fn a_restore_fills_in_ignored_files_of_a_directory_the_snapshot_recreated() {
+    let sb = Sandbox::new("files:\n  copy: [config/]\n");
+    fs::write(
+        sb.root.join(".gitignore"),
+        "config/local.toml\nconfig/cache/\n",
+    )
+    .unwrap();
+    fs::create_dir(sb.root.join("config")).unwrap();
+    fs::write(sb.root.join("config/default.toml"), "main\n").unwrap();
+    fs::write(sb.root.join("config/gone.toml"), "main\n").unwrap();
+    sb.git(&sb.root, &["add", "-A"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "config"]);
+    // Tracked in spite of the ignored directory they are in.
+    fs::create_dir(sb.root.join("config/cache")).unwrap();
+    for f in ["unstaged.toml", "staged.toml"] {
+        fs::write(sb.root.join("config/cache").join(f), "main\n").unwrap();
+        sb.git(&sb.root, &["add", "-f", &format!("config/cache/{f}")]);
+    }
+    sb.git(&sb.root, &["commit", "-q", "-m", "pinned"]);
+    fs::write(sb.root.join("config/local.toml"), "secret\n").unwrap();
+    fs::write(sb.root.join("config/cache/a.bin"), "a\n").unwrap();
+
+    let wt = sb.created("cfg");
+    assert_eq!(
+        fs::read_to_string(wt.join("config/local.toml")).unwrap(),
+        "secret\n"
+    );
+    fs::write(wt.join("config/default.toml"), "edited\n").unwrap();
+    fs::remove_file(wt.join("config/gone.toml")).unwrap();
+    fs::remove_file(wt.join("config/cache/unstaged.toml")).unwrap();
+    sb.git(&wt, &["rm", "-q", "config/cache/staged.toml"]);
+    fs::remove_file(wt.join("config/cache/a.bin")).unwrap();
+    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let removed = sb.remove(&wt, found.token.as_ref().unwrap(), true).unwrap();
+
+    let plan = snapshot::restore_plan(&sb.tools, &sb.project(), &removed.snapshot).unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    let back = &plan.path;
+    assert_eq!(
+        fs::read_to_string(back.join("config/default.toml")).unwrap(),
+        "edited\n",
+        "the snapshot's file stays"
+    );
+    assert!(
+        !back.join("config/gone.toml").exists(),
+        "a deleted file stays deleted"
+    );
+    assert_eq!(
+        fs::read_to_string(back.join("config/local.toml")).unwrap(),
+        "secret\n",
+        "the ignored file is copied in"
+    );
+    assert_eq!(
+        fs::read_to_string(back.join("config/cache/a.bin")).unwrap(),
+        "a\n"
+    );
+    for f in ["unstaged.toml", "staged.toml"] {
+        assert!(
+            !back.join("config/cache").join(f).exists(),
+            "a deleted tracked {f} stays deleted though its directory is ignored"
+        );
+    }
+}
+#[test]
 fn merging_into_the_base_never_overwrites_an_ignored_file_there() {
     let sb = Sandbox::new("");
     let path = sb.created("feat");

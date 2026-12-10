@@ -755,23 +755,18 @@ impl CreatePlan {
     /// workmux does: each glob's matches, from the config's directory to
     /// the same place under the worktree's [`CreatePlan::working_dir`].
     /// A restore fills in only missing paths git ignores, which the
-    /// snapshot couldn't have: the rest are as the snapshot left them,
-    /// deleted ones included.
+    /// snapshot couldn't have, file by file in a copied directory: the
+    /// rest are as the snapshot left them, deleted ones included.
     fn files(&self, ctx: &mut StepCtx<'_>) -> Result<(), String> {
         let restoring = matches!(self.source, Source::Snapshot { .. });
-        let kept = |dest: &Path| -> Result<bool, String> {
+        let kept = |source: &Path, dest: &Path| -> Result<bool, String> {
             if !restoring {
                 return Ok(false);
             }
             if dest.symlink_metadata().is_ok() {
                 return Ok(true);
             }
-            let ignored = git::maybe(
-                ctx.tools,
-                &self.path,
-                ["check-ignore".as_ref(), "-q".as_ref(), dest.as_os_str()],
-            )?;
-            Ok(ignored.is_none())
+            Ok(!self.ignored(ctx.tools, dest, source.is_dir())?)
         };
         let src_root = &self.config_dir;
         let dest_root = self.working_dir();
@@ -781,10 +776,6 @@ impl CreatePlan {
                 let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
                 let dest = dest_root.join(rel);
                 prepare(&dest, &fence)?;
-                if kept(&dest)? {
-                    (ctx.on_line)(&format!("kept {} as restored", rel.display()));
-                    continue;
-                }
                 // A directory followed to one holding the worktree would
                 // copy into itself without end.
                 if let (Ok(real), Some(parent)) = (fs::canonicalize(&source), dest.parent())
@@ -792,6 +783,10 @@ impl CreatePlan {
                     && fs::canonicalize(parent).is_ok_and(|p| p.starts_with(&real))
                 {
                     return Err(format!("{} holds the new worktree", rel.display()));
+                }
+                if restoring {
+                    self.fill(ctx, &source, &dest, rel, &fence, true)?;
+                    continue;
                 }
                 copy(&source, &dest, true)
                     .map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
@@ -803,7 +798,7 @@ impl CreatePlan {
                 let rel = source.strip_prefix(src_root).map_err(|e| e.to_string())?;
                 let dest = dest_root.join(rel);
                 prepare(&dest, &fence)?;
-                if kept(&dest)? {
+                if kept(&source, &dest)? {
                     (ctx.on_line)(&format!("kept {} as restored", rel.display()));
                     continue;
                 }
@@ -828,6 +823,112 @@ impl CreatePlan {
             link(&claude, &dest)?;
             (ctx.on_line)("linked CLAUDE.local.md");
         }
+        Ok(())
+    }
+}
+
+impl CreatePlan {
+    /// Whether git ignores `path` in the new worktree, as a directory if
+    /// `dir`: a missing path is otherwise taken as a file, which a rule
+    /// like `build/` doesn't match.
+    fn ignored(&self, tools: &Tools, path: &Path, dir: bool) -> Result<bool, String> {
+        let mut path = path.as_os_str().to_owned();
+        if dir {
+            path.push("/");
+        }
+        let out = git::maybe(
+            tools,
+            &self.path,
+            ["check-ignore".as_ref(), "-q".as_ref(), path.as_os_str()],
+        )?;
+        Ok(out.is_some())
+    }
+
+    /// The paths at or under `path` that the new worktree's index or HEAD
+    /// has, relative to its top.
+    fn tracked(&self, tools: &Tools, path: &Path) -> Result<Vec<String>, String> {
+        let out = git::run(
+            tools,
+            &self.path,
+            [
+                "ls-files".as_ref(),
+                "-z".as_ref(),
+                "--with-tree=HEAD".as_ref(),
+                "--".as_ref(),
+                path.as_os_str(),
+            ],
+        )?;
+        Ok(String::from_utf8_lossy(&out)
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    /// Copies, for a restore, what of `source` is missing at `dest`, git
+    /// ignores there, and neither the snapshot's index nor HEAD has. A
+    /// directory that exists there, or that holds a path git keeps, is
+    /// filled in entry by entry: the snapshot may have put some of its
+    /// files back, deleted others, and left out the ignored ones. What
+    /// the snapshot holds, or deleted, stays as it is; a submodule is
+    /// left alone.
+    fn fill(
+        &self,
+        ctx: &mut StepCtx<'_>,
+        source: &Path,
+        dest: &Path,
+        rel: &Path,
+        fence: &Path,
+        follow: bool,
+    ) -> Result<(), String> {
+        let source_meta = match follow {
+            true => source.metadata(),
+            false => source.symlink_metadata(),
+        }
+        .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+        // A symlink there is kept, never followed.
+        let existing = dest.symlink_metadata().ok();
+        let dir = source_meta.is_dir();
+        let into_existing = dir && existing.as_ref().is_some_and(|m| m.is_dir());
+        // Whether to copy it whole, or to fill in a directory.
+        let (copy_it, into) = match &existing {
+            Some(_) if into_existing => {
+                // git refuses to look inside a submodule, which is listed
+                // as an entry of its own.
+                let at = resolved(dest);
+                let rel_top = at.strip_prefix(fence).unwrap_or(&at);
+                let tracked = self.tracked(ctx.tools, dest)?;
+                (false, !tracked.iter().any(|p| Path::new(p) == rel_top))
+            }
+            Some(_) => (false, false),
+            None if !self.ignored(ctx.tools, dest, dir)? => (false, dir),
+            None if self.tracked(ctx.tools, dest)?.is_empty() => (true, false),
+            None => (false, dir),
+        };
+        if into {
+            let mut names: Vec<OsString> = fs::read_dir(source)
+                .and_then(|entries| entries.map(|e| e.map(|e| e.file_name())).collect())
+                .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+            names.sort();
+            for name in names {
+                let (source, dest, rel) = (source.join(&name), dest.join(&name), rel.join(&name));
+                self.fill(ctx, &source, &dest, &rel, fence, false)?;
+            }
+            return Ok(());
+        }
+        if existing.is_some() {
+            // Said of a configured entry, not of each file in one.
+            if follow {
+                (ctx.on_line)(&format!("kept {} as restored", rel.display()));
+            }
+            return Ok(());
+        }
+        if !copy_it {
+            return Ok(());
+        }
+        prepare(dest, fence)?;
+        copy(source, dest, follow).map_err(|e| format!("cannot copy {}: {e}", source.display()))?;
+        (ctx.on_line)(&format!("copied {}", rel.display()));
         Ok(())
     }
 }
