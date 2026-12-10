@@ -1338,7 +1338,8 @@ if [[ -n $repo ]]; then
   }
   case "$query" in
     *'search('*)
-      printf '{"data":{"repository":{"pullRequests":{"nodes":[%s,%s,%s,%s]}},"search":{"nodes":[%s]}}}\n' \
+      printf '{"data":{"repository":{"pullRequests":{"nodes":[%s,%s,%s,%s,%s]}},"search":{"nodes":[%s]}}}\n' \
+        "$(node 491 'Backfill tax ids for EU customers' false mira '{"state":"SUCCESS"}' feat/tax-id-backfill)" \
         "$(node 488 'Bump dependencies' true dependabot null quiet/deps dependabot-fork)" \
         "$(node 485 'Retry flaky upload test' false mira '{"state":"SUCCESS"}' fix/flaky)" \
         "$(node 482 'Sign in with passkeys' false jun '{"state":"FAILURE"}' feature/login)" \
