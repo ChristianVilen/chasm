@@ -29,7 +29,7 @@ const locPrs = p => LOCDATA.prs[p.id] || LOCDATA.anyPrs;
 const locPrWt = (p, n) => WORKTREES.find(w => w.project === p.id && !w.deleted && w.pr && w.pr.n === n);
 const locMain = p => WORKTREES.find(w => w.project === p.id && w.main);
 const locMine = p => WORKTREES.filter(w => w.project === p.id && !w.main && !w.deleted);
-function locOf(s) { return s.loc || (s.loc = { mode: 'at', base: null, branch: '', auto: '', naming: false, edited: false, reuse: false, pr: null, open: false, view: 'main', q: '', i: 0, baseOpen: false }); }
+function locOf(s) { return s.loc || (s.loc = { mode: 'at', base: null, branch: '', auto: '', prev: null, edited: false, reuse: false, pr: null, open: false, view: 'main', q: '', i: 0, baseOpen: false }); }
 const locUnsent = s => !!s && unsent(s) && !s.setup && !wtOf(s).deleted;
 const locNew = s => { const l = locOf(s); return l.mode === 'new' || l.mode === 'pr'; };
 
@@ -52,7 +52,6 @@ function locLlm(text) {
 }
 const locBranch = s => { const l = locOf(s); return l.mode === 'pr' ? l.pr.b : l.edited ? l.branch : l.auto || ''; };
 const locShown = s => { const l = locOf(s); return l.edited ? l.branch : l.auto; };
-const locNamed = s => !!locBranch(s);
 // what is wrong with the branch name, if anything: { why, fix } with the fixes the row offers
 function locProblem(s) {
   const l = locOf(s), p = locProj(s); if (l.mode !== 'new') return null;
@@ -66,13 +65,13 @@ function locProblem(s) {
 function locBase(s) { const l = locOf(s), p = locProj(s); return l.base || locBases(p)[0]; }
 
 // ---- mutations ----
-function locSet(s, patch) { Object.assign(locOf(s), patch); locRender(); }
 function locMode(s, mode) {
   const l = locOf(s), p = locProj(s);
   if (mode === 'new' && noGit(wtOf(s))) return toast('No worktrees here', npNoWt(wtOf(s)));
   if (mode === 'pr' && locRemote(p)) return toast('No pull requests to pick', locRemote(p));
+  if (mode !== 'at' && l.mode === 'at') l.prev = s.wt;
   Object.assign(l, { mode, open: false, view: 'main', q: '', i: 0, baseOpen: false, reuse: false });
-  if (mode === 'at') s.wt = locMain(p).id;
+  if (mode === 'at') { s.wt = (l.prev && WORKTREES.some(w => w.id === l.prev && !w.deleted) ? l.prev : locMain(p).id); l.prev = null; }
   if (mode === 'pr') { l.pr = null; l.open = true; l.view = 'pr'; }
   renderList(); locRender();
   if (!l.open) $('input').focus();
@@ -109,7 +108,7 @@ function locRows(s) {
   const act = [];
   {
     const num = (q.match(/(?:pull\/|^#)(\d+)\/?$/) || q.match(/^(\d+)$/) || [])[1], pr = num && locPrs(p).find(x => String(x.n) === num);
-    if (num) act.push(pr ? { pr } : { none: `No open pull request #${num}` });
+    if (num) act.push(locRemote(p) ? { none: locRemote(p) } : pr ? { pr } : { none: `No open pull request #${num}` });
     else act.push({ create: q.includes(' ') ? locSuggest(q) || q : q, raw: q });
   }
   const exact = hits.some(r => r.at.name === q);
@@ -122,7 +121,7 @@ function locRows(s) {
 const locSelectable = r => !r.head && !r.err && !r.none;
 function locPick(s, r) {
   const l = locOf(s), p = locProj(s);
-  if (r.at) { s.wt = r.at.id; Object.assign(l, { mode: 'at', open: false, q: '' }); renderList(); locRender(); return $('input').focus(); }
+  if (r.at) { s.wt = r.at.id; Object.assign(l, { prev: null, mode: 'at', open: false, q: '' }); renderList(); locRender(); return $('input').focus(); }
   if (r.newWt) return locMode(s, 'new');
   if (r.fromPr) return locMode(s, 'pr');
   if (r.create) { Object.assign(l, { mode: 'new', branch: r.create, edited: true, open: false, q: '', reuse: false }); locRender(); return $('input').focus(); }
@@ -142,12 +141,12 @@ function locRowHtml1(r, on) {
   if (r.err) return `<div class="lpe">${mi(MI.info, 13)}<span>${esc(r.err)}</span></div>`;
   if (r.none) return `<div class="lpe n">${esc(r.none)}</div>`;
   const cls = `lpr ${on ? 'hi' : ''}`;
-  if (r.at) { const cur = current().wt === r.at.id && locOf(current()).mode === 'at'; return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.at.name)}</span>${r.at.main ? '<span class="d">main checkout</span>' : ''}${r.at.pr ? `<span class="d">#${r.at.pr.n}</span>` : ''}<span class="sp"></span>${cur ? mi(MI.check, 12) : ''}</button>`; }
-  if (r.newWt) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>New worktree</span><span class="d">branch named from your prompt</span><span class="sp"></span><kbd>⌘N</kbd></button>`;
-  if (r.fromPr) { const why = locRemote(locProj(current())); return `<button class="${cls} ${why ? 'off' : ''}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span>From pull request…</span>${why ? `<span class="d">${esc(why)}</span>` : '<span class="d">a PR’s branch, forks too</span>'}</button>`; }
-  if (r.create) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>Create branch</span><span class="mono acc">${esc(r.create)}</span></button>`;
-  if (r.base) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.base)}</span>${r.base === locBase(current()) ? `<span class="sp"></span>${mi(MI.check, 12)}` : ''}</button>`;
-  if (r.pr) { const x = r.pr, w = locPrWt(locProj(current()), x.n); return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span class="n">#${x.n}</span><span class="t">${esc(x.t)}</span><span class="sp"></span>${x.draft ? '<span class="d">draft</span>' : ''}${x.fork ? `<span class="d">fork · ${esc(x.fork)}</span>` : ''}${w ? '<span class="d o">has a worktree · opens it</span>' : `<span class="d mono">${esc(x.b)}</span>`}</button>`; }
+  if (r.at) { const cur = current().wt === r.at.id && locOf(current()).mode === 'at'; return `<button role="option" aria-selected="${!!on}" class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.at.name)}</span>${r.at.main ? '<span class="d">main checkout</span>' : ''}${r.at.pr ? `<span class="d">#${r.at.pr.n}</span>` : ''}<span class="sp"></span>${cur ? mi(MI.check, 12) : ''}</button>`; }
+  if (r.newWt) return `<button role="option" aria-selected="${!!on}" class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>New worktree</span><span class="d">branch named from your prompt</span><span class="sp"></span><kbd>⌘N</kbd></button>`;
+  if (r.fromPr) { const why = locRemote(locProj(current())); return `<button role="option" aria-selected="${!!on}" class="${cls} ${why ? 'off' : ''}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span>From pull request…</span>${why ? `<span class="d">${esc(why)}</span>` : '<span class="d">a PR’s branch, forks too</span>'}</button>`; }
+  if (r.create) return `<button role="option" aria-selected="${!!on}" class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>Create branch</span><span class="mono acc">${esc(r.create)}</span></button>`;
+  if (r.base) return `<button role="option" aria-selected="${!!on}" class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.base)}</span>${r.base === locBase(current()) ? `<span class="sp"></span>${mi(MI.check, 12)}` : ''}</button>`;
+  if (r.pr) { const x = r.pr, w = locPrWt(locProj(current()), x.n); return `<button role="option" aria-selected="${!!on}" class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span class="n">#${x.n}</span><span class="t">${esc(x.t)}</span><span class="sp"></span>${x.draft ? '<span class="d">draft</span>' : ''}${x.fork ? `<span class="d">fork · ${esc(x.fork)}</span>` : ''}${w ? '<span class="d o">has a worktree · opens it</span>' : `<span class="d mono">${esc(x.b)}</span>`}</button>`; }
   return '';
 }
 let LROWS = [];
@@ -158,42 +157,48 @@ function locPopHtml(s) {
   const ph = l.view === 'pr' ? 'Filter, or paste a number or URL' : l.view === 'base' ? 'Filter branches' : 'Find a worktree, or type a branch name, #123 or a PR link';
   const title = l.view === 'pr' ? `<div class="lpt"><button class="ib" data-lc="back" title="Back">${mi(MI.chev, 11, 'bk')}</button>Pull requests in <b>${esc(p.name)}</b></div>` : l.view === 'base' ? '<div class="lpt">Start from</div>' : '';
   const foot = l.view === 'main' ? `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>use</span><span class="kh"><kbd>⌘N</kbd>new worktree</span><span class="kh end"><kbd>esc</kbd>close</span>` : `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>use</span><span class="kh end"><kbd>esc</kbd>back</span>`;
-  return `<div class="lpop">${title}<div class="lpi">${mi(MI.search, 13)}<input id="lpq" autocomplete="off" spellcheck="false" placeholder="${ph}" value="${esc(l.q)}"></div>
-    <div class="lpl">${LROWS.map(r => locRowHtml(r, locSelectable(r) && sel.indexOf(r) === l.i)).join('')}</div><div class="lpf">${foot}</div></div>`;
+  return `<div class="lpop">${title}<div class="lpi">${mi(MI.search, 13)}<input id="lpq" aria-label="Filter" autocomplete="off" spellcheck="false" placeholder="${ph}" value="${esc(l.q)}"></div>
+    <div class="lpl" role="listbox" aria-label="Where the agent runs">${LROWS.map(r => locRowHtml(r, locSelectable(r) && sel.indexOf(r) === l.i)).join('')}</div><div class="lpf">${foot}</div></div>`;
 }
 
 // ---- the trigger and the strip under it ----
 const locLabel = s => { const l = locOf(s), p = locProj(s), w = wtOf(s); return l.mode === 'new' ? `${p.name}<i>›</i><span class="acc">new worktree</span>` : l.mode === 'pr' ? `${p.name}<i>›</i><span class="acc">PR${l.pr ? ' #' + l.pr.n : ''}</span>` : `${p.name}<i>›</i><span class="mono">${esc(w.name)}</span>${w.main ? '<span class="d">· main checkout</span>' : ''}`; };
 function locChipHtml(s) {
   const l = locOf(s), w = wtOf(s), ic = noGit(w) ? MI.folder : l.mode === 'pr' ? MI.pr : l.mode === 'new' ? MI.plus : MI.branch;
-  if (l.mode === 'new' && !l.open) return locSmartHtml(s);
-  return `<button class="lchip ${l.open ? 'on' : ''} ${l.mode !== 'at' ? 'nw' : ''}" data-lc="toggle" title="Where the agent runs (⌥L)">${mi(ic, 13)}<span class="lt">${locLabel(s)}</span>${mi(MI.down, 10)}</button>`;
+  if ((l.mode === 'new' || l.mode === 'pr') && !l.open) return locSmartHtml(s);
+  return `<button class="lchip ${l.open ? 'on' : ''}" data-lc="toggle" aria-haspopup="listbox" aria-expanded="${!!l.open}" title="Where the agent runs (⌥L)">${mi(ic, 13)}<span class="lt">${locLabel(s)}</span>${mi(MI.down, 10)}</button>`;
 }
 // C: the chip turns into the branch field itself, so a new worktree takes one line
 function locSmartHtml(s) {
-  const l = locOf(s), p = locProj(s), pb = locProblem(s), b = locBranch(s), base = locBase(s);
-  return `<span class="lchip nw smart ${pb ? 'bad' : ''}">${mi(MI.plus, 13)}<span class="lt">${esc(p.name)}<i>›</i></span><input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 16 : 12, Math.min(40, locShown(s).length + 2))}">${l.reuse ? '<span class="d">existing branch</span>' : `<button class="lbase" data-lc="base" title="Start from another branch (⌥B)">from <span class="mono">${esc(base)}</span></button>`}<button class="ib" data-lc="toggle" title="Change where it runs (⌥L)">${mi(MI.down, 10)}</button></span>`;
+  const l = locOf(s), p = locProj(s), pb = locProblem(s), base = locBase(s);
+  const pre = `<button class="lpre" data-lc="toggle" aria-haspopup="listbox" aria-expanded="false" title="Change where it runs (⌥L)">${mi(l.mode === 'pr' ? MI.pr : MI.plus, 13)}<span class="lt">${esc(p.name)}<i>›</i></span></button>`;
+  if (l.mode === 'pr') {
+    const x = l.pr;
+    return `<span class="lchip nw smart">${pre}${x ? `<span class="n acc">#${x.n}</span><span class="t">${esc(x.t)}</span><span class="d mono">${esc(x.b)}</span>${x.fork ? `<span class="d">fork · ${esc(x.fork)}</span>` : ''}<button class="lbase" data-lc="chpr">Change</button>` : '<button class="lbase" data-lc="chpr">Choose a pull request…</button>'}</span>`;
+  }
+  const w = locShown(s);
+  const bm = `<span class="lbwrap"><button class="lbase" data-lc="base" aria-haspopup="listbox" aria-expanded="${!!l.baseOpen}" title="Start from another branch (⌥B)">from <span class="mono">${esc(base)}</span></button>${l.baseOpen ? locBasePop(s) : ''}</span>`;
+  return `<span class="lchip nw smart ${pb ? 'bad' : ''}">${pre}<input id="lbr" class="mono" aria-label="Branch name" autocomplete="off" spellcheck="false" value="${esc(w)}" placeholder="named on send" size="${locSize(w)}">${l.reuse ? '<span class="d">existing branch</span>' : bm}</span>`;
 }
-function locStripHtml(s) {
-  const l = locOf(s), p = locProj(s); if (!locNew(s) || l.mode !== 'pr') return '';
-  return l.pr ? `<div class="lst"><span class="lk">Pull request</span><span class="n">#${l.pr.n}</span><span class="t">${esc(l.pr.t)}</span><span class="d mono">${esc(l.pr.b)}</span>${l.pr.fork ? `<span class="d">fork · ${esc(l.pr.fork)}</span>` : ''}<span class="sp"></span><button class="link" data-lc="chpr">Change</button></div>` : `<div class="lst"><span class="lk">Pull request</span><button class="link" data-lc="chpr">Choose one…</button></div>`;
-}
+const locSize = w => Math.max(w ? 16 : 12, Math.min(40, w.length + 2));
 // only where the choice is implicit: with a new worktree the strip under the head already says everything
 function locHintHtml(s) {
   const l = locOf(s), w = wtOf(s);
   if (l.mode !== 'at') return '';
   return w.main ? `The agent works in the main checkout. <kbd>⌘N</kbd> starts in a new worktree instead.` : `The agent works in <b class="mono">${esc(w.name)}</b>. <kbd>⌘N</kbd> starts in a new worktree instead.`;
 }
+let LOCSEEN = null;
 function locRender() {
   const s = current(), h = $('chead'); if (!h) return;
   const on = locUnsent(s);
   const hint = on ? locHintHtml(s) : ''; $('chint').innerHTML = hint; $('chint').style.display = hint ? '' : 'none';
   h.style.display = $('lstrip').style.display = on ? '' : 'none';
   if (!on) { h.innerHTML = $('lstrip').innerHTML = ''; return; }
+  if (LOCSEEN !== s.id) { LOCSEEN = s.id; if (s.loc) Object.assign(s.loc, { open: false, baseOpen: false, view: 'main', q: '' }); }
   const l = locOf(s), keep = document.activeElement && document.activeElement.id === 'lbr' ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
   const ok = HARN.filter(k => harnOk(k)), tabs = `<div class="htabs" title="⇧⇥ switches the agent">${HARN.map(k => `<button class="${s.harness === k ? 'on' : ''} ${!harnOk(k) ? 'off' : ''}" data-harness="${k}" ${!harnOk(k) ? `title="${esc(harnTip(k))}"` : ''}>${hbHtml(k)}${hname(k)}</button>`).join('')}${ok.length > 1 ? '<kbd class="cyc">⇧⇥</kbd>' : ''}</div>`;
-  h.innerHTML = `${tabs}<span class="sp"></span><div class="lwrap">${locChipHtml(s)}${l.open ? locPopHtml(s) : ''}${l.baseOpen ? locBasePop(s) : ''}</div>`;
-  $('lstrip').innerHTML = locStripHtml(s) + locErrHtml(s);
+  h.innerHTML = `${tabs}<span class="sp"></span><div class="lwrap">${locChipHtml(s)}${l.open ? locPopHtml(s) : ''}</div>`;
+  $('lstrip').innerHTML = locErrHtml(s);
   const q = $('lpq'); if ((l.open || l.baseOpen) && q && document.activeElement !== q) q.focus();
   const b = $('lbr'); if (keep && b) { b.focus(); b.setSelectionRange(...keep); }
   $('cact').querySelector('.sendb') && $('cact').querySelector('.sendb').classList.toggle('pri', !!$('input').value.trim() && !locBlocked(s));
@@ -202,8 +207,8 @@ const locBasePop = s => locPopHtml(s).replace('class="lpop', 'class="lpop base')
 function locBlocked(s) { const l = locOf(s); return l.mode === 'pr' ? !l.pr : l.mode === 'new' ? !!locProblem(s) : false; }
 function locErrHtml(s) {
   const l = locOf(s), pb = locProblem(s), e = l.err;
-  if (pb) return `<div class="lerr">${mi(MI.info, 13)}<span>${pb.why}</span>${(pb.fix || []).map(([t, k, id]) => `<button class="link" data-lc="fix" data-k="${k}" data-id="${id || ''}">${t}</button>`).join('')}<button class="link" data-lc="rename">Choose another name</button></div>`;
-  return e ? `<div class="lerr">${mi(MI.info, 13)}<span>${e}</span></div>` : '';
+  if (pb) return `<div class="lerr" role="status">${mi(MI.info, 13)}<span>${pb.why}</span>${(pb.fix || []).map(([t, k, id]) => `<button class="link" data-lc="fix" data-k="${k}" data-id="${id || ''}">${t}</button>`).join('')}<button class="link" data-lc="rename">Choose another name</button></div>`;
+  return e ? `<div class="lerr" role="status">${mi(MI.info, 13)}<span>${e}</span></div>` : '';
 }
 
 // ---- send ----
@@ -247,9 +252,17 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   const s = current(); if (!s || !s.loc) return;
   if (e.target.id === 'lpq') { s.loc.q = e.target.value; s.loc.i = 0; const l = $('chead').querySelector('.lpl'), f = $('chead').querySelector('.lpop'); const h = locPopHtml(s); const tmp = document.createElement('div'); tmp.innerHTML = h; if (l) l.innerHTML = tmp.querySelector('.lpl').innerHTML; return; }
-  if (e.target.id === 'lbr') { const v = e.target.value; Object.assign(s.loc, { edited: !!v.trim(), branch: v, reuse: false, err: null }); return locRender(); } // an emptied field is named when you send
+  if (e.target.id === 'lbr') { const v = e.target.value; Object.assign(s.loc, { edited: !!v.trim(), branch: v, reuse: false, err: null }); return locSoft(s, e.target); } // an emptied field is named when you send
   if (e.target.id === 'input' && s.loc.mode === 'new') { $('chint').innerHTML = locHintHtml(s) }
 });
+// typing in the branch field updates what depends on it in place: the field keeps its caret and the chip isn't rebuilt
+function locSoft(s, input) {
+  input.size = locSize(input.value);
+  const pb = locProblem(s), chip = input.closest('.lchip');
+  if (chip) chip.classList.toggle('bad', !!pb);
+  $('lstrip').innerHTML = locErrHtml(s);
+  const sb = $('cact').querySelector('.sendb'); if (sb) sb.classList.toggle('pri', !!$('input').value.trim() && !locBlocked(s));
+}
 // keys that belong to the location control win over the global ones while it has focus
 document.addEventListener('keydown', e => {
   const s = current(), mod = e.metaKey || e.ctrlKey;

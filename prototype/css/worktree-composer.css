@@ -4,21 +4,19 @@
 .chint b { color: var(--text2); font-weight: 500; }
 .chint kbd, .lerr kbd, .lpop kbd { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--edge); background: var(--panel2); color: var(--muted); font: 500 10.5px/1 var(--ui); }
 .chead { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 8px 0 6px; border-bottom: 1px solid var(--border); }
-.chead .sp, .lst .sp, .lpr .sp { flex: 1; }
-.htabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.chead .sp, .htabs { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .htabs button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; }
 .htabs button:hover { color: var(--text); background: var(--hover); }
 .htabs button.on { color: var(--strong); background: var(--sel); }
 .htabs button.off { opacity: .4; }
 .htabs .cyc { margin-left: 6px; display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px; border: 1px solid var(--edge); color: var(--faint); font: 500 10.5px/1 var(--ui); }
-.lwrap { position: relative; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lwrap { position: relative; display: flex; flex: 0 1 auto; align-items: center; gap: 6px; min-width: 0; }
 .lchip { display: flex; align-items: center; gap: 7px; height: 26px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 12.5px; white-space: nowrap; min-width: 0; }
 button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lchip .lt { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--text); }
 .lchip .lt i { font-style: normal; color: var(--faint); }
 .lchip .lt .mono { font-weight: 500; }
-.lchip .d, .lst .d, .lpr .d { color: var(--faint); font-size: 11.5px; font-weight: 400; }
-.lchip .mi { color: var(--faint); flex: none; }
+.lchip .d, .lchip .mi { color: var(--faint); flex: none; }
 .acc { color: var(--accent); }
 .lchip.nw .mi:first-child { color: var(--accent); }
 /* C: the branch field lives in the chip */
@@ -30,16 +28,19 @@ button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lbase { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 6px; border-radius: 5px; color: var(--muted); font-size: 12px; }
 .lbase:hover { background: var(--hover); color: var(--text); }
 .lbase .mono { color: var(--text2); font-size: 11.5px; }
-.lchip.smart .ib { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; border-radius: 5px; }
-.lchip.smart .ib:hover { background: var(--hover); }
+/* the project prefix is the menu's button; the rest of the chip is the field and what it starts from */
+.lchip.smart { max-width: 100%; }
+.lpre { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 6px 0 4px; margin-left: -4px; border-radius: 5px; color: var(--text); flex: none; }
+.lpre:hover { background: var(--hover); }
+.lpre .lt i { font-style: normal; color: var(--faint); margin-left: 5px; }
+.lchip.smart input { flex: 1 1 auto; text-overflow: ellipsis; }
+.lchip.smart .n { font-weight: 500; flex: none; }
+.lchip.smart .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.lchip.smart .lbase { flex: none; }
+.lbwrap { position: relative; display: inline-flex; flex: none; }
+.lbwrap .lpop.base { right: auto; left: 0; }
 /* the strip: branch and base, edited in place */
 .lstrip:empty { display: none; }
-.lst { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 12px 0 14px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); }
-.lst .lk { color: var(--faint); font-size: 11.5px; }
-.lst input { background: none; border: 0; outline: 0; color: var(--text); font-size: 12px; min-width: 0; padding: 0; }
-.lst input::placeholder { color: var(--faint); font-family: var(--ui); }
-.lst .n { color: var(--accent); font-weight: 500; } .lst .t { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lst .link, .lerr .link { color: var(--accent); font-size: 12px; } .lst .link:hover, .lerr .link:hover { text-decoration: underline; }
 .lerr { display: flex; align-items: center; gap: 8px; padding: 7px 14px 8px; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text2); background: color-mix(in srgb, var(--wait) 7%, transparent); }
 .lerr .mi { color: var(--wait); flex: none; } .lerr code { font: 11.5px var(--mono); color: var(--text); }
 .lerr span { flex: 1; min-width: 0; }
@@ -71,3 +72,4 @@ button.lchip:hover, .lchip.on { background: var(--hover); color: var(--text); }
 .lbar .lbg > button { height: 22px; padding: 0 8px; border-radius: 5px; border: 1px solid var(--border); color: var(--muted); }
 .lbar .lbg > button:hover { color: var(--text); background: var(--hover); } .lbar .lbg > button.on { background: var(--sel); color: var(--strong); border-color: var(--edge); }
 .lchip.smart .st { width: 10px; height: 10px; flex: none; }
+.lerr .link { color: var(--accent); font-size: 12px; } .lerr .link:hover { text-decoration: underline; }
