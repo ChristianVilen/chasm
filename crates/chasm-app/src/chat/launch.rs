@@ -798,12 +798,17 @@ impl ChatView {
                 let Some(pick) = row.pick.clone() else {
                     return d
                         .text_color(style::faint())
-                        .children(row.icon.map(|i| icon(i, style::icon::I12).flex_none()))
-                        .child(SharedString::from(row.label))
+                        .children(row.icon.map(|i| {
+                            icon(i, style::icon::I12)
+                                .flex_none()
+                                .text_color(style::faint())
+                        }))
+                        .child(div().flex_none().child(SharedString::from(row.label)))
                         .child(div().flex_1())
                         .children(row.detail.map(|t| {
                             div()
-                                .flex_none()
+                                .min_w_0()
+                                .truncate()
                                 .ty(style::ty::CAPTION)
                                 .child(SharedString::from(t))
                         }))
