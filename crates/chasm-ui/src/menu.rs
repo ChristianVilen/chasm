@@ -339,7 +339,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 state.update(cx, |state, cx| {
                     state.selected = next_enabled(&enabled, state.selected, backwards);
                     if let Some(ix) = state.selected {
-                        state.scroll.scroll_to_item(ix);
+                        // The panel's first child is its menu mark.
+                        state.scroll.scroll_to_item(ix + 1);
                     }
                     cx.notify();
                 })
@@ -347,6 +348,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         };
         let mut panel = panel(&c)
             .id("menu-panel")
+            .debug_selector(|| "menu-panel".to_owned())
             .track_focus(&state.read(cx).focus)
             .key_context("Menu")
             .min_w(r(220.))
@@ -444,6 +446,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     let enabled = item.enabled;
                     let row = div()
                         .id(("menu-item", ix))
+                        .debug_selector(move || format!("menu-item-{ix}"))
                         .flex_none()
                         .flex()
                         .items_center()
@@ -726,5 +729,58 @@ mod tests {
     fn navigation_handles_no_enabled_items() {
         assert_eq!(next_enabled(&[], None, false), None);
         assert_eq!(next_enabled(&[false, false], None, true), None);
+    }
+
+    struct Long;
+
+    impl gpui::Render for Long {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let items: Vec<MenuItem<usize>> = (0..200)
+                .map(|ix| MenuItem {
+                    label: format!("item {ix}").into(),
+                    checked: false,
+                    enabled: true,
+                    action: Some(ix),
+                    detail: None,
+                    heading: false,
+                    icon: None,
+                    icon_color: None,
+                    subtitle: None,
+                    danger: false,
+                })
+                .collect();
+            super::menu_panel(
+                &crate::theme::Palette::dark(),
+                &items,
+                |_, _, _| {},
+                |_, _| {},
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_navigation_keeps_the_selected_row_in_view(cx: &mut gpui::TestAppContext) {
+        cx.update(super::init);
+        let (_, cx) = cx.add_window_view(|_, _| Long);
+        cx.run_until_parked();
+        let shown = |cx: &mut gpui::VisualTestContext, ix: usize| {
+            let panel = cx.debug_bounds("menu-panel").expect("the menu is drawn");
+            let row = cx
+                .debug_bounds(format!("menu-item-{ix}").leak())
+                .expect("the row is drawn");
+            row.top() >= panel.top() && row.bottom() <= panel.bottom()
+        };
+        for ix in 0..120 {
+            cx.simulate_keystrokes("down");
+            assert!(shown(cx, ix), "row {ix} is in view");
+        }
+        for ix in (0..119).rev() {
+            cx.simulate_keystrokes("up");
+            assert!(shown(cx, ix), "row {ix} is in view going up");
+        }
     }
 }
