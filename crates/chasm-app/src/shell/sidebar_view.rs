@@ -192,8 +192,23 @@ pub(super) struct SidebarView {
     /// The redraw due when a time it shows next reads differently, and
     /// when that is. One for the whole sidebar, however many clocks tick.
     wake: Option<(i64, Task<()>)>,
+    /// The line a keyboard step selected, to scroll into view once drawn.
+    reveal: Option<Revealing>,
     _observe: [Subscription; 3],
 }
+
+struct Revealing {
+    line: sidebar::Reveal,
+    /// The list row that holds it.
+    item: usize,
+    /// How many times the list scrolled to the row as the line wasn't
+    /// drawn: rows not yet measured are where their height is guessed,
+    /// so the row can be elsewhere once they are.
+    tries: u8,
+}
+
+/// How many times a reveal scrolls to a row before giving up on it.
+const REVEAL_TRIES: u8 = 4;
 
 impl SidebarView {
     pub fn new(
@@ -236,7 +251,50 @@ impl SidebarView {
             list,
             listed: None,
             wake: None,
+            reveal: None,
             _observe: observe,
+        }
+    }
+
+    /// Scrolls, once drawn again, just far enough to show the line that
+    /// shows `selection`. Only this moves the list for a selection: what
+    /// else changes keeps the row at its top.
+    pub fn reveal(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        self.reveal = Some(Revealing {
+            line: sidebar::Reveal::new(selection),
+            item: 0,
+            tries: 0,
+        });
+        cx.notify();
+    }
+
+    /// Scrolls to the line being revealed, as drawn: by as little as
+    /// shows it; or, when the list didn't draw it, to its row first, and
+    /// to the line once that is drawn.
+    ///
+    /// It runs as the sidebar is drawn, which a notification doesn't draw
+    /// again: the next frame does.
+    fn scroll_to_revealed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reveal) = self.reveal.take() else {
+            return;
+        };
+        match reveal.line.placed.get() {
+            Some(line) => {
+                let distance = sidebar::reveal_distance(line, self.list.viewport_bounds());
+                if distance != px(0.) {
+                    self.list.scroll_by(distance);
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
+                }
+            }
+            None if reveal.tries < REVEAL_TRIES => {
+                self.list.scroll_to_reveal_item(reveal.item);
+                self.reveal = Some(Revealing {
+                    tries: reveal.tries + 1,
+                    ..reveal
+                });
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+            }
+            None => {}
         }
     }
 
@@ -324,6 +382,14 @@ impl SidebarView {
 }
 
 impl Shell {
+    /// Scrolls the sidebar just far enough to show the line of
+    /// `selection`, as a keyboard step to it does.
+    pub(super) fn reveal_line(&self, selection: Selection, cx: &mut Context<Self>) {
+        if let Some((sidebar, _)) = &self.sidebar {
+            sidebar.update(cx, |sidebar, cx| sidebar.reveal(selection, cx));
+        }
+    }
+
     /// The sidebar's projects, cards and lines as the window shows them.
     pub(super) fn focus_model<'a>(&'a self, cx: &'a App) -> FocusModel<'a> {
         let view = match self.hub.read(cx).view(&self.workspace) {
@@ -485,6 +551,13 @@ impl Render for SidebarView {
             self.measured = Some(inputs.clone());
         }
         let focus = listed.listing.borrow_dependent();
+        if let Some(reveal) = &mut self.reveal {
+            reveal.line.placed.set(None);
+            match sidebar::item_showing(focus, &listed.items, reveal.line.selection) {
+                Some(item) => reveal.item = item,
+                None => self.reveal = None,
+            }
+        }
         let now_ms = sidebar::now_ms();
         let wake = (focus.shown_agents())
             .filter_map(|a| sidebar::clock::next_change(a, now_ms))
@@ -519,6 +592,7 @@ impl Render for SidebarView {
             now_ms,
             idle_stop: cx.try_global().copied().unwrap_or_default(),
             inputs: inputs.clone(),
+            reveal: self.reveal.as_ref().map(|r| r.line.clone()),
         };
         let list = sidebar::list_style(list(self.list.clone(), move |ix, window, _| {
             rows.row(ix, window)
@@ -541,6 +615,14 @@ impl Render for SidebarView {
             on_event,
             inputs.width,
         );
+        // After the list, so its rows are laid out where they are drawn.
+        let sidebar = sidebar.when(self.reveal.is_some(), |sidebar| {
+            let this = cx.entity().downgrade();
+            let scroll = move |_, window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| this.scroll_to_revealed(window, cx));
+            };
+            sidebar.child(gpui::canvas(scroll, |_, _, _, _| {}).absolute().size_0())
+        });
         let sidebar = spin_scope(self.scope, sidebar).into_any_element();
         self.wake_at(wake, now_ms, window, cx);
         sidebar
@@ -580,6 +662,7 @@ struct Rows {
     now_ms: i64,
     idle_stop: sidebar::IdleStop,
     inputs: SidebarInputs,
+    reveal: Option<sidebar::Reveal>,
 }
 
 impl Rows {
@@ -609,6 +692,7 @@ impl Rows {
             ports: &inputs.ports,
             strays: &inputs.strays,
             open_key: inputs.open_key.as_deref(),
+            reveal: self.reveal.as_ref(),
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(
@@ -1013,6 +1097,12 @@ pub(super) mod tests {
     /// One project of `worktrees` worktrees with two agents each, the
     /// first `working` of them working.
     fn rows(worktrees: u16, working: u16) -> Vec<chasm_protocol::Row> {
+        rows_of(worktrees, 2, working)
+    }
+
+    /// One project of `worktrees` worktrees with `agents` agents each,
+    /// the first `working` of them working.
+    fn rows_of(worktrees: u16, agents: u16, working: u16) -> Vec<chasm_protocol::Row> {
         use chasm_protocol::{ProjectRow, Row, SessionStatus, SessionSummary, WorktreeRow};
         let project = chasm_protocol::ProjectId("p".into());
         let mut rows = vec![Row::Project(ProjectRow {
@@ -1039,7 +1129,7 @@ pub(super) mod tests {
                 diff: None,
                 pr: None,
             }));
-            for _ in 0..2 {
+            for _ in 0..agents {
                 let status = if n < working {
                     SessionStatus::Working {}
                 } else {
@@ -1160,6 +1250,66 @@ pub(super) mod tests {
             let keys = &sidebar.listed.as_ref().unwrap().keys;
             (keys[top.item_ix].clone(), top.offset_in_item)
         })
+    }
+
+    fn agent(n: u16) -> Selection {
+        Selection::Agent(format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap())
+    }
+
+    /// Reveals the line of `selection` as a keyboard step does, and
+    /// returns where it is then drawn and where the list shows.
+    fn reveal(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        selection: Selection,
+    ) -> (gpui::Bounds<gpui::Pixels>, gpui::Bounds<gpui::Pixels>) {
+        shell.update(cx, |shell, cx| shell.reveal_line(selection, cx));
+        cx.run_until_parked();
+        // Its frames, which tests draw only when asked.
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            cx.run_until_parked();
+        }
+        // Revealed again, it is already in view: the line marks where
+        // it is drawn, and the list doesn't move.
+        let sidebar = cx.update(|_, cx| shell.read(cx).sidebar.as_ref().unwrap().0.clone());
+        let probe = sidebar::Reveal::new(selection);
+        sidebar.update(cx, |sidebar, cx| {
+            sidebar.reveal = Some(Revealing {
+                line: probe.clone(),
+                item: 0,
+                tries: REVEAL_TRIES,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let line = probe.placed.get().expect("the line is drawn");
+        let view = sidebar.read_with(cx, |sidebar, _| sidebar.list.viewport_bounds());
+        assert_eq!(
+            sidebar::reveal_distance(line, view),
+            px(0.),
+            "{line:?} {view:?}"
+        );
+        (line, view)
+    }
+
+    #[gpui::test]
+    fn a_keyboard_step_scrolls_just_far_enough_to_show_its_line(cx: &mut TestAppContext) {
+        // One card taller than the sidebar.
+        let (shell, cx, listed) = mount_listing(cx, rows_of(1, 80, 0));
+        assert!(listed < 5, "the sidebar lists {listed} rows");
+        let (line, view) = reveal(&shell, cx, agent(60));
+        assert!(view.bottom() - line.bottom() < px(1.), "{line:?} {view:?}");
+        let (line, view) = reveal(&shell, cx, agent(3));
+        assert!(line.top() - view.top() < px(1.), "{line:?} {view:?}");
+    }
+
+    #[gpui::test]
+    fn a_keyboard_step_reaches_a_card_not_yet_drawn(cx: &mut TestAppContext) {
+        let (shell, cx, _) = mount_listing(cx, rows(150, 0));
+        let before = top(&shell, cx);
+        reveal(&shell, cx, agent(250));
+        assert_ne!(top(&shell, cx), before);
+        reveal(&shell, cx, agent(0));
     }
 
     #[gpui::test]

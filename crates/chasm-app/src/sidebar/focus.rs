@@ -55,6 +55,30 @@ pub struct Presentation<'a> {
     pub removed: &'a [GoneWorktree],
 }
 
+/// A place line navigation stops at: a line, or a snoozed session's row.
+#[derive(Clone, Copy, Debug)]
+pub enum Stop<'l, 'a> {
+    Line(&'l Line<'a>),
+    Snoozed(&'a AgentRow),
+}
+
+impl Stop<'_, '_> {
+    pub fn selection(&self) -> Selection {
+        match self {
+            Stop::Line(line) => line.selection(),
+            Stop::Snoozed(a) => Selection::Agent(a.id),
+        }
+    }
+
+    /// Whether it shows `selected`, as [`Line::shows`] tells.
+    pub fn shows(&self, selected: Selection) -> bool {
+        match self {
+            Stop::Line(line) => line.shows(selected),
+            Stop::Snoozed(a) => selected == Selection::Agent(a.id),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct FocusModel<'a> {
     pub projects: Vec<FocusProject<'a>>,
@@ -675,6 +699,17 @@ impl<'a> FocusModel<'a> {
             .filter(|p| !p.folded)
             .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere))
             .chain(&self.other)
+    }
+
+    /// Where line navigation stops, in order: the lines shown, then the
+    /// sessions of the Snoozed group while it shows them.
+    pub fn stops(&self) -> impl Iterator<Item = Stop<'_, 'a>> {
+        let snoozed = if self.snoozed_open {
+            &self.snoozed[..]
+        } else {
+            &[]
+        };
+        (self.shown().map(Stop::Line)).chain(snoozed.iter().map(|a| Stop::Snoozed(a)))
     }
 
     /// What the line numbered `number` selects, if one is.
@@ -1416,6 +1451,23 @@ mod tests {
         let snoozed: Vec<_> = f.snoozed.iter().map(|a| a.id).collect();
         assert_eq!(snoozed, [sid(3), sid(4), sid(2)]);
         assert_eq!(f.projects[0].agents().len(), 1);
+        // Line navigation passes the snoozed sessions while they show,
+        // after the lines; they have no numbers.
+        let stops = |f: &FocusModel| f.stops().map(|s| s.selection()).collect::<Vec<_>>();
+        assert_eq!(stops(&f), [Selection::Agent(sid(1))]);
+        let folds = Folds {
+            snoozed_open: true,
+            ..Folds::default()
+        };
+        let shown = Presentation {
+            folds: Some(&folds),
+            ..Presentation::default()
+        };
+        let f = FocusModel::build(&m, Some(&v), shown);
+        let agents = [1, 3, 4, 2].map(|n| Selection::Agent(sid(n)));
+        assert_eq!(stops(&f), agents);
+        assert!(f.stops().nth(1).unwrap().shows(agents[1]));
+        assert_eq!(f.numbered(2), None);
     }
 
     fn settle(n: u16, status: SessionStatus, since_ms: i64) -> Row {

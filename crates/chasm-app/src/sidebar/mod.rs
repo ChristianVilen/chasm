@@ -127,6 +127,55 @@ pub struct Props<'a> {
     pub strays: &'a crate::resources::Strays,
     /// The key that opens a project, as the empty sidebar names it.
     pub open_key: Option<&'a str>,
+    /// The line to bring into view, which tells where it is drawn.
+    pub reveal: Option<&'a Reveal>,
+}
+
+/// A line to bring into view: the line that shows `selection` marks
+/// where it is drawn in `placed`, in window coordinates.
+#[derive(Clone, Debug)]
+pub struct Reveal {
+    pub selection: Selection,
+    pub placed: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
+}
+
+impl Reveal {
+    pub fn new(selection: Selection) -> Self {
+        Self {
+            selection,
+            placed: Default::default(),
+        }
+    }
+}
+
+/// How far to scroll a list showing `view` for `line` to show whole, or
+/// its top when it can't: none when it already shows.
+pub fn reveal_distance(line: gpui::Bounds<Pixels>, view: gpui::Bounds<Pixels>) -> Pixels {
+    if line.top() < view.top() {
+        line.top() - view.top()
+    } else if line.bottom() > view.bottom() {
+        (line.bottom() - view.bottom()).min(line.top() - view.top())
+    } else {
+        px(0.)
+    }
+}
+
+/// The list row of `items` that holds the line showing `selected`.
+pub fn item_showing(focus: &FocusModel, items: &[Item], selected: Selection) -> Option<usize> {
+    let any = |lines: &[Line]| lines.iter().any(|l| l.shows(selected));
+    items.iter().position(|item| match *item {
+        Item::Body { project, part, .. } => {
+            let project = &focus.projects[project];
+            match part {
+                Part::Card(k) => any(&project.cards[k].lines),
+                Part::Elsewhere => any(&project.elsewhere),
+                Part::Quiet | Part::Removed(_) => false,
+            }
+        }
+        Item::Other => any(&focus.other),
+        Item::Snoozed { n, .. } => selected == Selection::Agent(focus.snoozed[n].id),
+        Item::Heading(_) | Item::OtherHeading | Item::SnoozedHeading | Item::Empty => false,
+    })
 }
 
 /// The window's top left, which the sidebar's first row holds.

@@ -678,6 +678,7 @@ pub(super) fn snoozed_row(focus: &FocusModel, row: &AgentRow, cx: &Ctx) -> State
                 .children(actions),
         )
         .child(l2)
+        .children(reveal_mark(|s| s == Selection::Agent(id), cx))
 }
 
 /// The branch of `worktree`, listed or not.

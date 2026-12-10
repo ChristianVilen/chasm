@@ -267,6 +267,7 @@ impl Shell {
                 let line = self.focus_model(cx).numbered(number.into());
                 if let Some(selection) = line {
                     self.sidebar_event(SidebarEvent::Select(selection), cx);
+                    self.reveal_line(selection, cx);
                 }
             }
             Cmd::NextAttention => self.next_attention(cx),
@@ -469,7 +470,7 @@ impl Shell {
     fn step_line(&mut self, forward: bool, cx: &mut Context<Self>) {
         let next = {
             let focus = self.focus_model(cx);
-            let lines: Vec<Selection> = focus.shown().map(|l| l.selection()).collect();
+            let lines: Vec<Selection> = focus.stops().map(|l| l.selection()).collect();
             // A terminal in a tab with agents is shown by their lines.
             let tab_agents: Vec<Selection> = (self.tab.iter())
                 .flat_map(|t| t.window.root.leaves())
@@ -479,9 +480,9 @@ impl Shell {
                 })
                 .collect();
             let at = self.selected().and_then(|s| {
-                (focus.shown().position(|l| l.shows(s))).or_else(|| {
+                (focus.stops().position(|l| l.shows(s))).or_else(|| {
                     focus
-                        .shown()
+                        .stops()
                         .position(|l| tab_agents.iter().any(|a| l.shows(*a)))
                 })
             });
@@ -496,6 +497,7 @@ impl Shell {
         };
         if let Some(selection) = next {
             self.sidebar_event(SidebarEvent::Select(selection), cx);
+            self.reveal_line(selection, cx);
         }
     }
 
@@ -512,7 +514,9 @@ impl Shell {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}
             Step::Go(session) => {
-                self.sidebar_event(SidebarEvent::Select(Selection::Agent(session)), cx)
+                let selection = Selection::Agent(session);
+                self.sidebar_event(SidebarEvent::Select(selection), cx);
+                self.reveal_line(selection, cx);
             }
         }
         self.traversal = cursor;

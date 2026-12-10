@@ -73,6 +73,23 @@ fn time_slot(id: SharedString, slot: clock::Slot) -> Stateful<Div> {
     }
 }
 
+/// What marks where the line being revealed is drawn, for a line that
+/// shows what `shows` accepts: it fills the line and draws nothing.
+pub(super) fn reveal_mark(
+    shows: impl FnOnce(Selection) -> bool,
+    cx: &Ctx,
+) -> Option<gpui::Canvas<()>> {
+    let placed = (cx.props.reveal)
+        .filter(|r| shows(r.selection))?
+        .placed
+        .clone();
+    let mark = gpui::canvas(
+        move |bounds, _, _| placed.set(Some(bounds)),
+        |_, _, _, _| {},
+    );
+    Some(mark.absolute().top_0().left_0().size_full())
+}
+
 pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
     let selected = cx.props.selected.is_some_and(|s| line.shows(s));
     let selection = line.selection();
@@ -80,7 +97,7 @@ pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
     let click = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
         on_event(SidebarEvent::Select(selection), window, cx)
     };
-    match &line.kind {
+    let frame = match &line.kind {
         LineKind::Agent(a) => agent_line(a, line.shortcut, selected, cx).on_click(click),
         LineKind::Window(w) => {
             let close = (w.terminals.len() == 1).then_some(w.terminals[0]);
@@ -126,8 +143,8 @@ pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
             )
             .on_click(click)
         }
-    }
-    .into_any_element()
+    };
+    (frame.children(reveal_mark(|s| line.shows(s), cx))).into_any_element()
 }
 
 pub(super) fn agent_line(

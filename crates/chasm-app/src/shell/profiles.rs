@@ -325,6 +325,8 @@ impl Shell {
         let cursor = self.traversal.take();
         self.show(selection, cx);
         self.traversal = cursor;
+        // The sidebar is another profile's now, scrolled wherever it was.
+        self.reveal_line(selection, cx);
     }
 
     /// Gives `project` to `profile`: its next agents and shells use that
