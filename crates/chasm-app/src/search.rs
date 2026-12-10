@@ -181,11 +181,14 @@ pub(crate) fn valid(
     out
 }
 
+/// How a search hit's matched text reads: the accent, semibold, with no
+/// box, as the palette, minimap and composer mark theirs. A background
+/// can't be rounded or padded in a text run, and a square one reads as a
+/// block against the line.
 pub(crate) fn matched() -> HighlightStyle {
     HighlightStyle {
-        color: Some(style::strong().into()),
+        color: Some(style::accent().into()),
         font_weight: Some(FontWeight::SEMIBOLD),
-        background_color: Some(style::alpha(style::accent(), 0.22).into()),
         ..Default::default()
     }
 }

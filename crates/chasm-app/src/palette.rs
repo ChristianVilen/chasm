@@ -1072,7 +1072,7 @@ impl Palette {
                         div()
                             .when(bold, |d| {
                                 d.font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(style::strong())
+                                    .text_color(style::accent())
                             })
                             .child(SharedString::from(text.to_owned()))
                     }),
