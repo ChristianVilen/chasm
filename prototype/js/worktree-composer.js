@@ -114,6 +114,7 @@ function locRows(s) {
     else act.push({ create: q.includes(' ') ? locSuggest(q) || q : q, raw: q });
   } else act.push({ newWt: true }, { fromPr: true });
   const exact = hits.some(r => r.at.name === q);
+  if (exact) { const k = act.findIndex(r => r.create); if (k >= 0) act.splice(k, 1); }
   rows.push(...(exact || hits.length && !act.some(r => r.create) ? hits : []));
   if (!(exact || hits.length && !act.some(r => r.create))) rows.push(...act, ...hits);
   else rows.push(...act);
@@ -134,6 +135,10 @@ function locPick(s, r) {
   }
 }
 function locRowHtml(r, on) {
+  const h = locRowHtml1(r, on);
+  return on && !/<kbd>/.test(h) ? h.replace(/<\/button>$/, '<span class="sp"></span><kbd>↵</kbd></button>') : h;
+}
+function locRowHtml1(r, on) {
   if (r.head) return `<div class="lph">${r.head}</div>`;
   if (r.err) return `<div class="lpe">${mi(MI.info, 13)}<span>${esc(r.err)}</span></div>`;
   if (r.none) return `<div class="lpe n">${esc(r.none)}</div>`;
@@ -141,7 +146,7 @@ function locRowHtml(r, on) {
   if (r.at) { const cur = current().wt === r.at.id && locOf(current()).mode === 'at'; return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.at.name)}</span>${r.at.main ? '<span class="d">main checkout</span>' : ''}${r.at.pr ? `<span class="d">#${r.at.pr.n}</span>` : ''}<span class="sp"></span>${cur ? mi(MI.check, 12) : ''}</button>`; }
   if (r.newWt) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>New worktree</span><span class="d">branch named from your prompt</span><span class="sp"></span><kbd>⌘N</kbd></button>`;
   if (r.fromPr) { const why = locRemote(locProj(current())); return `<button class="${cls} ${why ? 'off' : ''}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span>From pull request…</span>${why ? `<span class="d">${esc(why)}</span>` : '<span class="d">a PR’s branch, forks too</span>'}</button>`; }
-  if (r.create) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>Create branch</span><span class="mono acc">${esc(r.create)}</span><span class="sp"></span><kbd>↵</kbd></button>`;
+  if (r.create) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.plus, 13)}<span>Create branch</span><span class="mono acc">${esc(r.create)}</span></button>`;
   if (r.base) return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.branch, 13)}<span class="mono">${esc(r.base)}</span>${r.base === locBase(current()) ? `<span class="sp"></span>${mi(MI.check, 12)}` : ''}</button>`;
   if (r.pr) { const x = r.pr, w = locPrWt(locProj(current()), x.n); return `<button class="${cls}" data-lc="pick" data-r="${r.k}">${mi(MI.pr, 13)}<span class="n">#${x.n}</span><span class="t">${esc(x.t)}</span><span class="sp"></span>${x.draft ? '<span class="d">draft</span>' : ''}${x.fork ? `<span class="d">fork · ${esc(x.fork)}</span>` : ''}${w ? '<span class="d o">has a worktree · opens it</span>' : `<span class="d mono">${esc(x.b)}</span>`}</button>`; }
   return '';
