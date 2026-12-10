@@ -6,12 +6,13 @@
 mod highlight;
 
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats};
 
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, Pixels, SharedString,
-    div, prelude::*, px, relative, rgba, svg,
+    AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, FontWeight, Hsla, Pixels,
+    SharedString, Window, div, prelude::*, px, relative, rgba, svg,
 };
 use markup::highlight::Token;
 use markup::quote::leaves;
@@ -22,6 +23,7 @@ use chasm_ui::assets::{
     ALERT_CAUTION_ICON, ALERT_IMPORTANT_ICON, ALERT_NOTE_ICON, ALERT_TIP_ICON, ALERT_WARNING_ICON,
     CHECK_ICON,
 };
+use chasm_ui::fade::Hover;
 use chasm_ui::inline_text::{Chip, Fade, InlineText, Link, Segment, Trailing, is_emoji};
 use chasm_ui::selectable::{Select, TextRegistry, TextSelection};
 
@@ -84,6 +86,10 @@ pub struct MarkupStyle {
     pub code_inset: Option<(Pixels, Pixels, Pixels)>,
     /// A strip above a fenced block naming its language.
     pub code_header: Option<CodeHeader>,
+    /// A Copy button on code blocks: at the right end of the header, or,
+    /// in a block without one, in its top right corner while the pointer
+    /// is on the block.
+    pub code_copy: Option<CodeCopy>,
     pub code_border: Option<Hsla>,
     /// Wrap long code lines instead of scrolling them sideways.
     pub code_wraps: bool,
@@ -130,6 +136,28 @@ pub struct CodeHeader {
     pub padding_x: Pixels,
     pub text_size: Pixels,
     pub color: Hsla,
+}
+
+/// The look of [`MarkupStyle::code_copy`]'s button: an icon and "Copy",
+/// then a check and "Copied" for [`CodeCopy::copied_for`].
+#[derive(Clone)]
+pub struct CodeCopy {
+    pub icon: SharedString,
+    pub copied_icon: SharedString,
+    pub icon_size: Pixels,
+    pub text_size: Pixels,
+    pub height: Pixels,
+    pub padding_x: Pixels,
+    pub gap: Pixels,
+    pub radius: Pixels,
+    /// The corner button's distance from the block's top and right edges.
+    pub inset: Pixels,
+    /// Until the pointer is on the button.
+    pub color: Hsla,
+    pub hover_color: Hsla,
+    pub hover_background: Hsla,
+    pub copied_color: Hsla,
+    pub copied_for: Duration,
 }
 
 #[derive(Clone, Copy)]
@@ -308,6 +336,15 @@ impl MarkupStyle {
                 text_size: h.text_size * zoom,
                 color: h.color,
             }),
+            code_copy: self.code_copy.map(|c| CodeCopy {
+                icon_size: c.icon_size * zoom,
+                text_size: c.text_size * zoom,
+                height: c.height * zoom,
+                padding_x: c.padding_x * zoom,
+                gap: c.gap * zoom,
+                inset: c.inset * zoom,
+                ..c
+            }),
             quote_padding: self.quote_padding * zoom,
             table_cell_padding: (pad_x * zoom, pad_y * zoom),
             rule_padding: self.rule_padding * zoom,
@@ -378,6 +415,7 @@ impl MarkupStyle {
             code_padding: px(16.),
             code_inset: None,
             code_header: None,
+            code_copy: None,
             code_border: None,
             code_wraps: false,
             syntax: Some(SyntaxColors::github(dark)),
@@ -814,20 +852,29 @@ impl<'a> Renderer<'a> {
                             .px(h.padding_x)
                             .flex()
                             .items_center()
+                            .justify_between()
+                            .gap(h.padding_x)
                             .when_some(style.code_border, |this, color| {
                                 this.border_b_1().border_color(color)
                             })
                             .text_size(h.text_size)
                             .text_color(h.color)
-                            .child(SharedString::from(lang.to_owned()))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(lang.to_owned())),
+                            )
                     });
-                self.code_box()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .children(header)
-                    .child(body)
-                    .into_any_element()
+                CodeBlock {
+                    id: self.id(),
+                    text: SharedString::from(text.clone()),
+                    copy: style.code_copy.clone(),
+                    frame: self.code_box().flex().flex_col().overflow_hidden(),
+                    header,
+                    body,
+                }
+                .into_any_element()
             }
             Block::Table(table) => self.table(table),
             Block::Rule => div()
@@ -1234,10 +1281,187 @@ fn is_openable(url: &str) -> bool {
     })
 }
 
+/// A fenced code block: its box, its language strip if any, and its code,
+/// with [`MarkupStyle::code_copy`]'s button, which keeps whether it just
+/// copied as the element's state.
+#[derive(IntoElement)]
+struct CodeBlock {
+    id: ElementId,
+    text: SharedString,
+    copy: Option<CodeCopy>,
+    frame: Div,
+    header: Option<Div>,
+    body: AnyElement,
+}
+
+impl RenderOnce for CodeBlock {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let Some(look) = self.copy else {
+            return self.frame.children(self.header).child(self.body);
+        };
+        let copied = window.use_keyed_state(self.id, cx, |_, _| None::<Instant>);
+        // Unique on screen, as hover groups must be.
+        let group = SharedString::from(format!("code-copy-{}", copied.entity_id()));
+        let shown = copied.read(cx).is_some();
+        let button = copy_button(&look, shown, copied, self.text, &group);
+        match self.header {
+            Some(header) => self.frame.child(header.child(button)).child(self.body),
+            None => {
+                let block = SharedString::from(format!("{group}-block"));
+                let button = if shown {
+                    button
+                } else {
+                    Hover::revealed(button, &block)
+                };
+                self.frame
+                    .relative()
+                    .group(block.clone())
+                    .child(Hover::probe(block))
+                    .child(self.body)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(look.inset)
+                            .right(look.inset)
+                            .child(button),
+                    )
+            }
+        }
+    }
+}
+
+/// The Copy button of a code block of `text`, saying "Copied" while
+/// `shown`: `copied` holds when it last copied, for
+/// [`CodeCopy::copied_for`].
+fn copy_button(
+    look: &CodeCopy,
+    shown: bool,
+    copied: Entity<Option<Instant>>,
+    text: SharedString,
+    group: &SharedString,
+) -> gpui::Stateful<Div> {
+    let (icon, label, color) = if shown {
+        (look.copied_icon.clone(), "Copied", look.copied_color)
+    } else {
+        (look.icon.clone(), "Copy", look.color)
+    };
+    let (hover_color, copied_for) = (look.hover_color, look.copied_for);
+    div()
+        .id("copy-code")
+        .debug_selector(move || if shown { "code-copied" } else { "copy-code" }.to_owned())
+        .group(group.clone())
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(look.gap)
+        .h(look.height)
+        .px(look.padding_x)
+        .rounded(look.radius)
+        .text_size(look.text_size)
+        .line_height(relative(1.))
+        .text_color(color)
+        .cursor_pointer()
+        .when(!shown, |d| {
+            d.hover(|s| s.text_color(hover_color).bg(look.hover_background))
+        })
+        .child(
+            svg()
+                .path(icon)
+                .size(look.icon_size)
+                .flex_none()
+                .text_color(color)
+                .when(!shown, |d| {
+                    d.group_hover(group.clone(), |s| s.text_color(hover_color))
+                }),
+        )
+        .child(label)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+            let at = Instant::now();
+            copied.update(cx, |c, cx| {
+                *c = Some(at);
+                cx.notify();
+            });
+            let copied = copied.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(copied_for).await;
+                copied.update(cx, |c, cx| {
+                    // A later copy keeps it for its own time.
+                    if *c == Some(at) {
+                        *c = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::Numbering::{Alpha, Decimal, Roman};
     use super::{Run, is_openable, ordered_marker, runs};
+
+    /// A body of `markdown` in the chat's look, with a Copy button.
+    use gpui::{ParentElement as _, Styled as _};
+
+    struct Body(markup::Document);
+
+    impl gpui::Render for Body {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            let mut style = super::MarkupStyle::github(true);
+            style.code_header = Some(super::CodeHeader {
+                height: gpui::px(26.),
+                padding_x: gpui::px(14.),
+                text_size: gpui::px(11.),
+                color: gpui::black(),
+            });
+            style.code_copy = Some(super::CodeCopy {
+                icon: "copy.svg".into(),
+                copied_icon: "check.svg".into(),
+                icon_size: gpui::px(12.),
+                text_size: gpui::px(11.),
+                height: gpui::px(20.),
+                padding_x: gpui::px(6.),
+                gap: gpui::px(4.),
+                radius: gpui::px(5.),
+                inset: gpui::px(5.),
+                color: gpui::black(),
+                hover_color: gpui::black(),
+                hover_background: gpui::white(),
+                copied_color: gpui::black(),
+                copied_for: std::time::Duration::from_millis(1500),
+            });
+            gpui::div()
+                .w(gpui::px(600.))
+                .child(super::render(&self.0, &style, "body", None))
+        }
+    }
+
+    #[gpui::test]
+    fn a_code_blocks_copy_button_copies_its_code_and_says_so(cx: &mut gpui::TestAppContext) {
+        let doc = markup::github::parse("Run:\n\n```sh\nssh -t cachy 'sudo poweroff'\n```\n");
+        let (_, cx) = cx.add_window_view(|_, _| Body(doc));
+        cx.run_until_parked();
+        let button = cx.debug_bounds("copy-code").expect("a Copy button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+            Some("ssh -t cachy 'sudo poweroff'")
+        );
+        assert!(cx.debug_bounds("code-copied").is_some());
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1600));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("copy-code").is_some());
+        assert!(cx.debug_bounds("code-copied").is_none());
+    }
 
     #[test]
     fn numbers_ordered_items() {

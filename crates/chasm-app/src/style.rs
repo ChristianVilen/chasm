@@ -52,6 +52,22 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
         text_size: design_px(ty::MICRO.size),
         color: faint().into(),
     });
+    s.code_copy = Some(chasm_markup_view::CodeCopy {
+        icon: crate::icons::Icon::Copy.path().into(),
+        copied_icon: crate::icons::Icon::Check.path().into(),
+        icon_size: design_px(icon::I12),
+        text_size: design_px(ty::MICRO.size),
+        height: design_px(height::H20),
+        padding_x: design_px(space::S6),
+        gap: design_px(space::S4),
+        radius: radius::R5,
+        inset: design_px(space::S8),
+        color: faint().into(),
+        hover_color: text().into(),
+        hover_background: hover().into(),
+        copied_color: run().into(),
+        copied_for: std::time::Duration::from_millis(1500),
+    });
     s.mono_features = chasm_ui::tokens::font::code();
     s.inline_code.scale = 0.9;
     s.code_text_size = design_px(ty::CODE.size);
