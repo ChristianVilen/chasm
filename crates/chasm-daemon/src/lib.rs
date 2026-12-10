@@ -217,6 +217,9 @@ struct State {
     closing: bool,
     /// Set once `Shutdown` is accepted.
     stopping: bool,
+    /// Agent launches between their start and their run's record or
+    /// failure ([`launch::launch_run`]).
+    launching: usize,
 }
 
 impl State {

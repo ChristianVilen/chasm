@@ -485,6 +485,7 @@ pub(crate) fn launch_run(
         fork_at,
         ask_approvals,
     } = agent;
+    let _launching = Launching::begin(shared);
     let gate = || {
         let blockers = shared.state().global_blockers();
         match blockers.is_empty() {
@@ -583,6 +584,23 @@ pub(crate) fn launch_run(
     }
     spawn(shared, ShimKind::Agent, session, &run, &dir, &shim, &env);
     Ok(run)
+}
+
+/// Counts an agent launch in progress while it lives, so chasmd isn't taken
+/// for idle meanwhile ([`crate::idle`]).
+struct Launching<'a>(&'a Shared);
+
+impl<'a> Launching<'a> {
+    fn begin(shared: &'a Shared) -> Self {
+        shared.state().launching += 1;
+        Self(shared)
+    }
+}
+
+impl Drop for Launching<'_> {
+    fn drop(&mut self) {
+        self.0.state().launching -= 1;
+    }
 }
 
 /// Records run `run` of `session`, which starts in `cwd`, with `record` in

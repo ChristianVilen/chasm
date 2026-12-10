@@ -75,10 +75,7 @@ fn main() -> ExitCode {
             let _ = stop_tx.send(());
         }
     });
-    if channel.as_str().starts_with("demo-") {
-        daemon.exit_when_idle(demo_idle_timeout(), stop_tx.clone());
-    }
-    if let Err(e) = daemon.serve(stop_tx) {
+    if let Err(e) = daemon.serve(stop_tx.clone()) {
         eprintln!("chasmd: cannot serve chasmd.sock: {e}");
         return ExitCode::FAILURE;
     }
@@ -88,6 +85,10 @@ fn main() -> ExitCode {
         eprintln!("chasmd: recovered; the scheduler stays off until chasmd restarts");
     }
     eprint!("{}", daemon.status().to_lines());
+    // Once recovery has found the runs it may have to wait for.
+    if channel.as_str().starts_with("demo-") {
+        daemon.exit_when_idle(demo_idle_timeout(), stop_tx);
+    }
     let _ = stop_rx.recv();
     eprintln!("chasmd: shutting down");
     drop(daemon);
