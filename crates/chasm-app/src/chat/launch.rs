@@ -1111,7 +1111,10 @@ impl ChatView {
         }
         // Its prompt went with the worktree; the blank session closes.
         let own = self.session;
-        self.actions.update(cx, |a, cx| a.edited(own, "", cx));
+        self.actions.update(cx, |a, cx| {
+            a.edited(own, "", cx);
+            a.set_attachments(own, Vec::new(), cx);
+        });
         // It settles, and so is discarded, once chasmd has the empty draft.
         self.launch.closing = true;
         self.launch_settle(cx);
