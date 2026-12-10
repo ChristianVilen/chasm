@@ -15,6 +15,7 @@ mod geometry;
 mod grid;
 mod ime;
 mod keyboard;
+mod links;
 mod pane;
 mod pointer;
 mod selection;

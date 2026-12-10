@@ -24,12 +24,17 @@
 //! - `back` hides the window again and gives it back the real pointer.
 //! - `keys KEY...` types each key ([`Keystroke::parse`]'s syntax, e.g.
 //!   `ctrl-f w`) as a press and a release, a frame apart.
-//! - `move X Y` moves the pointer to (X, Y) points in the window's
-//!   content, as a mouse move would, so hover state follows it.
-//! - `click X Y [right|double|triple]` moves there, waits for a frame, then
-//!   presses and releases the left (or right) button, or the left twice
-//!   as a double click, or three times as a triple click. Points are
-//!   inside the content.
+//! - `move X Y [cmd]` moves the pointer to (X, Y) points in the window's
+//!   content, as a mouse move would, so hover state follows it. With
+//!   `cmd`, ⌘ is held.
+//! - `click X Y [right|double|triple] [cmd]` moves there, waits for a frame,
+//!   then presses and releases the left (or right) button, or the left
+//!   twice as a double click, or three times as a triple click. Points are
+//!   inside the content. With `cmd`, ⌘ is held throughout.
+//! - `opened` answers the URLs the app was asked to open in the user's own
+//!   application, oldest first, space separated. Under dev control it
+//!   opens none ([`open_url`] records them), as a demo must not launch
+//!   the user's browser.
 //! - `drag X Y X2 Y2` moves to (X, Y), waits for a frame, then presses
 //!   the left button there, moves to (X2, Y2) and releases it there, in
 //!   one turn, as a flick too quick for a frame between does.
@@ -99,6 +104,23 @@ pub const UNTHROTTLED: &str = "CHASM_DEV_UNTHROTTLED";
 
 pub fn unthrottled() -> bool {
     enabled() && std::env::var_os(UNTHROTTLED).is_some_and(|v| v == "1")
+}
+
+/// URLs [`open_url`] was asked to open.
+static OPENED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Opens `url` in the user's own application, or under dev control only
+/// notes it, for `opened` to tell.
+pub fn open_url(url: &str, cx: &App) {
+    if enabled() {
+        eprintln!("chasm-app: open url {url}");
+        OPENED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(url.to_owned());
+    } else {
+        cx.open_url(url);
+    }
 }
 
 pub fn enabled() -> bool {
@@ -246,17 +268,24 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             }
             Ok(String::new())
         }
+        (Some("opened"), []) => Ok(OPENED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .join(" ")),
         (Some(verb @ ("move" | "click")), rest) => {
+            let (rest, modifiers) = match rest.split_last() {
+                Some((&"cmd", rest)) => (rest, Modifiers::command()),
+                _ => (rest, Modifiers::default()),
+            };
             let (at, button, clicks) = match (verb, rest) {
                 ("move", [x, y]) => (parse_point(x, y)?, None, 0),
                 ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left), 1),
                 ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right), 1),
                 ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
                 ("click", [x, y, "triple"]) => (parse_point(x, y)?, Some(MouseButton::Left), 3),
-                _ => bail!("usage: move X Y, or click X Y [right|double|triple]"),
+                _ => bail!("usage: move X Y [cmd], or click X Y [right|double|triple] [cmd]"),
             };
             inside(window, at, cx)?;
-            let modifiers = Modifiers::default();
             window.update(cx, |_, window, cx| {
                 window.dispatch_event(
                     PlatformInput::MouseMove(MouseMoveEvent {

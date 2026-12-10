@@ -107,6 +107,8 @@ pub enum MenuTarget {
     /// The jobs listening on a line's ports, by the processes that name
     /// them.
     Jobs(Vec<(i32, u64)>),
+    /// A link in a terminal.
+    Link(String),
 }
 
 /// What besides its row decides a session's items.
@@ -670,6 +672,14 @@ fn port_items(job: &chasm_protocol::Job) -> Vec<MenuItem<Pick>> {
         items.insert(0, separator());
     }
     items
+}
+
+/// What a link in a terminal's menu offers.
+pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
+    vec![
+        item("Open Link", None, Some(Pick::OpenUrl(uri.to_owned()))),
+        item("Copy Link", None, Some(Pick::Copy(uri.to_owned()))),
+    ]
 }
 
 /// How a project's menu offers focus mode.

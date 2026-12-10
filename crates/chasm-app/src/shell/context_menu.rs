@@ -111,6 +111,7 @@ impl Shell {
                 ctx.pending |= self.handing_over.is_some();
                 Some(menu::handover_menu(row, &self.model.harnesses, ctx))
             }
+            MenuTarget::Link(uri) => Some(menu::link_menu(uri)),
             MenuTarget::Worktree(worktree) => {
                 let group = (self.model.projects.iter())
                     .flat_map(|p| &p.worktrees)
@@ -184,7 +185,7 @@ impl Shell {
                         menu::Pick::Focus(Some(project)) => this.focus_on(project, cx),
                         menu::Pick::Focus(None) => this.set_focused(false, cx),
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
-                        menu::Pick::OpenUrl(url) => cx.open_url(&url),
+                        menu::Pick::OpenUrl(url) => crate::dev_control::open_url(&url, cx),
                         menu::Pick::Copy(text) => this.copy(text, cx),
                         menu::Pick::DismissRunaway { pid, start_us } => {
                             this.hub.update(cx, |hub, _| {

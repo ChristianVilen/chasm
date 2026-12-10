@@ -3,9 +3,12 @@
 //!
 //! A button press picks who gets the whole gesture, through its release:
 //!
-//! 1. ⌘ on an OSC 8 link with an `http`, `https` or `file` URI opens it on
-//!    release over the same link. Holding ⌘ underlines it and shows a
-//!    pointing hand.
+//! 1. ⌘ on a link, an OSC 8 one or a plain URL in the text (see
+//!    [`crate::links`]), with an `http`, `https` or `file` URI opens it on
+//!    release over the same link, even when the program asked for mouse
+//!    reports. Holding ⌘ underlines the whole link and shows a pointing
+//!    hand. A right click on a link asks for its menu (open, copy) unless
+//!    the program has the mouse and ⌘, Shift and Option are up.
 //! 2. When the program asked for mouse reports and the view shows the live
 //!    screen, the program gets presses, releases and motion as cells, for
 //!    the shim to encode. Shift or Option keeps the gesture local.
@@ -24,14 +27,18 @@ use std::ops::Range;
 use std::time::Duration;
 
 use chasm_shim_protocol::{Button, InputEvent, Modes, MouseKind};
+use chasm_ui::tokens::ty::{self, Typed};
+use chasm_ui::tokens::{border, color};
 use gpui::{
     App, Context, CursorStyle, DispatchPhase, Div, Entity, Focusable, Hitbox, InteractiveElement,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollDelta, ScrollEvent, Task, TouchPhase, Window, actions, point, px,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels,
+    Point, ScrollDelta, ScrollEvent, SharedString, Styled, Task, TouchPhase, Window, actions, div,
+    point, px,
 };
 
 use crate::geometry::CellGeometry;
 use crate::keyboard::{KEY_CONTEXT, mods};
+use crate::links::{self, Link};
 use crate::selection::{Mode, Point as SelectionPoint, Selection};
 use crate::view::{TerminalView, ViewRequest};
 
@@ -61,7 +68,7 @@ enum Gesture {
     },
     Select,
     /// ⌘ pressed on this link.
-    Link(String),
+    Link(Link),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +91,7 @@ pub struct Pointer {
     /// The last cell buttonless motion was reported in.
     motion_cell: Option<(u16, u16)>,
     /// The link under the pointer while ⌘ is held.
-    pub hover: Option<String>,
+    pub hover: Option<Link>,
     /// Lines to scroll per tick while dragging past an edge, towards
     /// history when positive.
     autoscroll_lines: i64,
@@ -149,12 +156,6 @@ fn wheel_route(open: bool, modes: Option<Modes>, alt_screen: bool) -> Route {
     }
 }
 
-/// Whether ⌘-click may open `uri`.
-pub fn openable(uri: &str) -> bool {
-    let scheme = uri.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
-    matches!(scheme.as_deref(), Some("http" | "https" | "file"))
-}
-
 /// Adds what a pane's focused element handles for its view: ⌘C, and ⌘
 /// pressed or released over a link.
 pub fn pane_listeners(div: Div, view: &Entity<TerminalView>) -> Div {
@@ -168,6 +169,31 @@ pub fn pane_listeners(div: Div, view: &Entity<TerminalView>) -> Div {
                 view.update_hover(position, event.modifiers, cx);
             });
         })
+}
+
+/// The URL of the link under the pointer while ⌘ is held, to draw in a
+/// corner of the pane, as a browser shows where a link goes.
+pub fn link_hint(view: &Entity<TerminalView>, cx: &App) -> Option<Div> {
+    let link = view.read(cx).pointer.hover.as_ref()?;
+    Some(
+        div()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .max_w_full()
+            .px_2()
+            .py_0p5()
+            .bg(color::alpha(color::panel(), 0.94))
+            .border_t(border::HAIRLINE)
+            .border_r(border::HAIRLINE)
+            .border_color(color::edge())
+            .ty(ty::LABEL)
+            .text_color(color::text())
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .child(SharedString::from(link.uri.clone())),
+    )
 }
 
 /// Registers the pointer listeners of `view`'s element, painted in
@@ -262,16 +288,54 @@ impl TerminalView {
 
     /// The openable link on the displayed cell at `position`, which must
     /// be inside the grid: a press, release or hover beside an edge link
-    /// isn't on it.
-    fn link_at(&self, g: &CellGeometry, position: Point<Pixels>) -> Option<String> {
+    /// isn't on it. An OSC 8 link wins over a URL in the text.
+    fn link_at(&self, g: &CellGeometry, position: Point<Pixels>) -> Option<Link> {
         let screen = self.screen()?;
         let (col, r) = g.cell_at(position)?;
         if col >= usize::from(screen.size.0) || r >= screen.rows.len() {
             return None;
         }
-        let (_, row, links) = self.display_row(r)?;
-        let uri = links.get(&row.cells.get(col)?.link?)?;
-        openable(uri).then(|| uri.clone())
+        let (line, row, rowlinks) = self.display_row(r)?;
+        let link = match row.cells.get(col)?.link {
+            Some(id) => self.hyperlink(rowlinks.get(&id)?, screen.rows.len()),
+            None => {
+                let rows = |l| self.scroll.row(screen, l).map(|(row, _)| row);
+                let (joined, hit) = links::wrapped_rows(line, rows)?;
+                links::url_at(&joined, hit, col)?
+            }
+        };
+        links::openable(&link.uri).then_some(link)
+    }
+
+    /// The cells of an OSC 8 link, `uri`, on the first `rows` displayed
+    /// rows.
+    fn hyperlink(&self, uri: &str, rows: usize) -> Link {
+        let mut spans = Vec::new();
+        for r in 0..rows {
+            let Some((line, row, rowlinks)) = self.display_row(r) else {
+                continue;
+            };
+            let mut start = None;
+            for c in 0..=row.cells.len() {
+                let on = row
+                    .cells
+                    .get(c)
+                    .and_then(|cell| rowlinks.get(&cell.link?))
+                    .is_some_and(|u| u == uri);
+                match (on, start) {
+                    (true, None) => start = Some(c),
+                    (false, Some(s)) => {
+                        spans.push((line, s..c));
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Link {
+            uri: uri.to_owned(),
+            spans,
+        }
     }
 
     /// Ends the pointer gesture without its release event, releasing a
@@ -332,9 +396,19 @@ impl TerminalView {
         self.pointer.last_position = event.position;
         if m.platform
             && event.button == MouseButton::Left
-            && let Some(uri) = self.link_at(g, event.position)
+            && let Some(link) = self.link_at(g, event.position)
         {
-            self.pointer.gesture = Gesture::Link(uri);
+            self.pointer.gesture = Gesture::Link(link);
+            return true;
+        }
+        if event.button == MouseButton::Right
+            && (self.reporting().is_none() || m.platform || local_override(m))
+            && let Some(link) = self.link_at(g, event.position)
+        {
+            cx.emit(ViewRequest::LinkMenu {
+                uri: link.uri,
+                at: event.position,
+            });
             return true;
         }
         if self.reporting().is_some()
@@ -464,9 +538,9 @@ impl TerminalView {
                 }
                 cx.notify();
             }
-            Gesture::Link(uri) => {
-                if self.link_at(g, event.position) == Some(uri.clone()) {
-                    cx.open_url(&uri);
+            Gesture::Link(link) => {
+                if self.link_at(g, event.position).as_ref() == Some(&link) {
+                    cx.emit(ViewRequest::OpenLink(link.uri));
                 }
             }
         }
@@ -629,7 +703,7 @@ impl TerminalView {
         let mut linked = Vec::new();
         let cols = self.screen().map_or(0, |s| usize::from(s.size.0));
         for r in 0..rows {
-            let Some((line, row, links)) = self.display_row(r) else {
+            let Some((line, row, _)) = self.display_row(r) else {
                 continue;
             };
             if let Some(cells) = self
@@ -639,24 +713,9 @@ impl TerminalView {
             {
                 selected.push((r, cells));
             }
-            let Some(hover) = &self.pointer.hover else {
-                continue;
-            };
-            let mut start = None;
-            for c in 0..=row.cells.len() {
-                let on = row
-                    .cells
-                    .get(c)
-                    .and_then(|cell| links.get(&cell.link?))
-                    .is_some_and(|uri| uri == hover);
-                match (on, start) {
-                    (true, None) => start = Some(c),
-                    (false, Some(s)) => {
-                        linked.push((r, s..c));
-                        start = None;
-                    }
-                    _ => {}
-                }
+            if let Some(hover) = &self.pointer.hover {
+                let on = hover.spans.iter().filter(|(l, _)| *l == line);
+                linked.extend(on.map(|(_, cols)| (r, cols.clone())));
             }
         }
         (selected, linked)
@@ -691,15 +750,5 @@ mod tests {
         // Exited, or kept local: the wheel scrolls history.
         let all = Modes::ALTERNATE_SCROLL | Modes::MOUSE_CLICK;
         assert_eq!(wheel_route(false, modes(all), true), Route::History);
-    }
-
-    #[test]
-    fn only_web_and_file_links_open() {
-        assert!(openable("https://example.com"));
-        assert!(openable("HTTP://example.com"));
-        assert!(openable("file:///etc/hosts"));
-        assert!(!openable("javascript:alert(1)"));
-        assert!(!openable("ssh://host"));
-        assert!(!openable("no scheme"));
     }
 }

@@ -2390,6 +2390,19 @@ impl Shell {
             // The `Index` row's counters mark the shell, whether or not
             // a view hears the bell.
             TerminalPaneEvent::Bell | TerminalPaneEvent::Notify { .. } => {}
+            TerminalPaneEvent::OpenLink(uri) => crate::dev_control::open_url(uri, cx),
+            TerminalPaneEvent::LinkMenu { uri, at } => {
+                this.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+                this.menus_opened += 1;
+                this.menu = Some(OpenMenu {
+                    target: MenuTarget::Link(uri.clone()),
+                    at: *at,
+                    opened: sidebar::local_now(),
+                    key: this.menus_opened,
+                    picks: None,
+                });
+                cx.notify();
+            }
         });
         let observe = popup.then(|| {
             cx.observe(&pane, move |this, pane, cx| {

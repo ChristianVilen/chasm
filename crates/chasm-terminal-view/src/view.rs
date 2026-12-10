@@ -9,8 +9,8 @@ use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row,
 use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
     FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout,
-    ParentElement, Pixels, Render, ShapedGlyph, ShapedRun, SharedString, Styled, TextRun, Window,
-    WindowTextSystem, div, point, px,
+    ParentElement, Pixels, Point, Render, ShapedGlyph, ShapedRun, SharedString, Styled, TextRun,
+    Window, WindowTextSystem, div, point, px,
 };
 
 use crate::element::{TerminalElement, font_metrics};
@@ -35,6 +35,11 @@ pub enum ViewRequest {
     /// The view moved or wants history rows: call
     /// [`TerminalView::request_history`].
     History,
+    /// ⌘-click on a link: open `uri` in the user's own application.
+    OpenLink(String),
+    /// Right click on a link: offer to open or copy `uri`, at `at` in the
+    /// window.
+    LinkMenu { uri: String, at: Point<Pixels> },
 }
 
 /// The font a terminal paints with.

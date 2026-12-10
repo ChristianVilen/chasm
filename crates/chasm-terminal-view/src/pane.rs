@@ -32,8 +32,8 @@ use chasm_ui::tokens::ty::{self, Typed};
 use chasm_ui::tokens::{border, color};
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Render, SharedString, Styled, Task,
-    Window, div,
+    IntoElement, KeyDownEvent, KeyUpEvent, ParentElement, Pixels, Point, Render, SharedString,
+    Styled, Task, Window, div,
 };
 
 use crate::element::TerminalElement;
@@ -62,6 +62,15 @@ pub enum TerminalPaneEvent {
     Notify {
         title: String,
         body: String,
+    },
+    /// ⌘-click on a link: the host opens it in the user's own
+    /// application.
+    OpenLink(String),
+    /// Right click on a link: the host offers to open or copy it, at `at`
+    /// in the window.
+    LinkMenu {
+        uri: String,
+        at: Point<Pixels>,
     },
 }
 
@@ -295,6 +304,11 @@ impl TerminalPane {
                 let viewer = &self.viewer;
                 view.update(cx, |view, _| view.request_history(viewer));
             }
+            ViewRequest::OpenLink(uri) => cx.emit(TerminalPaneEvent::OpenLink(uri.clone())),
+            ViewRequest::LinkMenu { uri, at } => cx.emit(TerminalPaneEvent::LinkMenu {
+                uri: uri.clone(),
+                at: *at,
+            }),
         }
     }
 
@@ -727,7 +741,8 @@ impl Render for TerminalPane {
                 self.focus_handle.clone(),
                 self.preedit.clone(),
             ))
-            .children(self.overlay(cx));
+            .children(self.overlay(cx))
+            .children(pointer::link_hint(&self.view, cx));
         // The find bar is beside the terminal's element, not in it, so its
         // keys and pointer never reach the program.
         div()

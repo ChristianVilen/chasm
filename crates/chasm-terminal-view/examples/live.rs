@@ -79,6 +79,8 @@ impl Live {
             }
             TerminalPaneEvent::Bell => eprintln!("live: bell"),
             TerminalPaneEvent::Notify { title, body } => eprintln!("live: {title}: {body}"),
+            TerminalPaneEvent::OpenLink(uri) => cx.open_url(uri),
+            TerminalPaneEvent::LinkMenu { .. } => {}
         })
         .detach();
         cx.observe(&pane, |_, _, cx| cx.notify()).detach();

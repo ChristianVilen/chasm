@@ -15,8 +15,9 @@ Usage:
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
-  scripts/demo-app move --state DIR X Y
-  scripts/demo-app click --state DIR X Y [right|double|triple]
+  scripts/demo-app move --state DIR X Y [cmd]
+  scripts/demo-app click --state DIR X Y [right|double|triple] [cmd]
+  scripts/demo-app opened --state DIR
   scripts/demo-app drag --state DIR X Y X2 Y2
   scripts/demo-app paste --state DIR [--as-text] FILE
   scripts/demo-app drop --state DIR X Y FILE...
@@ -180,10 +181,12 @@ permission:
                `shift-c` (GPUI keystroke syntax), as a press and a release.
                Put `--` before a KEY that starts with -.
   move         Move the pointer to X, Y points from the top left of the
-               window's content, so hover follows it.
+               window's content, so hover follows it. With cmd, ⌘ is held.
   click        Move there, then click the left button, the right one, or
                the left one twice as a double click, or three times as
-               a triple click.
+               a triple click. With cmd, ⌘ is held.
+  opened       Print the URLs the app was asked to open in the user's own
+               application, space separated. A controlled app opens none.
   drag         Move to X, Y, then press the left button, move to X2, Y2
                and release it there, with no frame between, as a quick
                flick does.
@@ -225,7 +228,7 @@ unset CHASM_DEV_CONTROL
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | drag | paste | drop | shot | back | \
+  trigger | down | reap | front | keys | move | click | opened | drag | paste | drop | shot | back | \
     shoot | scan | pause | play | __inner)
     command=$1
     shift
@@ -738,9 +741,9 @@ control() {
 }
 
 case "$command" in
-  front | keys | move | click | drag | paste | drop | shot | back)
+  front | keys | move | click | opened | drag | paste | drop | shot | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | keys:[1-9]* | shot:1 | move:2 | click:2 | click:3 | drag:4) ;;
+      front:0 | back:0 | opened:0 | keys:[1-9]* | shot:1 | move:[23] | click:[234] | drag:4) ;;
       paste:1 | drop:[3-9]* | drop:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -762,13 +765,21 @@ case "$command" in
       keys) control "keys ${args[*]}" >/dev/null ;;
       move | click)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
-        [[ ${args[0]} =~ $point && ${args[1]} =~ $point &&
-          (${#args[@]} -eq 2 || "${args[2]}" =~ ^(right|double|triple)$) ]] || {
+        [[ ${args[0]} =~ $point && ${args[1]} =~ $point ]] || {
+          usage >&2
+          exit 2
+        }
+        # Then the optional button (click only) and cmd, in that order.
+        rest=" ${args[*]:2} "
+        rest="${rest//  / }"
+        [[ "$rest" =~ ^\ ?$ || "$rest" == " cmd " ||
+          ($command == click && "$rest" =~ ^\ (right|double|triple)(\ cmd)?\ $) ]] || {
           usage >&2
           exit 2
         }
         control "$command ${args[*]}" >/dev/null
         ;;
+      opened) control opened ;;
       drag)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
         for a in "${args[@]}"; do
