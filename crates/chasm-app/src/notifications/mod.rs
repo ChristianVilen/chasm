@@ -47,6 +47,9 @@ pub struct Notifier {
     enabled_file: PathBuf,
     /// The user turned banners on.
     enabled: bool,
+    /// Counts the times banners were turned on, so only the latest
+    /// request's answer is acted on.
+    opt_ins: u64,
     policy: Policy,
     /// Wakes when the next burst is due.
     timer: Option<Task<()>>,
@@ -98,6 +101,7 @@ impl Notifier {
                 channel,
                 enabled_file,
                 enabled,
+                opt_ins: 0,
                 policy: Policy::default(),
                 timer: None,
                 badge: None,
@@ -408,8 +412,10 @@ impl Notifier {
         .detach();
     }
 
-    fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        let stored = if enabled {
+    /// Keeps the choice for the next launch: banners are on while
+    /// [`Self::enabled_file`] exists.
+    fn store(&self, enabled: bool) -> std::io::Result<()> {
+        if enabled {
             std::fs::create_dir_all(self.enabled_file.parent().expect("a data dir"))
                 .and_then(|()| std::fs::write(&self.enabled_file, b""))
         } else {
@@ -417,8 +423,11 @@ impl Notifier {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
             }
-        };
-        if let Err(e) = stored {
+        }
+    }
+
+    fn set_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Err(e) = self.store(enabled) {
             eprintln!(
                 "chasm-app: can't store the banner choice in {}: {e}",
                 self.enabled_file.display()
@@ -428,12 +437,14 @@ impl Notifier {
         self.enabled = enabled;
         self.set_menus(cx);
         if enabled {
+            self.opt_ins += 1;
+            let attempt = self.opt_ins;
             let request = notify::opt_in(cx);
             cx.spawn(async move |this, cx| {
                 let result = request.await;
                 eprintln!("chasm-app: banners turned on: {result:?}");
                 this.update(cx, |this, cx| {
-                    if !this.enabled {
+                    if !this.enabled || this.opt_ins != attempt {
                         return;
                     }
                     let said = match result {
@@ -441,7 +452,14 @@ impl Notifier {
                         Ok(Status::Unavailable) => "Banners need Chasm to run as an app bundle.",
                         Ok(_) => "Banners are off in System Settings > Notifications.",
                         Err(_) => {
-                            // Posting stays off; so does the menu.
+                            // Posting stays off; so do the menu and the
+                            // next launch.
+                            if let Err(e) = this.store(false) {
+                                eprintln!(
+                                    "chasm-app: can't remove {}: {e}",
+                                    this.enabled_file.display()
+                                );
+                            }
                             this.enabled = false;
                             this.set_menus(cx);
                             "macOS didn't answer the request to show banners."
