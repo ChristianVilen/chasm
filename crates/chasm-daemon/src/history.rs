@@ -331,34 +331,42 @@ impl Hide {
     }
 }
 
-/// Every harness session a chasm session has run.
+/// Every harness session a chasm session has run, but a side chat's: those
+/// are hidden whatever is kept ([`side_chat_runs`]), and keeping them
+/// would list them again once their rows are gone.
 fn chasm_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
-    let mut stmt = chasm.prepare_cached(
+    runs(
+        chasm,
         "SELECT coalesce(s.harness, ?1), p.provider_session_id \
-         FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id",
-    )?;
-    let rows = stmt.query_map([Harness::Claude.as_str()], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })?;
-    let mut out = HashSet::new();
-    for row in rows {
-        let (harness, id) = row?;
-        if let Some(harness) = Harness::parse(&harness) {
-            out.insert((harness, id));
-        }
-    }
-    Ok(out)
+         FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
+         WHERE s.side_chat_of IS NULL",
+    )
 }
 
 /// Every harness session a side chat has run: its own, as a fork's are,
-/// never the parent's it continues (`resume_from`).
+/// never the parent's it continues (`resume_from`). The sessions its runs
+/// logged count as well as those it was told of, as for
+/// [`crate::history_delete`]'s owners.
 fn side_chat_runs(chasm: &Connection) -> rusqlite::Result<HashSet<(Harness, String)>> {
-    let mut stmt = chasm.prepare_cached(
-        "SELECT s.harness, p.provider_session_id \
+    runs(
+        chasm,
+        "SELECT coalesce(s.harness, ?1), p.provider_session_id \
          FROM provider_sessions p JOIN sessions s ON s.session_id = p.session_id \
-         WHERE s.side_chat_of IS NOT NULL",
-    )?;
-    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+         WHERE s.side_chat_of IS NOT NULL \
+         UNION \
+         SELECT coalesce(s.harness, ?1), j.provider_session_id \
+         FROM run_jsonl j JOIN sessions s ON s.session_id = j.session_id \
+         WHERE s.side_chat_of IS NOT NULL AND j.provider_session_id IS NOT NULL",
+    )
+}
+
+/// The harness sessions `sql` selects, as (harness, ID) with `?1` the
+/// harness of a session that has none recorded.
+fn runs(chasm: &Connection, sql: &str) -> rusqlite::Result<HashSet<(Harness, String)>> {
+    let mut stmt = chasm.prepare_cached(sql)?;
+    let rows = stmt.query_map([Harness::Claude.as_str()], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
     let mut out = HashSet::new();
     for row in rows {
         let (harness, id) = row?;
@@ -924,6 +932,44 @@ mod tests {
         format!(
             r#"{{"type":"user","sessionId":"{sid}","cwd":"/code/p","timestamp":"2026-01-01T00:00:00Z","message":{{"id":"{text}","content":"{text}"}}}}"#
         ) + "\n"
+    }
+
+    /// A side chat's agent sessions are never kept, which would list them
+    /// once its rows are gone, and are all hidden, those its runs logged
+    /// as well as those it was told of.
+    #[test]
+    fn side_chats_run_hidden_sessions_that_are_never_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join("chasm.sqlite")).unwrap();
+        let session = |id: &str, side_chat_of: Option<&str>| {
+            db.execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, created_at, side_chat_of) \
+                 VALUES (?1, 'default', '/', 0, ?2)",
+                rusqlite::params![id, side_chat_of],
+            )
+            .unwrap();
+        };
+        session("parent", None);
+        session("side", Some("parent"));
+        for (owner, native) in [("parent", "mine"), ("side", "told")] {
+            db.execute(
+                "INSERT INTO provider_sessions (provider_session_id, session_id) VALUES (?1, ?2)",
+                [native, owner],
+            )
+            .unwrap();
+        }
+        db.execute(
+            "INSERT INTO run_jsonl (session_id, run_id, provider_session_id, state, recorded_at) \
+             VALUES ('side', 'r1', 'logged', 'none', 0)",
+            [],
+        )
+        .unwrap();
+        let claude = |id: &str| (Harness::Claude, id.to_owned());
+        assert_eq!(chasm_runs(&db).unwrap(), HashSet::from([claude("mine")]));
+        assert_eq!(
+            side_chat_runs(&db).unwrap(),
+            HashSet::from([claude("told"), claude("logged")])
+        );
     }
 
     fn append(path: &Path, text: &str) {
