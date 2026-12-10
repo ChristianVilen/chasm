@@ -146,8 +146,8 @@ impl Closing {
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
-    /// What it keeps, for `project`, if anything.
-    pub fn kept(&self, project: &str) -> Option<String> {
+    /// The agents it keeps, if any, as "2 agents waiting on you".
+    pub fn keeps(&self) -> Option<String> {
         let agents = |n: usize| {
             if n == 1 {
                 "1 agent".into()
@@ -155,13 +155,17 @@ impl Closing {
                 format!("{n} agents")
             }
         };
-        let what = match (self.kept_working, self.kept_waiting) {
-            (0, 0) => return None,
-            (0, w) => format!("{} waiting on you", agents(w)),
-            (r, 0) => format!("{} working", agents(r)),
-            (r, w) => format!("{} working and {w} waiting on you", agents(r)),
-        };
-        Some(format!("{project}: kept {what}"))
+        match (self.kept_working, self.kept_waiting) {
+            (0, 0) => None,
+            (0, w) => Some(format!("{} waiting on you", agents(w))),
+            (r, 0) => Some(format!("{} working", agents(r))),
+            (r, w) => Some(format!("{} working and {w} waiting on you", agents(r))),
+        }
+    }
+
+    /// What it keeps, for `project`, if anything.
+    pub fn kept(&self, project: &str) -> Option<String> {
+        self.keeps().map(|what| format!("{project}: kept {what}"))
     }
 }
 

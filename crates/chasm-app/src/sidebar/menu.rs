@@ -865,7 +865,11 @@ pub fn project_menu(
         separator(),
         match (can_act, closing.summary()) {
             (false, _) => disabled("Close project", Some("chasmd isn't available".into()), close),
-            (true, None) => disabled("Close project", Some("nothing to close".into()), close),
+            // Agents that wait on the user or work are not closed.
+            (true, None) => match closing.keeps() {
+                Some(kept) => disabled("Close project", Some(kept), close),
+                None => disabled("Close project", Some("nothing to close".into()), close),
+            },
             (true, Some(what)) => item("Close project", Some(what), Some(close)),
         },
     ]);
