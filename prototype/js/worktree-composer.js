@@ -126,7 +126,7 @@ function locPick(s, r) {
   if (r.at) { s.wt = r.at.id; Object.assign(l, { mode: 'at', open: false, q: '' }); renderList(); locRender(); return $('input').focus(); }
   if (r.newWt) return locMode(s, 'new');
   if (r.fromPr) return locMode(s, 'pr');
-  if (r.create) { Object.assign(l, { mode: 'new', branch: r.create, edited: true, open: false, q: '', reuse: false }); locRender(); const b = $('lbr'); return b ? b.focus() : $('input').focus(); }
+  if (r.create) { Object.assign(l, { mode: 'new', branch: r.create, edited: true, open: false, q: '', reuse: false }); locRender(); return $('input').focus(); }
   if (r.base) { Object.assign(l, { base: r.base, baseOpen: false, open: false, view: 'main', q: '' }); locRender(); return $('input').focus(); }
   if (r.pr) {
     const w = locPrWt(p, r.pr.n);
