@@ -476,8 +476,12 @@ fn in_cache_dir(root: &Path, entry: &str) -> bool {
         .any(|dir| is_cache_dir(&root.join(dir)))
 }
 
+/// The header a `CACHEDIR.TAG` starts with, by the Cache Directory
+/// Tagging Specification.
+const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
 fn is_cache_dir(dir: &Path) -> bool {
-    if fs::symlink_metadata(dir.join("CACHEDIR.TAG")).is_ok_and(|m| m.is_file()) {
+    if has_cache_tag(&dir.join("CACHEDIR.TAG")) {
         return true;
     }
     let Ok(ignore) = fs::read_to_string(dir.join(".gitignore")) else {
@@ -488,6 +492,22 @@ fn is_cache_dir(dir: &Path) -> bool {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'));
     rules.next() == Some("*") && rules.next().is_none()
+}
+
+/// Whether `tag` is a regular file that starts with
+/// [`CACHEDIR_SIGNATURE`]: any file of that name would hide real work.
+fn has_cache_tag(tag: &Path) -> bool {
+    use std::io::Read;
+    if !fs::symlink_metadata(tag).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut head = Vec::with_capacity(CACHEDIR_SIGNATURE.len());
+    fs::File::open(tag)
+        .and_then(|f| {
+            f.take(CACHEDIR_SIGNATURE.len() as u64)
+                .read_to_end(&mut head)
+        })
+        .is_ok_and(|_| head == CACHEDIR_SIGNATURE)
 }
 
 /// The commits on HEAD that no remote or tag has, nor a local branch
@@ -644,6 +664,20 @@ mod tests {
         write(root, "out/a/b.o", "");
         assert!(leaves_nothing(root, "out/"));
         assert!(leaves_nothing(root, "out/a/b.o"));
+    }
+
+    #[test]
+    fn a_cache_tag_without_its_signature_leaves_the_directory_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        write(root, "work/CACHEDIR.TAG", "not a cache\n");
+        write(root, "work/data.db", "");
+        // Only the start counts; a truncated signature isn't one.
+        write(root, "short/CACHEDIR.TAG", "Signature: 8a477f597d28d172");
+        write(root, "short/data.db", "");
+        assert!(!leaves_nothing(root, "work/"));
+        assert!(!leaves_nothing(root, "work/data.db"));
+        assert!(!leaves_nothing(root, "short/data.db"));
     }
 
     #[test]
