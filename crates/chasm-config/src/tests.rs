@@ -480,6 +480,10 @@ fn bad_keys_and_popups_are_errors_that_leave_the_default() {
             "popups.a: a popup needs a command",
         ),
         (
+            "popups: { a: { command: null, size: 60% } }",
+            "popups.a: a popup needs a command",
+        ),
+        (
             "popups: { a: { command: x, size: 120% } }",
             "popups.a.size: expected a size like 60% or 120 cells, not \"120%\"",
         ),

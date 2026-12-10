@@ -536,7 +536,11 @@ impl Merge<'_> {
                 Some(popup)
             }
             None => {
-                if !fields.iter().any(|f| f.key == "command") {
+                // A command that doesn't read has its own error.
+                if !fields
+                    .iter()
+                    .any(|f| f.key == "command" && !f.value.is_null())
+                {
                     self.error(line, label, "a popup needs a command".to_owned());
                 }
                 None
