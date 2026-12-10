@@ -117,7 +117,7 @@ route() {
   # The caller's own routing settings don't reach the cases.
   (cd "$in" && env -u CHASM_REMOTE -u CHASM_REMOTE_SLOTS -u CHASM_CHANGED_PACKAGES \
     -u CHASM_REMOTE_SLOT_WAIT -u CHASM_REMOTE_CHECKOUT_WAIT -u CHASM_REMOTE_WAKE_HOURS -u CHASM_REMOTE_WAKE_RELAY \
-    -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
+    -u CHASM_BLESS -u RUST_LOG -u RUST_BACKTRACE "${host[@]}" \
     AWAKE="$work/awake" CHASM_REMOTE_WAKE_WAIT=2 \
     PATH="$bin:$PATH" MODE="$mode" LOG="$work/log" RSYNC_SSH="$work/rsync-ssh" \
     FINGERPRINT="$fingerprint" \
@@ -272,6 +272,9 @@ wait "$holder"
 # scripts/nextest's runs.
 nextest_there="remote: env CHASM_CHANGED_PACKAGES= $repo/scripts/remote-run scripts/nextest"
 route "a nextest run is routed" ok 0 "$nextest_there -p chasm-core --lib" -- nextest -p chasm-core --lib
+route "blessing snapshots runs in this checkout" ok 0 \
+  "here: nextest --test golden (CHASM_REMOTE=0, in $repo)" CHASM_BLESS=1 -- nextest --test golden
+route "remote-only blessing reports a conflict" ok 1 "" CHASM_BLESS=1 CHASM_REMOTE=1 -- nextest --test golden
 route "and fails there" fail 1 "$nextest_there -p chasm-core" -- nextest -p chasm-core
 route "it takes the logging settings along" ok 0 \
   "remote: env CHASM_CHANGED_PACKAGES= RUST_LOG=debug $repo/scripts/remote-run scripts/nextest -p chasm-core" \

@@ -214,12 +214,7 @@ mod tests {
 
     fn run(script: &str) -> Result<Exports, Skipped> {
         let (dir, env) = fake(script);
-        export_within(
-            &env,
-            &BTreeMap::new(),
-            dir.path(),
-            Duration::from_millis(500),
-        )
+        export(&env, &BTreeMap::new(), dir.path())
     }
 
     #[test]
@@ -256,7 +251,7 @@ mod tests {
             ("XDG_DATA_HOME".to_owned(), "/acme/data".to_owned()),
             ("ANTHROPIC_API_KEY".to_owned(), "sk-secret".to_owned()),
         ]);
-        let got = export_within(&env, &parent, dir.path(), Duration::from_secs(2)).unwrap();
+        let got = export(&env, &parent, dir.path()).unwrap();
         assert_eq!(got["SEEN"].as_deref(), Some("/acme/data"));
     }
 
@@ -283,8 +278,14 @@ mod tests {
 
     #[test]
     fn a_slow_direnv_times_out() {
+        let (dir, env) = fake("sleep 30");
         let started = std::time::Instant::now();
-        let got = run("sleep 30");
+        let got = export_within(
+            &env,
+            &BTreeMap::new(),
+            dir.path(),
+            Duration::from_millis(500),
+        );
         assert!(matches!(got, Err(Skipped::Failed(_))));
         assert!(started.elapsed() < Duration::from_secs(10));
     }
@@ -294,8 +295,7 @@ mod tests {
         let (dir, mut env) =
             fake(r#"printf '{"SEEN_DIR":"%s","SEEN_STATE":"%s"}' "$PWD" "${DIRENV_DIR:-none}""#);
         env.insert("DIRENV_DIR".into(), "-/elsewhere".into());
-        let got =
-            export_within(&env, &BTreeMap::new(), dir.path(), Duration::from_secs(2)).unwrap();
+        let got = export(&env, &BTreeMap::new(), dir.path()).unwrap();
         assert_eq!(got["SEEN_STATE"].as_deref(), Some("none"));
         let seen = got["SEEN_DIR"].as_deref().unwrap();
         assert_eq!(

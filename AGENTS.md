@@ -57,6 +57,9 @@ explicitly asked:
   (`just install-hooks` once per clone).
 - Run a debug `chasm agent` or `chasm history` with
   `env -u CHASM_CHANNEL -u CHASM_SESSION`, or it acts on the user's real agents.
+- Before manually exercising the CLI, build its local binaries together with
+  `cargo build -p chasm -p chasm-daemon -p chasm-shim` and run
+  `target/debug/chasm`. Remote checks build in the Linux mirror.
 - Run `just package` and `just upgrade-test` when a change touches upgrades,
   channels or the bundle (`docs/compatibility.md`). Test `just install` and
   `just uninstall` only with a throwaway `--channel`, a temporary `--dest` and

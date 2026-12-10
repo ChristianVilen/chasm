@@ -138,6 +138,9 @@ run_here() {
 }
 
 [[ ${CHASM_REMOTE-} != 0 ]] || exec_here
+if [[ $kind != setup && -n ${CHASM_BLESS+x} ]]; then
+  local_only="CHASM_BLESS writes fixtures in this checkout"
+fi
 if [[ -z $host ]]; then
   [[ ${CHASM_REMOTE-} != 1 ]] || run_here "CHASM_REMOTE_HOST is unset"
   exec_here
