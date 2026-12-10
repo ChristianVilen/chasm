@@ -569,6 +569,15 @@ impl Shared {
         let _ = self.publisher.prs.send(publish::pr::PrMsg::Focused);
     }
 
+    /// Whether any session is being resumed.
+    pub(crate) fn any_resuming(&self) -> bool {
+        !self
+            .resuming
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     /// Whether a resume of `session` is under way.
     pub(crate) fn resuming(&self, session: &str) -> bool {
         self.resuming

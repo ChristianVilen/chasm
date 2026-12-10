@@ -159,6 +159,11 @@ impl Busy {
             .is_some()
     }
 
+    /// Whether no session is.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map().is_empty()
+    }
+
     #[cfg(test)]
     fn contains(&self, session: &str) -> bool {
         self.map().contains_key(session)

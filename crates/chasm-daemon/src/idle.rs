@@ -17,6 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_shim_protocol::ShimKind;
+use rusqlite::Connection;
 
 use crate::Shared;
 use crate::ctl::RunState;
@@ -37,13 +38,16 @@ pub(crate) fn watch(shared: Arc<Shared>, after: Duration, shutdown: Sender<()>) 
         let mut since = Instant::now();
         loop {
             thread::sleep(poll);
-            if !idle(&shared) {
+            if !idle(&shared, &shared.db()) {
                 since = Instant::now();
-            } else if since.elapsed() >= after && stop_if_idle(&shared) {
-                eprintln!("chasmd: idle for {}s; exiting", after.as_secs());
-                end_runs(&shared);
-                let _ = shutdown.send(());
-                return;
+            } else if since.elapsed() >= after {
+                if stop_if_idle(&shared) {
+                    eprintln!("chasmd: idle for {}s; exiting", after.as_secs());
+                    end_runs(&shared);
+                    let _ = shutdown.send(());
+                    return;
+                }
+                since = Instant::now();
             }
         }
     });
@@ -53,17 +57,30 @@ pub(crate) fn watch(shared: Arc<Shared>, after: Duration, shutdown: Sender<()>) 
 fn stop_if_idle(shared: &Shared) -> bool {
     // A launch records its run as starting under this lock, after checking
     // that chasmd takes work.
-    let _db = shared.db();
-    let idle = idle(shared);
+    let db = shared.db();
+    let idle = idle(shared, &db);
     if idle {
         shared.stop();
     }
     idle
 }
 
-/// No app is connected and no agent but a fake one runs.
-fn idle(shared: &Shared) -> bool {
-    !app_connected(shared) && !real_agent_running(shared)
+/// No app is connected, no agent but a fake one runs, and no stop is
+/// left to finish.
+fn idle(shared: &Shared, db: &Connection) -> bool {
+    !app_connected(shared) && !real_agent_running(shared) && !stopping(db)
+}
+
+/// Whether a stop, or the cleanup of what a crashed run left, hasn't
+/// completed: chasmd would leave its processes running. Unknown counts as
+/// one.
+fn stopping(db: &Connection) -> bool {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM stop_intents WHERE completed_ms IS NULL)",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(true)
 }
 
 /// Whether an app holds the UI lock. Held here only for the test, so an
@@ -86,6 +103,10 @@ fn app_connected(shared: &Shared) -> bool {
 /// told apart from a running one: it is being launched, chasmd hasn't
 /// attached to it yet, or its shim holds its lock but doesn't answer.
 fn real_agent_running(shared: &Shared) -> bool {
+    // A first run's or a resume's launch is prepared before it starts.
+    if !shared.scheduling.is_empty() || shared.any_resuming() {
+        return true;
+    }
     let st = shared.state();
     if st.launching > 0 {
         return true;
@@ -104,6 +125,7 @@ fn real_agent_running(shared: &Shared) -> bool {
             _ => {}
         }
     }
+    drop(st);
     children.into_iter().any(|pid| {
         // An agent whose executable can't be read counts as real.
         let exe = (pid > 1).then(|| chasm_run::procs::exe_path(pid)).flatten();
@@ -191,6 +213,21 @@ mod tests {
             ..status("t", "1", RunState::Starting)
         });
         assert!(idle(), "a terminal doesn't count");
+
+        shared
+            .db()
+            .execute(
+                "INSERT INTO stop_intents (session_id, run_id, requested_ms, cleanup) \
+                 VALUES ('s', '1', 0, 1)",
+                [],
+            )
+            .unwrap();
+        assert!(stopping(&shared.db()), "a cleanup is left to finish");
+        assert!(!stop_if_idle(shared));
+        shared
+            .db()
+            .execute("UPDATE stop_intents SET completed_ms = 1", [])
+            .unwrap();
 
         assert!(stop_if_idle(shared));
         assert!(shared.state().stopping, "the last look stops taking work");
