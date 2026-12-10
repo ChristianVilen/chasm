@@ -2220,8 +2220,31 @@ mod tests {
     /// Answers the first patch asked for with `lines` in one hunk from
     /// line 1.
     fn patched_with(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestContext) {
+        patched_nth(view, lines, false, cx)
+    }
+
+    /// Answers the last patch asked for: the first, if the scope changed
+    /// since, was for a list that has gone.
+    fn patched_latest(view: &Entity<ChangesView>, lines: &[&str], cx: &mut VisualTestContext) {
+        patched_nth(view, lines, true, cx)
+    }
+
+    fn patched_nth(
+        view: &Entity<ChangesView>,
+        lines: &[&str],
+        latest: bool,
+        cx: &mut VisualTestContext,
+    ) {
         cx.run_until_parked();
-        let req = view.read_with(cx, |view, _| view.asked.first().map(|a| a.id));
+        let req = view.read_with(cx, |view, _| {
+            let mut asked = view.asked.iter();
+            if latest {
+                asked.next_back()
+            } else {
+                asked.next()
+            }
+            .map(|a| a.id)
+        });
         let hunk = chasm_model::Hunk {
             old_start: 1,
             new_start: 1,
@@ -2483,6 +2506,10 @@ mod tests {
         let req = listing(&view, cx).unwrap();
         let empty = Changes::default();
         answer(&view, req, Ok(FetchBody::Changes { changes: empty }), cx);
+        // Nothing uncommitted there: it falls back to the branch's changes.
+        let req = listing(&view, cx).unwrap();
+        let empty = Changes::default();
+        answer(&view, req, Ok(FetchBody::Changes { changes: empty }), cx);
 
         view.update(cx, |view, cx| {
             view.set_target(Some(worktree()), Some(recipient(false)), cx)
@@ -2557,7 +2584,7 @@ mod tests {
         lines.extend(["-old".into(), "+l150".into()]);
         lines.extend((151..=400).map(|n| format!(" l{n}")));
         let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
-        patched_with(&view, &lines, cx);
+        patched_latest(&view, &lines, cx);
         view.read_with(cx, |view, _| {
             assert!(view.going.is_none() && view.viewing.is_none());
             let top = view.list.logical_scroll_top().item_ix;
@@ -2597,6 +2624,8 @@ mod tests {
         });
         // It waits for the list to say whether the file changed.
         assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
+        // The file isn't in the uncommitted list, so it moves to the branch's.
+        listed(&view, cx);
         listed(&view, cx);
         view.read_with(cx, |view, _| {
             let viewing = view.viewing.as_ref().expect("viewing");

@@ -288,8 +288,9 @@ mod tests {
     #[test]
     fn narrow_rows_drop_the_branch_stat_then_the_numbers() {
         let g = group("feature", Some(stat(9, 1786, 426)), Some(stat(3, 12, 4)), 9);
-        assert_eq!(plan(&g, 250.).unwrap().fit, Fit::Uncommitted);
-        assert_eq!(plan(&g, 170.).unwrap().fit, Fit::Mark);
+        assert_eq!(plan(&g, 336.).unwrap().fit, Fit::Both);
+        assert_eq!(plan(&g, 200.).unwrap().fit, Fit::Uncommitted);
+        assert_eq!(plan(&g, 130.).unwrap().fit, Fit::Mark);
         assert_eq!(plan(&g, 100.), None);
     }
 
