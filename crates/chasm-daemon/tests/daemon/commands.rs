@@ -3284,41 +3284,61 @@ fn only_a_recorded_new_session_keeps_a_directory() {
 /// is made for it, whether allocated or started at once.
 #[test]
 fn a_harness_that_cannot_start_gets_no_session() {
-    const NOT_INSTALLED: &str = "codex is not installed (/nonexistent/codex is not an executable)";
-    let live = Live::with_vars(&[], &[(chasm_codex::launch::BIN_ENV, "/nonexistent/codex")]);
-    let mut app = App::new(&live);
-    let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
-    let cwd = project(&live);
-    let refused = app.act(Action::NewSession {
-        parent: None,
-        harness: chasm_model::Harness::Codex,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-    });
-    assert_eq!(
-        refused,
-        ActResult::Rejected {
-            reason: Rejection::HarnessUnavailable {
-                harness: chasm_model::Harness::Codex,
-                reason: NOT_INSTALLED.into(),
+    use chasm_model::Harness;
+    for (harness, var, bin) in [
+        (
+            Harness::Codex,
+            chasm_codex::launch::BIN_ENV,
+            "/nonexistent/codex",
+        ),
+        (Harness::Claude, "CHASM_CLAUDE_BIN", "/nonexistent/claude"),
+    ] {
+        let not_installed = format!("{harness} is not installed ({bin} is not an executable)");
+        let live = Live::with_vars(&[], &[(var, bin)]);
+        let mut app = App::new(&live);
+        let sessions = live.env.paths.data_dir.join(chasm_run::SESSIONS_DIR);
+        let cwd = project(&live);
+        let refused = app.act(Action::NewSession {
+            parent: None,
+            harness,
+            cwd: cwd.to_str().unwrap().to_owned(),
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+        });
+        assert_eq!(
+            refused,
+            ActResult::Rejected {
+                reason: Rejection::HarnessUnavailable {
+                    harness,
+                    reason: not_installed.clone(),
+                }
             }
-        }
-    );
-    let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
-        cwd,
-        harness: chasm_model::Harness::Codex,
-        ask_approvals: false,
-    });
-    assert_eq!(
-        started,
-        chasm_daemon::ctl::Response::Error(NOT_INSTALLED.into())
-    );
-    assert!(
-        fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),
-        "no session directory"
-    );
+        );
+        let started = live.ctl(chasm_daemon::ctl::Request::SessionNew {
+            cwd,
+            harness,
+            ask_approvals: false,
+        });
+        assert_eq!(started, chasm_daemon::ctl::Response::Error(not_installed));
+        assert!(
+            fs::read_dir(&sessions).map_or(true, |mut d| d.next().is_none()),
+            "no session directory"
+        );
+        let index = app.subscribe(Topic::Index {});
+        app.wait("the harness shown missing", |app| {
+            let Some(View::Index(rows)) = app.store.get(index).map(|t| &t.view) else {
+                return false;
+            };
+            let Some(chasm_protocol::Row::Daemon(d)) = rows.get(&chasm_protocol::Key::Daemon {})
+            else {
+                return false;
+            };
+            d.harnesses.iter().any(|h| {
+                h.harness == harness && h.availability == chasm_protocol::Availability::Missing {}
+            })
+        });
+    }
 }
 
 /// While the cache can't be written the session's items stay with its

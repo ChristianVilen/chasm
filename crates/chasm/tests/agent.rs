@@ -537,11 +537,25 @@ fn new_takes_a_model_and_effort_and_refuses_unknown_ones() {
 fn new_and_send_fail_at_once_with_the_reason_when_the_agent_cannot_launch() {
     let chasm = Chasm::start("nolaunch", 1);
     let claude = chasm.home.path().join("claude");
-    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mode = |m| std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(m)).unwrap();
+    // Without claude installed no agent is made.
+    mode(0o644);
+    let out = chasm.run(&["agent", "new", "done first"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("claude is not installed"),
+        "{}",
+        text(&out)
+    );
+    assert!(text(&out).contains("not an executable"), "{}", text(&out));
+
+    // One installed but unable to run fails its agent's start at once.
+    std::fs::write(&claude, "#!/nonexistent/interpreter\n").unwrap();
+    mode(0o755);
     let began = std::time::Instant::now();
     let out = chasm.run(&["agent", "new", "done first"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(text(&out).contains("not an executable"), "{}", text(&out));
+    assert!(text(&out).contains("never started"), "{}", text(&out));
     assert!(began.elapsed().as_secs() < 30, "{}", text(&out));
 
     // Sent to the failed agent, a prompt fails at once too, rather than
