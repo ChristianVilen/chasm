@@ -744,8 +744,13 @@ impl ChatView {
                             label: format!("#{}", p.number),
                             title: p.title.clone(),
                         };
+                        let has = facts.worktrees.iter().any(|w| w.pr == Some(p.number));
                         let mut row = PickRow::new(Pick::Pull(chosen), Icon::Pr, p.title.clone())
-                            .detail(format!("#{} · {}", p.number, p.author));
+                            .detail(if has {
+                                format!("#{} · has a worktree", p.number)
+                            } else {
+                                format!("#{} · {}", p.number, p.author)
+                            });
                         row.review = p.review_requested;
                         row.checks = p.checks;
                         rows.push(row);
@@ -928,7 +933,41 @@ impl ChatView {
                     .track_scroll(&picker.scroll)
                     .children(list)
                     .child(chasm_ui::scroll_edges::scroll_edges(&picker.scroll)),
-            );
+            )
+            .child({
+                let hint = |keys: &[&'static str], what: &'static str| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S4)
+                        .children(
+                            keys.iter()
+                                .map(|k| super::ui::kbd(*k, super::ui::Cap::Outline)),
+                        )
+                        .child(what)
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S10)
+                    .px(style::space::S14)
+                    .py(style::space::S6)
+                    .border_t_1()
+                    .border_color(style::border())
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(hint(&["↑", "↓"], "choose"))
+                    .child(hint(&["↵"], "use"))
+                    .child(div().flex_1())
+                    .child(hint(
+                        &["esc"],
+                        if picker.kind == Kind::Pulls {
+                            "back"
+                        } else {
+                            "close"
+                        },
+                    ))
+            });
         deferred(
             anchored()
                 .anchor(gpui::Anchor::BottomRight)
