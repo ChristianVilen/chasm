@@ -42,18 +42,13 @@ function locSuggest(text) {
   const rest = /^(fix|add|implement|build|create|introduce)$/.test(words[0]) ? words.slice(1) : words;
   return kind + rest.slice(0, 4).join('-');
 }
-// A model names the branch, but only when asked: Send does it as the first setup step, or "Suggest a name" does it
-// early so the name can be read and changed first. Nothing is called while typing. The prototype stands in for the
+// A model names the branch only when you send, as the first setup step; nothing is called while typing. The prototype stands in for the
 // model with canned names for a few prompts and the word heuristic otherwise.
 function locLlm(text) {
   if (/retry.*jitter|jitter/i.test(text)) return 'fix/retry-burst-jitter';
   if (/csv/i.test(text)) return 'feat/csv-export';
   if (/round/i.test(text)) return 'fix/half-even-rounding';
   return locSuggest(text) || 'task';
-}
-function locNameNow(s) {
-  const l = locOf(s), text = $('input').value.trim(); if (!text) return;
-  l.auto = locLlm(text); l.edited = false; l.reuse = false; l.err = null; locRender();
 }
 const locBranch = s => { const l = locOf(s); return l.mode === 'pr' ? l.pr.b : l.edited ? l.branch : l.auto || ''; };
 const locShown = s => { const l = locOf(s); return l.edited ? l.branch : l.auto; };
@@ -181,7 +176,7 @@ function locStripHtml(s) {
   const l = locOf(s), p = locProj(s); if (!locNew(s) || (LOCV.v === 'c' && l.mode === 'new')) return '';
   if (l.mode === 'pr') return l.pr ? `<div class="lst"><span class="lk">Pull request</span><span class="n">#${l.pr.n}</span><span class="t">${esc(l.pr.t)}</span><span class="d mono">${esc(l.pr.b)}</span>${l.pr.fork ? `<span class="d">fork · ${esc(l.pr.fork)}</span>` : ''}<span class="sp"></span><button class="link" data-lc="chpr">Change</button></div>` : `<div class="lst"><span class="lk">Pull request</span><button class="link" data-lc="chpr">Choose one…</button></div>`;
   const pb = locProblem(s), b = locBranch(s), base = locBase(s);
-  return `<div class="lst ${pb ? 'bad' : ''}"><span class="lk">Branch</span><span class="lbw">${mi(MI.branch, 12)}<input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 18 : 12, locShown(s).length + 2)}">${!l.edited && l.auto ? `<span class="nmt">${mi(MI.spark, 11)}from your prompt</span>` : ''}</span>${l.reuse ? '<span class="d">existing branch, checked out as is</span>' : `<span class="lk">from</span><button class="lbase" data-lc="base"><span class="mono">${esc(base)}</span>${mi(MI.down, 10)}</button>${locRemote(p) ? '<span class="d">local branch, no remote to fetch</span>' : ''}`}<span class="sp"></span>${l.edited || l.auto ? `<button class="link" data-lc="auto" title="Forget this name">Clear</button>` : ''}<button class="link" data-lc="suggest" title="Ask for the name now, to read or change it before sending">${mi(MI.spark, 11)}Suggest a name</button></div>`;
+  return `<div class="lst ${pb ? 'bad' : ''}"><span class="lk">Branch</span><span class="lbw">${mi(MI.branch, 12)}<input id="lbr" class="mono" autocomplete="off" spellcheck="false" value="${esc(locShown(s))}" placeholder="named on send" size="${Math.max(locShown(s) ? 18 : 12, locShown(s).length + 2)}">${!l.edited && l.auto ? `<span class="nmt">${mi(MI.spark, 11)}from your prompt</span>` : ''}</span>${l.reuse ? '<span class="d">existing branch, checked out as is</span>' : `<span class="lk">from</span><button class="lbase" data-lc="base"><span class="mono">${esc(base)}</span>${mi(MI.down, 10)}</button>${locRemote(p) ? '<span class="d">local branch, no remote to fetch</span>' : ''}`}<span class="sp"></span>${l.edited ? `<button class="link" data-lc="auto" title="Let the model name it when you send">Clear</button>` : ''}</div>`;
 }
 function locHintHtml(s) {
   const l = locOf(s), w = wtOf(s), p = locProj(s);
@@ -243,7 +238,6 @@ document.addEventListener('click', e => {
   if (d === 'base') { const on = !l.baseOpen; Object.assign(l, { baseOpen: on, open: false, view: on ? 'base' : 'main', q: '', i: 0 }); return locRender(); }
   if (d === 'chpr') return locOpen('pr');
   if (d === 'auto') { Object.assign(l, { edited: false, branch: '', auto: '', reuse: false, err: null }); return locRender(); }
-  if (d === 'suggest') return locNameNow(s);
   if (d === 'rename') { l.reuse = false; l.edited = true; l.branch = locBranch(s); locRender(); const b = $('lbr'); if (b) { b.focus(); b.select(); } return; }
   if (d === 'fix') {
     if (t.dataset.k === 'reuse') { l.reuse = true; return locRender(); }
@@ -254,7 +248,7 @@ document.addEventListener('input', e => {
   const s = current(); if (!s || !s.loc) return;
   if (e.target.id === 'lpq') { s.loc.q = e.target.value; s.loc.i = 0; const l = $('chead').querySelector('.lpl'), f = $('chead').querySelector('.lpop'); const h = locPopHtml(s); const tmp = document.createElement('div'); tmp.innerHTML = h; if (l) l.innerHTML = tmp.querySelector('.lpl').innerHTML; return; }
   if (e.target.id === 'lbr') { const v = e.target.value; Object.assign(s.loc, { edited: !!v.trim(), branch: v, reuse: false, err: null }); return locRender(); } // an emptied field is named when you send
-  if (e.target.id === 'input' && s.loc.mode === 'new') { $('chint').innerHTML = locHintHtml(s); const g = $('lstrip').querySelector('[data-lc=suggest]'); if (g) g.disabled = !e.target.value.trim(); }
+  if (e.target.id === 'input' && s.loc.mode === 'new') { $('chint').innerHTML = locHintHtml(s) }
 });
 // keys that belong to the location control win over the global ones while it has focus
 document.addEventListener('keydown', e => {
