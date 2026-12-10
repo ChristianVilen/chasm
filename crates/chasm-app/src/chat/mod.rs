@@ -1553,6 +1553,7 @@ pub(crate) mod tests {
                     worktree: None,
                     place: None,
                     cwd: String::new(),
+                    branches: Vec::new(),
                     setup: None,
                 });
                 chat.tell_model(cx);
@@ -3779,6 +3780,7 @@ pub(crate) mod tests {
             worktree: None,
             place: None,
             cwd,
+            branches: Vec::new(),
             setup: None,
         }
     }

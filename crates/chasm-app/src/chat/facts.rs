@@ -62,6 +62,9 @@ pub(super) struct Facts {
     /// known or its worktree is being made.
     pub place: Option<Place>,
     pub cwd: String,
+    /// The branches of its project's worktrees, the main one's first: what a
+    /// new worktree can start from.
+    pub branches: Vec<String>,
     /// The setup of the new worktree it was made in, while its prompts
     /// wait on it.
     pub setup: Option<Box<WorktreeOpRow>>,
@@ -131,6 +134,17 @@ impl Facts {
             .and_then(|p| Some((p, p.profile.as_deref()?)))
             .filter(|(_, owner)| *owner != s.profile)
             .map(|(p, owner)| (label(&s.profile), p.name.clone(), label(owner)));
+        let mut branches: Vec<(bool, String)> = rows
+            .values()
+            .filter_map(|r| match r {
+                Row::Worktree(w) if Some(&w.project) == s.project.as_ref() => {
+                    Some((!w.main, w.branch.clone()?))
+                }
+                _ => None,
+            })
+            .collect();
+        branches.sort();
+        let branches = branches.into_iter().map(|(_, b)| b).collect();
         let place = project.and_then(|p| match p.kind {
             ProjectKind::Folder => Some(Place::Folder),
             ProjectKind::Home => Some(Place::Home),
@@ -160,6 +174,7 @@ impl Facts {
             worktree,
             place,
             cwd: s.cwd.clone(),
+            branches,
             setup,
         })
     }

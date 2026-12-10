@@ -453,6 +453,7 @@ mod tests {
                 worktree: None,
                 place: None,
                 cwd: "/w".into(),
+                branches: Vec::new(),
                 setup: Some(Box::new(WorktreeOpRow {
                     id: op,
                     kind: WorktreeOpKind::Create,

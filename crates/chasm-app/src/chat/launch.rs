@@ -9,9 +9,10 @@ use chasm_client::View;
 use chasm_editor::{Editor, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{ActResult, Action, Created, Key, Rejection, Row, WorktreeOpRow};
+use chasm_ui::menu::{MenuItem, menu_panel};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, KeyBinding, SharedString, Window, actions, div,
-    prelude::*,
+    AnyElement, App, Context, Entity, EventEmitter, KeyBinding, SharedString, Window, actions,
+    anchored, deferred, div, prelude::*, px,
 };
 
 use super::facts::Place;
@@ -64,6 +65,8 @@ struct NewWorktree {
     /// The create on its way, and so the operation it runs as.
     op: Option<ActionId>,
     error: Option<String>,
+    /// The menu of branches to start from is open.
+    menu: bool,
 }
 
 fn field_style() -> EditorStyle {
@@ -108,6 +111,7 @@ impl ChatView {
                     base,
                     op: None,
                     error: None,
+                    menu: false,
                 });
             }
         }
@@ -309,7 +313,7 @@ impl ChatView {
                 .child(SharedString::from(step))
                 .into_any_element()
         } else {
-            let field = |editor: &Entity<Editor>, width: f32, placeholder: &'static str| {
+            let field = |editor: &Entity<Editor>, width: f32, placeholder: SharedString| {
                 let empty = editor.read(cx).text().is_empty();
                 div()
                     .relative()
@@ -345,9 +349,48 @@ impl ChatView {
                 .gap(style::space::S6)
                 .key_context(CONTEXT)
                 .on_action(cx.listener(Self::launch_done))
-                .child(field(&new.branch, 200., "named on send"))
+                .child(field(&new.branch, 200., "named on send".into()))
                 .child(div().flex_none().text_color(style::faint()).child("from"))
-                .child(field(&new.base, 88., "main"))
+                .child(field(
+                    &new.base,
+                    88.,
+                    facts
+                        .branches
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "main".into())
+                        .into(),
+                ))
+                .child(
+                    div()
+                        .id("launch-base-chevron")
+                        .relative()
+                        .flex_none()
+                        .size(style::r(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(style::radius::R5)
+                        .text_color(style::muted())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .child(icon(Icon::ChevronDown, style::icon::I10).text_color(style::muted()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(new) = &mut this.launch.new {
+                                new.menu = !new.menu;
+                            }
+                            cx.notify();
+                        }))
+                        .when(new.menu, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .right_0()
+                                    .children(self.base_menu(new, cx)),
+                            )
+                        }),
+                )
                 .child(
                     text_button("launch-pull", "From PR…", can_act).when(can_act, |b| {
                         b.on_click(cx.listener(|_, _, _, cx| cx.emit(PullRequestsRequested)))
@@ -367,6 +410,99 @@ impl ChatView {
                 .child(body)
                 .into_any_element(),
         )
+    }
+
+    /// The branches a new worktree can start from, as a menu under the
+    /// base field.
+    fn base_menu(&self, new: &NewWorktree, cx: &Context<Self>) -> Option<AnyElement> {
+        let facts = self.facts.as_ref()?;
+        let now = new.base.read(cx).text().trim().to_owned();
+        let items: Vec<MenuItem<String>> = std::iter::once(MenuItem {
+            label: "Start from".into(),
+            checked: false,
+            enabled: false,
+            action: None,
+            detail: None,
+            heading: true,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+        })
+        .chain(facts.branches.iter().map(|b| MenuItem {
+            label: b.clone().into(),
+            checked: *b == now || (now.is_empty() && Some(b) == facts.branches.first()),
+            enabled: true,
+            action: Some(b.clone()),
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+        }))
+        .collect();
+        let (this, dismiss, owner) = (
+            cx.entity().downgrade(),
+            cx.entity().downgrade(),
+            cx.entity_id(),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::BottomRight)
+                    .offset(gpui::point(
+                        px(0.),
+                        -style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                    .child(
+                        div().id("launch-base-menu").child(
+                            menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &items,
+                                move |branch: String, _, cx| {
+                                    this.update(cx, |this, cx| this.pick_base(&branch, cx)).ok();
+                                },
+                                move |_, cx| {
+                                    dismiss
+                                        .update(cx, |this, cx| {
+                                            if let Some(new) = &mut this.launch.new {
+                                                new.menu = false;
+                                            }
+                                            cx.notify();
+                                        })
+                                        .ok();
+                                },
+                            )
+                            .owner((owner, "launch-base-menu"))
+                            .described(96.),
+                        ),
+                    ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
+    fn pick_base(&mut self, branch: &str, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.launch.new else {
+            return;
+        };
+        new.menu = false;
+        let base = new.base.clone();
+        // The default branch is what an empty field means.
+        let main = self
+            .facts
+            .as_ref()
+            .and_then(|f| f.branches.first().cloned());
+        let text = if main.as_deref() == Some(branch) {
+            ""
+        } else {
+            branch
+        };
+        base.update(cx, |e, cx| e.set_text(text, cx));
+        cx.notify();
     }
 
     /// Why the new worktree can't start, under the composer's head.
