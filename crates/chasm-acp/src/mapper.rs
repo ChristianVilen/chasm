@@ -116,12 +116,6 @@ enum Ask {
     Unsupported,
 }
 
-/// One line being decoded: where it is and when it was read.
-struct At<'a> {
-    line: StdoutLine<'a>,
-    ms: i64,
-}
-
 impl<D: Dialect> RunMapper for AcpMapper<D> {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
@@ -131,10 +125,7 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
                 line,
                 at_ms,
             } => {
-                let at = At {
-                    line: StdoutLine::new(offset, line),
-                    ms: at_ms,
-                };
+                let at = StdoutLine::new(offset, line, at_ms);
                 self.out(&at, &mut out);
             }
             RunEvidence::In { bytes, at_ms, .. } => {
@@ -186,8 +177,8 @@ impl<D: Dialect> AcpMapper<D> {
     }
 
     /// A line of the agent's stdout.
-    fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
-        let text = at.line.payload();
+    fn out(&mut self, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
+        let text = at.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
@@ -222,7 +213,7 @@ impl<D: Dialect> AcpMapper<D> {
         if !known {
             let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
-                at: at.line.position(self.run.seq),
+                at: at.position(self.run.seq),
                 json,
             });
         }
@@ -534,7 +525,7 @@ impl<D: Dialect> AcpMapper<D> {
         id: Id,
         method: &str,
         params: &Value,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         self.flush_text(ItemStatus::Complete, out);
@@ -605,7 +596,7 @@ impl<D: Dialect> AcpMapper<D> {
                 Ask::Unsupported,
                 Request::Unsupported {
                     subtype: method.to_owned(),
-                    raw: raw_json(at.line.bytes()),
+                    raw: raw_json(at.bytes()),
                 },
             ),
         };
@@ -627,7 +618,7 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// A `session/update`. Returns `false` for one it doesn't know, which
     /// the caller keeps raw.
-    fn update(&mut self, u: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn update(&mut self, u: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) -> bool {
         match u["sessionUpdate"].as_str().unwrap_or_default() {
             kind @ ("agent_message_chunk" | "agent_thought_chunk") => {
                 let content = &u["content"];
@@ -720,7 +711,13 @@ impl<D: Dialect> AcpMapper<D> {
         true
     }
 
-    fn chunk(&mut self, reasoning: bool, text: &str, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn chunk(
+        &mut self,
+        reasoning: bool,
+        text: &str,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         if text.is_empty() {
             return;
         }
@@ -734,7 +731,7 @@ impl<D: Dialect> AcpMapper<D> {
             } else {
                 (ItemKind::AssistantText {}, AtKind::Text)
             };
-            let id = ItemId::at(at_kind, &at.line.position(self.run.seq));
+            let id = ItemId::at(at_kind, &at.position(self.run.seq));
             out.push(CanonicalEvent::ItemStarted {
                 id: id.clone(),
                 kind,
@@ -745,7 +742,7 @@ impl<D: Dialect> AcpMapper<D> {
                 id,
                 reasoning,
                 text: String::new(),
-                at_ms: at.ms,
+                at_ms: at.at_ms(),
                 turn: self.turn,
             });
         }
@@ -789,7 +786,12 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// A tool call or an update of one: its item, revised as the call
     /// changes, and its result once it ends. Returns its item.
-    fn tool(&mut self, update: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> Option<ItemId> {
+    fn tool(
+        &mut self,
+        update: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> Option<ItemId> {
         let call_id = update["toolCallId"].as_str()?;
         let id = ItemId::tool(self.run.seq, call_id);
         match self.tools.get_mut(call_id) {
@@ -846,7 +848,7 @@ impl<D: Dialect> AcpMapper<D> {
             result: ToolResult {
                 outcome,
                 preview: preview.to_owned(),
-                full: (cut && readable).then(|| at.line.position(self.run.seq)),
+                full: (cut && readable).then(|| at.position(self.run.seq)),
                 patch: Vec::new(),
                 exit_code: None,
             },
@@ -999,7 +1001,12 @@ impl<D: Dialect> AcpMapper<D> {
     }
 }
 
-fn tool_item(id: &ItemId, body: ItemBody, turn: Option<TurnId>, at: &At) -> CanonicalEvent {
+fn tool_item(
+    id: &ItemId,
+    body: ItemBody,
+    turn: Option<TurnId>,
+    at: &StdoutLine<'_>,
+) -> CanonicalEvent {
     CanonicalEvent::ItemCompleted {
         item: Item {
             id: id.clone(),
@@ -1007,7 +1014,7 @@ fn tool_item(id: &ItemId, body: ItemBody, turn: Option<TurnId>, at: &At) -> Cano
             parent: None,
             turn,
             status: ItemStatus::Complete,
-            at_ms: at.ms,
+            at_ms: at.at_ms(),
             body,
         },
     }

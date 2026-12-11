@@ -128,12 +128,6 @@ enum Asked {
     Unsupported,
 }
 
-/// One line being decoded: where it is and when it was read.
-struct At<'a> {
-    line: StdoutLine<'a>,
-    ms: i64,
-}
-
 /// Claude's stdout is nearly all its evidence: chasm's writes come back as
 /// echoes on it. Of `In`, only an effort chasm gives is read, as Claude's
 /// answer to it doesn't name it.
@@ -227,12 +221,9 @@ impl Mapper {
     /// new provider session starts it again with that session, which the
     /// reducer takes as an update.
     pub fn line(&mut self, offset: u64, line: &[u8], at_ms: i64) -> Vec<CanonicalEvent> {
-        let at = At {
-            line: StdoutLine::new(offset, line),
-            ms: at_ms,
-        };
+        let at = StdoutLine::new(offset, line, at_ms);
         let mut out = Vec::new();
-        let text = at.line.payload();
+        let text = at.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return out;
         }
@@ -241,7 +232,7 @@ impl Mapper {
                 self.run.ensure(frame["session_id"].as_str(), &mut out);
                 if !self.frame(&frame, &at, &mut out) {
                     out.push(CanonicalEvent::Raw {
-                        at: at.line.position(self.run.seq),
+                        at: at.position(self.run.seq),
                         json: raw_json(text),
                     });
                 }
@@ -251,7 +242,7 @@ impl Mapper {
             Err(_) => {
                 self.run.ensure(None, &mut out);
                 out.push(CanonicalEvent::Raw {
-                    at: at.line.position(self.run.seq),
+                    at: at.position(self.run.seq),
                     json: raw_json_or_text(text),
                 });
             }
@@ -272,7 +263,7 @@ impl Mapper {
     /// Maps one frame. Returns `false` for a frame it doesn't know, or
     /// knows only in part, which the caller keeps as
     /// [`CanonicalEvent::Raw`].
-    fn frame(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn frame(&mut self, frame: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) -> bool {
         let subtype = frame["subtype"].as_str().unwrap_or_default();
         match frame["type"].as_str().unwrap_or_default() {
             "system" => self.system(frame, subtype, out),
@@ -572,7 +563,7 @@ impl Mapper {
         note(without_key_hint(text).to_owned(), warn, detail, out);
     }
 
-    fn user(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn user(&mut self, frame: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) -> bool {
         // Claude serializes queued task notifications as replayed user
         // messages. Their origin distinguishes them from a user who quotes
         // the same markup; the system task frames carry the task state.
@@ -649,7 +640,7 @@ impl Mapper {
         &mut self,
         frame: &Value,
         text: &str,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) -> bool {
         let Some(uuid) = frame["uuid"].as_str() else {
@@ -682,7 +673,12 @@ impl Mapper {
         true
     }
 
-    fn assistant(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn assistant(
+        &mut self,
+        frame: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
         let message = &frame["message"];
         let (Some(blocks), Some(message_id)) =
             (message["content"].as_array(), message["id"].as_str())
@@ -760,7 +756,12 @@ impl Mapper {
         known
     }
 
-    fn stream_event(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn stream_event(
+        &mut self,
+        frame: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
         let event = &frame["event"];
         let key = frame["parent_tool_use_id"].as_str().map(str::to_owned);
         match event["type"].as_str().unwrap_or_default() {
@@ -810,7 +811,7 @@ impl Mapper {
                 if parent.is_none() {
                     self.ensure_turn(out);
                 }
-                self.open.entry(id.clone()).or_insert(at.ms);
+                self.open.entry(id.clone()).or_insert(at.at_ms());
                 self.streamed.insert((message, index), id.clone());
                 out.push(CanonicalEvent::ItemStarted {
                     id: id.clone(),
@@ -946,13 +947,18 @@ impl Mapper {
         }
     }
 
-    fn control_request(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn control_request(
+        &mut self,
+        frame: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let request = &frame["request"];
         let subtype = request["subtype"].as_str().unwrap_or_default();
         let Some(provider) = frame["request_id"].as_str() else {
             out.push(CanonicalEvent::Raw {
-                at: at.line.position(self.run.seq),
-                json: raw_json(at.line.bytes()),
+                at: at.position(self.run.seq),
+                json: raw_json(at.bytes()),
             });
             return;
         };
@@ -983,7 +989,7 @@ impl Mapper {
                 Asked::Unsupported,
                 Request::Unsupported {
                     subtype: subtype.to_owned(),
-                    raw: raw_json(at.line.bytes()),
+                    raw: raw_json(at.bytes()),
                 },
             ),
         };
@@ -1086,7 +1092,7 @@ impl Mapper {
         &mut self,
         frame: &Value,
         block: &Value,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         let Some(tool_id) = block["tool_use_id"].as_str() else {
@@ -1133,7 +1139,7 @@ impl Mapper {
             result.outcome = ToolOutcome::Interrupted;
         }
         if cut {
-            result.full = Some(at.line.position(self.run.seq));
+            result.full = Some(at.position(self.run.seq));
         }
         if result.outcome == ToolOutcome::Success {
             result.patch = tools::patch(applied);
@@ -1346,9 +1352,9 @@ impl Mapper {
         parent: Option<ItemId>,
         body: ItemBody,
         status: ItemStatus,
-        at: &At,
+        at: &StdoutLine<'_>,
     ) -> Item {
-        let at_ms = self.open.remove(&id).unwrap_or(at.ms);
+        let at_ms = self.open.remove(&id).unwrap_or(at.at_ms());
         Item {
             id,
             scope,

@@ -100,12 +100,6 @@ struct Tool {
     live: LiveTail,
 }
 
-/// One line being decoded: where it is and when it was read.
-struct At<'a> {
-    line: StdoutLine<'a>,
-    ms: i64,
-}
-
 impl RunMapper for PiMapper {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
@@ -115,10 +109,7 @@ impl RunMapper for PiMapper {
                 line,
                 at_ms,
             } => {
-                let at = At {
-                    line: StdoutLine::new(offset, line),
-                    ms: at_ms,
-                };
+                let at = StdoutLine::new(offset, line, at_ms);
                 self.out(&at, &mut out);
             }
             RunEvidence::In { bytes, at_ms, .. } => {
@@ -171,13 +162,13 @@ impl PiMapper {
     }
 
     /// A line of Pi's stdout.
-    fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
-        let text = at.line.payload();
+    fn out(&mut self, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
+        let text = at.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
         self.run.ensure(None, out);
-        self.expire_asks(at.ms, out);
+        self.expire_asks(at.at_ms(), out);
         let known = match serde_json::from_slice::<Value>(text) {
             Ok(msg) if msg["type"] == "response" => self.response(&msg, out),
             Ok(msg) if msg["type"].is_string() => self.event(&msg, at, out),
@@ -186,7 +177,7 @@ impl PiMapper {
         if !known {
             let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
-                at: at.line.position(self.run.seq),
+                at: at.position(self.run.seq),
                 json,
             });
         }
@@ -404,7 +395,7 @@ impl PiMapper {
 
     /// One of Pi's events. Returns `false` for one it doesn't know, which
     /// the caller keeps raw.
-    fn event(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn event(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) -> bool {
         match msg["type"].as_str().unwrap_or_default() {
             "agent_start" => {
                 self.running = true;
@@ -504,7 +495,7 @@ impl PiMapper {
     }
 
     /// A streamed part of an assistant message.
-    fn update(&mut self, ev: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn update(&mut self, ev: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
         let kind = ev["type"].as_str().unwrap_or_default();
         let (reasoning, step) = match kind.split_once('_') {
             Some(("text", step)) => (false, step),
@@ -529,7 +520,7 @@ impl PiMapper {
                     reasoning,
                     index,
                     text: String::new(),
-                    at_ms: at.ms,
+                    at_ms: at.at_ms(),
                     turn: self.turn,
                 });
                 self.texts.len() - 1
@@ -565,8 +556,13 @@ impl PiMapper {
 
     /// The item of streaming block `ix`, opened at `at` if it has none
     /// yet.
-    fn open_text(&mut self, ix: usize, at: &At, out: &mut Vec<CanonicalEvent>) -> ItemId {
-        let pos = at.line.position(self.run.seq);
+    fn open_text(
+        &mut self,
+        ix: usize,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> ItemId {
+        let pos = at.position(self.run.seq);
         let open = &mut self.texts[ix];
         if let Some(id) = &open.id {
             return id.clone();
@@ -584,7 +580,7 @@ impl PiMapper {
             parent: None,
         });
         open.id = Some(id.clone());
-        open.at_ms = at.ms;
+        open.at_ms = at.at_ms();
         id
     }
 
@@ -598,7 +594,12 @@ impl PiMapper {
 
     /// An assistant message ended: one model call, with its usage, and
     /// how it stopped.
-    fn assistant_end(&mut self, message: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn assistant_end(
+        &mut self,
+        message: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let stop = message["stopReason"].as_str().unwrap_or_default();
         for ix in 0..self.texts.len() {
             let text = &self.texts[ix];
@@ -680,7 +681,7 @@ impl PiMapper {
     }
 
     /// A tool call starts running.
-    fn tool_start(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn tool_start(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
@@ -712,7 +713,7 @@ impl PiMapper {
                 parent: None,
                 turn: self.turn,
                 status: ItemStatus::Complete,
-                at_ms: at.ms,
+                at_ms: at.at_ms(),
                 body,
             },
         });
@@ -726,7 +727,7 @@ impl PiMapper {
     }
 
     /// A running tool call's output so far.
-    fn tool_update(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn tool_update(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
@@ -735,7 +736,7 @@ impl PiMapper {
         };
         tool.live
             .set(&content_text(&msg["partialResult"]["content"]));
-        if let Some(tail) = tool.live.report(at.ms) {
+        if let Some(tail) = tool.live.report(at.at_ms()) {
             out.push(CanonicalEvent::ToolProgress {
                 id: ItemId::tool(self.run.seq, call_id),
                 tail,
@@ -744,7 +745,7 @@ impl PiMapper {
     }
 
     /// A tool call ended, with its result.
-    fn tool_end(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn tool_end(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
@@ -781,7 +782,7 @@ impl PiMapper {
             result: ToolResult {
                 outcome,
                 preview: preview.to_owned(),
-                full: cut.then(|| at.line.position(self.run.seq)),
+                full: cut.then(|| at.position(self.run.seq)),
                 patch: Vec::new(),
                 exit_code,
             },
@@ -790,7 +791,12 @@ impl PiMapper {
 
     /// An extension's request of the user. Returns `false` for one chasm
     /// doesn't know.
-    fn ui_request(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn ui_request(
+        &mut self,
+        msg: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
         let Some(id) = msg["id"].as_str() else {
             return false;
         };
@@ -848,7 +854,7 @@ impl PiMapper {
             "setStatus" | "setWidget" | "setTitle" | "set_editor_text" => return true,
             _ => Request::Unsupported {
                 subtype: method.to_owned(),
-                raw: raw_json(at.line.bytes()),
+                raw: raw_json(at.bytes()),
             },
         };
         self.flush_text(ItemStatus::Complete, out);
@@ -860,10 +866,10 @@ impl PiMapper {
             id: req_id.clone(),
             req,
         });
-        let deadline = msg["timeout"]
-            .as_u64()
-            .filter(|t| *t > 0)
-            .map(|t| at.ms.saturating_add(i64::try_from(t).unwrap_or(i64::MAX)));
+        let deadline = msg["timeout"].as_u64().filter(|t| *t > 0).map(|t| {
+            at.at_ms()
+                .saturating_add(i64::try_from(t).unwrap_or(i64::MAX))
+        });
         self.asks
             .push((id.to_owned(), req_id, deadline, unsupported));
         true

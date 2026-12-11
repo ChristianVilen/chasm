@@ -31,15 +31,24 @@ pub struct SpoolPos {
     pub len: u64,
 }
 
-/// A borrowed line of stdout at its original byte offset in the spool.
+/// A borrowed stdout line, its original spool offset, and when it was observed.
 pub struct StdoutLine<'a> {
     offset: u64,
     bytes: &'a [u8],
+    at_ms: i64,
 }
 
 impl<'a> StdoutLine<'a> {
-    pub fn new(offset: u64, bytes: &'a [u8]) -> Self {
-        Self { offset, bytes }
+    pub fn new(offset: u64, bytes: &'a [u8], at_ms: i64) -> Self {
+        Self {
+            offset,
+            bytes,
+            at_ms,
+        }
+    }
+
+    pub fn at_ms(&self) -> i64 {
+        self.at_ms
     }
 
     pub fn bytes(&self) -> &'a [u8] {

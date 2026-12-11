@@ -165,12 +165,6 @@ struct Totals {
     output: u64,
 }
 
-/// One line being decoded: where it is and when it was read.
-struct At<'a> {
-    line: StdoutLine<'a>,
-    ms: i64,
-}
-
 impl RunMapper for CodexMapper {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
@@ -180,10 +174,7 @@ impl RunMapper for CodexMapper {
                 line,
                 at_ms,
             } => {
-                let at = At {
-                    line: StdoutLine::new(offset, line),
-                    ms: at_ms,
-                };
+                let at = StdoutLine::new(offset, line, at_ms);
                 self.out(&at, &mut out);
             }
             RunEvidence::In { bytes, at_ms, .. } => {
@@ -272,8 +263,8 @@ impl CodexMapper {
     }
 
     /// A line of Codex's stdout.
-    fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
-        let text = at.line.payload();
+    fn out(&mut self, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
+        let text = at.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
@@ -289,7 +280,7 @@ impl CodexMapper {
         if !known {
             let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
-                at: at.line.position(self.run.seq),
+                at: at.position(self.run.seq),
                 json,
             });
         }
@@ -536,7 +527,12 @@ impl CodexMapper {
 
     /// One of Codex's notifications. Returns `false` for one chasm doesn't
     /// know, which the caller keeps raw.
-    fn notification(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn notification(
+        &mut self,
+        msg: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
         let params = &msg["params"];
         // Codex tells every client of the threads it starts besides the
         // run's own, such as the agents a turn spawns: theirs aren't the
@@ -622,7 +618,7 @@ impl CodexMapper {
                     }
                     if method == "item/commandExecution/outputDelta" {
                         tool.live.push(delta);
-                        if let Some(tail) = tool.live.report(at.ms) {
+                        if let Some(tail) = tool.live.report(at.at_ms()) {
                             out.push(CanonicalEvent::ToolProgress {
                                 id: ItemId::tool(self.run.seq, native),
                                 tail,
@@ -778,7 +774,7 @@ impl CodexMapper {
         self.end_turn(outcome, out);
     }
 
-    fn item_started(&mut self, item: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn item_started(&mut self, item: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
         let Some(native) = item["id"].as_str() else {
             return;
         };
@@ -811,7 +807,7 @@ impl CodexMapper {
         &mut self,
         item: &Value,
         origin: &Origin,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         let Some(native) = item["id"].as_str() else {
@@ -835,7 +831,7 @@ impl CodexMapper {
                                 reasoning,
                                 summarized: false,
                                 text,
-                                at_ms: at.ms,
+                                at_ms: at.at_ms(),
                                 turn: Some(turn),
                             },
                             ItemStatus::Complete,
@@ -875,7 +871,7 @@ impl CodexMapper {
         &mut self,
         native: &str,
         reasoning: bool,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) -> usize {
         if let Some(ix) = self.text_ix(native) {
@@ -888,7 +884,7 @@ impl CodexMapper {
             reasoning,
             summarized: false,
             text: String::new(),
-            at_ms: at.ms,
+            at_ms: at.at_ms(),
             turn: self.turn,
         });
         self.texts.len() - 1
@@ -899,7 +895,13 @@ impl CodexMapper {
     }
 
     /// A streamed part of an item's text.
-    fn delta(&mut self, params: &Value, reasoning: bool, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn delta(
+        &mut self,
+        params: &Value,
+        reasoning: bool,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let (Some(native), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str())
         else {
             return;
@@ -913,7 +915,13 @@ impl CodexMapper {
 
     /// Appends `delta` to text `ix`, opening its item first if it has
     /// none.
-    fn push_text(&mut self, ix: usize, delta: &str, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn push_text(
+        &mut self,
+        ix: usize,
+        delta: &str,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let id = self.open_text(ix, at, out);
         self.texts[ix].text.push_str(delta);
         out.push(CanonicalEvent::ItemDelta {
@@ -924,7 +932,12 @@ impl CodexMapper {
         });
     }
 
-    fn open_text(&mut self, ix: usize, at: &At, out: &mut Vec<CanonicalEvent>) -> ItemId {
+    fn open_text(
+        &mut self,
+        ix: usize,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> ItemId {
         if !self.texts[ix].open {
             self.settle_reply(None, out);
         }
@@ -933,7 +946,7 @@ impl CodexMapper {
         let id = ItemId::message_block(run, &text.native, 0);
         if !text.open {
             text.open = true;
-            text.at_ms = at.ms;
+            text.at_ms = at.at_ms();
             out.push(CanonicalEvent::ItemStarted {
                 id: id.clone(),
                 kind: if text.reasoning {
@@ -954,7 +967,7 @@ impl CodexMapper {
         native: &str,
         reasoning: bool,
         text: &str,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         if !self.done_texts.insert(native.to_owned()) {
@@ -999,7 +1012,7 @@ impl CodexMapper {
         native: &str,
         call: ToolCall,
         origin: &Origin,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         if self.tools.contains_key(native) {
@@ -1031,7 +1044,7 @@ impl CodexMapper {
                 parent: origin.parent.clone(),
                 turn: self.turn,
                 status: ItemStatus::Complete,
-                at_ms: at.ms,
+                at_ms: at.at_ms(),
                 body,
             },
         });
@@ -1054,7 +1067,7 @@ impl CodexMapper {
         call: ToolCall,
         item: &Value,
         origin: &Origin,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         if let Some(turn) = origin.ended_turn {
@@ -1065,7 +1078,7 @@ impl CodexMapper {
                     parent: origin.parent.clone(),
                     turn: Some(turn),
                     status: ItemStatus::Complete,
-                    at_ms: item["startedAtMs"].as_i64().unwrap_or(at.ms),
+                    at_ms: item["startedAtMs"].as_i64().unwrap_or(at.at_ms()),
                     body: ItemBody::ToolCall {
                         tool: call.kind,
                         name: call.name,
@@ -1096,7 +1109,7 @@ impl CodexMapper {
                     parent: origin.parent.clone(),
                     turn,
                     status: ItemStatus::Complete,
-                    at_ms: at.ms,
+                    at_ms: at.at_ms(),
                     body: ItemBody::ToolCall {
                         tool: call.kind,
                         name: call.name,
@@ -1116,14 +1129,14 @@ impl CodexMapper {
         });
     }
 
-    fn tool_result(&self, item: &Value, streamed: &str, at: &At) -> ToolResult {
+    fn tool_result(&self, item: &Value, streamed: &str, at: &StdoutLine<'_>) -> ToolResult {
         let ended = tools::outcome(item, streamed);
         let (preview, cut) = preview(&ended.output);
         let whole = tools::whole(item);
         ToolResult {
             outcome: ended.outcome,
             preview: preview.to_owned(),
-            full: (cut && whole).then(|| at.line.position(self.run.seq)),
+            full: (cut && whole).then(|| at.position(self.run.seq)),
             patch: ended.patch,
             exit_code: ended.exit_code,
         }
@@ -1131,7 +1144,7 @@ impl CodexMapper {
 
     /// One of Codex's requests of chasm. Returns `false` for one without
     /// an ID chasm can answer.
-    fn request(&mut self, msg: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+    fn request(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) -> bool {
         let id = &msg["id"];
         if !(id.is_string() || id.is_number()) {
             return false;
@@ -1202,12 +1215,12 @@ impl CodexMapper {
                 Some(questions) => Request::Question { questions },
                 None => Request::Unsupported {
                     subtype: method.to_owned(),
-                    raw: raw_json(at.line.bytes()),
+                    raw: raw_json(at.bytes()),
                 },
             },
             _ => Request::Unsupported {
                 subtype: method.to_owned(),
-                raw: raw_json(at.line.bytes()),
+                raw: raw_json(at.bytes()),
             },
         };
         let req_id = RequestId {
@@ -1408,7 +1421,7 @@ impl CodexMapper {
         &mut self,
         thread: &str,
         msg: &Value,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         let params = &msg["params"];
@@ -1450,13 +1463,13 @@ impl CodexMapper {
         thread: &str,
         item: &Value,
         completed: bool,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         let (Some(native), Some(agent)) = (item["id"].as_str(), self.agents.get_mut(thread)) else {
             return;
         };
-        let started = *agent.started.entry(native.to_owned()).or_insert(at.ms);
+        let started = *agent.started.entry(native.to_owned()).or_insert(at.at_ms());
         let origin = Origin {
             scope: ScopeId::Agent {
                 task: TaskId(thread.to_owned()),
@@ -1533,7 +1546,7 @@ impl CodexMapper {
         item: &Value,
         completed: bool,
         origin: &Origin,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         if item["type"] == "collabAgentToolCall" {
@@ -1548,7 +1561,15 @@ impl CodexMapper {
                     .as_str()
                     .and_then(|p| p.rsplit('/').find(|s| !s.is_empty()))
                     .map(str::to_owned);
-                self.spawn(thread, name, None, agent_info(item), origin, at.ms, out);
+                self.spawn(
+                    thread,
+                    name,
+                    None,
+                    agent_info(item),
+                    origin,
+                    at.at_ms(),
+                    out,
+                );
             }
             Some("completed") if completed => self.finish(thread, TaskStatus::Completed, out),
             Some("interrupted") if completed => self.finish(thread, TaskStatus::Stopped, out),
@@ -1564,7 +1585,7 @@ impl CodexMapper {
         item: &Value,
         completed: bool,
         origin: &Origin,
-        at: &At,
+        at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
         let Some(native) = item["id"].as_str() else {
@@ -1578,11 +1599,27 @@ impl CodexMapper {
             "spawnAgent" => {
                 let prompt = item["prompt"].as_str();
                 for thread in &receivers {
-                    self.spawn(thread, None, prompt, agent_info(item), origin, at.ms, out);
+                    self.spawn(
+                        thread,
+                        None,
+                        prompt,
+                        agent_info(item),
+                        origin,
+                        at.at_ms(),
+                        out,
+                    );
                 }
                 if completed && receivers.is_empty() {
                     // Codex couldn't start it: its card says so.
-                    self.spawn(native, None, prompt, agent_info(item), origin, at.ms, out);
+                    self.spawn(
+                        native,
+                        None,
+                        prompt,
+                        agent_info(item),
+                        origin,
+                        at.at_ms(),
+                        out,
+                    );
                     if let Some(agent) = self.agents.get_mut(native) {
                         agent.error = Some("Codex couldn't start the agent".to_owned());
                     }
