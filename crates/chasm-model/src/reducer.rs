@@ -393,6 +393,7 @@ impl State {
                     self.close(ix, &mut out);
                 }
             }
+            CanonicalEvent::WorkObserved {} => {}
             CanonicalEvent::ToolProgress { id, tail } => {
                 // A call whose input still streams hasn't started running.
                 let Some(open) = self

@@ -665,10 +665,13 @@ impl<D: Dialect> AcpMapper<D> {
             }
             "usage_update" => {
                 let (tokens, window) = (u["used"].as_u64(), u["size"].as_u64());
-                let changed = (tokens.is_some() && tokens != self.tokens)
-                    || (window.is_some() && window != self.window);
-                if !changed {
+                let tokens_changed = tokens.is_some() && tokens != self.tokens;
+                let window_changed = window.is_some() && window != self.window;
+                if !tokens_changed && !window_changed {
                     return true;
+                }
+                if self.turn.is_some() && tokens_changed && tokens != Some(0) {
+                    out.push(CanonicalEvent::WorkObserved {});
                 }
                 self.tokens = tokens.or(self.tokens);
                 self.window = window.or(self.window);
@@ -820,11 +823,18 @@ impl<D: Dialect> AcpMapper<D> {
             // An ended call's item is final.
             Some(tool) if tool.done => return Some(id),
             Some(tool) => {
-                tool.call = merge(&tool.call, update);
+                let call = merge(&tool.call, update);
+                let progress = call["status"] == "in_progress"
+                    && ["status", "rawOutput", "content"]
+                        .iter()
+                        .any(|&key| call[key] != tool.call[key]);
+                tool.call = call;
                 let body = self.dialect.tool(&tool.call);
                 if tool.body != body {
                     tool.body = body.clone();
                     out.push(tool_item(&id, body, tool.turn, at));
+                } else if progress {
+                    out.push(CanonicalEvent::WorkObserved {});
                 }
             }
         }

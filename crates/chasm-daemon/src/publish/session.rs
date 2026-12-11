@@ -310,7 +310,7 @@ pub struct SessionPub {
     control_unpublished: bool,
     facts: Option<SessionFacts>,
     last_facts_at: Option<Instant>,
-    activity_due: Option<Instant>,
+    facts_due: Option<Instant>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
     outputs: Outputs,
@@ -371,7 +371,7 @@ impl SessionPub {
             control_unpublished: false,
             facts: None,
             last_facts_at: None,
-            activity_due: None,
+            facts_due: None,
             catalog: None,
             outputs: Outputs::default(),
         }
@@ -933,9 +933,20 @@ impl SessionPub {
     /// The facts to report to the index, if they changed since the last
     /// report. None until the durable state can be read: without it they
     /// would say the session has no draft or queue.
-    pub fn facts(&mut self, live: &LiveState, at_ms: i64, db: &Connection) -> Option<SessionFacts> {
-        self.activity_due = None;
-        if !self.read_control(db) {
+    pub fn facts(
+        &mut self,
+        live: &LiveState,
+        at_ms: i64,
+        db: &Connection,
+        now: Instant,
+    ) -> Option<SessionFacts> {
+        let have_control = self.read_control(db);
+        self.facts_due = self.control_stale.then(|| {
+            self.facts_due
+                .filter(|&due| due > now)
+                .unwrap_or(now + ACTIVITY_INTERVAL)
+        });
+        if !have_control {
             return None;
         }
         let control = self.control.as_ref()?;
@@ -955,7 +966,6 @@ impl SessionPub {
             control,
             stopped,
         );
-        let now = Instant::now();
         if let Some(previous) = &self.facts {
             facts.last_activity_ms = facts.last_activity_ms.max(previous.last_activity_ms);
             if previous.same_state(&facts) {
@@ -965,7 +975,7 @@ impl SessionPub {
                 if let Some(due) = self.last_facts_at.map(|at| at + ACTIVITY_INTERVAL)
                     && now < due
                 {
-                    self.activity_due = Some(due);
+                    self.facts_due = Some(self.facts_due.map_or(due, |retry| retry.min(due)));
                     return None;
                 }
             }
@@ -975,9 +985,9 @@ impl SessionPub {
         Some(facts)
     }
 
-    /// When to publish buffered activity even if no more evidence arrives.
-    pub fn activity_due(&self) -> Option<Instant> {
-        self.activity_due
+    /// When to flush buffered activity or retry a failed control read.
+    pub fn facts_due(&self) -> Option<Instant> {
+        self.facts_due
     }
 
     /// Whether the index has the facts of the durable state as last read,
@@ -1608,7 +1618,7 @@ mod tests {
 
         // Never read: no facts, and a live subscription is refused.
         let broken = Connection::open_in_memory().unwrap();
-        assert!(publish.facts(&live, 0, &broken).is_none());
+        assert!(publish.facts(&live, 0, &broken, Instant::now()).is_none());
         let (stream, _peer) = UnixStream::pair().unwrap();
         let conn = Arc::new(Conn::new(stream, Limits::default()));
         let topic = Topic::Live { session };
@@ -1627,7 +1637,7 @@ mod tests {
             .unwrap();
         };
         set_draft("kept");
-        let facts = publish.facts(&live, 0, &db).unwrap();
+        let facts = publish.facts(&live, 0, &db, Instant::now()).unwrap();
         assert_eq!(facts.draft_preview.as_deref(), Some("kept"));
 
         // The read fails: the last one stands, and is read again next time.
@@ -1635,12 +1645,12 @@ mod tests {
         db.execute_batch("ALTER TABLE drafts RENAME TO drafts_away")
             .unwrap();
         publish.control_changed();
-        assert!(publish.facts(&live, 0, &db).is_none());
+        assert!(publish.facts(&live, 0, &db, Instant::now()).is_none());
         let control = publish.control.as_ref().unwrap();
         assert_eq!(control.draft().text, "kept");
         db.execute_batch("ALTER TABLE drafts_away RENAME TO drafts")
             .unwrap();
-        let facts = publish.facts(&live, 0, &db).unwrap();
+        let facts = publish.facts(&live, 0, &db, Instant::now()).unwrap();
         assert_eq!(facts.draft_preview.as_deref(), Some("newer"));
 
         // A read that changes only what the live snapshot alone carries
@@ -1665,23 +1675,41 @@ mod tests {
         let session = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
         let mut publish = SessionPub::new(session, 1);
         let live = LiveState::default();
+        let start = Instant::now();
+        let initial_retry = start + ACTIVITY_INTERVAL;
+        assert!(publish.facts(&live, 100, &broken, start).is_none());
+        assert_eq!(publish.facts_due(), Some(initial_retry));
+        assert!(publish.facts(&live, 100, &broken, initial_retry).is_none());
+        let ready = initial_retry + ACTIVITY_INTERVAL;
+        assert_eq!(publish.facts_due(), Some(ready));
         assert_eq!(
-            publish.facts(&live, 100, &db).unwrap().last_activity_ms,
+            publish
+                .facts(&live, 100, &db, ready)
+                .unwrap()
+                .last_activity_ms,
             100
         );
-        assert!(publish.facts(&live, 200, &db).is_none());
-        let due = publish.activity_due().unwrap();
-        assert!(publish.facts(&live, 300, &db).is_none());
-        assert_eq!(publish.activity_due(), Some(due));
+        let due = ready + ACTIVITY_INTERVAL;
+        let early = ready + Duration::from_millis(100);
+        assert!(publish.facts(&live, 200, &db, early).is_none());
+        assert!(publish.facts(&live, 300, &db, early).is_none());
+        assert_eq!(publish.facts_due(), Some(due));
         publish.control_changed();
-        assert!(publish.facts(&live, 300, &broken).is_none());
-        assert_eq!(publish.activity_due(), Some(due));
-        publish.last_facts_at = Some(Instant::now() - ACTIVITY_INTERVAL);
+        assert!(publish.facts(&live, 300, &broken, early).is_none());
+        assert_eq!(publish.facts_due(), Some(due));
         assert_eq!(
-            publish.facts(&live, 300, &db).unwrap().last_activity_ms,
+            publish
+                .facts(&live, 300, &broken, due)
+                .unwrap()
+                .last_activity_ms,
             300
         );
-        assert!(publish.activity_due().is_none());
+        let retry = due + ACTIVITY_INTERVAL;
+        assert!(!publish.reported());
+        assert_eq!(publish.facts_due(), Some(retry));
+        assert!(publish.facts(&live, 300, &db, retry).is_none());
+        assert!(publish.reported());
+        assert!(publish.facts_due().is_none());
     }
 
     /// A tool output read for its first chunk serves the next ones; the

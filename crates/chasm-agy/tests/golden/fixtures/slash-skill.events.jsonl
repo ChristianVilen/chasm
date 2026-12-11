@@ -12,6 +12,7 @@
 {"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
 {"at":"out:11788","event":{"ItemStarted":{"id":"text:1:out:11788","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:11788","event":{"ItemDelta":{"delta":{"Text":{"text":"PONG"}},"id":"text:1:out:11788"}}}
+{"at":"out:11983","event":{"WorkObserved":{}}}
 {"at":"out:11983","event":{"Context":{"tokens":10587,"window":1048576}}}
 {"at":"out:12159","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7761,"context_window":1048576,"input_tokens":2718,"output_tokens":108}}}}
 {"at":"out:12159","event":{"ItemCompleted":{"item":{"at_ms":11788,"body":{"AssistantText":{"text":"PONG"}},"id":"text:1:out:11788","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

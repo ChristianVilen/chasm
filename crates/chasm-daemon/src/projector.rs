@@ -36,8 +36,8 @@ use std::collections::BTreeMap;
 
 use chasm_model::reducer::{Evidence, ItemChange, ItemSeq, State};
 use chasm_model::{
-    ActionId, CanonicalEvent, Item, ItemId, LiveState, Notice, RewoundFiles, RunEvidence,
-    RunMapper, RunOutcome, RunSeq, SpoolFile, SpoolPos,
+    ActionId, CanonicalEvent, Item, ItemId, LiveState, Notice, ResetCause, RewoundFiles,
+    RunEvidence, RunMapper, RunOutcome, RunSeq, SpoolFile, SpoolPos, TurnState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -356,22 +356,7 @@ impl Projector {
             }
             // End can synthesize item completions that have no evidence
             // of their own.
-            if ev.pos.len > 0
-                && matches!(
-                    event,
-                    CanonicalEvent::TurnStarted { .. }
-                        | CanonicalEvent::TurnEnded { .. }
-                        | CanonicalEvent::ItemStarted { .. }
-                        | CanonicalEvent::ItemDelta { .. }
-                        | CanonicalEvent::ItemCompleted { .. }
-                        | CanonicalEvent::ItemResult { .. }
-                        | CanonicalEvent::ToolProgress { .. }
-                        | CanonicalEvent::RequestOpened { .. }
-                        | CanonicalEvent::RequestResolved { .. }
-                        | CanonicalEvent::TaskUpdated { .. }
-                        | CanonicalEvent::Todos { .. }
-                )
-            {
+            if ev.pos.len > 0 && is_activity(&event, &self.live().turn) {
                 self.saved.last_activity_ms = self.saved.last_activity_ms.max(ev.at_ms);
             }
             attribute(&mut event, via);
@@ -402,6 +387,56 @@ impl Projector {
     }
 }
 
+fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
+    use CanonicalEvent::*;
+    match event {
+        TurnStarted { .. }
+        | TurnNamed { .. }
+        | TurnEnded { .. }
+        | ItemStarted { .. }
+        | ItemDelta { .. }
+        | ItemCompleted { .. }
+        | ItemResult { .. }
+        | ToolProgress { .. }
+        | WorkObserved {}
+        | RequestOpened { .. }
+        | RequestResolved { .. }
+        | TaskUpdated { .. }
+        | Todos { .. }
+        | Compacting {}
+        | Compacted { .. }
+        | CompactFailed { .. }
+        | ContextReset {
+            cause: ResetCause::Clear | ResetCause::PlanExit,
+        }
+        | Noted {
+            notice: Notice::Vcs { .. } | Notice::Published { .. },
+        } => true,
+        // These reports can also arrive on startup, while idle, or in
+        // response to a setting change.
+        ContextReset { .. } | AgentError { .. } | Noted { .. } | Goal { .. } | Usage { .. } => {
+            matches!(turn, TurnState::Running { .. })
+        }
+        // Context snapshots may describe earlier turns. Quota, settings
+        // and capabilities can describe the account or provider.
+        // The projector accounts for run ends separately.
+        RateLimit { .. }
+        | Context { .. }
+        | ContextSplit { .. }
+        | Commands { .. }
+        | Models { .. }
+        | ModelSwitched { .. }
+        | Mode { .. }
+        | Effort { .. }
+        | ChoiceAnswered {}
+        | RulesAllowed { .. }
+        | RunStarted { .. }
+        | RunEnded { .. }
+        | Handshake { .. }
+        | Raw { .. } => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chasm_model::{ActionId, ItemBody};
@@ -418,6 +453,49 @@ mod tests {
         projector.input(1, init, 100, 1, &mut |_, _| {});
         projector.end(RunOutcome::IdleStopped {}, 200);
         assert_eq!(projector.last_activity_ms(), 0);
+    }
+
+    #[test]
+    fn context_work_advances_activity_but_idle_provider_reports_do_not() {
+        let mut projector = Projector::new(&Claude);
+        projector.begin_run(RunSeq(1));
+        for (i, (line, activity)) in [
+            (r#"{"type":"system","subtype":"init","model":"m"}"#, 0),
+            (r#"{"type":"system","subtype":"status","status":"compacting"}"#, 200),
+            (r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"pre_tokens":100}}"#, 300),
+            (r#"{"type":"conversation_reset","trigger":"clear"}"#, 400),
+            (r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}"#, 400),
+            (r#"{"type":"keep_alive"}"#, 400),
+        ].into_iter().enumerate()
+        {
+            let at_ms = (i as i64 + 1) * 100;
+            let bytes = format!("{line}\n");
+            projector.line(projector.cursor().offset, bytes.as_bytes(), at_ms, None, &mut |_, _| {});
+            assert_eq!(projector.last_activity_ms(), activity, "{line}");
+        }
+    }
+
+    #[test]
+    fn codex_usage_counts_activity_only_for_the_current_turn() {
+        let mut projector = Projector::new(crate::harness::driver(chasm_model::Harness::Codex));
+        projector.begin_run(RunSeq(1));
+        for (i, (line, activity)) in [
+            (r#"{"method":"turn/started","params":{"turn":{"id":"current"}}}"#, 100),
+            (r#"{"method":"thread/tokenUsage/updated","params":{"turnId":"old","tokenUsage":{"last":{"totalTokens":100}}}}"#, 100),
+            (r#"{"method":"thread/tokenUsage/updated","params":{"turnId":"current","tokenUsage":{"total":{"outputTokens":10},"last":{"totalTokens":120}}}}"#, 300),
+        ].into_iter().enumerate() {
+            let bytes = format!("{line}\n");
+            projector.line(projector.cursor().offset, bytes.as_bytes(), (i as i64 + 1) * 100, None, &mut |_, _| {});
+            assert_eq!(projector.last_activity_ms(), activity, "{line}");
+        }
+        assert_eq!(
+            projector
+                .live()
+                .context
+                .as_ref()
+                .and_then(|context| context.tokens),
+            Some(120)
+        );
     }
 
     /// The stdout lines of a fake-claude scenario script.

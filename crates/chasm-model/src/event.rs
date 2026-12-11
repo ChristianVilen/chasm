@@ -58,6 +58,8 @@ pub enum CanonicalEvent {
         id: ItemId,
         tail: String,
     },
+    /// The agent reported progress without a timeline update.
+    WorkObserved {},
     RequestOpened {
         id: RequestId,
         req: Request,

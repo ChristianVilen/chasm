@@ -30,6 +30,8 @@
 {"at":"out:15961","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd"}}}
 {"at":"out:16263","event":{"ItemCompleted":{"item":{"at_ms":14003,"body":{"ToolCall":{"input":{"command":"sleep 60 && echo done","description":"Sleep 60 seconds then print done"},"name":"Bash","tool":"Bash"}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:18571","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning","windows":[{"resets_at_ms":1796415000000,"span":"FiveHours","used_pct":10},{"resets_at_ms":1796410800000,"span":"SevenDays","used_pct":76}]}}}}
+{"at":"out:19157","event":{"WorkObserved":{}}}
+{"at":"out:19455","event":{"WorkObserved":{}}}
 {"at":"out:19753","event":{"ItemResult":{"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd","result":{"outcome":"Success","preview":"done"}}}}
 {"at":"out:20484","event":{"Context":{"tokens":18140}}}
 {"at":"out:21291","event":{"ItemStarted":{"id":"msg:1:msg_011ChgzAFLZRG5JWcRJKMDxy:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}

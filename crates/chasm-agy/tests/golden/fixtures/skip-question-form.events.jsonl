@@ -12,15 +12,18 @@
 {"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
 {"at":"out:11792","event":{"ItemStarted":{"id":"reasoning:1:out:11792","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:11792","event":{"ItemDelta":{"delta":{"Text":{"text":"Initial design points toward presenting a single choice query regarding color preference with dual mutually exclusive options. Consideration arises around whether to append a recommendation label to one of the choices.\n\n"}},"id":"reasoning:1:out:11792"}}}
+{"at":"out:12205","event":{"WorkObserved":{}}}
 {"at":"out:12205","event":{"Context":{"tokens":10040,"window":1048576}}}
 {"at":"out:12381","event":{"ItemCompleted":{"item":{"at_ms":11792,"body":{"Reasoning":{"text":"Initial design points toward presenting a single choice query regarding color preference with dual mutually exclusive options. Consideration arises around whether to append a recommendation label to one of the choices.\n\n"}},"id":"reasoning:1:out:11792","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:12381","event":{"ItemStarted":{"id":"tool:1:call_9547657096419602519","kind":{"ToolCall":{"name":"ask_question","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:12381","event":{"ItemCompleted":{"item":{"at_ms":12381,"body":{"ToolCall":{"input":{"questions":[{"is_multi_select":false,"options":["Red","Blue"],"question":"Do you prefer red or blue?"}]},"name":"ask_question","tool":"Other"}},"id":"tool:1:call_9547657096419602519","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:13392","event":{"RequestOpened":{"id":{"provider":"1","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Red"},{"label":"Blue"}],"question":"Do you prefer red or blue?"}]}}}}}
 {"at":"in:4","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"1","run":1}}}}
+{"at":"out:13899","event":{"WorkObserved":{}}}
 {"at":"out:14410","event":{"ItemResult":{"id":"tool:1:call_9547657096419602519","result":{"outcome":"Success","preview":""}}}}
 {"at":"out:14919","event":{"ItemStarted":{"id":"text:1:out:14919","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:14919","event":{"ItemDelta":{"delta":{"Text":{"text":"Red"}},"id":"text:1:out:14919"}}}
+{"at":"out:15113","event":{"WorkObserved":{}}}
 {"at":"out:15113","event":{"Context":{"tokens":10101,"window":1048576}}}
 {"at":"out:15289","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7665,"context_window":1048576,"input_tokens":12121,"output_tokens":355}}}}
 {"at":"out:15289","event":{"ItemCompleted":{"item":{"at_ms":14919,"body":{"AssistantText":{"text":"Red"}},"id":"text:1:out:14919","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

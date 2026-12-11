@@ -33,6 +33,13 @@ const COMMAND_OUTPUT: &[&str] = &[
     "<local-command-caveat>",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToolResultState {
+    NoResult,
+    Pending,
+    Received,
+}
+
 /// Decodes one run's stdout, a line at a time, in order. See the crate docs
 /// for what each frame becomes.
 ///
@@ -68,8 +75,8 @@ pub struct Mapper {
     streamed: HashMap<(String, u64), ItemId>,
     /// Items started and not yet completed, with their first evidence time.
     open: HashMap<ItemId, i64>,
-    /// Tool calls by `tool_use_id`, and whether their item takes a result.
-    tools: HashMap<String, bool>,
+    /// Tool calls by `tool_use_id`, and their result state.
+    tools: HashMap<String, ToolResultState>,
     /// The task each tool call started, by `tool_use_id`.
     tool_tasks: HashMap<String, TaskId>,
     tasks: BTreeMap<TaskId, Task>,
@@ -328,8 +335,29 @@ impl Mapper {
                 out.push(CanonicalEvent::ContextReset { cause });
                 true
             }
-            // A running tool's heartbeat.
-            "tool_progress" | "keep_alive" => true,
+            "tool_progress" => {
+                // A heartbeat can name the call as its parent.
+                if ["tool_use_id", "parent_tool_use_id"]
+                    .iter()
+                    .filter_map(|&key| frame[key].as_str())
+                    .any(|id| {
+                        self.tool_tasks
+                            .get(id)
+                            .and_then(|task| self.tasks.get(task))
+                            .map_or_else(
+                                || {
+                                    self.turn.is_some()
+                                        && self.tools.get(id) == Some(&ToolResultState::Pending)
+                                },
+                                |task| task.state.status == TaskStatus::Running,
+                            )
+                    })
+                {
+                    out.push(CanonicalEvent::WorkObserved {});
+                }
+                true
+            }
+            "keep_alive" => true,
             _ => false,
         }
     }
@@ -733,7 +761,7 @@ impl Mapper {
                 Some("tool_use") if let Some(tool_id) = block["id"].as_str() => {
                     let name = block["name"].as_str().unwrap_or_default();
                     let body = tools::body(name, &block["input"]);
-                    self.tools.insert(tool_id.to_owned(), accepts_result(&body));
+                    self.note_tool(tool_id, accepts_result(&body));
                     if parent.is_none() && name == "Skill" {
                         self.skill_calls.insert(tool_id.to_owned());
                     }
@@ -801,7 +829,7 @@ impl Mapper {
                         // Its result can come before its final frame.
                         let takes_result =
                             matches!(kind, ItemKind::ToolCall { .. } | ItemKind::Subagent {});
-                        self.tools.insert(tool_id.to_owned(), takes_result);
+                        self.note_tool(tool_id, takes_result);
                         (ItemId::tool(self.run.seq, tool_id), kind)
                     }
                     // Its final frame says what it is.
@@ -1088,6 +1116,18 @@ impl Mapper {
         }
     }
 
+    fn note_tool(&mut self, id: &str, takes_result: bool) {
+        let reported = if takes_result {
+            ToolResultState::Pending
+        } else {
+            ToolResultState::NoResult
+        };
+        let state = self.tools.entry(id.to_owned()).or_insert(reported);
+        if *state != ToolResultState::Received {
+            *state = reported;
+        }
+    }
+
     fn tool_result(
         &mut self,
         frame: &Value,
@@ -1118,9 +1158,14 @@ impl Mapper {
         }
         // Todo lists and plans have no result to show, and a call from
         // before this run, such as one a crash cut off, has no item here.
-        if self.tools.get(tool_id) != Some(&true) {
+        let Some(state) = self
+            .tools
+            .get_mut(tool_id)
+            .filter(|state| **state != ToolResultState::NoResult)
+        else {
             return;
-        }
+        };
+        *state = ToolResultState::Received;
         if frame["parent_tool_use_id"].is_null() {
             self.ensure_turn(out);
         }

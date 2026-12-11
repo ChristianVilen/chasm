@@ -61,6 +61,35 @@ fn model(model: &str) -> CanonicalEvent {
 }
 
 #[test]
+fn tool_heartbeats_report_activity_for_known_calls_during_a_turn() {
+    let heartbeat = |parent| {
+        json!({
+            "type": "tool_progress", "tool_use_id": "heartbeat-0",
+            "parent_tool_use_id": parent, "elapsed_time_seconds": 30, "heartbeat": true
+        })
+    };
+    let events = decode(&[
+        init("m"),
+        heartbeat("b"),
+        tool_use("m1", "b", "Bash", None),
+        heartbeat("unknown"),
+        heartbeat("b"),
+        json!({"type": "keep_alive"}),
+        tool_result("b", json!("done"), None),
+        heartbeat("b"),
+        result(0.0, 0),
+        heartbeat("b"),
+    ]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn unknown_frames_are_kept_raw_and_a_late_session_is_reported() {
     let future = json!({"type": "future_frame", "x": [1, 2]});
     let events = decode(&[future.clone(), init("claude-haiku-5-5")]);
@@ -777,6 +806,8 @@ fn usage_follows_the_model_and_costs_the_turn() {
 
 #[test]
 fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
+    let heartbeat = json!({"type": "tool_progress", "tool_use_id": "heartbeat-0",
+        "parent_tool_use_id": "toolu_agent"});
     let events = decode(&[
         init("claude-haiku-5-5"),
         prompt("u1", "go"),
@@ -787,15 +818,24 @@ fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
         tool_result("toolu_agent", json!("started in the background"), None),
         result(0.1, 1),
         // The subagent works on while no turn is open.
+        heartbeat.clone(),
         tool_use("m2", "toolu_child", "Bash", Some("toolu_agent")),
         tool_result("toolu_child", json!("ok"), Some("toolu_agent")),
         json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
             "status": "completed"}),
+        heartbeat,
         init("claude-haiku-5-5"),
         json!({"type": "assistant", "parent_tool_use_id": null, "message": {"id": "m3",
             "content": [{"type": "text", "text": "it finished"}]}}),
         result(0.2, 1),
     ]);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
+            .count(),
+        1
+    );
     let turns: Vec<_> = events
         .iter()
         .filter_map(|event| match event {

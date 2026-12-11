@@ -12,6 +12,7 @@
 {"at":"out:11432","event":{"Context":{"tokens":0,"window":1048576}}}
 {"at":"out:11793","event":{"ItemStarted":{"id":"reasoning:1:out:11793","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:11793","event":{"ItemDelta":{"delta":{"Text":{"text":"Execution of the long-running task requires backgrounding due to time limits. Configuring the process to detach and notify upon completion prevents execution timeouts.\n\n"}},"id":"reasoning:1:out:11793"}}}
+{"at":"out:12155","event":{"WorkObserved":{}}}
 {"at":"out:12155","event":{"Context":{"tokens":10112,"window":1048576}}}
 {"at":"out:12331","event":{"ItemCompleted":{"item":{"at_ms":11793,"body":{"Reasoning":{"text":"Execution of the long-running task requires backgrounding due to time limits. Configuring the process to detach and notify upon completion prevents execution timeouts.\n\n"}},"id":"reasoning:1:out:11793","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:12331","event":{"ItemStarted":{"id":"tool:1:call_4301670857001706508","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
@@ -22,8 +23,10 @@
 {"at":"out:14100","event":{"ItemCompleted":{"item":{"at_ms":12907,"body":{"Reasoning":{"text":"Asynchronous execution initiated successfully via the background worker. Pausing further actions to await the automated completion notification rather than polling.\n\n"}},"id":"reasoning:1:out:12907","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:14100","event":{"ItemStarted":{"id":"text:1:out:14100","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:14100","event":{"ItemDelta":{"delta":{"Text":{"text":"Waiting for the command to finish..."}},"id":"text:1:out:14100"}}}
+{"at":"out:14327","event":{"WorkObserved":{}}}
 {"at":"out:14327","event":{"Context":{"tokens":10652,"window":1048576}}}
 {"at":"out:14503","event":{"ItemDelta":{"delta":{"Text":{"text":"\n\na-done"}},"id":"text:1:out:14100"}}}
+{"at":"out:14704","event":{"WorkObserved":{}}}
 {"at":"out:14704","event":{"Context":{"tokens":10969,"window":1048576}}}
 {"at":"out:14880","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15839,"context_window":1048576,"input_tokens":15015,"output_tokens":879}}}}
 {"at":"out:14880","event":{"ItemCompleted":{"item":{"at_ms":14100,"body":{"AssistantText":{"text":"Waiting for the command to finish...\n\na-done"}},"id":"text:1:out:14100","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
@@ -32,6 +35,7 @@
 {"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":14880,"body":{"UserMessage":{"text":"Reply with only the word AFTER. No tools."}},"id":"user:1-4","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:15076","event":{"ItemStarted":{"id":"text:1:out:15076","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:15076","event":{"ItemDelta":{"delta":{"Text":{"text":"AFTER"}},"id":"text:1:out:15076"}}}
+{"at":"out:15272","event":{"WorkObserved":{}}}
 {"at":"out:15272","event":{"Context":{"tokens":11069,"window":1048576}}}
 {"at":"out:15448","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":8860,"context_window":1048576,"input_tokens":2190,"output_tokens":19}}}}
 {"at":"out:15448","event":{"ItemCompleted":{"item":{"at_ms":15076,"body":{"AssistantText":{"text":"AFTER"}},"id":"text:1:out:15076","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}

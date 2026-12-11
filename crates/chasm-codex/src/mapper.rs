@@ -567,6 +567,9 @@ impl CodexMapper {
                 return true;
             }
         }
+        if self.tool_progress(method, params, true, at, out) {
+            return true;
+        }
         match method {
             "turn/started" => {
                 if let (Some(active), Some(started)) = (self.native_turn.as_deref(), native)
@@ -607,24 +610,6 @@ impl CodexMapper {
                     && !self.texts[ix].text.is_empty()
                 {
                     self.push_text(ix, "\n\n", at, out);
-                }
-            }
-            method @ ("item/commandExecution/outputDelta" | "item/fileChange/outputDelta") => {
-                let native = params["itemId"].as_str().unwrap_or_default();
-                let delta = params["delta"].as_str().unwrap_or_default();
-                if let Some(tool) = self.tools.get_mut(native).filter(|t| !t.done) {
-                    if tool.streamed.len() <= PREVIEW_MAX {
-                        tool.streamed.push_str(delta);
-                    }
-                    if method == "item/commandExecution/outputDelta" {
-                        tool.live.push(delta);
-                        if let Some(tail) = tool.live.report(at.at_ms()) {
-                            out.push(CanonicalEvent::ToolProgress {
-                                id: ItemId::tool(self.run.seq, native),
-                                tail,
-                            });
-                        }
-                    }
                 }
             }
             "thread/goal/updated" => {
@@ -708,9 +693,7 @@ impl CodexMapper {
             | "turn/plan/updated"
             | "turn/moderationMetadata"
             | "item/plan/delta"
-            | "item/fileChange/patchUpdated"
             | "item/commandExecution/terminalInteraction"
-            | "item/mcpToolCall/progress"
             | "item/autoApprovalReview/started"
             | "item/autoApprovalReview/completed"
             | "hook/started"
@@ -772,6 +755,56 @@ impl CodexMapper {
             }
         }
         self.end_turn(outcome, out);
+    }
+
+    fn tool_progress(
+        &mut self,
+        method: &str,
+        params: &Value,
+        keep_output: bool,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
+        let output = matches!(
+            method,
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta"
+        );
+        if !output
+            && !matches!(
+                method,
+                "item/fileChange/patchUpdated" | "item/mcpToolCall/progress"
+            )
+        {
+            return false;
+        }
+        let Some(native) = params["itemId"].as_str() else {
+            return true;
+        };
+        let Some(tool) = self.tools.get_mut(native).filter(|tool| !tool.done) else {
+            return true;
+        };
+        if output {
+            let Some(delta) = params["delta"].as_str().filter(|delta| !delta.is_empty()) else {
+                return true;
+            };
+            if keep_output {
+                if tool.streamed.len() <= PREVIEW_MAX {
+                    tool.streamed.push_str(delta);
+                }
+                if method == "item/commandExecution/outputDelta" {
+                    tool.live.push(delta);
+                    if let Some(tail) = tool.live.report(at.at_ms()) {
+                        out.push(CanonicalEvent::ToolProgress {
+                            id: ItemId::tool(self.run.seq, native),
+                            tail,
+                        });
+                        return true;
+                    }
+                }
+            }
+        }
+        out.push(CanonicalEvent::WorkObserved {});
+        true
     }
 
     fn item_started(&mut self, item: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
@@ -1425,7 +1458,13 @@ impl CodexMapper {
         out: &mut Vec<CanonicalEvent>,
     ) {
         let params = &msg["params"];
-        match msg["method"].as_str().unwrap_or_default() {
+        let method = msg["method"].as_str().unwrap_or_default();
+        if self.agents.get(thread).is_some_and(|agent| !agent.ended)
+            && self.tool_progress(method, params, false, at, out)
+        {
+            return;
+        }
+        match method {
             "item/started" => self.agent_thread_item(thread, &params["item"], false, at, out),
             "item/completed" => self.agent_thread_item(thread, &params["item"], true, at, out),
             "error" if params["willRetry"] != true => {
@@ -2233,6 +2272,73 @@ mod tests {
     }
 
     #[test]
+    fn output_deltas_count_even_without_a_tail_update() {
+        let mut steps = opened().to_vec();
+        steps.push(turn_start("s"));
+        for item in [
+            command("inProgress", json!({})),
+            json!({"id": "edit", "type": "fileChange", "status": "inProgress", "changes": []}),
+            json!({"id": "mcp", "type": "mcpToolCall", "status": "inProgress", "server": "s", "tool": "read"}),
+        ] {
+            steps.push((
+                false,
+                json!({"method": "item/started", "params": {"threadId": "T", "turnId": "t",
+                "item": item}}),
+            ));
+        }
+        for (method, item, delta) in [
+            ("item/commandExecution/outputDelta", "c1", "a"),
+            ("item/commandExecution/outputDelta", "c1", "b"),
+            ("item/fileChange/outputDelta", "edit", "c"),
+            ("item/fileChange/patchUpdated", "edit", ""),
+            ("item/mcpToolCall/progress", "mcp", ""),
+            ("item/commandExecution/outputDelta", "c1", ""),
+            ("item/commandExecution/outputDelta", "unknown", "d"),
+        ] {
+            steps.push((
+                false,
+                json!({"method": method,
+                "params": {"threadId": "T", "turnId": "t", "itemId": item, "delta": delta}}),
+            ));
+        }
+        let events = feed(&steps);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CanonicalEvent::ToolProgress { .. }))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
+                .count(),
+            4
+        );
+    }
+
+    #[test]
+    fn a_subagents_tool_reports_progress() {
+        let mut steps = opened().to_vec();
+        steps.extend([
+            turn_start("s"),
+            (false, json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
+                "item": {"id": "spawn", "type": "collabAgentToolCall", "tool": "spawnAgent",
+                    "status": "completed", "receiverThreadIds": ["child"]}}})),
+            (false, json!({"method": "item/started", "params": {"threadId": "child", "turnId": "c",
+                "item": {"id": "mcp", "type": "mcpToolCall", "status": "inProgress", "server": "s", "tool": "read"}}})),
+            (false, json!({"method": "item/mcpToolCall/progress",
+                "params": {"threadId": "child", "turnId": "c", "itemId": "mcp", "message": "Reading"}})),
+        ]);
+        assert!(
+            feed(&steps)
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::WorkObserved {}))
+        );
+    }
+
+    #[test]
     fn a_running_command_reports_its_output_and_exit_code() {
         let events = printing((
             false,
@@ -2642,7 +2748,7 @@ mod tests {
                 false,
                 json!({"method": "thread/tokenUsage/updated", "params": {"turnId": turn, "tokenUsage": {
                     "total": {"inputTokens": input, "cachedInputTokens": 0, "cacheWriteInputTokens": 0, "outputTokens": 0, "totalTokens": input},
-                    "last": {"totalTokens": 0}}}}),
+                    "last": {"totalTokens": input}}}}),
             )
         };
         let events = feed(&[

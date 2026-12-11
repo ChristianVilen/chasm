@@ -16,7 +16,7 @@ use chasm_protocol::{
     ActResult, Action, ClientKind, Created, QuestionAnswer, Rejection, SendMode, SessionStatus,
     Topic,
 };
-use chasm_run::session_dir::{self, IN_LOG, InRecord};
+use chasm_run::session_dir::{self, IN_LOG, IdxRecord, InRecord, OUT_IDX};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 use support::app::App;
@@ -146,8 +146,16 @@ fn lose_cache(live: &Live) {
 fn tool_only_work_advances_the_index_before_the_turn_ends() {
     let simple = scripts("simple-turn").remove(0);
     let mut lines: Vec<_> = simple.lines().take(5).map(str::to_owned).collect();
-    for (gate, status) in [("call", "in_progress"), ("result", "completed")] {
-        lines.push(serde_json::json!({"do": "wait", "file": gate}).to_string());
+    for (gate, status, output) in [
+        (Some("call"), "in_progress", ""),
+        (Some("progress"), "in_progress", "Reading the first page"),
+        (None, "in_progress", "Reading the second page"),
+        (Some("result"), "completed", "Done"),
+    ] {
+        match gate {
+            Some(gate) => lines.push(serde_json::json!({"do": "wait", "file": gate}).to_string()),
+            None => lines.push(r#"{"do":"sleep","ms":20}"#.into()),
+        }
         lines.push(
             serde_json::json!({
                 "dir": "out",
@@ -162,7 +170,8 @@ fn tool_only_work_advances_the_index_before_the_turn_ends() {
                             "name": "view_file",
                             "kind": "read",
                             "title": "Read notes",
-                            "status": status
+                            "status": status,
+                            "rawOutput": output
                         }
                     }
                 }
@@ -181,13 +190,26 @@ fn tool_only_work_advances_the_index_before_the_turn_ends() {
         app.summary(index, session)
             .is_some_and(|s| s.status == (SessionStatus::Working {}))
     });
-    for gate in ["call", "result"] {
+    let records = || {
+        session_dir::scan_log::<IdxRecord>(&live.dir(&session.to_string(), "1").join(OUT_IDX))
+            .unwrap()
+            .records
+    };
+    for (gate, frames) in [("call", 1), ("progress", 2), ("result", 1)] {
         let before = app.summary(index, session).unwrap().last_activity_ms;
+        let next = records().len() + frames - 1;
         std::thread::sleep(std::time::Duration::from_millis(10));
         fs::write(live.agy_dir().join(gate), "").unwrap();
+        let mut latest = 0;
+        wait_until(gate, || {
+            records().get(next).is_some_and(|record| {
+                latest = record.wall_ms as i64;
+                latest > before
+            })
+        });
         app.wait(gate, |app| {
             app.summary(index, session).is_some_and(|s| {
-                s.status == (SessionStatus::Working {}) && s.last_activity_ms > before
+                s.status == (SessionStatus::Working {}) && s.last_activity_ms == latest
             })
         });
     }

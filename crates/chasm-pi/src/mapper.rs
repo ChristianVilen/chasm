@@ -2,6 +2,7 @@
 
 use chasm_model::{Harness, LiveTail, preview, raw_json, raw_json_or_text};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use chasm_model::{
     AgentCommand, AtKind, CanonicalEvent, CommandKind, CommandSource, Delta, Handshake, Item,
@@ -96,6 +97,8 @@ struct Text {
 
 struct Tool {
     done: bool,
+    /// Fingerprint of the cumulative provider output before truncation.
+    output_hash: Option<u64>,
     /// What it has printed so far, while it runs.
     live: LiveTail,
 }
@@ -721,6 +724,7 @@ impl PiMapper {
             call_id.to_owned(),
             Tool {
                 done: false,
+                output_hash: None,
                 live: LiveTail::default(),
             },
         );
@@ -734,13 +738,20 @@ impl PiMapper {
         let Some(tool) = self.tools.get_mut(call_id).filter(|t| !t.done) else {
             return;
         };
-        tool.live
-            .set(&content_text(&msg["partialResult"]["content"]));
+        let output = content_text(&msg["partialResult"]["content"]);
+        let mut hasher = DefaultHasher::new();
+        output.hash(&mut hasher);
+        let hash = hasher.finish();
+        let previous = tool.output_hash.replace(hash);
+        let changed = previous != Some(hash) && (previous.is_some() || !output.is_empty());
+        tool.live.set(&output);
         if let Some(tail) = tool.live.report(at.at_ms()) {
             out.push(CanonicalEvent::ToolProgress {
                 id: ItemId::tool(self.run.seq, call_id),
                 tail,
             });
+        } else if changed {
+            out.push(CanonicalEvent::WorkObserved {});
         }
     }
 
@@ -1358,6 +1369,7 @@ mod tests {
             (10, bash_line("tool_execution_update", partial("a\n"))),
             (50, bash_line("tool_execution_update", partial("a\nb\n"))),
             (60, bash_line("tool_execution_update", partial("a\nb\nc"))),
+            (61, bash_line("tool_execution_update", partial("a\nb\nc"))),
             (
                 200,
                 bash_line("tool_execution_update", partial("a\nb\nc\n")),
@@ -1374,6 +1386,13 @@ mod tests {
         // A line still being written waits for the interval; ended lines
         // show at once.
         assert_eq!(tails, ["a\n", "a\nb\n", "a\nb\nc\n"]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
+                .count(),
+            1
+        );
         let result = events.iter().find_map(|e| match e {
             CanonicalEvent::ItemResult { result, .. } => Some(result),
             _ => None,
@@ -1381,6 +1400,26 @@ mod tests {
         let result = result.expect("a result");
         assert_eq!(result.outcome, ToolOutcome::Error);
         assert_eq!(result.exit_code, Some(101));
+    }
+
+    #[test]
+    fn cumulative_output_can_grow_without_changing_the_tail() {
+        let output = "x".repeat(chasm_model::TAIL_MAX);
+        let longer = format!("x{output}");
+        let events = feed(&[
+            (0, pi("agent_start").1),
+            (0, bash_line("tool_execution_start", json!({}))),
+            (10, bash_line("tool_execution_update", partial(&output))),
+            (20, bash_line("tool_execution_update", partial(&longer))),
+            (30, bash_line("tool_execution_update", partial(&longer))),
+        ]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CanonicalEvent::WorkObserved {}))
+                .count(),
+            1
+        );
     }
 
     #[test]

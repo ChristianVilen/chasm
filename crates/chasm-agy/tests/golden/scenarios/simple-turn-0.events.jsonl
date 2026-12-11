@@ -15,6 +15,7 @@
 {"at":"out:2103","event":{"ItemCompleted":{"item":{"at_ms":1609,"body":{"Reasoning":{"text":"Adding two numbers."}},"id":"reasoning:1:out:1609","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2103","event":{"ItemStarted":{"id":"text:1:out:2103","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:2103","event":{"ItemDelta":{"delta":{"Text":{"text":"2+2"}},"id":"text:1:out:2103"}}}
+{"at":"out:2297","event":{"WorkObserved":{}}}
 {"at":"out:2297","event":{"Context":{"tokens":9731,"window":1048576}}}
 {"at":"out:2472","event":{"ItemDelta":{"delta":{"Text":{"text":" = 4"}},"id":"text:1:out:2103"}}}
 {"at":"out:2667","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"context_window":1048576,"input_tokens":2100,"output_tokens":40}}}}

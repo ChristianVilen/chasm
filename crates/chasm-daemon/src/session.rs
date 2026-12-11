@@ -783,8 +783,8 @@ impl Actor {
             } else {
                 IDLE
             };
-            let activity_due = self.publish.activity_due();
-            let timeout = activity_due.map_or(timeout, |due| {
+            let facts_due = self.publish.facts_due();
+            let timeout = facts_due.map_or(timeout, |due| {
                 timeout.min(due.saturating_duration_since(Instant::now()))
             });
             let received = match next.take() {
@@ -795,7 +795,7 @@ impl Actor {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout)
-                    if activity_due.is_some_and(|due| Instant::now() >= due) =>
+                    if facts_due.is_some_and(|due| Instant::now() >= due) =>
                 {
                     None
                 }
@@ -826,7 +826,7 @@ impl Actor {
                 }
             };
             // Give publication a turn even if the inbox stays busy.
-            let batch_until = activity_due.unwrap_or_else(|| Instant::now() + ACTIVITY_INTERVAL);
+            let batch_until = facts_due.unwrap_or_else(|| Instant::now() + ACTIVITY_INTERVAL);
             if let Some(msg) = msg {
                 self.handle(msg);
             }
@@ -867,7 +867,7 @@ impl Actor {
     /// Whether the session has no run being decoded, no subscription and
     /// no agent files to watch.
     fn idle(&mut self) -> bool {
-        self.publish.activity_due().is_none()
+        self.publish.facts_due().is_none()
             && !self.publish.subscribed()
             && !self.decoding()
             && !self.settling()
@@ -950,7 +950,7 @@ impl Actor {
             live.clone()
         });
         let at_ms = self.projector().last_activity_ms();
-        if let Some(facts) = self.publish.facts(live, at_ms, db)
+        if let Some(facts) = self.publish.facts(live, at_ms, db, Instant::now())
             && let Ok(session) = self.session.parse()
         {
             let _ = (self.engine.out.global).send(GlobalMsg::Facts { session, facts });

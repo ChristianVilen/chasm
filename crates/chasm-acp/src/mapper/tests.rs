@@ -394,15 +394,22 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
         panic!("{ev:?}")
     };
     assert_eq!(item.id, ItemId::tool(RunSeq(1), "c1"));
-    // An update that changes nothing about the call gives nothing; one
-    // that changes its input revises it.
+    // The change to running is activity without an item revision.
     assert_eq!(
         f.update(
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
         "status": "in_progress"})
         ),
-        []
+        [CanonicalEvent::WorkObserved {}]
     );
+    assert!(
+        f.update(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
+        "status": "in_progress"})
+        )
+        .is_empty()
+    );
+    // An update that changes the input revises the item.
     let ev = f.update(
         json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
         "rawInput": {"command": "ls -la"}}),
@@ -534,6 +541,17 @@ fn usage_updates_report_the_context_when_it_changes() {
         f.update(json!({"sessionUpdate": "usage_update", "used": 10, "size": 100})),
         []
     );
+    f.prompt(2, "go");
+    let update = json!({"sessionUpdate": "usage_update", "used": 30, "size": 100});
+    let ev = f.update(update.clone());
+    assert!(matches!(
+        &ev[..],
+        [
+            CanonicalEvent::WorkObserved {},
+            CanonicalEvent::Context { .. }
+        ]
+    ));
+    assert!(f.update(update).is_empty());
 }
 
 #[test]
