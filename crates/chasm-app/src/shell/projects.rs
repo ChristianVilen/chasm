@@ -254,7 +254,7 @@ impl Shell {
                         .max_w(style::r(160.))
                         .ty(style::ty::CAPTION.mono()),
                 )
-                .child(faint(crate::search::harness_name(hit.harness).to_owned()).w(style::r(56.)))
+                .child(faint(crate::harness::short_name(hit.harness).to_owned()).w(style::r(56.)))
                 .child(
                     faint(sidebar::ago(hit.last_ms, now))
                         .w(style::r(32.))

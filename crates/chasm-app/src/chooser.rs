@@ -333,7 +333,7 @@ impl Entry<'_> {
         match (&self.history, self.used_ms) {
             (Some(h), used) if used.is_none_or(|u| h.at_ms > u) => Some(format!(
                 "{} · {}",
-                crate::search::harness_name(h.harness),
+                crate::harness::short_name(h.harness),
                 when(h.at_ms)
             )),
             (_, used) => used.map(when),

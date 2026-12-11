@@ -10,6 +10,7 @@ mod files;
 mod fmt;
 mod harness;
 mod history;
+mod history_hit;
 mod icons;
 mod keymap;
 mod markdown_demo;

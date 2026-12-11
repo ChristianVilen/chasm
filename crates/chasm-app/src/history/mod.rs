@@ -35,8 +35,8 @@ use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 use gpui::{
     AnyElement, App, ClipboardItem, Context, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, FontWeight, KeyBinding, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, StyledText, Subscription, Task, Window, actions, anchored,
-    deferred, div, list, prelude::*, px,
+    Pixels, Point, SharedString, Subscription, Task, Window, actions, anchored, deferred, div,
+    list, prelude::*, px,
 };
 use markup::Document;
 
@@ -46,8 +46,9 @@ use crate::chat::{
 };
 use crate::chooser::{Confirm, Dismiss, Next, Previous, key_hint, query_style};
 use crate::harness;
+use crate::history_hit;
 use crate::icons::{Icon, icon};
-use crate::search::{self, harness_name, matched, place, valid};
+use crate::search::{self, place};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
 use crate::style::Typed as _;
@@ -1113,49 +1114,7 @@ impl HistoryBrowser {
         let hit = &self.hits[at];
         let k = key(hit);
         let selected = self.selected.as_ref() == Some(&k);
-        let title = if hit.title.is_empty() {
-            StyledText::new("Untitled session")
-        } else {
-            let ranges = valid(&hit.title, &hit.title_matches, 0);
-            StyledText::new(hit.title.clone())
-                .with_highlights(ranges.into_iter().map(|r| (r, matched())))
-        };
         let place = place(&self.model, hit.cwd.as_deref());
-        let snippet = hit.snippet.as_ref().map(|s| {
-            let who = if s.user {
-                "You: ".to_owned()
-            } else {
-                format!("{}: ", harness::short_name(hit.harness))
-            };
-            let text = format!("{who}{}", s.text);
-            let mut ranges = vec![(
-                0..who.len(),
-                gpui::HighlightStyle {
-                    color: Some(
-                        if s.user {
-                            style::accent()
-                        } else {
-                            style::run()
-                        }
-                        .into(),
-                    ),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                },
-            )];
-            ranges.extend(
-                valid(&text, &s.matches, who.len())
-                    .into_iter()
-                    .map(|r| (r, matched())),
-            );
-            StyledText::new(text).with_highlights(ranges)
-        });
-        let line = |d: gpui::Div| {
-            d.min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-        };
         div()
             .id(ElementId::Name(
                 format!("history-{}-{}", hit.harness.as_str(), hit.native_id).into(),
@@ -1202,16 +1161,7 @@ impl HistoryBrowser {
                     .flex()
                     .flex_col()
                     .gap(style::r(2.))
-                    .child(
-                        line(div())
-                            .ty(style::ty::UI)
-                            .text_color(if hit.title.is_empty() {
-                                style::faint()
-                            } else {
-                                style::text()
-                            })
-                            .child(title),
-                    )
+                    .child(history_hit::title(hit))
                     .child(
                         div()
                             .min_w_0()
@@ -1224,7 +1174,9 @@ impl HistoryBrowser {
                                 let mono = style::ty::CAPTION.mono();
                                 let drop = mono.drop_beside(style::ty::CAPTION, cx);
                                 d.child(
-                                    line(div())
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
                                         .relative()
                                         .top(drop)
                                         .ty(mono)
@@ -1243,12 +1195,7 @@ impl HistoryBrowser {
                                 |d, mark| d.child("·").child(mark),
                             ),
                     )
-                    .children(snippet.map(|s| {
-                        line(div())
-                            .ty(style::ty::LABEL)
-                            .text_color(style::muted())
-                            .child(s)
-                    })),
+                    .children(history_hit::snippet(hit)),
             )
             .child(
                 div()
@@ -1269,7 +1216,7 @@ impl HistoryBrowser {
             Menu::Harness => std::iter::once((Pick::Harness(None), "Every agent".to_owned()))
                 .chain(
                     [Harness::Claude, Harness::Pi, Harness::Codex, Harness::Agy]
-                        .map(|h| (Pick::Harness(Some(h)), harness_name(h).to_owned())),
+                        .map(|h| (Pick::Harness(Some(h)), harness::short_name(h).to_owned())),
                 )
                 .map(|(p, l)| item(l, Pick::Harness(self.filters.harness) == p, p))
                 .chain([
@@ -1487,7 +1434,7 @@ impl HistoryBrowser {
                         Menu::Harness,
                         format!(
                             "{}{}",
-                            f.harness.map_or("Every agent", harness_name),
+                            f.harness.map_or("Every agent", harness::short_name),
                             if f.tools { " + tools" } else { "" }
                         ),
                         f.harness.is_some() || f.tools,
@@ -1703,7 +1650,7 @@ impl HistoryBrowser {
                     .child(
                         div()
                             .text_color(style::muted())
-                            .child(harness_name(hit.harness)),
+                            .child(harness::short_name(hit.harness)),
                     )
                     .when(!place.is_empty(), |d| {
                         let mono = style::ty::CAPTION.mono();

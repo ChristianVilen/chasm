@@ -12,12 +12,13 @@ use std::rc::Rc;
 use chasm_editor::{Editor, EditorEvent};
 use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryHit, WorktreeRef};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
-    MouseButton, ScrollHandle, SharedString, StyledText, Subscription, Task, Window, div,
-    prelude::*, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton,
+    ScrollHandle, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use crate::chooser::{self, Confirm, Dismiss, Next, Previous, key_hint, query_style};
+use crate::harness;
+use crate::history_hit;
 use crate::icons::{Icon, icon};
 use crate::sidebar::{self, SidebarModel};
 use crate::style;
@@ -84,7 +85,7 @@ pub fn continuation(hit: &HistoryHit) -> Result<Continue, String> {
     let cwd = hit.cwd.clone().ok_or_else(|| {
         format!(
             "{} didn't record where this session ran.",
-            harness_name(hit.harness)
+            harness::short_name(hit.harness)
         )
     })?;
     Ok(Continue::Session {
@@ -92,15 +93,6 @@ pub fn continuation(hit: &HistoryHit) -> Result<Continue, String> {
         native_id: hit.native_id.clone(),
         cwd,
     })
-}
-
-pub fn harness_name(harness: Harness) -> &'static str {
-    match harness {
-        Harness::Claude => "Claude",
-        Harness::Pi => "Pi",
-        Harness::Agy => "Antigravity",
-        Harness::Codex => "Codex",
-    }
 }
 
 /// Where a hit ran, as a row says it: `project › branch`, with the
@@ -120,39 +112,6 @@ pub fn place(model: &SidebarModel, cwd: Option<&str>) -> String {
             }
         }
         None => crate::paths::tilde(cwd),
-    }
-}
-
-/// `ranges` of `text` that are valid to highlight, in order.
-pub(crate) fn valid(
-    text: &str,
-    ranges: &[(u32, u32)],
-    shift: usize,
-) -> Vec<std::ops::Range<usize>> {
-    let mut out: Vec<std::ops::Range<usize>> = ranges
-        .iter()
-        .map(|&(s, e)| (s as usize + shift)..(e as usize + shift))
-        .filter(|r| {
-            r.start < r.end
-                && r.end <= text.len()
-                && text.is_char_boundary(r.start)
-                && text.is_char_boundary(r.end)
-        })
-        .collect();
-    out.sort_by_key(|r| r.start);
-    out.dedup_by(|b, a| b.start < a.end);
-    out
-}
-
-/// How a search hit's matched text reads: the accent, semibold, with no
-/// box, as the palette, minimap and composer mark theirs. A background
-/// can't be rounded or padded in a text run, and a square one reads as a
-/// block against the line.
-pub(crate) fn matched() -> HighlightStyle {
-    HighlightStyle {
-        color: Some(style::accent().into()),
-        font_weight: Some(FontWeight::SEMIBOLD),
-        ..Default::default()
     }
 }
 
@@ -355,52 +314,7 @@ impl SearchPalette {
 
     fn row(&self, at: usize, hit: &HistoryHit, cx: &Context<Self>) -> impl IntoElement + use<> {
         let selected = at == self.selected;
-        let title = if hit.title.is_empty() {
-            StyledText::new("Untitled session")
-        } else {
-            let ranges = valid(&hit.title, &hit.title_matches, 0);
-            StyledText::new(hit.title.clone())
-                .with_highlights(ranges.into_iter().map(|r| (r, matched())))
-        };
         let place = place(&self.model, hit.cwd.as_deref());
-        let snippet = hit.snippet.as_ref().map(|s| {
-            let who = if s.user {
-                "You: "
-            } else {
-                match hit.harness {
-                    Harness::Claude => "Claude: ",
-                    Harness::Pi => "Pi: ",
-                    Harness::Agy => "Antigravity: ",
-                    Harness::Codex => "Codex: ",
-                }
-            };
-            let text = format!("{who}{}", s.text);
-            let who_style = HighlightStyle {
-                color: Some(
-                    if s.user {
-                        style::accent()
-                    } else {
-                        style::run()
-                    }
-                    .into(),
-                ),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..Default::default()
-            };
-            let mut ranges = vec![(0..who.len(), who_style)];
-            ranges.extend(
-                valid(&text, &s.matches, who.len())
-                    .into_iter()
-                    .map(|r| (r, matched())),
-            );
-            StyledText::new(text).with_highlights(ranges)
-        });
-        let line = |d: gpui::Div| {
-            d.min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-        };
         div()
             .id(("search-row", at))
             .flex_none()
@@ -442,16 +356,7 @@ impl SearchPalette {
                     .flex()
                     .flex_col()
                     .gap(style::r(2.))
-                    .child(
-                        line(div())
-                            .ty(style::ty::UI)
-                            .text_color(if hit.title.is_empty() {
-                                style::faint()
-                            } else {
-                                style::text()
-                            })
-                            .child(title),
-                    )
+                    .child(history_hit::title(hit))
                     .child(
                         div()
                             .min_w_0()
@@ -464,11 +369,13 @@ impl SearchPalette {
                                 div()
                                     .flex_none()
                                     .text_color(style::muted())
-                                    .child(harness_name(hit.harness)),
+                                    .child(harness::short_name(hit.harness)),
                             )
                             .when(!place.is_empty(), |d| {
                                 d.child("·").child(
-                                    line(div())
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
                                         .ty(style::ty::CAPTION.mono())
                                         .child(SharedString::from(place)),
                                 )
@@ -485,12 +392,7 @@ impl SearchPalette {
                                 |d, mark| d.child("·").child(mark),
                             ),
                     )
-                    .children(snippet.map(|s| {
-                        line(div())
-                            .ty(style::ty::LABEL)
-                            .text_color(style::muted())
-                            .child(s)
-                    })),
+                    .children(history_hit::snippet(hit)),
             )
             .child(
                 div()
@@ -830,18 +732,5 @@ mod tests {
             continuation(&hit(None, Harness::Pi)),
             Err("Pi didn't record where this session ran.".to_owned())
         );
-    }
-
-    #[test]
-    fn only_valid_ranges_are_highlighted() {
-        let text = "You: héllo";
-        // "hé", shifted past "You: ".
-        assert_eq!(valid(text, &[(0, 3)], 5), vec![5..8]);
-        // Inside the é, past the end, empty.
-        assert!(valid(text, &[(1, 2)], 5).is_empty());
-        assert!(valid(text, &[(0, 40)], 5).is_empty());
-        assert!(valid(text, &[(3, 3)], 5).is_empty());
-        // Of overlapping ranges, the first stays.
-        assert_eq!(valid(text, &[(3, 6), (0, 3), (1, 5)], 5), vec![5..8, 8..11]);
     }
 }
