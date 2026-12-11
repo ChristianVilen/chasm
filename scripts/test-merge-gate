@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Tests scripts/merge-gate in a scratch repository with a small workspace,
+# against a fake ssh and a fake `just` that records the checks run.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+work="$(cd "$work" && pwd -P)"
+repo=$work/repo bin=$work/bin log=$work/log
+mkdir -p "$repo/scripts" "$bin"
+cp "$here/merge-gate" "$repo/scripts/"
+
+cat >"$bin/just" <<'FAKE'
+#!/usr/bin/env bash
+echo "just $* CHASM_REMOTE=${CHASM_REMOTE-}" >>"$LOG"
+[[ ${JUST_FAIL-} != "$1" ]]
+FAKE
+cat >"$bin/ssh" <<'FAKE'
+#!/usr/bin/env bash
+[[ $1 == -G ]] && { echo "hostname $2"; exit 0; }
+[[ ${LINUX-on} == on ]]
+FAKE
+chmod +x "$bin/just" "$bin/ssh"
+export PATH=$bin:$PATH LOG=$log CHASM_REMOTE_HOST=fake
+
+# app depends on protocol; daemon depends on protocol; lone depends on nothing.
+cd "$repo"
+git init -q -b main
+git config user.email t@example.com
+git config user.name t
+printf '[workspace]\nmembers = ["crates/*"]\nresolver = "2"\n' >Cargo.toml
+crate() {
+  mkdir -p "crates/$1/src"
+  {
+    printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n' "$1"
+    [[ -z ${2-} ]] || printf '%s = { path = "../%s" }\n' "$2" "$2"
+  } >"crates/$1/Cargo.toml"
+  : >"crates/$1/src/lib.rs"
+}
+crate chasm-protocol
+crate chasm-app chasm-protocol
+crate chasm-daemon chasm-protocol
+crate chasm-lone
+mkdir prototype docs
+echo x >prototype/a.js
+echo x >docs/a.md
+cargo generate-lockfile --offline -q
+git add -A
+git commit -qm base
+
+failures=0
+# gate NAME EXPECTED-STATUS EXPECTED-LOG [MESSAGE-PATTERN]: runs the gate and
+# compares its status, the checks it ran and what it said.
+gate() {
+  local name=$1 want=$2 want_log=$3 pattern=${4-} status=0 out
+  : >"$log"
+  out=$(WM_TARGET_BRANCH=main scripts/merge-gate 2>&1) || status=$?
+  if ((status != want)) || [[ $(sed 's/ CHASM_REMOTE=.*//' "$log" | paste -sd, -) != "$want_log" ]] ||
+    ! grep -q -- "$pattern" <<<"$out"; then
+    echo "FAIL: $name (status $status, ran '$(paste -sd, "$log")')" >&2
+    echo "$out" >&2
+    failures=$((failures + 1))
+  else
+    echo "ok: $name"
+  fi
+}
+branch() {
+  git checkout -q main
+  git checkout -q -b "$1"
+}
+change() {
+  echo "$RANDOM" >>"$1"
+  git add -A
+  git commit -qm "change $1"
+}
+
+branch docs
+change docs/a.md
+change prototype/a.js
+gate "docs and prototype only skips" 0 "" "nothing to check"
+
+branch keys
+change docs/keys.md
+gate "docs/keys.md is checked" 0 "just check,just check-app" "running 'just check-app'"
+
+branch crate-docs
+change crates/chasm-lone/NOTES.md
+gate "markdown inside crates is checked" 0 "just check" "skipping 'just check-app'"
+
+branch daemon
+change crates/chasm-daemon/src/lib.rs
+gate "a daemon change runs both" 0 "just check,just check-app" "can affect chasm-app"
+grep -q 'CHASM_REMOTE=1' "$log" || { echo "FAIL: checks may run here" >&2; failures=$((failures + 1)); }
+
+branch protocol
+change crates/chasm-protocol/src/lib.rs
+gate "a protocol change runs both" 0 "just check,just check-app"
+
+branch lone
+change crates/chasm-lone/src/lib.rs
+gate "an unrelated crate runs check only" 0 "just check" "skipping 'just check-app'"
+
+branch script
+change scripts/other
+gate "a script change runs both" 0 "just check,just check-app"
+
+JUST_FAIL=check gate "a failing check fails the gate" 1 "just check" "logs are in target/check-logs"
+
+branch stale
+git checkout -q main
+change docs/b.md
+git checkout -q stale
+change docs/a.md
+gate "an unrebased branch is refused" 1 "" "rebase"
+
+git rebase -q main
+echo dirty >>docs/a.md
+gate "uncommitted changes are refused" 1 "" "uncommitted"
+git checkout -q -- docs/a.md
+
+branch off
+change crates/chasm-daemon/src/lib.rs
+LINUX=off gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
+CHASM_REMOTE=0 gate "CHASM_REMOTE=0 skips the checks" 0 "" "SKIPPED"
+
+((failures == 0)) || exit 1

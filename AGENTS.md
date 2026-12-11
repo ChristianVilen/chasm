@@ -16,14 +16,26 @@ Any other chasmd protocol change only bumps `chasm_protocol::PROTOCOL` and moves
 
 # Validation
 
-CPU is shared between parallel agents and GPUI builds are slow. Unless
-explicitly asked:
+CPU is shared between parallel agents and GPUI builds are slow. During work,
+unless explicitly asked:
 
-- Never run `--workspace` cargo commands, release builds, or anything that
+- Don't run `--workspace` cargo commands, release builds, or anything that
   builds GPUI (`just check-app`, `just dev-app`, `cargo build -p chasm-app`)
-  unless the change touches a GPUI crate (`chasm-app`, `chasm-editor`,
-  `chasm-markup-view`, `chasm-terminal-view`, `chasm-ui`). Keep GPUI code in
+  ad hoc; use `just check-pkg` for the packages you change. Keep GPUI code in
   crates outside `default-members`, listed in `scripts/check-no-gpui`.
+
+Merging is gated (`scripts/merge-gate`, the `pre_merge` hook of
+`.workmux.yaml`, run by `workmux merge` and `chasm worktree merge`):
+
+- The branch must be rebased onto the target and have no uncommitted tracked
+  changes. The gate runs `just check` for any change except `prototype/` and
+  Markdown outside `crates/` and `vendor/`, and also `just check-app` when
+  the change can affect chasm-app: a change in a crate it depends on or that
+  depends on one it does, or outside `crates/`. It runs only while the Linux
+  check machine is on, and says when it skipped; then the checks you ran
+  yourself are all there is.
+- Never bypass it with `--no-verify` or `--no-hooks`.
+- A red `main` is fixed or reported, never called pre-existing.
 - `just check` is the gate: run it before committing and after a rebase or
   merge that changed code. It tests only the packages this checkout changes
   against `main`; `just check-all` runs every test.

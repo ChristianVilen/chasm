@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Usage: scripts/merge-gate
+#
+# The `pre_merge` hook of .workmux.yaml: a worktree merges into its target
+# branch only if the checks pass for what the branch changes. It reads
+# WM_TARGET_BRANCH (default main) and runs in the worktree.
+#
+# Refuses when the target's tip isn't an ancestor of HEAD, since workmux runs
+# its hooks before its own rebase and would test a tree that isn't what lands;
+# rebase first. Refuses when tracked files have uncommitted changes, since
+# the checks would test something the merge doesn't carry.
+#
+# What the branch changes, as `git diff --name-only TARGET...HEAD`, decides:
+# - Only prototype/ and Markdown outside crates/ and vendor/ (Rust embeds
+#   Markdown there with include_str!, and docs/keys.md is tested): nothing
+#   runs.
+# - Anything else: `just check`.
+# - Also `just check-app`, unless every change is under a crate that neither
+#   is in chasm-app's dependency graph (normal, build and dev dependencies)
+#   nor depends on a crate in it, which cargo metadata says. A change
+#   outside crates/ and vendor/ always counts, as the checks, lockfile and
+#   toolchain are shared.
+#
+# The checks run only while the Linux machine scripts/check-route routes to
+# is reachable (CHASM_REMOTE_HOST, or the ssh config's chasm-remote host; never
+# woken, and not with CHASM_REMOTE=0), since here they would take too long for
+# every merge. Otherwise the gate says so and lets the merge go on, after the
+# rebase and clean tree checks. With the machine on, the checks never fall back
+# to running here: one that can't run there fails.
+#
+# checkle keeps no result cache, so each gate runs its checks again. Logs of
+# a failure are in target/check-logs. Bypassing the gate with
+# `workmux merge --no-verify` or `--no-hooks` is not allowed; see AGENTS.md.
+set -euo pipefail
+
+target=${WM_TARGET_BRANCH:-main}
+cd "${WM_WORKTREE_PATH:-$(dirname "$0")/..}"
+
+say() { echo "merge-gate: $*" >&2; }
+refuse() {
+  say "$1"
+  exit 1
+}
+
+git rev-parse --verify -q "$target^{commit}" >/dev/null ||
+  refuse "target branch '$target' not found"
+git merge-base --is-ancestor "$target" HEAD ||
+  refuse "this branch isn't rebased onto '$target'; run 'git rebase $target', run the checks again if code changed, then merge again"
+git diff --quiet HEAD -- ||
+  refuse "tracked files have uncommitted changes; commit or discard them, then merge again"
+
+mapfile -t changed < <(git diff --name-only "$target...HEAD")
+if ((${#changed[@]} == 0)); then
+  say "no changes against '$target'; nothing to check"
+  exit 0
+fi
+
+# Whether the Linux machine checks are routed to answers.
+linux_on() {
+  [[ ${CHASM_REMOTE-} != 0 ]] || return 1
+  local host=${CHASM_REMOTE_HOST-}
+  if [[ -z ${CHASM_REMOTE_HOST+set} ]] &&
+    [[ $(ssh -G chasm-remote 2>/dev/null | awk '$1 == "hostname" { print $2 }') != chasm-remote ]]; then
+    host=chasm-remote
+  fi
+  [[ -n $host ]] || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=3 "$host" true </dev/null >/dev/null 2>&1
+}
+
+# Whether a change can't affect the code or its checks.
+inert() {
+  case $1 in
+    prototype/*) return 0 ;;
+    docs/keys.md) return 1 ;;
+    crates/* | vendor/*) return 1 ;;
+    *.md | *.mdx) return 0 ;;
+  esac
+  return 1
+}
+
+live=()
+for path in "${changed[@]}"; do
+  inert "$path" || live+=("$path")
+done
+if ((${#live[@]} == 0)); then
+  say "only prototype/ and Markdown docs change (${#changed[@]} files); nothing to check"
+  exit 0
+fi
+
+if ! linux_on; then
+  say "SKIPPED: the Linux check machine is off or unreachable (or CHASM_REMOTE=0), and checks here take too long; run 'just check' (and 'just check-app' if the app can be affected) once it is on"
+  exit 0
+fi
+export CHASM_REMOTE=1
+
+# The directories of the packages chasm-app depends on or that depend on one
+# that it does, among the workspace and vendored ones.
+# shellcheck disable=SC2016
+related_query='
+  . as $m
+  | ($m.packages | map(select(.source == null))) as $local
+  | ($local | map(.id)) as $ids
+  | ($m.resolve.nodes
+     | map({key: .id, value: [.deps[].pkg | select(. as $x | $ids | index($x))]})
+     | from_entries) as $deps
+  | def forward($s):
+      $s | until(((. + map($deps[.][]?)) | unique) == .;
+                 (. + map($deps[.][]?)) | unique);
+  ($local[] | select(.name == "chasm-app").id) as $root
+  | forward([$root]) as $closure
+  | $local[]
+  | select(.id as $i
+           | forward([$i]) | map(select(. as $x | $closure | index($x))) | length > 0)
+  | .manifest_path | sub("/Cargo.toml$"; "")'
+root=$(git rev-parse --show-toplevel)
+mapfile -t related < <(cargo metadata --format-version 1 --locked --offline |
+  jq -r "$related_query" | sed "s|^$root/||")
+((${#related[@]} > 0)) || refuse "cargo metadata found no chasm-app dependency graph"
+
+app_reason=
+for path in "${live[@]}"; do
+  case $path in
+    crates/* | vendor/*)
+      dir=$(cut -d/ -f1-2 <<<"$path")
+      for known in "${related[@]}"; do
+        [[ $dir == "$known" ]] && app_reason=$path
+      done
+      ;;
+    *) app_reason=$path ;;
+  esac
+  [[ -z $app_reason ]] || break
+done
+
+run() {
+  say "running: $*"
+  local start=$SECONDS
+  "$@" || {
+    say "'$*' failed after $((SECONDS - start))s; the logs are in target/check-logs"
+    exit 1
+  }
+  say "passed: $* ($((SECONDS - start))s)"
+}
+
+say "${#live[@]} of ${#changed[@]} changed files need checks; running 'just check'"
+run just check
+if [[ -n $app_reason ]]; then
+  say "$app_reason can affect chasm-app; running 'just check-app'"
+  run just check-app
+else
+  say "no change is in or depends on chasm-app's dependencies; skipping 'just check-app'"
+fi
+say "passed"

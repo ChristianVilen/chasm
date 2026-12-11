@@ -1,3 +1,8 @@
+# A merge needs the checks to pass for what the branch changes, while the
+# Linux check machine is on; see scripts/merge-gate. Never bypass it with
+# --no-verify or --no-hooks. `chasm worktree merge` runs it too.
+pre_merge:
+  - scripts/merge-gate
 files:
   symlink:
     - history
