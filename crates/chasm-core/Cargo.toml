@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+libc = "0.2"
 rustix = { version = "1", features = ["fs", "process"] }
 sha2 = "0.10"
 

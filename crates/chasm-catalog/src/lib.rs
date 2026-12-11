@@ -19,7 +19,6 @@ pub mod pulls;
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -80,15 +79,7 @@ impl Tools {
                     .map(|(key, value)| (key, value)),
             )
             .stdin(Stdio::null());
-        // SAFETY: sigemptyset and sigprocmask are async-signal-safe.
-        unsafe {
-            cmd.pre_exec(|| {
-                let mut none = std::mem::zeroed::<libc::sigset_t>();
-                libc::sigemptyset(&mut none);
-                libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-                Ok(())
-            });
-        }
+        chasm_core::spawn::reset_signal_mask(&mut cmd);
         cmd
     }
 }

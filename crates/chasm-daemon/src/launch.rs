@@ -25,7 +25,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -701,17 +700,7 @@ pub(crate) fn spawn(
     } else {
         command.stderr(Stdio::null());
     }
-    // SAFETY: sigemptyset and sigprocmask are async-signal-safe. chasmd
-    // blocks its stop signals for its signal thread; the shim gets none
-    // blocked.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none = std::mem::zeroed::<libc::sigset_t>();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
+    chasm_core::spawn::reset_signal_mask(&mut command);
     let (session, run, dir) = (session.to_owned(), run.to_owned(), dir.to_owned());
     let shared = shared.clone();
     let mut child = match chasm_core::spawn::spawn(&mut command) {

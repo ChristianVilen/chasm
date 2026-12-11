@@ -480,17 +480,7 @@ pub(crate) fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
-    // SAFETY: sigemptyset and sigprocmask are async-signal-safe. chasmd
-    // blocks its stop signals for its signal thread; the agent gets none
-    // blocked.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none = std::mem::zeroed::<libc::sigset_t>();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
+    chasm_core::spawn::reset_signal_mask(&mut command);
     let mut child = chasm_core::spawn::spawn(&mut command)
         .map_err(|e| format!("cannot start {program}: {e}"))?;
     let pid = child.id() as libc::pid_t;

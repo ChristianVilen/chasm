@@ -12,7 +12,6 @@
 //! are the only thing that is recorded.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -86,17 +85,7 @@ fn export_within(
         .env("PWD", dir)
         .current_dir(dir)
         .stdin(Stdio::null());
-    // SAFETY: sigemptyset and sigprocmask are async-signal-safe. chasmd
-    // blocks its stop signals for its signal thread; direnv gets none
-    // blocked, so the group's SIGTERM at the deadline reaches it.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none = std::mem::zeroed::<libc::sigset_t>();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
+    chasm_core::spawn::reset_signal_mask(&mut command);
     let mut run = Run::spawn(&mut command, OUTPUT_CAP)
         .map_err(|e| Skipped::Failed(format!("cannot start direnv: {e}")))?;
     run.stop_at_cap();

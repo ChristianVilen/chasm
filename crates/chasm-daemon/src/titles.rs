@@ -26,7 +26,6 @@
 //! [`Engine::offer_title`]: crate::session::Engine::offer_title
 //! [`CLAUDE_BIN_ENV`]: crate::harness::claude::CLAUDE_BIN_ENV
 
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -262,17 +261,7 @@ fn call(
         .envs(env)
         .current_dir(dir)
         .stdin(Stdio::null());
-    // SAFETY: sigemptyset and sigprocmask are async-signal-safe. chasmd
-    // blocks its stop signals for its signal thread; the call gets none
-    // blocked, so the group's SIGTERM at the deadline reaches it.
-    unsafe {
-        command.pre_exec(|| {
-            let mut none = std::mem::zeroed::<libc::sigset_t>();
-            libc::sigemptyset(&mut none);
-            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
-            Ok(())
-        });
-    }
+    chasm_core::spawn::reset_signal_mask(&mut command);
     let mut run =
         Run::spawn(&mut command, 64 << 10).map_err(|e| format!("cannot start {program}: {e}"))?;
     match run.wait(TIMEOUT).map_err(|e| e.to_string())? {

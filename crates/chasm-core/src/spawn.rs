@@ -15,10 +15,27 @@
 //! elsewhere while a child starts, such as sockets, may still be inherited.
 
 use std::io;
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::Mutex;
 
 static LOCK: Mutex<()> = Mutex::new(());
+
+/// Clear the inherited signal mask in the child before exec. A parent
+/// that blocks stop signals for a signal thread can use this to let
+/// those signals reach the child.
+pub fn reset_signal_mask(cmd: &mut Command) {
+    // SAFETY: The callback captures nothing and calls only the
+    // async-signal-safe sigemptyset and sigprocmask.
+    unsafe {
+        cmd.pre_exec(|| {
+            let mut none = std::mem::zeroed::<libc::sigset_t>();
+            libc::sigemptyset(&mut none);
+            libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            Ok(())
+        });
+    }
+}
 
 /// [`Command::spawn`], with no other child of this process starting
 /// meanwhile.
