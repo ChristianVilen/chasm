@@ -59,12 +59,15 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
 /// It reads no file.
 pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), String> {
     check_refs(attachments)?;
-    // As written: an image in base64.
+    // As written: an image in base64, each with its source line.
     let written: u64 = attachments
         .iter()
-        .map(|a| match a {
-            Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
-            Attachment::Text { bytes, .. } => *bytes,
+        .map(|a| {
+            let line = source_line(paths, a).len() as u64;
+            line + match a {
+                Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
+                Attachment::Text { bytes, .. } => *bytes,
+            }
         })
         .sum();
     if written > MAX_WRITE as u64 {
@@ -94,44 +97,67 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 }
 
 /// What the agent gets for a prompt of `text` with `attachments`: each
-/// attachment in order, an image as an image and a pasted text as text,
-/// then `text` unless it is empty. An attachment whose file can't be read,
-/// or no longer holds what it named, becomes a note saying so, so the
-/// prompt still goes.
+/// attachment in order, its [`source_line`] then an image as an image and
+/// a pasted text as text, then `text` unless it is empty. The line lets
+/// the agent pass the file on by path. An attachment whose file can't be
+/// read, or no longer holds what it named, becomes a note saying so, so
+/// the prompt still goes. Each file read is [refreshed]: see
+/// [`attachments`] for how long that keeps it.
+///
+/// [refreshed]: attachments::refresh
 pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<PromptContent> {
-    let mut content: Vec<PromptContent> = attachments.iter().map(|a| part(paths, a)).collect();
+    let mut content: Vec<PromptContent> = attachments
+        .iter()
+        .flat_map(|a| match part(paths, a) {
+            Ok(part) => {
+                attachments::refresh(paths, a.blob().as_str());
+                vec![PromptContent::Text(source_line(paths, a)), part]
+            }
+            Err(note) => vec![PromptContent::Text(note)],
+        })
+        .collect();
     if !text.is_empty() || content.is_empty() {
         content.push(PromptContent::Text(text.to_owned()));
     }
     content
 }
 
+/// The line naming the file of attachment `a` that goes with it to the
+/// agent, as Claude Code names an image it reads:
+/// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`.
+pub fn source_line(paths: &ChannelPaths, a: &Attachment) -> String {
+    let kind = match a {
+        Attachment::Image { .. } => "Image",
+        Attachment::Text { .. } => "Pasted text",
+    };
+    let path = attachments::path(paths, a.blob().as_str());
+    format!("[{kind}: source: {}]", path.display())
+}
+
 /// What pasted text attachment `a` holds; `None` for an image or one that
 /// can't be read.
 pub fn pasted(paths: &ChannelPaths, a: &Attachment) -> Option<String> {
     match (a, part(paths, a)) {
-        (Attachment::Text { .. }, PromptContent::Text(text))
-            if !text.starts_with("[attachment ") =>
-        {
-            Some(text)
-        }
+        (Attachment::Text { .. }, Ok(PromptContent::Text(text))) => Some(text),
         _ => None,
     }
 }
 
-fn part(paths: &ChannelPaths, a: &Attachment) -> PromptContent {
+/// What attachment `a` sends, or the note sent instead when its file
+/// can't be read or no longer holds what it named.
+fn part(paths: &ChannelPaths, a: &Attachment) -> Result<PromptContent, String> {
     let bytes = match fs::read(attachments::path(paths, a.blob().as_str())) {
         Ok(bytes) if attachments::id_of(&bytes) == a.blob().as_str() => bytes,
         Ok(_) => {
             eprintln!("chasmd: attachment {} changed in the store", a.blob());
-            return PromptContent::Text(format!("[attachment {} is missing]", a.blob()));
+            return Err(format!("[attachment {} is missing]", a.blob()));
         }
         Err(e) => {
             eprintln!("chasmd: cannot read attachment {}: {e}", a.blob());
-            return PromptContent::Text(format!("[attachment {} is missing]", a.blob()));
+            return Err(format!("[attachment {} is missing]", a.blob()));
         }
     };
-    match a {
+    Ok(match a {
         Attachment::Image { media_type, .. } => PromptContent::Image {
             media_type: media_type.clone(),
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -139,7 +165,30 @@ fn part(paths: &ChannelPaths, a: &Attachment) -> PromptContent {
         Attachment::Text { .. } => {
             PromptContent::Text(String::from_utf8_lossy(&bytes).into_owned())
         }
-    }
+    })
+}
+
+/// A prompt of "what is it?" with one PNG attachment, stored in a
+/// channel under `home`, as a harness gets it, and the image's source
+/// line.
+#[cfg(test)]
+pub(crate) fn image_prompt(home: &std::path::Path) -> (Vec<PromptContent>, String) {
+    let paths = ChannelPaths::new(
+        chasm_core::channel::Channel::parse("dev-attach").unwrap(),
+        home,
+        501,
+    );
+    let blob = attachments::store(&paths, b"\x89PNG").unwrap();
+    let image = Attachment::Image {
+        blob: blob.parse().unwrap(),
+        media_type: "image/png".into(),
+        width: 1,
+        height: 1,
+        bytes: 4,
+        name: None,
+    };
+    let line = source_line(&paths, &image);
+    (content(&paths, "what is it?", &[image]), line)
 }
 
 #[cfg(test)]
@@ -173,18 +222,23 @@ mod tests {
             },
         ];
         assert_eq!(check(&paths, &atts), Ok(()));
+        let dir = attachments::dir(&paths);
+        assert!(dir.is_absolute());
         assert_eq!(
             content(&paths, "what is it?", &atts),
             [
+                PromptContent::Text(format!("[Image: source: {}/{png}]", dir.display())),
                 PromptContent::Image {
                     media_type: "image/png".into(),
                     data: "iVBORw==".into()
                 },
+                PromptContent::Text(format!("[Pasted text: source: {}/{paste}]", dir.display())),
                 PromptContent::Text("long\npaste".into()),
                 PromptContent::Text("what is it?".into()),
             ]
         );
-        assert_eq!(content(&paths, "", &atts[..1]).len(), 1);
+        assert_eq!(content(&paths, "", &atts[..1]).len(), 2);
+        assert_eq!(pasted(&paths, &atts[1]).as_deref(), Some("long\npaste"));
         assert_eq!(
             content(&paths, "hi", &[]),
             [PromptContent::Text("hi".into())]

@@ -622,6 +622,21 @@ mod tests {
     }
 
     #[test]
+    fn an_attachment_goes_with_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let (content, line) = crate::attach::image_prompt(home.path());
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let prompt = parse(
+            &Agy.prompt("dispatch:a", action, &content, Some("S"), &BTreeMap::new())
+                .unwrap(),
+        );
+        let blocks = &prompt["params"]["prompt"];
+        assert_eq!(blocks[0], json!({"type": "text", "text": line}));
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[2]["text"], "what is it?");
+    }
+
+    #[test]
     fn replies_answer_the_request_by_its_wire_id_and_kind() {
         let input = json!({});
         let options = Some(ApprovalOptions {

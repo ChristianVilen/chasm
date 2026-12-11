@@ -4992,8 +4992,9 @@ fn approving_a_plan_spends_the_plan_mode_choice() {
 }
 
 /// A prompt queued behind a running turn keeps its attachments: the queue
-/// shows them, the agent gets the image and the pasted text before the
-/// typed text, and the transcript shows the typed text with them.
+/// shows them, the agent gets the image and the pasted text, each after a
+/// line naming its file, before the typed text, and the transcript shows
+/// the typed text with them.
 #[test]
 fn a_queued_prompt_keeps_its_attachments() {
     let gate = tempfile::tempdir().unwrap();
@@ -5001,8 +5002,11 @@ fn a_queued_prompt_keeps_its_attachments() {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let png = b"\x89PNG\r\n\x1a\n-not-really";
     let b64 = "iVBORw0KGgotbm90LXJlYWxseQ==";
+    // The files' paths are known once chasmd's home is: filled in below.
     let content = serde_json::json!([
+        {"type": "text", "text": "@IMAGE@"},
         {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+        {"type": "text", "text": "@PASTE@"},
         {"type": "text", "text": "pasted\nlines"},
         {"type": "text", "text": "what is it?"},
     ]);
@@ -5036,6 +5040,16 @@ fn a_queued_prompt_keeps_its_attachments() {
     ]
     .join("\n");
     let live = Live::new(&[&script]);
+    let paths = &live.env.paths;
+    let source = |kind: &str, bytes: &[u8]| {
+        let id = chasm_core::attachments::id_of(bytes);
+        let path = chasm_core::attachments::path(paths, &id);
+        format!("[{kind}: source: {}]", path.display())
+    };
+    let script = script
+        .replace("@IMAGE@", &source("Image", png))
+        .replace("@PASTE@", &source("Pasted text", b"pasted\nlines"));
+    fs::write(live.fake.path().join("script-0"), script).unwrap();
     let (session_id, _) = live.new_session();
     let session: SessionId = session_id.parse().unwrap();
     live.sent(&session_id, INIT);
@@ -5046,7 +5060,6 @@ fn a_queued_prompt_keeps_its_attachments() {
         matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
     });
 
-    let paths = &live.env.paths;
     let image = chasm_core::attachments::store(paths, png).unwrap();
     let paste = chasm_core::attachments::store(paths, b"pasted\nlines").unwrap();
     let attachments = vec![

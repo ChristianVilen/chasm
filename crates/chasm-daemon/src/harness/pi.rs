@@ -982,6 +982,20 @@ mod tests {
     }
 
     #[test]
+    fn an_attachment_goes_with_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let (content, line) = crate::attach::image_prompt(home.path());
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let msg = parse(
+            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new())
+                .unwrap(),
+        );
+        // Pi takes images apart from the text: the line names the first.
+        assert_eq!(msg["message"], format!("{line}\n\nwhat is it?"));
+        assert_eq!(msg["images"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
     fn the_environment_keeps_pi_and_provider_settings_only() {
         for key in [
             "PI_CODING_AGENT_DIR",

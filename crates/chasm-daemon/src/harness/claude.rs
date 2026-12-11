@@ -755,6 +755,21 @@ mod tests {
     }
 
     #[test]
+    fn an_attachment_goes_with_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let (content, line) = crate::attach::image_prompt(home.path());
+        let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
+        let sent = Claude
+            .prompt("", action, &content, None, &BTreeMap::new())
+            .unwrap();
+        let v: Value = serde_json::from_slice(&sent).unwrap();
+        let blocks = &v["message"]["content"];
+        assert_eq!(blocks[0], json!({"type": "text", "text": line}));
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[2]["text"], "what is it?");
+    }
+
+    #[test]
     fn control_request_ids_derive_from_the_intent() {
         let a = control_request("interrupt:s:1:2", json!({"subtype": "interrupt"}));
         assert_eq!(

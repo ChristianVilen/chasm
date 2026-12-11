@@ -1,7 +1,8 @@
 //! Retention against a real chasmd with a two-second window: receipts go
 //! but the one an undo needs stays, an action too old to have a receipt is
-//! refused, and unnamed attachment files and superseded transcript copies
-//! are deleted.
+//! refused, unnamed attachment files and superseded transcript copies are
+//! deleted, and a file sent to an agent outlasts the prompt that sent it
+//! by a window.
 
 use crate::support;
 
@@ -243,4 +244,69 @@ fn prompts_pruned_with_their_rows_are_still_recalled() {
             prompts: ["third", "second", "first"].map(String::from).to_vec(),
         })
     );
+}
+
+/// An agent may pass an attachment's path on in text no list names, so a
+/// file sent stays a window past its send once no prompt names it.
+#[test]
+fn a_sent_attachment_stays_a_window_past_its_send() {
+    let live = live(&["### respond\n"]);
+    let mut app = App::new(&live);
+    let cwd = live.env.home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let session = match app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(chasm_protocol::Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let paths = &live.env.paths;
+    let id = chasm_core::attachments::store(paths, b"shot").unwrap();
+    let file = chasm_core::attachments::path(paths, &id);
+    let age = || {
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+    };
+    // Stored long ago, as a draft kept for days would have it.
+    age();
+    let sent = app.act(Action::Send {
+        attachments: vec![Attachment::Text {
+            blob: id.parse().unwrap(),
+            bytes: 4,
+            lines: 1,
+        }],
+        session,
+        text: "done".into(),
+        mode: chasm_protocol::SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    });
+    assert!(done(&sent), "{sent:?}");
+    let sid = session.to_string();
+    support::wait_until("the turn to end", || {
+        let state = live.live_state(&sid);
+        state.turn == chasm_model::TurnState::Idle {} && state.last_turn.is_some()
+    });
+    // Its prompt gone, as when the session is deleted.
+    live.env
+        .db()
+        .execute("DELETE FROM prompts WHERE session_id = ?1", [&sid])
+        .unwrap();
+    assert_eq!(prune(&live).attachments, 0);
+    assert!(file.exists(), "kept a window past its send");
+    age();
+    assert_eq!(prune(&live).attachments, 1);
+    assert!(!file.exists());
 }

@@ -1103,12 +1103,15 @@ fn naming_falls_back_to_the_prompt_and_needs_one() {
 }
 
 /// The first prompt of an unnamed create brings its attachments to the
-/// agent; the branch is named from its text alone, or keeps its temporary
+/// agent, each with its file's path, which the transcript leaves out; the
+/// branch is named from its text alone, or keeps its temporary
 /// name with only attachments.
 #[test]
 fn an_unnamed_worktree_with_attachments_is_named_from_the_text_and_sends_them() {
     let png = b"\x89PNG\r\n\x1a\n-not-really";
+    // The image's path is known once chasmd's home is: filled in below.
     let content = serde_json::json!([
+        {"type": "text", "text": "@IMAGE@"},
         {"type": "image", "source": {"type": "base64", "media_type": "image/png",
             "data": "iVBORw0KGgotbm90LXJlYWxseQ=="}},
         {"type": "text", "text": "Fix the login page"},
@@ -1141,6 +1144,15 @@ fn an_unnamed_worktree_with_attachments_is_named_from_the_text_and_sends_them() 
     let fx = Fixture::with_scripts(30_000, &[&script]);
     let paths = &fx.live.env.paths;
     let blob = chasm_core::attachments::store(paths, png).unwrap();
+    let source = format!(
+        "[Image: source: {}]",
+        chasm_core::attachments::path(paths, &blob).display()
+    );
+    fs::write(
+        fx.live.fake.path().join("script-0"),
+        script.replace("@IMAGE@", &source),
+    )
+    .unwrap();
     let image = chasm_model::Attachment::Image {
         blob: blob.parse().unwrap(),
         media_type: "image/png".into(),

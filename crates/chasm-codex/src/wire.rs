@@ -142,19 +142,24 @@ pub fn open(
     out
 }
 
-/// A prompt's input: `texts`, then `images` (`(media type, base64
-/// data)`).
-pub fn input(texts: &[&str], images: &[(&str, &str)]) -> Vec<Value> {
-    let mut input: Vec<Value> = texts
+/// One part of a prompt's input: a text, or an image of `(media type,
+/// base64 data)`. Codex takes a prompt's parts in order.
+pub enum Input<'a> {
+    Text(&'a str),
+    Image(&'a str, &'a str),
+}
+
+/// A prompt's input of `parts`, in order.
+pub fn input(parts: &[Input<'_>]) -> Vec<Value> {
+    parts
         .iter()
-        .map(|text| json!({"type": "text", "text": text}))
-        .collect();
-    input.extend(
-        images.iter().map(
-            |(mime, data)| json!({"type": "image", "url": format!("data:{mime};base64,{data}")}),
-        ),
-    );
-    input
+        .map(|part| match part {
+            Input::Text(text) => json!({"type": "text", "text": text}),
+            Input::Image(mime, data) => {
+                json!({"type": "image", "url": format!("data:{mime};base64,{data}")})
+            }
+        })
+        .collect()
 }
 
 /// A turn of `input` in thread `thread`, for chasm action `action`.
@@ -291,7 +296,12 @@ mod tests {
     #[test]
     fn a_turn_names_its_action_and_inlines_images() {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
-        let msg = turn("t", "T", action, input(&["hi"], &[("image/png", "AAAA")]));
+        let msg = turn(
+            "t",
+            "T",
+            action,
+            input(&[Input::Text("hi"), Input::Image("image/png", "AAAA")]),
+        );
         assert_eq!(turn_action(&msg), Some(action));
         assert_eq!(
             msg["params"]["input"],

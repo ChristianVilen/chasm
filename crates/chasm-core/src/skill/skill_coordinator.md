@@ -13,7 +13,10 @@ review and merge what they deliver. Every command takes `--help`.
    checks to pass) and when to stop. Ask it to end its turn with its report
    when it is done or blocked: Chasm sends you that reply. Refer to files by
    relative paths: each agent runs in its own worktree, so paths from your
-   checkout don't exist there.
+   checkout don't exist there. An image or other attachment you were sent
+   comes with a line naming its file, such as `[Image: source: /abs/path]`;
+   to hand it on, give that absolute path and tell the agent to look at
+   it.
 3. Start each one:
 
    ```sh

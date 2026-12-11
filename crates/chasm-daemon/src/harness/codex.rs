@@ -313,9 +313,7 @@ impl HarnessDriver for Codex {
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         let thread = session?;
-        let texts = texts(content, harness_env);
-        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let input = wire::input(&texts, &images(content));
+        let input = input(content, harness_env);
         Some(wire::line(&wire::turn(
             &rpc_id(intent),
             thread,
@@ -336,9 +334,7 @@ impl HarnessDriver for Codex {
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
         let (thread, turn) = (session?, turn?);
-        let texts = texts(content, harness_env);
-        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let input = wire::input(&texts, &images(content));
+        let input = input(content, harness_env);
         let msg = wire::steer(&rpc_id(intent), thread, turn, action, input);
         Some(wire::line(&msg))
     }
@@ -676,15 +672,18 @@ fn texts(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Strin
         .collect()
 }
 
-/// A prompt's images, as `(media type, base64 data)`.
-fn images(content: &[PromptContent]) -> Vec<(&str, &str)> {
-    content
+/// A prompt's input, its parts in order, its texts as [`texts`] has them.
+fn input(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Value> {
+    let texts = texts(content, env);
+    let mut texts = texts.iter();
+    let parts: Vec<wire::Input<'_>> = content
         .iter()
         .filter_map(|part| match part {
-            PromptContent::Image { media_type, data } => Some((media_type.as_str(), data.as_str())),
-            PromptContent::Text(_) => None,
+            PromptContent::Text(_) => texts.next().map(|t| wire::Input::Text(t)),
+            PromptContent::Image { media_type, data } => Some(wire::Input::Image(media_type, data)),
         })
-        .collect()
+        .collect();
+    wire::input(&parts)
 }
 
 /// The rollout Codex keeps thread `id` in:
@@ -1103,6 +1102,23 @@ mod tests {
         };
         assert_eq!(interrupt(Some("t1"))["params"]["turnId"], "t1");
         assert_eq!(interrupt(None)["params"]["turnId"], "");
+    }
+
+    #[test]
+    fn an_attachment_goes_with_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let (content, line) = crate::attach::image_prompt(home.path());
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let msg = parse(
+            &Codex
+                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new())
+                .unwrap(),
+        )
+        .remove(0);
+        let input = &msg["params"]["input"];
+        assert_eq!(input[0], json!({"type": "text", "text": line}));
+        assert_eq!(input[1]["type"], "image");
+        assert_eq!(input[2]["text"], "what is it?");
     }
 
     #[test]

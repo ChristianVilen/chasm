@@ -339,9 +339,11 @@ impl<W: Write> Agent<'_, W> {
         let content = &frame["message"]["content"];
         let text = match content {
             Value::String(text) => text.clone(),
+            // An attachment's line naming its file isn't what was typed.
             Value::Array(parts) => parts
                 .iter()
                 .filter_map(|part| part["text"].as_str())
+                .filter(|t| !(t.starts_with('[') && t.contains(": source: ")))
                 .collect::<Vec<_>>()
                 .join(" "),
             _ => String::new(),
@@ -1129,9 +1131,20 @@ impl<W: Write> Agent<'_, W> {
                 "body": "The admin status page's title is \"Example Admin - Status\".\n\nIt should name the environment.",
                 "labels": ["bug", "ui"], "options": {"notify": false, "assignees": []}}),
         );
-        let deploy = self.tool_use("mcp__deploy__get_status", json!({"service": "site", "region": "eu"}));
-        self.tool_result(&file, "Created issue #42: https://example.com/example/site/issues/42", false);
-        self.tool_result(&deploy, "MCP error -32001: request timed out after 30000ms", true);
+        let deploy = self.tool_use(
+            "mcp__deploy__get_status",
+            json!({"service": "site", "region": "eu"}),
+        );
+        self.tool_result(
+            &file,
+            "Created issue #42: https://example.com/example/site/issues/42",
+            false,
+        );
+        self.tool_result(
+            &deploy,
+            "MCP error -32001: request timed out after 30000ms",
+            true,
+        );
         self.text("Filed the issue; the deploy server timed out.");
         self.success();
     }

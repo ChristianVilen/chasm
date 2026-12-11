@@ -2,8 +2,11 @@
 //! the lowercase hex SHA-256 of its content, under `attachments/` in the
 //! channel's data directory. Files are written once and never change, so
 //! any number of drafts, prompts and transcript items can name one. chasmd
-//! deletes a file no draft or prompt names once it wasn't stored for its
-//! retention window; storing it again counts as storing it.
+//! deletes a file no draft or prompt names once it wasn't stored or sent
+//! for its retention window; storing it again counts as storing it, and
+//! sending it to an agent ([`refresh`]) does too. An agent sees each
+//! file's path and may pass it on by path alone, in text no list names,
+//! so a file stays at least a retention window past its last send.
 
 use std::fs;
 use std::io::{self, Write};
@@ -65,6 +68,20 @@ pub fn store(paths: &ChannelPaths, bytes: &[u8]) -> io::Result<String> {
     Ok(id)
 }
 
+/// Marks the file of the attachment named `id` used now, as a store of
+/// it would; a file that isn't there is left alone.
+pub fn refresh(paths: &ChannelPaths, id: &str) {
+    let refreshed = fs::OpenOptions::new()
+        .write(true)
+        .open(path(paths, id))
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+    if let Err(e) = refreshed
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("chasmd: cannot refresh attachment {id}: {e}");
+    }
+}
+
 fn write_new(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -110,5 +127,17 @@ mod tests {
         assert_eq!(fs::read_dir(dir(&paths)).unwrap().count(), 1);
         let touched = fs::metadata(path(&paths, &id)).unwrap().modified().unwrap();
         assert!(touched > old, "storing again refreshes its time");
+
+        fs::File::options()
+            .write(true)
+            .open(path(&paths, &id))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        refresh(&paths, &id);
+        let touched = fs::metadata(path(&paths, &id)).unwrap().modified().unwrap();
+        assert!(touched > old, "a refresh refreshes its time");
+        refresh(&paths, &"0".repeat(64));
+        assert!(!path(&paths, &"0".repeat(64)).exists());
     }
 }

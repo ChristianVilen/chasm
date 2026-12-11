@@ -45,8 +45,11 @@
 //!   superseded with its own copy: a resume compares only the latest.
 //!   Their rows stay, so the run isn't captured again.
 //! - **attachment files** no draft, prompt or worktree operation names,
-//!   last stored before the window, and temporary files left by a writer
-//!   that died. A file is moved aside before it is deleted and put back if
+//!   last stored or sent to an agent before the window, and temporary
+//!   files left by a writer that died. An agent sees each file's path and
+//!   may pass it on to another agent in text no list names: a send
+//!   refreshes the file ([`attachments::refresh`]), so it lasts as long as
+//!   the prompt that sent it and at least a window past its last send. A file is moved aside before it is deleted and put back if
 //!   it was stored or named meanwhile.
 //! - **checkpoints** of the prompts a rewind discarded, and its undo ref,
 //!   once it can't be undone ([`crate::checkpoints::stale`]), whatever
@@ -428,9 +431,10 @@ fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
 /// Prefix of a file [`attachment_files`] moved aside to delete.
 const ASIDE: &str = ".gc-";
 
-/// Deletes the attachment files nothing names that were last stored before
-/// `cutoff`: the app stores a file before a draft names it, and storing
-/// it again refreshes its time ([`attachments::store`]).
+/// Deletes the attachment files nothing names that were last stored or
+/// sent before `cutoff`: the app stores a file before a draft names it,
+/// and storing it again or sending it refreshes its time
+/// ([`attachments::store`], [`attachments::refresh`]).
 ///
 /// A file is first moved aside, so a store from then on writes it anew,
 /// and deleted only if, moved, it is still old and unnamed, with the
