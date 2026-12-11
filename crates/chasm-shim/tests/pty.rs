@@ -655,12 +655,15 @@ fn notifications_reach_the_controller() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "sleep 1; printf '\\033]9;built\\007'; sleep 30".into(),
+            "while [ ! -e controller-ready ]; do sleep 0.01; done; \
+             printf '\\033]9;built\\007'; exec sleep 30"
+                .into(),
         ],
         BTreeMap::new(),
         (80, 24),
     );
     let mut chasmd = session.connect(Role::Controller, false);
+    fs::write(session.tmp.path().join("controller-ready"), "").unwrap();
     let notice = chasmd.until_event("the notification", |e| matches!(e, Event::Effect(_)));
     assert_eq!(
         notice,

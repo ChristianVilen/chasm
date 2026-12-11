@@ -219,7 +219,8 @@ impl History {
                         hide: &mut hide,
                         owners: &mut owners,
                     };
-                    indexer.run(path, adapters)
+                    let tick = crate::test_time::or_env("CHASM_TEST_HISTORY_TICK_MS", TICK);
+                    indexer.run(path, adapters, tick)
                 })
                 .expect("spawn the history indexer");
         });
@@ -387,7 +388,7 @@ struct Indexer<'a> {
 }
 
 impl Indexer<'_> {
-    fn run(mut self, path: PathBuf, adapters: Vec<Box<dyn Adapter>>) {
+    fn run(mut self, path: PathBuf, adapters: Vec<Box<dyn Adapter>>, tick: Duration) {
         lower_priority();
         let flags = self.flags;
         let mut index = match Index::open(&path, adapters) {
@@ -425,7 +426,7 @@ impl Indexer<'_> {
             let settled = first_change.map(|first| (last_change + QUIET).min(first + SETTLE));
             let due = resume || rescan || now >= next_rescan || settled.is_some_and(|s| now >= s);
             if due || now >= next_tick {
-                next_tick = now + TICK;
+                next_tick = now + tick;
                 // Before the sync: a session a tool started meanwhile is
                 // hidden before its transcript is listed.
                 self.hide.sync(&mut index);
@@ -462,13 +463,13 @@ impl Indexer<'_> {
                         let failed = result.as_ref().map_or(true, |(s, _)| s.failed > 0);
                         if full {
                             rescan = false;
-                            let next = if result.is_ok() { BACKSTOP } else { TICK };
+                            let next = if result.is_ok() { BACKSTOP } else { tick };
                             next_rescan = Instant::now() + next;
                         } else if failed {
                             // What failed to read is read again by listing
                             // every transcript.
                             retry = true;
-                            next_rescan = next_rescan.min(Instant::now() + TICK);
+                            next_rescan = next_rescan.min(Instant::now() + tick);
                         }
                     }
                     if !resume || indexed {
@@ -1048,7 +1049,7 @@ mod tests {
                     hide: &mut hide,
                     owners: &mut || None,
                 }
-                .run(path, adapters)
+                .run(path, adapters, Duration::from_millis(250))
             })
         };
         found(&path, "alpha", "a1", Duration::from_secs(10));

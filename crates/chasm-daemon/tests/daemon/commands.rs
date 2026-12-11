@@ -23,7 +23,7 @@ use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use chasm_shim_protocol as shim;
 use rusqlite::OptionalExtension as _;
 use support::app::App;
-use support::live::{Live, link_script, now_ns};
+use support::live::{HISTORY_TICK, Live, link_script, now_ns};
 use support::wait_until;
 
 const INIT: &str =
@@ -693,7 +693,7 @@ fn a_new_session_resumes_a_claude_session_search_found() {
         assistant("msg_r", "back"),
         result()
     );
-    let live = Live::new(&[&script]);
+    let live = Live::with_vars(&[&script], &[HISTORY_TICK]);
     let cwd = project(&live);
     // As Claude left it, run outside Chasm.
     let transcript = live
@@ -891,7 +891,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
     const C: &str = "00000000-0000-4000-8000-00000000000c";
     let trash = tempfile::tempdir().unwrap();
     let dir: &'static str = Box::leak(trash.path().to_str().unwrap().to_owned().into_boxed_str());
-    let mut live = Live::with_vars(&[], &[("CHASM_TEST_TRASH", dir)]);
+    let mut live = Live::with_vars(&[], &[("CHASM_TEST_TRASH", dir), HISTORY_TICK]);
     let cwd = project(&live);
     let projects = live.fake.path().join("projects/-p");
     let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
@@ -1046,7 +1046,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
 fn past_sessions_browse_in_pages_and_preview_their_messages() {
     const A: &str = "00000000-0000-4000-8000-00000000000a";
     const B: &str = "00000000-0000-4000-8000-00000000000b";
-    let live = Live::new(&[]);
+    let live = Live::with_vars(&[], &[HISTORY_TICK]);
     let cwd = project(&live);
     past_claude_session(&live, A, &cwd, 1, "untangle the yak parser");
     past_claude_session(&live, B, &cwd, 2, "shave the yak");
@@ -1168,7 +1168,7 @@ fn a_past_claude_session_forks_at_its_last_reply() {
         forked(assistant("msg_f", "forked")),
         forked(result()),
     );
-    let live = Live::new(&[&script]);
+    let live = Live::with_vars(&[&script], &[HISTORY_TICK]);
     let cwd = project(&live);
     past_claude_session(&live, SID, &cwd, 1, "brush the walrus");
     let mut app = App::new(&live);
@@ -2319,13 +2319,18 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
     let branch = |name: &str| {
         std::process::Command::new("git")
             .current_dir(&repo)
-            .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ])
             .status()
             .unwrap()
             .success()
     };
+    wait_until("the clean branch to be deleted", || !branch("clean"));
     assert!(branch("kid"), "a branch with commits stays");
-    assert!(!branch("clean"));
     // Archived, or discarded as never prompted; the one from before stays.
     let gone = |s: SessionId| {
         live.env
@@ -6452,7 +6457,7 @@ fn a_side_chat_takes_no_checkpoints_and_holds_off_its_parents_rewind() {
 #[test]
 fn history_leaves_out_what_side_chats_ran() {
     const OWN: &str = "7a1e9c40-2b6d-4f8a-b5c3-0d9e8f7a6b51";
-    let live = Live::new(&[]);
+    let live = Live::with_vars(&[], &[HISTORY_TICK]);
     let mut app = App::new(&live);
     let parent = new_session(&live, &mut app);
     let side = new_session(&live, &mut app);

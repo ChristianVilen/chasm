@@ -20,6 +20,7 @@ pub struct Chasm {
     pub fake: tempfile::TempDir,
     pub vars: Vec<(&'static str, OsString)>,
     pub repo: PathBuf,
+    pub socket: PathBuf,
 }
 
 impl Chasm {
@@ -83,6 +84,7 @@ impl Chasm {
             uid,
         );
         Self {
+            socket: paths.socket_path(chasm_core::daemon::SOCKET).unwrap(),
             _end: chasm_run::procs::ChannelGuard::new(paths),
             channel,
             home,

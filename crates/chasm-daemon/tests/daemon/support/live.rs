@@ -45,6 +45,8 @@ pub use chasm_fake::pi::fake_pi;
 pub const SENTINEL: &str = "CHASM_TEST_SENTINEL";
 /// A credential the child gets that isn't written to `intent.json`.
 pub const API_KEY: (&str, &str) = ("ANTHROPIC_API_KEY", "sk-test-not-persisted");
+/// Discover transcript directories created after chasmd starts.
+pub const HISTORY_TICK: (&str, &str) = ("CHASM_TEST_HISTORY_TICK_MS", "250");
 
 impl Live {
     pub fn new(scripts: &[&str]) -> Self {

@@ -18,7 +18,7 @@ use chasm_protocol::{ActResult, Action, Created, Disposition, Rejection, SendMod
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use serde_json::Value;
 use support::app::App;
-use support::live::{Live, now_ns};
+use support::live::{HISTORY_TICK, Live, now_ns};
 use support::wait_until;
 
 /// The parent's Claude session.
@@ -783,7 +783,7 @@ fn a_deleted_side_chat_is_gone_with_its_own_transcript_only() {
             &side_script(FORKS[0], None, "zebra", None),
             &side_script(FORKS[1], None, "zebra", Some(&go)),
         ],
-        &[("CHASM_TEST_TRASH", dir)],
+        &[("CHASM_TEST_TRASH", dir), HISTORY_TICK],
     );
     let mut app = App::new(&live);
     let ws = workspace(&mut app);
@@ -922,7 +922,7 @@ fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
             &parent_script(&dir.path().join("never")),
             &side_script(FORKS[0], None, "zebra", None),
         ],
-        &[("CHASM_TEST_TRASH", trash_dir)],
+        &[("CHASM_TEST_TRASH", trash_dir), HISTORY_TICK],
     );
     let mut app = App::new(&live);
     let index = app.subscribe(Topic::Index {});

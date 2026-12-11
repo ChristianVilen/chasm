@@ -15,7 +15,7 @@ use chasm_protocol::{
 };
 use chasm_run::session_dir::{self, INTENT, Intent};
 use support::app::App;
-use support::live::Live;
+use support::live::{HISTORY_TICK, Live};
 
 const INIT: &str =
     r#"{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}"#;
@@ -236,7 +236,7 @@ fn history_lists_each_profile_s_sessions_as_its_own() {
     let tmp = tempfile::tempdir().unwrap();
     let base = fs::canonicalize(tmp.path()).unwrap();
     let config = config(&base);
-    let live = Live::with_config(&[], &[], &config);
+    let live = Live::with_config(&[], &[HISTORY_TICK], &config);
     let write = |dir: PathBuf, sid: &str| {
         let dir = dir.join("projects/-w");
         fs::create_dir_all(&dir).unwrap();
@@ -453,7 +453,7 @@ fn a_resumed_session_keeps_the_profile_holding_it() {
     let base = fs::canonicalize(tmp.path()).unwrap();
     let cwd = base.join("code/app");
     fs::create_dir_all(&cwd).unwrap();
-    let live = Live::with_config(&[&script()], &[], &config(&base));
+    let live = Live::with_config(&[&script()], &[HISTORY_TICK], &config(&base));
     let sid = "0a6f3c1e-7b2d-4c58-9e41-2f8d6b1a9c30";
     let dir = base.join(".claude-work/projects/-w");
     fs::create_dir_all(&dir).unwrap();

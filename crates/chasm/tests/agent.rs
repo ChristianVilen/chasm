@@ -872,26 +872,85 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     );
 }
 
-/// `wait` outlasts a restart of chasmd without telling of the failed
-/// connections between.
-#[test]
-fn wait_rides_out_a_chasmd_restart_quietly() {
-    let chasm = Chasm::start("wait-restart", 1);
-    chasm.ok(&["agent", "new", "work"]);
+/// Routes the waiter's first connection through the test so chasmd stops
+/// only after the waiter subscribed. Its next connection goes straight to chasmd.
+fn stop_after_wait_subscribes(chasm: &Chasm) -> std::process::Child {
+    use chasm_protocol::{ClientMsg, Topic, wire};
+    use std::io;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::time::{Duration, Instant};
+
+    let timeout = Duration::from_secs(10);
+    let mut daemon = UnixStream::connect(&chasm.socket).unwrap();
+    let original = chasm.socket.with_file_name("original.sock");
+    std::fs::rename(&chasm.socket, &original).unwrap();
+    let listener = UnixListener::bind(&chasm.socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let waiting = chasm
-        .command(&["agent", "wait", "proj", "--timeout", "8s"])
+        .command(&["agent", "wait", "proj", "--timeout", "15s"])
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    // Down for a moment, as while a new build is installed.
-    chasm.ok(&["ctl", "stop"]);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    let deadline = Instant::now() + timeout;
+    let mut waiter = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => panic!("the waiter did not connect: {e}"),
+        }
+    };
+    // BSD sockets inherit the listener's nonblocking flag on accept.
+    waiter.set_nonblocking(false).unwrap();
+    std::fs::rename(original, &chasm.socket).unwrap();
+    for socket in [&daemon, &waiter] {
+        socket.set_read_timeout(Some(timeout)).unwrap();
+        socket.set_write_timeout(Some(timeout)).unwrap();
+    }
+    std::thread::scope(|scope| {
+        let mut replies = daemon.try_clone().unwrap();
+        let mut client = waiter.try_clone().unwrap();
+        scope.spawn(move || io::copy(&mut replies, &mut client).unwrap());
+        loop {
+            let msg = wire::read::<ClientMsg>(&mut waiter).unwrap().unwrap();
+            wire::write(&mut daemon, &msg).unwrap();
+            if matches!(
+                msg,
+                ClientMsg::Subscribe {
+                    topic: Topic::Live { .. },
+                    ..
+                }
+            ) {
+                break;
+            }
+        }
+        chasm.ok(&["ctl", "stop"]);
+    });
+    waiting
+}
+
+/// A CLI waiting on a turn reads its reply after chasmd restarts.
+#[test]
+fn wait_rides_out_a_chasmd_restart_quietly() {
+    let chasm = Chasm::start("wait-restart", 1);
+    chasm.ok(&[
+        "agent",
+        "new",
+        "run while test ! -f finish && test -d .git; do sleep 0.02; done",
+    ]);
+    let waiting = stop_after_wait_subscribes(&chasm);
     chasm.ok(&["ctl", "start"]);
+    std::fs::write(chasm.repo.join("finish"), "").unwrap();
     let out = waiting.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
-    assert!(!text(&out).contains("cannot connect"), "{}", text(&out));
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("Done."),
+        "{}",
+        text(&out)
+    );
+    assert!(out.stderr.is_empty(), "{}", text(&out));
 }
 
 #[test]
