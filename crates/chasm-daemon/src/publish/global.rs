@@ -680,9 +680,15 @@ impl Actor {
         }
         let retarget =
             next.profile != self.published.profile || next.config != self.published.config;
+        let switched = next.profile != self.published.profile;
         self.published = next;
         if retarget {
             self.point_usage_poll();
+        }
+        if switched {
+            // Usage is the active profile's: what it shows is another
+            // profile's now, or none was chosen until now.
+            self.update_usage();
         }
     }
 

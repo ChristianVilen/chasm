@@ -8,6 +8,7 @@ use crate::support;
 use std::fs;
 use std::time::Instant;
 
+use chasm_client::ctl::{Request as Ctl, Response};
 use chasm_client::{Event, View};
 use chasm_fake::claude;
 use chasm_model::{Harness, RequestId, RunSeq, SessionId, TurnId};
@@ -308,6 +309,72 @@ fn the_index_shows_the_newest_plan_usage_any_session_reported() {
     app.wait("the same usage without a cache", |app| {
         claude_usage(app, handle) == Some(25)
     });
+}
+
+/// The Index shows the active profile's usage, not the newest of every
+/// profile's: a switch shows the other's, and a restart the active one's
+/// again before any run reports.
+#[test]
+fn the_index_shows_the_active_profiles_plan_usage_after_a_switch_and_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let config = format!(
+        "terminal:\n  shell: /bin/sh\nprofiles:\n  \
+         work:\n    roots: ['{b}/work']\n    claude_dir: '{b}/.claude-work'\n  \
+         personal:\n    default: true\n    roots: ['{b}/code']\n    claude_dir: '{b}/.claude-personal'\n",
+        b = base.display()
+    );
+    for dir in [".claude-work", ".claude-personal", "work/a", "code/b"] {
+        fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    let mut live = Live::with_config(&[&usage_script(0.4), &usage_script(0.25)], &[], &config);
+    let start = |live: &Live, dir: &str| {
+        let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
+            cwd: base.join(dir),
+            harness: Harness::Claude,
+            ask_approvals: false,
+        }) else {
+            panic!("no session\n{}", live.log());
+        };
+        live.sent(&session_id, INIT);
+        live.sent(&session_id, &user(1, "one"));
+    };
+    let (mut app, handle) = index(&live);
+
+    // Personal is active: its session's report shows, and a later report
+    // of work's does not replace it.
+    start(&live, "code/b");
+    app.wait("personal's usage", |app| {
+        claude_usage(app, handle) == Some(40)
+    });
+    start(&live, "work/a");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(claude_usage(&app, handle), Some(40));
+
+    let activate = |profile: &str| Action::SetActiveProfile {
+        profile: profile.into(),
+    };
+    app.act(activate("work"));
+    app.wait("work's usage", |app| claude_usage(app, handle) == Some(25));
+    app.act(activate("personal"));
+    app.wait("personal's usage again", |app| {
+        claude_usage(app, handle) == Some(40)
+    });
+    drop(app);
+
+    // Neither profile's usage is lost to a restart, whichever is active.
+    for (profile, used) in [("personal", 40), ("work", 25)] {
+        let mut app = App::new(&live);
+        app.act(activate(profile));
+        drop(app);
+        live.kill9();
+        lose_cache(&live);
+        live.start();
+        let (mut app, handle) = index(&live);
+        app.wait("the active profile's usage after a restart", |app| {
+            claude_usage(app, handle) == Some(used)
+        });
+    }
 }
 
 /// Deletes the stopped chasmd's cache, so it rebuilds it from the runs.
