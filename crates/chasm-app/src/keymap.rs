@@ -10,8 +10,8 @@ use std::rc::Rc;
 
 pub use chasm_config::display_key;
 use chasm_config::{KeyBinding, canonical, parse_key};
-use chasm_protocol::Interaction;
 use chasm_protocol::layout::{Axis, Direction};
+use chasm_protocol::{Interaction, SendMode};
 use gpui::{
     Action, App, Global, KeyBinding as GpuiBinding, KeyBindingContextPredicate,
     KeybindingKeystroke, Keystroke, NoAction, OperatingSystem, SharedString,
@@ -174,7 +174,7 @@ impl Keymap {
                 Some((key, cmd_of(&binding)?, line))
             })
             .collect();
-        let composer = (config.keys.composer_bindings().into_iter())
+        let mut composer: Vec<_> = (config.keys.composer_bindings().into_iter())
             .filter_map(|(key, binding)| match binding {
                 KeyBinding::Command(name) => Some((key, Some(composer_command(&name)?))),
                 _ => None,
@@ -185,6 +185,13 @@ impl Keymap {
                     .map(|(key, _)| (key.clone(), None)),
             )
             .collect();
+        // Show Enter first, then explicit prompt bindings ahead of any
+        // remaining defaults (such as ⌘Enter when ⌥Enter is rebound).
+        composer.sort_by_key(|(key, command)| match command {
+            Some("send" | "steer") if key == "enter" => 0,
+            Some("send" | "steer") if config.keys.composer.contains_key(key) => 1,
+            _ => 2,
+        });
         Self {
             prefix_key: config.keys.prefix_key.clone(),
             prefix,
@@ -294,13 +301,33 @@ impl Keymap {
         Some(format!("{} {}", display_key(prefix), display_key(key)))
     }
 
+    fn composer_key(&self, name: &str) -> Option<&str> {
+        let (key, _) = self.composer.iter().find(|(_, c)| *c == Some(name))?;
+        Some(key)
+    }
+
     /// How the composer shows the key of its command `name` (one of
     /// `keys.composer`'s): the first key bound to it, Return as `↵` and
     /// Escape as `esc` as the composer's keycaps spell them. `None` when no
     /// key runs it.
     pub fn composer_shortcut(&self, name: &str) -> Option<String> {
-        let (key, _) = (self.composer.iter()).find(|(_, c)| *c == Some(name))?;
-        Some(display_key(key).replace('↩', "↵").replace("Esc", "esc"))
+        self.composer_key(name).map(composer_cap)
+    }
+
+    fn prompt_keys(&self) -> PromptKeys {
+        let send = self.composer_key("send");
+        let steer = self.composer_key("steer");
+        // The button follows Enter. If Enter does something else, prefer
+        // a normal send unless only steer has a key.
+        let (mode, primary, alternate) = match (steer, send) {
+            (Some("enter"), _) | (Some(_), None) => (SendMode::Steer, steer, send),
+            _ => (SendMode::Queue, send, steer),
+        };
+        PromptKeys {
+            mode,
+            primary: primary.map(composer_cap),
+            alternate: alternate.map(composer_cap),
+        }
     }
 
     /// Like `shortcut`, but the prefix and its key come first when there is
@@ -601,13 +628,32 @@ pub fn shortcut(cmd: Cmd, cx: &App) -> Option<String> {
     cx.try_global::<Current>()?.0.shortcut(cmd)
 }
 
-/// `Keymap::composer_shortcut` of the keymap in force, or of the built-in
-/// one before a keymap is.
-pub fn composer_shortcut(name: &str, cx: &App) -> Option<String> {
+fn composer_cap(key: &str) -> String {
+    display_key(key).replace('↩', "↵").replace("Esc", "esc")
+}
+
+/// Use the built-in keys until the window has installed its keymap.
+fn with_current<T>(cx: &App, f: impl FnOnce(&Keymap) -> T) -> T {
     match cx.try_global::<Current>() {
-        Some(current) => current.0.composer_shortcut(name),
-        None => Keymap::default().composer_shortcut(name),
+        Some(current) => f(&current.0),
+        None => f(&Keymap::default()),
     }
+}
+
+pub fn composer_shortcut(name: &str, cx: &App) -> Option<String> {
+    with_current(cx, |map| map.composer_shortcut(name))
+}
+
+/// The composer's primary prompt action and the keys for it and its opposite.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PromptKeys {
+    pub mode: SendMode,
+    pub primary: Option<String>,
+    pub alternate: Option<String>,
+}
+
+pub fn prompt_keys(cx: &App) -> PromptKeys {
+    with_current(cx, Keymap::prompt_keys)
 }
 
 /// `Keymap::prefix_shortcut` of the keymap in force.
@@ -928,7 +974,7 @@ mod tests {
         assert!(
             keymap
                 .composer
-                .contains(&("enter".to_owned(), Some("send")))
+                .contains(&("enter".to_owned(), Some("steer")))
         );
         let keymap = configured(
             "keys:\n  composer:\n    enter: none\n    cmd-enter: send\n    alt-cmd-enter: steer\n",
@@ -936,7 +982,7 @@ mod tests {
         let has = |key: &str, command| keymap.composer.contains(&(key.to_owned(), command));
         // `enter` is the editor's again; ⌘↩ sends and ⌥⌘↩ steers.
         assert!(has("enter", None));
-        assert!(!has("enter", Some("send")));
+        assert!(!has("enter", Some("steer")));
         assert!(has("cmd-enter", Some("send")) && has("alt-cmd-enter", Some("steer")));
         assert!(has("escape", Some("stop")));
     }
@@ -965,8 +1011,8 @@ mod tests {
     #[test]
     fn composer_hints_show_the_keys_in_force() {
         let keymap = Keymap::default();
-        assert_eq!(keymap.composer_shortcut("send").as_deref(), Some("↵"));
-        assert_eq!(keymap.composer_shortcut("steer").as_deref(), Some("⌘↵"));
+        assert_eq!(keymap.composer_shortcut("send").as_deref(), Some("⌥↵"));
+        assert_eq!(keymap.composer_shortcut("steer").as_deref(), Some("↵"));
         assert_eq!(keymap.composer_shortcut("stop").as_deref(), Some("esc"));
         assert_eq!(
             keymap.composer_shortcut("stash-draft").as_deref(),
@@ -979,6 +1025,116 @@ mod tests {
         assert_eq!(keymap.composer_shortcut("steer").as_deref(), Some("⌥⌘↵"));
         // Unbound, it shows no key.
         assert_eq!(keymap.composer_shortcut("stop"), None);
+    }
+
+    #[test]
+    fn prompt_keys_follow_enter_and_omit_unbound_alternatives() {
+        let keys = |mode, primary: &str, alternate: Option<&str>| PromptKeys {
+            mode,
+            primary: Some(primary.into()),
+            alternate: alternate.map(String::from),
+        };
+        assert_eq!(
+            Keymap::default().prompt_keys(),
+            keys(SendMode::Steer, "↵", Some("⌥↵"))
+        );
+        assert_eq!(
+            configured(SWAPPED).prompt_keys(),
+            keys(SendMode::Queue, "↵", Some("⌥↵"))
+        );
+        assert_eq!(
+            configured("keys:\n  composer:\n    alt-enter: none\n").prompt_keys(),
+            keys(SendMode::Steer, "↵", None)
+        );
+        assert_eq!(
+            configured("keys:\n  composer:\n    enter: none\n    cmd-enter: send\n").prompt_keys(),
+            keys(SendMode::Queue, "⌘↵", None)
+        );
+        assert_eq!(
+            configured("keys:\n  composer:\n    enter: none\n    alt-enter: none\n").prompt_keys(),
+            keys(SendMode::Steer, "⌘↵", None)
+        );
+    }
+
+    const SWAPPED: &str = "keys:\n  composer:\n    enter: send\n    alt-enter: steer\n";
+
+    fn assert_send(cx: &mut gpui::VisualTestContext, key: &str, body: &str, mode: SendMode) {
+        cx.simulate_keystrokes(key);
+        cx.update(|_, cx| {
+            let sends: Vec<_> = crate::sync::SyncHub::global(cx)
+                .read(cx)
+                .acted()
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    chasm_protocol::Action::Send { text, mode, .. } => Some((text.as_str(), *mode)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sends, [(body, mode)]);
+        });
+    }
+
+    fn running_composer(
+        cx: &mut gpui::TestAppContext,
+        map: Keymap,
+    ) -> &mut gpui::VisualTestContext {
+        use crate::chat::tests::{asked, running_live};
+        let (_, cx) = asked(cx, running_live());
+        cx.update(|_, cx| apply(&map, cx));
+        cx.simulate_input("one");
+        cx
+    }
+
+    #[gpui::test]
+    fn enter_steers_and_shift_enter_inserts_a_newline(cx: &mut gpui::TestAppContext) {
+        let cx = running_composer(cx, Keymap::default());
+        cx.simulate_keystrokes("shift-enter");
+        cx.simulate_input("two");
+        assert_send(cx, "enter", "one\ntwo", SendMode::Steer);
+    }
+
+    #[gpui::test]
+    fn option_enter_queues_a_follow_up(cx: &mut gpui::TestAppContext) {
+        let cx = running_composer(cx, Keymap::default());
+        assert_send(cx, "alt-enter", "one", SendMode::Queue);
+    }
+
+    #[gpui::test]
+    fn command_enter_also_steers(cx: &mut gpui::TestAppContext) {
+        let cx = running_composer(cx, Keymap::default());
+        assert_send(cx, "cmd-enter", "one", SendMode::Steer);
+    }
+
+    #[gpui::test]
+    fn idle_enter_sends_a_normal_prompt(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, live};
+        let (_, cx) = asked(cx, live(1, ""));
+        cx.update(|_, cx| apply(&Keymap::default(), cx));
+        cx.simulate_input("one");
+        assert_send(cx, "enter", "one", SendMode::Queue);
+    }
+
+    #[gpui::test]
+    fn swapped_enter_queues(cx: &mut gpui::TestAppContext) {
+        let cx = running_composer(cx, configured(SWAPPED));
+        assert_send(cx, "enter", "one", SendMode::Queue);
+    }
+
+    #[gpui::test]
+    fn swapped_option_enter_steers(cx: &mut gpui::TestAppContext) {
+        let cx = running_composer(cx, configured(SWAPPED));
+        assert_send(cx, "alt-enter", "one", SendMode::Steer);
+    }
+
+    #[gpui::test]
+    fn unbound_enter_edits_and_a_custom_key_sends(cx: &mut gpui::TestAppContext) {
+        let map = configured(
+            "keys:\n  composer:\n    enter: none\n    alt-enter: none\n    cmd-enter: send\n",
+        );
+        let cx = running_composer(cx, map);
+        cx.simulate_keystrokes("enter alt-enter");
+        cx.simulate_input("two");
+        assert_send(cx, "cmd-enter", "one\ntwo", SendMode::Queue);
     }
 
     #[test]
@@ -1087,11 +1243,11 @@ mod tests {
         for (key, _) in keys {
             vcx.simulate_keystrokes(key);
         }
-        vcx.simulate_keystrokes("k alt-up alt-down");
+        vcx.simulate_keystrokes("k alt-up alt-down enter alt-enter");
         view.read_with(vcx, |view, _| {
             let want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
             assert_eq!(view.ran, want);
-            assert_eq!(view.typed, ["k", "up", "down"]);
+            assert_eq!(view.typed, ["k", "up", "down", "enter", "enter"]);
         });
     }
 }

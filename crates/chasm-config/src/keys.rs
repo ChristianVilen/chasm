@@ -308,7 +308,8 @@ pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
 
 /// The composer's keys: what each does in its text field.
 pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
-    ("enter", "send"),
+    ("enter", "steer"),
+    ("alt-enter", "send"),
     ("cmd-enter", "steer"),
     ("cmd-s", "stash-draft"),
     ("escape", "stop"),

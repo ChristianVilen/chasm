@@ -1,6 +1,6 @@
 //! The composer under the dock: the session's draft in an editor, and what
-//! sending it does now. Enter sends, or queues while a turn runs; ⌘Enter
-//! steers the running turn; Esc in an empty composer interrupts it, or
+//! sending it does now. By default Enter sends, or steers a running turn.
+//! ⌥Enter queues a follow-up. Esc in an empty composer interrupts it, or
 //! while the agent asks a question leaves the composer, so digits pick.
 //!
 //! A `/` starting the prompt, or an `@` starting a word, opens a menu of
@@ -842,7 +842,7 @@ impl ChatView {
         let list = if menu.entries.is_empty() {
             let query = menu.trigger.as_ref().map_or("", |t| t.query.as_str());
             // What the composer's send key does with the command as typed.
-            let send = keymap::composer_shortcut("send", cx);
+            let send = keymap::prompt_keys(cx).primary;
             let (title, hint) = match kind {
                 // A list on its way can't rule out what was typed.
                 Kind::Command if self.live_ref(cx).is_some_and(|l| l.commands_pending()) => (
@@ -1507,12 +1507,21 @@ impl ChatView {
             Some((request.clone(), *qi, question, n))
         });
 
+        let keymap::PromptKeys {
+            mode,
+            primary,
+            alternate,
+        } = keymap::prompt_keys(cx);
+        // A command Chasm carries out is neither queued nor steered.
+        let text = draft.map_or("", |d| d.text());
+        let own = self.own_send_label(text);
+        let idle_goal = !self.run_alive(cx) && super::goal::needs_run(text, harness);
         let foot_action = if let Some((request, qi, ..)) = &answering {
             let enabled = self.can_pick(request, cx).is_some() && self.answered(request, *qi);
             send_button(
                 "answer",
                 "Answer",
-                Some("↵".into()),
+                primary,
                 Some(style::ask()),
                 Press::when(enabled),
             )
@@ -1550,18 +1559,13 @@ impl ChatView {
                     .into_any_element()
             }
         } else {
-            let idle_goal =
-                !self.run_alive(cx) && super::goal::needs_run(&self.draft_text(cx), harness);
             let enabled =
                 can_act && !empty && !sending && !conflict && !turn.unsupported && !idle_goal;
-            // A command Chasm carries out is neither queued nor sent.
-            let text = self.draft_text(cx);
-            let own = self.own_send_label(&text);
-            let label = match (own, turn.running.is_some()) {
-                (Some(label), _) => label,
-                (None, true) => "Queue",
-                (None, false) => "Send",
-            };
+            let label = own.unwrap_or(match (turn.running, mode) {
+                (None, _) => "Send",
+                (Some(_), SendMode::Steer) => "Steer",
+                (Some(_), SendMode::Queue) => "Queue",
+            });
             let blocked = !can_act || sending || conflict || turn.unsupported || idle_goal;
             // An empty composer's button is plain rather than dimmed.
             let press = if enabled {
@@ -1571,14 +1575,13 @@ impl ChatView {
             } else {
                 Press::Dimmed
             };
-            let key = keymap::composer_shortcut("send", cx);
             // The stop key still stops the turn with a draft.
             let stop = (turn.running.is_some() && !self.asking(cx))
                 .then(|| keymap::composer_shortcut("stop", cx))
                 .flatten();
-            send_button("send", label, key, enabled.then(style::accent), press)
+            send_button("send", label, primary, enabled.then(style::accent), press)
                 .when(enabled, |b| {
-                    b.on_click(cx.listener(|this, _, _, cx| this.send(SendMode::Queue, cx)))
+                    b.on_click(cx.listener(move |this, _, _, cx| this.send(mode, cx)))
                 })
                 .when_some(stop, |b, stop| {
                     let tip = SharedString::from(format!("Stop the turn with {stop}."));
@@ -1601,13 +1604,14 @@ impl ChatView {
             ))
         } else if answering.is_some() {
             None
-        } else if !self.run_alive(cx) && super::goal::needs_run(&self.draft_text(cx), harness) {
+        } else if idle_goal {
             Some(hint_text(super::goal::idle_hint(harness), style::wait()))
         } else if held {
             Some(hint_text("Sends when the worktree is ready", style::wait()))
         } else if turn.running.is_some()
             && !empty
-            && let Some(key) = keymap::composer_shortcut("steer", cx)
+            && own.is_none()
+            && let Some(key) = &alternate
         {
             Some(
                 div()
@@ -1615,8 +1619,11 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S5)
-                    .child(kbd(key, Cap::Outline))
-                    .child("steer")
+                    .child(kbd(key.clone(), Cap::Outline))
+                    .child(match mode {
+                        SendMode::Steer => "queue",
+                        SendMode::Queue => "steer",
+                    })
                     .into_any_element(),
             )
         } else {
@@ -1647,9 +1654,15 @@ impl ChatView {
                             "Write the first prompt while the worktree is set up"
                         })
                     }
-                    (Some(_), None) => match keymap::composer_shortcut("steer", cx) {
-                        Some(key) => format!("Queue a follow-up, or steer with {key}").into(),
-                        None => "Queue a follow-up".into(),
+                    (Some(_), None) => match (mode, alternate) {
+                        (SendMode::Steer, Some(key)) => {
+                            format!("Steer this turn, or queue a follow-up with {key}").into()
+                        }
+                        (SendMode::Steer, None) => "Steer this turn".into(),
+                        (SendMode::Queue, Some(key)) => {
+                            format!("Queue a follow-up, or steer with {key}").into()
+                        }
+                        (SendMode::Queue, None) => "Queue a follow-up".into(),
                     },
                     (None, None) => {
                         format!("Message {}", crate::harness::short_name(harness)).into()
@@ -1867,7 +1880,7 @@ impl ChatView {
             let key = keymap::composer_shortcut("stop", cx);
             send_button("stop", "Stop", key, None, Press::Idle).child(stop_square())
         } else {
-            let key = keymap::composer_shortcut("send", cx);
+            let key = keymap::prompt_keys(cx).primary;
             send_button("send", "Send", key, None, Press::Idle)
         };
         let body = div()

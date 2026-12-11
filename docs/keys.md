@@ -57,11 +57,26 @@ The command palette lists each of them by name.
 ## The composer's keys
 
 `keys.composer` sets what a key does in the composer's text field.
-These are its commands and default keys.
+While the agent is working, Enter steers the current turn immediately.
+Option+Enter queues a follow-up for after that turn. When the agent is
+idle, both commands send a normal prompt. Shift+Enter inserts a newline.
+
+To queue with Enter and steer with Option+Enter, swap the two bindings.
+⌘Enter still steers.
+
+```yaml
+keys:
+  composer:
+    enter: send
+    alt-enter: steer
+```
+
+These are the default bindings.
 
 | Key | Command |
 |---|---|
-| ↩ | `send` |
+| ↩ | `steer` |
+| ⌥↩ | `send` |
 | ⌘↩ | `steer` |
 | ⌘S | `stash-draft` |
 | Esc | `stop` |

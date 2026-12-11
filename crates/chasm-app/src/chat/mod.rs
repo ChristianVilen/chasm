@@ -2784,7 +2784,7 @@ pub(crate) mod tests {
     }
 
     /// The first chat, active, with its composer focused, showing `live`.
-    pub(super) fn asked(
+    pub(crate) fn asked(
         cx: &mut TestAppContext,
         live: chasm_protocol::LiveSnapshot,
     ) -> (Entity<ChatView>, &mut VisualTestContext) {
@@ -3772,7 +3772,7 @@ pub(crate) mod tests {
         assert_eq!(menu(&chat, cx), ["[/commit]"]);
     }
 
-    fn running_live() -> chasm_protocol::LiveSnapshot {
+    pub(crate) fn running_live() -> chasm_protocol::LiveSnapshot {
         let mut l = live(1, "");
         l.state.turn = chasm_model::TurnState::Running {
             turn: chasm_model::TurnId {

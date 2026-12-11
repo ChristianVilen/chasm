@@ -1396,7 +1396,7 @@ fn the_keys_doc_matches_the_tables() {
         );
         blocks += 1;
     }
-    assert_eq!(blocks, 2);
+    assert_eq!(blocks, 3);
 }
 
 #[test]
