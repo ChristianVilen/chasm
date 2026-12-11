@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Tests that scripts/demo-app and scripts/agent-visible-guard refuse to show
+# a window to a coding agent unless CHASM_DEMO_VISIBLE=1, without ever
+# opening one: every refusal is checked, and the opt-in only on the guard,
+# which opens nothing.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+guard=$here/agent-visible-guard demo=$here/demo-app
+fail=0
+
+# expect refused|allowed ENV... -- COMMAND...
+expect() {
+  local want=$1 out status=0
+  shift
+  local -a env=()
+  while [[ $1 != -- ]]; do env+=("$1"); shift; done
+  shift
+  out=$(env -i PATH="$PATH" HOME="$HOME" "${env[@]}" "$@" 2>&1) || status=$?
+  if [[ $want == refused && $status == 1 && $out == *CHASM_DEMO_VISIBLE=1* ]] ||
+    [[ $want == allowed && $status == 0 ]]; then
+    return 0
+  fi
+  echo "FAIL: expected $want (${env[*]}) $*: status $status: $out" >&2
+  fail=1
+}
+
+for agent in CLAUDECODE=1 AI_AGENT=x CODEX_THREAD_ID=x CODEX_CI=1 PI_CODING_AGENT=true; do
+  expect refused "$agent" -- "$guard" test
+  expect refused "$agent" CHASM_DEMO_VISIBLE=0 -- "$guard" test
+  expect allowed "$agent" CHASM_DEMO_VISIBLE=1 -- "$guard" test
+done
+expect allowed -- "$guard" test
+
+# demo-app refuses before it builds, runs or contacts anything.
+expect refused CLAUDECODE=1 -- "$demo" front --state /nonexistent --visible
+expect refused CLAUDECODE=1 -- "$demo" up
+expect refused CLAUDECODE=1 -- "$demo"
+expect refused CODEX_THREAD_ID=x -- "$demo" up --state /nonexistent --no-build
+
+exit $fail

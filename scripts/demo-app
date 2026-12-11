@@ -291,6 +291,9 @@ done
   exit 2
 }
 
+# --visible shows the window on the user's screen.
+! $visible || "$root/scripts/agent-visible-guard" "front --visible"
+
 die() {
   echo "demo-app: $*" >&2
   exit 1
@@ -1164,6 +1167,8 @@ case "$command" in
 esac
 
 if [[ "$command" == run ]]; then
+  # An app without --control is a normal one, on the user's screen.
+  $headless || $control || "$root/scripts/agent-visible-guard" "run the app without --control or --headless"
   # Whatever demos of gone worktrees left behind.
   reap
 

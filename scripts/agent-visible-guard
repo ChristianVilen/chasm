@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Refuses, when run by a coding agent, to show a chasm window on the user's
+# screen: exits 1 with how the user opts in, unless CHASM_DEMO_VISIBLE=1.
+# Usage: scripts/agent-visible-guard WHAT
+#
+# Agents can't tell that the user asked to watch, so the user sets
+# CHASM_DEMO_VISIBLE=1 themselves. A person's own shell sets none of the
+# agent variables, so for them this passes. crates/chasm-app/src/main.rs
+# keeps the same list of variables.
+set -euo pipefail
+
+[[ "${CHASM_DEMO_VISIBLE:-}" == 1 ]] && exit 0
+# Claude Code: CLAUDECODE; Codex: CODEX_THREAD_ID, CODEX_CI; Pi:
+# PI_CODING_AGENT; AI_AGENT is the cross-tool convention.
+for var in CLAUDECODE AI_AGENT CODEX_THREAD_ID CODEX_CI PI_CODING_AGENT; do
+  [[ -z "${!var:-}" ]] && continue
+  cat >&2 <<MSG
+${0##*/}: refusing to $1: it would show a window on the user's screen.
+Agents keep chasm windows offscreen: use \`scripts/demo-app up --control\`
+(or --headless) and drive it with \`scripts/demo-app shot\`. The user opts in
+to a visible window by running the command with CHASM_DEMO_VISIBLE=1 set.
+MSG
+  exit 1
+done

@@ -47,6 +47,7 @@ test:
 # CHASM_CHANNEL. chasmd, chasm-shim and chasm are built next to it, where the app
 # finds them.
 dev-app:
+    scripts/agent-visible-guard "run the dev app"
     cargo build -p chasm -p chasm-daemon -p chasm-shim
     env -u CHASM_CHANNEL cargo run -p chasm-app
 
@@ -94,7 +95,8 @@ uninstall *args:
 upgrade-test *args:
     scripts/upgrade-test "$@"
 
-# Run chasm-app on a throwaway channel with a fixture project and fake agents
+# Run chasm-app on a throwaway channel with a fixture project and fake agents;
+# agents use `scripts/demo-app up --control` instead, which stays offscreen
 demo-app:
     scripts/demo-app
 

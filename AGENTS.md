@@ -32,6 +32,8 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
 - Drive demos only through `scripts/demo-app`, never with OS-level clicks or
   keys. Don't click links, Open In or Reveal in Finder in a demo. Stop a demo
   with `scripts/demo-app down --state DIR`.
+- Never show a window on the user's screen: demos stay offscreen, and only the
+  user opts in to visible ones (`CHASM_DEMO_VISIBLE=1`).
 
 # Pointers
 

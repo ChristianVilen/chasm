@@ -45,6 +45,7 @@ done
 [[ -n "$kind" ]] || { usage >&2; exit 2; }
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+! $open_bundle || "$root/scripts/agent-visible-guard" "open the bundle (use --no-open)"
 # The binaries are copied from here, wherever Cargo is configured to build.
 export CARGO_TARGET_DIR="$root/target"
 debug="$CARGO_TARGET_DIR/debug"

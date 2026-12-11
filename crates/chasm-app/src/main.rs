@@ -42,8 +42,34 @@ use anyhow::{Result, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{App, Bounds, SharedString, WindowBounds, WindowOptions, prelude::*, px, size};
 
+/// Environment variables a coding agent's tools set, as
+/// scripts/agent-visible-guard lists them.
+const AGENT_ENV: [&str; 5] = [
+    "CLAUDECODE",
+    "AI_AGENT",
+    "CODEX_THREAD_ID",
+    "CODEX_CI",
+    "PI_CODING_AGENT",
+];
+
+/// Whether a coding agent, which the user hasn't opted in with
+/// CHASM_DEMO_VISIBLE=1, would show a window on the user's screen.
+fn agent_window_refused(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    var("CHASM_DEMO_VISIBLE").is_none_or(|v| v != "1")
+        && AGENT_ENV
+            .iter()
+            .any(|name| var(name).is_some_and(|v| !v.is_empty()))
+}
+
 fn main() -> Result<()> {
     chasm_core::crash::install("chasm-app", chasm_build::BUILD_ID);
+    if !dev_control::enabled() && agent_window_refused(|name| std::env::var_os(name)) {
+        bail!(
+            "refusing to show a window on the user's screen from a coding agent; \
+             drive an offscreen app with `scripts/demo-app up --control`, and the user \
+             opts in to a visible one with CHASM_DEMO_VISIBLE=1"
+        );
+    }
     let mut args = std::env::args_os().skip(1);
     match (args.next(), args.next(), args.next()) {
         (None, _, _) => run_shell(),
@@ -140,4 +166,30 @@ fn run_shell() -> Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agent_window_refused;
+    use std::ffi::OsString;
+
+    fn refused(env: &[(&str, &str)]) -> bool {
+        agent_window_refused(|name| {
+            env.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| OsString::from(v))
+        })
+    }
+
+    #[test]
+    fn an_agent_needs_the_users_opt_in_for_a_window() {
+        assert!(!refused(&[]));
+        assert!(refused(&[("CLAUDECODE", "1")]));
+        assert!(refused(&[("PI_CODING_AGENT", "true")]));
+        assert!(refused(&[
+            ("CODEX_THREAD_ID", "t"),
+            ("CHASM_DEMO_VISIBLE", "0")
+        ]));
+        assert!(!refused(&[("CLAUDECODE", "1"), ("CHASM_DEMO_VISIBLE", "1")]));
+    }
 }
