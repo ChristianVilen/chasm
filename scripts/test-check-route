@@ -370,10 +370,18 @@ if command -v flock >/dev/null && command -v setsid >/dev/null; then
   until [[ -s $work/child ]]; do sleep 0.05; done
   exec 7>&-
   wait "$runner" || true
-  if kill -0 "$(<"$work/child")" 2>/dev/null; then
-    echo "FAIL remote-run: the command outlived its heartbeat"
-    fails=$((fails + 1))
-  fi
+  # The runner waits for the group leader. The descendant can still be
+  # exiting, or be a zombie waiting for its new parent to reap it.
+  child=$(<"$work/child")
+  deadline=$((SECONDS + 2))
+  while child_state=$(ps -o stat= -p "$child") && [[ $child_state != Z* ]]; do
+    if ((SECONDS >= deadline)); then
+      echo "FAIL remote-run: the command outlived its heartbeat"
+      fails=$((fails + 1))
+      break
+    fi
+    sleep 0.05
+  done
   grep -q "$repo" "$state"/mirrors/* || {
     echo "FAIL remote-run: the mirror isn't remembered"
     fails=$((fails + 1))
