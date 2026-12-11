@@ -2323,23 +2323,19 @@ impl ChatView {
             })
             .collect();
         let count = |state| states.iter().filter(|s| **s == state).count();
-        let (failed, interrupted) = (count(ToolState::Failed), count(ToolState::Interrupted));
+        let interrupted = count(ToolState::Interrupted);
         let running: Vec<&Item> = members
             .iter()
             .zip(&states)
             .filter(|(_, s)| **s == ToolState::Running)
             .map(|(m, _)| &m.item)
             .collect();
-        let counts = |line: Div| {
-            line.children(
-                (failed > 0).then(|| dotted(format!("{failed} failed"), style::fail()).flex_none()),
-            )
-            .children(
-                (interrupted > 0).then(|| {
+        let counts =
+            |line: Div| {
+                line.children((interrupted > 0).then(|| {
                     dotted(format!("{interrupted} interrupted"), style::wait()).flex_none()
-                }),
-            )
-        };
+                }))
+            };
         let Some(first) = running.first() else {
             let line = div().flex().items_center().min_w_0();
             // A finished turn says how long it worked, then what it ran;
