@@ -163,7 +163,7 @@ pub fn keychain_service(claude_dir: &Path, default_dir: &Path) -> String {
 /// The login's access token, if it hasn't expired.
 fn access_token(claude_dir: &Path) -> Option<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let stored = keychain(&keychain_service(claude_dir, &home.join(".claude")))
+    let stored = keychain(claude_dir, &home)
         .or_else(|| std::fs::read_to_string(claude_dir.join(".credentials.json")).ok())?;
     token_of(&stored, now_ms())
 }
@@ -183,21 +183,35 @@ pub fn token_of(stored: &str, now_ms: i64) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn keychain(service: &str) -> Option<String> {
-    let out = chasm_core::spawn::output(Command::new("security").args([
-        "find-generic-password",
-        "-s",
-        service,
-        "-w",
-    ]))
-    .ok()?;
+fn keychain(claude_dir: &Path, home: &Path) -> Option<String> {
+    let user = objc2_foundation::NSUserName();
+    // An isolated HOME (e.g. a demo) must not read the host's default login.
+    let os_home = objc2_foundation::NSHomeDirectoryForUser(Some(&user))?;
+    if home != Path::new(&os_home.to_string()) {
+        return None;
+    }
+    let mut cmd = keychain_query(claude_dir, home, &user.to_string())?;
+    let out = chasm_core::spawn::output(&mut cmd).ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Claude keys a login by both service and macOS account. A service-only
+/// query can return another account's login, even an expired one.
+#[cfg(any(target_os = "macos", test))]
+fn keychain_query(claude_dir: &Path, home: &Path, account: &str) -> Option<Command> {
+    if account.is_empty() {
+        return None;
+    }
+    let service = keychain_service(claude_dir, &home.join(".claude"));
+    let mut cmd = Command::new("/usr/bin/security");
+    cmd.args(["find-generic-password", "-s", &service, "-a", account, "-w"]);
+    Some(cmd)
+}
+
 #[cfg(not(target_os = "macos"))]
-fn keychain(_: &str) -> Option<String> {
+fn keychain(_: &Path, _: &Path) -> Option<String> {
     None
 }
 
@@ -256,6 +270,38 @@ mod tests {
             ),
             "Claude Code-credentials-be865d75"
         );
+    }
+
+    #[test]
+    fn duplicate_keychain_entries_are_scoped_to_account_and_profile() {
+        let home = Path::new("/Users/alice");
+        let default = home.join(".claude");
+        let work = home.join(".claude-work");
+        let personal_service = "Claude Code-credentials";
+        let work_service = "Claude Code-credentials-be865d75";
+        let entries = [
+            (personal_service, "old", "stale", 100),
+            (personal_service, "current", "personal", 300),
+            (work_service, "current", "work", 300),
+        ];
+        // security returns the first entry matching all supplied filters.
+        let lookup = |dir: &Path, account: &str| {
+            let cmd = keychain_query(dir, home, account)?;
+            let args: Vec<_> = cmd.get_args().collect();
+            let filter = |flag: &str| args.windows(2).find(|a| a[0] == flag).map(|a| a[1]);
+            let (_, _, token, expiry) = entries.iter().find(|(service, user, ..)| {
+                filter("-s").is_none_or(|s| s == *service)
+                    && filter("-a").is_none_or(|a| a == *user)
+            })?;
+            let stored =
+                serde_json::json!({"claudeAiOauth":{"accessToken":token,"expiresAt":expiry}});
+            token_of(&stored.to_string(), 200)
+        };
+        assert_eq!(lookup(&default, "current").as_deref(), Some("personal"));
+        assert_eq!(lookup(&work, "current").as_deref(), Some("work"));
+        assert_eq!(lookup(&default, "absent"), None);
+        assert_eq!(lookup(&work, "old"), None);
+        assert!(keychain_query(&default, home, "").is_none());
     }
 
     #[test]
