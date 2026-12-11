@@ -166,7 +166,10 @@ let SESSIONS = [
   // agy sessions: one working, one with a question form, one asking for approval, one signed out, one stopped
   { id: 'ag01c4e7', wt: 'b-round', harness: 'agy', model: 'gemini-4-neon-high', title: 'Port the rounding fix to refunds and credits', state: 'running', ago: 0, seen: 4, ctx: 212000, kids: [{ pid: 52240, cmd: 'cargo test -p billing refunds:: credits::', name: 'cargo', cpu: 640, cpu5: 140, mb: 2150, since: Date.now() - 70e3 }], msgs: [
     { user: 'allocate() now uses largest-remainder rounding. Port the same fix to @crates/billing/src/refund.rs and @crates/billing/src/credit.rs, which still round each share on its own.' },
-    { sub: { role: 'subagent', title: 'Find every caller that splits an amount into shares', msgs: [] }, ms: 41000 },
+    // agy's subagents: steps are [done, arg, while running]
+    { sub: { role: 'Allocation Scout', model: 'Gemini 4 Neon · medium', prompt: 'Find every caller that splits an amount into shares itself instead of calling allocate().', steps: [['Searched', 'round( in crates/billing', 'Searching'], ['Read', 'refunds/partial.rs:40–96', 'Reading'], ['Read', 'credits/apply.rs:70–120', 'Reading'], ['Read', 'subscription/prorate.rs', 'Reading']],
+      report: 'Searched `crates/billing` for amounts split by hand:\n\n1. **`refunds::partial`** rounds each share on its own (`refunds/partial.rs:61`).\n2. **`credits::apply_across_lines`** does the same per line.\n3. The proration credit in `subscription/prorate.rs` rounds once at the end, so it already sums correctly.' }, ms: 155400 },
+    { sub: { role: 'Credit Reviewer', model: 'Gemini 4 Neon · medium', prompt: 'Review crates/billing/src/credits for rounding that drifts across lines. Report findings by message.', since: Date.now() - 40e3, steps: [['Read', 'credits/apply.rs', 'Reading'], ['Searched', 'fn expire', 'Searching'], ['Read', 'credits/expire.rs:1–60', 'Reading']] }, ms: 0 },
     { md: 'Three paths split amounts themselves instead of calling `allocate`: `refunds::partial`, `credits::apply_across_lines` and the proration credit in `subscription/prorate.rs`.' },
     { tool: 'Read', arg: 'crates/billing/src/refunds/partial.rs', res: '148 lines', out: '…' },
   ], steps: [

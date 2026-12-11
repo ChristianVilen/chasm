@@ -31,17 +31,22 @@
 {"at":"out:5476","event":{"ItemCompleted":{"item":{"at_ms":5476,"body":{"ToolCall":{"input":{"path":"/work/src","pattern":"fn parse"},"name":"Grep","tool":"Grep"}},"id":"tool:1:c9","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:5828","event":{"ItemResult":{"id":"tool:1:c9","result":{"outcome":"Success","preview":"src/parser.rs:1: pub fn parse(src: &str) -> Ast {\n"}}}}
 {"at":"out:6251","event":{"ItemStarted":{"id":"tool:1:c2","kind":{"Subagent":{}},"scope":{"Main":{}}}}}
-{"at":"out:6251","event":{"ItemCompleted":{"item":{"at_ms":6251,"body":{"Subagent":{"agent":{"call":"c2"},"description":"Find the parser's callers","prompt":"List the callers of parse."}},"id":"tool:1:c2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:6695","event":{"ItemResult":{"id":"tool:1:c2","result":{"outcome":"Success","preview":"Three callers: main, repl and tests."}}}}
-{"at":"out:7247","event":{"ItemStarted":{"id":"tool:1:c3","kind":{"ToolCall":{"name":"Edit","tool":"Edit"}},"scope":{"Main":{}}}}}
-{"at":"out:7247","event":{"ItemCompleted":{"item":{"at_ms":7247,"body":{"ToolCall":{"input":{"edits":[{"new_string":"    Ast::default()","old_string":"    todo!()"}],"file_path":"src/parser.rs"},"name":"Edit","tool":"Edit"}},"id":"tool:1:c3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:7766","event":{"ItemResult":{"id":"tool:1:c3","result":{"outcome":"Success","preview":"src/parser.rs"}}}}
-{"at":"out:8411","event":{"ItemStarted":{"id":"tool:1:c4","kind":{"ToolCall":{"name":"Edit","tool":"Edit"}},"scope":{"Main":{}}}}}
-{"at":"out:8411","event":{"ItemCompleted":{"item":{"at_ms":8411,"body":{"ToolCall":{"input":{"edits":[{"new_string":"pub fn lex","old_string":"fn lex"}],"file_path":"src/lexer.rs"},"name":"Edit","tool":"Edit"}},"id":"tool:1:c4","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:8900","event":{"ItemResult":{"id":"tool:1:c4","result":{"outcome":"Error","preview":"String to replace not found in file."}}}}
-{"at":"out:9545","event":{"ItemStarted":{"id":"text:1:out:9545","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:9545","event":{"ItemDelta":{"delta":{"Text":{"text":"The parser returns an empty tree for now. The lexer edit failed: its old text isn't in src/lexer.rs."}},"id":"text:1:out:9545"}}}
-{"at":"out:9836","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"input_tokens":2100,"output_tokens":240}}}}
-{"at":"out:9836","event":{"ItemCompleted":{"item":{"at_ms":9545,"body":{"AssistantText":{"text":"The parser returns an empty tree for now. The lexer edit failed: its old text isn't in src/lexer.rs."}},"id":"text:1:out:9545","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:9836","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:6251","event":{"ItemCompleted":{"item":{"at_ms":6251,"body":{"Subagent":{"agent":{"call":"c2"},"description":"Parser Scout","prompt":"List the callers of parse, and say which of them handle its errors."}},"id":"tool:1:c2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6808","event":{"ItemCompleted":{"item":{"at_ms":6808,"body":{"Subagent":{"agent":{"call":"c2","detached":true},"description":"Parser Scout","prompt":"List the callers of parse, and say which of them handle its errors."}},"id":"tool:1:c2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6808","event":{"ItemResult":{"id":"tool:1:c2","result":{"outcome":"Success","preview":""}}}}
+{"at":"out:7370","event":{"ItemStarted":{"id":"tool:1:c10","kind":{"Subagent":{}},"scope":{"Main":{}}}}}
+{"at":"out:7370","event":{"ItemCompleted":{"item":{"at_ms":7370,"body":{"Subagent":{"agent":{"call":"c10"},"description":"Lexer Reviewer","prompt":"Review src/lexer.rs for edge cases the parser relies on. Report findings by message."}},"id":"tool:1:c10","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:7950","event":{"ItemCompleted":{"item":{"at_ms":7950,"body":{"Subagent":{"agent":{"call":"c10","detached":true},"description":"Lexer Reviewer","prompt":"Review src/lexer.rs for edge cases the parser relies on. Report findings by message."}},"id":"tool:1:c10","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:7950","event":{"ItemResult":{"id":"tool:1:c10","result":{"outcome":"Success","preview":""}}}}
+{"at":"out:8535","event":{"ItemStarted":{"id":"tool:1:c3","kind":{"ToolCall":{"name":"Edit","tool":"Edit"}},"scope":{"Main":{}}}}}
+{"at":"out:8535","event":{"ItemCompleted":{"item":{"at_ms":8535,"body":{"ToolCall":{"input":{"edits":[{"new_string":"    Ast::default()","old_string":"    todo!()"}],"file_path":"src/parser.rs"},"name":"Edit","tool":"Edit"}},"id":"tool:1:c3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:9054","event":{"ItemResult":{"id":"tool:1:c3","result":{"outcome":"Success","preview":"src/parser.rs"}}}}
+{"at":"out:9699","event":{"ItemStarted":{"id":"tool:1:c4","kind":{"ToolCall":{"name":"Edit","tool":"Edit"}},"scope":{"Main":{}}}}}
+{"at":"out:9699","event":{"ItemCompleted":{"item":{"at_ms":9699,"body":{"ToolCall":{"input":{"edits":[{"new_string":"pub fn lex","old_string":"fn lex"}],"file_path":"src/lexer.rs"},"name":"Edit","tool":"Edit"}},"id":"tool:1:c4","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:10188","event":{"ItemResult":{"id":"tool:1:c4","result":{"outcome":"Error","preview":"String to replace not found in file."}}}}
+{"at":"out:10833","event":{"ItemStarted":{"id":"text:1:out:10833","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:10833","event":{"ItemDelta":{"delta":{"Text":{"text":"The parser returns an empty tree for now. The lexer edit failed: its old text isn't in src/lexer.rs."}},"id":"text:1:out:10833"}}}
+{"at":"out:11124","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":7600,"input_tokens":2100,"output_tokens":240}}}}
+{"at":"out:11124","event":{"ItemCompleted":{"item":{"at_ms":10833,"body":{"AssistantText":{"text":"The parser returns an empty tree for now. The lexer edit failed: its old text isn't in src/lexer.rs."}},"id":"text:1:out:10833","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11124","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

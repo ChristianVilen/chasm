@@ -131,6 +131,21 @@
 .unsup .sp { flex: 1; } .unsup .w { color: var(--faint); font-size: 11.5px; }
 .subrow.plain { cursor: default; } .subrow.plain:hover { background: none; border-color: var(--border); }
 .subrow .na { flex: none; color: var(--faint); font-size: 11.5px; }
+/* an agy subagent: its header, then one line however it goes, so the card keeps its height */
+.agysub { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; font-size: 12.5px; color: var(--text2); }
+.agysub + .agysub, .tool + .agysub, .agysub + .tool { margin-top: -8px; }
+.agysub .hd { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; }
+.agysub .hd > .mi { width: 12px; height: 12px; color: var(--faint); }
+.agysub .role { flex: none; font: 10.5px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--panel2); color: var(--muted); }
+.agysub .who { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agysub .m { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font-size: 11.5px; }
+.agysub .d { flex: none; color: var(--faint); font-size: 11.5px; } .agysub .d.run { color: var(--run); }
+.agysub .pv { display: flex; align-items: center; gap: 10px; height: 30px; padding: 0 10px; border-top: 1px solid var(--border); font-size: 11.5px; }
+.agysub .pv .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); } .agysub .pv .t.f { color: var(--faint); }
+.agysub .mono { margin-left: 5px; color: var(--soft); }
+.agysub .ln { flex: none; color: var(--accent); background: none; border: 0; padding: 0; font: inherit; cursor: pointer; } .agysub .ln:hover { color: var(--text2); }
+.agysub .sec { border-top: 1px solid var(--border); padding: 8px 10px; max-height: 280px; overflow: auto; font-size: 11.5px; color: var(--muted); }
+.agysub .sec.pr { white-space: pre-wrap; } .agysub .ast { line-height: 1.7; }
 .appr .anote { color: var(--faint); font-size: 11.5px; }
 /* a question form: the open question shows its choices; answered ones fold to a line that reopens them */
 .qf .qs.on { display: flex; flex-direction: column; gap: 8px; }

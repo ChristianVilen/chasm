@@ -185,6 +185,23 @@ function userHtml(s, m, i, canRewind) {
   const steer = m.steer ? `<span class="ulab steer">${mi(MI.steer, 11)}Steer${m.read ? '' : '<span class="w">· waiting to be read</span>'}</span>` : '';
   return `<div class="uwrap" data-mi="${i}">${steer}<div class="user">${body}</div>${m.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${m.paste.lines.toLocaleString('en')} lines · ${m.paste.kb} KB</span></span>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts">${canRewind === 'busy' ? `<button disabled title="Available when the agent is idle">` : `<button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it">`}${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>`;
 }
+// an agy subagent's card: who works, on what model, and for how long; one line of its latest step while it
+// works, or of the first finding of what it sent back; its task, steps and full report each open on their own
+function agySubHtml(s, m, i) {
+  const b = m.sub, key = p => `agy:${s.id}:${i}:${p}`, open = p => S.open[key(p)];
+  const working = !!b.since, steps = b.steps || [];
+  const status = working ? `<span class="d run">${ticking(b.since, 'working for ', 'working')}</span>` : `<span class="d">done in ${fmtMs(m.ms)}</span>`;
+  const step = (st, k) => { const now = working && k === steps.length - 1; return `<div class="ast">${esc(now ? st[2] : st[0])}<span class="mono">${esc(st[1])}</span></div>`; };
+  const last = steps[steps.length - 1];
+  // the first finding: past headings and the line that introduces a list, without its emphasis
+  const lead = b.report && b.report.split('\n').map(l => l.trim()).find(l => l && !/^(#|\||---)/.test(l) && !l.endsWith(':'));
+  const line = lead && !working ? `<span class="t">${esc(lead.replace(/^(\d+\.|[-*+])\s+/, '').replace(/\*\*|`/g, ''))}</span>`
+    : last ? `<span class="t step">${working ? esc(last[2]) : esc(last[0])}<span class="mono">${esc(last[1])}</span></span>` : '<span class="t f">Waiting for it to start</span>';
+  const link = (p, shut, shown) => `<button class="ln" data-copen="${key(p)}">${open(p) ? shown : shut}</button>`;
+  return `<div class="agysub"><div class="hd">${mi(MI.agent, 13)}<span class="role">agent</span><span class="who">${esc(b.role)}</span><span class="m">${esc(b.model)}</span>${status}</div>
+    <div class="pv">${line}${link('prompt', 'Show prompt', 'Hide prompt')}${steps.length ? link('steps', 'Activity', 'Hide activity') : ''}${b.report ? link('report', 'View report', 'Hide report') : ''}</div>
+    ${open('prompt') ? `<div class="sec pr">${esc(b.prompt)}</div>` : ''}${open('steps') ? `<div class="sec">${steps.map(step).join('')}</div>` : ''}${open('report') && b.report ? `<div class="sec">${md(b.report)}</div>` : ''}</div>`;
+}
 function msgHtml(s, m, i, canRewind) {
   const last = i === s.msgs.length - 1;
   if (m.user !== undefined) return userHtml(s, m, i, canRewind);
@@ -194,8 +211,8 @@ function msgHtml(s, m, i, canRewind) {
     return `<div class="awrap">${body}<div class="macts"><button data-act="copymsg">${mi(MI.copy, 11)}Copy</button><button data-act="fork" data-i="${i}" title="Start a new session with the conversation up to here">${mi(MI.fork, 11)}Fork from here</button></div></div>`;
   }
   if (m.compact) return `<div class="cdiv">${mi(MI.compact, 12)}Context compacted · ${kTok(m.compact[0])} → ${kTok(m.compact[1])} tokens</div>`;
-  // agy subagents run as a tool; chasm can't read their transcripts, so the row doesn't open
-  if (m.sub && !caps(s).subItems) return `<div class="subrow plain" title="chasm doesn't show agy subagent transcripts yet">${mi(MI.agent, 13)}<span class="role">${esc(m.sub.role)}</span><span class="t">${esc(m.sub.title)}</span><span class="d">Done in ${fmtMs(m.ms)}</span><span class="na">Details not shown for agy</span></div>`;
+  // agy's subagents work in conversations of their own, which chasm reads from agy's records
+  if (m.sub && !caps(s).subItems) return agySubHtml(s, m, i);
   if (m.sub) return `<div class="subrow" data-sub="${i}" title="Open the subagent's transcript">${mi(MI.agent, 13)}<span class="role">${esc(m.sub.role)}</span><span class="t">${esc(m.sub.title)}</span><span class="d">Done in ${fmtMs(m.ms)}</span><span class="open">Open transcript${mi(MI.chev, 11)}</span></div>`;
   if (m.think) { const key = 'think:' + s.id + ':' + i; return `<div class="thought"><div class="h" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span>Thought</span></div>${S.open[key] ? `<div class="b">${esc(m.think)}</div>` : ''}</div>`; }
   if (m.todo) return todoHtml(s, m, i);

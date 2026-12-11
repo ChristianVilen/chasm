@@ -1501,6 +1501,99 @@ HISTORY
   mkdir -p "$fixture/scratch" "$fixture/history/agy"
 }
 
+# Writes, in agy store $1, the records agy keeps of the two subagents the
+# atlas agent starts (demo-idle.ndjson), whose files are in checkout $2:
+# the Parser Scout, which read and searched for a minute and a half and
+# reported, and the Lexer Reviewer, at work since 40s ago.
+seed_agy_subagents() {
+  /usr/bin/python3 -I - "$1" "$2" <<'PY'
+import json, os, sys, time, uuid
+
+store, work = sys.argv[1], sys.argv[2]
+parent = "7c1e4b92-0d5a-4f3e-8b61-2a9d7e4c0f18"
+now = time.time()
+
+
+def at(ago):
+    t = now - ago
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % (t % 1 * 1000)
+
+
+def write(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(value, f)
+
+
+def system(conversation):
+    return os.path.join(store, "brain", conversation, ".system_generated")
+
+
+def message(to, sender, ago, text, tool, call):
+    id = str(uuid.uuid4())
+    source = {"conversationId": sender, "rootConversationId": parent,
+              "tool": {"conversationId": sender, "toolCall": {
+                  "id": call, "name": tool, "argumentsJson": "{}"}}}
+    write(os.path.join(system(to), "messages", id + ".json"),
+          {"id": id, "recipient": to, "sender": sender, "timestamp": at(ago),
+           "priority": "MESSAGE_PRIORITY_HIGH", "content": text,
+           "sourceMetadata": source})
+
+
+def subagent(call, role, prompt, ago, steps, report=None):
+    child = str(uuid.uuid4())
+    write(os.path.join(system(parent), "subagents", child + ".json"),
+          {"conversationId": child, "state": "SUBAGENT_STATE_ALIVE",
+           "subagentDescriptor": {"typeName": "self", "role": role}})
+    message(child, parent, ago, prompt, "invoke_subagent", call)
+    lines = [{"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+              "status": "DONE", "created_at": at(ago),
+              "content": "<SYSTEM_MESSAGE>[Message] content=" + prompt}]
+    for done_ago, name, args in steps:
+        lines.append({"step_index": len(lines), "source": "MODEL",
+                      "type": "PLANNER_RESPONSE", "status": "DONE",
+                      "created_at": at(done_ago + 2), "model": "gemini-4-neon-medium",
+                      "tool_calls": [{"name": name, "args": args}]})
+        if done_ago >= 0:
+            lines.append({"step_index": len(lines), "source": "MODEL",
+                          "type": "GENERIC", "status": "DONE",
+                          "created_at": at(done_ago), "content": "ok"})
+    if report:
+        reported_ago, text = report
+        lines.append({"step_index": len(lines), "source": "MODEL",
+                      "type": "PLANNER_RESPONSE", "status": "DONE",
+                      "created_at": at(reported_ago), "model": "gemini-4-neon-medium",
+                      "content": "Reported."})
+        message(parent, child, reported_ago, text, "send_message", "send-" + call)
+    logs = os.path.join(system(child), "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, "transcript_full.jsonl"), "w") as f:
+        f.writelines(json.dumps(line) + "\n" for line in lines)
+
+
+src = os.path.join(work, "src")
+subagent("c2", "Parser Scout",
+         "List the callers of parse, and say which of them handle its errors.", 400,
+         [(380, "grep_search", {"Query": "parse(", "SearchPath": src}),
+          (360, "read_file", {"Path": os.path.join(src, "main.rs")}),
+          (340, "read_file", {"Path": os.path.join(src, "repl.rs"),
+                              "StartLine": 12, "EndLine": 40})],
+         (303, "Three callers use `parse`:\n\n"
+               "1. **`main`** unwraps its result, so a syntax error panics "
+               "(`src/main.rs:8`).\n"
+               "2. **`repl`** prints the error and reads the next line.\n"
+               "3. **The parser tests** assert on `Ast::default()`.\n\n"
+               "Only `repl` handles the error; `main` should report it and exit."))
+subagent("c10", "Lexer Reviewer",
+         "Review src/lexer.rs for edge cases the parser relies on. "
+         "Report findings by message.", 40,
+         [(30, "read_file", {"Path": os.path.join(src, "lexer.rs")}),
+          (18, "grep_search", {"Query": "fn lex", "SearchPath": src}),
+          (-1, "read_file", {"Path": os.path.join(src, "parser.rs"),
+                             "StartLine": 1, "EndLine": 60})])
+PY
+}
+
 setup() {
   # Its agy agents can start only while agy is ready.
   [[ $CHASM_DEMO_AGY == ready ]] ||
@@ -1712,6 +1805,7 @@ setup() {
   mkdir -p "$fake_agy"
   local agy_scripts="$root/crates/chasm-agy/scenarios"
   sed "s|\"/work|\"$atlas|g" "$agy_scripts/demo-idle.ndjson" >"$fake_agy/script-0"
+  seed_agy_subagents "$CHASM_AGY_STORE" "$atlas"
   # A form: three questions, the second picking any number of answers.
   cp "$agy_scripts/demo-form.ndjson" "$fake_agy/script-1"
   # Asks before running a command: its approvals are on.
