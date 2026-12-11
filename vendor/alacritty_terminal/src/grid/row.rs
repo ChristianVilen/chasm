@@ -11,6 +11,16 @@ use crate::grid::GridCell;
 use crate::index::Column;
 use crate::term::cell::ResetDiscriminant;
 
+/// Grow in small steps during a drag, even on a narrow pane.
+fn growth_step(columns: usize) -> usize {
+    (columns / 8).clamp(2, 16)
+}
+
+/// Allow a drag to reverse before compacting, with less slack on narrow rows.
+pub(super) fn capacity_limit(columns: usize) -> usize {
+    columns + (columns / 4).clamp(2, 32)
+}
+
 /// A row in the grid.
 #[derive(Default, Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -69,6 +79,7 @@ impl<T: Default> Row<T> {
             return;
         }
 
+        self.reserve_columns(columns);
         self.inner.resize_with(columns, T::default);
     }
 
@@ -151,15 +162,23 @@ impl<T> Row<T> {
         self.inner.capacity()
     }
 
-    /// Releases room for cells when the row has more than twice what it
-    /// uses, as after narrowing: a row keeps its widest allocation otherwise.
-    /// Up to twice, which growing by a column can leave, spares reallocating
-    /// every row on each small resize. Contents, and so the stamp, stay as
-    /// they are.
+    /// Avoid doubling every row in scrollback for a single new column.
+    #[inline]
+    fn reserve_columns(&mut self, columns: usize) {
+        let capacity = self.inner.capacity();
+        if columns > capacity {
+            let target = max(columns, capacity + growth_step(capacity));
+            self.inner.reserve_exact(target - self.inner.len());
+        }
+    }
+
+    /// Leave room for one growth step when releasing excess capacity.
+    /// Contents and the stamp are unchanged.
     #[inline]
     pub fn compact(&mut self) {
-        if self.inner.capacity() > 2 * self.inner.len().max(1) {
-            self.inner.shrink_to_fit();
+        let len = self.inner.len();
+        if self.inner.capacity() > capacity_limit(len) {
+            self.inner.shrink_to(len + growth_step(len));
         }
     }
 
@@ -182,6 +201,7 @@ impl<T> Row<T> {
     {
         self.stamp = 0;
         self.occ += vec.len();
+        self.reserve_columns(self.inner.len() + vec.len());
         self.inner.append(vec);
     }
 

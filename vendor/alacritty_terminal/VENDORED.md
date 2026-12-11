@@ -33,15 +33,19 @@ workspace's `Cargo.lock` pins the dependencies.
   the row keeps it. The PTY shim stamps each row it renders, so after a
   scroll it re-renders only rows whose contents changed, not every row
   that moved.
-- `src/grid/row.rs`, `src/grid/resize.rs`: `Row::compact` releases a
-  row's spare capacity once it has more than twice what it uses, and
-  narrowing (`Grid::shrink_columns`) compacts each row as it reflows it.
-  Upstream's rows keep the allocation of the widest size they ever had, so
-  one wide resize grew every scrollback row for good, and a narrowing
-  reflow held every row's old allocation until it finished.
+- `src/grid/row.rs`, `src/grid/resize.rs`: row growth and reflow reserve
+  in steps of at most 16 extra cells so a one-column resize doesn't double
+  every scrollback allocation. Narrowing (`Grid::shrink_columns`) calls
+  `Row::compact` as it reflows each row, keeping at most 32 spare cells
+  and fewer on narrow rows. This leaves room to reverse a small drag.
   `Row::capacity` lets tests check it. `Row::shrink` allocates only for the
   non-empty cells it splits off, not for every cell past the new width.
-- `src/grid/storage.rs`: `Storage::swap` uses `Vec::swap`. Upstream's
+- `src/grid/storage.rs`: each grid budgets 16,384 cells for spare rows,
+  capped at 1,000 rows, including room for column growth. Batches use
+  three quarters of that cell budget so small height changes reuse rows.
+  Inserting at the ring boundary shifts one slice of row headers, which
+  can include the full history, instead of rotating the ring.
+  `Storage::swap` uses `Vec::swap`. Upstream's
   version copies exactly four machine words, which no longer covers a
   whole `Row` once it has the stamp.
 - `src/grid/mod.rs`: `Grid::history_dropped` counts lines removed from

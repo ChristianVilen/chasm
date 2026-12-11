@@ -353,10 +353,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
                     // Make sure new row is at least as long as new width.
                     let occ = wrapped.len();
-                    if occ < columns {
-                        wrapped.resize_with(columns, T::default);
-                    }
                     row = Row::from_vec(wrapped, occ);
+                    row.grow(columns);
 
                     if i < self.display_offset {
                         // Since we added a new line, rotate up the viewport.

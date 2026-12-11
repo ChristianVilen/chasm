@@ -308,6 +308,54 @@ fn grow_reflow_multiline() {
 }
 
 #[test]
+fn narrow_rows_reuse_capacity_on_drag_reversal() {
+    let mut grid = Grid::<Cell>::new(2, 7, 0);
+    for width in [9, 7, 8, 9] {
+        grid.resize(true, 2, width);
+        assert_eq!(grid[Line(0)].capacity(), 9);
+    }
+}
+
+#[test]
+fn row_reversals_after_compaction() {
+    let mut grid = Grid::<Cell>::new(2, 154, 0);
+    for width in 155..=187 {
+        grid.resize(true, 2, width);
+    }
+    grid.resize(true, 2, 169);
+    let cap = grid[Line(0)].capacity();
+    grid.resize(true, 2, 170);
+    assert_eq!(grid[Line(0)].capacity(), cap);
+}
+
+#[test]
+fn repeated_reflow_bounds_capacity_on_both_sides_of_a_wrap() {
+    let mut grid = Grid::<Cell>::new(2, 154, 8);
+    grid.cursor.point.line = Line(1);
+    let text: String = ('a'..='z').cycle().take(154).collect();
+    for (i, c) in text.chars().enumerate() {
+        grid[Line(0)][Column(i)] = cell(c);
+    }
+
+    for width in [80, 81, 79, 80, 154, 80, 81, 154] {
+        grid.resize(true, 2, width);
+        let mut chars = text.chars();
+        assert_eq!(grid.total_lines(), 154usize.div_ceil(width) + 1);
+        assert!(grid[Line(1)].is_clear());
+        for line in -(grid.history_size() as i32)..=0 {
+            let row = &grid[Line(line)];
+            assert_eq!(row.len(), width);
+            assert!(row.capacity() <= width + 32, "{}", row.capacity());
+            for (i, actual) in row.into_iter().enumerate() {
+                let c = chars.next().unwrap_or(' ');
+                let expected = if line < 0 && i == width - 1 { wrap_cell(c) } else { cell(c) };
+                assert_eq!(*actual, expected);
+            }
+        }
+    }
+}
+
+#[test]
 fn grow_reflow_disabled() {
     let mut grid = Grid::<Cell>::new(2, 2, 0);
     grid[Line(0)][Column(0)] = cell('1');

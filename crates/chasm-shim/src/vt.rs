@@ -929,6 +929,33 @@ mod tests {
             .sum()
     }
 
+    #[test]
+    fn small_resizes_reuse_bounded_rows_and_preserve_full_history() {
+        use alacritty_terminal::index::Line;
+
+        let mut core = Core::new(154, 43);
+        let text: String = (0..HISTORY + 50).map(|n| format!("{n:040}\r\n")).collect();
+        feed(&mut core, text.as_bytes());
+        let mut out = Vec::new();
+        core.resize(155, 43, &mut out);
+        let capacity = row_capacity(&core);
+        assert!(capacity <= (154 + 16) * (HISTORY + 43), "{capacity}");
+        for width in [154, 155, 154, 155, 154] {
+            core.resize(width, 43, &mut out);
+            assert_eq!(row_capacity(&core), capacity);
+        }
+
+        feed(&mut core, b"next\r\n");
+        let grid = core.primary_grid();
+        assert_eq!(grid.history_size(), HISTORY);
+        // The last two screen rows hold "next" and the cursor.
+        for (line, expected) in (-(HISTORY as i32)..41).rev().zip(text.lines().rev()) {
+            let row = &grid[Line(line)];
+            let actual: String = row.into_iter().take(40).map(|cell| cell.c).collect();
+            assert_eq!(actual, expected, "line {line}");
+        }
+    }
+
     /// A terminal with a full history, sized to the widest screen and back.
     fn wide_and_back(core: &mut Core) -> [usize; 3] {
         let line = |n: usize| format!("line {n}\r\n");

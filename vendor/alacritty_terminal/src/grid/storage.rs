@@ -6,10 +6,17 @@ use std::ops::{Index, IndexMut};
 use serde::{Deserialize, Serialize};
 
 use super::Row;
+use super::row::capacity_limit;
 use crate::index::Line;
 
 /// Maximum number of buffered lines outside of the grid for performance optimization.
 const MAX_CACHE_SIZE: usize = 1_000;
+const MAX_CACHE_CELLS: usize = 16_384;
+
+/// Budget for the widest allocation a row can retain after a column resize.
+fn cache_size(columns: usize, cells: usize) -> usize {
+    (cells / capacity_limit(columns)).clamp(1, MAX_CACHE_SIZE)
+}
 
 /// A ring buffer for optimizing indexing and rotation.
 ///
@@ -107,7 +114,8 @@ impl<T> Storage<T> {
         self.len -= shrinkage;
 
         // Free memory.
-        if self.inner.len() > self.len + MAX_CACHE_SIZE {
+        let spare = self.inner.len() - self.len;
+        if spare > 0 && spare > cache_size(self.inner[0].len(), MAX_CACHE_CELLS) {
             self.truncate();
         }
     }
@@ -126,14 +134,25 @@ impl<T> Storage<T> {
     where
         T: Default,
     {
-        if self.len + additional_rows > self.inner.len() {
-            self.rezero();
-
-            let realloc_size = self.inner.len() + max(additional_rows, MAX_CACHE_SIZE);
-            self.inner.resize_with(realloc_size, || Row::new(columns));
+        let new_len = self.len + additional_rows;
+        if new_len > self.inner.len() {
+            // Leave room to drag back past the starting height without
+            // discarding the new batch.
+            let batch = cache_size(columns, MAX_CACHE_CELLS * 3 / 4);
+            let count = max(new_len - self.inner.len(), batch);
+            if self.zero == 0 {
+                self.inner.resize_with(self.inner.len() + count, || Row::new(columns));
+            } else {
+                // Insert before the bottom row, after any spare rows in ring
+                // order. Splice shifts one slice instead of rotating the entire
+                // history for every batch.
+                let rows = std::iter::repeat_with(|| Row::new(columns)).take(count);
+                self.inner.splice(self.zero..self.zero, rows);
+                self.zero += count;
+            }
         }
 
-        self.len += additional_rows;
+        self.len = new_len;
     }
 
     #[inline]
@@ -263,6 +282,44 @@ mod tests {
     }
 
     #[test]
+    fn height_drag_reuses_a_bounded_number_of_spare_cells() {
+        use crate::grid::Grid;
+        use crate::term::cell::Cell;
+
+        for columns in [120, 200, 300] {
+            for history in [0, 10_000] {
+                let mut grid = Grid::<Cell>::new(40, columns, history);
+                grid.resize(history != 0, 41, columns);
+                let allocated = grid.raw.inner.len();
+                assert!((allocated - 40) * columns <= 16_384);
+                for lines in [40, 41, 40, 39, 40] {
+                    grid.resize(history != 0, lines, columns);
+                    assert_eq!(grid.raw.len(), lines);
+                    assert_eq!(grid.raw.inner.len(), allocated);
+                }
+
+                grid.resize(history != 0, 240, columns);
+                grid.resize(history != 0, 40, columns);
+                assert!((grid.raw.inner.len() - 40) * columns <= 16_384);
+            }
+        }
+    }
+
+    #[test]
+    fn spare_budget_includes_capacity_from_width_drags() {
+        use crate::grid::Grid;
+        use crate::term::cell::Cell;
+
+        let mut grid = Grid::<Cell>::new(176, 119, 10_000);
+        grid.resize(true, 176, 120);
+        grid.resize(true, 40, 120);
+        let storage = &mut grid.raw;
+        storage.rezero();
+        let spare: usize = storage.inner[storage.len..].iter().map(Row::capacity).sum();
+        assert!(spare <= 16_384, "{spare}");
+    }
+
+    #[test]
     fn with_capacity() {
         let storage = Storage::<char>::with_capacity(3, 1);
 
@@ -372,6 +429,7 @@ mod tests {
 
         // Grow buffer.
         storage.grow_visible_lines(4);
+        storage.rezero();
 
         // Make sure the result is correct.
         let mut expected = Storage {
@@ -679,6 +737,12 @@ mod tests {
         assert_eq!(storage.inner, growing_expected.inner);
         assert_eq!(storage.zero, growing_expected.zero);
         assert_eq!(storage.len, growing_expected.len);
+
+        // Grow past the remaining two spares with the ring still rotated.
+        storage.initialize(3, 1);
+        for (i, c) in "012345\0".chars().enumerate() {
+            assert_eq!(storage[Line(-1 - i as i32)], filled_row(c));
+        }
     }
 
     #[test]
@@ -701,6 +765,7 @@ mod tests {
         // Initialize additional lines.
         let init_size = 3;
         storage.initialize(init_size, 1);
+        storage.rezero();
 
         // Generate expected grid.
         let mut expected_inner = vec![
