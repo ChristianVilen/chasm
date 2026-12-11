@@ -626,6 +626,12 @@ impl ChangesView {
         if !watching {
             self.unwatch(cx);
             self.moved = None;
+            let whole_file = self.viewing.as_mut().and_then(|v| v.patch.as_mut());
+            for patch in self.patches.values_mut().chain(whole_file) {
+                if let Patch::Ready { prepared, .. } = patch {
+                    prepared.drop_styled_rows();
+                }
+            }
         }
         self.watch(cx);
     }
@@ -2308,9 +2314,32 @@ mod tests {
             assert_eq!(draft, last.map(|l| l + 1));
         });
 
+        // Hiding the panel keeps the selection, scroll and draft together.
+        typed(&view, "Why two lines?", cx);
+        view.update(cx, |view, cx| {
+            view.set_watching(true, cx);
+            let start = selectable::Pos {
+                key: (0, 0),
+                offset: 0,
+            };
+            let end = selectable::Pos { offset: 2, ..start };
+            view.selection.update(cx, |s, cx| s.select(start, end, cx));
+            view.list.scroll_to(ListOffset {
+                item_ix: 2,
+                offset_in_item: px(3.),
+            });
+            let top = view.list.logical_scroll_top();
+            let items = view.items.clone();
+            view.set_watching(false, cx);
+            view.set_watching(true, cx);
+            assert_eq!(view.items, items);
+            assert_eq!(view.list.logical_scroll_top(), top);
+            assert_eq!(view.selection.read(cx).range(), Some((start, end)));
+            assert_eq!(view.editor.read(cx).text(), "Why two lines?");
+            assert!(view.file_target(0).unwrap().diff.is_some());
+        });
         // With text in it, another pick doesn't replace it; shift-press
         // extends it.
-        typed(&view, "Why two lines?", cx);
         view.update_in(cx, |view, window, cx| {
             view.press(0, 0, None, false, window, cx)
         });
@@ -2670,6 +2699,10 @@ mod tests {
         // The file isn't in the uncommitted list, so it moves to the branch's.
         listed(&view, cx);
         listed(&view, cx);
+        view.update(cx, |view, cx| {
+            view.set_watching(false, cx);
+            view.set_watching(true, cx);
+        });
         view.read_with(cx, |view, _| {
             let viewing = view.viewing.as_ref().expect("viewing");
             let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {

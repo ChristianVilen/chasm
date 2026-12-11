@@ -187,7 +187,7 @@ pub(crate) enum Row {
 /// An edit's rows, ready to draw, and their highlighting once known.
 pub(crate) struct Prepared {
     lang: SharedString,
-    /// The old file's lines and the new file's, as far as the rows show.
+    /// The sides used to style the rows. Only removed rows draw from the old text.
     sides: [SharedString; 2],
     pub rows: Vec<Row>,
     pub added: usize,
@@ -283,9 +283,14 @@ impl Prepared {
             }
         }
         let [old, new] = sides;
+        let old = if removed > 0 {
+            old.into()
+        } else {
+            SharedString::default()
+        };
         Self {
             lang: lang(path).into(),
-            sides: [old.into(), new.into()],
+            sides: [old, new.into()],
             rows,
             added,
             removed,
@@ -324,6 +329,12 @@ impl Prepared {
             return None;
         };
         self.sides[usize::from(*new)].get(range.clone())
+    }
+
+    /// Releases the styled copies of the rows. Their text and syntax tokens
+    /// stay available to draw them again.
+    pub(crate) fn drop_styled_rows(&mut self) {
+        self.styled = HashMap::new();
     }
 
     /// The code of the rows in `rows`, highlighted in `colors` once the
@@ -1128,6 +1139,7 @@ mod tests {
             lines,
         };
         let mut prepared = Prepared::capped("a.rs", &[hunk], usize::MAX);
+        assert!(prepared.sides[0].is_empty());
         cx.update(|cx| {
             let view = cx.new(|_| ()).entity_id();
             let drawn = prepared.segments(5000..5040, None, view, cx);
@@ -1139,6 +1151,12 @@ mod tests {
                 prepared.segments(start..start + 40, None, view, cx);
             }
             assert!(prepared.styled.len() <= STYLED_ROWS);
+            prepared.drop_styled_rows();
+            assert!(prepared.styled.is_empty());
+            assert_eq!(
+                &*prepared.segments(5000..5001, None, view, cx)[0][0].text,
+                "line 5000"
+            );
         });
         let Row::Line { range, .. } = prepared.rows[5000].clone() else {
             panic!("a gap");
