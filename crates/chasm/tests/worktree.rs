@@ -180,21 +180,12 @@ fn merge_fast_forwards_and_removes_the_worktree_and_its_branch_by_default() {
 #[test]
 fn merge_moves_a_base_checked_out_nowhere() {
     let chasm = Chasm::start("unchecked");
-    chasm.worktree("feat");
+    let path = chasm.worktree("feat");
     let tip = chasm.rev("feat");
     chasm.git(&chasm.repo, &["switch", "-q", "-c", "elsewhere"]);
     chasm.ok(&["worktree", "merge", "feat", "--keep"]);
     assert_eq!(chasm.rev("main"), tip);
     assert_ne!(chasm.rev("elsewhere"), tip);
-}
-
-#[test]
-fn merge_keep_leaves_the_worktree_and_branch() {
-    let chasm = Chasm::start("keep");
-    let path = chasm.worktree("feat");
-    let tip = chasm.rev("feat");
-    chasm.ok(&["worktree", "merge", "feat", "--keep"]);
-    assert_eq!(chasm.rev("main"), tip);
     assert!(path.exists());
     assert!(chasm.branch_exists("feat"));
 }

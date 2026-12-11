@@ -187,15 +187,37 @@ fn a_stop_escalates_and_ends_the_run_and_its_tasks_but_nothing_else() {
     let others = processes(&live, &b, &b_run);
     let (mut app, handle) = index(&live);
 
-    assert_eq!(stop(&live, &a, &run), Requested::Accepted);
-    let stopping = row(&mut app, handle, sa, "the stop shown", |s| s.stop.is_some());
-    let shown = stopping.stop.unwrap();
+    row(&mut app, handle, sa, "the agent idle", |r| {
+        r.status == SessionStatus::Idle {}
+    });
+
+    // A stop of a run other than the live one stops nothing.
+    let seq = RunSeq(run.parse().unwrap());
     assert_eq!(
-        (shown.run, shown.state),
-        (RunSeq(run.parse().unwrap()), StopState::Stopping {})
+        app.act(Action::StopAgent {
+            session: sa,
+            expected_run: Some(RunSeq(seq.0 + 1)),
+        }),
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    );
+    assert!(
+        pids.iter().all(|p| alive(*p)),
+        "a stop of another run ended it"
     );
 
     let started = Instant::now();
+    assert_eq!(
+        app.act(Action::StopAgent {
+            session: sa,
+            expected_run: Some(seq),
+        }),
+        ActResult::Done {
+            created: None,
+            draft_rev: None
+        }
+    );
     row(
         &mut app,
         handle,
@@ -208,7 +230,9 @@ fn a_stop_escalates_and_ends_the_run_and_its_tasks_but_nothing_else() {
         "SIGTERM was ignored until SIGKILL"
     );
     assert_eq!(end(&live, &a, &run), Some((None, Some(libc::SIGKILL))));
-    assert!(completed(&live, &a, &run));
+    wait_until("the stop to finish cleaning up", || {
+        completed(&live, &a, &run)
+    });
     for pid in pids {
         assert!(!alive(pid), "{pid} of the stopped run is left");
     }
@@ -224,6 +248,17 @@ fn a_stop_escalates_and_ends_the_run_and_its_tasks_but_nothing_else() {
         .unwrap();
     assert!(matches!(other.state, RunState::Attached { .. }));
 
+    // Nothing runs to stop now.
+    assert_eq!(
+        app.act(Action::StopAgent {
+            session: sa,
+            expected_run: None,
+        }),
+        ActResult::Rejected {
+            reason: Rejection::AlreadyResolved {}
+        }
+    );
+
     // Asking again changes nothing; an ended run's stop is no stop.
     assert_eq!(stop(&live, &a, &run), Requested::Again { completed: true });
     assert!(matches!(
@@ -233,6 +268,7 @@ fn a_stop_escalates_and_ends_the_run_and_its_tasks_but_nothing_else() {
         }),
         Response::Error(_)
     ));
+    assert!(!app.raised.contains(&sa), "the stop raised attention");
 }
 
 #[test]
@@ -246,7 +282,21 @@ fn a_stop_recorded_before_chasmd_died_is_made_by_the_next() {
     let c_pids = processes(&live, &c, &c_run);
 
     // B's stop was signaled, A's not yet, when chasmd dies.
+    let (mut app, handle) = index(&live);
     assert_eq!(stop(&live, &b, &b_run), Requested::Accepted);
+    let stopping = row(
+        &mut app,
+        handle,
+        b.parse().unwrap(),
+        "the stop shown",
+        |s| s.stop.is_some(),
+    );
+    let shown = stopping.stop.unwrap();
+    assert_eq!(
+        (shown.run, shown.state),
+        (RunSeq(b_run.parse().unwrap()), StopState::Stopping {})
+    );
+    drop(app);
     wait_until("SIGTERM to be sent", || term_sent(&live, &b, &b_run));
     live.kill9();
     live.env
@@ -292,69 +342,4 @@ fn a_stop_recorded_before_chasmd_died_is_made_by_the_next() {
             ended_quietly,
         );
     }
-}
-
-#[test]
-fn stopping_an_idle_agent_ends_its_run_and_nothing_else() {
-    let live = live();
-    let (a, run) = live.new_session();
-    let (b, b_run) = live.new_session();
-    let sa: SessionId = a.parse().unwrap();
-    live.sent(&a, INIT);
-    let pids = processes(&live, &a, &run);
-    let others = processes(&live, &b, &b_run);
-    let (mut app, handle) = index(&live);
-    row(&mut app, handle, sa, "the agent idle", |r| {
-        r.status == SessionStatus::Idle {}
-    });
-
-    // A stop of a run other than the live one stops nothing.
-    let seq = RunSeq(run.parse().unwrap());
-    assert_eq!(
-        app.act(Action::StopAgent {
-            session: sa,
-            expected_run: Some(RunSeq(seq.0 + 1)),
-        }),
-        ActResult::Rejected {
-            reason: Rejection::AlreadyResolved {}
-        }
-    );
-    assert!(
-        pids.iter().all(|p| alive(*p)),
-        "a stop of another run ended it"
-    );
-
-    assert_eq!(
-        app.act(Action::StopAgent {
-            session: sa,
-            expected_run: Some(seq),
-        }),
-        ActResult::Done {
-            created: None,
-            draft_rev: None
-        }
-    );
-    row(
-        &mut app,
-        handle,
-        sa,
-        "the run ended, quietly",
-        ended_quietly,
-    );
-    for pid in pids {
-        assert!(!alive(pid), "{pid} of the stopped run is left");
-    }
-    for pid in others {
-        assert!(alive(pid), "{pid} of another run ended");
-    }
-    // Nothing runs to stop now.
-    assert_eq!(
-        app.act(Action::StopAgent {
-            session: sa,
-            expected_run: None,
-        }),
-        ActResult::Rejected {
-            reason: Rejection::AlreadyResolved {}
-        }
-    );
 }

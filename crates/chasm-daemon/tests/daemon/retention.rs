@@ -155,7 +155,6 @@ fn unnamed_attachment_files_and_superseded_transcript_copies_go() {
         .unwrap();
     }
 
-    past_the_window();
     // Stored again, as a paste of the same bytes does.
     store(b"again");
     let pruned = prune(&live);

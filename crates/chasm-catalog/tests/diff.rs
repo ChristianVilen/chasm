@@ -55,25 +55,6 @@ fn diverged(sandbox: &Sandbox) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[test]
-fn linked_worktree_counts_commits_staged_unstaged_and_untracked_since_the_merge_base() {
-    let sandbox = Sandbox::new();
-    let (repo, feature) = diverged(&sandbox);
-    assert_eq!(stats(&sandbox.tools, &repo), [stat(0, 0, 0), stat(0, 0, 0)]);
-
-    write(&feature.join("b.txt"), "b1\nb2\n");
-    sandbox.git(&feature, &["add", "b.txt"]);
-    sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
-    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
-    sandbox.git(&feature, &["add", "a.txt"]);
-    write(&feature.join("a.txt"), "one\nTWO\nthree\nfour\n");
-    write(&feature.join("untracked.txt"), "u1\nu2\n");
-
-    // b.txt +2; a.txt +2 -1; untracked.txt +2. main's README commit is not
-    // in the diff.
-    assert_eq!(stats(&sandbox.tools, &repo)[1], stat(3, 6, 1));
-}
-
-#[test]
 fn main_checkout_counts_staged_unstaged_and_untracked_against_head() {
     let sandbox = Sandbox::new();
     let (repo, _) = diverged(&sandbox);
@@ -89,7 +70,9 @@ fn main_checkout_counts_staged_unstaged_and_untracked_against_head() {
 
     // new.txt +1; a.txt -1; dir/*glob +2. Ignored files and nested
     // repositories don't count.
-    assert_eq!(stats(&sandbox.tools, &repo)[0], stat(3, 3, 1));
+    let main = split(&sandbox.tools, &repo)[0].unwrap();
+    assert_eq!(main.branch, ds(3, 3, 1));
+    assert_eq!(main.branch, main.uncommitted);
     // Untracked files were added to a copy of the index, not the index.
     assert_eq!(
         sandbox.git(&repo, &["diff", "--cached", "--name-only"]),
@@ -283,45 +266,32 @@ fn committed_only_work_has_no_uncommitted_stat() {
 }
 
 #[test]
-fn uncommitted_only_work_equals_the_branch_stat() {
-    let sandbox = Sandbox::new();
-    let (repo, feature) = diverged(&sandbox);
-    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
-
-    let got = split(&sandbox.tools, &repo)[1].unwrap();
-    assert_eq!(got.uncommitted, ds(1, 1, 1));
-    assert_eq!(got.branch, got.uncommitted);
-    assert_eq!(got.commits, 0);
-}
-
-#[test]
 fn both_count_apart_and_the_branch_stat_holds_the_uncommitted_work() {
     let sandbox = Sandbox::new();
     let (repo, feature) = diverged(&sandbox);
+    let clean = WorktreeStat {
+        branch: ds(0, 0, 0),
+        uncommitted: ds(0, 0, 0),
+        commits: 0,
+    };
+    assert_eq!(split(&sandbox.tools, &repo), [Some(clean), Some(clean)]);
+
+    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
+    write(&feature.join("untracked.txt"), "u1\nu2\n");
+    let edits = split(&sandbox.tools, &repo)[1].unwrap();
+    assert_eq!(edits.uncommitted, ds(2, 3, 1));
+    assert_eq!(edits.branch, edits.uncommitted);
+    assert_eq!(edits.commits, 0);
+
     write(&feature.join("b.txt"), "b1\nb2\n");
     sandbox.git(&feature, &["add", "b.txt"]);
     sandbox.git(&feature, &["commit", "-q", "-m", "b"]);
-    write(&feature.join("a.txt"), "one\nTWO\nthree\n");
     sandbox.git(&feature, &["add", "a.txt"]);
     write(&feature.join("a.txt"), "one\nTWO\nthree\nfour\n");
 
     let got = split(&sandbox.tools, &repo)[1].unwrap();
-    // The commit adds b.txt (+2); the edit adds +2 -1 to a.txt.
-    assert_eq!(got.uncommitted, ds(1, 2, 1));
-    assert_eq!(got.branch, ds(2, 4, 1));
+    // The branch also includes the two committed lines in b.txt.
+    assert_eq!(got.uncommitted, ds(2, 4, 1));
+    assert_eq!(got.branch, ds(3, 6, 1));
     assert_eq!(got.commits, 1);
-}
-
-#[test]
-fn untracked_files_count_as_uncommitted() {
-    let sandbox = Sandbox::new();
-    let (repo, feature) = diverged(&sandbox);
-    write(&feature.join("new.txt"), "n1\nn2\nn3\n");
-
-    let got = split(&sandbox.tools, &repo)[1].unwrap();
-    assert_eq!(got.uncommitted, ds(1, 3, 0));
-    assert_eq!(got.commits, 0);
-    // The main checkout is its own base: both stats are its edits.
-    let main = split(&sandbox.tools, &repo)[0].unwrap();
-    assert_eq!(main.branch, main.uncommitted);
 }
