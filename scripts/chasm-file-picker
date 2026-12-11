@@ -17,7 +17,8 @@
 # Output is `@path ` per path for a composer, and for a terminal running an
 # agent that completes @-mentions; `@"path" ` when the path has characters
 # the mention parser would misread. Anywhere else it is shell-quoted paths.
-# Cancelling writes nothing.
+# Cancelling writes nothing, except that cancelling the file list of --zoxide
+# writes the directories chosen from zoxide's list.
 set -euo pipefail
 
 die() {
@@ -203,7 +204,11 @@ if [[ ${#search_dirs[@]} -eq 1 ]]; then
 else
   picked="$("$fd_cmd" "${fd_flags[@]}" "${search_dirs[@]}" | fzf_pick "$preview")"
 fi
-[[ -n "$picked" ]] || exit 0
+if [[ -z "$picked" ]]; then
+  # Cancelling the file list after choosing directories keeps the directories.
+  $use_zoxide && emit "${search_dirs[@]}"
+  exit 0
+fi
 
 selected=()
 while IFS= read -r line; do

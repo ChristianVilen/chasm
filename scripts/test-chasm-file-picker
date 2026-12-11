@@ -19,8 +19,20 @@ work="$(cd "$work" && pwd -P)"
 mkdir -p "$work/bin" "$work/repo/src" "$work/repo/docs"
 cat >"$work/bin/fzf" <<SHIM
 #!/usr/bin/env bash
+# Stage 2 of a two-stage pick is the second call, which answers \$PICK2.
+n=0
+[[ -f "$work/calls" ]] && n=\$(<"$work/calls")
+echo \$((n + 1)) >|"$work/calls"
+if ((n >= 1)) && [[ -n "\${PICK2+x}" ]]; then
+  exec "$real_fzf" --filter "\$PICK2"
+fi
 exec "$real_fzf" --filter "\$PICK"
 SHIM
+cat >"$work/bin/zoxide" <<ZSHIM
+#!/usr/bin/env bash
+printf '%s\\n' "$work/repo/docs" "$work/repo/src"
+ZSHIM
+chmod +x "$work/bin/zoxide"
 chmod +x "$work/bin/fzf"
 touch "$work/repo/src/main.rs" "$work/repo/docs/my notes.md" "$work/repo/docs/it's.md"
 git -C "$work/repo" init -q
@@ -31,6 +43,7 @@ check() {
   local name="$1" expected="$2" pick="$3" target="$4" fg="$5" got
   shift 5
   : >"$work/out"
+  rm -f "$work/calls"
   got="$(
     cd "$work/repo/docs"
     PATH="$work/bin:$PATH" PICK="$pick" CHASM_POPUP_OUTPUT="$work/out" \
@@ -56,6 +69,15 @@ check "no target gets quoted paths" "my\\ notes.md " "my notes" none ""
 check "git root makes paths repo-relative" "docs/my\\ notes.md " "my notes" terminal zsh --git-root
 check "a path argument gives absolute paths" "$(printf '%q' "$work/repo/src/main.rs") " "main" terminal zsh "$work/repo/src"
 check "cancel writes nothing" "" "zzzznomatch" terminal zsh
+
+dir="$work/repo/src"
+PICK2=main check "zoxide picks files by absolute path" "$(printf '%q' "$dir/main.rs") " "'/src" terminal zsh --zoxide
+check "cancelling the zoxide file list outputs the directory" "$(printf '%q' "$dir") " "'/src" terminal zsh --zoxide
+check "…as a mention" "@$dir " "'/src" terminal claude --zoxide
+check "cancelling the zoxide list writes nothing" "" "zzzznomatch" terminal zsh --zoxide
+check "--dir-only outputs the directory" "$(printf '%q' "$dir") " "'/src" terminal zsh --zoxide --dir-only
+check "cancelling a directory pick after zoxide outputs the directory" "$(printf '%q' "$dir") " "'/src" terminal zsh --zoxide -d
+check "cancelling -g writes nothing" "" "zzzznomatch" terminal zsh -g
 
 : >"$work/out"
 if env -u CHASM_POPUP_OUTPUT "$picker" 2>"$work/err"; then
