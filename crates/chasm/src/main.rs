@@ -54,7 +54,7 @@ enum Commands {
     Config(config::ConfigCmd),
     /// Print a guide for agents using chasm: by default the one on agents,
     /// history and terminals; `coordinator` for running work across agents,
-    /// `merge` for the steps that merge one's own branch
+    /// `merge` or `rebase` for working on the current branch
     Skill {
         #[arg(value_enum)]
         topic: Option<SkillTopic>,
@@ -65,6 +65,7 @@ enum Commands {
 enum SkillTopic {
     Coordinator,
     Merge,
+    Rebase,
 }
 
 #[derive(Subcommand)]
@@ -281,6 +282,7 @@ fn run() -> Result<ExitCode> {
                 None => chasm_core::skill::BODY,
                 Some(SkillTopic::Coordinator) => chasm_core::skill::COORDINATOR,
                 Some(SkillTopic::Merge) => chasm_core::skill::MERGE,
+                Some(SkillTopic::Rebase) => chasm_core::skill::REBASE,
             }
         );
         return Ok(ExitCode::SUCCESS);
@@ -1198,6 +1200,7 @@ mod tests {
             chasm_core::skill::BODY,
             chasm_core::skill::COORDINATOR,
             chasm_core::skill::MERGE,
+            chasm_core::skill::REBASE,
         ];
         let mut seen = 0;
         for guide in guides {

@@ -1008,7 +1008,9 @@ impl ChatView {
         let harness = self.harness();
         let skills = self
             .prompt_commands(cx)
-            .filter(|c| c.kind == chasm_model::CommandKind::Skill || **c == *completion::MERGE)
+            .filter(|c| {
+                c.kind == chasm_model::CommandKind::Skill || completion::CHASM_SKILLS.contains(c)
+            })
             .map(|c| c.invocation(harness))
             .collect();
         self.model.set_skills(skills);
@@ -2901,7 +2903,8 @@ pub(crate) mod tests {
                 "/side",
                 "/btw",
                 "Explore",
-                "/merge"
+                "/merge",
+                "/rebase"
             ]
         );
         // The shorter name the query starts first.

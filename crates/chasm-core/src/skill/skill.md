@@ -128,6 +128,9 @@ fast-forward only. A merge whose rebase conflicts changes nothing: rebase
 with `chasm worktree rebase`, resolve, then merge. In the Chasm composer,
 `/merge` asks the current agent to commit, rebase, check and merge its
 branch, then remove the worktree. Use `/merge --keep` to keep it open.
+`/rebase` updates the current branch onto its base and keeps the worktree
+open. Give it a target such as `/rebase main` or `/rebase origin/main`
+to rebase elsewhere. The agent stashes and restores local edits.
 
 ## Come back later
 

@@ -20,13 +20,27 @@ pub const LIMIT: usize = 50;
 /// The most entries of one directory listed.
 const LISTED: usize = 500;
 
-/// chasmd expands this command before the harness receives the prompt.
-pub(super) static MERGE: LazyLock<AgentCommand> = LazyLock::new(|| AgentCommand {
-    kind: CommandKind::Command,
-    name: "merge".into(),
-    description: Some("Commit, rebase, check and merge this worktree into its base".into()),
-    argument_hint: Some("[--keep]".into()),
-    source: Some(CommandSource::BuiltIn),
+/// Skills chasmd expands before the harness receives the prompt.
+pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 2]> = LazyLock::new(|| {
+    [
+        (
+            "merge",
+            "Commit, rebase, check and merge this worktree into its base",
+            "[--keep]",
+        ),
+        (
+            "rebase",
+            "Rebase this worktree onto its base or another branch",
+            "[target]",
+        ),
+    ]
+    .map(|(name, description, hint)| AgentCommand {
+        kind: CommandKind::Command,
+        name: name.into(),
+        description: Some(description.into()),
+        argument_hint: Some(hint.into()),
+        source: Some(CommandSource::BuiltIn),
+    })
 });
 
 /// The commands available in Chasm input. Pi can prefix skill names with
@@ -36,10 +50,13 @@ pub(super) fn prompt_commands(reported: &[AgentCommand]) -> impl Iterator<Item =
         .iter()
         .filter(|c| {
             let name = c.name.strip_prefix("skill:").unwrap_or(&c.name);
-            c.kind == CommandKind::Agent
-                || !matches!(name, "merge" | "workmux:merge" | "workmux-status:merge")
+            let name = name
+                .strip_prefix("workmux-status:")
+                .or_else(|| name.strip_prefix("workmux:"))
+                .unwrap_or(name);
+            c.kind == CommandKind::Agent || !CHASM_SKILLS.iter().any(|skill| skill.name == name)
         })
-        .chain(std::iter::once(&*MERGE))
+        .chain(CHASM_SKILLS.iter())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -660,23 +677,30 @@ mod tests {
     }
 
     #[test]
-    fn merge_has_one_chasm_invocation_on_every_harness() {
+    fn chasm_skills_have_one_invocation_on_every_harness() {
         let reported = [
             "merge",
             "skill:merge",
             "workmux-status:merge",
             "other:merge",
+            "rebase",
+            "skill:rebase",
+            "workmux-status:rebase",
+            "skill:workmux:rebase",
+            "other:rebase",
         ]
         .map(|name| AgentCommand {
             kind: CommandKind::Skill,
             name: name.into(),
-            ..MERGE.clone()
+            ..CHASM_SKILLS[0].clone()
         });
         for harness in Harness::ALL {
             let commands: Vec<_> = prompt_commands(&reported).collect();
-            assert_eq!(commands.len(), 2);
+            assert_eq!(commands.len(), 4);
             assert_eq!(commands[0].name, "other:merge");
-            assert_eq!(commands[1].invocation(harness), "/merge");
+            assert_eq!(commands[1].name, "other:rebase");
+            assert_eq!(commands[2].invocation(harness), "/merge");
+            assert_eq!(commands[3].invocation(harness), "/rebase");
         }
     }
 

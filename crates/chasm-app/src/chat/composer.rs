@@ -2640,7 +2640,7 @@ fn command_tag(command: &chasm_model::AgentCommand) -> (Option<String>, Option<g
 /// Where the footer says a command is from.
 fn command_source(command: &chasm_model::AgentCommand, harness: &str) -> String {
     use chasm_model::{CommandKind, CommandSource};
-    if command == &*completion::MERGE {
+    if completion::CHASM_SKILLS.contains(command) {
         return "Built into Chasm".into();
     }
     if command.kind == CommandKind::Agent {

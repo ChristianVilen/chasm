@@ -248,16 +248,30 @@ mod tests {
     }
 
     #[test]
-    fn merge_expands_only_as_the_leading_command() {
+    fn chasm_skills_expand_only_as_the_leading_command() {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
-        for text in ["/merge", "/merge --keep", "/merge\n-k"] {
+        for (text, guide) in [
+            ("/merge", crate::skill::MERGE),
+            ("/merge --keep", crate::skill::MERGE),
+            ("/merge\n-k", crate::skill::MERGE),
+            ("/rebase", crate::skill::REBASE),
+            ("/rebase origin/main", crate::skill::REBASE),
+        ] {
             let parts = content(&paths, text, &[]);
             assert!(
-                matches!(&parts[..], [PromptContent::Text(s)] if s.starts_with(crate::skill::MERGE) && s.ends_with(text))
+                matches!(&parts[..], [PromptContent::Text(s)] if s.starts_with(guide) && s.ends_with(text))
             );
         }
-        for text in ["/merge-base", "/merge/file", "explain /merge"] {
+        for text in [
+            "/merge-base",
+            "/merge/file",
+            "explain /merge",
+            "/rebase-i",
+            "/rebase/file",
+            "explain /rebase",
+            " /rebase",
+        ] {
             assert_eq!(
                 content(&paths, text, &[]),
                 [PromptContent::Text(text.into())]

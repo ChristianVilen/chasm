@@ -40,12 +40,15 @@ pub const COORDINATOR: &str = include_str!("skill_coordinator.md");
 /// The steps a worker follows to merge its own branch.
 pub const MERGE: &str = include_str!("skill_merge.md");
 
+/// The steps for rebasing the current worktree with its local edits.
+pub const REBASE: &str = include_str!("skill_rebase.md");
+
 /// Instructions chasm puts ahead of a typed skill invocation.
 pub fn prompt_prefix(text: &str) -> &'static str {
-    match text.strip_prefix("/merge") {
-        Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
-            concat!(include_str!("skill_merge.md"), "\nUser invocation: ")
-        }
+    let command = text.split(char::is_whitespace).next().unwrap_or_default();
+    match command {
+        "/merge" => concat!(include_str!("skill_merge.md"), "\nUser invocation: "),
+        "/rebase" => concat!(include_str!("skill_rebase.md"), "\nUser invocation: "),
         _ => "",
     }
 }
