@@ -84,7 +84,7 @@ fn run(global: &Sender<GlobalMsg>, rx: &Receiver<Poll>) {
             let msg = GlobalMsg::PlanUsage {
                 profile: profile.clone(),
                 harness: Harness::Claude,
-                usage,
+                usage: Some(usage),
             };
             if global.send(msg).is_err() {
                 return;
@@ -140,6 +140,7 @@ pub fn parse(body: &str) -> Option<Vec<PlanWindow>> {
                 .as_str()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
                 .map(|t| t.timestamp_millis()),
+            group: None,
         })
     })
     .collect();
@@ -217,11 +218,13 @@ mod tests {
                     span: PlanSpan::FiveHours,
                     used_pct: 23,
                     resets_at_ms: Some(1_796_990_400_500),
+                    group: None,
                 },
                 PlanWindow {
                     span: PlanSpan::SevenDays,
                     used_pct: 91,
                     resets_at_ms: Some(1_797_015_600_000),
+                    group: None,
                 },
             ]
         );

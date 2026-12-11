@@ -596,7 +596,7 @@ pub struct RateLimitInfo {
 }
 
 /// One usage window of the user's plan, as the provider reported it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanWindow {
     pub span: PlanSpan,
     /// The share of the window's allowance used, in whole percent; above
@@ -605,6 +605,10 @@ pub struct PlanWindow {
     /// When the window starts afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at_ms: Option<i64>,
+    /// The model group this window meters, when a provider splits quota
+    /// across groups (e.g. Antigravity's "Gemini Models").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// How long a plan usage window lasts.
@@ -627,7 +631,7 @@ impl PlanSpan {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanUsage {
     pub at_ms: i64,
-    /// Each window once, shortest first.
+    /// Each window once per group, shortest first within each group.
     pub windows: Vec<PlanWindow>,
 }
 

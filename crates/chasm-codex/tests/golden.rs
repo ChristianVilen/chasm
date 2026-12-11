@@ -357,6 +357,7 @@ fn each_scenario_shows_what_it_is_for() {
             span: chasm_model::PlanSpan::SevenDays,
             used_pct: 61,
             resets_at_ms: Some(1_796_887_910_000),
+            group: None,
         }]
     );
     assert_eq!(p.live.rate_limit_rejection, None);

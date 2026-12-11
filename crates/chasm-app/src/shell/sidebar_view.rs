@@ -848,6 +848,7 @@ pub(super) mod tests {
                             span: PlanSpan::FiveHours,
                             used_pct,
                             resets_at_ms: None,
+                            group: None,
                         }],
                     },
                 }],

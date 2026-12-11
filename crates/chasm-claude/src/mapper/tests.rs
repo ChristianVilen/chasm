@@ -1278,6 +1278,7 @@ fn rate_limit_events_report_the_plans_usage_windows() {
         span,
         used_pct,
         resets_at_ms: Some(resets_at_ms),
+        group: None,
     };
     // As Claude Code 2.1.325 reports it: both windows, the top level
     // naming the one nearest its limit.

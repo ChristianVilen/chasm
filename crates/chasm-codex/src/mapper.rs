@@ -1858,6 +1858,7 @@ fn rate_limit(report: &Value, plan: &mut Vec<PlanWindow>) -> Option<RateLimitInf
             span,
             used_pct: used.round().min(f64::from(u16::MAX)) as u16,
             resets_at_ms: w["resetsAt"].as_i64().and_then(|s| s.checked_mul(1000)),
+            group: None,
         };
         plan.retain(|w| w.span != span);
         plan.push(window);
@@ -2647,6 +2648,7 @@ mod tests {
             span,
             used_pct,
             resets_at_ms: Some(resets_at_ms),
+            group: None,
         };
         assert_eq!(limits[0].status, "allowed");
         assert_eq!(

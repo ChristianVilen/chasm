@@ -709,3 +709,103 @@ fn the_index_shows_codex_plan_usage_without_claude_usage() {
     });
     assert_eq!(claude_usage(&app, handle), None);
 }
+
+/// Antigravity's plan usage is polled from `agy -p /usage` when the active
+/// profile enables agy and has stored credentials, and hidden when switching
+/// to a profile with `agy: false`.
+#[test]
+fn the_index_shows_antigravity_plan_usage_for_profiles_with_agy_enabled() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(tmp.path()).unwrap();
+    let agy_bin = base.join("fake-agy-usage");
+    fs::write(
+        &agy_bin,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo 1.5.29; exit 0; fi\n\
+         printf '%s\\n' '{\"conversation_id\":\"\",\"status\":\"SUCCESS\",\"num_turns\":0,\"command\":{\"name\":\"usage\",\"data\":{\"groups\":[{\"name\":\"Gemini Models\",\"buckets\":[{\"id\":\"gemini-weekly\",\"window\":\"weekly\",\"remaining_fraction\":0.287,\"reset_time\":\"2099-12-12T22:28:34Z\"},{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.966,\"reset_time\":\"2099-12-11T17:18:29Z\"}]},{\"name\":\"Claude and GPT models\",\"buckets\":[{\"id\":\"3p-weekly\",\"window\":\"weekly\",\"remaining_fraction\":1},{\"id\":\"3p-5h\",\"window\":\"5h\",\"remaining_fraction\":1}]}]}}}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&agy_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let config = format!(
+        "terminal:\n  shell: /bin/sh\nprofiles:\n  \
+         personal:\n    default: true\n    roots: ['{b}/code']\n    claude_dir: '{b}/.claude-personal'\n  \
+         work:\n    roots: ['{b}/work']\n    claude_dir: '{b}/.claude-work'\n    agy: false\n",
+        b = base.display()
+    );
+    for dir in [".claude-personal", ".claude-work", "code", "work"] {
+        fs::create_dir_all(base.join(dir)).unwrap();
+    }
+    let agy_bin_str = Box::leak(agy_bin.display().to_string().into_boxed_str());
+    let mut live = Live::with_config(&[], &[(chasm_agy::launch::BIN_ENV, agy_bin_str)], &config);
+    // Write a token file in the test's isolated HOME and restart chasmd so
+    // the poller picks it up immediately.
+    let token = live
+        .env
+        .home
+        .path()
+        .join(".gemini/antigravity-cli/antigravity-oauth-token");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    fs::write(&token, "{}").unwrap();
+    live.kill9();
+    live.start();
+
+    let (mut app, handle) = index(&live);
+    let agy_windows = |app: &App| -> Option<Vec<(Option<String>, u16)>> {
+        let View::Index(rows) = &app.store.get(handle)?.view else {
+            return None;
+        };
+        let Some(Row::Daemon(daemon)) = rows.get(&Key::Daemon {}) else {
+            return None;
+        };
+        let usage = daemon.usage.iter().find(|u| u.harness == Harness::Agy)?;
+        Some(
+            usage
+                .usage
+                .windows
+                .iter()
+                .map(|w| (w.group.clone(), w.used_pct))
+                .collect(),
+        )
+    };
+    let expected = vec![
+        (Some("Gemini Models".to_owned()), 3),
+        (Some("Gemini Models".to_owned()), 71),
+        (Some("Claude and GPT models".to_owned()), 0),
+        (Some("Claude and GPT models".to_owned()), 0),
+    ];
+    app.wait("antigravity's usage", |app| {
+        agy_windows(app).as_ref() == Some(&expected)
+    });
+
+    // Switching to a profile with `agy: false` hides Antigravity's usage.
+    app.act(Action::SetActiveProfile {
+        profile: "work".into(),
+    });
+    app.wait("no antigravity usage when agy is off", |app| {
+        agy_windows(app).is_none()
+    });
+
+    // Switching back shows it again.
+    app.act(Action::SetActiveProfile {
+        profile: "personal".into(),
+    });
+    app.wait("antigravity's usage back", |app| {
+        agy_windows(app).as_ref() == Some(&expected)
+    });
+
+    // Editing config.yaml live to disable agy on the active profile clears
+    // Antigravity's usage without switching profiles or restarting chasmd.
+    let disabled_config = format!(
+        "terminal:\n  shell: /bin/sh\nprofiles:\n  \
+         personal:\n    default: true\n    roots: ['{b}/code']\n    claude_dir: '{b}/.claude-personal'\n    agy: false\n  \
+         work:\n    roots: ['{b}/work']\n    claude_dir: '{b}/.claude-work'\n    agy: false\n",
+        b = base.display()
+    );
+    live.env.write_config(&disabled_config);
+    app.wait("no antigravity usage after live config reload", |app| {
+        agy_windows(app).is_none()
+    });
+}

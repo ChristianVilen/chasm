@@ -1745,6 +1745,7 @@ fn plan_usage_is_the_latest_report_that_gave_it() {
         span,
         used_pct,
         resets_at_ms: Some(90_000),
+        group: None,
     };
     let report = |windows: Vec<PlanWindow>| CanonicalEvent::RateLimit {
         limit: RateLimitInfo {

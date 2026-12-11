@@ -1517,6 +1517,7 @@ fn plan_windows(info: &Value) -> Vec<PlanWindow> {
             span,
             used_pct: (used * 100.).round().min(f64::from(u16::MAX)) as u16,
             resets_at_ms: w["resetsAt"].as_i64().and_then(|s| s.checked_mul(1000)),
+            group: None,
         })
     };
     let spans = [

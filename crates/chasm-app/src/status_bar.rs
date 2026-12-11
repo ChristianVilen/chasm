@@ -112,12 +112,12 @@ pub struct Meter {
     pub harness: Harness,
     pub used_pct: u16,
     pub tone: Pace,
-    /// Every window that hasn't reset, shortest first.
+    /// Every window that hasn't reset, shortest first within each group.
     pub windows: Vec<PlanWindow>,
 }
 
 /// How a window's use compares with the time gone of it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pace {
     Within,
     /// More used than the share of the window gone when it was reported.
@@ -193,10 +193,16 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
         .filter_map(|u| {
             let windows: Vec<PlanWindow> = (u.usage.windows.iter())
                 .filter(|w| w.resets_at_ms.is_none_or(|r| r > now_ms))
-                .copied()
+                .cloned()
                 .collect();
-            // The fullest; the shorter of two as full.
-            let top = (windows.iter()).max_by_key(|w| (w.used_pct, std::cmp::Reverse(w.span)))?;
+            // The fullest; the shorter of two as full, then the faster pace.
+            let top = (windows.iter()).max_by_key(|w| {
+                (
+                    w.used_pct,
+                    std::cmp::Reverse(w.span),
+                    Pace::of(w, u.usage.at_ms),
+                )
+            })?;
             Some(Meter {
                 harness: u.harness,
                 used_pct: top.used_pct,
@@ -446,7 +452,9 @@ impl Render for UsageTip {
                 .rounded(style::radius::R1)
                 .bg(style::strong())
         };
-        div()
+        let grouped = self.windows.iter().any(|w| w.group.is_some());
+        let has_ticks = self.windows.iter().any(|w| w.resets_at_ms.is_some());
+        let tip = div()
             .w(style::r(290.))
             .flex()
             .flex_col()
@@ -466,9 +474,41 @@ impl Render for UsageTip {
                     .text_color(style::strong())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.name),
-            )
-            .children(self.windows.iter().map(|w| window_row(w, self.now, tick)))
-            .child(
+            );
+        let tip = if grouped {
+            let mut groups: Vec<(Option<&str>, Vec<&PlanWindow>)> = Vec::new();
+            for w in &self.windows {
+                let name = w.group.as_deref();
+                if let Some((_, list)) = groups.iter_mut().find(|(g, _)| *g == name) {
+                    list.push(w);
+                } else {
+                    groups.push((name, vec![w]));
+                }
+            }
+            tip.children(groups.into_iter().enumerate().map(|(ix, (name, list))| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S10)
+                    .when(ix > 0, |d| {
+                        d.pt(style::space::S10)
+                            .border_t_1()
+                            .border_color(style::border())
+                    })
+                    .children(name.map(|name| {
+                        div()
+                            .ty(style::ty::CAPTION)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(style::text2())
+                            .child(SharedString::from(name.to_owned()))
+                    }))
+                    .children(list.into_iter().map(|w| window_row(w, self.now, tick)))
+            }))
+        } else {
+            tip.children(self.windows.iter().map(|w| window_row(w, self.now, tick)))
+        };
+        tip.when(has_ticks, |d| {
+            d.child(
                 div()
                     .flex()
                     .items_center()
@@ -478,6 +518,7 @@ impl Render for UsageTip {
                     .child(tick().h(style::r(9.)))
                     .child("time passed in the window"),
             )
+        })
     }
 }
 
@@ -609,6 +650,7 @@ pub(crate) mod tests {
             span,
             used_pct,
             resets_at_ms: Some(resets_at_ms),
+            group: None,
         }
     }
 
@@ -800,7 +842,69 @@ pub(crate) mod tests {
             span: PlanSpan::FiveHours,
             used_pct: 40,
             resets_at_ms: None,
+            group: None,
         };
         assert_eq!(Pace::of(&unknown, now), Pace::Within);
+    }
+
+    #[test]
+    fn a_grouped_meter_picks_the_fullest_and_faster_paced_window_across_groups() {
+        let now = 200 * HOUR;
+        let grouped = |group: &str, span, used_pct, resets_at_ms| PlanWindow {
+            span,
+            used_pct,
+            resets_at_ms,
+            group: Some(group.to_owned()),
+        };
+        let agy = [HarnessUsage {
+            harness: Harness::Agy,
+            usage: PlanUsage {
+                at_ms: now,
+                windows: vec![
+                    grouped(
+                        "Gemini Models",
+                        PlanSpan::FiveHours,
+                        3,
+                        Some(now + 3 * HOUR),
+                    ),
+                    grouped(
+                        "Gemini Models",
+                        PlanSpan::SevenDays,
+                        71,
+                        Some(now + 32 * HOUR),
+                    ),
+                    grouped("Claude and GPT models", PlanSpan::FiveHours, 0, None),
+                    grouped("Claude and GPT models", PlanSpan::SevenDays, 0, None),
+                ],
+            },
+        }];
+        let shown = meters(&agy, now);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].harness, Harness::Agy);
+        assert_eq!((shown[0].used_pct, shown[0].tone), (71, Pace::Within));
+        assert_eq!(shown[0].windows.len(), 4);
+
+        // Two groups tied on percentage and span: the one ahead of pace wins.
+        let tie = [HarnessUsage {
+            harness: Harness::Agy,
+            usage: PlanUsage {
+                at_ms: now,
+                windows: vec![
+                    grouped(
+                        "Gemini Models",
+                        PlanSpan::SevenDays,
+                        50,
+                        Some(now + 120 * HOUR),
+                    ),
+                    grouped(
+                        "Claude and GPT models",
+                        PlanSpan::SevenDays,
+                        50,
+                        Some(now + 24 * HOUR),
+                    ),
+                ],
+            },
+        }];
+        assert_eq!(meters(&tie, now)[0].tone, Pace::Ahead);
     }
 }

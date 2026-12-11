@@ -182,11 +182,13 @@ pub enum GlobalMsg {
     CaughtUp(SessionId),
     /// A session couldn't be caught up: it is tried again later.
     CatchUpFailed(SessionId),
-    /// The poller read `harness`'s plan usage for the account of `profile`.
+    /// The poller read `harness`'s plan usage for the account of `profile`,
+    /// or `None` when the account is signed out and any cached reading should
+    /// be cleared.
     PlanUsage {
         profile: String,
         harness: Harness,
-        usage: chasm_model::PlanUsage,
+        usage: Option<chasm_model::PlanUsage>,
     },
     /// The daemon phase may have changed, or chasmd is gone.
     Phase,
@@ -470,6 +472,8 @@ struct Actor {
     attention: Attention,
     /// Reads Claude's plan usage from Anthropic.
     usage_poll: Sender<crate::claude_usage::Poll>,
+    /// Reads Antigravity's plan usage from `agy`.
+    agy_usage_poll: Sender<crate::agy_usage::Poll>,
     /// The newest usage the poller read, by profile and harness.
     polled: BTreeMap<(String, Harness), chasm_model::PlanUsage>,
 }
@@ -582,7 +586,8 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         generations: HashMap::new(),
         listed: HashMap::new(),
         attention: Attention::default(),
-        usage_poll: crate::claude_usage::spawn(global),
+        usage_poll: crate::claude_usage::spawn(global.clone()),
+        agy_usage_poll: crate::agy_usage::spawn(global),
         polled: BTreeMap::new(),
     };
     actor.index.phase = Some(actor.phase());
@@ -692,14 +697,34 @@ impl Actor {
         }
     }
 
-    /// Has the poller read the usage of the active profile's Claude
-    /// account.
-    fn point_usage_poll(&self) {
+    /// Has the pollers read the usage of the active profile's accounts.
+    fn point_usage_poll(&mut self) {
         let id = self.published.profile.clone();
         let config = self.setup.settings.config();
         if let Ok(profile) = crate::profile::Profile::resolve(&config, &id) {
             let claude_dir = profile.claude_dir();
-            let _ = (self.usage_poll).send(crate::claude_usage::Poll::Profile { id, claude_dir });
+            let _ = (self.usage_poll).send(crate::claude_usage::Poll::Profile {
+                id: id.clone(),
+                claude_dir,
+            });
+            let agy_env = profile
+                .unavailable(Harness::Agy)
+                .is_none()
+                .then(|| {
+                    crate::launch::child_env(
+                        &profile,
+                        None,
+                        std::env::vars_os(),
+                        crate::harness::agy::inherits,
+                    )
+                    .ok()
+                })
+                .flatten();
+            if agy_env.is_none() && self.polled.remove(&(id.clone(), Harness::Agy)).is_some() {
+                self.update_usage();
+            }
+            let _ =
+                (self.agy_usage_poll).send(crate::agy_usage::Poll::Profile { id, env: agy_env });
         }
     }
 
@@ -996,12 +1021,19 @@ impl Actor {
                             return;
                         }
                         let usage = entry.facts.plan_usage != facts.plan_usage;
+                        let agy_turn_ended = entry.harness == Harness::Agy
+                            && entry.facts.turn_since_ms.is_some()
+                            && facts.turn_since_ms.is_none();
                         entry.facts = facts;
                         if usage {
                             // A turn reported: Claude's own figure has
                             // likely moved too.
                             let _ = self.usage_poll.send(crate::claude_usage::Poll::Now);
                             self.update_usage();
+                        }
+                        if agy_turn_ended {
+                            // An agy turn ended: its quota has likely moved.
+                            let _ = self.agy_usage_poll.send(crate::agy_usage::Poll::Now);
                         }
                     }
                     None => {
@@ -1070,6 +1102,19 @@ impl Actor {
                 harness,
                 usage,
             } => {
+                let Some(usage) = usage else {
+                    if self.polled.remove(&(profile, harness)).is_some() {
+                        self.update_usage();
+                    }
+                    return;
+                };
+                let config = self.setup.settings.config();
+                if harness == Harness::Agy
+                    && crate::profile::Profile::resolve(&config, &profile)
+                        .is_ok_and(|p| p.unavailable(Harness::Agy).is_some())
+                {
+                    return;
+                }
                 self.polled.insert((profile, harness), usage);
                 self.update_usage();
             }
@@ -1849,6 +1894,8 @@ impl Actor {
             .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));
         // The attention edges its rows queued.
         self.push(Vec::new());
+        // Profile settings (claude_dir, agy, env) may have changed.
+        self.point_usage_poll();
     }
 
     fn push_daemon(&mut self) {

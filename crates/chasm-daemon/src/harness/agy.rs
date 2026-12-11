@@ -456,7 +456,7 @@ fn intent(step: &str, run: &RunCtx<'_>) -> String {
 }
 
 /// `agy`: [`chasm_agy::launch::BIN_ENV`], else the first on `env`'s `PATH`.
-fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
+pub(crate) fn bin(env: &BTreeMap<String, String>) -> Result<String, String> {
     find_bin(
         chasm_agy::launch::DEFAULT_BIN,
         std::env::var_os(chasm_agy::launch::BIN_ENV).as_deref(),
