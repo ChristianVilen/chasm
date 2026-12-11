@@ -1073,6 +1073,11 @@ impl Shell {
         let option_as_meta = chasm_terminal_view::OptionAsMeta(
             view.config.as_ref().is_some_and(|c| c.option_as_meta),
         );
+        let padding_color = chasm_terminal_view::PaddingColor(
+            (view.config.as_ref())
+                .map(|c| c.padding_color)
+                .unwrap_or_default(),
+        );
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
         let outside_processes = (view.config.as_ref())
             .map(|c| c.outside_processes)
@@ -1178,6 +1183,13 @@ impl Shell {
         }
         if cx.try_global::<chasm_terminal_view::OptionAsMeta>() != Some(&option_as_meta) {
             cx.set_global(option_as_meta);
+        }
+        if cx.try_global::<chasm_terminal_view::PaddingColor>() != Some(&padding_color) {
+            cx.set_global(padding_color);
+            // Panes are cached views: repaint them in the new colours.
+            for mounted in self.terminals.values() {
+                mounted.pane.update(cx, |_, cx| cx.notify());
+            }
         }
         cx.set_global(idle_stop);
         if outside_processes != self.outside_processes {
@@ -2541,6 +2553,7 @@ impl Shell {
         let pane = cx.new(|cx| {
             let mut pane = TerminalPane::open(paths, id, run, window, cx);
             pane.set_theme(theme(), cx);
+            pane.set_padding(terminal_padding(), cx);
             // A split pane's own line says it ended, and how to go on.
             if !popup {
                 pane.hide_exit_notice();
@@ -3149,6 +3162,17 @@ impl Shell {
                     })),
             )
             .children(self.recent_sessions(&worktree.project, cx))
+    }
+}
+
+/// The least space round a terminal's grid, which its pane paints in the
+/// terminal's colours. `command_popup::card_chrome` counts it.
+fn terminal_padding() -> gpui::Edges<gpui::Rems> {
+    gpui::Edges {
+        top: style::r(8.),
+        right: style::r(12.),
+        bottom: style::r(10.),
+        left: style::r(12.),
     }
 }
 

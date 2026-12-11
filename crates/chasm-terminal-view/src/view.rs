@@ -7,10 +7,10 @@ use std::sync::Arc;
 use chasm_client::terminal::{Damage, FindMatch, HistoryPage, Status, Updates, Viewer};
 use chasm_shim_protocol::{DefaultColors, Frame, InputEvent, OutOfSync, Rgb, Row, RowShift, Screen};
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, Font, FontFallbacks,
-    FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, LineLayout,
-    ParentElement, Pixels, Point, Render, ShapedGlyph, ShapedRun, SharedString, Styled, TextRun,
-    Window, WindowTextSystem, div, point, px,
+    App, Bounds, ClipboardItem, Context, Edges, EventEmitter, FocusHandle, Focusable, Font,
+    FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    LineLayout, ParentElement, Pixels, Point, Rems, Render, ShapedGlyph, ShapedRun, SharedString,
+    Styled, TextRun, Window, WindowTextSystem, div, point, px,
 };
 
 use crate::element::{TerminalElement, font_metrics};
@@ -133,6 +133,9 @@ pub struct TerminalView {
     pub(crate) screen: Option<Screen>,
     theme: TerminalTheme,
     font: TerminalFont,
+    /// Space round the grid, painted by the view: see
+    /// [`CellGeometry::padded`].
+    padding: Edges<Rems>,
     focus_handle: FocusHandle,
     pub(crate) grid: Grid<Shaped>,
     /// The font `grid`'s shapes were made with.
@@ -183,6 +186,7 @@ impl TerminalView {
             screen: None,
             theme: TerminalTheme::default(),
             font: TerminalFont::default(),
+            padding: Edges::default(),
             focus_handle: cx.focus_handle(),
             grid: Grid::default(),
             shaped_with: None,
@@ -541,11 +545,28 @@ impl TerminalView {
         }
     }
 
+    /// Sets the least space round the grid; the cells' leftover space is
+    /// shared between opposite edges on top of it.
+    pub fn set_padding(&mut self, padding: Edges<Rems>, cx: &mut Context<Self>) {
+        if self.padding != padding {
+            self.padding = padding;
+            cx.notify();
+        }
+    }
+
     /// Measures the grid for `bounds` and prepares the rows that changed.
     pub(crate) fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window) -> CellGeometry {
-        let geometry = CellGeometry::new(
+        let rem = window.rem_size();
+        let padding = &self.padding;
+        let geometry = CellGeometry::padded(
             font_metrics(&self.font, window),
             bounds,
+            Edges {
+                top: padding.top.to_pixels(rem),
+                right: padding.right.to_pixels(rem),
+                bottom: padding.bottom.to_pixels(rem),
+                left: padding.left.to_pixels(rem),
+            },
             window.scale_factor(),
         );
         self.geometry = Some(geometry);

@@ -960,9 +960,7 @@ impl Shell {
                     div()
                         .flex_1()
                         .min_h_0()
-                        .px(style::r(12.))
-                        .pt(style::r(8.))
-                        .pb(style::r(10.))
+                        // The pane paints its own padding: see `terminal_padding`.
                         // A cached view: output in another pane doesn't repaint this one.
                         .child(self.pane_replay.child(mounted.pane.clone()))
                         // Other panes' screens recede while there are some.

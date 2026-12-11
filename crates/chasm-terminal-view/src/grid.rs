@@ -67,6 +67,8 @@ pub struct PreparedRow<S> {
     source: Row,
     /// Cells whose background isn't the theme's, merged left to right.
     pub backgrounds: Vec<Span>,
+    /// A cell holds a powerline glyph, drawn to fit its cell exactly.
+    pub powerline: bool,
     /// In column order.
     pub glyphs: Vec<Glyph<S>>,
     pub underlines: Vec<(UnderlineKind, Span)>,
@@ -286,6 +288,7 @@ fn prepare<S>(
         line,
         source: row.clone(),
         backgrounds: Vec::new(),
+        powerline: false,
         glyphs: Vec::new(),
         underlines: Vec::new(),
         strikes: Vec::new(),
@@ -311,6 +314,7 @@ fn prepare<S>(
         }
         let fg = hsla(fg);
         let text = cell.text.as_str();
+        out.powerline |= text.chars().next().is_some_and(is_powerline);
         if cell.width != Width::Spacer && !text.trim().is_empty() {
             let wide = cell.width == Width::Wide
                 && col + 1 < cols
@@ -354,6 +358,12 @@ fn prepare<S>(
         }
     }
     out
+}
+
+/// Whether `c` is one of the powerline glyphs Ghostty won't extend a row's
+/// background past.
+fn is_powerline(c: char) -> bool {
+    matches!(u32::from(c), 0xE0B0..=0xE0C8 | 0xE0CA | 0xE0CC..=0xE0D2 | 0xE0D4)
 }
 
 /// The foreground and background `cell` is painted with.

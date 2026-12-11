@@ -3,8 +3,13 @@
 //! Cell pitch and the grid origin are whole device pixels, so every cell
 //! edge, background, decoration and cursor lands on a device pixel at any
 //! display scale, and column `n` starts at the same pixel in every row.
+//!
+//! The grid may be inset from its bounds by padding. Whole cells fill
+//! the space inside the padding, and what's left over is shared between
+//! opposite edges, like Ghostty's `window-padding-balance`, so the
+//! padding is as even as the cells allow.
 
-use gpui::{Bounds, Pixels, Point, Size, point, px, size};
+use gpui::{Bounds, Edges, Pixels, Point, Size, point, px, size};
 
 /// Font measurements in logical pixels, before snapping to a display.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,9 +28,10 @@ pub struct FontMetrics {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CellGeometry {
     pub scale_factor: f32,
-    /// The area the grid is laid out in.
+    /// The area the grid and its padding are laid out in.
     pub bounds: Bounds<Pixels>,
-    /// Whole cells that fit in `bounds`: `(cols, rows)`, at least one each.
+    /// Whole cells that fit in `bounds` inside the padding: `(cols, rows)`,
+    /// at least one each.
     pub fit: (u16, u16),
     origin_dp: (f32, f32),
     cell_dp: (f32, f32),
@@ -37,6 +43,17 @@ pub struct CellGeometry {
 
 impl CellGeometry {
     pub fn new(metrics: FontMetrics, bounds: Bounds<Pixels>, scale_factor: f32) -> Self {
+        Self::padded(metrics, bounds, Edges::default(), scale_factor)
+    }
+
+    /// The grid inside `padding` of `bounds`, with the space whole cells
+    /// leave split between the left and right, and the top and bottom.
+    pub fn padded(
+        metrics: FontMetrics,
+        bounds: Bounds<Pixels>,
+        padding: Edges<Pixels>,
+        scale_factor: f32,
+    ) -> Self {
         let s = scale_factor;
         let dp = |v: Pixels| (f32::from(v) * s).round();
         let cell_w = dp(metrics.advance).max(1.);
@@ -49,17 +66,28 @@ impl CellGeometry {
             .max(baseline)
             .min(cell_h - 3. * stroke);
         let strike = (baseline - (dp(metrics.cap_height) * 0.5).round()).max(0.);
-        let fit = |len: Pixels, cell: f32| {
-            ((f32::from(len) * s / cell).floor() as u32).clamp(1, u32::from(u16::MAX)) as u16
+        let fit = |len: f32, cell: f32| {
+            ((len / cell).floor() as u32).clamp(1, u32::from(u16::MAX)) as u16
+        };
+        // The space inside the padding, in device pixels.
+        let inner = |len: Pixels, before: Pixels, after: Pixels| {
+            (f32::from(len - before - after) * s).max(0.)
+        };
+        let inner_w = inner(bounds.size.width, padding.left, padding.right);
+        let inner_h = inner(bounds.size.height, padding.top, padding.bottom);
+        let fit = (fit(inner_w, cell_w), fit(inner_h, cell_h));
+        // Half of what whole cells leave goes before them.
+        let lead = |inner: f32, cells: u16, cell: f32| {
+            ((inner - f32::from(cells) * cell).max(0.) / 2.).floor()
         };
         Self {
             scale_factor: s,
             bounds,
-            fit: (
-                fit(bounds.size.width, cell_w),
-                fit(bounds.size.height, cell_h),
+            fit,
+            origin_dp: (
+                dp(bounds.origin.x + padding.left) + lead(inner_w, fit.0, cell_w),
+                dp(bounds.origin.y + padding.top) + lead(inner_h, fit.1, cell_h),
             ),
-            origin_dp: (dp(bounds.origin.x), dp(bounds.origin.y)),
             cell_dp: (cell_w, cell_h),
             baseline_dp: baseline,
             underline_dp: underline,
@@ -196,6 +224,38 @@ mod tests {
             let (cols, rows) = g.fit;
             assert!(g.col_x(usize::from(cols)) <= bounds.right() + px(1.));
             assert!(g.row_y(usize::from(rows)) <= bounds.bottom() + px(1.));
+        }
+    }
+
+    #[test]
+    fn padding_shares_what_whole_cells_leave() {
+        let bounds = Bounds::new(point(px(10.), px(40.)), size(px(800.), px(500.)));
+        let padding = Edges {
+            top: px(8.),
+            right: px(12.),
+            bottom: px(10.),
+            left: px(12.),
+        };
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            let g = CellGeometry::padded(metrics(), bounds, padding, scale);
+            let cell = g.cell_size();
+            let (cols, rows) = (usize::from(g.fit.0), usize::from(g.fit.1));
+            let left = g.col_x(0) - bounds.left();
+            let right = bounds.right() - g.col_x(cols);
+            let top = g.row_y(0) - bounds.top();
+            let bottom = bounds.bottom() - g.row_y(rows);
+            // At least the padding, and no room for another cell.
+            assert!(left >= padding.left - px(1.) && right >= padding.right - px(1.));
+            assert!(top >= padding.top - px(1.) && bottom >= padding.bottom - px(1.));
+            assert!(right - padding.right < cell.width + px(1.));
+            assert!(bottom - padding.bottom < cell.height + px(1.));
+            // The leftover is split: each side's extra is within a device
+            // pixel of the other's.
+            let pixel = px(1. / scale + 1e-3);
+            assert!(((left - padding.left) - (right - padding.right)).abs() <= pixel * 2.);
+            assert!(((top - padding.top) - (bottom - padding.bottom)).abs() <= pixel * 2.);
+            assert_eq!(g.cell_at(g.cell_origin(0, 0)), Some((0, 0)));
+            assert_eq!(g.cell_at(bounds.origin), None);
         }
     }
 }

@@ -137,12 +137,49 @@ pub struct Terminal {
     /// program as Meta (Esc-prefixed) instead of composing characters.
     /// Default false.
     pub option_as_meta: bool,
+    /// `terminal.padding_color`: what colours the space round a
+    /// terminal's grid. Default `extend`.
+    pub padding_color: PaddingColor,
     pub font: TerminalFont,
     /// `terminal.remain_on_exit`: a terminal whose process exits by itself
     /// keeps its pane, showing how it ended, with ↵ to open a new shell
     /// there. Default `false`: its pane closes, and its tab with its last
     /// pane.
     pub remain_on_exit: bool,
+}
+
+/// The values of `terminal.padding_color`, Ghostty's
+/// `window-padding-color`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PaddingColor {
+    /// `background`: the terminal's background, the program's own if it
+    /// set one (OSC 11).
+    Background,
+    /// `extend`: each edge's padding takes the background of the cells
+    /// beside it, so a full-screen program's colours reach the pane's
+    /// edges. The space above the first row or below the last takes
+    /// that row's background only when the whole row has one background
+    /// that isn't the terminal's and no powerline glyph, so prompts and
+    /// status lines don't spread into it; otherwise it takes the
+    /// terminal's background.
+    #[default]
+    Extend,
+    /// `extend-always`: like `extend`, without the exceptions.
+    ExtendAlways,
+}
+
+impl PaddingColor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Extend => "extend",
+            Self::ExtendAlways => "extend-always",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// The font terminals are drawn in, which open terminals take up at once.
@@ -469,6 +506,7 @@ impl Default for Config {
                 scrollback: None,
                 cursor_blink: false,
                 option_as_meta: false,
+                padding_color: PaddingColor::default(),
                 font: TerminalFont::default(),
                 remain_on_exit: false,
             },
@@ -787,6 +825,25 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.terminal.option_as_meta.to_string()),
+        default: "",
+    },
+    Key {
+        path: "terminal.padding_color",
+        set: |c, n, _| {
+            let text = scalar(n, "background, extend or extend-always")?;
+            c.terminal.padding_color = match text.trim() {
+                "background" => PaddingColor::Background,
+                "extend" => PaddingColor::Extend,
+                "extend-always" => PaddingColor::ExtendAlways,
+                _ => {
+                    return Err(format!(
+                        "expected background, extend or extend-always, not {text:?}"
+                    ));
+                }
+            };
+            Ok(())
+        },
+        get: |c| Some(c.terminal.padding_color.as_str().to_owned()),
         default: "",
     },
     Key {

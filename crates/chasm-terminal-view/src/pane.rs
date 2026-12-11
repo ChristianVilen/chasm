@@ -85,6 +85,13 @@ pub struct CursorBlink(pub bool);
 
 impl gpui::Global for CursorBlink {}
 
+/// What colours the padding round every pane's grid; `extend` without
+/// this global.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PaddingColor(pub chasm_config::PaddingColor);
+
+impl gpui::Global for PaddingColor {}
+
 /// Whether Option chords reach every pane's program as Alt (Meta); when
 /// set, it takes precedence over [`TerminalPane::set_option_as_meta`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -458,6 +465,12 @@ impl TerminalPane {
         if self.shown && self.view.read(cx).reporting().is_some() {
             cx.notify();
         }
+    }
+
+    /// Sets the least space round the grid, which the pane paints.
+    pub fn set_padding(&mut self, padding: gpui::Edges<gpui::Rems>, cx: &mut Context<Self>) {
+        self.view
+            .update(cx, |view, cx| view.set_padding(padding, cx));
     }
 
     /// Whether Option chords reach the program as Alt (Meta) instead of

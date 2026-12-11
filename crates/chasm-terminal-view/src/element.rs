@@ -3,10 +3,10 @@
 //! Modelled on Zed's `terminal_element.rs`, but every grapheme is shaped on
 //! its own and painted at its cell's origin, so fallback fonts, wide cells
 //! and combining marks can't move later columns. Layers, bottom to top:
-//! the theme background, cell backgrounds, a block cursor, glyphs,
-//! underlines and strikethroughs, then the other cursor shapes. Glyphs a
-//! fallback font draws, emoji, private-use icons and glyphs wider than
-//! their cells are clipped to their cells.
+//! the theme background, the padding's colours, cell backgrounds, a block
+//! cursor, glyphs, underlines and strikethroughs, then the other cursor
+//! shapes. Glyphs a fallback font draws, emoji, private-use icons and
+//! glyphs wider than their cells are clipped to their cells.
 
 use chasm_shim_protocol::{CursorShape, Width};
 use gpui::{
@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use crate::geometry::{CellGeometry, FontMetrics};
 use crate::grid::{Span, UnderlineKind, cell_colors};
+use crate::padding::{self, PaddingFill};
 use crate::pointer;
 use crate::theme::hsla;
 use crate::trace;
@@ -177,9 +178,15 @@ impl Element for TerminalElement {
         let found = view.found_cells(rows);
         let selection = hsla(theme.selection);
         let palette = chasm_ui::theme::Palette::dark();
+        let mode = cx
+            .try_global::<crate::PaddingColor>()
+            .map_or_else(Default::default, |p| p.0);
+        let prepared_rows = view.grid.rows();
+        let padding = padding::fill(mode, &prepared_rows[..rows.min(prepared_rows.len())], cols);
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, hsla(theme.background)));
+            paint_padding(window, &g, bounds, &padding, cols);
             let prepared = view.grid.rows().iter().take(rows).enumerate();
             for (r, row) in prepared.clone() {
                 for span in &row.backgrounds {
@@ -387,6 +394,67 @@ fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<Painted
         color: hsla(color),
         text: hsla(text),
     })
+}
+
+/// Paints `padding` round the `cols` columns of `g`'s grid, out to
+/// `bounds`. Above and below the rows, the edge rows' spans reach the
+/// corners; beside them, each row's edge cells do.
+fn paint_padding(
+    window: &mut Window,
+    g: &CellGeometry,
+    bounds: Bounds<Pixels>,
+    padding: &PaddingFill,
+    cols: usize,
+) {
+    let x = |col: usize| match col {
+        0 => bounds.left(),
+        c if c >= cols => bounds.right(),
+        c => g.col_x(c),
+    };
+    let rows = padding.sides.len();
+    let bands = [
+        (&padding.top, bounds.top(), g.row_y(0)),
+        (&padding.bottom, g.row_y(rows), bounds.bottom()),
+    ];
+    for (spans, top, bottom) in bands {
+        if bottom <= top {
+            continue;
+        }
+        for span in spans {
+            let band = Bounds::from_corners(
+                point(x(span.col), top),
+                point(x(span.col + span.cols), bottom),
+            );
+            window.paint_quad(fill(band, span.color));
+        }
+    }
+    let sides = [
+        (bounds.left(), g.col_x(0), false),
+        (g.col_x(cols), bounds.right(), true),
+    ];
+    for (left, right, last) in sides {
+        if right <= left {
+            continue;
+        }
+        let color = |r: usize| {
+            let (first, end) = padding.sides[r];
+            if last { end } else { first }
+        };
+        // Rows beside each other in one colour are one quad.
+        let mut r = 0;
+        while r < rows {
+            let start = r;
+            let c = color(r);
+            while r < rows && color(r) == c {
+                r += 1;
+            }
+            if let Some(c) = c {
+                let side =
+                    Bounds::from_corners(point(left, g.row_y(start)), point(right, g.row_y(r)));
+                window.paint_quad(fill(side, c));
+            }
+        }
+    }
 }
 
 fn paint_underline(

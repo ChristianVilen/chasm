@@ -912,6 +912,7 @@ pub(super) mod tests {
                     text_size,
                     cursor_blink: false,
                     option_as_meta: false,
+                    padding_color: Default::default(),
                     terminal_font: Default::default(),
                     interaction: Default::default(),
                     idle_stop_secs: None,

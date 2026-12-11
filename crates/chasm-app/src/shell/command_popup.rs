@@ -87,7 +87,8 @@ pub(super) fn cell(window: &gpui::Window, cx: &gpui::App) -> (f32, f32) {
 }
 
 /// What a command popup's card adds to its terminal's size, `(width,
-/// height)`: its border, the header, and the padding round the view. The
+/// height)`: its border, the header, and the padding round the grid
+/// (`terminal_padding`). The
 /// terminal gets exactly the cells the popup asked for, so the command
 /// starts at the size it keeps. A fraction of a pixel more keeps rounding
 /// from losing a cell.

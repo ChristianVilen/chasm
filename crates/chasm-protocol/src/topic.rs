@@ -125,6 +125,10 @@ pub struct AppConfig {
     /// program as Meta (Esc-prefixed).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub option_as_meta: bool,
+    /// `terminal.padding_color`, what colours the space round a
+    /// terminal's grid.
+    #[serde(default, skip_serializing_if = "chasm_config::PaddingColor::is_default")]
+    pub padding_color: chasm_config::PaddingColor,
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_config::TerminalFont,

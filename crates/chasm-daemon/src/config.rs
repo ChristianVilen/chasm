@@ -117,6 +117,7 @@ impl Settings {
             text_size: current.config.ui.text_size,
             cursor_blink: current.config.terminal.cursor_blink,
             option_as_meta: current.config.terminal.option_as_meta,
+            padding_color: current.config.terminal.padding_color,
             terminal_font: current.config.terminal.font.clone(),
             interaction: Box::new(chasm_protocol::Interaction {
                 keys: current.config.keys.clone(),
