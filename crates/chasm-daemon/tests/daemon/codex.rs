@@ -358,6 +358,78 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
     assert_eq!(ended.len(), 1);
 }
 
+#[test]
+fn late_items_keep_the_interrupted_turn_while_the_next_prompt_runs() {
+    let live =
+        Live::codex(&[include_str!("../../../chasm-codex/scenarios/stop-late.ndjson").into()]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    let state = || live.live_state(&session_id);
+    let timeline = || live.timeline(&session_id);
+    let completed_check = |item: &Item| {
+        matches!(&item.body, ItemBody::ToolCall { result: Some(result), .. }
+            if result.preview == "cleanup finished" && result.exit_code == Some(1))
+    };
+
+    send(&mut app, session, "Run the checks");
+    wait_until("the first turn and its tool", || {
+        state().native_turn.as_deref() == Some("turn-a")
+            && timeline()
+                .iter()
+                .any(|(_, item)| matches!(item.body, ItemBody::ToolCall { result: None, .. }))
+    });
+    let turn = state().last_turn.unwrap();
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let interrupted = timeline();
+    let (check_seq, check) = interrupted
+        .iter()
+        .find(|(_, item)| {
+            matches!(&item.body, ItemBody::ToolCall { result: Some(result), .. }
+            if result.outcome == ToolOutcome::Interrupted)
+        })
+        .unwrap();
+    assert_eq!(check.turn, Some(turn));
+
+    fs::write(live.codex_dir().join("late-command"), "").unwrap();
+    wait_until("the late command result in the transcript", || {
+        timeline().iter().any(|(_, item)| completed_check(item))
+    });
+    assert_eq!(state().turn, TurnState::Idle {});
+    assert_eq!(state().last_turn, Some(turn));
+    assert!(timeline().iter().any(|(seq, item)| {
+        seq == check_seq && item.id == check.id && item.turn == Some(turn) && completed_check(item)
+    }));
+
+    send(&mut app, session, "Try again");
+    wait_until("the previous turn's late reply in the transcript", || {
+        timeline().iter().any(|(_, item)| {
+            item.turn == Some(turn)
+                && matches!(&item.body, ItemBody::AssistantText { text, .. } if text == "Checking stopped")
+        })
+    });
+    assert_eq!(state().native_turn.as_deref(), Some("turn-b"));
+    assert!(matches!(state().turn, TurnState::Running { turn, .. } if turn.n == 2));
+    fs::write(live.codex_dir().join("finish-followup"), "").unwrap();
+    wait_turn(&live, &session_id, RunSeq(1), 2);
+    assert_eq!(texts(&timeline()).last().unwrap().1, "Follow-up finished");
+    assert_eq!(
+        timeline()
+            .iter()
+            .filter(|(_, item)| {
+                matches!(
+                    item.body,
+                    ItemBody::Notice {
+                        notice: chasm_model::Notice::Interrupted {}
+                    }
+                )
+            })
+            .count(),
+        1
+    );
+}
+
 /// The user's goal goes to Codex as theirs: a goal set on the idle thread
 /// has Codex start turns of its own until it is complete, a new objective
 /// replaces it, stopping its turn pauses it, and clearing it leaves none.

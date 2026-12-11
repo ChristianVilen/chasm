@@ -1,0 +1,30 @@
+{"dir":"in","msg":{"id":"init","method":"initialize"}}
+{"dir":"out","msg":{"id":"init","result":{}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"id":"skills","method":"skills/extraRoots/set"}}
+{"dir":"out","msg":{"id":"skills","result":{}}}
+{"dir":"in","msg":{"id":"models","method":"model/list"}}
+{"dir":"out","msg":{"id":"models","result":{"data":[{"model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","isDefault":true}]}}}
+{"dir":"in","msg":{"id":"config","method":"config/read"}}
+{"dir":"out","msg":{"id":"config","result":{"config":{}}}}
+{"dir":"in","msg":{"id":"open","method":"thread/start"}}
+{"dir":"out","msg":{"id":"open","result":{"thread":{"id":"01a265f4-0000-7000-8000-000000000001"},"model":"gpt-6.2-sol"}}}
+{"dir":"in","msg":{"id":"start-a","method":"turn/start"},"match":{"params":{"input":[{"type":"text","text":"Run the checks"}]}}}
+{"dir":"out","msg":{"id":"start-a","result":{"turn":{"id":"turn-a","status":"inProgress"}}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"turn":{"id":"turn-a","status":"inProgress"}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"turnId":"turn-a","item":{"id":"check","type":"commandExecution","command":"run-checks","status":"inProgress"}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"turnId":"turn-a","item":{"id":"report","type":"agentMessage","text":"Checking"}}}}
+{"dir":"in","msg":{"id":"stop","method":"turn/interrupt"},"match":{"params":{"turnId":"turn-a"}}}
+{"dir":"out","msg":{"id":"stop","result":{}}}
+{"dir":"out","msg":{"method":"thread/status/changed","params":{"status":{"type":"idle"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"turn-a","status":"interrupted"}}}}
+{"do":"wait","file":"late-command"}
+{"dir":"out","msg":{"method":"item/completed","params":{"turnId":"turn-a","item":{"id":"check","type":"commandExecution","command":"run-checks","status":"failed","aggregatedOutput":"cleanup finished","exitCode":1}}}}
+{"dir":"in","msg":{"id":"start-b","method":"turn/start"},"match":{"params":{"input":[{"type":"text","text":"Try again"}]}}}
+{"dir":"out","msg":{"id":"start-b","result":{"turn":{"id":"turn-b","status":"inProgress"}}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"turn":{"id":"turn-b","status":"inProgress"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"turn-a","status":"interrupted"}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"turnId":"turn-a","item":{"id":"report","type":"agentMessage","text":"Checking stopped"}}}}
+{"do":"wait","file":"finish-followup"}
+{"dir":"out","msg":{"method":"item/completed","params":{"turnId":"turn-b","item":{"id":"reply","type":"agentMessage","text":"Follow-up finished"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"turn-b","status":"completed"}}}}

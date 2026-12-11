@@ -9,7 +9,8 @@
 //!
 //! [`State`] holds only items the reducer can still change: streaming items,
 //! tool calls and subagents awaiting their result, and requests awaiting an
-//! answer. Every other item has been handed to the caller as an
+//! answer, and interrupted items that can still receive a final payload.
+//! Every other item has been handed to the caller as an
 //! [`ItemChange::Upsert`] and is never needed again.
 //!
 //! A point where [`State::at_watermark`] holds has no streaming item, so
@@ -24,7 +25,8 @@
 //!
 //! # Item fields the reducer owns
 //!
-//! An item's `turn` is the turn running when the reducer first saw it. Once
+//! An item's `turn` is the turn running when the reducer first saw it,
+//! or the explicit turn on a standalone completion. Once
 //! an item has started, its scope, start time and attached task and result
 //! survive its [`CanonicalEvent::ItemCompleted`], which otherwise replaces
 //! it whole; an item completed without a start keeps the completion's
@@ -63,7 +65,7 @@
 //! starts, so it relies on that: an ID reused by a later run's evidence would
 //! emit a second item with a new [`ItemSeq`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -134,6 +136,9 @@ pub struct State {
     /// Items of the current run that can no longer change.
     #[serde(default)]
     closed: BTreeSet<ItemId>,
+    /// Interrupted items retain their position and preview for a late completion.
+    #[serde(default)]
+    interrupted: BTreeMap<ItemId, OpenItem>,
     /// Turns a steer superseded that haven't ended, oldest first, with the
     /// provider's name for each. A steer the agent refuses ends its own
     /// turn, and the turn it superseded runs on.
@@ -666,15 +671,31 @@ impl State {
     /// Emits a new item that is final.
     fn final_item(&mut self, item: Item, out: &mut Vec<ItemChange>) {
         let seq = self.next_seq();
-        self.closed.insert(item.id.clone());
-        out.push(ItemChange::Upsert { seq, item });
+        self.record_closed(
+            OpenItem {
+                seq,
+                item,
+                partial_input: String::new(),
+            },
+            out,
+        );
     }
 
     /// Emits the open item at `ix` in its final form and drops it.
     fn close(&mut self, ix: usize, out: &mut Vec<ItemChange>) {
         let open = self.open.remove(ix);
+        self.record_closed(open, out);
+    }
+
+    fn record_closed(&mut self, open: OpenItem, out: &mut Vec<ItemChange>) {
         out.push(open.upsert());
-        self.closed.insert(open.item.id);
+        self.closed.insert(open.item.id.clone());
+        if open.item.status == ItemStatus::Interrupted
+            || matches!(&open.item.body, ItemBody::ToolCall { result: Some(result), .. }
+                if result.outcome == ToolOutcome::Interrupted)
+        {
+            self.interrupted.insert(open.item.id.clone(), open);
+        }
     }
 
     fn run_started(
@@ -720,6 +741,7 @@ impl State {
         self.live.effort = None;
         self.live.choices_answered = 0;
         self.closed.clear();
+        self.interrupted.clear();
         if provider_session.is_some() {
             self.live.provider_session = provider_session;
         }
@@ -889,7 +911,16 @@ impl State {
             item.body,
             ItemBody::Request { .. } | ItemBody::Notice { .. } | ItemBody::Raw { .. }
         );
-        if reducer_owned || self.closed.contains(&item.id) {
+        if reducer_owned {
+            return;
+        }
+        let explicit_turn = item
+            .turn
+            .filter(|t| t.run == ev.pos.run && self.live.last_turn.is_some_and(|last| *t <= last));
+        if self.closed.contains(&item.id) {
+            if explicit_turn.is_some() && explicit_turn != self.current_turn() {
+                self.complete_interrupted(item, out);
+            }
             return;
         }
         if item.status == ItemStatus::Streaming {
@@ -971,7 +1002,7 @@ impl State {
                 }
             }
             None => {
-                item.turn = self.current_turn();
+                item.turn = explicit_turn.or_else(|| self.current_turn());
                 if let ItemBody::ToolCall {
                     live_tail,
                     ended_ms,
@@ -993,6 +1024,46 @@ impl State {
                 }
             }
         }
+    }
+
+    fn complete_interrupted(&mut self, mut item: Item, out: &mut Vec<ItemChange>) {
+        let Some(old) = self.interrupted.get(&item.id) else {
+            return;
+        };
+        if old.item.body.kind() != item.body.kind() || item.status != ItemStatus::Complete {
+            return;
+        }
+        if let (
+            ItemBody::ToolCall {
+                result: before,
+                ended_ms: end,
+                ..
+            },
+            ItemBody::ToolCall {
+                result: Some(after),
+                ended_ms,
+                live_tail,
+                ..
+            },
+        ) = (&old.item.body, &mut item.body)
+        {
+            if after.preview.is_empty()
+                && let Some(before) = before
+            {
+                after.preview.clone_from(&before.preview);
+            }
+            *ended_ms = *end;
+            *live_tail = None;
+        } else if matches!(item.body, ItemBody::ToolCall { .. }) {
+            return;
+        }
+        item.turn = old.item.turn;
+        item.at_ms = old.item.at_ms;
+        item.scope = old.item.scope.clone();
+        item.parent = old.item.parent.clone();
+        let id = item.id.clone();
+        out.push(ItemChange::Upsert { seq: old.seq, item });
+        self.interrupted.remove(&id);
     }
 
     fn task_updated(&mut self, ev: &Evidence, task: TaskState, out: &mut Vec<ItemChange>) {

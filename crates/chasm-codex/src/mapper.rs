@@ -49,6 +49,8 @@ pub struct CodexMapper {
     chain: Vec<TurnId>,
     /// Codex's ID of the turn running, once it names it.
     native_turn: Option<String>,
+    /// Ended turns can still receive item completions.
+    ended_turns: HashMap<String, TurnId>,
     /// chasm's requests awaiting Codex's response, by their JSON IDs.
     calls: HashMap<String, Call>,
     /// The thread's token totals Codex last reported, and what they were
@@ -104,12 +106,14 @@ struct Agent {
 struct Origin {
     scope: ScopeId,
     parent: Option<ItemId>,
+    ended_turn: Option<TurnId>,
 }
 
 impl Origin {
     const MAIN: Origin = Origin {
         scope: ScopeId::Main {},
         parent: None,
+        ended_turn: None,
     };
 
     fn is_main(&self) -> bool {
@@ -251,6 +255,7 @@ impl CodexMapper {
             turn: None,
             chain: Vec::new(),
             native_turn: None,
+            ended_turns: HashMap::new(),
             calls: HashMap::new(),
             totals: Totals::default(),
             turn_base: Totals::default(),
@@ -549,14 +554,39 @@ impl CodexMapper {
             }
             return true;
         }
-        match msg["method"].as_str().unwrap_or_default() {
+        let method = msg["method"].as_str().unwrap_or_default();
+        let native = match method {
+            "turn/started" | "turn/completed" => params["turn"]["id"].as_str(),
+            _ => params["turnId"].as_str(),
+        };
+        if let Some(turn) = native.and_then(|id| self.ended_turns.get(id)).copied() {
+            if method == "item/completed" {
+                let origin = Origin {
+                    ended_turn: Some(turn),
+                    ..Origin::MAIN
+                };
+                self.item_completed(&params["item"], &origin, at, out);
+                return true;
+            }
+            if method.starts_with("item/")
+                || matches!(method, "turn/started" | "turn/completed" | "error")
+            {
+                return true;
+            }
+        }
+        match method {
             "turn/started" => {
+                if let (Some(active), Some(started)) = (self.native_turn.as_deref(), native)
+                    && active != started
+                {
+                    self.start_turn(TurnCause::Resume {}, out);
+                }
                 self.ensure_turn(out);
-                self.name_turn(params["turn"]["id"].as_str(), out);
+                self.name_turn(native, out);
             }
             "turn/completed" => self.turn_completed(&params["turn"], out),
             "item/started" => self.item_started(&params["item"], at, out),
-            "item/completed" => self.item_completed(&params["item"], at, out),
+            "item/completed" => self.item_completed(&params["item"], &Origin::MAIN, at, out),
             "item/agentMessage/delta" => self.delta(params, false, at, out),
             "item/reasoning/summaryTextDelta" => {
                 self.delta(params, true, at, out);
@@ -706,7 +736,10 @@ impl CodexMapper {
 
     /// Codex ended a turn.
     fn turn_completed(&mut self, turn: &Value, out: &mut Vec<CanonicalEvent>) {
-        if self.turn.is_none() {
+        if self.turn.is_none()
+            || matches!((self.native_turn.as_deref(), turn["id"].as_str()),
+                (Some(active), Some(ended)) if active != ended)
+        {
             return;
         }
         let error = turn["error"]["message"]
@@ -777,23 +810,53 @@ impl CodexMapper {
         }
     }
 
-    fn item_completed(&mut self, item: &Value, at: &At, out: &mut Vec<CanonicalEvent>) {
+    fn item_completed(
+        &mut self,
+        item: &Value,
+        origin: &Origin,
+        at: &At,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let Some(native) = item["id"].as_str() else {
             return;
         };
         match item["type"].as_str().unwrap_or_default() {
-            "agentMessage" => {
-                let text = item["text"].as_str().unwrap_or_default();
-                self.complete_text(native, false, text, at, out);
-            }
-            "reasoning" => {
-                let text = reasoning_text(item);
-                self.complete_text(native, true, &text, at, out);
+            kind @ ("agentMessage" | "reasoning") => {
+                let reasoning = kind == "reasoning";
+                let text = if reasoning {
+                    reasoning_text(item)
+                } else {
+                    item["text"].as_str().unwrap_or_default().to_owned()
+                };
+                if let Some(turn) = origin.ended_turn {
+                    if !text.is_empty() && self.done_texts.insert(native.to_owned()) {
+                        complete_text(
+                            self.run.seq,
+                            Text {
+                                native: native.to_owned(),
+                                open: true,
+                                reasoning,
+                                summarized: false,
+                                text,
+                                at_ms: at.ms,
+                                turn: Some(turn),
+                            },
+                            ItemStatus::Complete,
+                            None,
+                            out,
+                        );
+                    }
+                } else {
+                    self.complete_text(native, reasoning, &text, at, out);
+                }
             }
             "subAgentActivity" | "collabAgentToolCall" => {
-                self.agent_item(item, true, &Origin::MAIN, at, out);
+                self.agent_item(item, true, origin, at, out);
             }
             "contextCompaction" => {
+                if origin.ended_turn.is_some() {
+                    return;
+                }
                 self.compacting = false;
                 self.settle_reply(None, out);
                 out.push(CanonicalEvent::Compacted {
@@ -803,7 +866,7 @@ impl CodexMapper {
             }
             _ => {
                 if let Some(call) = tools::call(item) {
-                    self.tool_end(native, call, item, &Origin::MAIN, at, out);
+                    self.tool_end(native, call, item, origin, at, out);
                 }
             }
         }
@@ -945,7 +1008,7 @@ impl CodexMapper {
         if self.tools.contains_key(native) {
             return;
         }
-        if origin.is_main() {
+        if origin.is_main() && origin.ended_turn.is_none() {
             self.settle_reply(None, out);
             self.ensure_turn(out);
         }
@@ -997,6 +1060,27 @@ impl CodexMapper {
         at: &At,
         out: &mut Vec<CanonicalEvent>,
     ) {
+        if let Some(turn) = origin.ended_turn {
+            out.push(CanonicalEvent::ItemCompleted {
+                item: Item {
+                    id: ItemId::tool(self.run.seq, native),
+                    scope: origin.scope.clone(),
+                    parent: origin.parent.clone(),
+                    turn: Some(turn),
+                    status: ItemStatus::Complete,
+                    at_ms: item["startedAtMs"].as_i64().unwrap_or(at.ms),
+                    body: ItemBody::ToolCall {
+                        tool: call.kind,
+                        name: call.name,
+                        input: call.input,
+                        result: Some(self.tool_result(item, "", at)),
+                        ended_ms: None,
+                        live_tail: None,
+                    },
+                },
+            });
+            return;
+        }
         if !self.tools.contains_key(native) {
             self.tool_start(native, call.clone(), origin, at, out);
         }
@@ -1029,19 +1113,23 @@ impl CodexMapper {
         }
         let streamed = std::mem::take(&mut tool.streamed);
         tool.live.take();
-        let ended = tools::outcome(item, &streamed);
-        let (preview, cut) = preview(&ended.output);
-        let whole = tools::whole(item);
         out.push(CanonicalEvent::ItemResult {
             id: ItemId::tool(self.run.seq, native),
-            result: ToolResult {
-                outcome: ended.outcome,
-                preview: preview.to_owned(),
-                full: (cut && whole).then(|| self.pos(at)),
-                patch: ended.patch,
-                exit_code: ended.exit_code,
-            },
+            result: self.tool_result(item, &streamed, at),
         });
+    }
+
+    fn tool_result(&self, item: &Value, streamed: &str, at: &At) -> ToolResult {
+        let ended = tools::outcome(item, streamed);
+        let (preview, cut) = preview(&ended.output);
+        let whole = tools::whole(item);
+        ToolResult {
+            outcome: ended.outcome,
+            preview: preview.to_owned(),
+            full: (cut && whole).then(|| self.pos(at)),
+            patch: ended.patch,
+            exit_code: ended.exit_code,
+        }
     }
 
     /// One of Codex's requests of chasm. Returns `false` for one without
@@ -1300,6 +1388,9 @@ impl CodexMapper {
         }
         // A turn's tools end with it.
         self.tools.clear();
+        if let (Some(native), Some(turn)) = (self.native_turn.take(), self.turn) {
+            self.ended_turns.insert(native, turn);
+        }
         self.turn = None;
         for turn in std::mem::take(&mut self.chain) {
             out.push(CanonicalEvent::TurnEnded {
@@ -1307,7 +1398,6 @@ impl CodexMapper {
                 outcome: outcome.clone(),
             });
         }
-        self.native_turn = None;
         self.failure = None;
         self.compacting = false;
     }
@@ -1384,6 +1474,7 @@ impl CodexMapper {
                 task: TaskId(thread.to_owned()),
             },
             parent: Some(agent.card.id.clone()),
+            ended_turn: None,
         };
         let kind = item["type"].as_str().unwrap_or_default();
         let body = match kind {
@@ -1634,7 +1725,7 @@ impl CodexMapper {
             }
             return;
         }
-        if origin.is_main() {
+        if origin.is_main() && origin.ended_turn.is_none() {
             self.settle_reply(None, out);
             self.ensure_turn(out);
         }
@@ -1645,7 +1736,7 @@ impl CodexMapper {
             id: id.clone(),
             scope: origin.scope.clone(),
             parent: origin.parent.clone(),
-            turn: self.turn,
+            turn: origin.ended_turn.or(self.turn),
             status: ItemStatus::Complete,
             at_ms: at.ms,
             body: ItemBody::Subagent {
@@ -1657,12 +1748,14 @@ impl CodexMapper {
                 agent: info,
             },
         };
-        out.push(CanonicalEvent::ItemStarted {
-            id,
-            kind: ItemKind::Subagent {},
-            scope: card.scope.clone(),
-            parent: card.parent.clone(),
-        });
+        if origin.ended_turn.is_none() {
+            out.push(CanonicalEvent::ItemStarted {
+                id,
+                kind: ItemKind::Subagent {},
+                scope: card.scope.clone(),
+                parent: card.parent.clone(),
+            });
+        }
         out.push(CanonicalEvent::ItemCompleted { item: card.clone() });
         out.push(CanonicalEvent::TaskUpdated {
             task: task_state(&card, TaskStatus::Running),
@@ -1688,6 +1781,7 @@ impl CodexMapper {
             let origin = Origin {
                 scope: agent.card.scope.clone(),
                 parent: agent.card.parent.clone(),
+                ended_turn: None,
             };
             let at = At {
                 offset: 0,
