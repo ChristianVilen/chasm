@@ -4,20 +4,21 @@
 
 use chasm_ui::tip::Beside as _;
 use std::cell::RefCell;
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::collections::VecDeque;
+use std::f32::consts::TAU;
 
 use chasm_model::{Harness, LiveState, ModelOption, model_short_name};
 use chasm_protocol::Preset;
 use gpui::{
-    AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Path, PathBuilder, Pixels, Point, Rgba,
-    SharedString, Stateful, Window, canvas, div, point, prelude::*, px, quad, transparent_black,
+    AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Pixels, Rgba, SharedString, Stateful,
+    TransformationMatrix, Window, canvas, div, prelude::*, px, quad, transparent_black,
 };
 
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 
-/// The ring's size and stroke (`ringSvg`: r 5.5 in 14, 2 wide).
+/// The diameter follows UI zoom. Both strokes are two logical pixels wide.
 const RING: gpui::Rems = style::icon::I14;
 const RING_STROKE: f32 = 2.;
 
@@ -175,6 +176,7 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
     };
     let total_only = (!split).then_some(harness);
     let pct = (tokens as f32 / window as f32).min(1.);
+    let percent = (pct * 100.).round() as u8;
     let tone = tone(pct);
     Some(
         div()
@@ -185,8 +187,8 @@ pub(super) fn context_ring(state: &LiveState, harness: Harness, inert: bool) -> 
             .gap(style::space::S5)
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
-            .child(ring(pct, tone))
-            .child(format!("{}%", (pct * 100.).round()))
+            .child(ring(percent, tone))
+            .child(format!("{percent}%"))
             .when(!inert, |ring| {
                 ring.tooltip_beside(move |_, cx| {
                     cx.new(|_| ContextPop {
@@ -216,19 +218,17 @@ fn tone(pct: f32) -> Rgba {
     }
 }
 
-/// A track circle with an arc from twelve o'clock, clockwise, for `pct`.
-/// The circles are quads; the arc is tessellated once per radius and
-/// `pct` and moved to where it paints, so redrawing the composer builds no
-/// path.
-fn ring(pct: f32, tone: Rgba) -> impl IntoElement {
+/// A track circle with an arc from twelve o'clock, clockwise. A partial arc
+/// uses a sprite so it doesn't draw into Metal's window-sized path texture.
+fn ring(percent: u8, tone: Rgba) -> impl IntoElement {
     canvas(
         |_, _, _| {},
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+        move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
             #[cfg(test)]
             tests::PAINTS.with(|n| n.set(n.get() + 1));
             let side = bounds.size.width.min(bounds.size.height);
+            let square = Bounds::centered_at(bounds.center(), gpui::size(side, side));
             let circle = |color: Rgba| {
-                let square = Bounds::centered_at(bounds.center(), gpui::size(side, side));
                 quad(
                     square,
                     side / 2.,
@@ -238,15 +238,21 @@ fn ring(pct: f32, tone: Rgba) -> impl IntoElement {
                     BorderStyle::Solid,
                 )
             };
-            if pct >= 1. {
+            if percent == 100 {
                 window.paint_quad(circle(tone));
                 return;
             }
             window.paint_quad(circle(style::edge()));
-            if pct > 0.
-                && let Some(arc) = arc((side - px(RING_STROKE)) / 2., pct, bounds.center())
-            {
-                window.paint_path(arc, tone);
+            if percent > 0 && side > px(RING_STROKE) {
+                let svg = arc_svg(side, percent);
+                let _ = window.paint_svg(
+                    square,
+                    svg.clone(),
+                    Some(svg.as_bytes()),
+                    TransformationMatrix::unit(),
+                    tone.into(),
+                    cx,
+                );
             }
         },
     )
@@ -254,59 +260,43 @@ fn ring(pct: f32, tone: Rgba) -> impl IntoElement {
     .size(RING)
 }
 
-/// Arcs tessellated about the origin, by radius and share, latest last.
-/// A chat's ring changes only as its context grows, so a few cover every
-/// visible chat.
-const ARCS: usize = 16;
-
-/// An arc's radius and share, as bits.
-type ArcKey = (u32, u32);
-
 thread_local! {
-    static ARC_CACHE: RefCell<Vec<(ArcKey, Path<Pixels>)>> = const { RefCell::new(Vec::new()) };
+    /// Recent arc markup by diameter in tenths of a pixel and displayed percent.
+    static ARCS: RefCell<VecDeque<(u32, u8, SharedString)>> = const { RefCell::new(VecDeque::new()) };
 }
 
-/// The stroked arc of radius `r` from twelve o'clock, clockwise, for
-/// `pct` of a turn, about `center`.
-fn arc(r: Pixels, pct: f32, center: Point<Pixels>) -> Option<Path<Pixels>> {
-    let key = (f32::from(r).to_bits(), pct.to_bits());
-    let mut path = ARC_CACHE.with_borrow_mut(|cache| {
-        if let Some(at) = cache.iter().position(|(k, _)| *k == key) {
-            let entry = cache.remove(at);
-            let path = entry.1.clone();
-            cache.push(entry);
-            return Some(path);
+fn arc_svg(side: Pixels, percent: u8) -> SharedString {
+    let diameter = (f32::from(side) * 10.).round() as u32;
+    ARCS.with_borrow_mut(|cache| {
+        if let Some((_, _, svg)) = cache
+            .iter()
+            .find(|(d, p, _)| (*d, *p) == (diameter, percent))
+        {
+            return svg.clone();
         }
-        let path = build_arc(r, pct)?;
-        if cache.len() == ARCS {
-            cache.remove(0);
+        let svg = build_arc_svg(diameter as f32 / 10., percent);
+        if cache.len() == 32 {
+            cache.pop_front();
         }
-        cache.push((key, path.clone()));
-        Some(path)
-    })?;
-    path.bounds.origin += center;
-    for vertex in &mut path.vertices {
-        vertex.xy_position += center;
-    }
-    Some(path)
+        cache.push_back((diameter, percent, svg.clone()));
+        svg
+    })
 }
 
-fn build_arc(r: Pixels, pct: f32) -> Option<Path<Pixels>> {
+fn build_arc_svg(side: f32, percent: u8) -> SharedString {
     #[cfg(test)]
     tests::BUILDS.with(|n| n.set(n.get() + 1));
-    let (from, to) = (-FRAC_PI_2, -FRAC_PI_2 + TAU * pct);
-    let mut path = PathBuilder::stroke(px(RING_STROKE));
-    let steps = (pct * 48.).ceil().max(1.) as usize;
-    for i in 0..=steps {
-        let a = from + (to - from) * i as f32 / steps as f32;
-        let p = point(r * a.cos(), r * a.sin());
-        if i == 0 {
-            path.move_to(p);
-        } else {
-            path.line_to(p);
-        }
-    }
-    path.build().ok()
+    let center = side / 2.;
+    let radius = (side - RING_STROKE) / 2.;
+    let circumference = TAU * radius;
+    let arc = circumference * f32::from(percent) / 100.;
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}">
+        <circle cx="{center}" cy="{center}" r="{radius}" transform="rotate(-90 {center} {center})"
+                fill="none" stroke="white" stroke-width="{RING_STROKE}"
+                stroke-dasharray="{arc:.3} {circumference:.3}"/></svg>"#
+    )
+    .into()
 }
 
 /// The ring's popover: the context's size against the window, a bar
@@ -429,44 +419,29 @@ pub(super) mod tests {
     thread_local! {
         /// Context rings painted on this thread.
         pub static PAINTS: Cell<usize> = const { Cell::new(0) };
-        /// Ring arcs tessellated on this thread.
+        /// Ring arc SVGs built on this thread.
         pub static BUILDS: Cell<usize> = const { Cell::new(0) };
     }
 
     #[test]
-    fn an_arc_is_tessellated_once_and_moved_to_where_it_paints() {
-        let builds = || BUILDS.with(Cell::get);
-        let r = px(6.);
-        let at = |x: f32| arc(r, 0.42, point(px(x), px(9.))).unwrap();
-        let fresh = build_arc(r, 0.42).unwrap();
-        let before = builds();
-        let first = at(10.);
-        let moved = at(110.);
-        assert_eq!(builds() - before, 1);
-        let near = |a: Point<Pixels>, b: Point<Pixels>| {
-            let d = a - b;
-            assert!(
-                f32::from(d.x).abs() < 1e-3 && f32::from(d.y).abs() < 1e-3,
-                "{a:?} {b:?}"
-            );
-        };
-        let by = |p: Point<Pixels>, x: f32| p + point(px(x), px(9.));
-        assert_eq!(moved.vertices.len(), fresh.vertices.len());
-        near(first.bounds.origin, by(fresh.bounds.origin, 10.));
-        near(moved.bounds.origin, by(fresh.bounds.origin, 110.));
-        for ((f, a), b) in fresh
-            .vertices
-            .iter()
-            .zip(&first.vertices)
-            .zip(&moved.vertices)
-        {
-            near(a.xy_position, by(f.xy_position, 10.));
-            near(b.xy_position, by(f.xy_position, 110.));
+    fn ring_arc_runs_clockwise_from_the_top_at_each_zoom() {
+        let renderer = gpui::SvgRenderer::new(std::sync::Arc::new(crate::icons::Assets));
+        for side in [11, 14, 22] {
+            for percent in [40, 85] {
+                let svg = arc_svg(px(side as f32), percent);
+                let mask = renderer.render_single_frame(svg.as_bytes(), 1.).unwrap();
+                let width = i32::from(mask.size(0).width) as usize;
+                let center = width / 2;
+                let bytes = mask.as_bytes(0).unwrap();
+                let filled = |x: usize, y: usize| bytes[(y * width + x) * 4 + 3] > 127;
+                assert!(filled(center + 1, 1));
+                assert!(!filled(center - 2, 1));
+                assert!(filled(width - 2, center));
+                assert!(!filled(center, center));
+                assert_eq!(filled(center, width - 2), percent == 85);
+                assert_eq!(filled(1, center), percent == 85);
+            }
         }
-        // Another share is another arc.
-        at(10.);
-        arc(r, 0.43, point(px(10.), px(9.))).unwrap();
-        assert_eq!(builds() - before, 2);
     }
 
     #[test]

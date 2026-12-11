@@ -2005,7 +2005,7 @@ pub(crate) mod tests {
         }
         let (paints, builds) = count();
         assert!(paints >= painted + 3, "typing didn't paint the ring");
-        assert_eq!(builds, built, "typing tessellated the ring");
+        assert_eq!(builds, built, "typing rebuilt the ring SVG");
     }
 
     #[gpui::test]
