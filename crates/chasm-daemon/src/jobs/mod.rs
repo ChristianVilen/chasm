@@ -659,6 +659,7 @@ impl Worker {
         jobs.sort_by_key(|j| matches!(j.role, JobRole::Stray {}));
         self.latest = Some(JobsSnapshot {
             sampled_at_ms: now.wall_ms,
+            daemon_footprint: sample::usage(std::process::id() as i32).map(|u| u.footprint),
             host: Host {
                 cpus: self.cpus,
                 memory: self.memory,
@@ -1294,7 +1295,10 @@ impl Worker {
                     let worktrees = shared.upgrade().and_then(|shared| {
                         crate::worktree::removed_snapshots(&shared, &asked)
                             .inspect_err(|e| {
-                                eprintln!("chasmd: cannot list {}'s removed worktrees: {e}", asked.0)
+                                eprintln!(
+                                    "chasmd: cannot list {}'s removed worktrees: {e}",
+                                    asked.0
+                                )
                             })
                             .ok()
                     });

@@ -100,12 +100,41 @@ pub fn in_worktree<'a>(
         .filter(move |j| j.worktree.as_ref() == Some(&worktree))
 }
 
-/// What Chasm's own jobs use, strays not counted.
-pub fn chasm_total(s: &JobsSnapshot) -> u64 {
+/// Memory used by agents, shells, and commands Chasm manages.
+fn managed_footprint(s: &JobsSnapshot) -> u64 {
     (s.jobs.iter())
         .filter(|j| j.owner != JobOwner::Stray {})
         .map(|j| j.footprint)
         .sum()
+}
+
+pub fn app_footprint() -> Option<u64> {
+    chasm_run::sample::usage(std::process::id() as i32).map(|u| u.footprint)
+}
+
+fn memory_text(footprint: Option<u64>) -> String {
+    match footprint {
+        None => "Unavailable".to_owned(),
+        Some(0) => "0 B".to_owned(),
+        Some(n) => bytes(n),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub struct MemorySummary {
+    pub app: String,
+    pub daemon: String,
+    pub managed: String,
+}
+
+impl MemorySummary {
+    pub fn of(s: &JobsSnapshot, app: Option<u64>) -> Self {
+        Self {
+            app: memory_text(app),
+            daemon: memory_text(s.daemon_footprint),
+            managed: memory_text(Some(managed_footprint(s))),
+        }
+    }
 }
 
 /// The worst runaway among `jobs`: the one furthest over its threshold.
@@ -540,8 +569,8 @@ impl Strays {
 /// What the status bar shows of the jobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusItem {
-    /// Chasm's total memory.
-    pub total: String,
+    /// Memory used by managed jobs.
+    pub managed: String,
     /// A runaway anywhere.
     pub hot: bool,
     /// macOS is short of memory.
@@ -551,7 +580,7 @@ pub struct StatusItem {
 impl StatusItem {
     pub fn of(s: &JobsSnapshot) -> Self {
         Self {
-            total: bytes(chasm_total(s)),
+            managed: memory_text(Some(managed_footprint(s))),
             hot: s.jobs.iter().any(|j| j.runaway.is_some()),
             pressure: under_pressure(s),
         }
@@ -677,6 +706,7 @@ mod tests {
 
     fn snapshot(jobs: Vec<Job>, pressure: Option<MemoryPressure>) -> JobsSnapshot {
         JobsSnapshot {
+            daemon_footprint: None,
             sampled_at_ms: 0,
             host: chasm_protocol::Host {
                 cpus: 8,
@@ -988,11 +1018,23 @@ mod tests {
             stop_blocker(&background, None).as_deref(),
             Some("cd x && npm run … is running")
         );
-        // Chasm's total leaves out what it didn't start.
         with_cmd
             .jobs
             .push(job(JobOwner::Stray {}, JobRole::Stray {}, 9, 900 * MB));
-        assert_eq!(chasm_total(&with_cmd), 301 * MB);
+        with_cmd.daemon_footprint = Some(42 * MB);
+        let summary = MemorySummary::of(&with_cmd, Some(168 * MB));
+        assert_eq!(summary.app, "168 MB");
+        assert_eq!(summary.daemon, "42 MB");
+        assert_eq!(summary.managed, "301 MB");
+        assert_eq!(StatusItem::of(&with_cmd).managed, summary.managed);
+    }
+
+    #[test]
+    fn memory_summary_distinguishes_unavailable_processes_from_no_jobs() {
+        let summary = MemorySummary::of(&snapshot(Vec::new(), None), None);
+        assert_eq!(summary.app, "Unavailable");
+        assert_eq!(summary.daemon, "Unavailable");
+        assert_eq!(summary.managed, "0 B");
     }
 
     #[test]

@@ -117,6 +117,7 @@ fn jobs_name_an_agent_s_runtime_its_commands_and_strays() {
         })
     });
     let s = snapshot.unwrap();
+    assert!(s.daemon_footprint.is_some_and(|bytes| bytes > 0));
     let agent = JobOwner::Agent { session };
     let runtime = s
         .jobs

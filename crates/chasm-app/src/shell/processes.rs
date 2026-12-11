@@ -39,6 +39,8 @@ pub struct Open {
     tables: Vec<(WorktreeRef, Entity<TableView>)>,
     /// Turns the tables' spinners without drawing the tables.
     spinners: Entity<crate::icons::Spinners>,
+    /// The app's footprint at open or at the latest jobs update.
+    app_footprint: Option<u64>,
     /// What its head showed when last drawn.
     head: Option<HeadKey>,
     /// The sample and index its tables were last brought up to, and
@@ -46,11 +48,10 @@ pub struct Open {
     synced: Option<(Rc<JobsSnapshot>, Rc<SidebarModel>, bool)>,
 }
 
-/// What the popover's head shows: what Chasm uses, under pressure or not,
-/// and the idle agents it offers to stop.
+/// The popover's memory summary and idle-agent offer.
 #[derive(PartialEq)]
 struct HeadKey {
-    uses: String,
+    memory: Option<resources::MemorySummary>,
     pressure: bool,
     idle: usize,
     frees: String,
@@ -95,6 +96,11 @@ impl Shell {
         // The popover's tables draw themselves as they change; the shell
         // only for its head or which tables it lists.
         if self.processes.is_some() {
+            if let Some(open) = &mut self.processes
+                && open.scope.is_none()
+            {
+                open.app_footprint = resources::app_footprint();
+            }
             match &jobs {
                 Some(s) => {
                     redraw |= self.sync_tables(s, cx);
@@ -251,6 +257,7 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.processes = Some(Open {
+            app_footprint: scope.is_none().then(resources::app_footprint).flatten(),
             scope,
             at,
             focus,
@@ -443,7 +450,11 @@ impl Shell {
             None => (Vec::new(), 0),
         };
         HeadKey {
-            uses: crate::fmt::bytes(resources::chasm_total(s)),
+            memory: self.processes.as_ref().and_then(|open| {
+                open.scope
+                    .is_none()
+                    .then(|| resources::MemorySummary::of(s, open.app_footprint))
+            }),
             pressure: resources::under_pressure(s),
             idle: idle.len(),
             frees: crate::fmt::bytes(frees),
@@ -569,7 +580,7 @@ impl Shell {
         let body: Vec<AnyElement> = match s {
             Some(s) => self.popover_body(open, s, on_close, cx),
             None => vec![
-                res::loading_head(on_close).into_any_element(),
+                res::processes_head(on_close).into_any_element(),
                 div()
                     .ty(style::ty::CAPTION)
                     .text_color(style::faint())
@@ -643,13 +654,7 @@ impl Shell {
                 let _ = me.update(cx, |this, cx| this.stop_agents(&idle, cx));
             }
         });
-        let [head, idle_line] = res::popover_head(
-            s,
-            open.scope.is_some(),
-            (idle.len(), frees),
-            on_close,
-            on_stop_idle,
-        );
+        let [head, idle_line] = res::popover_head(s, (idle.len(), frees), on_close, on_stop_idle);
         // Laid out at the height each last drew at, not drawn again; one
         // not drawn yet draws to find it.
         let tables = open.tables.iter().map(|(_, t)| match t.read(cx).height() {
@@ -667,6 +672,10 @@ impl Shell {
                 .into_any_element()
         });
         head.into_iter()
+            .chain(open.scope.is_none().then(|| {
+                res::memory_summary(resources::MemorySummary::of(s, open.app_footprint))
+                    .into_any_element()
+            }))
             .chain(idle_line)
             .chain(tables)
             .chain(empty)

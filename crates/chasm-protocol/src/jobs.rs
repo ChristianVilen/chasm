@@ -11,6 +11,9 @@ pub struct JobsSnapshot {
     /// When the newest numbers were read, in milliseconds since the epoch.
     pub sampled_at_ms: i64,
     pub host: Host,
+    /// chasmd's own physical footprint in bytes (resident memory on Linux).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_footprint: Option<u64>,
     /// Agents' jobs and terminals' jobs in no particular order, then
     /// strays.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -884,6 +884,30 @@ pub fn idle_text(n: usize, frees: u64, tail: bool) -> String {
 pub struct StatusTip {
     pub snapshot: Rc<JobsSnapshot>,
     pub model: Rc<SidebarModel>,
+    pub app_footprint: Option<u64>,
+}
+
+pub fn memory_summary(summary: super::MemorySummary) -> Div {
+    div().flex().flex_col().children(
+        [
+            ("Chasm app", summary.app),
+            ("Background service (chasmd)", summary.daemon),
+            ("Managed jobs", summary.managed),
+        ]
+        .map(|(label, value)| {
+            row()
+                .min_h(style::r(20.))
+                .justify_between()
+                .text_color(style::text2())
+                .child(label)
+                .child(
+                    div()
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::muted())
+                        .child(value),
+                )
+        }),
+    )
 }
 
 impl Render for StatusTip {
@@ -953,15 +977,11 @@ impl Render for StatusTip {
         let pressure_line = div()
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
-            .child(format!(
-                "{} · Chasm uses {}",
-                match s.host.pressure {
-                    None => "Pressure unknown",
-                    Some(_) if pressure => "macOS reports memory pressure",
-                    Some(_) => "Pressure normal",
-                },
-                bytes(super::chasm_total(s))
-            ));
+            .child(match s.host.pressure {
+                None => "Pressure unknown",
+                Some(_) if pressure => "macOS reports memory pressure",
+                Some(_) => "Pressure normal",
+            });
         let idle = pressure
             .then(|| {
                 let (ids, frees) = super::idle_agents(self.model.agents(), s);
@@ -1045,6 +1065,10 @@ impl Render for StatusTip {
                     .children(memory)
                     .child(pressure_line),
             )
+            .child(memory_summary(super::MemorySummary::of(
+                s,
+                self.app_footprint,
+            )))
             .children(idle)
             .when(!worktrees.is_empty(), |d| {
                 d.child(
@@ -1068,13 +1092,7 @@ impl Render for StatusTip {
     }
 }
 
-/// The popover's heading before chasmd's first sample: its close button
-/// works already.
-pub fn loading_head(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
-    head_row("updated every 2 s while open".to_owned(), on_close)
-}
-
-fn head_row(what: String, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
+pub fn processes_head(on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     div()
         .flex()
         .items_center()
@@ -1088,7 +1106,12 @@ fn head_row(what: String, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) 
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Processes"),
         )
-        .child(div().flex_1().min_w_0().child(SharedString::from(what)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child("updated every 2 s while open"),
+        )
         .child(
             div()
                 .id("processes-close")
@@ -1107,25 +1130,14 @@ fn head_row(what: String, on_close: impl Fn(&ClickEvent, &mut Window, &mut App) 
         )
 }
 
-/// The popover's head and idle line: what Chasm uses, how often it is
-/// sampled, and the idle agents to stop.
+/// The popover's heading and the idle agents it offers to stop.
 pub fn popover_head(
     s: &JobsSnapshot,
-    scoped: bool,
     idle: (usize, u64),
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_stop_idle: Option<impl Fn(&ClickEvent, &mut Window, &mut App) + 'static>,
 ) -> [Option<AnyElement>; 2] {
-    let what = if scoped || s.host.memory == 0 {
-        "updated every 2 s while open".to_owned()
-    } else {
-        format!(
-            "Chasm uses {} of {} GB · every 2 s while open",
-            bytes(super::chasm_total(s)),
-            gib(s.host.memory).round()
-        )
-    };
-    let head = head_row(what, on_close).into_any_element();
+    let head = processes_head(on_close).into_any_element();
     let pressure = super::under_pressure(s);
     let idle = (idle.0 > 0).then(|| {
         let text = format!(
@@ -1182,6 +1194,7 @@ mod tests {
     fn sample(cpu: f32, footprint: u64) -> Rc<JobsSnapshot> {
         let session = crate::sidebar::menu::tests::row(SessionStatus::Idle {}).id;
         Rc::new(JobsSnapshot {
+            daemon_footprint: None,
             sampled_at_ms: 0,
             host: Host {
                 cpus: 8,

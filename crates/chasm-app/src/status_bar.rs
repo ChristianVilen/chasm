@@ -339,7 +339,7 @@ impl Render for StatusBar {
     }
 }
 
-/// What Chasm's processes use: Chasm's total, warm while one runs away,
+/// What managed jobs use: warm while one runs away,
 /// red while the Mac is short of memory. A click opens the Processes
 /// popover; hovering shows the Mac's memory and the worktrees by it.
 fn resources_item(
@@ -354,9 +354,9 @@ fn resources_item(
         _ => (Icon::Gauge, style::faint()),
     };
     let label = if item.pressure {
-        format!("Memory is low · Chasm uses {}", item.total)
+        format!("Memory is low · Managed jobs {}", item.managed)
     } else {
-        item.total.clone()
+        format!("Managed jobs {}", item.managed)
     };
     div()
         .id("resources")
@@ -379,7 +379,11 @@ fn resources_item(
                 let model = crate::resources::Latest::model(cx);
                 match crate::resources::Latest::get(cx) {
                     Some(snapshot) => cx
-                        .new(|_| crate::resources::view::StatusTip { snapshot, model })
+                        .new(|_| crate::resources::view::StatusTip {
+                            snapshot,
+                            model,
+                            app_footprint: crate::resources::app_footprint(),
+                        })
                         .into(),
                     None => crate::tooltip::text("Not sampled yet", cx),
                 }
