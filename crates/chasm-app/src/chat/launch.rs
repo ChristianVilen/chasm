@@ -1290,8 +1290,9 @@ impl ChatView {
                 d.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
                     .tooltip_beside(|_, cx| {
-                        crate::tooltip::text(
+                        crate::tooltip::keyed(
                             "Where the agent runs: a new worktree, or one that exists.",
+                            Some("⌥L"),
                             cx,
                         )
                     })
@@ -1365,6 +1366,7 @@ impl ChatView {
                          width: f32,
                          placeholder: SharedString,
                          tip: &'static str,
+                         key: Option<&'static str>,
                          bad| {
                 let empty = editor.read(cx).text().is_empty();
                 let handle = editor.read(cx).focus_handle(cx);
@@ -1395,7 +1397,7 @@ impl ChatView {
                     .border_color(if bad { style::wait() } else { style::border() })
                     .bg(style::bg())
                     .hover(|s| s.border_color(style::edge()))
-                    .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+                    .tooltip_beside(move |_, cx| crate::tooltip::keyed(tip, key, cx))
                     .child(div().flex_1().min_w_0().child(editor.clone()))
                     .when(empty, |d| {
                         d.child(
@@ -1423,6 +1425,7 @@ impl ChatView {
                         200.,
                         "named on send".into(),
                         "The new branch's name. Left empty, a model names it from your prompt when you send.",
+                        None,
                         bad,
                     ));
             if let Some(chosen) = typed {
@@ -1449,6 +1452,7 @@ impl ChatView {
                         96.,
                         default.into(),
                         "The branch the new worktree starts from.",
+                        Some("⌥B"),
                         false,
                     ))
                     .child(
@@ -1463,7 +1467,7 @@ impl ChatView {
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover()))
                             .tooltip_beside(|_, cx| {
-                                crate::tooltip::text("Choose the starting branch", cx)
+                                crate::tooltip::keyed("Choose the starting branch", Some("⌥B"), cx)
                             })
                             .child(
                                 icon(Icon::ChevronDown, style::icon::I10)
