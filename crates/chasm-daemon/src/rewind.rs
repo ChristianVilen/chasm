@@ -22,6 +22,12 @@
 //! under such a row before its transaction ([`put_back`]), so it answers
 //! `Done` only once they are back, and one cut short is rolled back.
 //!
+//! The agents the rewound part started (`chasm agent new` from one of its
+//! turns), and those they started, go with it ([`children`]): the rewind
+//! archives them, stopping their runs, in its transaction, and then
+//! removes the worktrees started for them ([`remove_children`]), which
+//! keeps a snapshot. A branch with commits its base lacks is kept.
+//!
 //! [`HarnessDriver::rewind_point`]: crate::harness::HarnessDriver::rewind_point
 
 use std::collections::BTreeMap;
@@ -33,7 +39,10 @@ use chasm_model::{
     ActionId, Attachment, ItemBody, ItemId, LiveState, RewoundFiles, RunOutcome, RunSeq, SessionId,
     TaskStatus, TurnState,
 };
-use chasm_protocol::{FetchError, MAX_REWIND_PATHS, Rejection, RewindFiles, RewindPreview};
+use chasm_protocol::{
+    ActResult, Action, FetchError, MAX_REWIND_PATHS, Rejection, RemovalPolicy, RewindFiles,
+    RewindPreview, RewoundAgent, WorktreeRef,
+};
 use chasm_worktree::GitError;
 use chasm_worktree::checkpoint::{self, Checkpoint, Unavailable};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -239,6 +248,8 @@ pub(crate) struct Target {
     pub discarded: Vec<ActionId>,
     /// The agent starts afresh, owed the conversation before the prompt.
     pub catch_up: bool,
+    /// When the prompt joined the timeline.
+    pub at_ms: i64,
     pub live: LiveState,
 }
 
@@ -383,6 +394,7 @@ pub(crate) fn target(
         prompts,
         discarded,
         catch_up,
+        at_ms: items[at].at_ms,
         live,
     })
 }
@@ -542,6 +554,195 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
 pub(crate) struct Prepared {
     pub target: Target,
     pub files: Option<Files>,
+    /// The agents it stops and removes.
+    pub children: Vec<RewoundAgent>,
+}
+
+/// The agents `session` started since `since_ms`, and those they started,
+/// but the archived: each with its own worktree, and the branch kept,
+/// unless it shares the worktree with an agent that stays.
+pub(crate) fn children(
+    shared: &Shared,
+    session: SessionId,
+    since_ms: i64,
+) -> Result<Vec<RewoundAgent>, String> {
+    let id = session.to_string();
+    struct Kid {
+        id: String,
+        cwd: String,
+        profile: String,
+        renamed: Option<String>,
+        generated: Option<String>,
+    }
+    let rows: Vec<Kid> = shared
+        .with_db(|db| {
+            db.prepare(
+                "WITH RECURSIVE kids(id) AS ( \
+                   SELECT session_id FROM sessions \
+                   WHERE parent_session = ?1 AND created_at >= ?2 \
+                   UNION SELECT s.session_id FROM sessions s JOIN kids k \
+                   ON s.parent_session = k.id) \
+                 SELECT s.session_id, s.cwd, s.profile_id, s.renamed, s.generated_title \
+                 FROM sessions s JOIN kids k ON s.session_id = k.id \
+                 WHERE NOT EXISTS (SELECT 1 FROM dispositions d \
+                   WHERE d.session_id = s.session_id AND d.kind = 'settled') \
+                 ORDER BY s.created_at",
+            )?
+            .query_map(params![id, since_ms], |r| {
+                Ok(Kid {
+                    id: r.get(0)?,
+                    cwd: r.get(1)?,
+                    profile: r.get(2)?,
+                    renamed: r.get(3)?,
+                    generated: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(|e: rusqlite::Error| e.to_string())?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let own_worktree =
+        |cwd: &str, profile: &str| crate::launch::worktree_of(shared, Path::new(cwd), profile);
+    let (parent_cwd, parent_profile): (String, String) = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT cwd, profile_id FROM sessions WHERE session_id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    let parent_worktree = own_worktree(&parent_cwd, &parent_profile);
+    let going: Vec<SessionId> = rows.iter().filter_map(|r| r.id.parse().ok()).collect();
+    let mut agents = Vec::new();
+    for Kid {
+        id: child,
+        cwd,
+        profile,
+        renamed,
+        generated,
+    } in rows
+    {
+        let Ok(child) = child.parse::<SessionId>() else {
+            continue;
+        };
+        let live = shared.engine().live(&child.to_string())?;
+        let working =
+            matches!(live.turn, TurnState::Running { .. }) || !live.open_requests.is_empty();
+        let worktree = own_worktree(&cwd, &profile).filter(|w| {
+            Some(w) != parent_worktree.as_ref()
+                && removable(shared, w, &going).unwrap_or_else(|e| {
+                    eprintln!("chasmd: cannot look at the worktree {}: {e}", w.path);
+                    false
+                })
+        });
+        let name = match &worktree {
+            Some(w) => Path::new(&w.path)
+                .file_name()
+                .map_or_else(|| w.path.clone(), |n| n.to_string_lossy().into_owned()),
+            None => {
+                crate::command::title_over(renamed.as_deref(), None, generated.as_deref(), None)
+                    .unwrap_or_else(|| child.to_string()[..10].to_lowercase())
+            }
+        };
+        let keeps_branch = worktree
+            .as_ref()
+            .and_then(|w| crate::worktree::kept_branch(shared, w));
+        agents.push(RewoundAgent {
+            session: child,
+            name,
+            working,
+            worktree,
+            keeps_branch,
+        });
+    }
+    // A worktree several of them work in is removed once.
+    let mut seen = std::collections::HashSet::new();
+    for agent in &mut agents {
+        if let Some(w) = &agent.worktree
+            && !seen.insert(w.path.clone())
+        {
+            agent.worktree = None;
+            agent.keeps_branch = None;
+        }
+    }
+    Ok(agents)
+}
+
+/// Whether the worktree `w` is one a rewind removes with the agents
+/// `going`: not the project's main worktree, and none but those works there.
+fn removable(shared: &Shared, w: &WorktreeRef, going: &[SessionId]) -> Result<bool, String> {
+    let project = crate::worktree::project_of(shared, &w.project)?;
+    if project.is_none_or(|p| p.root == Path::new(&w.path)) {
+        return Ok(false);
+    }
+    let there = crate::removal::chasm_in(shared, Path::new(&w.path))?.agents;
+    Ok(there.iter().all(|a| going.contains(&a.session)))
+}
+
+/// Removes the worktrees of `agents`, which a rewind archived, on a thread
+/// of its own: a snapshot keeps each, and a branch with commits its base
+/// lacks stays.
+pub(crate) fn remove_children(shared: &Arc<Shared>, agents: Vec<RewoundAgent>) {
+    let worktrees: Vec<WorktreeRef> = agents.into_iter().filter_map(|a| a.worktree).collect();
+    if worktrees.is_empty() {
+        return;
+    }
+    let shared = shared.clone();
+    let started = std::thread::Builder::new()
+        .name("chasmd-rewind-children".into())
+        .spawn(move || {
+            for worktree in worktrees {
+                if let Err(e) = remove_child(&shared, &worktree) {
+                    eprintln!(
+                        "chasmd: cannot remove {}, whose agent a rewind archived: {e}",
+                        worktree.path
+                    );
+                }
+            }
+        });
+    if let Err(e) = started {
+        eprintln!("chasmd: cannot start removing the worktrees a rewind archived: {e}");
+    }
+}
+
+/// How often a removal of a rewound agent's worktree is tried: its agent
+/// stopping changes what an inspection finds.
+const REMOVAL_TRIES: u32 = 10;
+
+fn remove_child(shared: &Arc<Shared>, worktree: &WorktreeRef) -> Result<(), String> {
+    let mut last = String::new();
+    for _ in 0..REMOVAL_TRIES {
+        let inspection = crate::worktree::inspect(shared, worktree)?;
+        let Some(token) = inspection.token else {
+            return Err("it has merge conflicts or dirty submodules".into());
+        };
+        let delete_branch = crate::worktree::kept_branch(shared, worktree).is_none();
+        let action = Action::RemoveWorktree {
+            worktree: worktree.clone(),
+            token,
+            delete_branch,
+            policy: RemovalPolicy::Manual {
+                allow_processes: true,
+            },
+        };
+        let op = ActionId(ulid::Ulid::generate());
+        match crate::worktree::remove_internal(shared, op, &action).recv() {
+            Ok(ActResult::Done { .. }) => return Ok(()),
+            Ok(ActResult::Rejected {
+                reason:
+                    reason @ (Rejection::WorktreeChanged { .. }
+                    | Rejection::WorktreeBusy {}
+                    | Rejection::Busy { .. }),
+            }) => last = format!("{reason:?}"),
+            Ok(ActResult::Rejected { reason }) => return Err(format!("{reason:?}")),
+            Err(_) => return Err("its removal ended without an answer".into()),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(last)
 }
 
 pub(crate) fn prepare(
@@ -564,7 +765,15 @@ pub(crate) fn prepare(
     } else {
         None
     };
-    Ok(Prepared { target, files })
+    let children =
+        children(shared, session, target.at_ms).map_err(|message| Rejection::Internal {
+            message: format!("cannot read the agents it started: {message}"),
+        })?;
+    Ok(Prepared {
+        target,
+        files,
+        children,
+    })
 }
 
 /// What recording a rewind writes: its prompt, the cut, and how the agent
@@ -1516,6 +1725,7 @@ pub(crate) fn preview(
                     reason: String::new(),
                 },
                 tasks: Vec::new(),
+                agents: Vec::new(),
             });
         }
     };
@@ -1554,6 +1764,7 @@ pub(crate) fn preview(
             .filter(|t| t.status == TaskStatus::Running)
             .map(|t| t.description.clone())
             .collect(),
+        agents: children(shared, session, target.at_ms).map_err(internal)?,
     })
 }
 

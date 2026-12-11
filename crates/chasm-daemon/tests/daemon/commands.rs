@@ -2176,6 +2176,149 @@ fn a_steer_that_starts_a_turn_can_be_rewound_to() {
     );
 }
 
+/// The agents a rewound part started go with it: the preview lists them,
+/// but not one started before the prompt, and the rewind archives them and
+/// removes the worktrees started for them, keeping a branch with commits
+/// its base lacks.
+#[test]
+fn a_rewind_removes_the_agents_the_rewound_part_started() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("web");
+    fs::create_dir(&repo).unwrap();
+    let repo = repo.canonicalize().unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let file = repo.join("notes.txt");
+    let live = Live::new(&[&rewind_turns(SID, &["first", "second"], 1, &file, "")]);
+    let mut app = App::new(&live);
+    let path = repo.to_str().unwrap().to_owned();
+    let ActResult::Done {
+        created: Some(Created::Project { .. }),
+        ..
+    } = app.act(Action::OpenProject { path: path.clone() })
+    else {
+        panic!("no project\n{}", live.log());
+    };
+    let new =
+        |app: &mut App, parent: Option<SessionId>, cwd: &str| match app.act(Action::NewSession {
+            parent,
+            harness: chasm_model::Harness::Claude,
+            cwd: cwd.to_owned(),
+            resume: None,
+            fork: false,
+            ask_approvals: false,
+        }) {
+            ActResult::Done {
+                created: Some(Created::Session { session }),
+                ..
+            } => session,
+            other => panic!("{other:?}\n{}", live.log()),
+        };
+    let session = new(&mut app, None, &path);
+    let id = session.to_string();
+    let turns = |live: &Live, n: u32| {
+        let state = live.live_state(&id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+    };
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn to end", || turns(&live, 1));
+    let early = new(&mut app, Some(session), &path);
+    assert_eq!(
+        app.act(send(session, "second", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the second turn to end", || turns(&live, 2));
+    // Started by the second turn: one beside it, and two in worktrees of
+    // their own, one of them with a commit.
+    let worktrees = home.path().join("web__worktrees");
+    let worktree = |name: &str| {
+        let dir = worktrees.join(name);
+        git(
+            &repo,
+            &["worktree", "add", "-q", "-b", name, dir.to_str().unwrap()],
+        );
+        dir.canonicalize().unwrap()
+    };
+    let (kid, clean) = (worktree("kid"), worktree("clean"));
+    git(&kid, &["commit", "-q", "--allow-empty", "-m", "kid's work"]);
+    let beside = new(&mut app, Some(session), &path);
+    let kid_agent = new(&mut app, Some(session), kid.to_str().unwrap());
+    let clean_agent = new(&mut app, Some(session), clean.to_str().unwrap());
+
+    let second = live
+        .timeline(&id)
+        .into_iter()
+        .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
+        .map(|(_, i)| i.id)
+        .unwrap();
+    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
+        session,
+        to: second.clone(),
+    }) else {
+        panic!("no preview");
+    };
+    let listed: Vec<(SessionId, &str, bool, Option<&str>)> = (preview.agents.iter())
+        .map(|a| {
+            (
+                a.session,
+                a.name.as_str(),
+                a.worktree.is_some(),
+                a.keeps_branch.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed[1..],
+        [
+            (kid_agent, "kid", true, Some("kid")),
+            (clean_agent, "clean", true, None),
+        ],
+        "{preview:?}"
+    );
+    assert_eq!(
+        (listed[0].0, listed[0].2, listed[0].3),
+        (beside, false, None),
+        "{preview:?}"
+    );
+
+    assert_eq!(
+        app.act(Action::Rewind {
+            session,
+            to: second,
+            files: false,
+        }),
+        done(None)
+    );
+    wait_until("the worktrees to go", || !kid.exists() && !clean.exists());
+    let branch = |name: &str| {
+        std::process::Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(branch("kid"), "a branch with commits stays");
+    assert!(!branch("clean"));
+    // Archived, or discarded as never prompted; the one from before stays.
+    let gone = |s: SessionId| {
+        live.env
+            .db()
+            .query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1) \
+                 OR EXISTS (SELECT 1 FROM dispositions WHERE session_id = ?1 \
+                            AND kind = 'settled')",
+                [s.to_string()],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    for agent in [beside, kid_agent, clean_agent] {
+        assert!(gone(agent), "{agent}");
+    }
+    assert!(!gone(early));
+}
+
 /// A session rewound to its second prompt shows the conversation before
 /// it, its files as they were then and the prompt in the draft; its next
 /// run forks Claude's session at the entry before the prompt. A rewind

@@ -1,10 +1,12 @@
 //! The sheet that rewinds a session to before one of its prompts, which
 //! goes back to the composer: a confirm of one sentence, with a line on
-//! the files changed since and the choice to restore them, from chasmd's
-//! preview.
+//! the files changed since and the choice to restore them, and the agents
+//! the rewound part started, which go with it, from chasmd's preview.
 
 use chasm_model::{ActionId, ItemId, SessionId};
-use chasm_protocol::{ActResult, Action, FetchBody, FetchId, FetchReq, RewindFiles, RewindPreview};
+use chasm_protocol::{
+    ActResult, Action, FetchBody, FetchId, FetchReq, RewindFiles, RewindPreview, RewoundAgent,
+};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Window, actions, div,
     prelude::*, px,
@@ -36,7 +38,11 @@ pub fn init(cx: &mut App) {
 /// What the sheet asks of the shell: either way, to close it.
 pub enum RewindEvent {
     Dismissed,
-    Rewound,
+    /// Rewound; the branches of the agents it removed that it kept, which
+    /// have commits their bases lack.
+    Rewound {
+        kept_branches: Vec<String>,
+    },
 }
 
 enum Stage {
@@ -156,7 +162,11 @@ impl Rewind {
             return;
         }
         match &acked.result {
-            ActResult::Done { .. } => cx.emit(RewindEvent::Rewound),
+            ActResult::Done { .. } => cx.emit(RewindEvent::Rewound {
+                kept_branches: (preview.agents.iter())
+                    .filter_map(|a| a.keeps_branch.clone())
+                    .collect(),
+            }),
             ActResult::Rejected { reason } => {
                 self.stage = Stage::Review {
                     preview: preview.clone(),
@@ -201,11 +211,73 @@ impl Rewind {
                         rows,
                     ));
                 }
-                c.children(files_part(preview))
+                c.children(agents_part(&preview.agents))
+                    .children(files_part(preview))
                     .when_some(error.clone(), |c, e| c.child(inline_error(&e)))
                     .into_any_element()
             }
         }
+    }
+}
+
+/// The agents the rewound part started, which the rewind stops and
+/// removes; none if it started none.
+fn agents_part(agents: &[RewoundAgent]) -> Option<gpui::AnyElement> {
+    if agents.is_empty() {
+        return None;
+    }
+    let rows = agents
+        .iter()
+        .map(|a| line("•", style::muted(), a.name.clone(), agent_detail(a)))
+        .collect();
+    Some(
+        div()
+            .debug_selector(|| "rewind-agents".into())
+            .child(block(
+                Icon::Warn,
+                agents_heading(agents),
+                style::wait(),
+                rows,
+            ))
+            .into_any_element(),
+    )
+}
+
+/// "Also stops and removes 2 agents it started: scene, fish."
+fn agents_heading(agents: &[RewoundAgent]) -> String {
+    let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
+    format!(
+        "Also stops and removes {} it started: {}",
+        plural(agents.len(), "agent", "agents"),
+        names.join(", ")
+    )
+}
+
+/// What becomes of an agent: whether it works now, and of its worktree and
+/// branch.
+fn agent_detail(agent: &RewoundAgent) -> String {
+    let state = if agent.working { "working" } else { "idle" };
+    match (&agent.worktree, &agent.keeps_branch) {
+        (Some(_), Some(branch)) => format!(
+            "{state}; worktree removed, branch {branch} kept: it has commits not on its base"
+        ),
+        (Some(_), None) => format!("{state}; worktree and branch removed"),
+        (None, _) => format!("{state}; archived"),
+    }
+}
+
+/// The toast after a rewind that kept the branches `kept` of the agents it
+/// removed.
+pub fn kept_toast(kept: &[String]) -> Option<String> {
+    match kept {
+        [] => None,
+        [one] => Some(format!(
+            "Kept branch {one}: it has commits not on its base."
+        )),
+        many => Some(format!(
+            "Kept branches {}: they have commits not on their bases.",
+            many.join(", ")
+        )),
     }
 }
 
@@ -347,6 +419,7 @@ mod tests {
                 reason: String::new(),
             },
             tasks: Vec::new(),
+            agents: Vec::new(),
         }
     }
 
@@ -419,6 +492,21 @@ mod tests {
         frames(cx);
         assert!(shows(cx, "rewind-files"));
         assert!(shows(cx, "rewind-confirm"));
+        assert!(!shows(cx, "rewind-agents"));
+
+        // The agents it started are listed as going with it.
+        sheet.update(cx, |sheet, cx| {
+            let mut p = preview(None);
+            p.agents = vec![agent("scene", true, None)];
+            sheet.stage = Stage::Review {
+                preview: Box::new(p),
+                error: None,
+            };
+            cx.notify();
+        });
+        frames(cx);
+        assert!(shows(cx, "rewind-agents"));
+        assert!(shows(cx, "rewind-confirm"));
 
         // Nor with no preview at all.
         sheet.update(cx, |sheet, cx| {
@@ -428,6 +516,49 @@ mod tests {
         frames(cx);
         assert!(!shows(cx, "rewind-removed"));
         assert!(!shows(cx, "rewind-confirm"));
+    }
+
+    fn agent(name: &str, working: bool, keeps: Option<&str>) -> RewoundAgent {
+        RewoundAgent {
+            session: format!("{:026}", 2).parse().unwrap(),
+            name: name.into(),
+            working,
+            worktree: Some(chasm_protocol::WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: format!("/w/{name}"),
+            }),
+            keeps_branch: keeps.map(Into::into),
+        }
+    }
+
+    /// The agents line names each, and says which branch stays and why;
+    /// the toast after says it again.
+    #[test]
+    fn the_agents_line_says_what_goes_and_which_branch_stays() {
+        let agents = [
+            agent("scene", true, Some("scene")),
+            agent("fish", false, None),
+        ];
+        assert_eq!(
+            agents_heading(&agents),
+            "Also stops and removes 2 agents it started: scene, fish"
+        );
+        assert_eq!(
+            agent_detail(&agents[0]),
+            "working; worktree removed, branch scene kept: it has commits not on its base"
+        );
+        assert_eq!(
+            agent_detail(&agents[1]),
+            "idle; worktree and branch removed"
+        );
+        let mut shared = agent("helper", false, None);
+        shared.worktree = None;
+        assert_eq!(agent_detail(&shared), "idle; archived");
+        assert_eq!(kept_toast(&[]), None);
+        assert_eq!(
+            kept_toast(&["scene".into()]).unwrap(),
+            "Kept branch scene: it has commits not on its base."
+        );
     }
 
     #[test]

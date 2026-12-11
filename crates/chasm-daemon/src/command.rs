@@ -634,6 +634,8 @@ struct Effects {
     schedule: bool,
     /// A rewind recorded, or begun if its files go back first.
     rewound: Option<(ActionId, bool)>,
+    /// The agents the rewind archived, whose worktrees go.
+    rewound_children: Vec<chasm_protocol::RewoundAgent>,
     /// A rewind undone.
     undone: Option<crate::rewind::Undone>,
     /// Sessions discarded ([`crate::discard`]).
@@ -2066,6 +2068,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let (Some((rewind, files)), Some(session)) = (fx.rewound, &session) {
         crate::rewind::applied(shared, session, rewind, files);
     }
+    crate::rewind::remove_children(shared, fx.rewound_children);
     if let (Some(undone), Some(session)) = (fx.undone, &session) {
         crate::rewind::undone(shared, session, undone);
     }
