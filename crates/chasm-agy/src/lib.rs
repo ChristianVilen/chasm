@@ -16,7 +16,7 @@ pub mod gate;
 pub mod launch;
 pub mod models;
 
-pub use dialect::{Agy, normalise_input, tool_kind};
+pub use dialect::{Agy, normalise_input, tool_kind, tool_name};
 
 use chasm_acp::AcpMapper;
 use chasm_model::RunSeq;

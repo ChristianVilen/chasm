@@ -513,6 +513,19 @@ fn a_conversation_kept_outside_chasm_resumes_with_its_steps() {
     assert_eq!(said[2], "note: Agy");
     assert_eq!(said[3], "user: And now?");
     assert!(said[4].starts_with("agent: "), "{said:?}");
+
+    // Its debug info says where agy keeps the conversation and its
+    // settings, and which agy ran.
+    let got = app.fetch(chasm_protocol::FetchReq::SessionInfo { session });
+    let Ok(chasm_protocol::FetchBody::SessionInfo { info }) = got else {
+        panic!("no info: {got:?}");
+    };
+    assert_eq!(info.transcript.as_deref(), Some(transcript.as_path()));
+    let store = live.env.home.path().join(chasm_history::agy::STORE);
+    if std::env::var_os(chasm_history::agy::STORE_ENV).is_none() {
+        assert_eq!(info.config_dir, Some(store));
+    }
+    assert!(info.harness_version.is_some(), "{info:?}");
 }
 
 /// Whether the `n`th agy process skipped approvals.

@@ -783,6 +783,8 @@ impl ChatView {
         if !live && !self.model.is_open(&run_key) {
             self.toggle(run_key.clone(), cx);
         }
+        // So does the row of reads and searches it is among, if any.
+        self.model.reveal(item.clone());
         if !alone && !self.model.is_open(&item_key) {
             self.toggle(item_key.clone(), cx);
         }
@@ -963,7 +965,7 @@ impl ChatView {
             .iter()
             .flat_map(|r| match &r.key {
                 RowKey::Item(_, id) => std::slice::from_ref(id),
-                RowKey::Run(..) | RowKey::Live(..) => r.members.as_slice(),
+                RowKey::Run(..) | RowKey::Explored(..) | RowKey::Live(..) => r.members.as_slice(),
                 _ => &[],
             })
             .collect();

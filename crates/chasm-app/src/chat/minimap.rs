@@ -321,7 +321,9 @@ impl ChatView {
                 return (SharedString::default(), None);
             };
             let text = match &prompt.body {
-                ItemBody::UserMessage { text, .. } => one_line(text, PROMPT_CHARS),
+                ItemBody::UserMessage { text, source, .. } => {
+                    one_line(without_header(text, source.as_ref()), PROMPT_CHARS)
+                }
                 _ => String::new(),
             };
             // From the prompt to the start of the turn's last item.
@@ -975,10 +977,10 @@ impl ChatView {
         let RowKey::Item(_, id) = &self.rows.get(row)?.key else {
             return None;
         };
-        let ItemBody::UserMessage { text, .. } = &view.get(id)?.item.body else {
+        let ItemBody::UserMessage { text, source, .. } = &view.get(id)?.item.body else {
             return None;
         };
-        let prompt = one_line(text, usize::MAX);
+        let prompt = one_line(without_header(text, source.as_ref()), usize::MAX);
         let reply = self.rows[row + 1..end].iter().rev().find_map(|r| {
             let (RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _)) =
                 &r.key
@@ -1034,6 +1036,14 @@ fn one_line(text: &str, chars: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// A prompt another agent sent without the header that names it.
+fn without_header<'a>(text: &'a str, source: Option<&chasm_model::PromptSource>) -> &'a str {
+    match source {
+        Some(chasm_model::PromptSource::Agent { .. }) => chasm_model::without_agent_header(text),
+        _ => text,
+    }
 }
 
 #[cfg(test)]

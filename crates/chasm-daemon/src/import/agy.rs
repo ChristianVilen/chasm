@@ -22,17 +22,24 @@ use super::{MAX_LINE, Read, Wire, cap, finish, replay, tail};
 /// The transcript of agy's conversation `native`, in the store of a session
 /// whose files are where `env` says. The store `CHASM_AGY_STORE` names, if
 /// set, as for History.
-pub(super) fn transcript(env: &BTreeMap<String, String>, native: &str) -> Option<PathBuf> {
-    let root = match std::env::var_os(chasm_history::agy::STORE_ENV).filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => env
-            .get("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
-            .or_else(chasm_history::home)?
-            .join(chasm_history::agy::STORE),
-    };
-    chasm_history::agy::transcript_in(&chasm_history::agy::brain(&root, native))
+pub(crate) fn transcript(env: &BTreeMap<String, String>, native: &str) -> Option<PathBuf> {
+    chasm_history::agy::transcript_in(&chasm_history::agy::brain(&store(env)?, native))
+}
+
+/// The store agy keeps its conversations and settings in, for a session
+/// whose files are where `env` says: the one `CHASM_AGY_STORE` names, if
+/// set, as for History.
+pub(crate) fn store(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    match std::env::var_os(chasm_history::agy::STORE_ENV).filter(|v| !v.is_empty()) {
+        Some(dir) => Some(PathBuf::from(dir)),
+        None => Some(
+            env.get("HOME")
+                .filter(|h| !h.is_empty())
+                .map(PathBuf::from)
+                .or_else(chasm_history::home)?
+                .join(chasm_history::agy::STORE),
+        ),
+    }
 }
 
 pub(super) fn read(path: &Path) -> Read {
@@ -315,6 +322,30 @@ mod tests {
         ));
         assert!(items.iter().all(|i| i.id.as_str().starts_with("fork:")));
         assert!(items.iter().all(|i| i.turn.is_none()));
+    }
+
+    /// agy's tools show by Claude's names and keys, a read with its lines.
+    #[test]
+    fn tools_show_as_claude_s_do() {
+        let mut steps = conversation();
+        steps[2] = model(
+            "",
+            "",
+            json!([{"name": "read_file",
+                    "args": {"Path": "/w/src/lib.rs", "StartLine": 801, "EndLine": 1200}}]),
+        );
+        let items = from(lines(&steps), Transcript::Full).unwrap();
+        let ItemBody::ToolCall {
+            tool, name, input, ..
+        } = &items[1].body
+        else {
+            panic!("{:?}", items[1]);
+        };
+        assert_eq!((*tool, name.as_str()), (ToolKind::Read, "Read"));
+        assert_eq!(
+            *input,
+            json!({"file_path": "/w/src/lib.rs", "offset": 801, "limit": 400})
+        );
     }
 
     /// The short transcript writes tool arguments as JSON-encoded strings.

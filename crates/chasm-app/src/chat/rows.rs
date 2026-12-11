@@ -146,7 +146,10 @@ impl ChatView {
                     _ => div().into_any_element(),
                 }
             }
-            RowKey::Item(scope, id) | RowKey::Run(scope, id) | RowKey::Live(scope, id) => {
+            RowKey::Item(scope, id)
+            | RowKey::Run(scope, id)
+            | RowKey::Explored(scope, id)
+            | RowKey::Live(scope, id) => {
                 let hub = self.hub.clone();
                 let hub = hub.read(cx);
                 let view = self.view(hub, scope);
@@ -200,7 +203,7 @@ impl ChatView {
                         .collect()
                 };
                 let items: Vec<TimelineRow> = match &row.key {
-                    RowKey::Run(..) | RowKey::Live(..) => members(),
+                    RowKey::Run(..) | RowKey::Explored(..) | RowKey::Live(..) => members(),
                     // A thought's row in an open run shows the thoughts
                     // after it too.
                     _ => match view.get(id) {
@@ -244,6 +247,10 @@ impl ChatView {
                         } else {
                             header
                         }
+                    }
+                    (RowKey::Explored(..), members) => {
+                        let refs: Vec<&TimelineRow> = members.iter().collect();
+                        self.run(&row.key, &refs, None, cx)
                     }
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
@@ -1179,6 +1186,9 @@ impl ChatView {
                 let (head, body, foot) = super::heartbeats::wake_parts(text);
                 (Some(head), body, foot)
             }
+            // The sender's label says who sent it, which the header the
+            // agent got with it says again.
+            Some(Sender::Agent(_)) => (None, chasm_model::without_agent_header(text), None),
             _ => (None, text, None),
         };
         let lines = text.lines().count();
@@ -2749,6 +2759,19 @@ pub(crate) fn selectable_tool_summary(
         .child(plain(tool_arg(tool, input, dirs)).selectable(Some(select)))
 }
 
+/// The text of a prompt from `source` its bubble draws: a heartbeat's
+/// own words, an agent's without the header that names it, as the
+/// bubble's label does.
+pub(super) fn bubble_text<'a>(text: &'a str, source: Option<&chasm_model::PromptSource>) -> &'a str {
+    match source {
+        Some(chasm_model::PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Heartbeat { .. },
+        }) => super::heartbeats::wake_parts(text).1,
+        Some(chasm_model::PromptSource::Agent { .. }) => chasm_model::without_agent_header(text),
+        _ => text,
+    }
+}
+
 /// Who sent a prompt the user didn't.
 #[derive(Clone)]
 enum Sender {
@@ -3047,8 +3070,19 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let arg = match tool {
         ToolKind::Bash => field("command").map(|c| shown_command(&c, dirs)),
-        ToolKind::Read | ToolKind::Edit | ToolKind::Write => field("file_path"),
-        ToolKind::Glob | ToolKind::Grep => field("pattern"),
+        ToolKind::Read => field("file_path").map(|path| {
+            format!(
+                "{}{}",
+                crate::paths::shown_path(&path, dirs),
+                read_range(input)
+            )
+        }),
+        ToolKind::Edit | ToolKind::Write => {
+            field("file_path").map(|path| crate::paths::shown_path(&path, dirs))
+        }
+        // A search by what it looks for, a listing by where.
+        ToolKind::Glob | ToolKind::Grep => field("pattern")
+            .or_else(|| field("path").map(|path| crate::paths::shown_path(&path, dirs))),
         ToolKind::WebFetch => field("url"),
         ToolKind::WebSearch => field("query"),
         ToolKind::Skill => field("skill").map(|skill| match field("args") {
@@ -3074,6 +3108,26 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
     });
     // Only the first line fits the header.
     crate::paths::tilde_in(arg.lines().next().unwrap_or(""))
+}
+
+/// The lines a read read, as `:801–1200` after its path, from its input's
+/// `offset` (the first line, from 1) and `limit` (how many); nothing for
+/// a read of the whole file.
+fn read_range(input: &serde_json::Value) -> String {
+    let number = |k: &str| {
+        let v = input.get(k)?;
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    };
+    let start = number("offset").filter(|n| *n > 0);
+    match (start, number("limit").filter(|n| *n > 0)) {
+        (start, Some(limit)) => {
+            let start = start.unwrap_or(1);
+            format!(":{start}–{}", start + limit - 1)
+        }
+        (Some(start), None) if start > 1 => format!(":{start}–"),
+        _ => String::new(),
+    }
 }
 
 /// Input keys whose value says what a call works on, first first.
@@ -3993,7 +4047,14 @@ fn work_sentence<'a>(
             ToolKind::Mcp => ("called", "MCP tool"),
             ToolKind::Other => ("performed", "other action"),
         };
-        let arg = tool_arg(tool, input, &[]);
+        // A file read in parts counts once.
+        let arg = match tool {
+            ToolKind::Read => input
+                .get("file_path")
+                .and_then(|p| p.as_str())
+                .map_or_else(String::new, str::to_owned),
+            _ => tool_arg(tool, input, &[]),
+        };
         match groups.iter_mut().find(|g| g.verb == verb) {
             Some(g) => {
                 g.calls += 1;
@@ -5042,6 +5103,67 @@ mod tests {
         assert!(no_input(&serde_json::Value::Null));
         assert!(no_input(&serde_json::json!({})));
         assert!(!no_input(&command));
+    }
+
+    /// Another agent's prompt shows without the header that names it, as
+    /// its bubble's label names it; the user's shows as typed.
+    #[test]
+    fn an_agent_s_prompt_shows_without_its_header() {
+        let text = format!(
+            "{}Optimize the picker.",
+            chasm_model::agent_message_header("wt-1/1")
+        );
+        let agent = chasm_model::PromptSource::Agent {
+            session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        };
+        assert_eq!(bubble_text(&text, Some(&agent)), "Optimize the picker.");
+        assert_eq!(bubble_text(&text, None), text);
+    }
+
+    /// A path reads from the session's directory, and a read in part says
+    /// which lines.
+    #[test]
+    fn a_call_s_path_is_the_session_s_and_a_read_says_its_lines() {
+        let dirs = ["/w/wt-1".to_owned()];
+        let read = |input: serde_json::Value| tool_arg(ToolKind::Read, &input, &dirs);
+        let path = "/w/wt-1/crates/app/src/rewind.rs";
+        assert_eq!(
+            read(serde_json::json!({"file_path": path})),
+            "crates/app/src/rewind.rs"
+        );
+        assert_eq!(
+            read(serde_json::json!({"file_path": path, "offset": 801, "limit": 400})),
+            "crates/app/src/rewind.rs:801–1200"
+        );
+        assert_eq!(
+            read(serde_json::json!({"file_path": path, "offset": 801})),
+            "crates/app/src/rewind.rs:801–"
+        );
+        assert_eq!(
+            read(serde_json::json!({"file_path": path, "limit": 50})),
+            "crates/app/src/rewind.rs:1–50"
+        );
+        assert_eq!(
+            read(serde_json::json!({"file_path": path, "offset": 1})),
+            "crates/app/src/rewind.rs"
+        );
+        assert_eq!(
+            read(serde_json::json!({"file_path": "/elsewhere/a.rs"})),
+            "/elsewhere/a.rs"
+        );
+        let edit = serde_json::json!({"file_path": "/w/wt-1/docs/ui.md"});
+        assert_eq!(tool_arg(ToolKind::Edit, &edit, &dirs), "docs/ui.md");
+        let listing = serde_json::json!({"path": "/w/wt-1/crates"});
+        assert_eq!(tool_arg(ToolKind::Glob, &listing, &dirs), "crates");
+        // Parts of one file are one file read.
+        let parts = [
+            serde_json::json!({"file_path": path, "offset": 1, "limit": 10}),
+            serde_json::json!({"file_path": path, "offset": 11, "limit": 10}),
+        ];
+        assert_eq!(
+            calls_sentence(parts.iter().map(|i| (ToolKind::Read, "Read", i, false))),
+            "Read 1 file"
+        );
     }
 
     fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {

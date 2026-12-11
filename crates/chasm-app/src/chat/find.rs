@@ -486,7 +486,9 @@ impl ChatView {
         let (scope, id, n) = match &row.key {
             RowKey::Item(scope, id) => (scope, id, 0),
             RowKey::Part(scope, id, n) => (scope, id, *n),
-            RowKey::Run(scope, _) => return self.run_text(row, scope, cx),
+            RowKey::Run(scope, _) | RowKey::Explored(scope, _) => {
+                return self.run_text(row, scope, cx);
+            }
             _ => return RowText::default(),
         };
         let hub = self.hub.clone();
@@ -515,13 +517,8 @@ impl ChatView {
                 ..
             } => {
                 let attachments = attachments.clone();
-                // A heartbeat's bubble shows only the agent's words as text.
-                let text = match source {
-                    Some(chasm_model::PromptSource::Chasm {
-                        reason: chasm_model::ChasmSource::Heartbeat { .. },
-                    }) => super::heartbeats::wake_parts(text).1.to_owned(),
-                    _ => text.clone(),
-                };
+                // The text the bubble draws.
+                let text = super::rows::bubble_text(text, source.as_ref()).to_owned();
                 let text = text.as_str();
                 let open = self.model.is_open(&row.key);
                 // The paragraphs as the bubble draws them, with its

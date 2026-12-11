@@ -41,7 +41,7 @@ use serde_json::{Value, json};
 
 use crate::projector::Projector;
 
-mod agy;
+pub(crate) mod agy;
 mod codex;
 mod pi;
 

@@ -107,16 +107,23 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
         Harness::Pi => {
             crate::harness::pi::session_file(&env, sid).or_else(|| stored.transcript.clone())
         }
-        Harness::Agy => stored.transcript.clone(),
+        Harness::Agy => {
+            crate::import::agy::transcript(&env, sid).or_else(|| stored.transcript.clone())
+        }
     });
-    let claude = harness == Harness::Claude;
-    let config_dir = latest
-        .filter(|_| claude)
-        .and_then(|run| crate::claude_jsonl::run_config(source.as_ref(), &id, run).ok())
-        .flatten();
-    let harness_version = latest
-        .filter(|_| claude)
-        .and_then(|run| claude_version(source.as_ref(), &id, run));
+    let config_dir = match harness {
+        Harness::Claude => latest
+            .and_then(|run| crate::claude_jsonl::run_config(source.as_ref(), &id, run).ok())
+            .flatten(),
+        // agy keeps its settings beside its conversations.
+        Harness::Agy => crate::import::agy::store(&env),
+        Harness::Codex | Harness::Pi => None,
+    };
+    let harness_version = latest.and_then(|run| match harness {
+        Harness::Claude => claude_version(source.as_ref(), &id, run),
+        Harness::Agy => acp_version(source.as_ref(), &id, run),
+        Harness::Codex | Harness::Pi => None,
+    });
     let intent = latest.and_then(|run| source.intent(&id, run).ok().flatten());
     let direnv = intent.as_ref().map(|i| i.direnv_keys.clone());
     let cwd = intent.and_then(|i| i.cwd).or(stored.cwd.clone());
@@ -127,7 +134,14 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
     Ok(SessionInfo {
         session,
         direnv,
-        title: stored.title,
+        // The agent's own title, as the session's row shows it, over a
+        // generated one.
+        title: crate::command::title_over(
+            stored.renamed.as_deref(),
+            live.title.as_deref(),
+            stored.generated.as_deref(),
+            None,
+        ),
         harness,
         harness_version,
         model: live.model.clone().or(stored.model),
@@ -156,7 +170,10 @@ pub(crate) fn info(shared: &Shared, session: SessionId) -> Result<SessionInfo, F
 /// What chasmd's database holds of a session.
 struct Stored {
     harness: Harness,
-    title: Option<String>,
+    /// The user's name for it and the title chasm generated, never one read
+    /// from its first prompt, which may hold anything pasted.
+    renamed: Option<String>,
+    generated: Option<String>,
     model: Option<String>,
     mode: Option<String>,
     effort: Option<String>,
@@ -230,13 +247,10 @@ fn stored(db: &Connection, id: &str, sid: Option<&str>) -> rusqlite::Result<Stor
             .filter(|p| p.is_file()),
         None => None,
     };
-    // The user's name or a title an agent gave it, never one read from
-    // its first prompt, which may hold anything pasted.
-    let (renamed, generated) = (row.5.as_deref(), row.6.as_deref());
-    let title = crate::command::title_over(renamed, None, generated, None);
     Ok(Stored {
         harness: crate::harness::session_harness(db, id)?,
-        title,
+        renamed: row.5,
+        generated: row.6,
         model: row.0,
         mode: row.1,
         effort: row.2,
@@ -318,6 +332,16 @@ fn place(shared: &Shared, cwd: &Path) -> Option<(Option<String>, Option<PathBuf>
 /// The version Claude reported starting run `run`: the
 /// `claude_code_version` of its `system/init` frame.
 fn claude_version(source: &RunSource, session: &str, run: RunSeq) -> Option<String> {
+    first_found(source, session, run, init_version)
+}
+
+/// What `find` finds first in a line of the start of run `run`'s output.
+fn first_found(
+    source: &RunSource,
+    session: &str,
+    run: RunSeq,
+    find: fn(&[u8]) -> Option<String>,
+) -> Option<String> {
     let mut line = Vec::new();
     let mut found = None;
     let read = source.read_out(session, run, 0, Some(INIT_SCAN), &mut |_, bytes| {
@@ -326,7 +350,7 @@ fn claude_version(source: &RunSource, session: &str, run: RunSeq) -> Option<Stri
             if line.last() != Some(&b'\n') {
                 continue;
             }
-            if let Some(version) = init_version(&line) {
+            if let Some(version) = find(&line) {
                 found = Some(version);
                 return Err(io::Error::other("found"));
             }
@@ -337,6 +361,24 @@ fn claude_version(source: &RunSource, session: &str, run: RunSeq) -> Option<Stri
     // Its version or none: an error reading says no more.
     let _ = read;
     found
+}
+
+/// The version an ACP agent reported starting run `run`: the
+/// `agentInfo.version` of its `initialize` reply, which comes first.
+fn acp_version(source: &RunSource, session: &str, run: RunSeq) -> Option<String> {
+    first_found(source, session, run, initialize_version)
+}
+
+/// The version an `initialize` reply names; `None` for any other line.
+fn initialize_version(line: &[u8]) -> Option<String> {
+    const KEY: &[u8] = b"agentInfo";
+    if !line.windows(KEY.len()).any(|w| w == KEY) {
+        return None;
+    }
+    let frame: serde_json::Value = serde_json::from_slice(line).ok()?;
+    frame["result"]["agentInfo"]["version"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// The version a `system/init` frame names; `None` for any other line.
@@ -376,5 +418,9 @@ mod tests {
         assert_eq!(init_version(init).as_deref(), Some("2.1.325"));
         let echoed = br#"{"type":"user","message":{"content":"\"claude_code_version\":\"9\""}}"#;
         assert_eq!(init_version(echoed), None);
+        let agy = br#"{"jsonrpc":"2.0","id":"i","result":{"agentInfo":{"name":"Antigravity","version":"1.5.29"}}}"#;
+        assert_eq!(initialize_version(agy).as_deref(), Some("1.5.29"));
+        let echoed = br#"{"jsonrpc":"2.0","method":"session/update","params":{"agentInfo":{"version":"9"}}}"#;
+        assert_eq!(initialize_version(echoed), None);
     }
 }

@@ -1707,10 +1707,11 @@ setup() {
 
   # The atlas agents, started after the beacon ones: agy's, played by
   # fake-agy, whose scripts are numbered in its own start order. Idle: a
-  # subagent, a request chasm refused, and an edit that failed.
+  # subagent, a request chasm refused, a command and reads in its checkout,
+  # and an edit that failed.
   mkdir -p "$fake_agy"
   local agy_scripts="$root/crates/chasm-agy/scenarios"
-  cp "$agy_scripts/demo-idle.ndjson" "$fake_agy/script-0"
+  sed "s|\"/work|\"$atlas|g" "$agy_scripts/demo-idle.ndjson" >"$fake_agy/script-0"
   # A form: three questions, the second picking any number of answers.
   cp "$agy_scripts/demo-form.ndjson" "$fake_agy/script-1"
   # Asks before running a command: its approvals are on.

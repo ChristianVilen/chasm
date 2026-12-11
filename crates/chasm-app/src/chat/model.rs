@@ -41,6 +41,9 @@ pub enum RowKey {
     /// Consecutive tool calls and thoughts, or a finished turn's work,
     /// named by the first item.
     Run(ScopeId, ItemId),
+    /// Consecutive reads and searches in an open run that holds more,
+    /// named by the first: one row that opens to list them.
+    Explored(ScopeId, ItemId),
     /// The line under a prompt that typed a skill, which opens on its
     /// own: never a row, as the prompt's row draws it.
     Skill(ScopeId, ItemId),
@@ -61,7 +64,12 @@ impl RowKey {
     pub fn is_item(&self) -> bool {
         matches!(
             self,
-            Self::Item(..) | Self::Part(..) | Self::Run(..) | Self::Live(..) | Self::Files(..)
+            Self::Item(..)
+                | Self::Part(..)
+                | Self::Run(..)
+                | Self::Explored(..)
+                | Self::Live(..)
+                | Self::Files(..)
         )
     }
 }
@@ -69,7 +77,8 @@ impl RowKey {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: RowKey,
-    /// The tool calls and thoughts of a run row, oldest first; the call
+    /// The tool calls and thoughts of a run row, oldest first; the calls
+    /// of an explored row; the call
     /// and thought of a live row; the edits of a files row; the thoughts
     /// that follow a thought's item row in an open run, which it shows as
     /// one; the skill instructions of an item row; or the reply whose
@@ -214,6 +223,9 @@ pub struct ChatModel {
     /// The main transcript's finished turns: the reply that ends each, if
     /// one does, and whether its work folds, as it ran a tool.
     ended: HashMap<TurnId, (Option<ItemId>, bool)>,
+    /// A call the next projection opens the explored row of, if it is in
+    /// one.
+    reveal: Option<ItemId>,
 }
 
 impl ChatModel {
@@ -225,6 +237,12 @@ impl ChatModel {
         if !self.open.remove(&key) {
             self.open.insert(key);
         }
+    }
+
+    /// Opens the explored row call `item` is in at the next projection,
+    /// if it is in one there.
+    pub fn reveal(&mut self, item: ItemId) {
+        self.reveal = Some(item);
     }
 
     pub fn is_file_open(&self, turn: TurnId, path: &str) -> bool {
@@ -265,6 +283,7 @@ impl ChatModel {
         let mut out = Vec::new();
         let mut shown = HashSet::new();
         self.scope(&ScopeId::Main {}, 0, &views, &mut shown, &mut out);
+        self.reveal = None;
         let main = views(&ScopeId::Main {});
         for (id, ver) in &tail.prompts {
             if main.is_some_and(|v| v.get(id).is_some()) {
@@ -612,6 +631,40 @@ impl ChatModel {
         }
     }
 
+    /// The row of reads and searches `group`, in an open run, and when
+    /// open, their rows below it, a level in.
+    fn explored(
+        &mut self,
+        scope: &ScopeId,
+        depth: u8,
+        group: &[&TimelineRow],
+        out: &mut Vec<(Row, Kind)>,
+    ) {
+        let key = RowKey::Explored(scope.clone(), group[0].item.id.clone());
+        if let Some(item) = &self.reveal
+            && group.iter().any(|m| m.item.id == *item)
+        {
+            self.open.insert(key.clone());
+        }
+        let open = self.is_open(&key);
+        let mut h = DefaultHasher::new();
+        open.hash(&mut h);
+        for member in group {
+            member.rev.hash(&mut h);
+            member.item.id.hash(&mut h);
+        }
+        let mut header = row(key, depth, h.finish());
+        header.members = group.iter().map(|m| m.item.id.clone()).collect();
+        out.push((header, Kind::Step));
+        if open {
+            for member in group {
+                let key = RowKey::Item(scope.clone(), member.item.id.clone());
+                let ver = rev_ver(member, self.is_open(&key));
+                out.push((row(key, depth + 1, ver), Kind::Step));
+            }
+        }
+    }
+
     /// Pushes `run`'s rows. A `live` run shows its latest call on a live
     /// row, below a run row of the calls and thoughts before it, if any.
     /// A finished turn's fold, open, lists what it holds.
@@ -653,18 +706,28 @@ impl ChatModel {
             out.push((header, Kind::Step));
             // Open, a run of thoughts shows their text and a lone call its
             // card on the run's own row; a longer run or a fold lists what
-            // it holds, thoughts in a row as one.
+            // it holds, thoughts in a row as one, and reads and searches in
+            // a row, among other work, on one row that opens to list them.
             let calls = head.iter().filter(|m| is_call(m)).count();
             if open && ((calls > 0 && (head.len() > 1 || held)) || fold.is_some()) {
                 let head: Vec<&TimelineRow> = head.to_vec();
-                for group in head.chunk_by(|a, b| is_thought(a) && is_thought(b)) {
+                let groups = head.chunk_by(|a, b| {
+                    (is_thought(a) && is_thought(b)) || (explores(a) && explores(b))
+                });
+                for group in groups {
                     let [lead, rest @ ..] = group else { continue };
+                    if explores(lead) && group.len() >= EXPLORED_MIN && group.len() < head.len() {
+                        self.explored(scope, depth, group, out);
+                        continue;
+                    }
                     if !is_thought(lead) {
-                        match lead.item.body {
-                            ItemBody::SkillInstructions { .. } => {
-                                self.attach(scope, lead, out);
+                        for member in group {
+                            match member.item.body {
+                                ItemBody::SkillInstructions { .. } => {
+                                    self.attach(scope, member, out);
+                                }
+                                _ => self.push_item(scope, depth, member, views, shown, out),
                             }
-                            _ => self.push_item(scope, depth, lead, views, shown, out),
                         }
                         continue;
                     }
@@ -698,6 +761,21 @@ impl ChatModel {
         }
         run.clear();
     }
+}
+
+/// The fewest reads and searches in a row an open run lists on one row.
+const EXPLORED_MIN: usize = 3;
+
+/// Whether `row` is a call that looks rather than changes: a read, or a
+/// search for files or text.
+fn explores(row: &&TimelineRow) -> bool {
+    matches!(
+        row.item.body,
+        ItemBody::ToolCall {
+            tool: ToolKind::Read | ToolKind::Glob | ToolKind::Grep,
+            ..
+        }
+    )
 }
 
 fn is_call(row: &&TimelineRow) -> bool {
@@ -1352,6 +1430,95 @@ mod tests {
         assert_eq!(grown[1].key, run);
         let patch = diff(&open, &grown);
         replay(&open, &grown, &patch);
+    }
+
+    fn read(pos: u64) -> TimelineRow {
+        item(
+            pos,
+            ItemBody::ToolCall {
+                tool: ToolKind::Read,
+                name: "Read".into(),
+                input: serde_json::json!({"file_path": format!("/w/{pos}.rs")}),
+                result: None,
+                ended_ms: None,
+                live_tail: None,
+            },
+        )
+    }
+
+    /// In an open run, reads and searches in a row share a row that opens
+    /// to list them a level in; two in a row, or a run of nothing else,
+    /// list as they are.
+    #[test]
+    fn reads_in_a_row_share_a_row_in_an_open_run() {
+        let main = || ScopeId::Main {};
+        let key = |n: &str| ItemId::user(n);
+        let mut model = ChatModel::default();
+        let feed = Feed::new(
+            vec![
+                text(0),
+                tool(1),
+                read(2),
+                read(3),
+                read(4),
+                tool(5),
+                read(6),
+                read(7),
+                text(8),
+            ],
+            9,
+            None,
+        );
+        let run = RowKey::Run(main(), key("i1"));
+        model.toggle(run.clone());
+        let explored = RowKey::Explored(main(), key("i2"));
+        let rows = feed.project(&mut model);
+        assert_eq!(
+            keys(&rows),
+            vec![
+                RowKey::Item(main(), key("i0")),
+                run.clone(),
+                RowKey::Item(main(), key("i1")),
+                explored.clone(),
+                RowKey::Item(main(), key("i5")),
+                RowKey::Item(main(), key("i6")),
+                RowKey::Item(main(), key("i7")),
+                RowKey::Item(main(), key("i8")),
+            ]
+        );
+        assert_eq!(rows[3].members, [key("i2"), key("i3"), key("i4")]);
+        assert_eq!(rows[3].depth, 0);
+
+        model.toggle(explored.clone());
+        let open = feed.project(&mut model);
+        assert_eq!(
+            keys(&open)[3..7],
+            [
+                explored.clone(),
+                RowKey::Item(main(), key("i2")),
+                RowKey::Item(main(), key("i3")),
+                RowKey::Item(main(), key("i4")),
+            ]
+        );
+        assert!(open[4..7].iter().all(|r| r.depth == 1));
+        assert_eq!(open[5].gap, Gap::Tight);
+        let patch = diff(&rows, &open);
+        replay(&rows, &open, &patch);
+
+        // Revealing a call opens the row it is among, once.
+        model.toggle(explored.clone());
+        model.reveal(key("i3"));
+        let revealed = feed.project(&mut model);
+        assert!(model.is_open(&explored));
+        assert_eq!(keys(&revealed)[5], RowKey::Item(main(), key("i3")));
+
+        // A run of reads alone lists them as they are.
+        let mut model = ChatModel::default();
+        let feed = Feed::new(vec![read(0), read(1), read(2)], 3, None);
+        model.toggle(RowKey::Run(main(), key("i0")));
+        let rows = feed.project(&mut model);
+        assert_eq!(rows.len(), 4);
+        assert!(!rows.iter().any(|r| matches!(r.key, RowKey::Explored(..))));
     }
 
     #[test]

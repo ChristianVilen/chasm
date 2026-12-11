@@ -32,11 +32,20 @@ const INPUT_KEYS: &[(&str, &str)] = &[
     ("TargetFile", "file_path"),
     ("Content", "content"),
     ("Query", "query"),
+    ("Pattern", "pattern"),
+    // The directory a listing or search looks in.
+    ("DirectoryPath", "path"),
+    ("SearchPath", "path"),
+    ("SearchDirectory", "path"),
     ("Url", "url"),
     // `edit_file`'s replacement, alone or each of several in `Edits`.
     ("Target", "old_string"),
     ("Replacement", "new_string"),
+    ("TargetContent", "old_string"),
+    ("ReplacementContent", "new_string"),
     ("Edits", "edits"),
+    ("ReplacementChunks", "edits"),
+    ("CodeContent", "content"),
 ];
 
 impl Dialect for Agy {
@@ -68,7 +77,7 @@ impl Dialect for Agy {
         let raw = ["rawInput", "args"]
             .iter()
             .find_map(|k| call.get(k).filter(|v| !v.is_null()));
-        let input = raw.map_or(Value::Null, normalise_input);
+        let input = raw.map_or(Value::Null, |raw| tool_input(name, raw));
         if name == "invoke_subagent" {
             let text = |keys: &[&str]| {
                 keys.iter()
@@ -86,9 +95,10 @@ impl Dialect for Agy {
                 agent: Default::default(),
             };
         }
+        let tool = tool_kind(name, call["kind"].as_str());
         ItemBody::ToolCall {
-            tool: tool_kind(name, call["kind"].as_str()),
-            name: name.to_owned(),
+            tool,
+            name: tool_name(name).unwrap_or(name).to_owned(),
             input,
             result: None,
             ended_ms: None,
@@ -132,6 +142,61 @@ pub fn tool_kind(name: &str, kind: Option<&str>) -> ToolKind {
     }
 }
 
+/// The name chasm shows agy tool `name` by: that of Claude's tool of the
+/// same family, so a call reads the same whichever agent made it. `None`
+/// for a tool with no counterpart, which keeps agy's name.
+pub fn tool_name(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "run_command" => "Bash",
+        "read_file" | "view_file" => "Read",
+        "edit_file" | "replace_file_content" | "multi_replace_file_content" => "Edit",
+        "write_file" | "write_to_file" => "Write",
+        "find_by_name" => "Glob",
+        "list_dir" => "List",
+        "grep_search" => "Grep",
+        "search_web" => "WebSearch",
+        "read_url_content" => "WebFetch",
+        _ => return None,
+    })
+}
+
+/// agy tool `name`'s input as chasm's renderers read it: its keys renamed
+/// ([`normalise_input`]), a search's `Query` as its `pattern`, and a
+/// read's `StartLine` and `EndLine`, inclusive and from 1, as Claude's
+/// `offset` and `limit`.
+fn tool_input(name: &str, raw: &Value) -> Value {
+    let mut input = normalise_input(raw);
+    let Some(obj) = input.as_object_mut() else {
+        return input;
+    };
+    match name {
+        "grep_search" if !obj.contains_key("pattern") => {
+            if let Some(query) = obj.remove("query") {
+                obj.insert("pattern".to_owned(), query);
+            }
+        }
+        "read_file" | "view_file" if !obj.contains_key("offset") && !obj.contains_key("limit") => {
+            let line = |obj: &mut Map<String, Value>, key: &str| {
+                let n = obj.get(key).and_then(Value::as_u64).filter(|n| *n > 0);
+                if n.is_some() {
+                    obj.remove(key);
+                }
+                n
+            };
+            let start = line(obj, "StartLine");
+            let end = line(obj, "EndLine");
+            if let Some(start) = start.filter(|s| *s > 1 || end.is_some()) {
+                obj.insert("offset".to_owned(), start.into());
+            }
+            if let Some(end) = end.filter(|e| *e >= start.unwrap_or(1)) {
+                obj.insert("limit".to_owned(), (end - start.unwrap_or(1) + 1).into());
+            }
+        }
+        _ => {}
+    }
+    input
+}
+
 /// agy's tool input with its keys renamed to those chasm's renderers read
 /// (`CommandLine` to `command`, `Path` to `file_path`, …). Other keys stay
 /// as they are, and a key already present wins over a renamed one. Each
@@ -150,7 +215,9 @@ pub fn normalise_input(raw: &Value) -> Value {
             continue;
         }
         let value = match (key.as_str(), value) {
-            ("Edits", Value::Array(edits)) => edits.iter().map(normalise_input).collect(),
+            ("Edits" | "ReplacementChunks", Value::Array(edits)) => {
+                edits.iter().map(normalise_input).collect()
+            }
             _ => value.clone(),
         };
         input.insert(renamed.to_owned(), value);
@@ -217,6 +284,15 @@ mod tests {
                 "Edits": [{"Target": "x", "Replacement": "y"}]})),
             json!({"file_path": "/w/a", "edits": [{"old_string": "x", "new_string": "y"}]})
         );
+        assert_eq!(
+            normalise_input(&json!({"TargetFile": "/w/a",
+                "ReplacementChunks": [{"TargetContent": "x", "ReplacementContent": "y"}]})),
+            json!({"file_path": "/w/a", "edits": [{"old_string": "x", "new_string": "y"}]})
+        );
+        assert_eq!(
+            normalise_input(&json!({"TargetFile": "/w/a", "CodeContent": "one"})),
+            json!({"file_path": "/w/a", "content": "one"})
+        );
         assert_eq!(normalise_input(&json!("x")), json!("x"));
     }
 
@@ -228,7 +304,7 @@ mod tests {
             Agy.tool(&call),
             ItemBody::ToolCall {
                 tool: ToolKind::Write,
-                name: "write_file".into(),
+                name: "Write".into(),
                 input: json!({"file_path": "/w/note.txt", "content": "one"}),
                 result: None,
                 ended_ms: None,
@@ -247,6 +323,84 @@ mod tests {
                 ended_ms: None,
                 agent: Default::default(),
             }
+        );
+    }
+
+    fn input(name: &str, args: Value) -> (String, Value) {
+        let call = json!({"toolCallId": "c", "name": name, "rawInput": args});
+        match Agy.tool(&call) {
+            ItemBody::ToolCall { name, input, .. } => (name, input),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn known_tools_take_claude_s_names_and_keys() {
+        for (agy, shown) in [
+            ("run_command", "Bash"),
+            ("read_file", "Read"),
+            ("view_file", "Read"),
+            ("edit_file", "Edit"),
+            ("write_file", "Write"),
+            ("grep_search", "Grep"),
+            ("find_by_name", "Glob"),
+            ("list_dir", "List"),
+            ("search_web", "WebSearch"),
+            ("read_url_content", "WebFetch"),
+            ("update_steps", "update_steps"),
+            ("mcp_github_list_issues", "mcp_github_list_issues"),
+        ] {
+            assert_eq!(input(agy, json!({})).0, shown, "{agy}");
+        }
+        assert_eq!(
+            input(
+                "grep_search",
+                json!({"Query": "fn main", "SearchPath": "/w/src"})
+            )
+            .1,
+            json!({"pattern": "fn main", "path": "/w/src"})
+        );
+        assert_eq!(
+            input("list_dir", json!({"DirectoryPath": "/w/src"})).1,
+            json!({"path": "/w/src"})
+        );
+        assert_eq!(
+            input(
+                "find_by_name",
+                json!({"Pattern": "*.rs", "SearchDirectory": "/w"})
+            )
+            .1,
+            json!({"pattern": "*.rs", "path": "/w"})
+        );
+    }
+
+    #[test]
+    fn a_read_s_lines_are_its_offset_and_limit() {
+        let read = |args: Value| input("read_file", args).1;
+        assert_eq!(
+            read(json!({"Path": "/w/a.rs", "StartLine": 801, "EndLine": 1200})),
+            json!({"file_path": "/w/a.rs", "offset": 801, "limit": 400})
+        );
+        assert_eq!(
+            read(json!({"Path": "/w/a.rs", "StartLine": 801})),
+            json!({"file_path": "/w/a.rs", "offset": 801})
+        );
+        assert_eq!(
+            read(json!({"Path": "/w/a.rs", "EndLine": 40})),
+            json!({"file_path": "/w/a.rs", "limit": 40})
+        );
+        // From the first line on is the whole file.
+        assert_eq!(
+            read(json!({"Path": "/w/a.rs", "StartLine": 1})),
+            json!({"file_path": "/w/a.rs"})
+        );
+        assert_eq!(
+            input(
+                "view_file",
+                json!({"AbsolutePath": "/w/a.rs", "StartLine": 5, "EndLine": 5})
+            )
+            .1,
+            json!({"file_path": "/w/a.rs", "offset": 5, "limit": 1})
         );
     }
 

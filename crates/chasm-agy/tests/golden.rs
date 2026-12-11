@@ -183,7 +183,7 @@ fn each_scenario_shows_what_it_is_for() {
     assert_eq!(p.turn_ends(), [completed()]);
 
     let p = play("tool-run");
-    let [(ToolKind::Bash, "run_command", input, Some(ToolOutcome::Success))] = p.tools()[..] else {
+    let [(ToolKind::Bash, "Bash", input, Some(ToolOutcome::Success))] = p.tools()[..] else {
         panic!("{:?}", p.tools());
     };
     assert!(input["command"].is_string());
