@@ -274,13 +274,18 @@ fn usage_script(used: f64) -> String {
 
 /// The Index's plan usage for Claude, as a whole percentage.
 fn claude_usage(app: &App, handle: chasm_client::TopicHandle) -> Option<u16> {
+    harness_usage(app, handle, Harness::Claude)
+}
+
+/// The Index's plan usage for `harness`, as a whole percentage.
+fn harness_usage(app: &App, handle: chasm_client::TopicHandle, harness: Harness) -> Option<u16> {
     let View::Index(rows) = &app.store.get(handle)?.view else {
         return None;
     };
     let Some(Row::Daemon(daemon)) = rows.get(&Key::Daemon {}) else {
         return None;
     };
-    let usage = daemon.usage.iter().find(|u| u.harness == Harness::Claude)?;
+    let usage = daemon.usage.iter().find(|u| u.harness == harness)?;
     Some(usage.usage.windows.first()?.used_pct)
 }
 
@@ -651,4 +656,56 @@ fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
         edges(&mut app, handle, 2),
         [Edge::Cleared(req(b)), Edge::Raised(turn(b))]
     );
+}
+
+/// Codex's plan usage shows without any Claude login or Claude usage, and
+/// again after a restart that lost the cache.
+#[test]
+fn the_index_shows_codex_plan_usage_without_claude_usage() {
+    // The weekly window at 61%, reported before the first turn ends.
+    let report = r#"{"dir": "out", "msg": {"method": "account/rateLimits/updated", "params": {"rateLimits": {"limitId": "codex", "limitName": null, "primary": {"usedPercent": 61, "windowDurationMins": 10080, "resetsAt": 4102444800}, "secondary": null, "credits": null, "planType": "pro", "rateLimitReachedType": null}}}}"#;
+    let mut script = chasm_fake::codex::scripts("resume").unwrap();
+    let mut lines: Vec<&str> = script[0].lines().collect();
+    let end = lines
+        .iter()
+        .position(|l| l.contains(r#""method": "turn/completed""#))
+        .unwrap();
+    lines.insert(end, report);
+    script[0] = lines.join("\n") + "\n";
+    let mut live = Live::codex(&script[..1]);
+    let (mut app, handle) = index(&live);
+    assert_eq!(harness_usage(&app, handle, Harness::Codex), None);
+
+    let cwd = live.env.home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {
+        cwd,
+        harness: Harness::Codex,
+        ask_approvals: false,
+    }) else {
+        panic!("no session\n{}", live.log());
+    };
+    let session = session_id.parse().unwrap();
+    app.act(Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: "Reply with one word: pong.".into(),
+        mode: chasm_protocol::SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    });
+    app.wait("codex's usage", |app| {
+        harness_usage(app, handle, Harness::Codex) == Some(61)
+    });
+    assert_eq!(claude_usage(&app, handle), None);
+    drop(app);
+
+    live.kill9();
+    lose_cache(&live);
+    live.start();
+    let (mut app, handle) = index(&live);
+    app.wait("codex's usage without a cache", |app| {
+        harness_usage(app, handle, Harness::Codex) == Some(61)
+    });
+    assert_eq!(claude_usage(&app, handle), None);
 }
