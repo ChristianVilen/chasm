@@ -146,6 +146,7 @@ impl Fixture {
             base: None,
             pr: None,
             prompt: agent.then(|| "go".to_owned()),
+            attachments: Vec::new(),
             agent,
             harness: chasm_model::Harness::Claude,
             from: None,
@@ -970,6 +971,7 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
         base: None,
         pr: None,
         prompt: prompt.map(str::to_owned),
+        attachments: Vec::new(),
         agent: true,
         harness: chasm_model::Harness::Claude,
         from: None,
@@ -1047,6 +1049,88 @@ fn naming_falls_back_to_the_prompt_and_needs_one() {
     );
     let refused = failure(app.act(create_unnamed(&fx, None)));
     assert_eq!(refused.stage, WorktreeStage::Plan);
+}
+
+/// The first prompt of an unnamed create brings its attachments to the
+/// agent; the branch is named from its text alone, or keeps its temporary
+/// name with only attachments.
+#[test]
+fn an_unnamed_worktree_with_attachments_is_named_from_the_text_and_sends_them() {
+    let png = b"\x89PNG\r\n\x1a\n-not-really";
+    let content = serde_json::json!([
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+            "data": "iVBORw0KGgotbm90LXJlYWxseQ=="}},
+        {"type": "text", "text": "Fix the login page"},
+    ]);
+    let line = |extra: serde_json::Value| {
+        let mut v = serde_json::json!({
+            "type": "user",
+            "session_id": "",
+            "parent_tool_use_id": null,
+            "uuid": "00000000-0000-4000-8000-000000000001",
+            "message": {"role": "user", "content": content},
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v.to_string()
+    };
+    // Goes on only if the first write carries the image and the text.
+    let script = [
+        format!(">>> {}", line(serde_json::json!({}))),
+        SYSTEM.to_owned(),
+        line(serde_json::json!({
+            "session_id": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915",
+            "isReplay": true,
+        })),
+        "### hang".to_owned(),
+    ]
+    .join("\n")
+        + "\n";
+    let fx = Fixture::with_scripts(30_000, &[&script]);
+    let paths = &fx.live.env.paths;
+    let blob = chasm_core::attachments::store(paths, png).unwrap();
+    let image = chasm_model::Attachment::Image {
+        blob: blob.parse().unwrap(),
+        media_type: "image/png".into(),
+        width: 1,
+        height: 1,
+        bytes: png.len() as u64,
+        name: None,
+    };
+    let with = |prompt: Option<&str>| {
+        let mut action = create_unnamed(&fx, prompt);
+        if let Action::CreateWorktree { attachments, .. } = &mut action {
+            *attachments = vec![image.clone()];
+        }
+        action
+    };
+    let mut app = App::new(&fx.live);
+    let (path, session) = created(&app.act(with(Some("Fix the login page"))));
+    let session = session.expect("an agent");
+    assert_eq!(
+        git(Path::new(&path), &["branch", "--show-current"]),
+        "fix-login-page"
+    );
+    assert!(fx.named().contains("Fix the login page"), "{}", fx.named());
+    let id = session.to_string();
+    wait_until("the prompt with its image", || {
+        fx.live.timeline(&id).into_iter().any(|(_, item)| {
+            matches!(&item.body, chasm_model::ItemBody::UserMessage { text, attachments, .. }
+                if text == "Fix the login page" && attachments == std::slice::from_ref(&image))
+        })
+    });
+
+    // Only attachments: no name to ask for, so the temporary one stays.
+    let (path, session) = created(&app.act(with(None)));
+    assert!(session.is_some());
+    let branch = git(Path::new(&path), &["branch", "--show-current"]);
+    assert!(branch.starts_with("wt-"), "{branch}");
+    assert_eq!(
+        fx.named().matches("<task>").count(),
+        1,
+        "with no text nothing is asked"
+    );
 }
 
 #[test]
@@ -1174,6 +1258,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         base: None,
         pr: None,
         prompt: Some("one".into()),
+        attachments: Vec::new(),
         agent: true,
         harness: chasm_model::Harness::Claude,
         from: None,
@@ -1418,6 +1503,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
         base: None,
         pr: None,
         prompt: Some("one".into()),
+        attachments: Vec::new(),
         agent: true,
         harness: chasm_model::Harness::Claude,
         from: None,

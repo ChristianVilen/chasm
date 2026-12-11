@@ -44,10 +44,10 @@
 //! - **Claude transcript copies** a later run of the same provider session
 //!   superseded with its own copy: a resume compares only the latest.
 //!   Their rows stay, so the run isn't captured again.
-//! - **attachment files** no draft or prompt names, last stored before the
-//!   window, and temporary files left by a writer that died. A file is
-//!   moved aside before it is deleted and put back if it was stored or
-//!   named meanwhile.
+//! - **attachment files** no draft, prompt or worktree operation names,
+//!   last stored before the window, and temporary files left by a writer
+//!   that died. A file is moved aside before it is deleted and put back if
+//!   it was stored or named meanwhile.
 //! - **checkpoints** of the prompts a rewind discarded, and its undo ref,
 //!   once it can't be undone ([`crate::checkpoints::stale`]), whatever
 //!   their age.
@@ -389,13 +389,16 @@ fn transcript_copies(shared: &Shared) -> io::Result<(u64, u64)> {
     Ok((n, bytes))
 }
 
-/// The attachment files every draft, stashed draft and prompt names, or `None` if one of
-/// their lists doesn't decode: then nothing is known to be unused.
+/// The attachment files every draft, stashed draft, prompt and worktree
+/// operation's first prompt names, or `None` if one of their lists doesn't
+/// decode: then nothing is known to be unused.
 fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>>> {
     let mut stmt = db.prepare(
         "SELECT attachments FROM drafts WHERE attachments <> '[]' \
          UNION ALL SELECT attachments FROM draft_stash WHERE attachments <> '[]' \
-         UNION ALL SELECT attachments FROM prompts WHERE attachments <> '[]'",
+         UNION ALL SELECT attachments FROM prompts WHERE attachments <> '[]' \
+         UNION ALL SELECT json_extract(request, '$.attachments') FROM worktree_ops \
+           WHERE json_type(request, '$.attachments') = 'array'",
     )?;
     let mut named = HashSet::new();
     let mut rows = stmt.query([])?;
@@ -409,13 +412,14 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
     Ok(Some(named))
 }
 
-/// Whether a draft, stashed draft or prompt names attachment file `id`. A list that
-/// doesn't decode may name it.
+/// Whether a draft, stashed draft, prompt or worktree operation names
+/// attachment file `id`. A list that doesn't decode may name it.
 fn named(db: &Connection, id: &str) -> rusqlite::Result<bool> {
     db.query_row(
         "SELECT EXISTS (SELECT 1 FROM drafts WHERE instr(attachments, ?1) > 0) \
          OR EXISTS (SELECT 1 FROM draft_stash WHERE instr(attachments, ?1) > 0) \
-         OR EXISTS (SELECT 1 FROM prompts WHERE instr(attachments, ?1) > 0)",
+         OR EXISTS (SELECT 1 FROM prompts WHERE instr(attachments, ?1) > 0) \
+         OR EXISTS (SELECT 1 FROM worktree_ops WHERE instr(request, ?1) > 0)",
         [id],
         |r| r.get(0),
     )
@@ -637,6 +641,31 @@ mod tests {
             ids(&db, "SELECT action_id FROM prompts ORDER BY action_id"),
             ["c", "h"]
         );
+    }
+
+    #[test]
+    fn a_worktree_operations_first_prompt_names_its_attachments() {
+        let (_dir, db) = db();
+        let blob = "a".repeat(64);
+        let request = format!(
+            r#"{{"prompt":"x","attachments":[{{"Text":{{"blob":"{blob}","bytes":1,"lines":1}}}}]}}"#
+        );
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at) VALUES ('o', 'create', 'p', 'failed', '{}', ?1, 0, 0, 0)",
+            [&request],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO worktree_ops (op_id, kind, project_id, state, plan, request, step, \
+             started_at, updated_at) VALUES ('q', 'create', 'p', 'failed', '{}', '{}', 0, 0, 0)",
+            [],
+        )
+        .unwrap();
+        let named_all = named_attachments(&db).unwrap().unwrap();
+        assert_eq!(named_all, HashSet::from([blob.clone()]));
+        assert!(named(&db, &blob).unwrap());
+        assert!(!named(&db, &"b".repeat(64)).unwrap());
     }
 
     #[test]

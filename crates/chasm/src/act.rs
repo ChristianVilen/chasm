@@ -688,6 +688,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
                 base,
                 pr,
                 prompt,
+                attachments: Vec::new(),
                 agent,
                 harness,
                 from: None,

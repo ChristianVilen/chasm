@@ -619,6 +619,7 @@ fn skew_ui_lock_and_actions() {
             base: None,
             pr: None,
             prompt: None,
+            attachments: Vec::new(),
             agent: false,
             harness: chasm_model::Harness::Claude,
             from: None,

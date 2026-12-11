@@ -325,6 +325,7 @@ fn a_folder_project_refuses_a_new_worktree_saying_why() {
         base: None,
         pr: None,
         prompt: None,
+        attachments: Vec::new(),
         agent: false,
         harness: chasm_model::Harness::Claude,
         from: None,

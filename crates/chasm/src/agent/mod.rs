@@ -1289,6 +1289,7 @@ fn new_worktree(
         pr,
         base,
         prompt: Some(text),
+        attachments: Vec::new(),
         agent: true,
         harness,
         from,

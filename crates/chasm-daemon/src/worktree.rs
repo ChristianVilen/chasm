@@ -51,7 +51,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, Project, Tools};
-use chasm_model::{ActionId, Harness, SessionId, TerminalId};
+use chasm_model::{ActionId, Attachment, Harness, SessionId, TerminalId};
 use chasm_protocol::{
     ActResult, Action, BusyReason, Created, FetchBody, FetchError, FetchReq, OpenPullRequest,
     ProjectId, Rejection, RemovalPolicy, RemovalReason, RemovedBranch, RemovedWorktree, SendMode,
@@ -141,9 +141,13 @@ enum Plan {
 /// What the operation was asked beside its plan.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct Request {
-    /// Queued as the new session's first prompt.
+    /// Queued as the new session's first prompt, which the branch is
+    /// named from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt: Option<String>,
+    /// Sent with `prompt` in the first prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Attachment>,
     /// The agent that sent the prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     from: Option<SessionId>,
@@ -164,6 +168,19 @@ struct Request {
     /// What a removal may remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy: Option<Policy>,
+}
+
+impl Request {
+    /// The new session's first prompt, its text and attachments, if it
+    /// gets one.
+    fn first(&self) -> Option<(&str, &[Attachment])> {
+        (self.prompt.is_some() || !self.attachments.is_empty()).then(|| {
+            (
+                self.prompt.as_deref().unwrap_or_default(),
+                self.attachments.as_slice(),
+            )
+        })
+    }
 }
 
 /// What a removal may remove: a client's [`RemovalPolicy`], or chasmd's own
@@ -497,11 +514,8 @@ fn act_now(
                     path,
                     working_dir,
                     owner,
-                    prompt,
-                    from,
+                    request,
                     harness,
-                    model,
-                    effort,
                 }) => Err(reopen_admitted(
                     shared,
                     &running,
@@ -511,10 +525,12 @@ fn act_now(
                         path: &path,
                         working_dir: &working_dir,
                         planned: &owner,
-                        prompt: prompt.as_deref().map(|text| (text, from)),
+                        prompt: request
+                            .first()
+                            .map(|(text, attachments)| (text, attachments, request.from)),
                         harness,
-                        model: model.as_deref(),
-                        effort: effort.as_deref(),
+                        model: request.model.as_deref(),
+                        effort: request.effort.as_deref(),
                     },
                 )),
                 // An operation the same action started may have ended
@@ -720,17 +736,14 @@ fn plan_failure(message: impl Into<String>) -> ActResult {
 enum Planned {
     /// An operation planned in a profile, by ID.
     Op(String, Box<Op>),
-    /// A pull request's worktree is there already; an agent for `prompt`
-    /// starts in `working_dir`.
+    /// A pull request's worktree is there already; an agent for the
+    /// request's first prompt starts in `working_dir`.
     Reopen {
         path: PathBuf,
         working_dir: PathBuf,
         owner: Box<Owner>,
-        prompt: Option<String>,
-        from: Option<SessionId>,
+        request: Box<Request>,
         harness: Harness,
-        model: Option<String>,
-        effort: Option<String>,
     },
 }
 
@@ -792,6 +805,7 @@ fn plan(
             base,
             pr,
             prompt,
+            attachments,
             agent,
             harness,
             from,
@@ -806,21 +820,34 @@ fn plan(
                 harness.check_effort(effort).map_err(&fail)?;
             }
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
-            if (model.is_some() || effort.is_some()) && !*agent && prompt.is_none() {
+            let first = prompt.is_some() || !attachments.is_empty();
+            if (model.is_some() || effort.is_some()) && !*agent && !first {
                 return Err(fail("a model or effort needs an agent".into()));
             }
             request.model = model.clone();
             request.effort = effort.clone();
             // Only a worktree with an agent needs its harness to start.
-            if *agent || prompt.is_some() {
+            if *agent || first {
                 let driver = crate::harness::startable(*harness, &profile).map_err(|reason| {
                     store_rejection(shared, action_id, hash, rejected(Rejection::from(reason)))
                 })?;
-                if let Some(text) = &prompt
+                crate::attach::check(&shared.paths, attachments).map_err(|reason| {
+                    store_rejection(
+                        shared,
+                        action_id,
+                        hash,
+                        rejected(Rejection::BadAttachment { reason }),
+                    )
+                })?;
+                if first
                     && !crate::harness::prompt_fits(
                         driver,
                         action_id,
-                        &[chasm_model::PromptContent::Text(text.clone())],
+                        &crate::attach::content(
+                            &shared.paths,
+                            prompt.as_deref().unwrap_or_default(),
+                            attachments,
+                        ),
                         MAX_WRITE,
                         &profile.harness_env(),
                     )
@@ -837,8 +864,9 @@ fn plan(
                         "a pull request's worktree takes no branch name or base".into(),
                     ));
                 }
-                request.agent = *agent || prompt.is_some();
+                request.agent = *agent || first;
                 request.prompt = prompt;
+                request.attachments = attachments.clone();
                 request.from = *from;
                 let pull = pull_request(&tools, shared.settings.hosts(), &project, selector)
                     .map_err(fail)?;
@@ -858,23 +886,21 @@ fn plan(
                                 project: project_id.clone(),
                                 profile,
                             }),
-                            prompt: request.prompt,
-                            from: request.from,
+                            request: Box::new(request),
                             harness: *harness,
-                            model: request.model,
-                            effort: request.effort,
                         });
                     }
                 }
             } else {
                 let name = name.trim();
-                if name.is_empty() && prompt.is_none() {
+                if name.is_empty() && !first {
                     return Err(fail(
                         "name the branch, or give a first prompt to name it from".into(),
                     ));
                 }
-                request.agent = *agent || prompt.is_some();
+                request.agent = *agent || first;
                 request.prompt = prompt;
+                request.attachments = attachments.clone();
                 request.from = *from;
                 let req = CreateRequest {
                     branch: (!name.is_empty()).then_some(name),
@@ -2151,7 +2177,7 @@ struct Reopened<'a> {
     working_dir: &'a Path,
     /// The project's, and the profile the create was planned in.
     planned: &'a Owner,
-    prompt: Option<(&'a str, Option<SessionId>)>,
+    prompt: Option<(&'a str, &'a [Attachment], Option<SessionId>)>,
     harness: Harness,
     /// The model and effort the session's first turn takes.
     model: Option<&'a str>,
@@ -2201,7 +2227,7 @@ fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>
             return Err(result);
         }
         let now = now_ms();
-        if let (Some((session, cwd, profile)), Some((text, from))) = (&made, prompt) {
+        if let (Some((session, cwd, profile)), Some((text, attachments, from))) = (&made, prompt) {
             command::insert_session(&tx, *session, profile, cwd, harness, false, now)
                 .map_err(internal)?;
             command::set_parent(&tx, *session, from).map_err(internal)?;
@@ -2219,7 +2245,7 @@ fn reopen(shared: &Shared, action_id: ActionId, hash: &[u8], agent: Reopened<'_>
                     action_id,
                     session: &session.to_string(),
                     text,
-                    attachments: &[],
+                    attachments,
                     mode: SendMode::Queue,
                     from: from.map(|session| chasm_model::PromptSource::Agent { session }),
                 },
@@ -2292,7 +2318,7 @@ fn attach(
         if let Some(owner) = &owner {
             crate::layout::place_new_session(&tx, owner, session)?;
         }
-        if let Some(text) = &op.request.prompt {
+        if let Some((text, attachments)) = op.request.first() {
             // Its first prompt, as a send's would.
             if let Some(owner) = &owner {
                 command::remember_harness(&tx, &owner.project, harness)?;
@@ -2304,7 +2330,7 @@ fn attach(
                     action_id: op.id,
                     session: &session.to_string(),
                     text,
-                    attachments: &[],
+                    attachments,
                     mode: SendMode::Queue,
                     from: op
                         .request

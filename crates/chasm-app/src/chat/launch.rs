@@ -149,9 +149,6 @@ struct NewWorktree {
     reuse: bool,
     /// The create on its way, and so the operation it runs as.
     op: Option<ActionId>,
-    /// The draft's text and attachments, which the new agent's composer
-    /// takes instead of a first prompt when there are attachments.
-    carry: Option<(String, Vec<chasm_model::Attachment>)>,
     error: Option<String>,
     branches: Remote<Vec<String>>,
     pulls: Remote<(String, Vec<OpenPullRequest>)>,
@@ -358,7 +355,6 @@ impl ChatView {
                     pull: None,
                     reuse: false,
                     op: None,
-                    carry: None,
                     error: None,
                     branches: Remote::default(),
                     pulls: Remote::default(),
@@ -1150,9 +1146,6 @@ impl ChatView {
         // The problem under the head says what, when there is one.
         let error = if prompt.is_empty() && attachments.is_empty() {
             Some("Write a prompt to start with.")
-        } else if !attachments.is_empty() && name.is_empty() && pull.is_none() {
-            // The branch is named from a prompt, which attachments aren't.
-            Some("Name the branch to start with attachments.")
         } else if self.problem(cx).is_some() {
             Some("")
         } else if !base.is_empty() && invalid_name(&base) {
@@ -1175,7 +1168,8 @@ impl ChatView {
             name,
             base: (!onto_pull && !base.is_empty()).then_some(base),
             pr: pull,
-            prompt: attachments.is_empty().then(|| prompt.clone()),
+            prompt: (!prompt.is_empty()).then_some(prompt),
+            attachments,
             agent: true,
             harness,
             from: None,
@@ -1188,7 +1182,6 @@ impl ChatView {
         if let Some(new) = &mut self.launch.new {
             new.op = Some(id);
             new.error = None;
-            new.carry = (!attachments.is_empty()).then_some((prompt, attachments));
         }
         cx.notify();
         true
@@ -1268,14 +1261,7 @@ impl ChatView {
     }
 
     fn launched(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        let carry = self.launch.new.take().and_then(|n| n.carry);
-        if let Some((text, attachments)) = carry {
-            // The agent got no prompt: its composer holds the draft.
-            self.actions.update(cx, |a, cx| {
-                a.edited(session, &text, cx);
-                a.set_attachments(session, attachments, cx);
-            });
-        }
+        self.launch.new = None;
         // Its prompt went with the worktree; the blank session closes.
         let own = self.session;
         self.actions.update(cx, |a, cx| {
@@ -1612,6 +1598,72 @@ impl ChatView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Attachments go with the prompt, and the branch is still named on
+    /// send from the prompt's text.
+    #[gpui::test]
+    fn attachments_start_a_worktree_named_on_send(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, live};
+        let (chat, cx) = asked(cx, live(1, ""));
+        let image = chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: None,
+        };
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(super::super::facts::Facts {
+                harness: chasm_model::Harness::Claude,
+                approvals: chasm_model::ApprovalMode::default(),
+                run_approvals: None,
+                model: None,
+                mode: None,
+                effort: None,
+                defaults: Default::default(),
+                recall: Vec::new(),
+                blank: true,
+                side_chat_of: None,
+                harnesses: Vec::new(),
+                other_account: None,
+                last_harness: None,
+                project: Some(ProjectId("p".into())),
+                project_name: Some("p".into()),
+                worktree: None,
+                place: Some(Place::Main),
+                cwd: String::new(),
+                worktrees: Vec::new(),
+                setup: None,
+            });
+            assert!(chat.toggle_new_worktree(cx));
+            let session = chat.session;
+            chat.actions.update(cx, |a, cx| {
+                a.edited(session, "Fix the login page", cx);
+                a.set_attachments(session, vec![image.clone()], cx);
+            });
+            assert!(chat.start_worktree(cx));
+            let new = chat.launch.new.as_ref().expect("still starting");
+            assert_eq!(new.error, None);
+            assert!(new.op.is_some());
+        });
+        let acted = cx.update(|_, cx| crate::sync::SyncHub::global(cx).read(cx).acted().to_vec());
+        match acted.last().map(|(_, a)| a) {
+            Some(Action::CreateWorktree {
+                name,
+                prompt,
+                attachments,
+                agent,
+                ..
+            }) => {
+                assert_eq!(name, "");
+                assert_eq!(prompt.as_deref(), Some("Fix the login page"));
+                assert_eq!(attachments, &[image]);
+                assert!(agent);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
 
     #[test]
     fn a_pull_request_is_a_number_or_a_url() {

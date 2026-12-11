@@ -308,8 +308,9 @@ pub enum Action {
     /// runs as a worktree operation keyed by this action's ID, whose
     /// [`Row::WorktreeOp`](crate::Row::WorktreeOp) shows its steps and
     /// output. An empty `name` creates a temporary `wt-xxxx` branch, named
-    /// from `prompt`, which it then needs, in the operation's last step;
-    /// the worktree's directory keeps the temporary name.
+    /// from `prompt` in the operation's last step, which then needs a
+    /// `prompt` or `attachments`; the worktree's directory keeps the
+    /// temporary name.
     ///
     /// With an agent, the session is made as soon as the checkout exists,
     /// before files and hooks, and the operation's row names it; its
@@ -338,6 +339,12 @@ pub enum Action {
         /// Queued as the new session's first prompt; implies `agent`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        /// Files in the attachment store sent with `prompt`, as a `Send`'s
+        /// are. They imply `agent` too; the branch is named from `prompt`
+        /// alone, and keeps its temporary name with no text to name it
+        /// from.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<Attachment>,
         /// Allocates a session in the new worktree, as `NewSession` does.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         agent: bool,

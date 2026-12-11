@@ -209,6 +209,7 @@ impl Fixture {
             base: None,
             pr: Some(pr.to_owned()),
             prompt: prompt.map(str::to_owned),
+            attachments: Vec::new(),
             agent: true,
             harness: chasm_model::Harness::Claude,
             from: None,
