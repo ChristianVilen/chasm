@@ -1411,7 +1411,11 @@ impl Render for ChatView {
                 )
                 .child(fade)
                 // The bottom fades into the composer already.
-                .child(chasm_ui::scroll_edges::scroll_edges(&self.list).top_only())
+                .child(
+                    chasm_ui::scroll_edges::scroll_edges(&self.list)
+                        .top_only()
+                        .bounced(&self.bounce),
+                )
                 .children(quote_button)
                 .children(quote_menu)
                 .children(self.render_minimap(window, cx))
@@ -2461,7 +2465,8 @@ pub(crate) mod tests {
         };
         serve_timeline(cx, 1, rows("streaming"));
         find::tests::frames(cx);
-        let center = chats[0].read_with(cx, |chat, _| chat.list.viewport_bounds().center());
+        let resting = chats[0].read_with(cx, |chat, _| chat.list.viewport_bounds());
+        let center = resting.center();
         let following = |cx: &mut VisualTestContext| {
             chats[0].read_with(cx, |chat, _| chat.list.is_following_tail())
         };
@@ -2499,6 +2504,13 @@ pub(crate) mod tests {
         }
         assert!(stretch(cx) < 0., "no stretch: {}", stretch(cx));
         assert!(following(cx), "the stretch stopped following");
+        // The list reports its viewport where the stretch draws it; the
+        // edge shadows keep to where it sits.
+        let (viewport, sits) = chats[0].read_with(cx, |chat, _| {
+            (chat.list.viewport_bounds(), chat.bounce.borrow().bounds())
+        });
+        assert!(viewport.origin.y < resting.origin.y, "{viewport:?}");
+        assert_eq!(sits, resting);
         send(cx, Ended, 0.);
         for _ in 0..60 {
             cx.executor()

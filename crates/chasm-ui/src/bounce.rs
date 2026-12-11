@@ -178,6 +178,8 @@ pub struct Bounce {
     /// follows still scrolls the content back, but no longer moves the edge.
     spent: bool,
     ongoing_scroll: OngoingScroll,
+    /// Where the list sits, as last laid out, whatever its stretch.
+    bounds: Bounds<Pixels>,
 }
 
 impl Bounce {
@@ -185,6 +187,12 @@ impl Bounce {
     /// it down, past the top.
     pub fn offset(&self) -> f32 {
         self.physics.offset()
+    }
+
+    /// Where the list sits, as last laid out. Its
+    /// `ListState::viewport_bounds` move with its stretch instead.
+    pub fn bounds(&self) -> Bounds<Pixels> {
+        self.bounds
     }
 
     fn start_gesture(&mut self) {
@@ -442,6 +450,7 @@ impl Element for ListBounce {
             if state.step(cx.background_executor().now()) {
                 window.request_animation_frame();
             }
+            state.bounds = bounds;
             state.offset()
         };
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);

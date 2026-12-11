@@ -7,10 +7,16 @@
 //! the tree, as long as it paints after the area: as the area's last child,
 //! or a later sibling. It takes no room and catches no pointer. A scroll
 //! area whose view keeps no handle is wrapped in [`shaded`] instead, which
-//! keeps one for as long as the area is drawn. A shadow
-//! fades in over [`crate::tokens::motion::FADE`] as it appears and goes at once; it asks
-//! for frames only during that fade, and not at all with reduced motion.
+//! keeps one for as long as the area is drawn.
+//!
+//! A shadow stays on its edge of the viewport: only its opacity follows the
+//! scroll, easing to nothing over its own depth as the content reaches that
+//! edge. It also fades in over [`crate::tokens::motion::FADE`] as it
+//! appears; it asks for frames only during that fade, and not at all with
+//! reduced motion.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
@@ -20,6 +26,7 @@ use gpui::{
     Window, fill, linear_color_stop, linear_gradient, point, px, size,
 };
 
+use crate::bounce::Bounce;
 use crate::fade::{eased, reduced};
 use crate::tokens::{color, r};
 
@@ -104,6 +111,7 @@ pub fn scroll_edges(scrolled: impl Into<Scrolled>) -> ScrollEdges {
         scrolled: scrolled.into(),
         edges: [true; 4],
         radius: Pixels::ZERO,
+        bounce: None,
     }
 }
 
@@ -111,6 +119,7 @@ pub struct ScrollEdges {
     scrolled: Scrolled,
     edges: [bool; 4],
     radius: Pixels,
+    bounce: Option<Rc<RefCell<Bounce>>>,
 }
 
 /// What an edge is painted with: a shadow, or the surface's own colour,
@@ -141,6 +150,14 @@ impl ScrollEdges {
     /// rounded corners.
     pub fn rounded(mut self, radius: Pixels) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// Keeps the shadows of a list wrapped in a [`crate::bounce::ListBounce`]
+    /// driven by `bounce` where the list sits, when its rubber band draws
+    /// the list, and so the viewport the list reports, past an end.
+    pub fn bounced(mut self, bounce: &Rc<RefCell<Bounce>>) -> Self {
+        self.bounce = Some(bounce.clone());
         self
     }
 }
@@ -200,8 +217,10 @@ impl Element for ScrollEdges {
         window: &mut Window,
         _: &mut App,
     ) {
+        let viewport = self.bounce.as_ref().map(|b| b.borrow().bounds());
         paint(
             &self.scrolled,
+            viewport,
             self.edges,
             self.radius,
             Ink::Shadow,
@@ -319,6 +338,7 @@ impl Element for Shaded {
         area.paint(window, cx);
         paint(
             &Scrolled::Div(handle.clone()),
+            None,
             self.edges,
             self.radius,
             self.ink,
@@ -328,27 +348,22 @@ impl Element for Shaded {
     }
 }
 
-/// Paints the shadows of `edges` over `scrolled`'s viewport, keeping when
-/// each appeared under `id`.
+/// Paints the shadows of `edges` over `scrolled`'s viewport, or `viewport`
+/// where given, keeping when each appeared under `id`.
 fn paint(
     scrolled: &Scrolled,
+    viewport: Option<Bounds<Pixels>>,
     edges: [bool; 4],
     radius: Pixels,
     ink: Ink,
     id: Option<&GlobalElementId>,
     window: &mut Window,
 ) {
-    let (viewport, scrolled, max) = scrolled.read();
-    if viewport.size.width <= Pixels::ZERO || viewport.size.height <= Pixels::ZERO {
-        return;
-    }
-    let past = |edge: Edge| match edge {
-        Edge::Top => scrolled.y > SLACK,
-        Edge::Bottom => max.y - scrolled.y > SLACK,
-        Edge::Left => scrolled.x > SLACK,
-        Edge::Right => max.x - scrolled.x > SLACK,
-    };
-    let showing: [bool; 4] = std::array::from_fn(|i| edges[i] && past(EDGES[i]));
+    let (reported, scrolled, max) = scrolled.read();
+    let viewport = viewport.unwrap_or(reported);
+    let depth = r(DEPTH).to_pixels(window.rem_size());
+    let shadows = shadows(viewport, scrolled, max, edges, depth, radius);
+    let showing = shadows.map(|s| s.is_some());
     let now = Instant::now();
     let shown: [f32; 4] = match id {
         Some(id) if !reduced() => window.with_element_state(id, |state: Option<Shown>, _| {
@@ -369,57 +384,101 @@ fn paint(
         window.request_animation_frame();
     }
 
-    let depth = r(DEPTH).to_pixels(window.rem_size());
-    let shadow = match ink {
+    let ink = match ink {
         Ink::Shadow => color::scroll_edge(),
         Ink::Fade(background) => background.into(),
     };
-    for (i, edge) in EDGES.into_iter().enumerate() {
-        if shown[i] == 0. {
-            continue;
-        }
-        let from = color::alpha(shadow, shadow.a * shown[i]);
-        let to = color::alpha(shadow, 0.);
-        let o = viewport.origin;
-        let s = viewport.size;
-        let reach_y = depth.min(s.height / 2.);
-        let reach_x = depth.min(s.width / 2.);
-        let r = radius;
-        // The angle points from `from` to `to`; 0° is up, clockwise.
-        let (bounds, angle, corners) = match edge {
-            Edge::Top => (
-                Bounds::new(o, size(s.width, reach_y)),
-                180.,
-                corners(r, r, Pixels::ZERO, Pixels::ZERO),
-            ),
-            Edge::Bottom => (
-                Bounds::new(point(o.x, o.y + s.height - reach_y), size(s.width, reach_y)),
-                0.,
-                corners(Pixels::ZERO, Pixels::ZERO, r, r),
-            ),
-            Edge::Left => (
-                Bounds::new(o, size(reach_x, s.height)),
-                90.,
-                corners(r, Pixels::ZERO, Pixels::ZERO, r),
-            ),
-            Edge::Right => (
-                Bounds::new(point(o.x + s.width - reach_x, o.y), size(reach_x, s.height)),
-                270.,
-                corners(Pixels::ZERO, r, r, Pixels::ZERO),
-            ),
-        };
+    for (shadow, shown) in shadows.into_iter().zip(shown) {
+        let Some(shadow) = shadow else { continue };
+        let from = color::alpha(ink, ink.a * shadow.opacity * shown);
+        let to = color::alpha(ink, 0.);
         window.paint_quad(
             fill(
-                bounds,
+                shadow.bounds,
                 linear_gradient(
-                    angle,
+                    shadow.angle,
                     linear_color_stop(from, 0.),
                     linear_color_stop(to, 1.),
                 ),
             )
-            .corner_radii(corners),
+            .corner_radii(shadow.corners),
         );
     }
+}
+
+/// One edge's shadow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shadow {
+    bounds: Bounds<Pixels>,
+    /// Points from the edge into the viewport; 0° is up, clockwise.
+    angle: f32,
+    corners: Corners<Pixels>,
+    /// How much of the shadow's full strength the scroll calls for.
+    opacity: f32,
+}
+
+/// The shadows of `edges`, in [`EDGES`] order, over `viewport` scrolled
+/// `scrolled` of `max`, even past either end. A shadow sits on its edge of
+/// the viewport whatever the scroll; it has none left once less than
+/// [`SLACK`] of the content is past that edge.
+fn shadows(
+    viewport: Bounds<Pixels>,
+    scrolled: Point<Pixels>,
+    max: Point<Pixels>,
+    edges: [bool; 4],
+    depth: Pixels,
+    radius: Pixels,
+) -> [Option<Shadow>; 4] {
+    if viewport.size.width <= Pixels::ZERO || viewport.size.height <= Pixels::ZERO {
+        return [None; 4];
+    }
+    let o = viewport.origin;
+    let s = viewport.size;
+    let reach_y = depth.min(s.height / 2.);
+    let reach_x = depth.min(s.width / 2.);
+    let r = radius;
+    let zero = Pixels::ZERO;
+    std::array::from_fn(|i| {
+        let edge = EDGES[i];
+        let (past, reach) = match edge {
+            Edge::Top => (scrolled.y, reach_y),
+            Edge::Bottom => (max.y - scrolled.y, reach_y),
+            Edge::Left => (scrolled.x, reach_x),
+            Edge::Right => (max.x - scrolled.x, reach_x),
+        };
+        if !edges[i] || past <= SLACK {
+            return None;
+        }
+        let opacity = ((past - SLACK) / (reach - SLACK).max(SLACK)).min(1.);
+        let (bounds, angle, corners) = match edge {
+            Edge::Top => (
+                Bounds::new(o, size(s.width, reach_y)),
+                180.,
+                corners(r, r, zero, zero),
+            ),
+            Edge::Bottom => (
+                Bounds::new(point(o.x, o.y + s.height - reach_y), size(s.width, reach_y)),
+                0.,
+                corners(zero, zero, r, r),
+            ),
+            Edge::Left => (
+                Bounds::new(o, size(reach_x, s.height)),
+                90.,
+                corners(r, zero, zero, r),
+            ),
+            Edge::Right => (
+                Bounds::new(point(o.x + s.width - reach_x, o.y), size(reach_x, s.height)),
+                270.,
+                corners(zero, r, r, zero),
+            ),
+        };
+        Some(Shadow {
+            bounds,
+            angle,
+            corners,
+            opacity,
+        })
+    })
 }
 
 fn corners(
@@ -433,5 +492,68 @@ fn corners(
         top_right,
         bottom_right,
         bottom_left,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewport() -> Bounds<Pixels> {
+        Bounds::new(point(px(10.), px(100.)), size(px(200.), px(300.)))
+    }
+
+    fn vertical(y: f32) -> [Option<Shadow>; 4] {
+        shadows(
+            viewport(),
+            point(px(0.), px(y)),
+            point(px(0.), px(500.)),
+            [true, true, false, false],
+            px(12.),
+            px(0.),
+        )
+    }
+
+    /// Scrolled past either end, as a list reports while its rubber band
+    /// stretches it, the far edge keeps its shadow in place at full
+    /// strength and the near one has none.
+    #[test]
+    fn past_an_end_the_far_shadow_stays_on_its_edge() {
+        let [top, bottom, ..] = vertical(508.);
+        let top = top.expect("a top shadow");
+        assert_eq!(
+            top.bounds,
+            Bounds::new(viewport().origin, size(px(200.), px(12.)))
+        );
+        assert_eq!(top.opacity, 1.);
+        assert_eq!(bottom, None);
+
+        let [top, bottom, ..] = vertical(-30.);
+        assert_eq!(top, None);
+        let bottom = bottom.expect("a bottom shadow");
+        assert_eq!(
+            bottom.bounds,
+            Bounds::new(point(px(10.), px(388.)), size(px(200.), px(12.)))
+        );
+        assert_eq!(bottom.opacity, 1.);
+    }
+
+    /// Nearing an end, a shadow keeps its place and fades, gone exactly at
+    /// the end.
+    #[test]
+    fn a_shadow_fades_in_place_toward_its_end() {
+        let mut last = 0.;
+        for y in [500., 499.6, 499., 496., 492., 488.5, 400.] {
+            let bottom = vertical(y)[1];
+            let opacity = bottom.map_or(0., |b| b.opacity);
+            assert!(opacity >= last, "{y}: {opacity} after {last}");
+            if let Some(bottom) = bottom {
+                assert_eq!(bottom.bounds.origin.y, px(388.), "{y}");
+            }
+            last = opacity;
+        }
+        assert_eq!(vertical(500.)[1], None);
+        assert_eq!(vertical(499.6)[1], None);
+        assert_eq!(last, 1.);
     }
 }
