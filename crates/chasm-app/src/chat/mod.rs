@@ -106,6 +106,8 @@ pub struct ChatView {
     /// `Live` as the chat last showed it, without the draft, which reaches
     /// the chat through [`Actions`].
     live_shown: Option<LiveSnapshot>,
+    /// Redraw at the provider's reset even if no new Live snapshot arrives.
+    rate_limit_timer: Option<(i64, gpui::Task<()>)>,
     /// The model's name as [`ModelChanged`] last told it.
     model_told: Option<String>,
     /// The composer's text.
@@ -457,6 +459,7 @@ impl ChatView {
             actions_shown: actions.read(cx).chat_shown(session),
             actions,
             live_shown: None,
+            rate_limit_timer: None,
             model_told: None,
             editor,
             picks: HashMap::new(),
@@ -1544,6 +1547,7 @@ impl Render for ChatView {
                     .or_else(|| self.other_account_banner()),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.rate_limit_line(cx))
             .children(self.setup_card(cx));
         // Of no height, right above the composer.
         let edge = crate::shell::edge(self.composer_edge.clone());

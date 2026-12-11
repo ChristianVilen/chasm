@@ -27,6 +27,22 @@ use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 
+/// The provider reports a reset. Whether chasmd can continue the turn
+/// afterwards depends on its settings and the session at that time.
+fn rate_limit_status(state: &LiveState, now: i64) -> Option<(String, Option<i64>)> {
+    let episode = state.rate_limit_rejection.as_ref()?;
+    if !episode.active_at(now) {
+        return None;
+    }
+    if let Some(reset) = episode.resets_at_ms {
+        let at = super::heartbeats::clock(reset, now);
+        if !at.is_empty() {
+            return Some((format!("Rate limited · resets {at}"), Some(reset)));
+        }
+    }
+    Some(("Rate limited".into(), None))
+}
+
 /// The options picked for each question of an open `Question` request.
 pub(super) type Picks = Vec<Vec<String>>;
 
@@ -105,6 +121,51 @@ impl ChatView {
     pub(super) fn is_form(&self, questions: &[Question]) -> bool {
         self.harness() != chasm_model::Harness::Claude
             && (questions.len() > 1 || questions.first().is_some_and(|q| q.multi_select))
+    }
+
+    pub(super) fn rate_limit_line(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        let now = crate::sidebar::now_ms();
+        let Some((label, reset)) = self
+            .live_ref(cx)
+            .and_then(|l| rate_limit_status(&l.state, now))
+        else {
+            self.rate_limit_timer = None;
+            return None;
+        };
+        if self.rate_limit_timer.as_ref().map(|(at, _)| *at) != reset {
+            self.rate_limit_timer = reset.map(|at| {
+                let delay = Duration::from_millis(at.abs_diff(now));
+                let task = cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.rate_limit_timer = None;
+                        cx.notify();
+                    });
+                });
+                (at, task)
+            });
+        }
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .justify_center()
+                .px(style::column::GUTTER)
+                .pb(style::space::S9)
+                .child(
+                    dock_row()
+                        .debug_selector(|| "rate-limit".into())
+                        .flex_row()
+                        .items_center()
+                        .gap(style::space::S6)
+                        .ty(style::ty::LABEL)
+                        .text_color(style::wait())
+                        .child(
+                            icon(Icon::StatusLimited, style::icon::I13).text_color(style::wait()),
+                        )
+                        .child(label),
+                ),
+        )
     }
 
     pub(super) fn dock(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
@@ -2134,6 +2195,85 @@ fn hint(text: &'static str) -> Div {
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child(text)
+}
+
+#[cfg(test)]
+mod rate_limit_tests {
+    use super::*;
+    use crate::chat::find::tests::frames;
+    use crate::chat::tests::{live, mount_split, renders, serve_live};
+    use chrono::{Local, TimeZone};
+    use chasm_model::{RateLimitEpisode, RunSeq};
+
+    fn limited(now: i64, reset: Option<i64>) -> LiveState {
+        let run = RunSeq(1);
+        LiveState {
+            run: RunState::Running { run },
+            rate_limit_rejection: Some(RateLimitEpisode {
+                run,
+                offset: 7,
+                since_ms: now,
+                resets_at_ms: reset,
+            }),
+            ..LiveState::default()
+        }
+    }
+
+    #[test]
+    fn rate_limit_shows_the_reset_without_promising_auto_continue() {
+        let at = |day| {
+            Local
+                .with_ymd_and_hms(2026, 12, day, 14, 30, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let now = at(11);
+        let reset = at(12);
+        let state = limited(now, Some(reset));
+        assert_eq!(
+            rate_limit_status(&state, now),
+            Some(("Rate limited · resets Dec 12 14:30".into(), Some(reset)))
+        );
+        assert_eq!(
+            rate_limit_status(&state, reset - 1),
+            Some(("Rate limited · resets 14:30".into(), Some(reset)))
+        );
+        assert_eq!(rate_limit_status(&state, reset), None);
+        for unknown in [None, Some(i64::MAX)] {
+            assert_eq!(
+                rate_limit_status(&limited(now, unknown), now),
+                Some(("Rate limited".into(), None))
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn rate_limit_appears_without_a_heartbeat_and_clears_on_allow(cx: &mut gpui::TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        let now = crate::sidebar::now_ms();
+        let mut snapshot = live(1, "");
+        snapshot.state = limited(now, Some(now + 60_000));
+        serve_live(
+            cx,
+            vec![(1, snapshot.clone()), (2, live(1, "")), (3, live(1, ""))],
+            0,
+        );
+        frames(cx);
+        assert!(cx.debug_bounds("rate-limit").is_some());
+
+        // GPUI's timer advances independently of the provider's wall clock.
+        // Reaching the deadline must make the cached chat check it again.
+        let before = renders(&chats[0]);
+        cx.executor().advance_clock(Duration::from_secs(60));
+        frames(cx);
+        assert!(renders(&chats[0]) > before);
+
+        snapshot.state.rate_limit_rejection = None;
+        serve_live(cx, vec![(1, snapshot)], 1);
+        frames(cx);
+        assert!(cx.debug_bounds("rate-limit").is_none());
+        assert!(chats[0].read_with(cx, |chat, _| chat.rate_limit_timer.is_none()));
+    }
 }
 
 #[cfg(test)]
