@@ -155,6 +155,11 @@ pub(super) fn agent_line(
 ) -> Stateful<Div> {
     let row = a.row;
     let (glyph, color) = agent_glyph(row);
+    let color = if glyph == Icon::StatusDone {
+        style::done()
+    } else {
+        color
+    };
     let cause = row.and_then(|r| r.effective.as_ref().filter(|_| r.needs_attention()));
     // Lines that need nothing from the user recede.
     let recede = cause.is_none() && !selected;
