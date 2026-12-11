@@ -127,6 +127,9 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 last, beside its parent, preferring one of the selected agent's side chats.
 Side chats deleted or archived since are skipped.
 
+After the prefix, `⌃I` runs `new-shell-in` and `a i` runs `new-agent-in`. The
+prefix tells `⌃I` apart from `⇥`, which runs `last-tab`.
+
 | Key | Command |
 |---|---|
 | ⌘T | `new-agent-tab` |

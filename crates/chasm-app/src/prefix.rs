@@ -337,7 +337,7 @@ const GROUPS: &[(&str, &[Row])] = &[
         "Windows",
         &[
             row(&["new-shell-tab"], &["c"], "shell window"),
-            row(&["new-shell-in"], &["i"], "shell in…"),
+            row(&["new-shell-in"], &["⌃I"], "shell in…"),
             row(
                 &["next-tab", "prev-tab"],
                 &["n", "b"],
@@ -1584,7 +1584,7 @@ mod tests {
         assert_eq!(keys(line(&groups, "move pane…")), ["m"]);
         assert_eq!(keys(line(&groups, "resize…")), ["r"]);
         assert_eq!(keys(line(&groups, "window by number")), ["1–9"]);
-        assert_eq!(keys(line(&groups, "shell in…")), ["i"]);
+        assert_eq!(keys(line(&groups, "shell in…")), ["⌃I"]);
         assert_eq!(keys(line(&groups, "next / previous window")), ["n", "b"]);
         assert_eq!(keys(line(&groups, "close window")), ["q"]);
         assert_eq!(
@@ -1892,7 +1892,7 @@ mod tests {
         let ctrl = Modifiers::control();
         let cases = [
             (typed("c", none, Some("c")), NewShellTab),
-            (typed("i", none, Some("i")), NewShellIn),
+            (typed("i", ctrl, None), NewShellIn),
             (typed("v", none, Some("v")), split(false, Axis::LeftRight)),
             (typed("%", none, Some("%")), split(false, Axis::LeftRight)),
             (typed("s", none, Some("s")), split(false, Axis::TopBottom)),
@@ -1954,6 +1954,19 @@ mod tests {
             keymap.step(None, &ks("ctrl-m")),
             Step::Run(MergeAndRemoveWorktree)
         );
+    }
+
+    /// ⌃I and ⇥ are one byte to a terminal, but gpui on macOS reports ⌃I
+    /// as `i` with Control and no character, and ⇥ as `tab` typing a tab,
+    /// so the armed prefix tells them apart.
+    #[test]
+    fn ctrl_i_and_tab_are_different_keys() {
+        let keymap = Keymap::default();
+        let ctrl_i = typed("i", Modifiers::control(), None);
+        let tab = typed("tab", Modifiers::none(), Some("\t"));
+        assert_eq!(keymap.step(None, &ctrl_i), Step::Run(Cmd::NewShellIn));
+        assert_eq!(keymap.step(None, &tab), Step::Run(Cmd::LastTab));
+        assert_eq!(keymap.step(None, &ks("i")), Step::None);
     }
 
     #[test]

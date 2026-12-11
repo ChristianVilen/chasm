@@ -981,7 +981,7 @@ mod tests {
         let keymap = Keymap::default();
         assert_eq!(
             keymap.prefix_shortcut(Cmd::NewShellIn).as_deref(),
-            Some("⌃F i")
+            Some("⌃F ⌃I")
         );
         assert_eq!(keymap.shortcut(Cmd::NewShellIn).as_deref(), Some("⇧⌘I"));
         let keymap = configured("keys:\n  prefix_key: none\n");

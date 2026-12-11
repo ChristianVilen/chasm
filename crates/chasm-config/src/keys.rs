@@ -316,7 +316,7 @@ pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
 /// `send-prefix` (see [`Keys::default_prefix`]).
 pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     ("c", "new-shell-tab"),
-    ("i", "new-shell-in"),
+    ("ctrl-i", "new-shell-in"),
     ("a c", "new-agent-tab"),
     ("a a", "new-agent-tab"),
     ("a i", "new-agent-in"),

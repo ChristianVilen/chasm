@@ -96,7 +96,7 @@ pub enum SidebarEvent {
     ShowAllProjects,
     /// A new agent in a new tab, as ⌃F a c.
     NewAgent,
-    /// The picker of a project to open a shell in, as ⌃F i.
+    /// The picker of a project to open a shell in, as ⌃F ⌃I.
     OpenProject,
     /// The search of past sessions, as ⌘K.
     Search,

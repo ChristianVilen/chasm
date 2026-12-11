@@ -576,7 +576,7 @@ impl Shell {
         self.traversal = cursor;
     }
 
-    /// Opens the picker of a project to open a shell in, as ⌃F i does.
+    /// Opens the picker of a project to open a shell in, as ⌃F ⌃I does.
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chooser.is_some() {
             return;
