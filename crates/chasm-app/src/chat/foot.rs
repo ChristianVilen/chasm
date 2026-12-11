@@ -100,11 +100,6 @@ impl PillText {
     }
 }
 
-/// The note on what the next turn takes, `next`.
-pub(super) fn next_note(next: &str) -> String {
-    format!("→ {next} from the next turn")
-}
-
 /// The foot row's room for its pills, in design px, as last laid out.
 #[derive(Clone, Default)]
 pub(super) struct Room(Rc<Cell<Option<f32>>>);
@@ -156,7 +151,6 @@ impl ChatView {
             if menu {
                 need += MODEL_MENU;
             }
-            note(view.next.as_deref().map(next_note).as_deref(), &mut need);
         }
         // An effort pill without efforts to choose, before the agent lists
         // them, has neither bars nor a chevron.

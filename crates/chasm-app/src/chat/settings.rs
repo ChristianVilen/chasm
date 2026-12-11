@@ -1,9 +1,9 @@
 //! The composer foot's permission mode and reasoning effort, for a harness
-//! that has them: each pill names what the agent last reported, falling
-//! back on the choice, with a menu to choose what its next turns use. A
-//! choice the agent hasn't taken yet follows the pill; a mode shows in
-//! it as "Now → Next", and the menu ticks it and says when it takes
-//! over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
+//! that has them: each pill names the latest choice, even while the agent
+//! still runs its turn on the one it began with, falling back on what the
+//! agent reported, with a menu to choose what its next turns use. A mode
+//! the agent hasn't taken yet shows in its pill as "Now → Next", and the
+//! menu ticks it and says when it takes over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
 //! agents from their next turn. ⇧⇥ steps through
 //! the modes, as it does in Claude Code, short of bypassing permissions,
 //! which only its menu item chooses.
@@ -19,7 +19,7 @@ use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*};
 
 use super::ChatView;
-use super::foot::{PillText, Squeeze, next_note};
+use super::foot::{PillText, Squeeze};
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -191,6 +191,16 @@ pub(super) struct ModeShown {
     pub checked: Option<AgentMode>,
     /// The mode to come, marked in the menu with when.
     pub pending: Option<(AgentMode, Takes)>,
+}
+
+/// The value a pill shows of `view`: the latest choice, even while the
+/// agent still reports the one its running turn began with, else the one
+/// reported, else the harness's built-in `fallback`.
+fn shown(view: &SettingView<String>, fallback: Option<&str>) -> Option<String> {
+    (view.next.as_deref())
+        .or(view.now.as_deref())
+        .or(fallback)
+        .map(str::to_owned)
 }
 
 /// The first word of a mode's label: "Bypass" of "Bypass permissions".
@@ -637,20 +647,19 @@ impl ChatView {
         (!efforts.is_empty()).then_some(efforts)
     }
 
-    /// The effort the next turn takes: the one reported or chosen, else
-    /// the one the agent starts with, when known.
+    /// The effort the pill shows: the latest choice, even while the agent
+    /// still reports the one its running turn began with, else the one
+    /// reported, else the one the agent starts with, when known.
     fn effort_in_force(&self, cx: &gpui::App) -> (SettingView<String>, Option<String>) {
         let view = self.effort_view(cx);
-        let effort = (view.now.as_deref())
-            .or(self.fallback(&view, |d| &d.effort))
-            .map(str::to_owned);
+        let effort = shown(&view, self.fallback(&view, |d| &d.effort));
         (view, effort)
     }
 
     /// What the effort pill says, for a harness with efforts: the effort
     /// in force, else, unknown until the agent tells, "Default effort".
     pub(super) fn effort_text(&self, cx: &gpui::App) -> Option<PillText> {
-        let (view, effort) = self.effort_in_force(cx);
+        let (_, effort) = self.effort_in_force(cx);
         if self.efforts(cx).is_none() && effort.is_none() {
             return None;
         }
@@ -661,8 +670,7 @@ impl ChatView {
         Some(PillText {
             label,
             short,
-            note: (view.next.as_deref())
-                .map(|e| next_note(&format!("{} effort", effort_label(e).to_lowercase()))),
+            note: None,
         })
     }
 
@@ -679,13 +687,13 @@ impl ChatView {
         let text = self.effort_text(cx)?;
         let efforts = self.efforts(cx).unwrap_or_default();
         let enabled = enabled && !efforts.is_empty();
-        let (view, effort) = self.effort_in_force(cx);
+        let (_, effort) = self.effort_in_force(cx);
         // Unlit while the effort the agent starts with is unknown.
         let level = (effort.as_ref())
             .and_then(|now| efforts.iter().position(|e| e == now))
             .map_or(0, |i| i + 1);
         let count = efforts.len();
-        let checked = view.next.as_ref().or(effort.as_ref());
+        let checked = effort.as_ref();
         let default = self.start_default(|d| &d.effort).map(Preset::value);
         let items = efforts
             .into_iter()
@@ -1066,6 +1074,32 @@ mod tests {
         assert_eq!(
             launched_view(agent(s("default"), s("plan")), s("plan"), Ask, None),
             view(s("default"), s("plan"))
+        );
+    }
+
+    #[test]
+    fn a_pill_shows_the_latest_choice_while_the_turn_reports_the_old_one() {
+        let v = |now: Option<&str>, next: Option<&str>| SettingView {
+            now: now.map(str::to_owned),
+            next: next.map(str::to_owned),
+        };
+        // Medium chosen mid-turn, the running turn still on High.
+        assert_eq!(
+            shown(&v(Some("high"), Some("medium")), None).as_deref(),
+            Some("medium")
+        );
+        // Settled, or nothing chosen: what the agent reports.
+        assert_eq!(shown(&v(Some("high"), None), None).as_deref(), Some("high"));
+        // Nothing reported or chosen: the harness's own default.
+        assert_eq!(shown(&v(None, None), Some("low")).as_deref(), Some("low"));
+        // A refreshed default never stands over a choice or a report.
+        assert_eq!(
+            shown(&v(None, Some("medium")), Some("low")).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            shown(&v(Some("high"), None), Some("low")).as_deref(),
+            Some("high")
         );
     }
 

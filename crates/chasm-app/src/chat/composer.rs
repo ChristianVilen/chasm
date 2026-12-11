@@ -39,7 +39,7 @@ use gpui::{
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
 use super::file_mention;
-use super::foot::{self, Squeeze};
+use super::foot;
 use super::mentions;
 use super::recall;
 use super::side_chat;
@@ -1644,7 +1644,7 @@ impl ChatView {
                 self.live_ref(cx).map(|l| &l.state),
                 harness,
                 false,
-                self.model_pill(can_act, false, squeeze, cx),
+                self.model_pill(can_act, false, cx),
                 [
                     self.mode_pill(can_act, squeeze, cx),
                     self.effort_pill(can_act, squeeze, cx),
@@ -1857,7 +1857,7 @@ impl ChatView {
                     live.map(|l| &l.state),
                     self.harness(),
                     true,
-                    self.model_pill(false, true, squeeze, cx),
+                    self.model_pill(false, true, cx),
                     [
                         self.mode_pill(false, squeeze, cx),
                         self.effort_pill(false, squeeze, cx),
@@ -1912,15 +1912,9 @@ impl ChatView {
     }
 
     /// The session's model, with a menu to choose the one its next turns
-    /// use if `enabled` and the harness has a choice; the choice the agent
-    /// hasn't taken yet follows it, unless `squeeze` drops notes.
-    fn model_pill(
-        &self,
-        enabled: bool,
-        inert: bool,
-        squeeze: Squeeze,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    /// use if `enabled` and the harness has a choice; a choice the agent
+    /// hasn't taken yet shows in it at once.
+    fn model_pill(&self, enabled: bool, inert: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let harness = self.harness();
         let (view, choosable) = self.model_view(cx)?;
         let state = self.live_ref(cx).map(|l| &l.state);
@@ -1928,8 +1922,9 @@ impl ChatView {
             .and_then(|s| s.model_call.as_ref())
             .and_then(|c| c.model.clone());
         // The ID the agent reported, where the pill names it otherwise.
-        let id = (state.and_then(|s| s.model.as_deref()))
-            .filter(|id| view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id));
+        let id = (state.and_then(|s| s.model.as_deref())).filter(|id| {
+            view.next.is_none() && view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id)
+        });
         let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
         let enabled = enabled && choosable;
         let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert, cx)
@@ -2026,15 +2021,6 @@ impl ChatView {
             )
             .with_priority(1)
         });
-        let next = (view.next.as_deref())
-            .filter(|_| squeeze < Squeeze::Notes)
-            .map(|next| {
-                div()
-                    .flex_none()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(foot::next_note(next))
-            });
         Some(
             div()
                 .min_w(style::r(foot::model_min(choosable)))
@@ -2048,7 +2034,6 @@ impl ChatView {
                         .child(pill)
                         .children(menu.map(|m| div().absolute().top_0().left_0().child(m))),
                 )
-                .children(next)
                 .into_any_element(),
         )
     }

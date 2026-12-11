@@ -24,11 +24,11 @@ const RING_STROKE: f32 = 2.;
 /// What the session's model pill and menu show.
 #[derive(Debug, PartialEq)]
 pub(super) struct ModelView {
-    /// The model's short name: the one the agent last reported, else the
-    /// one chosen for its first turn; `None` while neither is known.
+    /// The model's short name: the latest choice, else the one the agent
+    /// last reported; `None` while neither is known. A choice the agent
+    /// hasn't taken yet shows at once.
     pub now: Option<String>,
-    /// The chosen model, when the agent hasn't taken it yet: it applies
-    /// from the next turn.
+    /// The chosen model, when the agent hasn't taken it yet; `now` is it.
     pub next: Option<String>,
     /// The menu's checked choice: the model the next turn takes.
     pub checked: Option<String>,
@@ -68,7 +68,7 @@ impl ModelView {
             };
             let next = chosen.filter(|c| reported.is_some_and(|r| r != *c));
             return Self {
-                now: reported.or(chosen).map(name),
+                now: next.or(reported).or(chosen).map(name),
                 next: next.map(name),
                 checked: chosen
                     .or(reported)
@@ -80,7 +80,7 @@ impl ModelView {
         let next =
             chosen.filter(|c| reported.is_some() && reported_choice.is_none_or(|r| r.id != *c));
         Self {
-            now: reported.or(chosen).map(model_short_name),
+            now: next.or(reported).or(chosen).map(model_short_name),
             next: next.map(model_short_name),
             checked: chosen
                 .and_then(|c| harness.model_choice(c))
@@ -527,10 +527,10 @@ pub(super) mod tests {
             names(view(Some("claude-sonnet-5-5"), Some("sonnet"))),
             (s("Sonnet 5.5"), None, s("sonnet"))
         );
-        // A choice it hasn't taken yet applies from the next turn.
+        // A choice it hasn't taken yet shows at once.
         assert_eq!(
             names(view(Some("claude-opus-5-5"), Some("haiku"))),
-            (s("Opus 5.5"), s("Haiku 5.5"), s("haiku"))
+            (s("Haiku 5.5"), s("Haiku 5.5"), s("haiku"))
         );
         // A gateway's or cloud provider's form names the model alike, and
         // is the choice it resolved to.
@@ -628,7 +628,7 @@ pub(super) mod tests {
                 Some("deepseek/deepseek-flash")
             )),
             (
-                s("GPT-6.2 Astra"),
+                s("DeepSeek Flash"),
                 s("DeepSeek Flash"),
                 s("deepseek/deepseek-flash")
             )
