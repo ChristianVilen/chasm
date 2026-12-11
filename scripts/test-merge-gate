@@ -10,6 +10,7 @@ work="$(cd "$work" && pwd -P)"
 repo=$work/repo bin=$work/bin log=$work/log
 mkdir -p "$repo/scripts" "$bin"
 cp "$here/merge-gate" "$repo/scripts/"
+cp "$here/../rust-toolchain.toml" "$repo/"
 
 cat >"$bin/just" <<'FAKE'
 #!/usr/bin/env bash
