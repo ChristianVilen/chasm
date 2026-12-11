@@ -6,13 +6,25 @@ use chasm_core::clock::now_ms;
 use super::address::Agent;
 use super::{Ctx, digest, me};
 
-pub(super) fn run(
-    ctx: &mut Ctx<'_>,
-    project: Option<String>,
-    here: bool,
-    archived: bool,
-    json: bool,
-) -> Result<()> {
+/// Which agents `list` shows.
+pub(super) struct Filter {
+    /// Only this project's, by name.
+    pub project: Option<String>,
+    /// Only those of the caller's worktree.
+    pub here: bool,
+    /// Only those the calling session started.
+    pub children: bool,
+    /// Archived ones too.
+    pub archived: bool,
+}
+
+pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
+    let Filter {
+        project,
+        here,
+        children,
+        archived,
+    } = filter;
     let here = match here {
         true => Some(ctx.here()?),
         false => None,
@@ -23,6 +35,11 @@ pub(super) fn run(
         bail!("no project {name:?}");
     }
     let me = me();
+    let parent = match (children, me) {
+        (false, _) => None,
+        (true, Some(me)) => Some(me),
+        (true, None) => bail!("--children lists the agents of the calling one: run it in an agent"),
+    };
     let now = now_ms();
     let mut shown: Vec<Agent> = ctx
         .agents
@@ -31,6 +48,7 @@ pub(super) fn run(
         .filter(|a| archived || !a.settled())
         .filter(|a| project.is_none() || a.project == project)
         .filter(|a| here.is_none() || a.worktree == here)
+        .filter(|a| parent.is_none() || a.summary.parent == parent)
         .cloned()
         .collect();
     let rank = |a: &Agent| match digest::State::of(a) {
@@ -62,7 +80,8 @@ pub(super) fn run(
     }
     if json {
         for agent in &shown {
-            let mut line = digest::summary_json(agent, now, since.get(&agent.id()).copied());
+            let live = ctx.live(agent.id()).ok();
+            let mut line = digest::summary_json(agent, now, live.as_ref().map(|l| &l.state));
             line["you"] = (me == Some(agent.id())).into();
             println!("{line}");
         }

@@ -679,6 +679,10 @@ fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
                 "new",
                 "--branch",
                 "kid",
+                "--model",
+                "opus",
+                "--effort",
+                "low",
                 "--wait",
                 "--timeout",
                 "60s",
@@ -700,6 +704,32 @@ fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
     }
     // Started from outside an agent, it has none.
     assert!(!chasm.ok(&["agent", "read", "proj/1"]).contains("parent:"));
+
+    // --children lists the caller's own agents, in any worktree, with the
+    // model and effort they run.
+    let out = chasm
+        .command(&["agent", "list", "--children", "--json"])
+        .env("CHASM_SESSION", &parent)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let children: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let mut addresses: Vec<&str> = children
+        .iter()
+        .map(|c| c["address"].as_str().unwrap())
+        .collect();
+    addresses.sort();
+    assert_eq!(addresses, ["kid", "proj/2"], "{children:?}");
+    let kid = children.iter().find(|c| c["address"] == "kid").unwrap();
+    assert_eq!(kid["model"], "claude-opus-5-5", "{kid}");
+    assert_eq!(kid["effort"], "low", "{kid}");
+    // Outside an agent there is no caller to have children.
+    let out = chasm.run(&["agent", "list", "--children"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("run it in an agent"), "{}", text(&out));
 }
 
 /// A worker merges its worktree while the agent that started it works in

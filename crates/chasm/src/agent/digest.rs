@@ -407,18 +407,25 @@ pub fn json(
             json!({ "prompt": prompt, "reply": reply.join("\n\n"), "tools": tools })
         })
         .collect();
-    let since = live.and_then(|l| working_since(&l.state));
     json!({
-        "agent": summary_json(agent, now_ms, since),
+        "agent": summary_json(agent, now_ms, live.map(|l| &l.state)),
         "requests": live.map(|l| &l.state.open_requests),
         "queued": live.map_or(0, |l| l.queued.len()),
         "turns": turns,
     })
 }
 
-/// An agent as `list --json` prints it.
-pub fn summary_json(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> Value {
+/// An agent as `list --json` prints it; `live` is its live state, where
+/// fetched.
+pub fn summary_json(agent: &Agent, now_ms: i64, live: Option<&LiveState>) -> Value {
     let s = &agent.summary;
+    let since_ms = live.and_then(working_since);
+    let defaults = s.defaults.as_ref();
+    // What its agent last reported running, else what it starts with.
+    let model = (live.and_then(|l| l.model.clone()))
+        .or_else(|| chosen(s.model.as_ref(), defaults.and_then(|d| d.model.as_ref())));
+    let effort = (live.and_then(|l| l.effort.clone()))
+        .or_else(|| chosen(s.effort.as_ref(), defaults.and_then(|d| d.effort.as_ref())));
     json!({
         "address": agent.address,
         "session": s.id,
@@ -429,9 +436,20 @@ pub fn summary_json(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> Value 
         "status": status(agent, now_ms, since_ms),
         "title": s.title,
         "parent": s.parent,
+        "model": model,
+        "effort": effort,
         "queued": s.queued,
         "open_request": s.open_request,
         "last_activity_ms": s.last_activity_ms,
         "created_ms": s.created_ms,
     })
+}
+
+/// The model or effort a session's turns take: the one chosen for it, else
+/// the one its harness starts with, as chasmd read it before the first run;
+/// `None` where neither is known.
+fn chosen(chosen: Option<&String>, default: Option<&chasm_protocol::Preset>) -> Option<String> {
+    chosen
+        .cloned()
+        .or_else(|| default.map(|p| p.value().to_owned()))
 }

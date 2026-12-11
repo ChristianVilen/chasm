@@ -69,10 +69,14 @@ enum Command {
         /// holding the current directory
         #[arg(long)]
         here: bool,
+        /// Only the agents you started (`chasm agent new` from your
+        /// session, CHASM_SESSION), wherever they work
+        #[arg(long)]
+        children: bool,
         /// Archived agents too
         #[arg(long)]
         archived: bool,
-        /// One JSON object per agent
+        /// One JSON object per agent, with its parent, model and effort
         #[arg(long)]
         json: bool,
     },
@@ -500,9 +504,19 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
         Command::List {
             project,
             here,
+            children,
             archived,
             json,
-        } => list::run(&mut ctx, project, here, archived, json)?,
+        } => list::run(
+            &mut ctx,
+            list::Filter {
+                project,
+                here,
+                children,
+                archived,
+            },
+            json,
+        )?,
         Command::Read {
             agent,
             turns,
