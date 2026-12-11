@@ -19,6 +19,7 @@ use chasm_protocol::{
     ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
     OpenPullRequest, ProjectId, Rejection, Row, WorktreeOpRow, WorktreeRef,
 };
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, ScrollHandle,
     SharedString, Window, actions, anchored, deferred, div, prelude::*, px,
@@ -1286,9 +1287,17 @@ impl ChatView {
             .rounded(style::radius::R5)
             .text_color(style::text())
             .when(!busy, |d| {
-                d.cursor_pointer().hover(|s| s.bg(style::hover())).on_click(
-                    cx.listener(|this, _, window, cx| this.open_picker(Kind::Location, window, cx)),
-                )
+                d.cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .tooltip_beside(|_, cx| {
+                        crate::tooltip::text(
+                            "Where the agent runs: a new worktree, or one that exists.",
+                            cx,
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_picker(Kind::Location, window, cx)
+                    }))
             })
             .child(
                 icon(
@@ -1304,102 +1313,104 @@ impl ChatView {
             )
             .child(project)
             .child(div().text_color(style::faint()).child("›"));
-        let body =
-            if let Some(op) = new.op {
-                let step = self.launch_op(op, cx).map_or_else(
-                    || "Creating the worktree…".to_owned(),
-                    |row| match row.steps.get(row.step as usize) {
-                        Some(label) => {
-                            format!("{label} · step {} of {}", row.step + 1, row.steps.len())
-                        }
-                        None => "Starting the agent…".to_owned(),
-                    },
-                );
+        let body = if let Some(op) = new.op {
+            let step = self.launch_op(op, cx).map_or_else(
+                || "Creating the worktree…".to_owned(),
+                |row| match row.steps.get(row.step as usize) {
+                    Some(label) => {
+                        format!("{label} · step {} of {}", row.step + 1, row.steps.len())
+                    }
+                    None => "Starting the agent…".to_owned(),
+                },
+            );
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(style::muted())
+                .child(SharedString::from(step))
+                .into_any_element()
+        } else if let Some(chosen) = &new.pull {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(style::accent())
+                        .child(SharedString::from(chosen.label.clone())),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(style::text())
+                        .child(SharedString::from(chosen.title.clone())),
+                )
+                .child(div().flex_1())
+                .child(
+                    text_button("launch-change-pull", "Change", can_act).when(can_act, |b| {
+                        b.on_click(cx.listener(|this, _, window, cx| {
+                            this.open_picker(Kind::Pulls, window, cx)
+                        }))
+                    }),
+                )
+                .into_any_element()
+        } else {
+            let typed = typed_pull(new.branch.read(cx).text());
+            let field = |editor: &Entity<Editor>,
+                         width: f32,
+                         placeholder: SharedString,
+                         tip: &'static str,
+                         bad| {
+                let empty = editor.read(cx).text().is_empty();
+                let handle = editor.read(cx).focus_handle(cx);
+                let owner = editor.clone();
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(style::muted())
-                    .child(SharedString::from(step))
-                    .into_any_element()
-            } else if let Some(chosen) = &new.pull {
-                div()
+                    .id(placeholder.clone())
+                    .relative()
+                    .cursor_text()
+                    .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                        // The composer around the head takes the focus on a
+                        // click, unless it is told this one is handled.
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        window.focus(&handle, cx);
+                        // A cached editor paints again, and takes the typed
+                        // text, only once it is told its focus changed.
+                        owner.update(cx, |_, cx| cx.notify());
+                    })
                     .flex_1()
-                    .min_w_0()
+                    .min_w(style::r(48.))
+                    .max_w(style::r(width))
+                    .h(style::r(24.))
+                    .px(style::space::S8)
                     .flex()
                     .items_center()
-                    .gap(style::space::S8)
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(style::accent())
-                            .child(SharedString::from(chosen.label.clone())),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(style::text())
-                            .child(SharedString::from(chosen.title.clone())),
-                    )
-                    .child(div().flex_1())
-                    .child(text_button("launch-change-pull", "Change", can_act).when(
-                        can_act,
-                        |b| {
-                            b.on_click(cx.listener(|this, _, window, cx| {
-                                this.open_picker(Kind::Pulls, window, cx)
-                            }))
-                        },
-                    ))
-                    .into_any_element()
-            } else {
-                let typed = typed_pull(new.branch.read(cx).text());
-                let field =
-                    |editor: &Entity<Editor>, width: f32, placeholder: SharedString, bad| {
-                        let empty = editor.read(cx).text().is_empty();
-                        let handle = editor.read(cx).focus_handle(cx);
-                        let owner = editor.clone();
-                        div()
-                            .id(placeholder.clone())
-                            .relative()
-                            .cursor_text()
-                            .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
-                                // The composer around the head takes the focus on a
-                                // click, unless it is told this one is handled.
-                                cx.stop_propagation();
-                                window.prevent_default();
-                                window.focus(&handle, cx);
-                                // A cached editor paints again, and takes the typed
-                                // text, only once it is told its focus changed.
-                                owner.update(cx, |_, cx| cx.notify());
-                            })
-                            .flex_1()
-                            .min_w(style::r(48.))
-                            .max_w(style::r(width))
-                            .h(style::r(24.))
-                            .px(style::space::S8)
-                            .flex()
-                            .items_center()
-                            .rounded(style::radius::R6)
-                            .border_1()
-                            .border_color(if bad { style::wait() } else { style::border() })
-                            .bg(style::bg())
-                            .hover(|s| s.border_color(style::edge()))
-                            .child(div().flex_1().min_w_0().child(editor.clone()))
-                            .when(empty, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .left(style::space::S8)
-                                        .ty(style::ty::CODE)
-                                        .text_color(style::faint())
-                                        .child(placeholder),
-                                )
-                            })
-                    };
-                let default = self.default_branch().unwrap_or_else(|| "main".into());
-                let bad = self.problem(cx).is_some();
-                let row = div()
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .border_color(if bad { style::wait() } else { style::border() })
+                    .bg(style::bg())
+                    .hover(|s| s.border_color(style::edge()))
+                    .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+                    .child(div().flex_1().min_w_0().child(editor.clone()))
+                    .when(empty, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(style::space::S8)
+                                .ty(style::ty::CODE)
+                                .text_color(style::faint())
+                                .child(placeholder),
+                        )
+                    })
+            };
+            let default = self.default_branch().unwrap_or_else(|| "main".into());
+            let bad = self.problem(cx).is_some();
+            let row = div()
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -1407,43 +1418,64 @@ impl ChatView {
                     .gap(style::space::S6)
                     .key_context(CONTEXT)
                     .on_action(cx.listener(Self::launch_done))
-                    .child(field(&new.branch, 200., "named on send".into(), bad));
-                if let Some(chosen) = typed {
-                    row.child(div().flex_none().text_color(style::faint()).child(
-                        SharedString::from(format!("starts on pull request {}", chosen.label)),
+                    .child(field(
+                        &new.branch,
+                        200.,
+                        "named on send".into(),
+                        "The new branch's name. Left empty, a model names it from your prompt when you send.",
+                        bad,
+                    ));
+            if let Some(chosen) = typed {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_color(style::faint())
+                        .child(SharedString::from(format!(
+                            "starts on pull request {}",
+                            chosen.label
+                        ))),
+                )
+            } else if new.reuse {
+                row.child(
+                    div()
+                        .flex_none()
+                        .text_color(style::faint())
+                        .child("existing branch, checked out as it is"),
+                )
+            } else {
+                row.child(div().flex_none().text_color(style::faint()).child("from"))
+                    .child(field(
+                        &new.base,
+                        96.,
+                        default.into(),
+                        "The branch the new worktree starts from.",
+                        false,
                     ))
-                } else if new.reuse {
-                    row.child(
+                    .child(
                         div()
+                            .id("launch-base-chevron")
                             .flex_none()
-                            .text_color(style::faint())
-                            .child("existing branch, checked out as it is"),
+                            .size(style::r(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(style::radius::R5)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(style::hover()))
+                            .tooltip_beside(|_, cx| {
+                                crate::tooltip::text("Choose the starting branch", cx)
+                            })
+                            .child(
+                                icon(Icon::ChevronDown, style::icon::I10)
+                                    .text_color(style::muted()),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_picker(Kind::Base, window, cx)
+                            })),
                     )
-                } else {
-                    row.child(div().flex_none().text_color(style::faint()).child("from"))
-                        .child(field(&new.base, 96., default.into(), false))
-                        .child(
-                            div()
-                                .id("launch-base-chevron")
-                                .flex_none()
-                                .size(style::r(20.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(style::radius::R5)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(style::hover()))
-                                .child(
-                                    icon(Icon::ChevronDown, style::icon::I10)
-                                        .text_color(style::muted()),
-                                )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_picker(Kind::Base, window, cx)
-                                })),
-                        )
-                }
-                .into_any_element()
-            };
+            }
+            .into_any_element()
+        };
         let menu = new
             .picker
             .as_ref()
