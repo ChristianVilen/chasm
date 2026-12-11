@@ -242,13 +242,20 @@ impl Shell {
             },
         )
         .detach();
-        cx.subscribe(&chat, move |this, _, rewind: &chat::RewindRequested, cx| {
-            this.pending_sheet = Some(PendingSheet::Rewind {
-                session,
-                to: rewind.to.clone(),
-            });
-            cx.notify();
-        })
+        cx.subscribe(
+            &chat,
+            move |this, chat, rewind: &chat::RewindRequested, cx| {
+                let Ok(prompts) = chat.read(cx).rewind_prompts(cx) else {
+                    return;
+                };
+                this.pending_sheet = Some(PendingSheet::Rewind {
+                    session,
+                    selected: crate::rewind::start_at(&prompts, &rewind.to),
+                    prompts,
+                });
+                cx.notify();
+            },
+        )
         .detach();
         cx.subscribe_in(
             &chat,

@@ -202,9 +202,15 @@ impl Shell {
                 }
             }
             Cmd::EditLastPrompt => {
-                let to = chat.as_ref().and_then(|c| c.read(cx).rewind_point(cx).ok());
-                if let (Ok(session), Some(to)) = (session, to) {
-                    self.pending_sheet = Some(PendingSheet::Rewind { session, to });
+                let prompts = chat
+                    .as_ref()
+                    .and_then(|c| c.read(cx).rewind_prompts(cx).ok());
+                if let (Ok(session), Some(prompts)) = (session, prompts) {
+                    self.pending_sheet = Some(PendingSheet::Rewind {
+                        session,
+                        selected: prompts.len() - 1,
+                        prompts,
+                    });
                     cx.notify();
                 }
             }

@@ -40,6 +40,7 @@ mod output;
 mod quote;
 mod recall;
 mod reveal;
+mod rewind_keys;
 mod rows;
 pub(crate) use rows::{context_row, context_text, tool_arg};
 mod settings;
@@ -164,6 +165,9 @@ pub struct ChatView {
     /// Where the composer, or its preview, starts, as last painted: its
     /// top edge, across the chat's width.
     composer_edge: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// When an Esc nothing else took was pressed, while the next one
+    /// would open the rewind sheet.
+    esc_at: Option<std::time::Instant>,
     live: Held,
     /// The `Index`, for what [`Facts`] says of the session.
     index: Held,
@@ -460,6 +464,7 @@ impl ChatView {
             stash_open: false,
             stash_tab_hovered: false,
             composer_edge: Rc::default(),
+            esc_at: None,
             latest_reply: None,
             revealing: None,
             forking: None,
@@ -1446,6 +1451,7 @@ impl Render for ChatView {
                 .capture_key_down(cx.listener(Self::pick_key))
                 .capture_key_down(cx.listener(Self::quote_key))
                 .on_key_down(cx.listener(Self::transcript_key))
+                .on_key_down(cx.listener(Self::rewind_key))
                 .children(self.dock(window, cx))
                 .child(edge)
                 .child(self.composer(window, cx)),
@@ -2040,7 +2046,11 @@ pub(crate) mod tests {
 
     /// chasmd's snapshot of the main scope of `session(n)` holding `rows`,
     /// once `serve_live` connected.
-    fn serve_timeline(cx: &mut VisualTestContext, n: u8, rows: Vec<chasm_protocol::TimelineRow>) {
+    pub(super) fn serve_timeline(
+        cx: &mut VisualTestContext,
+        n: u8,
+        rows: Vec<chasm_protocol::TimelineRow>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
         let hub = cx.update(|_, cx| SyncHub::global(cx));

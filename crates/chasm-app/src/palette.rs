@@ -407,7 +407,7 @@ const SPECS: &[Spec] = &[
     ),
     spec(
         "edit-last-prompt",
-        "Edit from the last prompt…",
+        "Rewind to an earlier prompt…",
         Group::Agents,
         "rewind undo back retry redo here session",
     ),

@@ -68,6 +68,11 @@ defaults are:
 | Esc | `stop` |
 | ⇧⇥ | `cycle-agent` |
 
+Esc twice within half a second, while the agent is idle, lists the session's
+prompts to rewind to, with the latest chosen. It counts wherever focus is in
+the chat, when nothing else took the first Esc: the stop of a running turn, or
+closing a menu. It can't be rebound; `edit-last-prompt` opens the same list.
+
 `none` gives a key back to the text field. To send with ⌘↩, and make ↩ a
 newline:
 
@@ -245,6 +250,7 @@ everywhere, so they can't be rebound.
 | ⌘C ⌘V ⌘X ⌘A ⌘Z ⇧⌘Z | clipboard and undo in a terminal and the composer; a `direct` entry for one warns |
 | the composer's editing keys | the composer behaves like a macOS text field |
 | the composer's ↑ and ↓ recall, ⌫ on a mention, the completion menu | they depend on the caret and the menu |
+| Esc Esc in a chat | the same as in Claude Code and pi |
 | ⌥L and ⌥B in a new session's composer, or the branch and base fields beside it | open where the agent runs, and the branch a new worktree starts from |
 | lists, pickers, sheets and dialogs: ↑ ↓ ⌃N ⌃P ↩ ⌘↩ ⇥ ⇧⇥ Esc Space ⌘⌫ | the same in every list |
 | the find bar's own keys, renaming a tab, writing a comment | the same |

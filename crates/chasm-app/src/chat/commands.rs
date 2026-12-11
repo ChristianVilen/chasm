@@ -9,6 +9,7 @@ use gpui::{App, Context, Focusable as _, Window};
 use super::composer::Turn;
 use super::settings::Setting;
 use super::{ChatView, Mode, model};
+use crate::rewind::Prompt;
 
 /// A menu of the composer's foot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +61,13 @@ impl ChatView {
     /// The latest prompt of the main conversation that the session can be
     /// rewound to before, as its "Edit from here" offers.
     pub fn rewind_point(&self, cx: &App) -> Result<ItemId, &'static str> {
+        let mut prompts = self.rewind_prompts(cx)?;
+        Ok(prompts.pop().expect("not empty").id)
+    }
+
+    /// The prompts of the main conversation that the session can be
+    /// rewound to before, oldest first; never none.
+    pub fn rewind_prompts(&self, cx: &App) -> Result<Vec<Prompt>, &'static str> {
         if let Some(why) = self.inactive(cx) {
             return Err(why);
         }
@@ -70,19 +78,25 @@ impl ChatView {
             return Err("Available when the agent is idle.");
         }
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
-        (view.into_iter().flat_map(|v| v.rows.values().rev()))
-            .find(|r| {
-                matches!(
-                    &r.item.body,
-                    ItemBody::UserMessage {
-                        action: Some(_),
-                        ..
-                    }
-                )
-            })
+        let prompts: Vec<Prompt> = (view.into_iter().flat_map(|v| v.rows.values()))
             .filter(|r| r.item.status == ItemStatus::Complete)
-            .map(|r| r.item.id.clone())
-            .ok_or("No prompt of this session can be edited from.")
+            .filter_map(|r| match &r.item.body {
+                ItemBody::UserMessage {
+                    text,
+                    action: Some(_),
+                    ..
+                } => Some(Prompt {
+                    id: r.item.id.clone(),
+                    text: text.clone(),
+                    at_ms: r.item.at_ms,
+                }),
+                _ => None,
+            })
+            .collect();
+        if prompts.is_empty() {
+            return Err("No prompt of this session can be edited from.");
+        }
+        Ok(prompts)
     }
 
     /// Why the turn can't be stopped, as the composer's Stop does it.

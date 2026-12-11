@@ -201,8 +201,8 @@ pub enum Cmd {
     /// Forks the shown session from its latest reply, as that reply's
     /// "Fork from here" does.
     ForkSession,
-    /// Asks to rewind the shown session to before its latest prompt, as
-    /// that prompt's "Edit from here" does.
+    /// Lists the shown session's prompts to rewind to before, its latest
+    /// chosen, as Esc Esc does.
     EditLastPrompt,
     /// Lists the harnesses to hand the shown session over to, as its
     /// header's harness does.

@@ -1,0 +1,131 @@
+//! Esc Esc opens the rewind sheet, as in Claude Code and pi: two presses
+//! of Esc that nothing else in the chat took, such as the composer's stop
+//! or closing a menu, wherever focus is in the chat, while the agent is
+//! idle.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Context, KeyDownEvent, Window};
+
+use super::{ChatView, Mode, RewindRequested};
+
+/// How soon after the first Esc the second one opens the sheet.
+pub(super) const DOUBLE_ESC: Duration = Duration::from_millis(500);
+
+impl ChatView {
+    pub(super) fn rewind_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = &event.keystroke;
+        if key.key != "escape" || key.modifiers.modified() {
+            self.esc_at = None;
+            return;
+        }
+        if event.is_held || self.mode != Mode::Active || self.is_side_chat() {
+            return;
+        }
+        let now = Instant::now();
+        let second = (self.esc_at.take()).is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC);
+        let Ok(to) = self.rewind_point(cx) else {
+            return;
+        };
+        if second {
+            cx.stop_propagation();
+            cx.emit(RewindRequested { to });
+        } else {
+            self.esc_at = Some(now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use chasm_model::{ItemBody, ItemId, ItemStatus};
+    use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+
+    use super::super::tests::{live, mount_split, reply, serve_live, serve_timeline};
+    use super::*;
+
+    /// The first chat, its composer focused, with two prompts sent and
+    /// replied to; and the rewinds it asks for.
+    fn two_prompts(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<ChatView>,
+        Rc<RefCell<Vec<ItemId>>>,
+        &mut VisualTestContext,
+    ) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let prompt = |pos: u64, text: &str| {
+            let mut row = reply(pos, "", ItemStatus::Complete);
+            row.item.body = ItemBody::UserMessage {
+                text: text.into(),
+                attachments: Vec::new(),
+                action: Some(action),
+                source: None,
+            };
+            row
+        };
+        let rows = vec![
+            prompt(1, "first"),
+            reply(2, "One.", ItemStatus::Complete),
+            prompt(3, "second"),
+            reply(4, "Two.", ItemStatus::Complete),
+        ];
+        serve_timeline(cx, 1, rows);
+        for n in 2..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        let asked = Rc::<RefCell<Vec<ItemId>>>::default();
+        let into = asked.clone();
+        cx.update(|_, cx| {
+            cx.subscribe(&chat, move |_, r: &RewindRequested, _| {
+                into.borrow_mut().push(r.to.clone())
+            })
+            .detach()
+        });
+        (chat, asked, cx)
+    }
+
+    #[gpui::test]
+    fn esc_esc_asks_to_rewind_to_the_latest_prompt(cx: &mut TestAppContext) {
+        let (_chat, asked, cx) = two_prompts(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(asked.borrow().is_empty(), "one Esc rewound");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(*asked.borrow(), vec![ItemId::user("i3")]);
+    }
+
+    #[gpui::test]
+    fn a_key_between_the_presses_starts_over(cx: &mut TestAppContext) {
+        let (_chat, asked, cx) = two_prompts(cx);
+        cx.simulate_keystrokes("escape a escape");
+        assert!(asked.borrow().is_empty());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asked.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn esc_esc_counts_with_the_transcript_focused(cx: &mut TestAppContext) {
+        let (chat, asked, cx) = two_prompts(cx);
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).selection.focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("escape escape");
+        assert_eq!(asked.borrow().len(), 1);
+    }
+}
