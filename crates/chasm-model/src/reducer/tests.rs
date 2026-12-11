@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::event::{PermissionRule, Request, RunOutcome, TurnCause};
 use crate::id::{RequestId, TaskId};
-use crate::item::ToolKind;
+use crate::item::{AgentInfo, ToolKind};
 use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskState};
 use crate::spool::SpoolFile;
 
@@ -1621,6 +1621,70 @@ fn a_subagent_ends_as_its_task_or_turn_does() {
         ItemBody::Subagent { ended_ms: Some(end), .. } if end == 1_000 + at as i64
     ));
     assert!(f.state.open.is_empty());
+}
+
+/// A detached subagent's acknowledged launch closes its item with no end:
+/// the parent's turn and run ending after it leave it be. A failed launch
+/// ends as any call does.
+#[test]
+fn a_detached_launch_leaves_the_subagent_unended() {
+    fn launch(f: &mut Fold, id: &ItemId) {
+        f.ev(started(id, ItemKind::Subagent {}, main(), None));
+        f.ev(completed(
+            id,
+            main(),
+            None,
+            ItemBody::Subagent {
+                task: None,
+                description: "Reviewer".into(),
+                prompt: "review it".into(),
+                result: None,
+                ended_ms: None,
+                agent: AgentInfo {
+                    call: Some("call_1".into()),
+                    detached: true,
+                    ..Default::default()
+                },
+            },
+        ));
+    }
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let ok_id = ItemId::tool(RunSeq(1), "call_1");
+    launch(&mut f, &ok_id);
+    f.ev(CanonicalEvent::ItemResult {
+        id: ok_id.clone(),
+        result: ok(""),
+    });
+    let failed_id = ItemId::tool(RunSeq(1), "call_2");
+    launch(&mut f, &failed_id);
+    let at = f.offset;
+    f.ev(CanonicalEvent::ItemResult {
+        id: failed_id.clone(),
+        result: ToolResult {
+            outcome: ToolOutcome::Error,
+            ..ok("no such model")
+        },
+    });
+    // Closed with its result, so the turn's and run's ends don't touch it.
+    assert!(f.state.open.is_empty());
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    f.ev(run_ended());
+    let item = f.view.get(&ok_id);
+    assert_eq!(item.status, ItemStatus::Complete);
+    assert!(item.subagent_launched());
+    assert!(!item.subagent_runs());
+    assert!(matches!(
+        &item.body,
+        ItemBody::Subagent { ended_ms: None, result: Some(r), .. } if r.outcome == ToolOutcome::Success
+    ));
+    let failed = f.view.get(&failed_id);
+    assert!(!failed.subagent_launched());
+    assert!(matches!(
+        failed.body,
+        ItemBody::Subagent { ended_ms: Some(end), .. } if end == 1_000 + at as i64
+    ));
 }
 
 fn rate_limit(status: &str, resets_at_ms: Option<i64>) -> CanonicalEvent {

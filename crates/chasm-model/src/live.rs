@@ -118,6 +118,86 @@ pub struct LiveState {
     /// last reported it, kept across runs; `None` once cleared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<Goal>,
+    /// What the agent's own files say of its detached subagents' work
+    /// ([`AgentInfo::detached`](crate::AgentInfo::detached)), for a
+    /// harness whose live protocol doesn't report it. Never in the
+    /// projection: chasmd reads it afresh beside it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<ChildWork>,
+}
+
+/// A detached subagent's work, as the agent's files record it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChildWork {
+    /// The provider's ID of the call that started it: its subagent item's
+    /// [`AgentInfo::call`](crate::AgentInfo::call).
+    pub call: String,
+    pub status: ChildStatus,
+    /// When it was given its first assignment, and when it last settled,
+    /// in Unix milliseconds, by the agent's own clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_ms: Option<i64>,
+    /// The model it ran on, as the agent names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Its latest steps, oldest first: at most [`ChildWork::MAX_STEPS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<ChildStep>,
+    /// How many steps it took in all, those left out included.
+    #[serde(default)]
+    pub step_count: u32,
+    /// The messages it sent the agent that started it, oldest first, each
+    /// whole.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<ChildMessage>,
+}
+
+impl ChildWork {
+    /// How many of its latest steps it keeps.
+    pub const MAX_STEPS: usize = 50;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChildStatus {
+    /// At work on an assignment.
+    Working,
+    /// It ended its turn, having done what it was asked or waiting for
+    /// guidance.
+    Idle,
+    /// It failed, for the reason the agent gave, if it gave one.
+    Failed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// It was stopped, or its agent's run ended while it worked.
+    Stopped,
+}
+
+/// A tool call a subagent made, named and with input as the agent's own
+/// tool calls are.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChildStep {
+    pub tool: crate::ToolKind,
+    pub name: String,
+    pub input: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+    /// How it ended; `None` while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<crate::ToolOutcome>,
+}
+
+/// A message a subagent sent the agent that started it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildMessage {
+    /// The provider's ID of the message.
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_ms: Option<i64>,
+    /// Its Markdown, whole.
+    pub text: String,
 }
 
 /// An objective the agent pursues turn after turn, starting the next

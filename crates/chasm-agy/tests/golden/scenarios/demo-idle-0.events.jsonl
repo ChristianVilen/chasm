@@ -31,7 +31,7 @@
 {"at":"out:5476","event":{"ItemCompleted":{"item":{"at_ms":5476,"body":{"ToolCall":{"input":{"path":"/work/src","pattern":"fn parse"},"name":"Grep","tool":"Grep"}},"id":"tool:1:c9","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:5828","event":{"ItemResult":{"id":"tool:1:c9","result":{"outcome":"Success","preview":"src/parser.rs:1: pub fn parse(src: &str) -> Ast {\n"}}}}
 {"at":"out:6251","event":{"ItemStarted":{"id":"tool:1:c2","kind":{"Subagent":{}},"scope":{"Main":{}}}}}
-{"at":"out:6251","event":{"ItemCompleted":{"item":{"at_ms":6251,"body":{"Subagent":{"description":"Find the parser's callers","prompt":"List the callers of parse."}},"id":"tool:1:c2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6251","event":{"ItemCompleted":{"item":{"at_ms":6251,"body":{"Subagent":{"agent":{"call":"c2"},"description":"Find the parser's callers","prompt":"List the callers of parse."}},"id":"tool:1:c2","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:6695","event":{"ItemResult":{"id":"tool:1:c2","result":{"outcome":"Success","preview":"Three callers: main, repl and tests."}}}}
 {"at":"out:7247","event":{"ItemStarted":{"id":"tool:1:c3","kind":{"ToolCall":{"name":"Edit","tool":"Edit"}},"scope":{"Main":{}}}}}
 {"at":"out:7247","event":{"ItemCompleted":{"item":{"at_ms":7247,"body":{"ToolCall":{"input":{"edits":[{"new_string":"    Ast::default()","old_string":"    todo!()"}],"file_path":"src/parser.rs"},"name":"Edit","tool":"Edit"}},"id":"tool:1:c3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

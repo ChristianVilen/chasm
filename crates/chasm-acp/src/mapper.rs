@@ -1060,7 +1060,7 @@ fn merge(call: &Value, update: &Value) -> Value {
 
 /// What a tool's final update says it output: its text content, else its
 /// raw output as text, else the files it changed.
-fn tool_output(update: &Value) -> String {
+pub fn tool_output(update: &Value) -> String {
     let content = update["content"]
         .as_array()
         .map(Vec::as_slice)

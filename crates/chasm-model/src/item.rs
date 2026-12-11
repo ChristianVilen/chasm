@@ -36,19 +36,34 @@ pub enum ItemStatus {
 
 impl Item {
     /// Whether it is a subagent still at work: one with no end recorded,
-    /// that wasn't cut short and hasn't failed.
+    /// that wasn't cut short and hasn't failed. A detached subagent's
+    /// launch, once acknowledged, says nothing of its work, so it isn't.
     pub fn subagent_runs(&self) -> bool {
         let ItemBody::Subagent {
-            result, ended_ms, ..
+            result,
+            ended_ms,
+            agent,
+            ..
         } = &self.body
         else {
             return false;
         };
         self.status != ItemStatus::Interrupted
             && ended_ms.is_none()
-            && result
-                .as_ref()
-                .is_none_or(|r| r.outcome == ToolOutcome::Success)
+            && match result {
+                None => true,
+                Some(r) => r.outcome == ToolOutcome::Success && !agent.detached,
+            }
+    }
+
+    /// Whether it is a detached subagent whose launch succeeded: its work
+    /// goes on outside the evidence ([`AgentInfo::detached`]).
+    pub fn subagent_launched(&self) -> bool {
+        matches!(
+            &self.body,
+            ItemBody::Subagent { result: Some(r), agent, .. }
+                if agent.detached && r.outcome == ToolOutcome::Success
+        ) && self.status != ItemStatus::Interrupted
     }
 }
 
@@ -239,6 +254,17 @@ pub struct AgentInfo {
     /// The agent that started it closed it before it finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+    /// The provider's ID of the call that started it, for a harness that
+    /// reports the subagent's own work by it outside the evidence
+    /// ([`LiveState::children`](crate::LiveState::children)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
+    /// It works on past its call, whose successful result only says it
+    /// started: its end isn't in the evidence, and the subagent item has
+    /// none ([`LiveState::children`](crate::LiveState::children) may
+    /// tell it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detached: bool,
 }
 
 impl AgentInfo {

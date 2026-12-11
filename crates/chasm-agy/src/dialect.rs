@@ -2,7 +2,7 @@
 
 use chasm_acp::wire::RpcError;
 use chasm_acp::{Dialect, acp_tool_kind};
-use chasm_model::{ItemBody, Question, ToolKind};
+use chasm_model::{AgentInfo, ItemBody, Question, ToolKind};
 use serde_json::{Map, Value};
 
 use crate::{form, gate};
@@ -18,6 +18,9 @@ const SIGNED_OUT: i64 = -32000;
 /// The assistant text agy writes for a model reply it couldn't use; agy
 /// may retry after it.
 const INVALID_OUTPUT: &str = "⚠ Model produced invalid output.";
+
+/// The model a subagent is started on to run on its parent's.
+const INHERIT: &str = "inherit";
 
 /// agy's input keys, and the key chasm's tool renderers read for each.
 const INPUT_KEYS: &[(&str, &str)] = &[
@@ -81,18 +84,28 @@ impl Dialect for Agy {
         if name == "invoke_subagent" {
             let text = |keys: &[&str]| {
                 keys.iter()
-                    .find_map(|k| input[k].as_str())
+                    .find_map(|k| input[k].as_str().filter(|t| !t.trim().is_empty()))
                     .map(str::to_owned)
             };
+            // agy 1.5 starts a subagent and completes the call at once,
+            // with nothing to say; the subagent reports back by message.
+            let detached =
+                call["status"] == "completed" && chasm_acp::update_output(call).trim().is_empty();
             return ItemBody::Subagent {
                 task: None,
-                description: text(&["Description", "description", "TaskName"])
+                description: text(&["Role", "Description", "description", "TaskName"])
                     .or_else(|| call["title"].as_str().map(str::to_owned))
                     .unwrap_or_default(),
                 prompt: text(&["Prompt", "prompt", "Task", "task"]).unwrap_or_default(),
                 result: None,
                 ended_ms: None,
-                agent: Default::default(),
+                agent: AgentInfo {
+                    // `inherit` is what the agent chose, not a model.
+                    model: text(&["Model"]).filter(|m| m != INHERIT),
+                    call: call["toolCallId"].as_str().map(str::to_owned),
+                    detached,
+                    ..AgentInfo::default()
+                },
             };
         }
         let tool = tool_kind(name, call["kind"].as_str());
@@ -164,7 +177,7 @@ pub fn tool_name(name: &str) -> Option<&'static str> {
 /// ([`normalise_input`]), a search's `Query` as its `pattern`, and a
 /// read's `StartLine` and `EndLine`, inclusive and from 1, as Claude's
 /// `offset` and `limit`.
-fn tool_input(name: &str, raw: &Value) -> Value {
+pub fn tool_input(name: &str, raw: &Value) -> Value {
     let mut input = normalise_input(raw);
     let Some(obj) = input.as_object_mut() else {
         return input;
@@ -321,9 +334,54 @@ mod tests {
                 prompt: "find the bug".into(),
                 result: None,
                 ended_ms: None,
-                agent: Default::default(),
+                agent: AgentInfo {
+                    call: Some("c".into()),
+                    ..AgentInfo::default()
+                },
             }
         );
+    }
+
+    fn subagent(call: Value) -> (String, AgentInfo) {
+        match Agy.tool(&call) {
+            ItemBody::Subagent {
+                description, agent, ..
+            } => (description, agent),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_subagent_is_its_role_and_detached_once_its_launch_completes_with_nothing() {
+        let args = json!({"Model": "inherit", "Prompt": "review it", "Role": "Code Reviewer",
+            "TypeName": "self"});
+        let call = |status: &str| {
+            json!({"toolCallId": "call_8", "name": "invoke_subagent", "status": status,
+                "title": "Run invoke_subagent", "rawInput": args})
+        };
+        let (role, running) = subagent(call("in_progress"));
+        assert_eq!(role, "Code Reviewer");
+        assert_eq!(
+            running,
+            AgentInfo {
+                call: Some("call_8".into()),
+                ..AgentInfo::default()
+            }
+        );
+        assert!(subagent(call("completed")).1.detached);
+        // A launch that failed, or a subagent whose call returned its
+        // report, isn't detached.
+        assert!(!subagent(call("failed")).1.detached);
+        let mut reported = call("completed");
+        reported["content"] =
+            json!([{"type": "content", "content": {"type": "text", "text": "Found it."}}]);
+        assert!(!subagent(reported).1.detached);
+        // A named model is the subagent's own.
+        let named = json!({"toolCallId": "c", "name": "invoke_subagent",
+            "rawInput": {"Model": "gemini-4-neon-high", "Prompt": "p", "Description": "Look"}});
+        let (description, agent) = subagent(named);
+        assert_eq!(description, "Look");
+        assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-high"));
     }
 
     fn input(name: &str, args: Value) -> (String, Value) {

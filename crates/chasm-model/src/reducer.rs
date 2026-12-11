@@ -40,7 +40,11 @@
 //! background subagent, whose result only says it started), the task's
 //! end, until which it stays open. A turn or run ending first ends it then;
 //! a run closed by a later run's start, with no end of its own recorded,
-//! leaves no time.
+//! leaves no time. A detached subagent ([`AgentInfo::detached`]) whose
+//! launch succeeded closes with its result and no end: what it does next
+//! isn't in the evidence.
+//!
+//! [`AgentInfo::detached`]: crate::AgentInfo::detached
 //!
 //! # Run fencing
 //!
@@ -1371,8 +1375,11 @@ fn task_runs(live: &LiveState, item: &Item) -> bool {
 }
 
 /// Records that tool call or subagent `item` finished at `at_ms`, unless it
-/// already had.
+/// already had. A detached subagent's acknowledged launch isn't its end.
 fn finish(item: &mut Item, at_ms: i64) {
+    if item.subagent_launched() {
+        return;
+    }
     if let ItemBody::ToolCall { ended_ms, .. } | ItemBody::Subagent { ended_ms, .. } =
         &mut item.body
     {

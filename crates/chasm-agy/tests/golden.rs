@@ -433,3 +433,75 @@ fn a_subagent_call_is_a_subagent_item() {
         .collect();
     assert_eq!(subagents, [("Research the bug", "find the race")]);
 }
+
+/// agy 1.5 completes `invoke_subagent` at once, with nothing to say: the
+/// launch is acknowledged and the subagent works on, so its item records
+/// no end and its parent's turn ending doesn't end it. A launch that fails,
+/// or a call that returns the subagent's report, ends as calls do.
+#[test]
+fn a_detached_launch_records_no_end() {
+    let args = json!({"Model": "inherit", "Prompt": "Review the change.", "Role": "Reviewer",
+        "TypeName": "self"});
+    let launch = |id: &str, end: Value| {
+        let call = json!({"sessionUpdate": "tool_call", "toolCallId": id,
+            "name": "invoke_subagent", "status": "in_progress", "kind": "other",
+            "title": "Run invoke_subagent", "rawInput": args});
+        let mut done = call.clone();
+        done["sessionUpdate"] = json!("tool_call_update");
+        for (k, v) in end.as_object().unwrap() {
+            done[k] = v.clone();
+        }
+        [call, done]
+    };
+    let p = after_prompt(
+        &[
+            launch("call_ok", json!({"status": "completed"})),
+            launch("call_failed", json!({"status": "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "no such role"}}]})),
+            launch("call_sync", json!({"status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "Found two bugs."}}]})),
+        ]
+        .concat(),
+    );
+    let subagent = |call: &str| {
+        p.items
+            .iter()
+            .find(|i| {
+                matches!(&i.body, ItemBody::Subagent { agent, .. }
+                    if agent.call.as_deref() == Some(call))
+            })
+            .unwrap_or_else(|| panic!("no subagent {call}"))
+    };
+    let ok = subagent("call_ok");
+    assert!(ok.subagent_launched() && !ok.subagent_runs());
+    let ItemBody::Subagent {
+        description,
+        result,
+        ended_ms,
+        agent,
+        ..
+    } = &ok.body
+    else {
+        unreachable!()
+    };
+    assert_eq!(description, "Reviewer");
+    assert_eq!(ended_ms, &None);
+    assert_eq!(
+        result.as_ref().map(|r| r.outcome),
+        Some(ToolOutcome::Success)
+    );
+    assert!(agent.detached && agent.model.is_none());
+
+    for (call, outcome, preview) in [
+        ("call_failed", ToolOutcome::Error, "no such role"),
+        ("call_sync", ToolOutcome::Success, "Found two bugs."),
+    ] {
+        let item = subagent(call);
+        assert!(!item.subagent_launched(), "{call}");
+        assert!(
+            matches!(&item.body, ItemBody::Subagent { result: Some(r), ended_ms: Some(_), agent, .. }
+                if r.outcome == outcome && r.preview == preview && !agent.detached),
+            "{call}: {item:?}"
+        );
+    }
+}

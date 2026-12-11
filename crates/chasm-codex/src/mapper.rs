@@ -1749,7 +1749,7 @@ fn agent_info(item: &Value) -> AgentInfo {
     AgentInfo {
         model: text("model"),
         effort: text("reasoningEffort"),
-        closed: false,
+        ..AgentInfo::default()
     }
 }
 
