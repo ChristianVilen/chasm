@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fails if GPUI code sets a text size, family or OpenType features by hand
-# instead of through a text role (`.ty(style::ty::ROLE)`; see AGENTS.md).
+# instead of through a text role (`.ty(style::ty::ROLE)`; see docs/ui.md).
 # The token module that defines the roles, the markdown view (styled by
 # MarkupStyle) and the inline text component (styled by its caller) are
 # exempt. A line that must set one by hand says why and carries
