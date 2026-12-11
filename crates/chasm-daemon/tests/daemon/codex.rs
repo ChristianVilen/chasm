@@ -267,31 +267,58 @@ fn project_close_rechecks_a_projected_reply_to_the_second_approval() {
     project_close_rechecks_second_approval(false);
 }
 
-fn project_close_rechecks_second_approval(queued: bool) {
-    use chasm_client::View;
-    use chasm_protocol::{ProjectCloseActivity, ProjectClosePlan, ProjectCloseTab, Topic};
+#[test]
+fn project_close_allows_stream_progress_in_a_steered_turn() {
+    use chasm_protocol::{SessionStatus, Topic};
 
-    let script = scripts("tool-approval").remove(0);
-    let mut steps = String::new();
-    for line in script.lines() {
-        let mut step: Value = serde_json::from_str(line).unwrap();
-        if step["dir"] == "in" && step["msg"]["id"] == 0 {
-            step["msg"]["id"] = 1.into();
-            steps += &format!("{step}\n");
-            break;
-        }
-        steps += line;
-        steps.push('\n');
-        if step["msg"]["method"] == "item/commandExecution/requestApproval" {
-            step["msg"]["id"] = 1.into();
-            steps += &format!("{step}\n");
-        }
-    }
+    let script = scripts("steer").remove(0);
+    let steps = script
+        .lines()
+        .take_while(|line| !line.contains("\"method\": \"item/completed\""))
+        .flat_map(|line| {
+            line.contains("\"method\": \"item/agentMessage/delta\"")
+                .then_some(r#"{"do":"wait","file":"stream"}"#)
+                .into_iter()
+                .chain(std::iter::once(line))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let live = Live::codex(&[steps]);
     let mut app = App::new(&live);
     let index = app.subscribe(Topic::Index {});
     let workspace = app.subscribe(Topic::Workspace {});
-    let cwd = project(&live)
+    let (project, session) = new_close_project(&live, &mut app);
+    send(&mut app, session, "Pick a colour.");
+    app.wait("the working clock", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.status == SessionStatus::Working {} && s.clock.is_some())
+    });
+    let before_steer = app.summary(index, session).unwrap().clock;
+    let sid = session.to_string();
+    wait_until("Codex to name its turn", || {
+        live.live_state(&sid).native_turn.is_some()
+    });
+    send_as(&mut app, session, "Make it teal.", SendMode::Steer);
+    app.wait("the steer's working clock", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == SessionStatus::Working {} && s.clock.is_some() && s.clock != before_steer
+        })
+    });
+    let plan = close_plan(&app, index, workspace, &project, session);
+    assert_eq!(plan.active_agents.len(), 1);
+    fs::write(live.codex_dir().join("stream"), "").unwrap();
+    wait_until("streamed reply after the steer", || {
+        texts(&live.timeline(&sid)).contains(&("agent".into(), "Teal it is.".into()))
+    });
+    assert!(matches!(
+        live.live_state(&sid).turn,
+        TurnState::Running { .. }
+    ));
+    done(app.act(Action::CloseProject { project, plan }));
+}
+
+fn new_close_project(live: &Live, app: &mut App) -> (chasm_protocol::ProjectId, SessionId) {
+    let cwd = project(live)
         .canonicalize()
         .unwrap()
         .to_str()
@@ -321,6 +348,84 @@ fn project_close_rechecks_second_approval(queued: bool) {
     done(app.act(Action::KeepSidebarProjects {
         projects: vec![project.clone()],
     }));
+    (project, session)
+}
+
+fn close_plan(
+    app: &App,
+    index: chasm_client::TopicHandle,
+    workspace: chasm_client::TopicHandle,
+    project: &chasm_protocol::ProjectId,
+    session: SessionId,
+) -> chasm_protocol::ProjectClosePlan {
+    use chasm_client::View;
+    use chasm_protocol::{ProjectCloseActivity, ProjectClosePlan, ProjectCloseTab, SessionStatus};
+
+    let summary = app.summary(index, session).unwrap();
+    let View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
+        panic!("no workspace");
+    };
+    assert!(view.sidebar_projects.contains(project));
+    ProjectClosePlan {
+        agents: vec![session],
+        tabs: view
+            .layouts
+            .values()
+            .flat_map(|l| {
+                l.windows.iter().map(|w| ProjectCloseTab {
+                    worktree: l.worktree.clone(),
+                    window: w.id,
+                    panes: w
+                        .root
+                        .leaves()
+                        .into_iter()
+                        .map(|(p, b)| (p, b.clone()))
+                        .collect(),
+                })
+            })
+            .collect(),
+        active_agents: ProjectCloseActivity::observed(
+            summary.clock,
+            summary.status == SessionStatus::Working {},
+            summary.open_request.is_some(),
+        )
+        .into_iter()
+        .map(|activity| (session, activity))
+        .collect(),
+        open_requests: summary
+            .open_request_ids
+            .into_iter()
+            .map(|request| (session, request))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+fn project_close_rechecks_second_approval(queued: bool) {
+    use chasm_client::View;
+    use chasm_protocol::Topic;
+
+    let script = scripts("tool-approval").remove(0);
+    let mut steps = String::new();
+    for line in script.lines() {
+        let mut step: Value = serde_json::from_str(line).unwrap();
+        if step["dir"] == "in" && step["msg"]["id"] == 0 {
+            step["msg"]["id"] = 1.into();
+            steps += &format!("{step}\n");
+            break;
+        }
+        steps += line;
+        steps.push('\n');
+        if step["msg"]["method"] == "item/commandExecution/requestApproval" {
+            step["msg"]["id"] = 1.into();
+            steps += &format!("{step}\n");
+        }
+    }
+    let live = Live::codex(&[steps]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let workspace = app.subscribe(Topic::Workspace {});
+    let (project, session) = new_close_project(&live, &mut app);
     send(&mut app, session, "Ask twice");
     let detail = app.subscribe(Topic::Live { session });
     app.wait("two approvals", |app| {
@@ -331,42 +436,7 @@ fn project_close_rechecks_second_approval(queued: bool) {
                 .is_some_and(|s| s.open_request_ids.len() == 2)
     });
     let requests = app.live(detail).unwrap().state.open_requests;
-    let plan = |app: &App| {
-        let summary = app.summary(index, session).unwrap();
-        let View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
-            panic!("no workspace");
-        };
-        assert!(view.sidebar_projects.contains(&project));
-        ProjectClosePlan {
-            agents: vec![session],
-            tabs: view
-                .layouts
-                .values()
-                .flat_map(|l| {
-                    l.windows.iter().map(|w| ProjectCloseTab {
-                        worktree: l.worktree.clone(),
-                        window: w.id,
-                        panes: w
-                            .root
-                            .leaves()
-                            .into_iter()
-                            .map(|(p, b)| (p, b.clone()))
-                            .collect(),
-                    })
-                })
-                .collect(),
-            active_agents: vec![(
-                session,
-                ProjectCloseActivity::observed(summary.clock, false, true).unwrap(),
-            )],
-            open_requests: summary
-                .open_request_ids
-                .into_iter()
-                .map(|request| (session, request))
-                .collect(),
-            ..Default::default()
-        }
-    };
+    let plan = |app: &App| close_plan(app, index, workspace, &project, session);
     let stale = plan(&app);
     let sid = session.to_string();
     // Pausing the disposable shim keeps the real Approve action's reply

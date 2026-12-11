@@ -18,7 +18,8 @@
 //! `DiscardUntouched`, which the app sends as its window closes, deletes
 //! its rows in the transaction that decides the action, so a `Send` or
 //! `SetDraft` that commits first keeps it, and one that commits after
-//! finds no session. Once the transaction commits
+//! finds no session. Automatic cleanup on window close or startup keeps
+//! snoozed sessions. Once the transaction commits
 //! [`forget`] removes its directory, stops its actor and drops its Index
 //! row, before the action's `Ack`.
 //!
@@ -116,7 +117,10 @@ fn discard_picked(
 ) -> rusqlite::Result<Vec<SessionId>> {
     let ids = tx
         .prepare(
-            "SELECT session_id FROM sessions WHERE discardable = 1 OR side_chat_of IS NOT NULL",
+            "SELECT s.session_id FROM sessions s
+             WHERE (s.discardable = 1 OR s.side_chat_of IS NOT NULL)
+               AND NOT EXISTS (SELECT 1 FROM dispositions d
+                               WHERE d.session_id = s.session_id AND d.kind = 'snoozed')",
         )?
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;

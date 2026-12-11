@@ -873,7 +873,7 @@ fn project_close_ends_the_terminal_and_keeps_its_snoozed_neighbor() {
         Disposition, ProjectClosePlan, ProjectCloseTab, SnoozeUntil, TerminalLifecycle, WorktreeRef,
     };
 
-    let live = Live::with_config(&[""], &[], "terminal:\n  shell: /bin/sh\n");
+    let mut live = Live::with_config(&[""], &[], "terminal:\n  shell: /bin/sh\n");
     let (mut app, index) = app_with_index(&live);
     let workspace = app.subscribe(Topic::Workspace {});
     let dir = live.env.home.path().join("closing");
@@ -999,6 +999,24 @@ fn project_close_ends_the_terminal_and_keeps_its_snoozed_neighbor() {
             .any(|r| matches!(r, Row::Terminal(t) if t.id == terminal))
     );
     assert_eq!(app.summary(index, session).unwrap().disposition, snooze);
+    assert_eq!(app.act(Action::DiscardUntouched {}), done(None));
+    assert_eq!(app.summary(index, session).unwrap().disposition, snooze);
+
+    drop(app);
+    live.kill9();
+    live.start();
+    let (mut app, index) = app_with_index(&live);
+    assert_eq!(app.summary(index, session).unwrap().disposition, snooze);
+    assert_eq!(
+        app.act(Action::Settle {
+            session,
+            force: false
+        }),
+        ActResult::Done {
+            created: Some(Created::Discarded {}),
+            draft_rev: None
+        }
+    );
 }
 
 fn done(draft_rev: Option<chasm_protocol::DraftRev>) -> ActResult {

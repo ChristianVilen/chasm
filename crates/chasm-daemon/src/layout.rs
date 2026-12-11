@@ -1431,11 +1431,7 @@ fn edit(
 }
 
 /// Closes every remaining tab of the project's validated layouts.
-pub(crate) fn close_project(
-    tx: &Connection,
-    project: &ProjectId,
-    effects: &mut Vec<terminal::Effect>,
-) -> rusqlite::Result<ActResult> {
+pub(crate) fn close_project(tx: &Connection, project: &ProjectId) -> rusqlite::Result<ActResult> {
     for layout in layouts(tx)?
         .into_iter()
         .filter(|l| &l.worktree.project == project)
@@ -1445,14 +1441,6 @@ pub(crate) fn close_project(
             base_rev: Some(layout.rev),
         };
         let result = edit(tx, &target, |layout| {
-            // The project close already settled its reviewed agents.
-            // Unbind any remaining agents without discarding them.
-            let now = now_ms();
-            for binding in layout.bindings() {
-                if let Binding::Terminal { terminal } = binding {
-                    terminal::mark_closed(tx, *terminal, now, effects)?;
-                }
-            }
             layout.windows.clear();
             layout.active = None;
             layout.previous = None;

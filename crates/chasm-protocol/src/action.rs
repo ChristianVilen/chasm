@@ -715,9 +715,9 @@ pub enum Action {
         session: SessionId,
         settle: ActionId,
     },
-    /// Discards every blank tab's session that was never sent anything and
-    /// holds no draft, with the pane showing it, as closing that pane
-    /// would. The app sends it as its window closes.
+    /// Discards blank agents that were never sent anything and hold no
+    /// draft, with their panes. A snooze keeps the agent. The app sends
+    /// this as its window closes.
     DiscardUntouched {},
     /// Restores a settled session, in no pane, once its run has stopped:
     /// until then rejected as `StopPending`. Nothing is started or sent

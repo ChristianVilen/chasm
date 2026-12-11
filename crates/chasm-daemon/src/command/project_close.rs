@@ -423,12 +423,12 @@ pub(super) fn close(
             return Ok(result);
         }
     }
-    let result = crate::layout::close_project(tx, project, &mut fx.terminals)?;
+    let result = crate::layout::close_project(tx, project)?;
     if matches!(result, ActResult::Rejected { .. }) {
         return Ok(result);
     }
-    for &(shell, _) in &plan.shells {
-        terminal::mark_closed(tx, shell, env.now, &mut fx.terminals)?;
+    for &(terminal, _) in plan.tab_terminals.iter().chain(&plan.shells) {
+        terminal::mark_closed(tx, terminal, env.now, &mut fx.terminals)?;
     }
     crate::sidebar::remove(tx, project)?;
     Ok(done())
