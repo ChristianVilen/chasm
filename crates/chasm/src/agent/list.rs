@@ -47,7 +47,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
         .iter()
         .filter(|a| archived || !a.settled())
         .filter(|a| project.is_none() || a.project == project)
-        .filter(|a| here.is_none() || a.worktree == here)
+        .filter(|a| here.is_none() || a.summary.worktree == here)
         .filter(|a| parent.is_none() || a.summary.parent == parent)
         .cloned()
         .collect();

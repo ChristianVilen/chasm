@@ -581,7 +581,6 @@ mod tests {
                 last_activity_ms: 0,
             },
             project: None,
-            worktree: None,
             address: "w".into(),
         }
     }

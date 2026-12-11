@@ -28,8 +28,6 @@ pub struct Agent {
     pub summary: SessionSummary,
     /// Its project's name, if registered.
     pub project: Option<String>,
-    /// The innermost registered worktree holding its directory.
-    pub worktree: Option<WorktreeRef>,
     /// The shortest address naming it alone.
     pub address: String,
 }
@@ -45,7 +43,7 @@ impl Agent {
 
     /// The worktree's directory name, which addresses it.
     pub fn handle(&self) -> Option<&str> {
-        self.worktree.as_ref().and_then(|w| handle(&w.path))
+        self.summary.worktree.as_ref().and_then(|w| handle(&w.path))
     }
 }
 
@@ -56,7 +54,8 @@ pub struct Agents {
     /// Each project's name.
     pub projects: HashMap<ProjectId, String>,
     /// Every registered worktree.
-    pub worktrees: Vec<WorktreeRef>,
+    worktrees: Vec<WorktreeRef>,
+    folders: HashSet<ProjectId>,
 }
 
 /// An address that names no session, or several.
@@ -125,17 +124,34 @@ impl Agents {
                     .as_ref()
                     .and_then(|p| projects.get(p))
                     .cloned(),
-                worktree: owner(&worktrees, &folders, &summary),
                 summary,
                 address: String::new(),
             })
             .collect();
         let addresses = addresses(&agents, &projects);
+        let handles: HashSet<_> = agents
+            .iter()
+            .filter(|a| !a.settled())
+            .filter_map(Agent::handle)
+            .collect();
+        let mut ids: Vec<_> = agents.iter().map(|agent| agent.id().to_string()).collect();
+        ids.sort_unstable();
         let named: Vec<String> = agents
             .iter()
-            .map(|agent| match addresses.get(&agent.id()) {
-                Some(address) => address.clone(),
-                None => shortest_prefix(&agents, agent.id()),
+            .map(|agent| {
+                let id = agent.id().to_string();
+                match addresses.get(&agent.id()).filter(|address| {
+                    let prefix = address.to_ascii_uppercase();
+                    let start = ids.partition_point(|id| id < &prefix);
+                    prefix.len() < MIN_PREFIX
+                        || !ids[start..]
+                            .iter()
+                            .take_while(|id| id.starts_with(&prefix))
+                            .any(|other| other != &id)
+                }) {
+                    Some(address) => address.clone(),
+                    None => shortest_prefix(&ids, &handles, &id),
+                }
             })
             .collect();
         for (agent, address) in agents.iter_mut().zip(named) {
@@ -145,6 +161,7 @@ impl Agents {
             agents,
             projects,
             worktrees,
+            folders,
         }
     }
 
@@ -158,29 +175,54 @@ impl Agents {
 
     /// The session `input` names.
     pub fn resolve(&self, input: &str) -> Result<&Agent, Unresolved> {
-        let by_address = self.by_address(input);
-        if !by_address.is_empty() {
-            return match by_address.as_slice() {
-                [one] => Ok(one),
-                many => Err(self.unresolved(input, true, many)),
-            };
-        }
-        let prefix = input.to_ascii_uppercase();
-        let by_id: Vec<&Agent> = match prefix.len() >= MIN_PREFIX {
-            true => self
-                .agents
-                .iter()
-                .filter(|a| a.id().to_string().starts_with(&prefix))
-                .collect(),
-            false => Vec::new(),
-        };
-        match by_id.as_slice() {
+        let matches = self.matching(input);
+        match matches.as_slice() {
             [one] => Ok(one),
             [] => {
                 let live: Vec<&Agent> = self.agents.iter().filter(|a| !a.settled()).collect();
                 Err(self.unresolved(input, false, &live))
             }
             many => Err(self.unresolved(input, true, many)),
+        }
+    }
+
+    fn matching(&self, input: &str) -> Vec<&Agent> {
+        let mut matches = self.by_address(input);
+        let prefix = input.to_ascii_uppercase();
+        if prefix.len() >= MIN_PREFIX {
+            for agent in &self.agents {
+                let id = agent.id().to_string();
+                if id == prefix {
+                    return vec![agent];
+                }
+                if id.starts_with(&prefix) && !matches.iter().any(|a| a.id() == agent.id()) {
+                    matches.push(agent);
+                }
+            }
+        }
+        matches
+    }
+
+    /// The worktree an agent address or a worktree name refers to.
+    pub fn removal_worktree(&self, input: &str) -> anyhow::Result<&WorktreeRef> {
+        match self.resolve(input) {
+            Ok(agent) => {
+                agent.summary.worktree.as_ref().ok_or_else(|| {
+                    anyhow::anyhow!("{} isn't in a registered worktree", agent.address)
+                })
+            }
+            Err(unresolved) => match self.worktree(input) {
+                Ok(worktree)
+                    if !unresolved.ambiguous
+                        || self
+                            .matching(input)
+                            .iter()
+                            .all(|agent| agent.summary.worktree.as_ref() == Some(worktree)) =>
+                {
+                    Ok(worktree)
+                }
+                _ => Err(unresolved.into()),
+            },
         }
     }
 
@@ -200,7 +242,7 @@ impl Agents {
         };
         let mut groups: BTreeMap<(ProjectId, String), Vec<&Agent>> = BTreeMap::new();
         for agent in self.agents.iter().filter(|a| !a.settled()) {
-            let Some(worktree) = &agent.worktree else {
+            let Some(worktree) = &agent.summary.worktree else {
                 continue;
             };
             if agent.handle() != Some(name)
@@ -269,26 +311,18 @@ impl Agents {
             }
         }
     }
-}
 
-/// The innermost worktree holding the session's directory, of its project
-/// if it has one.
-/// The innermost of `worktrees` holding `s`'s directory: a folder
-/// project's, of `folders`, only its own folder.
-fn owner(
-    worktrees: &[WorktreeRef],
-    folders: &HashSet<ProjectId>,
-    s: &SessionSummary,
-) -> Option<WorktreeRef> {
-    worktrees
-        .iter()
-        .filter(|w| s.project.as_ref().is_none_or(|p| *p == w.project))
-        .filter(|w| match folders.contains(&w.project) {
-            true => Path::new(&s.cwd) == Path::new(&w.path),
-            false => Path::new(&s.cwd).starts_with(&w.path),
-        })
-        .max_by_key(|w| w.path.len())
-        .cloned()
+    /// The deepest listed worktree holding a history directory. A folder
+    /// project owns only its root.
+    pub fn worktree_holding(&self, cwd: &Path) -> Option<&WorktreeRef> {
+        self.worktrees
+            .iter()
+            .filter(|w| match self.folders.contains(&w.project) {
+                true => cwd == Path::new(&w.path),
+                false => cwd.starts_with(&w.path),
+            })
+            .max_by_key(|w| w.path.len())
+    }
 }
 
 /// The handle address of each agent that has one: not settled, in a
@@ -300,7 +334,7 @@ fn addresses(
     // Each worktree's agents, in creation order (`agents` is sorted).
     let mut groups: BTreeMap<(ProjectId, String), Vec<&Agent>> = BTreeMap::new();
     for agent in agents.iter().filter(|a| !a.settled()) {
-        if let Some(w) = &agent.worktree {
+        if let Some(w) = &agent.summary.worktree {
             groups
                 .entry((w.project.clone(), w.path.clone()))
                 .or_default()
@@ -310,23 +344,30 @@ fn addresses(
     // How many of those worktrees each handle names, overall and per
     // project.
     let mut by_handle: HashMap<&str, usize> = HashMap::new();
-    let mut by_project_handle: HashMap<(&ProjectId, &str), usize> = HashMap::new();
+    let mut by_project_handle: HashMap<(&str, &str), usize> = HashMap::new();
     for (project, path) in groups.keys() {
         let Some(h) = handle(path) else { continue };
         *by_handle.entry(h).or_default() += 1;
-        *by_project_handle.entry((project, h)).or_default() += 1;
+        if let Some(name) = projects.get(project) {
+            *by_project_handle.entry((name, h)).or_default() += 1;
+        }
     }
     let mut out = HashMap::new();
     for ((project, path), members) in &groups {
-        let Some(h) = handle(path) else { continue };
-        let base = match (by_handle[h], by_project_handle[&(project, h)]) {
-            (1, _) => h.to_owned(),
-            (_, 1) => match projects.get(project) {
-                Some(name) if !name.contains(':') => format!("{name}:{h}"),
+        let Some(h) = handle(path).filter(|h| !h.contains(':')) else {
+            continue;
+        };
+        let base = match by_handle[h] {
+            1 => h.to_owned(),
+            _ => match projects.get(project) {
+                Some(name)
+                    if !name.contains(':')
+                        && by_project_handle.get(&(name.as_str(), h)) == Some(&1) =>
+                {
+                    format!("{name}:{h}")
+                }
                 _ => continue,
             },
-            // Two worktrees of one project by one name: by ID only.
-            _ => continue,
         };
         for (i, agent) in members.iter().enumerate() {
             let address = match members.len() {
@@ -340,13 +381,14 @@ fn addresses(
 }
 
 /// The shortest prefix of `id`, at least [`SHOWN_PREFIX`] characters, that
-/// no other session's ID starts with.
-fn shortest_prefix(agents: &[Agent], id: SessionId) -> String {
-    let id = id.to_string();
-    let shared = agents
-        .iter()
-        .map(|a| a.id().to_string())
-        .filter(|other| *other != id)
+/// no other session's ID starts with and no live worktree uses as a handle.
+/// A full ID always resolves to its session.
+fn shortest_prefix(ids: &[String], handles: &HashSet<&str>, id: &str) -> String {
+    let index = ids.partition_point(|other| other.as_str() < id);
+    // The longest shared prefix belongs to one of this ID's sorted neighbors.
+    let shared = [ids[..index].last(), ids.get(index + 1)]
+        .into_iter()
+        .flatten()
         .map(|other| {
             id.chars()
                 .zip(other.chars())
@@ -355,7 +397,11 @@ fn shortest_prefix(agents: &[Agent], id: SessionId) -> String {
         })
         .max()
         .unwrap_or(0);
-    id[..(shared + 1).max(SHOWN_PREFIX).min(id.len())].to_owned()
+    let first = (shared + 1).max(SHOWN_PREFIX);
+    let len = (first..id.len())
+        .find(|&len| !handles.contains(&id[..len]))
+        .unwrap_or(id.len());
+    id[..len].to_owned()
 }
 
 #[cfg(test)]
@@ -394,7 +440,7 @@ mod tests {
         })
     }
 
-    fn session(id: &str, project: &str, cwd: &str, created_ms: i64) -> SessionSummary {
+    fn session(id: &str, project: &str, worktree: &str, created_ms: i64) -> SessionSummary {
         SessionSummary {
             parent: None,
             side_chat_of: None,
@@ -406,9 +452,12 @@ mod tests {
             effort: None,
             defaults: None,
             run_approvals: None,
-            cwd: cwd.into(),
+            cwd: worktree.into(),
             project: Some(ProjectId(project.into())),
-            worktree: None,
+            worktree: Some(WorktreeRef {
+                project: ProjectId(project.into()),
+                path: worktree.into(),
+            }),
             profile: String::new(),
             title: Some(format!("title of {id}")),
             status: SessionStatus::Idle {},
@@ -447,12 +496,10 @@ mod tests {
             worktree("p2", "/code/aven"),
             worktree("p2", "/code/aven__worktrees/fix"),
             // Created second, numbered second.
-            Row::Session(session(
-                B,
-                "p1",
-                "/code/chasm__worktrees/agent-cli/crates",
-                2,
-            )),
+            Row::Session(SessionSummary {
+                cwd: "/code/chasm__worktrees/agent-cli/crates".into(),
+                ..session(B, "p1", "/code/chasm__worktrees/agent-cli", 2)
+            }),
             Row::Session(session(A, "p1", "/code/chasm__worktrees/agent-cli", 1)),
             Row::Session(session(C, "p1", "/code/chasm__worktrees/fix", 3)),
             Row::Session(session(D, "p2", "/code/aven__worktrees/fix", 4)),
@@ -532,5 +579,101 @@ mod tests {
         // Too short to be taken as an ID prefix.
         assert!(agents.resolve("01J").is_err());
         assert!(agents.resolve("agent-cli/3").is_err());
+        assert_eq!(
+            agents.removal_worktree("agent-cli").unwrap().path,
+            "/code/chasm__worktrees/agent-cli"
+        );
+    }
+
+    #[test]
+    fn resolves_published_ownership_with_a_symlink_and_an_unowned_session() {
+        let path = "/code/chasm";
+        let agents = Agents::of(&[
+            project("p1", "chasm"),
+            worktree("p1", path),
+            Row::Session(SessionSummary {
+                cwd: "/links/checkout/crates".into(),
+                ..session(A, "p1", path, 1)
+            }),
+            Row::Session(SessionSummary {
+                project: None,
+                worktree: None,
+                ..session(C, "p1", path, 2)
+            }),
+        ]);
+        assert_eq!(address(&agents, A), "chasm");
+        assert_eq!(resolved(&agents, "chasm"), A);
+        assert_eq!(address(&agents, C), "01JEB6S0");
+        assert_eq!(resolved(&agents, "01JEB6S0"), C);
+        assert!(agents.resolve("checkout").is_err());
+        assert!(agents.resolve("chasm/2").is_err());
+    }
+
+    #[test]
+    fn a_published_handle_and_another_agents_id_prefix_are_ambiguous() {
+        let path = "/code/01JEB6S0";
+        let full_id_path = format!("/code/{D}");
+        let agents = Agents::of(&[
+            project("p1", "chasm"),
+            worktree("p1", path),
+            worktree("p1", &full_id_path),
+            Row::Session(SessionSummary {
+                cwd: "/links/checkout".into(),
+                ..session(A, "p1", path, 1)
+            }),
+            Row::Session(SessionSummary {
+                project: None,
+                worktree: None,
+                ..session(C, "p1", path, 2)
+            }),
+            Row::Session(session(B, "p1", &full_id_path, 3)),
+            Row::Session(SessionSummary {
+                project: None,
+                worktree: None,
+                ..session(D, "p1", path, 4)
+            }),
+        ]);
+        assert!(agents.resolve("01JEB6S0").unwrap_err().ambiguous);
+        assert!(agents.removal_worktree("01JEB6S0").is_err());
+        assert_eq!(resolved(&agents, &address(&agents, A)), A);
+        assert_eq!(resolved(&agents, &address(&agents, C)), C);
+        assert_eq!(resolved(&agents, &address(&agents, B)), B);
+        assert_eq!(resolved(&agents, D), D);
+    }
+
+    #[test]
+    fn a_colon_in_a_worktree_name_does_not_emit_a_qualified_address() {
+        let path = "/code/one/web:fix";
+        let agents = Agents::of(&[
+            project("p1", "one"),
+            project("p2", "web"),
+            project("p3", "three"),
+            worktree("p1", path),
+            worktree("p2", "/code/two/fix"),
+            worktree("p3", "/code/three/fix"),
+            Row::Session(SessionSummary {
+                cwd: "/links/checkout".into(),
+                ..session(A, "p1", path, 1)
+            }),
+            Row::Session(session(C, "p2", "/code/two/fix", 2)),
+            Row::Session(session(D, "p3", "/code/three/fix", 3)),
+        ]);
+        assert_eq!(resolved(&agents, &address(&agents, A)), A);
+        assert_eq!(resolved(&agents, "web:fix"), C);
+    }
+
+    #[test]
+    fn duplicate_project_names_with_the_same_handle_fall_back_to_ids() {
+        let agents = Agents::of(&[
+            project("p1", "web"),
+            project("p2", "web"),
+            worktree("p1", "/code/one/fix"),
+            worktree("p2", "/code/two/fix"),
+            Row::Session(session(A, "p1", "/code/one/fix", 1)),
+            Row::Session(session(C, "p2", "/code/two/fix", 2)),
+        ]);
+        assert!(agents.resolve("web:fix").unwrap_err().ambiguous);
+        assert_eq!(resolved(&agents, &address(&agents, A)), A);
+        assert_eq!(resolved(&agents, &address(&agents, C)), C);
     }
 }

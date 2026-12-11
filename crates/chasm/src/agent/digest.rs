@@ -430,7 +430,7 @@ pub fn summary_json(agent: &Agent, now_ms: i64, live: Option<&LiveState>) -> Val
         "address": agent.address,
         "session": s.id,
         "project": agent.project,
-        "worktree": agent.worktree.as_ref().map(|w| &w.path),
+        "worktree": s.worktree.as_ref().map(|w| &w.path),
         "harness": s.harness,
         "state": State::of(agent).as_str(),
         "status": status(agent, now_ms, since_ms),

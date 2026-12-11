@@ -136,16 +136,11 @@ fn hit_ref(agents: &Agents, hit: &HistoryHit) -> String {
 
 /// Where `cwd` is: `project:worktree` for a registered worktree, else the
 /// directory, under `~` when in the home directory.
-fn place(agents: &Agents, cwd: Option<&str>) -> String {
+fn place(agents: &Agents, cwd: Option<&str>, home: Option<&Path>) -> String {
     let Some(cwd) = cwd else {
         return "?".to_owned();
     };
-    let owner = agents
-        .worktrees
-        .iter()
-        .filter(|w| Path::new(cwd).starts_with(&w.path))
-        .max_by_key(|w| w.path.len());
-    if let Some(w) = owner {
+    if let Some(w) = agents.worktree_holding(Path::new(cwd)) {
         let project = agents.projects.get(&w.project).map_or("?", String::as_str);
         let name = handle(&w.path).unwrap_or(&w.path);
         return match project == name {
@@ -153,8 +148,7 @@ fn place(agents: &Agents, cwd: Option<&str>) -> String {
             false => format!("{project}:{name}"),
         };
     }
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
-    chasm_core::new_project::tilde(Path::new(cwd), home.as_deref().map(Path::new))
+    chasm_core::new_project::tilde(Path::new(cwd), home)
 }
 
 fn parse_harness(s: &str) -> Result<Harness, String> {
@@ -233,6 +227,8 @@ fn search(ctx: &mut Ctx<'_>, query: &str, limit: u32, json: bool) -> Result<()> 
 /// One line per hit: its ref, age, place, title and the matching message.
 fn print_hits(ctx: &Ctx<'_>, hits: &[HistoryHit], json: bool) -> Result<()> {
     let now = now_ms();
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
+    let home = home.as_deref().map(Path::new);
     for hit in hits {
         let reference = hit_ref(&ctx.agents, hit);
         if json {
@@ -244,7 +240,7 @@ fn print_hits(ctx: &Ctx<'_>, hits: &[HistoryHit], json: bool) -> Result<()> {
         let mut line = format!(
             "{reference}  {} ago  {}  {}",
             age(now - hit.last_ms),
-            place(&ctx.agents, hit.cwd.as_deref()),
+            place(&ctx.agents, hit.cwd.as_deref(), home),
             match hit.title.is_empty() {
                 true => "(untitled)".to_owned(),
                 false => one_line(&hit.title, 80),
@@ -387,6 +383,7 @@ fn show(
         );
         return Ok(());
     }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty());
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -400,7 +397,11 @@ fn show(
         out,
         "{}:{native_id} · {} · last active {} ago",
         harness.as_str(),
-        place(&ctx.agents, session.cwd.as_deref()),
+        place(
+            &ctx.agents,
+            session.cwd.as_deref(),
+            home.as_deref().map(Path::new)
+        ),
         age(now - session.last_ms)
     );
     match total {
@@ -483,4 +484,59 @@ pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()
         ctx.agent(session)?.address
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{ProjectId, ProjectKind, ProjectRow, Row, WorktreeRow};
+
+    use super::*;
+
+    fn project_rows(id: &str, name: &str, path: &str, kind: ProjectKind) -> [Row; 2] {
+        let project = ProjectId(id.into());
+        [
+            Row::Project(ProjectRow {
+                id: project.clone(),
+                name: name.into(),
+                root: path.into(),
+                kind,
+                common_git_dir: kind.is_git().then(|| format!("{path}/.git")),
+                last_harness: None,
+                profile: None,
+            }),
+            Row::Worktree(WorktreeRow {
+                project,
+                path: path.into(),
+                branch: None,
+                head: None,
+                main: true,
+                base: None,
+                locked: false,
+                prunable: false,
+                diff: None,
+                uncommitted: None,
+                commits: 0,
+                pr: None,
+            }),
+        ]
+    }
+
+    #[test]
+    fn history_places_use_exact_folder_roots_and_the_deepest_git_worktree() {
+        let rows = [
+            project_rows("home", "Home", "/home/user", ProjectKind::Home),
+            project_rows("notes", "notes", "/home/user/notes", ProjectKind::Folder),
+            project_rows("outer", "outer", "/code/outer", ProjectKind::Git),
+            project_rows("inner", "inner", "/code/outer/nested", ProjectKind::Git),
+        ]
+        .concat();
+        let agents = Agents::of(&rows);
+        let label = |cwd| place(&agents, Some(cwd), Some(Path::new("/home/user")));
+
+        assert_eq!(label("/home/user"), "Home:user");
+        assert_eq!(label("/home/user/notes"), "notes");
+        assert_eq!(label("/home/user/notes/child"), "~/notes/child");
+        assert_eq!(label("/code/outer/src"), "outer");
+        assert_eq!(label("/code/outer/nested/src"), "inner:nested");
+    }
 }

@@ -714,16 +714,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             println!("restored as {}", ctx.agent(agent.id())?.address);
         }
         Command::Remove { agent, opts } => {
-            let worktree = match ctx.agents.resolve(&agent) {
-                Ok(found) => found
-                    .worktree
-                    .clone()
-                    .ok_or_else(|| anyhow!("{} isn't in a registered worktree", found.address))?,
-                Err(unresolved) => match ctx.agents.worktree(&agent) {
-                    Ok(worktree) => worktree.clone(),
-                    Err(_) => return Err(unresolved.into()),
-                },
-            };
+            let worktree = ctx.agents.removal_worktree(&agent)?.clone();
             if !remove::run(&mut ctx, worktree, opts)? {
                 return Ok(ExitCode::FAILURE);
             }
