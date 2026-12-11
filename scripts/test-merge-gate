@@ -21,8 +21,11 @@ case "$*" in
     exit "${PROBE_STATUS:-0}"
     ;;
   'run --no-wake check' | 'run --no-wake app')
-    [[ ${RROUTE-} == 1 ]] || exit 2
-    echo "$3" >>"$LOG"
+    case ${RROUTE-} in
+      1) echo "$3" >>"$LOG" ;;
+      0) echo "local-$3" >>"$LOG" ;;
+      *) exit 2 ;;
+    esac
     [[ ${ROUTE_FAIL-} != "$3" ]]
     ;;
   *) exit 2 ;;
@@ -126,9 +129,21 @@ branch lone
 change crates/chasm-lone/src/lib.rs
 gate "an unrelated crate runs check only" 0 "check" "skipping 'just check-app'"
 
+changed_key=$'@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nOffending ED25519 key in known_hosts:151\nHost key verification failed.'
+PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key runs only the required check locally" 0 "local-check" "running the required checks locally"
+probes "status host=fake relay="
+
 branch script
 change scripts/other
 gate "a script change runs both" 0 "check,app"
+
+PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key prints the SSH diagnostic and runs both checks locally" 0 "local-check,local-app" "Offending ED25519 key"
+probes "status host=fake relay="
+for route in check app; do
+  expected=local-check
+  [[ $route != app ]] || expected+=,local-app
+  PROBE_STATUS=125 PROBE_ERROR="$changed_key" ROUTE_FAIL=$route gate "a failing local $route blocks the merge" 1 "$expected" "logs are in target/check-logs"
+done
 
 ROUTE_FAIL=check gate "a failing check fails the gate" 1 "check" "logs are in target/check-logs"
 
@@ -148,7 +163,7 @@ branch off
 change crates/chasm-daemon/src/lib.rs
 PROBE_STATUS=1 gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
 probes "status host=fake relay="
-for error in "worker command not found" "Permission denied (publickey)" "Host key verification failed"; do
+for error in "worker command not found" "Permission denied (publickey)" "Host key verification failed."; do
   PROBE_STATUS=125 PROBE_ERROR="$error" gate "$error blocks the merge" 1 "" "$error"
   probes "status host=fake relay="
 done

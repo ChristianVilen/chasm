@@ -21,11 +21,9 @@
 #   outside crates/ and vendor/ always counts, as the checks, lockfile and
 #   toolchain are shared.
 #
-# The checks run only while the Linux check machine is reachable
-# (RROUTE_HOST or the chasm-remote SSH alias), since here they take too long for
-# every merge. Otherwise the gate says so and lets the merge go on, after the
-# rebase and clean tree checks. With the machine on, the checks never fall back
-# to running here: one that can't run there fails.
+# The gate probes the Linux worker without waking it. A disabled or unreachable
+# worker skips the checks. A changed SSH host key runs the checks locally (the
+# PC can boot another OS). Other probe errors and failed checks block the merge.
 #
 # checkle keeps no result cache, so each gate runs its checks again. Logs of
 # a failure are in target/check-logs. Bypassing the gate with
@@ -79,16 +77,26 @@ if [[ ${RROUTE-} != 0 && -n ${RROUTE_SIDE-} ]]; then
 fi
 
 status=0
-scripts/route-check gate-status || status=$?
+diagnostic=$(scripts/route-check gate-status 2>&1) || status=$?
+if [[ -n $diagnostic ]]; then
+  printf '%s\n' "$diagnostic" >&2
+fi
 case $status in
-  0) ;;
+  0) export RROUTE=1 ;;
   1)
     say "SKIPPED: the Linux check machine is disabled or unreachable, and checks here take too long; run 'just check' (and 'just check-app' if the app can be affected) once it is on"
     exit 0
     ;;
-  *) refuse "could not check Linux worker availability (rroute status $status)" ;;
+  *)
+    if [[ $status == 125 && $diagnostic == *"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"* &&
+      $diagnostic == *"Host key verification failed." ]]; then
+      say "SSH reports a changed host key; running the required checks locally"
+      export RROUTE=0
+    else
+      refuse "could not check Linux worker availability (rroute status $status)"
+    fi
+    ;;
 esac
-export RROUTE=1
 
 # The directories of the packages chasm-app depends on or that depend on one
 # that it does, among the workspace and vendored ones.
