@@ -891,7 +891,7 @@ fn row(key: RowKey, depth: u8, ver: u64) -> Row {
 }
 
 /// `ver` changed by `what`.
-fn rehash(ver: u64, what: impl Hash) -> u64 {
+pub(super) fn rehash(ver: u64, what: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     ver.hash(&mut h);
     what.hash(&mut h);

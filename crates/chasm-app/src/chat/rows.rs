@@ -493,6 +493,16 @@ impl ChatView {
         else {
             return div().into_any_element();
         };
+        // A subagent its call only started works on in its own records.
+        let child = (agent.call.as_deref()).and_then(|call| {
+            let live = self.live_ref(cx)?;
+            (live.state.children.iter())
+                .find(|c| c.call == call)
+                .cloned()
+        });
+        if child.is_some() || item.subagent_launched() {
+            return self.render_detached(key, item, child, ix, cx);
+        }
         let mut status = subagent_status(item);
         if let SubagentStatus::Running { waited, .. } = &mut status {
             *waited = task
@@ -516,51 +526,23 @@ impl ChatView {
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 .child(format!("Details not shown for {}", harness.as_str()))
         });
-        // The model it runs and its effort, where the harness says.
-        let runs_on = [
+        let group = group_name("subagent", key);
+        let mut header = subagent_header(
+            &group,
+            description,
             agent.model.as_deref().map(chasm_model::model_short_name),
             agent.effort.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(DOT);
-        let group = group_name("subagent", key);
-        let mut header = div()
-            .id("subagent")
-            .group(group.clone())
-            .child(Hover::probe(group.clone()))
-            .relative()
-            .flex()
-            .items_center()
-            .gap_2()
-            .h(style::height::H30)
-            .px(style::space::S10)
-            .ty(style::ty::LABEL)
-            .text_color(style::text2())
-            .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
-            .child(chip("agent"))
-            .child(
-                ellipsis(description.to_owned())
-                    .flex_shrink_0()
-                    .max_w(style::r(240.)),
-            )
-            .child(
-                ellipsis(runs_on)
-                    .flex_1()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint()),
-            )
-            // At the row's end, as a tool row's summary is.
-            .child(
-                div()
-                    .flex_none()
-                    .ty(style::ty::CAPTION)
-                    .text_color(status.color())
-                    .when(opens, |d| d.group_hover(group.clone(), |s| s.invisible()))
-                    .child(status.element(&item.id)),
-            )
-            .children(hidden);
+        )
+        // At the row's end, as a tool row's summary is.
+        .child(
+            div()
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(status.color())
+                .when(opens, |d| d.group_hover(group.clone(), |s| s.invisible()))
+                .child(status.element(&item.id)),
+        )
+        .children(hidden);
         if opens {
             // Over the status while hovered, so it takes no width.
             let action = Hover::revealed(
@@ -592,13 +574,6 @@ impl ChatView {
                 .hover(|s| s.bg(style::panel()))
                 .on_click(cx.listener(toggle(key)));
         }
-        let section = || {
-            div()
-                .border_t_1()
-                .border_color(style::border())
-                .px(style::space::S10)
-                .py(style::space::S8)
-        };
         // The task it was given, cut to a few lines' worth.
         let task_text = prompt.trim();
         let task_text = (!task_text.is_empty()).then(|| {
@@ -608,7 +583,7 @@ impl ChatView {
             } else {
                 task_text.to_owned()
             };
-            section()
+            card_section()
                 .ty(style::ty::CAPTION)
                 .text_color(style::muted())
                 .child(plain(text))
@@ -618,27 +593,216 @@ impl ChatView {
             .as_ref()
             .filter(|r| !r.preview.trim().is_empty())
             .map(|r| match r.outcome {
-                ToolOutcome::Error => section()
+                ToolOutcome::Error => card_section()
                     .ty(style::ty::CAPTION)
                     .text_color(style::fail())
                     .child(plain(r.preview.trim().to_owned()))
                     .into_any_element(),
                 _ => {
                     let markdown = self.markdown(item, &r.preview, ix);
-                    let well = section().child(markdown);
+                    let well = card_section().child(markdown);
                     self.capped(key, Well::Report, well, false, cx)
                 }
             });
-        div()
-            .flex()
-            .flex_col()
-            .border_1()
-            .border_color(style::border())
-            .rounded(style::radius::R8)
-            .overflow_hidden()
+        subagent_card()
             .child(header)
             .children(task_text)
             .children(report)
+            .into_any_element()
+    }
+
+    /// The card of a subagent its call only started, which works on in its
+    /// own conversation: one line of what it does or found, and its task,
+    /// its steps and what it sent back, each opened on its own.
+    fn render_detached(
+        &mut self,
+        key: &RowKey,
+        item: &Item,
+        child: Option<chasm_model::ChildWork>,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ItemBody::Subagent {
+            description,
+            prompt,
+            agent,
+            ..
+        } = &item.body
+        else {
+            return div().into_any_element();
+        };
+        let child = child.as_ref();
+        let status = detached_status(item, child);
+        let group = group_name("subagent", key);
+        // The model it ran on, else the one its call chose.
+        let (model, effort) = match child.and_then(|c| c.model.as_deref()) {
+            Some(id) => {
+                let options = self.live_ref(cx).map_or(&[][..], |l| l.models());
+                let (name, effort) = model_variant(id, options);
+                (Some(name), effort.or_else(|| agent.effort.clone()))
+            }
+            None => (
+                agent.model.as_deref().map(chasm_model::model_short_name),
+                agent.effort.clone(),
+            ),
+        };
+        let header = subagent_header(&group, description, model, effort).child(
+            div()
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(status.color())
+                .child(status.element(&item.id)),
+        );
+        let dirs = self.dirs();
+        let opened = [Disclosure::Prompt, Disclosure::Activity, Disclosure::Report]
+            .map(|part| self.disclosed.contains(&(key.clone(), part)));
+        let is_open = |part: Disclosure| opened[part as usize];
+        let prompt = prompt.trim();
+        let steps = child.map_or(&[][..], |c| c.steps.as_slice());
+        let working = child.is_some_and(|c| c.status == chasm_model::ChildStatus::Working);
+        let sent = child.map_or(&[][..], |c| c.messages.as_slice());
+        let link = |part: Disclosure, label: &'static str| {
+            let key = key.clone();
+            div()
+                .id(ElementId::Name(format!("disclose-{part:?}").into()))
+                .flex_none()
+                .cursor_pointer()
+                .text_color(style::accent())
+                .hover(|s| s.text_color(style::text2()))
+                .child(label)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    if !this.dragged(cx) {
+                        this.toggle_disclosure(key.clone(), part, cx)
+                    }
+                }))
+        };
+        let mut links = Vec::new();
+        if !prompt.is_empty() {
+            let open = is_open(Disclosure::Prompt);
+            links.push(link(
+                Disclosure::Prompt,
+                if open { "Hide prompt" } else { "Show prompt" },
+            ));
+        }
+        if !steps.is_empty() {
+            let open = is_open(Disclosure::Activity);
+            links.push(link(
+                Disclosure::Activity,
+                if open { "Hide activity" } else { "Activity" },
+            ));
+        }
+        if !sent.is_empty() {
+            let open = is_open(Disclosure::Report);
+            links.push(link(
+                Disclosure::Report,
+                match (open, working) {
+                    (false, false) => "View report",
+                    (false, true) => "View message",
+                    (true, false) => "Hide report",
+                    (true, true) => "Hide message",
+                },
+            ));
+        }
+        // One line however it goes, so the card keeps its height.
+        let preview = child_preview(child);
+        let line = match preview {
+            Preview::Step {
+                tool,
+                name,
+                input,
+                done,
+            } => {
+                let verb = if done {
+                    done_verb(tool, &name, false)
+                } else {
+                    tool_verb(tool)
+                };
+                step_line(verb, call_arg(tool, &name, &input, &dirs))
+                    .flex_1()
+                    .text_color(style::muted())
+            }
+            Preview::Said { lead, text } => div()
+                .flex()
+                .items_center()
+                .gap(style::space::S5)
+                .flex_1()
+                .min_w_0()
+                .children(lead.map(|l| div().flex_none().text_color(style::faint()).child(l)))
+                .child(ellipsis(text).text_color(style::muted())),
+            Preview::Note(note) => div()
+                .flex_1()
+                .min_w_0()
+                .text_color(style::faint())
+                .child(ellipsis(note.to_owned())),
+            Preview::Failed(why) => div()
+                .flex_1()
+                .min_w_0()
+                .text_color(style::fail())
+                .child(ellipsis(why)),
+        };
+        let preview_row = div()
+            .flex()
+            .items_center()
+            .gap(style::space::S10)
+            .h(style::height::H30)
+            .px(style::space::S10)
+            .border_t_1()
+            .border_color(style::border())
+            .ty(style::ty::CAPTION)
+            .child(line)
+            .children(links);
+        let shown_prompt = (is_open(Disclosure::Prompt) && !prompt.is_empty()).then(|| {
+            let well = card_section()
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(plain(prompt.to_owned()));
+            self.capped(key, Well::Prompt, well, false, cx)
+        });
+        let shown_activity = (is_open(Disclosure::Activity) && !steps.is_empty()).then(|| {
+            let earlier = child
+                .map_or(0, |c| c.step_count as usize)
+                .saturating_sub(steps.len());
+            let last = steps.len() - 1;
+            let lines = steps.iter().enumerate().map(|(i, step)| {
+                let done = step.outcome.is_some() || !working || i < last;
+                let failed = step.outcome == Some(ToolOutcome::Error);
+                let verb = if done {
+                    done_verb(step.tool, &step.name, failed)
+                } else {
+                    tool_verb(step.tool)
+                };
+                step_line(verb, call_arg(step.tool, &step.name, &step.input, &dirs))
+                    .when(failed, |d| d.text_color(style::fail()))
+            });
+            let well = card_section()
+                .flex()
+                .flex_col()
+                .gap(style::space::S4)
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .when(earlier > 0, |d| {
+                    d.child(div().text_color(style::faint()).child(format!(
+                        "{earlier} earlier {}",
+                        if earlier == 1 { "step" } else { "steps" }
+                    )))
+                })
+                .children(lines);
+            self.capped(key, Well::Activity, well, true, cx)
+        });
+        let shown_report = (is_open(Disclosure::Report) && !sent.is_empty()).then(|| {
+            let text = (sent.iter().map(|m| m.text.trim()))
+                .collect::<Vec<_>>()
+                .join("\n\n---\n\n");
+            let markdown = self.markdown(item, &text, ix);
+            let well = card_section().child(markdown);
+            self.capped(key, Well::Report, well, false, cx)
+        });
+        subagent_card()
+            .child(header)
+            .child(preview_row)
+            .children(shown_prompt)
+            .children(shown_activity)
+            .children(shown_report)
             .into_any_element()
     }
 
@@ -2586,7 +2750,15 @@ fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
             .min_w_0()
             .child(ellipsis(agents_call(name, input, false)));
     }
-    let verb = match tool {
+    step_line(
+        done_verb(*tool, name, failed),
+        call_arg(*tool, name, input, dirs),
+    )
+}
+
+/// What a finished call of `tool` named `name` did, as a past-tense verb.
+fn done_verb(tool: ToolKind, name: &str, failed: bool) -> &'static str {
+    match tool {
         ToolKind::Agents => "Managed",
         ToolKind::Other if name == TOOL_SEARCH => "Looked up",
         ToolKind::Bash => "Ran",
@@ -2597,8 +2769,11 @@ fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
         ToolKind::WebFetch => "Fetched",
         ToolKind::Skill => "Used",
         ToolKind::Mcp | ToolKind::Other => "Called",
-    };
-    let arg = call_arg(*tool, name, input, dirs);
+    }
+}
+
+/// A call as one line: what it does or did, then what on.
+fn step_line(verb: &'static str, arg: String) -> Div {
     div()
         .flex()
         .items_center()
@@ -3860,6 +4035,10 @@ pub(super) enum Well {
     Detail,
     /// A subagent's report.
     Report,
+    /// The task a subagent was given.
+    Prompt,
+    /// A subagent's steps.
+    Activity,
     /// The thoughts of a row.
     Thought,
 }
@@ -3873,8 +4052,10 @@ fn run_sentence(members: &[&TimelineRow], harness: chasm_model::Harness) -> Stri
             _ => None,
         })
         .collect();
-    // A Codex subagent goes on past the call that started it.
-    let started = harness == chasm_model::Harness::Codex;
+    // A Codex subagent, or one its call only launched, goes on past the
+    // call that started it.
+    let started =
+        harness == chasm_model::Harness::Codex || members.iter().any(|m| m.item.subagent_launched());
     let calls = members.iter().filter_map(|m| {
         let ItemBody::ToolCall {
             tool,
@@ -4402,11 +4583,307 @@ fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
     }
 }
 
-/// Where a subagent is: running since its start, or finished, with how
-/// long it took when its end is known.
+/// A subagent card's header, without its status: its role, and the name
+/// of the model it runs and its effort, where the harness says.
+fn subagent_header(
+    group: &SharedString,
+    description: &str,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Stateful<Div> {
+    let runs_on = [model, effort]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(DOT);
+    div()
+        .id("subagent")
+        .group(group.clone())
+        .child(Hover::probe(group.clone()))
+        .relative()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(style::height::H30)
+        .px(style::space::S10)
+        .ty(style::ty::LABEL)
+        .text_color(style::text2())
+        .child(icon(Icon::Agent, style::icon::I13).text_color(style::faint()))
+        .child(chip("agent"))
+        .child(
+            ellipsis(description.to_owned())
+                .flex_shrink_0()
+                .max_w(style::r(240.)),
+        )
+        .child(
+            ellipsis(runs_on)
+                .flex_1()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint()),
+        )
+}
+
+/// The name of model `id` among `options`, and the effort it names: an
+/// agent that lists each effort of a model as a model of its own, as agy
+/// does, names a model at an effort `<model>-<effort>`, at any effort of
+/// its own, listed for the session or not.
+fn model_variant(id: &str, options: &[chasm_model::ModelOption]) -> (String, Option<String>) {
+    for option in options {
+        if option.id == id {
+            return (option.name.clone(), None);
+        }
+        let effort = (id.strip_prefix(option.id.as_str()))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .filter(|e| {
+                !option.efforts.is_empty()
+                    && !e.is_empty()
+                    && e.chars().all(|c| c.is_ascii_alphanumeric())
+            });
+        if let Some(effort) = effort {
+            return (option.name.clone(), Some(effort.to_owned()));
+        }
+    }
+    (chasm_model::model_short_name(id), None)
+}
+
+/// A subagent card's frame.
+fn subagent_card() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R8)
+        .overflow_hidden()
+}
+
+/// A part of a subagent's card below its header.
+fn card_section() -> Div {
+    div()
+        .border_t_1()
+        .border_color(style::border())
+        .px(style::space::S10)
+        .py(style::space::S8)
+}
+
+/// A part of a detached subagent's card that opens below it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Disclosure {
+    /// The task it was given.
+    Prompt,
+    /// Its steps.
+    Activity,
+    /// What it sent back.
+    Report,
+}
+
+impl Disclosure {
+    /// The well it shows in.
+    pub(super) fn well(self) -> Well {
+        match self {
+            Self::Prompt => Well::Prompt,
+            Self::Activity => Well::Activity,
+            Self::Report => Well::Report,
+        }
+    }
+}
+
+/// What of a detached subagent's work its card's open parts grow with.
+pub(super) fn child_extent(child: &chasm_model::ChildWork) -> impl Hash {
+    (
+        child.step_count,
+        child.steps.len(),
+        child.messages.len(),
+        child.messages.last().map(|m| m.text.len()),
+    )
+}
+
+/// Where a detached subagent is, by its own records once it has any.
+fn detached_status(item: &Item, child: Option<&chasm_model::ChildWork>) -> SubagentStatus {
+    use chasm_model::ChildStatus;
+    let Some(child) = child else {
+        return if item.subagent_launched() {
+            SubagentStatus::Launched
+        } else {
+            subagent_status(item)
+        };
+    };
+    let took_ms = child.started_ms.zip(child.ended_ms).map(|(s, e)| e - s);
+    let finished = |word, color| SubagentStatus::Finished {
+        word,
+        took_ms,
+        color,
+    };
+    match child.status {
+        ChildStatus::Working => SubagentStatus::Running {
+            word: "working for",
+            since_ms: child.started_ms.unwrap_or(item.at_ms),
+            waited: false,
+        },
+        ChildStatus::Idle => finished("done", style::faint()),
+        ChildStatus::Failed { .. } => finished("failed", style::fail()),
+        ChildStatus::Stopped => finished("stopped", style::wait()),
+    }
+}
+
+/// The one line a detached subagent's card shows of its work.
+#[derive(Clone, Debug, PartialEq)]
+enum Preview {
+    /// Its latest step, running unless `done`.
+    Step {
+        tool: ToolKind,
+        name: String,
+        input: serde_json::Value,
+        done: bool,
+    },
+    /// What it sent back, summed up, after `lead` if it may not be a
+    /// report.
+    Said {
+        lead: Option<&'static str>,
+        text: String,
+    },
+    Note(&'static str),
+    Failed(String),
+}
+
+fn child_preview(child: Option<&chasm_model::ChildWork>) -> Preview {
+    use chasm_model::ChildStatus;
+    let Some(child) = child else {
+        return Preview::Note("Waiting for it to start");
+    };
+    let step = child.steps.last();
+    let message = child.messages.last();
+    let said = |lead| {
+        let text = message.and_then(|m| report_summary(&m.text));
+        match (lead, text) {
+            (_, Some(text)) => Preview::Said { lead, text },
+            (lead, None) => Preview::Note(lead.unwrap_or("Message received")),
+        }
+    };
+    let stepped = |done| {
+        step.map(|s| Preview::Step {
+            tool: s.tool,
+            name: s.name.clone(),
+            input: s.input.clone(),
+            done: done || s.outcome.is_some(),
+        })
+    };
+    match &child.status {
+        ChildStatus::Failed { message } => {
+            Preview::Failed(message.clone().unwrap_or_else(|| "It failed".to_owned()))
+        }
+        ChildStatus::Working => {
+            // A message after its latest step may be progress or a report.
+            let newer = message.is_some_and(|m| {
+                step.is_none_or(|s| m.at_ms.zip(s.at_ms).is_some_and(|(m, s)| m >= s))
+            });
+            if newer {
+                said(Some("Message received"))
+            } else {
+                stepped(false).unwrap_or(Preview::Note("Starting"))
+            }
+        }
+        ChildStatus::Idle | ChildStatus::Stopped if message.is_some() => said(None),
+        ChildStatus::Idle => stepped(true).unwrap_or(Preview::Note("Finished without a report")),
+        ChildStatus::Stopped => stepped(true).unwrap_or(Preview::Note("Stopped")),
+    }
+}
+
+/// The first thing `report` says, as a line of plain text: its first
+/// finding or sentence, past headings, rules, code, tables and the lines
+/// that introduce a list. `None` if it says nothing in prose.
+fn report_summary(report: &str) -> Option<String> {
+    let mut fenced = false;
+    for line in report.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        let rule = line.len() >= 3
+            && (line.chars().all(|c| c == '-' || c == ' ')
+                || line.chars().all(|c| c == '*' || c == ' ')
+                || line.chars().all(|c| c == '_' || c == ' '));
+        if fenced
+            || line.is_empty()
+            || rule
+            || line.starts_with('#')
+            || line.starts_with('|')
+            || line.ends_with(':')
+        {
+            continue;
+        }
+        let text = inline_plain(list_item(line.trim_start_matches('>').trim()));
+        let text = first_sentence(text.trim());
+        if !text.is_empty() {
+            return Some(text.to_owned());
+        }
+    }
+    None
+}
+
+/// `line` without the marker of a list item it starts.
+fn list_item(line: &str) -> &str {
+    for bullet in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(bullet) {
+            return rest;
+        }
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits > 0
+        && let Some(rest) = line[digits..]
+            .strip_prefix(". ")
+            .or_else(|| line[digits..].strip_prefix(") "))
+    {
+        return rest;
+    }
+    line
+}
+
+/// Markdown's inline `text` as plain text: without emphasis or code
+/// marks, its links as their text.
+fn inline_plain(text: &str) -> String {
+    let text = text.replace("**", "").replace("__", "").replace('`', "");
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(open) = rest.find('[') {
+        let after = &rest[open + 1..];
+        let link = after.find("](").and_then(|close| {
+            let target = &after[close + 2..];
+            Some((close, target.find(')')?))
+        });
+        let Some((close, end)) = link else {
+            out.push_str(&rest[..=open]);
+            rest = after;
+            continue;
+        };
+        out.push_str(&rest[..open]);
+        out.push_str(&after[..close]);
+        rest = &after[close + 2 + end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` up to the end of its first sentence.
+fn first_sentence(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    for (i, b) in bytes.iter().enumerate() {
+        if matches!(b, b'.' | b'!' | b'?') && bytes.get(i + 1) == Some(&b' ') {
+            return &text[..=i];
+        }
+    }
+    text
+}
+
+/// Where a subagent is: started and not yet at work, running since its
+/// start, or finished, with how long it took when its end is known.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SubagentStatus {
+    Launched,
     Running {
+        /// What it is said to do, before for how long: `running for`.
+        word: &'static str,
         since_ms: i64,
         /// The agent that started it waits for it.
         waited: bool,
@@ -4440,6 +4917,7 @@ fn subagent_status(item: &Item) -> SubagentStatus {
         Some(r) if r.outcome == ToolOutcome::Interrupted => finished("interrupted", style::wait()),
         Some(r) if r.outcome == ToolOutcome::Error => finished("failed", style::fail()),
         _ if item.subagent_runs() => SubagentStatus::Running {
+            word: "running for",
             since_ms: item.at_ms,
             waited: false,
         },
@@ -4450,18 +4928,24 @@ fn subagent_status(item: &Item) -> SubagentStatus {
 impl SubagentStatus {
     fn color(&self) -> Rgba {
         match self {
+            Self::Launched => style::faint(),
             Self::Running { .. } => style::run(),
             Self::Finished { color, .. } => *color,
         }
     }
 
-    /// `done in 41.0s`, `failed after 3m 05s`, or, at `now_ms`,
-    /// `running for 12s` or, while its agent waits for it, `waiting · 12s`.
+    /// `launched`, `done in 41.0s`, `failed after 3m 05s`, or, at
+    /// `now_ms`, `running for 12s` or, while its agent waits for it, `waiting · 12s`.
     fn label(&self, now_ms: i64) -> String {
         match *self {
-            Self::Running { since_ms, waited } => format!(
+            Self::Launched => "launched".to_owned(),
+            Self::Running {
+                word,
+                since_ms,
+                waited,
+            } => format!(
                 "{} {}",
-                if waited { "waiting ·" } else { "running for" },
+                if waited { "waiting ·" } else { word },
                 super::dock::duration((now_ms - since_ms) / 1000)
             ),
             Self::Finished {
@@ -4984,6 +5468,238 @@ mod tests {
             "interrupted"
         );
         assert_eq!(super::super::dock::duration_ms(59_960), "1m 00s");
+    }
+
+    /// A subagent its call only started, as agy's are.
+    fn launched(at_ms: i64) -> Item {
+        Item {
+            id: ItemId::tool(chasm_model::RunSeq(1), "call_1"),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms,
+            body: ItemBody::Subagent {
+                task: None,
+                description: "Neon Code Reviewer".to_owned(),
+                prompt: "Review the diff.".to_owned(),
+                result: Some(ToolResult {
+                    outcome: ToolOutcome::Success,
+                    preview: String::new(),
+                    full: None,
+                    patch: Vec::new(),
+                    exit_code: None,
+                }),
+                ended_ms: None,
+                agent: chasm_model::AgentInfo {
+                    call: Some("call_1".to_owned()),
+                    detached: true,
+                    ..Default::default()
+                },
+            },
+        }
+    }
+
+    fn child(status: chasm_model::ChildStatus) -> chasm_model::ChildWork {
+        chasm_model::ChildWork {
+            call: "call_1".to_owned(),
+            status,
+            started_ms: Some(1_000),
+            ended_ms: None,
+            model: Some("gemini-4-neon-medium".to_owned()),
+            steps: Vec::new(),
+            step_count: 0,
+            messages: Vec::new(),
+        }
+    }
+
+    fn step(at_ms: i64, outcome: Option<ToolOutcome>) -> chasm_model::ChildStep {
+        chasm_model::ChildStep {
+            tool: ToolKind::Read,
+            name: "view_file".to_owned(),
+            input: serde_json::json!({"file_path": "/w/harness.rs"}),
+            at_ms: Some(at_ms),
+            outcome,
+        }
+    }
+
+    fn message(at_ms: i64, text: &str) -> chasm_model::ChildMessage {
+        chasm_model::ChildMessage {
+            id: format!("m{at_ms}"),
+            at_ms: Some(at_ms),
+            text: text.to_owned(),
+        }
+    }
+
+    /// A detached subagent reads as launched until its records show it at
+    /// work, then counts from its first assignment, and once settled
+    /// tells how long it took by its own clock, not its call's.
+    #[test]
+    fn a_detached_subagent_is_timed_by_its_own_work() {
+        use chasm_model::ChildStatus;
+        let item = launched(500);
+        assert_eq!(detached_status(&item, None), SubagentStatus::Launched);
+        assert_eq!(detached_status(&item, None).label(0), "launched");
+        let working = child(ChildStatus::Working);
+        assert_eq!(
+            detached_status(&item, Some(&working)).label(13_500),
+            "working for 12s"
+        );
+        let mut done = child(ChildStatus::Idle);
+        done.started_ms = Some(1_000);
+        done.ended_ms = Some(156_403);
+        assert_eq!(
+            detached_status(&item, Some(&done)).label(0),
+            "done in 2m 35s"
+        );
+        let mut stopped = child(ChildStatus::Stopped);
+        stopped.ended_ms = Some(4_000);
+        assert_eq!(
+            detached_status(&item, Some(&stopped)).label(0),
+            "stopped after 3.0s"
+        );
+        let failed = child(ChildStatus::Failed { message: None });
+        assert_eq!(detached_status(&item, Some(&failed)).label(0), "failed");
+        // A launch the turn cut off never started one.
+        let mut cut = launched(500);
+        cut.status = ItemStatus::Interrupted;
+        assert_eq!(detached_status(&cut, None).label(0), "interrupted");
+    }
+
+    /// The card's one line: the latest step while it works, in the past
+    /// tense once that step is done; a message that came after it, which
+    /// may be progress; and once settled, what it sent back.
+    #[test]
+    fn a_detached_subagent_previews_its_latest_work() {
+        use chasm_model::ChildStatus;
+        assert_eq!(
+            child_preview(None),
+            Preview::Note("Waiting for it to start")
+        );
+        let mut work = child(ChildStatus::Working);
+        assert_eq!(child_preview(Some(&work)), Preview::Note("Starting"));
+        work.steps.push(step(2_000, None));
+        let Preview::Step { done, tool, .. } = child_preview(Some(&work)) else {
+            panic!("a step");
+        };
+        assert!(!done);
+        assert_eq!(tool, ToolKind::Read);
+        work.steps[0].outcome = Some(ToolOutcome::Success);
+        assert!(matches!(
+            child_preview(Some(&work)),
+            Preview::Step { done: true, .. }
+        ));
+        work.messages
+            .push(message(3_000, "Halfway: **no bugs** so far."));
+        assert_eq!(
+            child_preview(Some(&work)),
+            Preview::Said {
+                lead: Some("Message received"),
+                text: "Halfway: no bugs so far.".to_owned()
+            }
+        );
+        // More work after it shows instead.
+        work.steps.push(step(4_000, None));
+        assert!(matches!(
+            child_preview(Some(&work)),
+            Preview::Step { done: false, .. }
+        ));
+        let mut done = work.clone();
+        done.status = ChildStatus::Idle;
+        done.messages.push(message(5_000, "Looks good. Ship it."));
+        assert_eq!(
+            child_preview(Some(&done)),
+            Preview::Said {
+                lead: None,
+                text: "Looks good.".to_owned()
+            }
+        );
+        done.messages.clear();
+        assert!(matches!(
+            child_preview(Some(&done)),
+            Preview::Step { done: true, .. }
+        ));
+        done.steps.clear();
+        assert_eq!(
+            child_preview(Some(&done)),
+            Preview::Note("Finished without a report")
+        );
+        let failed = child(ChildStatus::Failed {
+            message: Some("quota exceeded".to_owned()),
+        });
+        assert_eq!(
+            child_preview(Some(&failed)),
+            Preview::Failed("quota exceeded".to_owned())
+        );
+        // A message of nothing but structure is still a message.
+        let mut bare = child(ChildStatus::Idle);
+        bare.messages.push(message(1, "## Findings\n\n---\n"));
+        assert_eq!(
+            child_preview(Some(&bare)),
+            Preview::Note("Message received")
+        );
+    }
+
+    /// A subagent's model reads as the session's list names it, with the
+    /// effort its ID names apart.
+    #[test]
+    fn a_model_variant_reads_as_its_model_and_effort() {
+        let neon = chasm_model::ModelOption {
+            id: "gemini-4-neon".to_owned(),
+            name: "Gemini 4 Neon".to_owned(),
+            efforts: vec!["low".to_owned(), "medium".to_owned()],
+            provider: None,
+            default: false,
+            default_effort: None,
+        };
+        let options = [neon];
+        assert_eq!(
+            model_variant("gemini-4-neon-medium", &options),
+            ("Gemini 4 Neon".to_owned(), Some("medium".to_owned()))
+        );
+        assert_eq!(
+            model_variant("gemini-4-neon", &options),
+            ("Gemini 4 Neon".to_owned(), None)
+        );
+        // A level the session didn't list is still one.
+        assert_eq!(
+            model_variant("gemini-4-neon-xhigh", &options).1.as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            model_variant("gemini-4-neon-pro-x", &options).0,
+            "gemini-4-neon-pro-x"
+        );
+    }
+
+    /// A report sums up as its first finding, past its headings and the
+    /// line that introduces the list, as plain text.
+    #[test]
+    fn a_report_sums_up_as_its_first_finding() {
+        let review = "Read-only review of the uncommitted changes in `/w`:\n\n\
+            ### Findings (prioritized)\n\n\
+            1. **Bug (Medium): Live `config.yaml` edits do not retarget the poller**\n   \
+            - `crates/chasm-daemon/src/pub.rs`\n";
+        assert_eq!(
+            report_summary(review).as_deref(),
+            Some("Bug (Medium): Live config.yaml edits do not retarget the poller")
+        );
+        assert_eq!(
+            report_summary("All clear. Nothing to fix.").as_deref(),
+            Some("All clear.")
+        );
+        assert_eq!(
+            report_summary("```\nfn x() {}\n```\n- See [the docs](https://x.io) first").as_deref(),
+            Some("See the docs first")
+        );
+        assert_eq!(
+            report_summary("| a | b |\n|---|---|\n> Quoted point.").as_deref(),
+            Some("Quoted point.")
+        );
+        assert_eq!(report_summary("# Title\n\n***\n"), None);
+        assert_eq!(list_item("12) twelfth"), "twelfth");
+        assert_eq!(list_item("- [x] done"), "done");
+        assert_eq!(inline_plain("a [b] c"), "a [b] c");
     }
 
     /// A question tool's header names its questions rather than showing

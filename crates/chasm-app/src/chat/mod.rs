@@ -229,6 +229,8 @@ pub struct ChatView {
     /// The pasted texts of sent prompts shown under their chips, by the
     /// prompt's row and the attachment's index.
     pasted: HashSet<(RowKey, usize)>,
+    /// The parts of detached subagents' cards shown open, by their rows.
+    disclosed: HashSet<(RowKey, rows::Disclosure)>,
     /// The composer's pasted text shown under its chip.
     draft_pasted: Option<chasm_model::BlobId>,
     /// The selection and the scroll of the composer's open pasted text.
@@ -507,6 +509,7 @@ impl ChatView {
             mono: style::code_mono(),
             wells: HashMap::new(),
             pasted: HashSet::new(),
+            disclosed: HashSet::new(),
             draft_pasted: None,
             draft_pasted_selection,
             draft_pasted_scroll,
@@ -837,6 +840,23 @@ impl ChatView {
         cx.notify();
     }
 
+    /// Opens or closes part `part` of the detached subagent's card on row
+    /// `key`.
+    fn toggle_disclosure(&mut self, key: RowKey, part: rows::Disclosure, cx: &mut Context<Self>) {
+        let which = (key.clone(), part);
+        self.wells
+            .retain(|(k, w), _| !(*k == key && *w == part.well()));
+        if !self.disclosed.remove(&which) {
+            self.disclosed.insert(which);
+        }
+        if let Some(ix) = self.rows.iter().position(|row| row.key == key) {
+            self.selection
+                .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
+    }
+
     /// Shows the session forking from reply `at`, or no longer forking.
     pub fn set_forking(&mut self, at: Option<chasm_model::ItemId>, cx: &mut Context<Self>) {
         if self.forking != at {
@@ -970,6 +990,18 @@ impl ChatView {
         self.wells.retain(|(k, w), _| match w {
             rows::Well::Pasted(i) => self.pasted.contains(&(k.clone(), *i)),
             rows::Well::Instructions => shown.contains(k),
+            rows::Well::Prompt => self
+                .disclosed
+                .contains(&(k.clone(), rows::Disclosure::Prompt)),
+            rows::Well::Activity => self
+                .disclosed
+                .contains(&(k.clone(), rows::Disclosure::Activity)),
+            rows::Well::Report => {
+                open.contains(k)
+                    || self
+                        .disclosed
+                        .contains(&(k.clone(), rows::Disclosure::Report))
+            }
             _ => open.contains(k),
         });
         // Outputs go with their calls, drawn on their own rows or as a run's
@@ -1038,9 +1070,40 @@ impl ChatView {
                 }
             }
             if !warm {
+                let rows = self.with_children(rows, cx);
                 return self.split_text(rows, cx);
             }
         }
+    }
+
+    /// `rows` with each detached subagent's row versioned by its work too,
+    /// whose open parts grow as it goes on.
+    fn with_children(&self, mut rows: Vec<Row>, cx: &App) -> Vec<Row> {
+        let Some(live) = self.live_ref(cx) else {
+            return rows;
+        };
+        if live.state.children.is_empty() {
+            return rows;
+        }
+        let hub = self.hub.read(cx);
+        for row in &mut rows {
+            let RowKey::Item(scope, id) = &row.key else {
+                continue;
+            };
+            let Some(item) = self.view(hub, scope).and_then(|v| v.get(id)) else {
+                continue;
+            };
+            let ItemBody::Subagent { agent, .. } = &item.item.body else {
+                continue;
+            };
+            let Some(child) = (live.state.children.iter())
+                .find(|c| agent.call.as_deref() == Some(c.call.as_str()))
+            else {
+                continue;
+            };
+            row.ver = model::rehash(row.ver, rows::child_extent(child));
+        }
+        rows
     }
 
     /// What decides, besides `Live`, whether a prompt goes out now.
