@@ -527,6 +527,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_popup_s_mention_is_never_drawn_as_raw_text_before_its_chip(cx: &mut TestAppContext) {
+        use super::super::command_popup::Target;
+        use chasm_config::Paste;
+        let (shell, cx) = shown(cx, SessionStatus::Idle {}, false, 1);
+        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
+        let editor = chat.read_with(cx, |chat, _| chat.composer_editor().clone());
+        let text = "@/w/0/notes.md ".to_owned();
+        // Each frame as drawn, with what its draw left queued still queued.
+        let mut inserted = false;
+        for frame in 0..12 {
+            cx.update(|window, cx| {
+                if frame == 0 {
+                    shell.update(cx, |shell, cx| {
+                        let target = Target::Composer(chat.downgrade());
+                        shell.deliver(target, Paste::Paste, text.clone(), cx);
+                    });
+                }
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let editor = editor.read(cx);
+                if editor.text().is_empty() {
+                    return;
+                }
+                inserted = true;
+                assert_eq!(editor.text(), text);
+                assert_eq!(editor.chips().len(), 1, "drawn as raw text before its chip");
+            });
+        }
+        assert!(inserted, "the result never reached the composer");
+    }
+
+    #[gpui::test]
     fn a_side_chat_pane_is_headed_side_chat_with_its_dot_and_deletes(cx: &mut TestAppContext) {
         let (_, cx) = shown(cx, SessionStatus::Working {}, true, 2);
         let open: SessionId = id(OPEN);

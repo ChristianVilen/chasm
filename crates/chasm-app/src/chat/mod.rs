@@ -573,6 +573,12 @@ impl ChatView {
         (self.mode == Mode::Active).then(|| self.editor.read(cx).focus_handle(cx))
     }
 
+    /// The composer's editor, for tests of what it draws.
+    #[cfg(test)]
+    pub(crate) fn composer_editor(&self) -> &Entity<chasm_editor::Editor> {
+        &self.editor
+    }
+
     /// Inserts `text` at the composer's cursor, over its selection, as a
     /// paste would, and gives the composer focus. Nothing is sent; the
     /// draft is kept as any edit's is.

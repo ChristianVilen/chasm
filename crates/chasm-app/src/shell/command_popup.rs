@@ -431,7 +431,14 @@ impl Shell {
         };
         let chat = pending.chat.upgrade();
         if let Some(chat) = chat.filter(|c| c.read(cx).composer_focus(cx).is_some()) {
-            chat.update(cx, |chat, cx| chat.insert_text(&pending.text, window, cx));
+            // This runs while the window draws, where an edit's effects,
+            // such as the composer turning a mention into a chip, wait
+            // until the draw is over: inserting here would draw the text
+            // raw once, before its chip.
+            let text = pending.text;
+            window.defer(cx, move |window, cx| {
+                chat.update(cx, |chat, cx| chat.insert_text(&text, window, cx));
+            });
             return;
         }
         pending.frames += 1;
@@ -445,7 +452,13 @@ impl Shell {
     }
 
     /// Puts `text` where the popup was opened from, or on the clipboard.
-    fn deliver(&mut self, target: Target, paste: Paste, text: String, cx: &mut Context<Self>) {
+    pub(super) fn deliver(
+        &mut self,
+        target: Target,
+        paste: Paste,
+        text: String,
+        cx: &mut Context<Self>,
+    ) {
         match target {
             // The composer takes input again once the window has settled
             // without the popup, as `flush_insert` finds.
