@@ -207,7 +207,17 @@ impl Agents {
     pub fn removal_worktree(&self, input: &str) -> anyhow::Result<&WorktreeRef> {
         match self.resolve(input) {
             Ok(agent) => {
-                agent.summary.worktree.as_ref().ok_or_else(|| {
+                let owned = agent.summary.worktree.as_ref();
+                // Session lookup gives the full ID priority over a handle.
+                if input.eq_ignore_ascii_case(&agent.id().to_string())
+                    && self.matching_worktrees(input).any(|w| Some(w) != owned)
+                {
+                    anyhow::bail!(
+                        "{input:?} names both an agent and a different worktree. \
+                         Use `chasm worktree remove` with the worktree path."
+                    );
+                }
+                owned.ok_or_else(|| {
                     anyhow::anyhow!("{} isn't in a registered worktree", agent.address)
                 })
             }
@@ -284,20 +294,7 @@ impl Agents {
     /// The worktree `input` names by its handle, `project:handle`, or its
     /// path.
     pub fn worktree(&self, input: &str) -> Result<&WorktreeRef, String> {
-        let (project, name) = match input.split_once(':') {
-            Some((project, name)) => (Some(project), name),
-            None => (None, input),
-        };
-        let found: Vec<&WorktreeRef> = self
-            .worktrees
-            .iter()
-            .filter(|w| {
-                (w.path == input || handle(&w.path) == Some(name))
-                    && project.is_none_or(|p| {
-                        self.projects.get(&w.project).map(String::as_str) == Some(p)
-                    })
-            })
-            .collect();
+        let found: Vec<_> = self.matching_worktrees(input).collect();
         match found.as_slice() {
             [one] => Ok(one),
             [] => Err(format!("no worktree {input:?}")),
@@ -310,6 +307,18 @@ impl Agents {
                 Err(message)
             }
         }
+    }
+
+    fn matching_worktrees<'a>(&'a self, input: &str) -> impl Iterator<Item = &'a WorktreeRef> {
+        let (project, name) = match input.split_once(':') {
+            Some((project, name)) => (Some(project), name),
+            None => (None, input),
+        };
+        self.worktrees.iter().filter(move |w| {
+            (w.path == input || handle(&w.path) == Some(name))
+                && project
+                    .is_none_or(|p| self.projects.get(&w.project).map(String::as_str) == Some(p))
+        })
     }
 
     /// The deepest listed worktree holding a history directory. A folder
@@ -639,6 +648,22 @@ mod tests {
         assert_eq!(resolved(&agents, &address(&agents, C)), C);
         assert_eq!(resolved(&agents, &address(&agents, B)), B);
         assert_eq!(resolved(&agents, D), D);
+    }
+
+    #[test]
+    fn removal_rejects_an_id_that_names_an_empty_worktree() {
+        let owner = "/code/owner";
+        let empty = format!("/code/{D}");
+        let agents = Agents::of(&[
+            project("p1", "chasm"),
+            worktree("p1", owner),
+            worktree("p1", &empty),
+            Row::Session(session(D, "p1", owner, 1)),
+        ]);
+        assert_eq!(resolved(&agents, D), D);
+        assert!(agents.removal_worktree(D).is_err());
+        assert_eq!(agents.removal_worktree("01JEB7T0").unwrap().path, owner);
+        assert_eq!(agents.removal_worktree(&empty).unwrap().path, empty);
     }
 
     #[test]

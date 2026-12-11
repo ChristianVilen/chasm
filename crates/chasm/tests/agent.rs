@@ -281,6 +281,60 @@ fn worktrees(chasm: &Chasm, args: &[&str]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn remove_rejects_an_id_that_is_another_worktrees_handle() {
+    let chasm = Chasm::start("remove-id-collision", 2);
+    chasm.ok(&[
+        "agent",
+        "new",
+        "--branch",
+        "owner",
+        "--wait",
+        "--timeout",
+        "60s",
+        "done owner",
+    ]);
+    let sessions = chasm.sessions();
+    let id = sessions.lines().next().unwrap().to_ascii_lowercase();
+    chasm.ok(&[
+        "agent",
+        "new",
+        "--branch",
+        &id,
+        "--wait",
+        "--timeout",
+        "60s",
+        "done handle",
+    ]);
+    let listed = worktrees(&chasm, &[]);
+    let (_, owner) = listed
+        .iter()
+        .find(|(address, _)| address == "owner")
+        .unwrap();
+    let (_, other) = listed
+        .iter()
+        .find(|(_, path)| Path::new(path).ends_with(&id))
+        .unwrap();
+    assert!(chasm.ok(&["agent", "read", &id]).contains("done owner"));
+
+    let out = chasm.run(&["agent", "remove", &id, "--yes"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains(
+            "names both an agent and a different worktree. Use `chasm worktree remove` with the worktree path."
+        ),
+        "{}",
+        text(&out)
+    );
+    assert!(Path::new(owner).is_dir());
+    assert!(Path::new(other).is_dir());
+    assert!(chasm.ok(&["agent", "read", &id]).contains("done owner"));
+
+    chasm.ok(&["worktree", "remove", other, "--yes"]);
+    assert!(Path::new(owner).is_dir());
+    assert!(!Path::new(other).exists());
+}
+
+#[test]
 fn list_here_and_remove_follow_the_worktree() {
     let chasm = Chasm::start("remove", 2);
     let wait = ["--wait", "--timeout", "60s"];
