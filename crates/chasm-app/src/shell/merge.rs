@@ -24,13 +24,10 @@ impl Shell {
         let Some(worktree) = self.selected_worktree() else {
             return;
         };
-        let label = (self.model.projects.iter())
-            .flat_map(|p| &p.worktrees)
-            .find(|t| t.path == worktree.path)
-            .map_or_else(
-                || crate::paths::basename(&worktree.path).to_owned(),
-                |t| t.label.clone(),
-            );
+        let label = self.model.worktree(&worktree).map_or_else(
+            || crate::paths::basename(&worktree.path).to_owned(),
+            |(_, group)| group.label.clone(),
+        );
         self.notice = None;
         let action = Action::MergeWorktree {
             worktree: worktree.clone(),

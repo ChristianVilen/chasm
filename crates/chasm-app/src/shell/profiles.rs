@@ -305,9 +305,7 @@ impl Shell {
         // What went or settled meanwhile isn't shown.
         let selection = match jump.target {
             Jump::Worktree(worktree) => {
-                let there = (self.model.projects.iter())
-                    .filter(|p| p.id == worktree.project)
-                    .any(|p| p.worktrees.iter().any(|w| w.path == worktree.path));
+                let there = self.model.worktree(&worktree).is_some();
                 return match there {
                     true => self.select_worktree_showing(worktree, None, cx),
                     false => self.hint("That worktree is gone", cx),

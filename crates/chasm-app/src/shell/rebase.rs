@@ -31,11 +31,7 @@ impl Shell {
         let Some(w) = self.selected_worktree() else {
             return Some("Not in a git worktree.");
         };
-        let Some(group) = (self.model.projects.iter())
-            .filter(|p| p.id == w.project)
-            .flat_map(|p| &p.worktrees)
-            .find(|t| t.path == w.path)
-        else {
+        let Some((_, group)) = self.model.worktree(&w) else {
             return Some("The selected worktree is no longer listed.");
         };
         if group.folder {
@@ -72,13 +68,10 @@ impl Shell {
         let Some(worktree) = self.selected_worktree() else {
             return;
         };
-        let label = (self.model.projects.iter())
-            .flat_map(|p| &p.worktrees)
-            .find(|t| t.path == worktree.path)
-            .map_or_else(
-                || crate::paths::basename(&worktree.path).to_owned(),
-                |t| t.label.clone(),
-            );
+        let label = self.model.worktree(&worktree).map_or_else(
+            || crate::paths::basename(&worktree.path).to_owned(),
+            |(_, group)| group.label.clone(),
+        );
         self.notice = None;
         let action = Action::RebaseWorktree {
             worktree: worktree.clone(),

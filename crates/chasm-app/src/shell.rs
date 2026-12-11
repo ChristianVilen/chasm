@@ -2009,7 +2009,11 @@ impl Shell {
                 .filter(|w| self.listed_in_sidebar(w, cx))
                 .or_else(|| {
                     let target = self.sidebar_agent_target(None, cx)?;
-                    self.model.worktree_at(&target.cwd)
+                    let worktree = WorktreeRef {
+                        project: target.project?,
+                        path: target.cwd,
+                    };
+                    self.model.worktree(&worktree).map(|_| worktree)
                 }),
         };
         if let Some(worktree) = worktree {
@@ -2254,12 +2258,7 @@ impl Shell {
                 if self.show_background_removal(&worktree, window, cx) {
                     return;
                 }
-                let group = self
-                    .model
-                    .projects
-                    .iter()
-                    .flat_map(|p| &p.worktrees)
-                    .find(|w| w.path == worktree.path);
+                let group = self.model.worktree(&worktree).map(|(_, group)| group);
                 if group.is_some_and(|w| w.main) {
                     return;
                 }
@@ -3201,16 +3200,10 @@ impl Shell {
     /// A worktree without tabs offers to open one.
     fn empty_worktree(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> Div {
         let can_act = self.hub.read(cx).state().can_act();
-        let label = self
-            .model
-            .projects
-            .iter()
-            .flat_map(|p| p.worktrees.iter().map(move |w| (p, w)))
-            .find(|(p, w)| p.id == worktree.project && w.path == worktree.path)
-            .map_or_else(
-                || crate::paths::tilde(&worktree.path),
-                |(p, w)| format!("{} › {}", p.name, w.label),
-            );
+        let label = self.model.worktree(worktree).map_or_else(
+            || crate::paths::tilde(&worktree.path),
+            |(p, w)| format!("{} › {}", p.name, w.label),
+        );
         let shell = worktree.clone();
         div()
             .flex_1()
@@ -3733,6 +3726,50 @@ pub(crate) mod tests {
     use chasm_protocol::{Row, ServerMsg, SubId, Topic, TopicSnapshot};
     use gpui::VisualTestContext;
     use std::cell::Cell;
+
+    #[gpui::test]
+    fn new_agent_uses_the_sidebar_projects_worktree_at_a_shared_path(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{ProjectId, SidebarModel, WorktreeRef};
+        use crate::shell::sidebar_view::tests::{index_events, mount};
+        use crate::sidebar::model::tests::{project, session, worktree};
+        use std::rc::Rc;
+
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, vec![]), cx);
+            hub.apply_events(workspace, cx);
+            assert!(hub.state().can_act());
+        });
+        let path = "/shared";
+        let rows = [
+            project("first", "First", "/first"),
+            worktree("first", path, Some("first"), false),
+            project("second", "Second", path),
+            worktree("second", path, Some("main"), true),
+            session(
+                1,
+                path,
+                Some("second"),
+                chasm_protocol::SessionStatus::New {},
+            ),
+        ];
+        let target = WorktreeRef {
+            project: ProjectId("second".into()),
+            path: path.into(),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.model = Rc::new(SidebarModel::build(&rows));
+            let candidate = shell.sidebar_agent_target(None, cx).unwrap();
+            assert_eq!(candidate.project.as_ref(), Some(&target.project));
+            shell.new_agent(cx);
+            assert!(shell.ops.creating_in(&target));
+        });
+    }
 
     pub(super) fn workspace_events(
         cx: &mut VisualTestContext,

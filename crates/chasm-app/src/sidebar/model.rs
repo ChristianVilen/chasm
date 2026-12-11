@@ -705,16 +705,16 @@ impl SidebarModel {
         self.worktree_pr(agent.worktree.as_ref()?)
     }
 
+    /// The listed worktree and its owning project, matched by project and path.
+    pub fn worktree(&self, worktree: &WorktreeRef) -> Option<(&ProjectGroup, &WorktreeGroup)> {
+        let project = self.projects.iter().find(|p| p.id == worktree.project)?;
+        let group = project.worktrees.iter().find(|w| w.path == worktree.path)?;
+        Some((project, group))
+    }
+
     /// The pull request of the listed worktree `at`.
     pub fn worktree_pr(&self, at: &WorktreeRef) -> Option<&PullRequest> {
-        self.projects
-            .iter()
-            .find(|p| p.id == at.project)?
-            .worktrees
-            .iter()
-            .find(|g| g.path == at.path)?
-            .pr
-            .as_ref()
+        self.worktree(at)?.1.pr.as_ref()
     }
 
     /// Every shell row, in display order.

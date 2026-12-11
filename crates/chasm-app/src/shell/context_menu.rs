@@ -124,9 +124,7 @@ impl Shell {
             MenuTarget::Link(uri) => Some(menu::link_menu(uri)),
             MenuTarget::File(file) => Some(menu::file_menu(file)),
             MenuTarget::Worktree(worktree) => {
-                let group = (self.model.projects.iter())
-                    .flat_map(|p| &p.worktrees)
-                    .find(|w| w.path == worktree.path);
+                let group = self.model.worktree(worktree).map(|(_, group)| group);
                 let kind = match group {
                     Some(w) if w.folder => menu::WorktreeKind::Folder,
                     Some(w) if w.main => menu::WorktreeKind::Main,
@@ -165,7 +163,7 @@ impl Shell {
                         menu::Pick::ReopenSideChat(session) => this.reopen_side_chat(session, cx),
                         menu::Pick::OpenIn(how) => match target {
                             Some(MenuTarget::Worktree(worktree)) => {
-                                this.open_worktree(&worktree.path, how, cx)
+                                this.open_worktree(&worktree, how, cx)
                             }
                             Some(MenuTarget::File(file)) => {
                                 this.open_changed_file(&file.absolute(), how, cx)
@@ -268,5 +266,83 @@ impl Shell {
             },
             move |_, _, cx| dismiss.update(cx, |a, cx| a.dismiss_undo(offered, cx)),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::sidebar_view::tests::mount;
+    use crate::sidebar::model::tests::{project, worktree};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn worktree_menu_uses_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let path = "/shared";
+        let mut folder = project("folder", "A folder", path);
+        let Row::Project(folder_row) = &mut folder else {
+            unreachable!();
+        };
+        folder_row.kind = chasm_protocol::ProjectKind::Folder;
+        let mut linked = worktree("git", path, Some("topic"), false);
+        let Row::Worktree(linked_row) = &mut linked else {
+            unreachable!();
+        };
+        linked_row.base = Some("develop".into());
+        let rows = [
+            folder,
+            worktree("folder", path, None, true),
+            project("git", "B repository", "/repo"),
+            linked,
+            project("missing", "C repository", "/other"),
+        ];
+        shell.update(cx, |shell, cx| {
+            shell.model = Rc::new(SidebarModel::build(&rows));
+            let worktree = |project: &str| WorktreeRef {
+                project: ProjectId(project.into()),
+                path: path.into(),
+            };
+            let menu = |project: &str| OpenMenu {
+                target: MenuTarget::Worktree(worktree(project)),
+                at: Point::default(),
+                opened: sidebar::local_now(),
+                key: 0,
+                picks: None,
+            };
+
+            let folder = shell.menu_items(&menu("folder"), cx).unwrap();
+            assert!(!folder.iter().any(|item| item.label == "Copy branch name"));
+
+            let linked = shell.menu_items(&menu("git"), cx).unwrap();
+            assert!(linked.iter().any(|item| {
+                item.enabled && item.action == Some(menu::Pick::Copy("topic".into()))
+            }));
+            assert!(
+                linked.iter().any(|item| {
+                    item.enabled && item.label == "Merge into develop and remove…"
+                })
+            );
+
+            let missing = shell.menu_items(&menu("missing"), cx).unwrap();
+            assert!(missing.iter().any(|item| {
+                !item.enabled && item.label == "Merge into its base and remove…"
+            }));
+
+            for (project, editor, rebase) in [
+                ("folder", "Open folder in editor", "Rebase onto its base"),
+                ("git", "Open worktree in editor", "Rebase onto develop"),
+                ("missing", "Open worktree in editor", "Rebase onto its base"),
+            ] {
+                shell.worktree = Some(worktree(project));
+                let items = shell.palette_items(cx);
+                assert!(items.iter().any(|item| item.title == editor));
+                assert!(items.iter().any(|item| item.title == rebase));
+            }
+            assert_eq!(
+                shell.selected_branch(),
+                Err("The selected worktree is no longer listed.")
+            );
+        });
     }
 }

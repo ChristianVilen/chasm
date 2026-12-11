@@ -229,7 +229,7 @@ impl Shell {
             Cmd::ShowHistory => self.open_history(window, cx),
             Cmd::RevealInFinder => {
                 if let Some(worktree) = self.selected_worktree() {
-                    self.open_worktree(&worktree.path, OpenIn::Finder, cx);
+                    self.open_worktree(&worktree, OpenIn::Finder, cx);
                 }
             }
             Cmd::RecentlyRemoved => {

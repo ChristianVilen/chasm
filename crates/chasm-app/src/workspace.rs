@@ -76,12 +76,7 @@ pub fn selected_worktree(view: &WorkspaceView) -> Option<&WorktreeRef> {
 
 /// Whether `model` lists `worktree` in the project it belongs to.
 pub fn listed(model: &SidebarModel, worktree: &WorktreeRef) -> bool {
-    model
-        .projects
-        .iter()
-        .filter(|p| p.id == worktree.project)
-        .flat_map(|p| &p.worktrees)
-        .any(|w| w.path == worktree.path)
+    model.worktree(worktree).is_some()
 }
 
 /// Whether the sidebar lists `worktree`'s project. A selection in a

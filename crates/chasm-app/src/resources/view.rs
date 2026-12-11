@@ -781,10 +781,7 @@ impl Render for TableView {
         let Some(w) = &self.shown else {
             return div().into_any_element();
         };
-        let found = (w.model.projects.iter())
-            .find(|p| p.id == w.worktree.project)
-            .and_then(|p| Some((p, p.worktrees.iter().find(|g| g.path == w.worktree.path)?)));
-        let Some((project, group)) = found else {
+        let Some((project, group)) = w.model.worktree(&w.worktree) else {
             return div().into_any_element();
         };
         let table = Table {

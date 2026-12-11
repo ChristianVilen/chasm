@@ -224,7 +224,7 @@ impl Shell {
             Cmd::OpenConfig => return self.open_config(None, cx),
             Cmd::OpenInEditor => {
                 if let Some(worktree) = self.selected_worktree() {
-                    self.open_worktree(&worktree.path, OpenIn::Editor, cx);
+                    self.open_worktree(&worktree, OpenIn::Editor, cx);
                 }
                 return;
             }
@@ -1047,14 +1047,18 @@ impl Shell {
         self.select_worktree(worktree, cx);
     }
 
-    /// Opens the worktree at `path` in the editor or reveals it in
-    /// Finder, saying why if it can't.
-    pub(super) fn open_worktree(&mut self, path: &str, how: OpenIn, cx: &mut Context<Self>) {
-        let path = std::path::PathBuf::from(path);
+    /// Opens the worktree in the editor or reveals it in Finder, saying why if it can't.
+    pub(super) fn open_worktree(
+        &mut self,
+        worktree: &WorktreeRef,
+        how: OpenIn,
+        cx: &mut Context<Self>,
+    ) {
+        let path = std::path::PathBuf::from(&worktree.path);
         match how {
             _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
             OpenIn::Finder => cx.reveal_path(&path),
-            OpenIn::Editor => self.edit(path, None, cx),
+            OpenIn::Editor => self.edit(path, None, Some(worktree), cx),
         }
     }
 
@@ -1078,7 +1082,7 @@ impl Shell {
                 self.hint(format!("{shown} doesn't exist"), cx)
             }
             OpenIn::Finder => cx.reveal_path(&path),
-            OpenIn::Editor => self.edit(path, None, cx),
+            OpenIn::Editor => self.edit(path, None, None, cx),
         }
     }
 
@@ -1091,7 +1095,7 @@ impl Shell {
                 self.hint(format!("{shown} doesn't exist"), cx);
             }
             Ok(m) if m.is_dir() => cx.reveal_path(path),
-            Ok(_) => self.edit(path.to_owned(), None, cx),
+            Ok(_) => self.edit(path.to_owned(), None, None, cx),
         }
     }
 
@@ -1111,16 +1115,22 @@ impl Shell {
                         return self.hint(format!("Can't create {}: {e}", path.display()), cx);
                     }
                 }
-                self.edit(path, line, cx)
+                self.edit(path, line, None, cx)
             }
             None => self.hint("chasmd hasn't sent the config file's place yet.", cx),
         }
     }
 
     /// Opens `path` in the editor, saying why if it can't: a terminal
-    /// editor in a new tab of the worktree at `path`, else of the selected
-    /// one.
-    fn edit(&mut self, path: std::path::PathBuf, line: Option<u32>, cx: &mut Context<Self>) {
+    /// editor opens in the requested worktree, the worktree at a bare path,
+    /// or the selected worktree when neither lookup finds a row.
+    fn edit(
+        &mut self,
+        path: std::path::PathBuf,
+        line: Option<u32>,
+        worktree: Option<&WorktreeRef>,
+        cx: &mut Context<Self>,
+    ) {
         let config = self.app_config(cx);
         let to_set = match config.as_ref() {
             Some(c) => format!("Set editor in {} to the command to use.", c.path),
@@ -1129,7 +1139,7 @@ impl Shell {
         let launch = match open_in::choose(config.and_then(|c| c.editor)) {
             Err(why) => return self.hint(why, cx),
             Ok(open_in::Opener::Terminal(launch)) => {
-                return self.edit_in_terminal(&launch, &path, line, cx);
+                return self.edit_in_terminal(&launch, &path, line, worktree, cx);
             }
             Ok(open_in::Opener::App(launch)) => launch,
         };
@@ -1150,10 +1160,17 @@ impl Shell {
         launch: &open_in::Launch,
         path: &std::path::Path,
         line: Option<u32>,
+        worktree: Option<&WorktreeRef>,
         cx: &mut Context<Self>,
     ) {
-        let at = path.to_str().and_then(|p| self.model.worktree_at(p));
-        let cwd = at.as_ref().map(|w| w.path.clone());
+        let (at, cwd) = match worktree {
+            Some(w) => (self.model.worktree(w).map(|_| w.clone()), None),
+            None => {
+                let at = path.to_str().and_then(|p| self.model.worktree_at(p));
+                let cwd = at.as_ref().map(|w| w.path.clone());
+                (at, cwd)
+            }
+        };
         let Some(worktree) = at.or_else(|| self.selected_worktree()) else {
             return self.hint("No worktree to open a terminal editor in.", cx);
         };
@@ -1204,6 +1221,61 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[gpui::test]
+    fn terminal_editor_opens_in_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {
+        use crate::sidebar::model::tests::{project, worktree};
+
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        let path = "/shared";
+        let rows = [
+            project("first", "First", "/first"),
+            worktree("first", path, Some("first"), false),
+            project("second", "Second", "/second"),
+            worktree("second", path, Some("second"), false),
+        ];
+        let target = WorktreeRef {
+            project: chasm_protocol::ProjectId("second".into()),
+            path: path.into(),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.model = std::rc::Rc::new(crate::sidebar::SidebarModel::build(&rows));
+            let selected = WorktreeRef {
+                project: chasm_protocol::ProjectId("selected".into()),
+                path: "/selected".into(),
+            };
+            shell.worktree = Some(selected.clone());
+            let missing = WorktreeRef {
+                project: chasm_protocol::ProjectId("unlisted".into()),
+                path: path.into(),
+            };
+            for (requested, expected) in [(&target, &target), (&missing, &selected)] {
+                shell.edit_in_terminal(
+                    &open_in::Launch {
+                        program: "vim".into(),
+                        args: Vec::new(),
+                    },
+                    std::path::Path::new(path),
+                    None,
+                    Some(requested),
+                    cx,
+                );
+                let actions = shell
+                    .ops
+                    .ready(&chasm_client::WorkspaceView::default(), |_| {
+                        crate::actions::draft::Readiness::Ready
+                    });
+                assert!(actions.iter().any(|(_, action)| matches!(
+                    action,
+                    Action::Layout(LayoutAction::Place {
+                        target: at,
+                        resource: PlaceResource::Command { cwd: None, .. },
+                        ..
+                    }) if &at.worktree == expected
+                )));
+            }
+        });
+    }
 
     /// What the changes panel maximised covers isn't in view, for
     /// notifications and marks as on screen; the popup over it is.

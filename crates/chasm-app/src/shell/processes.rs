@@ -58,16 +58,6 @@ struct HeadKey {
     can_act: bool,
 }
 
-/// `worktree`'s project and group in `model`.
-pub(super) fn find<'a>(
-    model: &'a SidebarModel,
-    worktree: &WorktreeRef,
-) -> Option<(&'a ProjectGroup, &'a WorktreeGroup)> {
-    let p = model.projects.iter().find(|p| p.id == worktree.project)?;
-    let w = p.worktrees.iter().find(|w| w.path == worktree.path)?;
-    Some((p, w))
-}
-
 impl Shell {
     /// A new jobs snapshot: the global the tooltips and menus read, the
     /// chips and the status bar; drawn again only where it shows.
@@ -292,7 +282,7 @@ impl Shell {
                 || open
                     .scope
                     .as_ref()
-                    .is_some_and(|w| find(&self.model, w).is_none()))
+                    .is_some_and(|w| self.model.worktree(w).is_none()))
         {
             self.processes = None;
             self.focus_selected = true;
@@ -418,7 +408,7 @@ impl Shell {
         s: &JobsSnapshot,
     ) -> Vec<(&'a ProjectGroup, &'a WorktreeGroup)> {
         match &open.scope {
-            Some(w) => find(&self.model, w).into_iter().collect(),
+            Some(w) => self.model.worktree(w).into_iter().collect(),
             None => res::by_memory(&self.model, s)
                 .into_iter()
                 .map(|(p, w, _)| (p, w))
@@ -435,13 +425,17 @@ impl Shell {
         Vec<(chasm_model::SessionId, Option<chasm_model::RunSeq>)>,
         u64,
     ) {
-        let rows = self.model.agents().filter(|a| match &open.scope {
+        match &open.scope {
             Some(w) => {
-                find(&self.model, w).is_some_and(|(_, g)| g.agents.iter().any(|x| x.id == a.id))
+                let agents = self
+                    .model
+                    .worktree(w)
+                    .into_iter()
+                    .flat_map(|(_, g)| &g.agents);
+                resources::idle_agents(agents, s)
             }
-            None => true,
-        });
-        resources::idle_agents(rows, s)
+            None => resources::idle_agents(self.model.agents(), s),
+        }
     }
 
     fn head_key(&self, s: &JobsSnapshot, cx: &Context<Self>) -> HeadKey {
@@ -534,7 +528,7 @@ impl Shell {
             .map(|(w, at)| (w.clone(), at));
         if let Some((worktree, at)) = hover
             && !self.covered()
-            && let Some((project, group)) = find(&self.model, &worktree)
+            && let Some((project, group)) = self.model.worktree(&worktree)
             && let Some(card) = res::card(&Table {
                 snapshot: &s,
                 project,

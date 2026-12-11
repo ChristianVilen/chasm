@@ -501,12 +501,7 @@ impl<'a> FocusModel<'a> {
                 }
                 _ => Bucket::Other,
             };
-        let listed = |w: &WorktreeRef| {
-            model
-                .projects
-                .iter()
-                .any(|p| p.id == w.project && p.worktrees.iter().any(|g| g.path == w.path))
-        };
+        let listed = |w: &WorktreeRef| model.worktree(w).is_some();
 
         // What no tab shows, by where it goes, in order.
         let mut unbound: HashMap<Bucket, Vec<Line<'a>>> = HashMap::new();

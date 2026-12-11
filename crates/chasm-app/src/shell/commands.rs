@@ -172,10 +172,7 @@ impl Shell {
                 let Some(w) = self.selected_worktree() else {
                     return why("No worktree is selected to remove.");
                 };
-                let listed = (self.model.projects.iter())
-                    .filter(|p| p.id == w.project)
-                    .flat_map(|p| &p.worktrees)
-                    .find(|t| t.path == w.path);
+                let listed = self.model.worktree(&w).map(|(_, group)| group);
                 match listed {
                     None => why("The selected worktree is no longer listed."),
                     Some(t) if t.folder => why("A folder project's folder isn't a worktree."),
@@ -300,7 +297,7 @@ impl Shell {
                     // A shell's title is its command's; its worktree tells
                     // it apart.
                     JobOwner::Terminal { .. } => (job.worktree.as_ref())
-                        .and_then(|w| super::processes::find(&self.all, w))
+                        .and_then(|w| self.all.worktree(w))
                         .map_or_else(|| "shell".to_owned(), |(_, g)| g.label.clone()),
                     JobOwner::Stray {} => "outside Chasm".to_owned(),
                 },
@@ -325,7 +322,7 @@ impl Shell {
                     n => format!("{n} processes, group {}", job.pgid),
                 };
                 let place = (job.worktree.as_ref())
-                    .and_then(|w| super::processes::find(&self.all, w))
+                    .and_then(|w| self.all.worktree(w))
                     .map(|(p, g)| format!("{} › {}", p.name, g.label));
                 palette::JobItem {
                     pid: job.pid,
@@ -349,10 +346,9 @@ impl Shell {
     /// The selected worktree's branch, or why it has none to copy.
     pub(super) fn selected_branch(&self) -> Result<String, &'static str> {
         let w = self.selected_worktree().ok_or("Not in a git worktree.")?;
-        let group = (self.model.projects.iter())
-            .filter(|p| p.id == w.project)
-            .flat_map(|p| &p.worktrees)
-            .find(|t| t.path == w.path)
+        let (_, group) = self
+            .model
+            .worktree(&w)
             .ok_or("The selected worktree is no longer listed.")?;
         match (group.folder, group.detached) {
             (true, _) => Err("A folder isn't a git repository: it has no branch to copy."),
@@ -361,32 +357,19 @@ impl Shell {
         }
     }
 
-    /// Opens the palette over the window, listing every command with the
-    /// keys that run it now, or `list` straight.
-    pub(super) fn open_palette(
-        &mut self,
-        list: Option<List>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let restore = window.focused(cx);
+    /// The available palette commands and their titles for the current selection.
+    pub(super) fn palette_items(&self, cx: &App) -> Vec<palette::Item> {
+        let group = self
+            .selected_worktree()
+            .and_then(|w| self.model.worktree(&w))
+            .map(|(_, group)| group);
         let state = State {
             zoomed: self.tab.as_ref().is_some_and(|t| t.window.zoomed),
             changes_open: self.shown_changes().is_some(),
             changes_max: self.changes_maximised(),
             project_focus: self.focus_model(cx).focused,
-            folder: self.selected_worktree().is_some_and(|w| {
-                (self.model.projects.iter())
-                    .flat_map(|p| &p.worktrees)
-                    .any(|t| t.path == w.path && t.folder)
-            }),
-            base: self.selected_worktree().and_then(|w| {
-                (self.model.projects.iter())
-                    .flat_map(|p| &p.worktrees)
-                    .find(|t| t.path == w.path)?
-                    .base
-                    .clone()
-            }),
+            folder: group.is_some_and(|w| w.folder),
+            base: group.and_then(|w| w.base.clone()),
             unread: (self.selected())
                 .and_then(|s| match s {
                     crate::workspace::Selection::Agent(id) => self.model.agent(id),
@@ -404,6 +387,19 @@ impl Shell {
         if !self.all.multi() {
             items.retain(|i| i.run != Chosen::Cmd(crate::prefix::Cmd::SwitchProfile));
         }
+        items
+    }
+
+    /// Opens the palette over the window, listing every command with the
+    /// keys that run it now, or `list` straight.
+    pub(super) fn open_palette(
+        &mut self,
+        list: Option<List>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let restore = window.focused(cx);
+        let items = self.palette_items(cx);
         let file = self.app_config(cx).map_or_else(
             || "config.yaml".to_owned(),
             |c| {
