@@ -26,6 +26,7 @@ use chasm_ui::assets::{
 use chasm_ui::fade::Hover;
 use chasm_ui::inline_text::{Chip, Fade, InlineText, Link, Segment, Trailing, is_emoji};
 use chasm_ui::selectable::{Select, TextRegistry, TextSelection};
+use chasm_ui::tip::Beside as _;
 
 /// Visual parameters of a markdown body.
 pub struct MarkupStyle {
@@ -87,8 +88,9 @@ pub struct MarkupStyle {
     /// A strip above a fenced block naming its language.
     pub code_header: Option<CodeHeader>,
     /// A Copy button on code blocks: at the right end of the header, or,
-    /// in a block without one, in its top right corner while the pointer
-    /// is on the block.
+    /// in a block without one, in a column of its own at the block's right
+    /// edge, which code never runs under, shown while the pointer is on
+    /// the block.
     pub code_copy: Option<CodeCopy>,
     pub code_border: Option<Hsla>,
     /// Wrap long code lines instead of scrolling them sideways.
@@ -138,17 +140,16 @@ pub struct CodeHeader {
     pub color: Hsla,
 }
 
-/// The look of [`MarkupStyle::code_copy`]'s button: an icon and "Copy",
-/// then a check and "Copied" for [`CodeCopy::copied_for`].
+/// The look of [`MarkupStyle::code_copy`]'s button: a square icon button
+/// with a "Copy code" tooltip, then a check and "Copied" for
+/// [`CodeCopy::copied_for`].
 #[derive(Clone)]
 pub struct CodeCopy {
     pub icon: SharedString,
     pub copied_icon: SharedString,
     pub icon_size: Pixels,
-    pub text_size: Pixels,
+    /// The button's side.
     pub height: Pixels,
-    pub padding_x: Pixels,
-    pub gap: Pixels,
     pub radius: Pixels,
     /// The corner button's distance from the block's top and right edges.
     pub inset: Pixels,
@@ -338,10 +339,7 @@ impl MarkupStyle {
             }),
             code_copy: self.code_copy.map(|c| CodeCopy {
                 icon_size: c.icon_size * zoom,
-                text_size: c.text_size * zoom,
                 height: c.height * zoom,
-                padding_x: c.padding_x * zoom,
-                gap: c.gap * zoom,
                 inset: c.inset * zoom,
                 ..c
             }),
@@ -1303,6 +1301,7 @@ impl RenderOnce for CodeBlock {
         // Unique on screen, as hover groups must be.
         let group = SharedString::from(format!("code-copy-{}", copied.entity_id()));
         let shown = copied.read(cx).is_some();
+        let one_line = !self.text.trim_end().contains('\n');
         let button = copy_button(&look, shown, copied, self.text, &group);
         match self.header {
             Some(header) => self.frame.child(header.child(button)).child(self.body),
@@ -1313,17 +1312,30 @@ impl RenderOnce for CodeBlock {
                 } else {
                     Hover::revealed(button, &block)
                 };
+                // A column reserved for the button, centred on a one-line
+                // block and at the top of a taller one.
+                let column = div()
+                    .flex_none()
+                    .w(look.height + look.inset)
+                    .flex()
+                    .justify_start()
+                    .when(one_line, |d| d.items_center())
+                    .when(!one_line, |d| d.items_start().pt(look.inset))
+                    .child(button);
                 self.frame
-                    .relative()
                     .group(block.clone())
                     .child(Hover::probe(block))
-                    .child(self.body)
                     .child(
                         div()
-                            .absolute()
-                            .top(look.inset)
-                            .right(look.inset)
-                            .child(button),
+                            .flex()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .debug_selector(|| "code-body".to_owned())
+                                    .child(self.body),
+                            )
+                            .child(column),
                     )
             }
         }
@@ -1343,7 +1355,7 @@ fn copy_button(
     let (icon, label, color) = if shown {
         (look.copied_icon.clone(), "Copied", look.copied_color)
     } else {
-        (look.icon.clone(), "Copy", look.color)
+        (look.icon.clone(), "Copy code", look.color)
     };
     let (hover_color, copied_for) = (look.hover_color, look.copied_for);
     div()
@@ -1353,17 +1365,11 @@ fn copy_button(
         .flex_none()
         .flex()
         .items_center()
-        .gap(look.gap)
-        .h(look.height)
-        .px(look.padding_x)
+        .justify_center()
+        .size(look.height)
         .rounded(look.radius)
-        .text_size(look.text_size)
-        .line_height(relative(1.))
-        .text_color(color)
         .cursor_pointer()
-        .when(!shown, |d| {
-            d.hover(|s| s.text_color(hover_color).bg(look.hover_background))
-        })
+        .when(!shown, |d| d.hover(|s| s.bg(look.hover_background)))
         .child(
             svg()
                 .path(icon)
@@ -1374,7 +1380,7 @@ fn copy_button(
                     d.group_hover(group.clone(), |s| s.text_color(hover_color))
                 }),
         )
-        .child(label)
+        .tooltip_beside(move |_, cx| chasm_ui::tip::labelled(label, None::<SharedString>, cx))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
@@ -1425,10 +1431,7 @@ mod tests {
                 icon: "copy.svg".into(),
                 copied_icon: "check.svg".into(),
                 icon_size: gpui::px(12.),
-                text_size: gpui::px(11.),
                 height: gpui::px(20.),
-                padding_x: gpui::px(6.),
-                gap: gpui::px(4.),
                 radius: gpui::px(5.),
                 inset: gpui::px(5.),
                 color: gpui::black(),
@@ -1461,6 +1464,24 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("copy-code").is_some());
         assert!(cx.debug_bounds("code-copied").is_none());
+    }
+
+    #[gpui::test]
+    fn a_headerless_blocks_button_stays_clear_of_its_code(cx: &mut gpui::TestAppContext) {
+        let long = "x".repeat(400);
+        for md in [
+            format!("```\n{long}\n```\n"),
+            format!("```\n{long}\nshort\nthird\n```\n"),
+        ] {
+            let (_, cx) = cx.add_window_view(|_, _| Body(markup::github::parse(&md)));
+            cx.run_until_parked();
+            let button = cx.debug_bounds("copy-code").expect("a Copy button");
+            let body = cx.debug_bounds("code-body").expect("a code body");
+            assert!(
+                button.left() >= body.right(),
+                "{button:?} overlaps {body:?}"
+            );
+        }
     }
 
     #[test]
