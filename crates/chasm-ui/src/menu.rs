@@ -48,7 +48,8 @@ pub fn init(cx: &mut App) {
         gpui::KeyBinding::new("up", Previous, Some("Menu")),
         gpui::KeyBinding::new("down", Next, Some("Menu")),
         gpui::KeyBinding::new("enter", Confirm, Some("Menu")),
-        gpui::KeyBinding::new("space", Confirm, Some("Menu")),
+        // A filterable menu takes a space as text.
+        gpui::KeyBinding::new("space", Confirm, Some("Menu && !Filterable")),
         gpui::KeyBinding::new("escape", Cancel, Some("Menu")),
     ]);
 }
@@ -241,6 +242,13 @@ fn take_closed(owner: u64, at: Point<Pixels>, cx: &mut App) -> bool {
         closed.0 = None;
     }
     hit
+}
+
+/// Notes that `press`, outside a menu that is not a [`MenuPanel`] but is
+/// opened from controls using [`MenuTrigger::on_menu_click`] with `owner`,
+/// closed it.
+pub fn note_press_closed(owner: &impl Hash, press: &MouseDownEvent, cx: &mut App) {
+    note_closed(owner_key(owner), press, cx);
 }
 
 /// Whether the press at `at` closed the menu `owner` opens, so what it
@@ -452,7 +460,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         if state.read(cx).closed {
             state.update(cx, |state, cx| *state = initialize(window, cx));
         }
-        let query = state.read(cx).query.clone();
+        let query = if self.filter.is_some() {
+            state.read(cx).query.clone()
+        } else {
+            String::new()
+        };
         let visible: Vec<bool> = (self.items.iter())
             .map(|item| query.is_empty() || (item.action.is_some() && matches(item, &query)))
             .collect();
@@ -478,11 +490,15 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         };
         let navigate = {
             let state = state.clone();
+            let visible = visible.clone();
+            let enabled = enabled.clone();
             move |backwards, cx: &mut App| {
                 state.update(cx, |state, cx| {
                     state.selected = next_enabled(&enabled, state.selected, backwards);
                     if let Some(ix) = state.selected {
-                        state.scroll.scroll_to_item(ix);
+                        // Rows that don't match the filter aren't drawn.
+                        let drawn = visible[..ix].iter().filter(|shown| **shown).count();
+                        state.scroll.scroll_to_item(drawn);
                     }
                     cx.notify();
                 })
@@ -492,7 +508,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .id("menu-panel")
             .debug_selector(|| "menu-panel".to_owned())
             .track_focus(&state.read(cx).focus)
-            .key_context("Menu")
+            .key_context(if self.filter.is_some() {
+                "Menu Filterable"
+            } else {
+                "Menu"
+            })
             // A filtered menu keeps its width as the rows narrow.
             .min_w(r(if self.filter.is_some() { 300. } else { 220. }))
             .max_w(r(360.))
@@ -521,12 +541,14 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .on_action({
                 let state = state.clone();
                 let items = self.items.clone();
+                let enabled = enabled.clone();
                 let pick = pick.clone();
                 move |_: &Confirm, window, cx| {
                     // The items may have changed under the selection.
                     if let Some(action) = state
                         .read(cx)
                         .selected
+                        .filter(|ix| enabled.get(*ix) == Some(&true))
                         .and_then(|ix| items.get(ix))
                         .filter(|item| item.enabled)
                         .and_then(|item| item.action.clone())
@@ -804,6 +826,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         div()
                             .flex()
                             .items_center()
+                            .min_w_0()
+                            .overflow_hidden()
                             .text_color(c.text)
                             .child(query.clone())
                             .child(div().flex_none().w(px(1.)).h(r(14.)).bg(c.accent))

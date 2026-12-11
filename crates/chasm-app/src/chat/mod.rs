@@ -336,7 +336,6 @@ impl ChatView {
             actions.update(cx, |a, _| a.rearm_seen(session));
         }
         cx.observe(&actions, |this, actions, cx| {
-            this.launch_settle(cx);
             let shown = actions.read(cx).chat_shown(this.session);
             if shown == this.actions_shown {
                 return;

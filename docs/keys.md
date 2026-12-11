@@ -227,6 +227,7 @@ everywhere, so they can't be rebound.
 | ⌘C ⌘V ⌘X ⌘A ⌘Z ⇧⌘Z | clipboard and undo in a terminal and the composer; a `direct` entry for one warns |
 | the composer's editing keys | the composer behaves like a macOS text field |
 | the composer's ↑ and ↓ recall, ⌫ on a mention, the completion menu | they depend on the caret and the menu |
+| ⌥L and ⌥B in a new session's composer, or the branch and base fields beside it | open where the agent runs, and the branch a new worktree starts from |
 | lists, pickers, sheets and dialogs: ↑ ↓ ⌃N ⌃P ↩ ⌘↩ ⇥ ⇧⇥ Esc Space ⌘⌫ | the same in every list |
 | the find bar's own keys, renaming a tab, writing a comment | the same |
 

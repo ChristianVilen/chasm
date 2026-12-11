@@ -124,6 +124,7 @@ impl ChatView {
                             (cx.entity_id(), "agent-menu"),
                             cx.listener(|this, _, _, cx| {
                                 this.agent_menu = !this.agent_menu;
+                                this.close_launch_picker();
                                 cx.notify();
                             }),
                         )
@@ -471,8 +472,6 @@ impl ChatView {
         )
     }
 
-    /// The session's facts while it never ran, shows nothing and holds no
-    /// prompt, so it shows where it runs and the agent it starts.
     /// Whether the session never ran and more than one agent can start it.
     pub(super) fn agents_choosable(&self, cx: &App) -> bool {
         self.blank_facts(cx).is_some_and(|f| {
@@ -484,6 +483,8 @@ impl ChatView {
         })
     }
 
+    /// The session's facts while it never ran, shows nothing and holds no
+    /// prompt, so it shows where it runs and the agent it starts.
     pub(super) fn blank_facts(&self, cx: &App) -> Option<&Facts> {
         self.facts
             .as_ref()
@@ -647,7 +648,9 @@ fn note_row() -> Div {
         )
 }
 
-/// The single-colour glyph that stands for `harness` in a menu.
+/// The glyph that stands for `harness` in a menu, drawn in one colour.
+/// Antigravity's coloured mark is drawn as an image instead, which
+/// `MenuItem::icon_image` asks for.
 fn glyph(harness: Harness) -> Icon {
     match harness {
         Harness::Claude => Icon::Claude,

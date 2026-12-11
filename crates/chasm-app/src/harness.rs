@@ -3,7 +3,7 @@
 
 use chasm_model::Harness;
 use chasm_protocol::{Availability, HarnessRow, ProjectId};
-use gpui::{AnyElement, IntoElement, ParentElement, Rgba, Styled, StyledImage as _, img};
+use gpui::{AnyElement, IntoElement, ParentElement, Rgba, Styled, img};
 
 use crate::icons::{Icon, icon};
 use crate::sidebar::model::SidebarModel;
@@ -25,16 +25,10 @@ pub fn short_name(harness: Harness) -> &'static str {
 /// keep their colours, at `opacity`; the others are drawn in `tone`.
 /// Each sits a little inside the slot, as its own shape needs.
 pub fn mark(harness: Harness, slot: gpui::Rems, tone: Rgba, opacity: f32) -> AnyElement {
-    draw_mark(harness, slot, tone, opacity, false)
+    draw_mark(harness, slot, tone, opacity)
 }
 
-fn draw_mark(
-    harness: Harness,
-    slot: gpui::Rems,
-    tone: Rgba,
-    opacity: f32,
-    plain: bool,
-) -> AnyElement {
+fn draw_mark(harness: Harness, slot: gpui::Rems, tone: Rgba, opacity: f32) -> AnyElement {
     let inner = || {
         gpui::div()
             .flex_none()
@@ -44,7 +38,6 @@ fn draw_mark(
             .justify_center()
     };
     match harness {
-        Harness::Claude if plain => icon(Icon::Claude, slot).text_color(tone).into_any_element(),
         Harness::Claude => icon(Icon::Claude, slot)
             .text_color(style::alpha(style::claude(), opacity))
             .into_any_element(),
@@ -52,7 +45,6 @@ fn draw_mark(
             .child(
                 img(Icon::Agy.path())
                     .size(slot * (13. / 14.))
-                    .grayscale(plain)
                     .opacity(opacity),
             )
             .into_any_element(),

@@ -6,19 +6,19 @@
 //! the base one of the branches to start from. Sending creates the
 //! worktree with the draft as its agent's first prompt, and the new
 //! agent's chat takes over while the setup goes on in it. A branch left
-//! empty is named from the prompt by chasmd, so nothing is named while
-//! typing.
+//! empty is named from the prompt by chasmd once the worktree is made.
 //!
 //! The branch field also takes `#123` or a pull request's URL, which start
 //! the agent on that pull request instead.
 
 use chasm_client::View;
-use chasm_editor::{Editor, EditorStyle};
+use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
     OpenPullRequest, ProjectId, Rejection, Row, WorktreeOpRow, WorktreeRef,
 };
+use chasm_ui::menu::MenuTrigger as _;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, Focusable, KeyBinding, ScrollHandle,
@@ -74,11 +74,13 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("enter", PickerPick, filter),
         KeyBinding::new("escape", PickerClose, filter),
     ]);
-    let composer = Some("Composer > Editor");
-    cx.bind_keys([
-        KeyBinding::new("alt-l", OpenLocationMenu, composer),
-        KeyBinding::new("alt-b", OpenBaseMenu, composer),
-    ]);
+    // The menus open from the prompt and from the fields beside it.
+    for ctx in [Some("Composer > Editor"), Some(field.as_str())] {
+        cx.bind_keys([
+            KeyBinding::new("alt-l", OpenLocationMenu, ctx),
+            KeyBinding::new("alt-b", OpenBaseMenu, ctx),
+        ]);
+    }
 }
 
 /// The chat made the worktree's agent: its host shows it.
@@ -96,9 +98,6 @@ impl EventEmitter<WorktreeChosen> for ChatView {}
 #[derive(Default)]
 pub(super) struct Launch {
     new: Option<NewWorktree>,
-    /// Its prompt went with the worktree: the session closes once its
-    /// draft is saved empty.
-    closing: bool,
 }
 
 /// A one-shot answer from chasmd.
@@ -255,21 +254,25 @@ fn filter_style() -> EditorStyle {
 /// A pull request typed: `#123`, or a GitHub pull request's URL.
 fn typed_pull(text: &str) -> Option<Chosen> {
     let text = text.trim();
-    let number = text.strip_prefix('#').filter(|n| n.parse::<u64>().is_ok());
-    let url = text.to_ascii_lowercase();
-    let url = url.contains("github.com/") && url.contains("/pull/");
-    let label = match (number, url) {
-        (Some(n), _) => format!("#{n}"),
-        (None, true) => text
-            .trim_end_matches('/')
-            .rsplit('/')
-            .next()
-            .map_or_else(|| text.to_owned(), |n| format!("#{n}")),
-        (None, false) => return None,
+    let number = match text.strip_prefix('#') {
+        Some(n) => n,
+        None => {
+            // `/pull/45`, then perhaps `/files`, `?w=1` or `#issuecomment-2`.
+            let lower = text.to_ascii_lowercase();
+            if !lower.contains("github.com/") {
+                return None;
+            }
+            let at = lower.find("/pull/")?;
+            text[at + "/pull/".len()..]
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default()
+        }
     };
+    let number: u64 = number.parse().ok()?;
     Some(Chosen {
         arg: text.to_owned(),
-        label,
+        label: format!("#{number}"),
         title: String::new(),
     })
 }
@@ -284,6 +287,10 @@ fn invalid_name(name: &str) -> bool {
         || name.starts_with(['-', '/'])
         || name.ends_with(['/', '.'])
         || name.ends_with(".lock")
+        || name == "@"
+        || name.starts_with('.')
+        || name.contains("/.")
+        || name.contains(".lock/")
 }
 
 /// What is wrong with the branch typed.
@@ -319,21 +326,28 @@ impl ChatView {
                 );
                 for editor in [&branch, &base] {
                     // Each one's placeholder shows while it is empty.
-                    cx.observe(editor, |this, _, cx| {
-                        if let Some(new) = &mut this.launch.new {
+                    cx.observe(editor, |_, _, cx| cx.notify()).detach();
+                    // Only a change of the text makes what was said about it stale.
+                    cx.subscribe(editor, |this, _, event, _| {
+                        if matches!(event, EditorEvent::Edited)
+                            && let Some(new) = &mut this.launch.new
+                        {
                             new.error = None;
                             new.reuse = false;
                         }
-                        cx.notify()
                     })
                     .detach();
                 }
-                cx.observe(&filter, |this, _, cx| {
-                    if let Some(picker) = this.launch.new.as_mut().and_then(|n| n.picker.as_mut()) {
+                cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+                cx.subscribe(&filter, |this, _, event, cx| {
+                    if matches!(event, EditorEvent::Edited)
+                        && let Some(picker) =
+                            this.launch.new.as_mut().and_then(|n| n.picker.as_mut())
+                    {
                         picker.selected = 0;
                         picker.scroll.scroll_to_item(0);
+                        cx.notify();
                     }
-                    cx.notify()
                 })
                 .detach();
                 self.launch.new = Some(NewWorktree {
@@ -448,6 +462,19 @@ impl ChatView {
     // ---- the menu ----
 
     /// Opens the menu of `kind`, or closes it if it shows that one.
+    /// The key shared by the controls that open the picker, which a press
+    /// on one of them closes it by.
+    fn picker_owner(&self, cx: &Context<Self>) -> (gpui::EntityId, &'static str) {
+        (cx.entity_id(), "launch-picker")
+    }
+
+    /// Closes the location, base or pull request menu, if one is open.
+    pub(super) fn close_launch_picker(&mut self) {
+        if let Some(new) = &mut self.launch.new {
+            new.picker = None;
+        }
+    }
+
     fn open_picker(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
         let Some(new) = &mut self.launch.new else {
             return;
@@ -458,6 +485,13 @@ impl ChatView {
         if new.picker.as_ref().is_some_and(|p| p.kind == kind) {
             return self.close_picker(window, cx);
         }
+        // One menu is open at a time.
+        self.model_menu = false;
+        self.agent_menu = false;
+        self.setting_menu = None;
+        let Some(new) = &mut self.launch.new else {
+            return;
+        };
         new.picker = Some(Picker {
             kind,
             selected: 0,
@@ -933,7 +967,12 @@ impl ChatView {
             .bg(style::panel2())
             .shadow(crate::style::modal_shadow())
             .overflow_hidden()
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close_picker(window, cx)))
+            .on_mouse_down_out(cx.listener(|this, press, window, cx| {
+                // A press on the control that opened the menu closes it, and
+                // the click it begins must not open it again.
+                chasm_ui::menu::note_press_closed(&this.picker_owner(cx), press, cx);
+                this.close_picker(window, cx)
+            }))
             .children(title.map(|t| {
                 div()
                     .px(style::space::S14)
@@ -1070,7 +1109,7 @@ impl ChatView {
         if let Some(w) = facts
             .worktrees
             .iter()
-            .find(|w| !w.main && w.branch.as_deref() == Some(name.as_str()))
+            .find(|w| w.branch.as_deref() == Some(name.as_str()))
         {
             return Some(Problem::HasWorktree(name, w.at.clone()));
         }
@@ -1116,8 +1155,8 @@ impl ChatView {
             Some("Name the branch to start with attachments.")
         } else if self.problem(cx).is_some() {
             Some("")
-        } else if base.chars().any(char::is_whitespace) {
-            Some("A base branch has no spaces.")
+        } else if !base.is_empty() && invalid_name(&base) {
+            Some("That isn't a branch name git takes for a base.")
         } else if !self.hub.read(cx).state().can_act() {
             Some("chasmd isn't connected.")
         } else {
@@ -1130,17 +1169,20 @@ impl ChatView {
             cx.notify();
             return true;
         }
+        let onto_pull = pull.is_some();
         let action = Action::CreateWorktree {
             project,
             name,
-            base: (pull.is_none() && !base.is_empty()).then_some(base),
+            base: (!onto_pull && !base.is_empty()).then_some(base),
             pr: pull,
             prompt: attachments.is_empty().then(|| prompt.clone()),
             agent: true,
             harness,
             from: None,
-            model: None,
-            effort: None,
+            // The blank session's own choices carry over, except onto a
+            // pull request, which chasmd takes none for.
+            model: facts.model.clone().filter(|_| !onto_pull),
+            effort: facts.effort.clone().filter(|_| !onto_pull),
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         if let Some(new) = &mut self.launch.new {
@@ -1241,30 +1283,10 @@ impl ChatView {
             a.set_attachments(own, Vec::new(), cx);
         });
         // It settles, and so is discarded, once chasmd has the empty draft.
-        self.launch.closing = true;
-        self.launch_settle(cx);
+        self.actions
+            .update(cx, |a, cx| a.settle_once_saved(own, cx));
         cx.emit(WorktreeStarted(session));
         cx.notify();
-    }
-
-    /// Closes the blank session whose prompt went with the new worktree,
-    /// once its emptied draft reached chasmd: with one still there, the
-    /// session would be archived instead of discarded.
-    pub(super) fn launch_settle(&mut self, cx: &mut Context<Self>) {
-        if !self.launch.closing {
-            return;
-        }
-        let own = self.session;
-        let saved = self
-            .actions
-            .read(cx)
-            .draft(own)
-            .is_none_or(|d| d.is_blank() && !d.unsaved());
-        if saved {
-            self.launch.closing = false;
-            self.hub
-                .update(cx, |hub, _| hub.act(Action::Settle { session: own }));
-        }
     }
 
     /// The composer head's place for a new worktree: the project, the
@@ -1296,9 +1318,12 @@ impl ChatView {
                             cx,
                         )
                     })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_picker(Kind::Location, window, cx)
-                    }))
+                    .on_menu_click(
+                        self.picker_owner(cx),
+                        cx.listener(|this, _, window, cx| {
+                            this.open_picker(Kind::Location, window, cx)
+                        }),
+                    )
             })
             .child(
                 icon(
@@ -1354,9 +1379,12 @@ impl ChatView {
                 .child(div().flex_1())
                 .child(
                     text_button("launch-change-pull", "Change", can_act).when(can_act, |b| {
-                        b.on_click(cx.listener(|this, _, window, cx| {
-                            this.open_picker(Kind::Pulls, window, cx)
-                        }))
+                        b.on_menu_click(
+                            self.picker_owner(cx),
+                            cx.listener(|this, _, window, cx| {
+                                this.open_picker(Kind::Pulls, window, cx)
+                            }),
+                        )
                     }),
                 )
                 .into_any_element()
@@ -1372,7 +1400,7 @@ impl ChatView {
                 let handle = editor.read(cx).focus_handle(cx);
                 let owner = editor.clone();
                 div()
-                    .id(placeholder.clone())
+                    .id(("launch-field", editor.entity_id().as_u64() as usize))
                     .relative()
                     .cursor_text()
                     .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
@@ -1453,7 +1481,10 @@ impl ChatView {
                         default.into(),
                         "The branch the new worktree starts from.",
                         Some("⌥B"),
-                        false,
+                        {
+                            let text = new.base.read(cx).text().trim().to_owned();
+                            !text.is_empty() && invalid_name(&text)
+                        },
                     ))
                     .child(
                         div()
@@ -1473,9 +1504,12 @@ impl ChatView {
                                 icon(Icon::ChevronDown, style::icon::I10)
                                     .text_color(style::muted()),
                             )
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_picker(Kind::Base, window, cx)
-                            })),
+                            .on_menu_click(
+                                self.picker_owner(cx),
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_picker(Kind::Base, window, cx)
+                                }),
+                            ),
                     )
             }
             .into_any_element()
@@ -1586,13 +1620,29 @@ mod tests {
             typed_pull("https://github.com/o/r/pull/45/").map(|c| c.label),
             Some("#45".into())
         );
+        for url in [
+            "https://github.com/o/r/pull/45/files",
+            "https://github.com/o/r/pull/45#issuecomment-1",
+            "https://github.com/o/r/pull/45?w=1",
+        ] {
+            assert_eq!(
+                typed_pull(url).map(|c| c.label),
+                Some("#45".into()),
+                "{url}"
+            );
+        }
+        assert!(typed_pull("https://github.com/o/r/pull/").is_none());
+        assert!(typed_pull("https://github.com/o/r/pull/files").is_none());
         assert!(typed_pull("123").is_none());
         assert!(typed_pull("feature/x").is_none());
     }
 
     #[test]
     fn git_refuses_these_names() {
-        for bad in ["a b", "a..b", "-a", "a/", "a.lock", "a~1", "a//b", "a@{1}"] {
+        for bad in [
+            "a b", "a..b", "-a", "a/", "a.lock", "a~1", "a//b", "a@{1}", "@", ".a", "a/.b",
+            "a.lock/b",
+        ] {
             assert!(invalid_name(bad), "{bad}");
         }
         for good in ["fix/utf8-paths", "a.b", "v1"] {

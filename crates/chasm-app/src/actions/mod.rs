@@ -13,7 +13,7 @@ pub mod draft;
 pub mod focus;
 pub mod prompts;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use chasm_model::{ActionId, Attachment, MAX_ATTACHMENTS, RequestId, SessionId, TaskId, TurnId};
@@ -113,6 +113,8 @@ pub struct Actions {
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
     imports: HashMap<SessionId, Imports>,
+    /// Sessions to settle once their emptied draft is saved.
+    settle_when_saved: HashSet<SessionId>,
 }
 
 /// A session's pastes and drops being read into the attachment store,
@@ -152,6 +154,7 @@ impl Actions {
                 focus: FocusActions::default(),
                 undo_timer: None,
                 imports: HashMap::new(),
+                settle_when_saved: HashSet::new(),
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -768,6 +771,32 @@ impl Actions {
         cx.notify();
     }
 
+    /// Settles `session`, which is blank, once chasmd has its draft empty:
+    /// with a draft still there, settling would archive it instead of
+    /// discarding it. This outlives the chat that asks.
+    pub fn settle_once_saved(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.settle_when_saved.insert(session);
+        self.settle_saved(cx);
+    }
+
+    fn settle_saved(&mut self, cx: &mut Context<Self>) {
+        let saved: Vec<SessionId> = self
+            .settle_when_saved
+            .iter()
+            .copied()
+            .filter(|s| {
+                self.drafts
+                    .get(s)
+                    .is_none_or(|d| d.is_blank() && !d.unsaved())
+            })
+            .collect();
+        for session in saved {
+            self.settle_when_saved.remove(&session);
+            self.hub
+                .update(cx, |hub, _| hub.act(Action::Settle { session }));
+        }
+    }
+
     /// Saves the drafts that are due, and arms the timer for the next.
     fn poll(&mut self, cx: &mut Context<Self>) {
         let ready = self.connected(cx);
@@ -788,6 +817,7 @@ impl Actions {
             self.apply(session, effect, cx);
         }
         self.advance_focus(cx);
+        self.settle_saved(cx);
         let next = self.drafts.values().filter_map(DraftMachine::due).min();
         self.timer = next.filter(|_| ready).map(|at| {
             cx.spawn(async move |this, cx| {

@@ -129,6 +129,9 @@ impl ChatView {
             ComposerMenu::Model => "The session's models aren't known yet.",
             ComposerMenu::Mode => "The session's agent has no modes to choose.",
             ComposerMenu::Effort => "The session's model has no efforts to choose.",
+            ComposerMenu::Agent if self.blank_facts(cx).is_some() => {
+                "No other agent is ready to run."
+            }
             ComposerMenu::Agent => "Only a session that hasn't started can change its agent.",
         })
     }
@@ -148,6 +151,7 @@ impl ChatView {
             _ => self.setting_menu == setting,
         };
         self.focus_composer(window, cx);
+        self.close_launch_picker();
         self.model_menu = !open && menu == ComposerMenu::Model;
         self.agent_menu = !open && menu == ComposerMenu::Agent;
         self.setting_menu = setting.filter(|_| !open);
