@@ -181,7 +181,7 @@ impl Shell {
                 }
             }
             Cmd::NextAttention => {
-                let agents = self.all.agents().chain(&self.all.settled);
+                let agents = self.all.agents().chain(&self.all.archived);
                 let step = traversal::step(&mut None, agents, self.selected());
                 matches!(step, Step::Empty).then(|| NOTHING_NEEDS_YOU.into())
             }

@@ -24,7 +24,7 @@ pub enum Key {
 }
 
 impl Key {
-    /// `agent`'s key, if it needs the user and isn't snoozed or settled.
+    /// `agent`'s key, if it needs the user and isn't snoozed or archived.
     pub fn of(agent: &AgentRow) -> Option<Self> {
         if !agent.needs_attention() {
             return None;
@@ -219,15 +219,15 @@ mod tests {
     }
 
     #[test]
-    fn snoozed_settled_and_calm_sessions_are_left_out() {
+    fn snoozed_archived_and_calm_sessions_are_left_out() {
         let mut snoozed = urgent(1, 10);
         snoozed.disposition = Some(Disposition::Snoozed {
             until: chasm_protocol::SnoozeUntil::UntilNeeded {},
             since_ms: 0,
         });
-        let mut settled = unread(2, 10);
-        settled.disposition = Some(Disposition::Settled { since_ms: 0 });
-        let rows = [snoozed, settled, row(3, None, 0)];
+        let mut archived = unread(2, 10);
+        archived.disposition = Some(Disposition::Archived { since_ms: 0 });
+        let rows = [snoozed, archived, row(3, None, 0)];
         assert_eq!(step(&mut None, &rows, None), Step::Empty);
         let rows = [rows[0].clone(), rows[1].clone(), unread(4, 5)];
         let mut cursor = None;

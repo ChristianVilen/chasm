@@ -102,7 +102,7 @@ pub enum SidebarEvent {
     Search,
     /// The browser of past sessions in the main area.
     History,
-    /// Snoozes, wakes, settles or restores the session.
+    /// Snoozes, wakes, archives or restores the session.
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
     OpenMenu(menu::MenuTarget, Point<Pixels>),
@@ -467,7 +467,7 @@ pub fn render(
         .child(search_field(&on_event))
         .child(list)
         .children(undo)
-        .child(footer(&focus.settled, &on_event))
+        .child(footer(&focus.archived, &on_event))
 }
 
 /// What looks like a search field under the top row: it opens the search
@@ -502,8 +502,8 @@ fn search_field(on_event: &OnEvent) -> Stateful<Div> {
 }
 
 /// The sidebar's foot: History, which browses past sessions,
-/// and beside it the settled sessions to restore, while there are any.
-fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
+/// and beside it the archived sessions to restore, while there are any.
+fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
         .id("history")
@@ -539,7 +539,7 @@ fn footer(settled: &[&AgentRow], on_event: &OnEvent) -> Div {
         .border_t_1()
         .border_color(style::border())
         .child(history)
-        .children((!settled.is_empty()).then(|| settled_button(settled, on_event)))
+        .children((!archived.is_empty()).then(|| archived_button(archived, on_event)))
 }
 
 /// How the list holding [`item`]s is spaced in the sidebar.
@@ -824,9 +824,9 @@ fn empty_state(can_act: bool, open_key: Option<&str>, on_event: &OnEvent) -> Div
         )
 }
 
-/// The footer's button that opens the settled sessions, to restore one;
+/// The footer's button that opens the archived sessions, to restore one;
 /// it tells of their stops chasmd hasn't seen through.
-fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
+fn archived_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
     let stop = rows
         .iter()
         .filter_map(|r| r.stop.as_ref())
@@ -835,8 +835,8 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .max_by_key(|(label, _)| *label == "stop failed");
     let on_open = on_event.clone();
     div()
-        .id("settled")
-        .group("settled")
+        .id("archived")
+        .group("archived")
         .flex_none()
         .h(style::r(28.))
         .px(style::r(10.))
@@ -856,7 +856,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .on_click(move |event: &ClickEvent, window, cx| {
             let at = chasm_ui::menu::press_position(event);
             on_open(
-                SidebarEvent::OpenMenu(menu::MenuTarget::Settled, at),
+                SidebarEvent::OpenMenu(menu::MenuTarget::Archived, at),
                 window,
                 cx,
             )
@@ -864,7 +864,7 @@ fn settled_button(rows: &[&AgentRow], on_event: &OnEvent) -> Stateful<Div> {
         .child(
             icon(Icon::StatusDone, style::icon::I12)
                 .text_color(style::faint())
-                .group_hover("settled", |s| s.text_color(style::text())),
+                .group_hover("archived", |s| s.text_color(style::text())),
         )
         .child("Archived")
         .child(
@@ -1493,7 +1493,7 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         },
         SessionStatus::Failed { .. } => ("Couldn't start the agent".into(), style::fail()),
     };
-    if row.settled() {
+    if row.archived() {
         return (glyph, tone, "Archived".into(), style::faint());
     }
     if row.snoozed() {
@@ -1807,9 +1807,9 @@ mod tests {
             process_tip(&idle, 0, hour, None).unwrap(),
             "The agent's process is running · Chasm keeps it running while pnpm dev runs"
         );
-        let mut settled = row(SessionStatus::Idle {});
-        settled.disposition = Some(chasm_protocol::Disposition::Settled { since_ms: 0 });
-        assert_eq!(status_label(Some(&settled), true).2, "Archived");
+        let mut archived = row(SessionStatus::Idle {});
+        archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
+        assert_eq!(status_label(Some(&archived), true).2, "Archived");
     }
 
     #[test]

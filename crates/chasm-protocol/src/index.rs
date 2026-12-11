@@ -50,12 +50,12 @@ pub struct SessionSummary {
     pub run_approvals: Option<ApprovalMode>,
     pub cwd: String,
     /// The agent that started this session, when one did (`chasm agent new`
-    /// run inside it); it may be settled or gone since.
+    /// run inside it); it may be archived or gone since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<SessionId>,
     /// The session this one is a side chat of
     /// ([`Action::StartSideChat`](crate::Action::StartSideChat)); it may be
-    /// settled since. Unlike [`Self::parent`], a side chat shows beside it
+    /// archived since. Unlike [`Self::parent`], a side chat shows beside it
     /// rather than on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat_of: Option<SessionId>,
@@ -90,7 +90,7 @@ pub struct SessionSummary {
     #[serde(default)]
     pub completed: bool,
     /// What the user set aside the session as, if anything. A snoozed or
-    /// settled session shows no attention:
+    /// archived session shows no attention:
     /// [`Self::effective_attention`] is `None` and it raises no edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disposition: Option<Disposition>,
@@ -123,9 +123,9 @@ pub enum Disposition {
         until: crate::action::SnoozeUntil,
         since_ms: i64,
     },
-    /// Settled at `since_ms`: out of the Focus list until restored. While
+    /// Archived at `since_ms`: out of the Focus list until restored. While
     /// its run stops, [`SessionSummary::stop`] shows it.
-    Settled { since_ms: i64 },
+    Archived { since_ms: i64 },
 }
 
 /// A stop of run `run` asked for at `since_ms`.

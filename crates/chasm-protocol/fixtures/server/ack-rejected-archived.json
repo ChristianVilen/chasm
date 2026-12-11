@@ -4,7 +4,7 @@
     "result": {
       "Rejected": {
         "reason": {
-          "Settled": {}
+          "Archived": {}
         }
       }
     }

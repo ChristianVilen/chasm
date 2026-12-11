@@ -35,7 +35,7 @@ const REFRESH: std::time::Duration = std::time::Duration::from_secs(2);
 pub enum Continue {
     /// Chasm runs it: show that session.
     Show(chasm_model::SessionId),
-    /// A settled chasm session ran it: restore that session, which shows
+    /// An archived chasm session ran it: restore that session, which shows
     /// its conversation, then show it.
     Restore(chasm_model::SessionId),
     /// A new chasm session resuming `harness`'s session `native_id` in
@@ -79,7 +79,7 @@ pub fn continuation(hit: &HistoryHit) -> Result<Continue, String> {
     if let Some(session) = hit.session {
         return Ok(Continue::Show(session));
     }
-    if let Some(session) = hit.settled {
+    if let Some(session) = hit.archived {
         return Ok(Continue::Restore(session));
     }
     let cwd = hit.cwd.clone().ok_or_else(|| {
@@ -674,7 +674,7 @@ mod tests {
             path: String::new(),
             resume_command: String::new(),
             no_fork: None,
-            settled: None,
+            archived: None,
         }
     }
 
@@ -706,14 +706,14 @@ mod tests {
         let session: chasm_model::SessionId = "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap();
         shown.session = Some(session);
         assert_eq!(continuation(&shown), Ok(Continue::Show(session)));
-        // A settled session of Chasm's restores, whatever else the hit says.
+        // An archived session of Chasm's restores, whatever else the hit says.
         for harness in [Harness::Pi, Harness::Claude, Harness::Codex, Harness::Agy] {
-            let mut settled = hit(None, harness);
-            settled.settled = Some(session);
-            assert_eq!(continuation(&settled), Ok(Continue::Restore(session)));
+            let mut archived = hit(None, harness);
+            archived.archived = Some(session);
+            assert_eq!(continuation(&archived), Ok(Continue::Restore(session)));
         }
-        // One shown wins over a settled one.
-        shown.settled = Some(session);
+        // One shown wins over an archived one.
+        shown.archived = Some(session);
         assert_eq!(continuation(&shown), Ok(Continue::Show(session)));
 
         // Any harness's past session resumes in a new chasm session of its

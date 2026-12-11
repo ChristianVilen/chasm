@@ -29,7 +29,7 @@
 //! registered worktree holds belongs to no layout and stays in no pane;
 //! the Index lists it with no project.
 //!
-//! A settled session can't be placed; settling it removes its pane
+//! An archived session can't be placed; archiving it removes its pane
 //! ([`unbind_agent`]).
 //!
 //! Closing a pane or tab closes the terminals it showed, in the same
@@ -1594,8 +1594,8 @@ fn placeable(
             if known.is_none() {
                 return Ok(Err(Rejection::NotFound {}));
             }
-            if crate::disposition::is_settled(tx, &session.to_string())? {
-                return Ok(Err(Rejection::Settled {}));
+            if crate::disposition::is_archived(tx, &session.to_string())? {
+                return Ok(Err(Rejection::Archived {}));
             }
             if owner != Some(worktree) {
                 return Ok(Err(Rejection::NotPlaceable {}));

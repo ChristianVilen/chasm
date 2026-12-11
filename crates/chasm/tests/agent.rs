@@ -68,6 +68,34 @@ fn new_then_send_wait_prints_the_reply_and_exits_done() {
 }
 
 #[test]
+fn archive_and_undo_by_action_id_survive_a_restart() {
+    let chasm = Chasm::start("archive", 0);
+    let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&chasm.ok(args)).unwrap();
+    let new = json(&["ctl", "act", "new-session", "--cwd", "."]);
+    let id = new["result"]["Done"]["created"]["Session"]["session"]
+        .as_str()
+        .unwrap();
+    let archive = json(&["ctl", "act", "archive", id]);
+    chasm.ok(&["ctl", "restart"]);
+    assert!(chasm.ok(&["agent", "list", "--json"]).is_empty());
+    let listed = json(&["agent", "list", "--archived", "--json"]);
+    assert_eq!(listed["session"], id);
+    assert_eq!(listed["state"], "archived");
+    chasm.ok(&[
+        "ctl",
+        "act",
+        "undo-archive",
+        id,
+        archive["action_id"].as_str().unwrap(),
+    ]);
+    assert_eq!(json(&["agent", "list", "--json"])["session"], id);
+
+    chasm.ok(&["agent", "archive", id]);
+    chasm.ok(&["agent", "restore", id]);
+    assert_eq!(json(&["agent", "list", "--json"])["session"], id);
+}
+
+#[test]
 fn new_reads_the_prompt_from_stdin() {
     use std::io::Write as _;
     use std::process::Stdio;
@@ -396,7 +424,7 @@ fn list_here_and_remove_follow_the_worktree() {
     );
     assert!(!Path::new(&other_path).exists());
     // The branch is deleted, as `chasm worktree remove` deletes it, and the
-    // agent is settled.
+    // agent is archived.
     let branches = Command::new("git")
         .current_dir(&chasm.repo)
         .args(["branch", "--list", "other"])

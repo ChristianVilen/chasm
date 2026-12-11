@@ -15,7 +15,7 @@
             "unseen": false,
             "completed": false,
             "disposition": {
-              "Settled": {
+              "Archived": {
                 "since_ms": 1764850400000
               }
             },
@@ -44,7 +44,7 @@
             "unseen": false,
             "completed": false,
             "disposition": {
-              "Settled": {
+              "Archived": {
                 "since_ms": 1764850400000
               }
             },

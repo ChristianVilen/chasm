@@ -401,14 +401,14 @@ fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
         "a held session isn't released by forgetting its setup"
     );
     assert_eq!(
-        app.act(Action::Settle {
+        app.act(Action::Archive {
             session: held,
             force: false
         }),
         ActResult::Rejected {
             reason: Rejection::WorktreeBusy {}
         },
-        "nor by settling it"
+        "nor by archiving it"
     );
     let shown = inspect(&mut app, fx.worktree("fail-a"));
     assert_eq!(
@@ -1298,12 +1298,12 @@ fn changed(result: ActResult) -> (Vec<String>, chasm_protocol::WorktreeInspectio
     }
 }
 
-fn settled(fx: &Fixture, session: SessionId) -> bool {
+fn archived(fx: &Fixture, session: SessionId) -> bool {
     fx.live
         .env
         .db()
         .query_row(
-            "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'settled'",
+            "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'archived'",
             [session.to_string()],
             |_| Ok(()),
         )
@@ -1311,7 +1311,7 @@ fn settled(fx: &Fixture, session: SessionId) -> bool {
 }
 
 #[test]
-fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
+fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     let script = mid_turn();
     let fx = Fixture::with_scripts(30_000, &[&script]);
     let mut app = App::new(&fx.live);
@@ -1374,7 +1374,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
     };
     let (changes, shown) = changed(app.act(remove(shown.token.unwrap())));
     assert_eq!(changes, ["a terminal opened in it"]);
-    assert!(!settled(&fx, session), "nothing was stopped");
+    assert!(!archived(&fx, session), "nothing was stopped");
     assert_eq!(shown.terminals.len(), 1);
     assert_eq!(shown.terminals[0].terminal, terminal);
     assert_eq!(
@@ -1389,7 +1389,7 @@ fn removal_settles_its_agents_closes_its_terminals_and_fences_new_starts() {
         "the pre_remove hook to hold the removal",
         &fx.dir.join("remove.pid"),
     );
-    assert!(settled(&fx, session), "settled before the hooks");
+    assert!(archived(&fx, session), "archived before the hooks");
     let closed: Option<i64> = fx
         .live
         .env
@@ -1620,7 +1620,7 @@ fn a_prompt_queued_after_the_inspection_asks_again() {
     }));
     assert_eq!(changes, ["a prompt was queued for an agent"]);
     assert_eq!(now.agents[0].queued, 1);
-    assert!(!settled(&fx, session), "nothing was stopped");
+    assert!(!archived(&fx, session), "nothing was stopped");
     assert!(Path::new(&path).exists());
 }
 
@@ -2127,7 +2127,7 @@ fn removal_waits_for_a_rewind_putting_files_back() {
 }
 
 /// Cleanup refuses a worktree a hard hold appeared in since it was
-/// inspected, settling nothing, and removes a clean one: its own removal
+/// inspected, archiving nothing, and removes a clean one: its own removal
 /// doesn't hold it.
 #[test]
 fn cleanup_removes_only_what_nothing_holds() {

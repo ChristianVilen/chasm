@@ -1090,7 +1090,7 @@ pub enum LayoutAction {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlaceResource {
     /// A new agent session: a blank tab's, which goes, if it was never sent
-    /// anything and holds no draft, once its pane closes or it is settled.
+    /// anything and holds no draft, once its pane closes or it is archived.
     Agent {
         /// Where it runs; the worktree's root without one.
         #[serde(default, skip_serializing_if = "Option::is_none")]

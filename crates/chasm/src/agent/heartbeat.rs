@@ -2,12 +2,12 @@
 //! interval, instead of the agent sleeping inside its turn.
 
 use anyhow::{Result, anyhow, bail};
-use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeZone};
-use clap::{ArgGroup, Subcommand};
 use chasm_model::SessionId;
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, Heartbeat, HeartbeatCadence, HeartbeatEnd,
 };
+use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeZone};
+use clap::{ArgGroup, Subcommand};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -223,7 +223,7 @@ fn line(beat: &Heartbeat, now: i64) -> String {
                 HeartbeatEnd::Removed {} => "removed",
                 HeartbeatEnd::Expired {} => "expired",
                 HeartbeatEnd::MaxRuns {} => "max runs",
-                HeartbeatEnd::Settled {} => "agent archived",
+                HeartbeatEnd::Archived {} => "agent archived",
             };
             out += &format!("  ended: {why} at {}", clock(at, now));
         }

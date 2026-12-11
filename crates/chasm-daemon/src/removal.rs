@@ -1,6 +1,6 @@
 //! What removing a worktree does beside git: the fence against new starts
 //! in it, its agents and terminals as the remove dialog shows them, and
-//! settling and closing them before the removal checks the worktree.
+//! archiving and closing them before the removal checks the worktree.
 //!
 //! A rewind or an undo putting a worktree's files back holds the same
 //! fence while its `rewind_files` row is there ([`fenced`]).
@@ -119,7 +119,7 @@ pub(crate) fn starts_in(
         | Action::Resend { session, .. }
         | Action::SendQueuedNow { session, .. }
         | Action::Restore { session }
-        | Action::UndoSettle { session, .. }
+        | Action::UndoArchive { session, .. }
         | Action::Approve { session, .. }
         | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
@@ -186,7 +186,7 @@ impl RemoveToken {
 /// An agent of the worktree.
 struct Agent {
     session: SessionId,
-    settled: bool,
+    archived: bool,
     /// Its current run, if it hasn't ended.
     run: Option<String>,
     /// Its current run, ended or not.
@@ -201,7 +201,7 @@ struct Term {
     ended: bool,
 }
 
-/// The worktree's agents and terminals, settled and closed ones included.
+/// The worktree's agents and terminals, archived and closed ones included.
 struct Inventory {
     agents: Vec<Agent>,
     terminals: Vec<Term>,
@@ -224,7 +224,7 @@ fn inventory(db: &Connection, path: &Path) -> rusqlite::Result<Inventory> {
         };
         agents.push(Agent {
             session,
-            settled: disposition::is_settled(db, &id)?,
+            archived: disposition::is_archived(db, &id)?,
             run: live_run,
             last_run: run,
         });
@@ -456,7 +456,7 @@ pub(crate) fn chasm_in(shared: &Shared, path: &Path) -> Result<Chasm, String> {
     let mut agents = Vec::new();
     // Each agent's queued prompts, by the action that queued them.
     let mut queues = Vec::new();
-    for agent in inv.agents.iter().filter(|a| !a.settled) {
+    for agent in inv.agents.iter().filter(|a| !a.archived) {
         let id = agent.session.to_string();
         let live = shared
             .engine()
@@ -979,7 +979,7 @@ pub(crate) fn changes_before_stop(
                 if agent.tasks.iter().any(|t| !was.tasks.contains(t)) {
                     changes.push("an agent started a task".to_owned());
                 }
-                // Settling it would drop the prompt.
+                // Archiving it would drop the prompt.
                 if agent.queued.iter().any(|q| !was.queued.contains(q)) {
                     changes.push("a prompt was queued for an agent".to_owned());
                 }
@@ -1007,10 +1007,10 @@ pub(crate) fn changes_before_stop(
     Ok(changes)
 }
 
-/// Settles the worktree's agents, mid-turn or not, and closes its
+/// Archives the worktree's agents, mid-turn or not, and closes its
 /// terminals, in one transaction by the removal `op`; then waits until
 /// their runs have ended and nothing is left of them, or `stop` is set.
-pub(crate) fn settle_and_close(
+pub(crate) fn archive_and_close(
     shared: &Arc<Shared>,
     op: chasm_model::ActionId,
     path: &Path,
@@ -1025,26 +1025,26 @@ pub(crate) fn settle_and_close(
     let mut effects = Vec::new();
     let mut stops = Vec::new();
     let mut discarded = Vec::new();
-    let (settled, closed, inv) = {
+    let (archived, closed, inv) = {
         let mut db = shared.db();
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(sql)?;
         let inv = inventory(&tx, path).map_err(sql)?;
-        let mut settled = Vec::new();
-        for agent in inv.agents.iter().filter(|a| !a.settled) {
-            // An untouched blank tab goes, as settling it would make it.
+        let mut archived = Vec::new();
+        for agent in inv.agents.iter().filter(|a| !a.archived) {
+            // An untouched blank tab goes, as archiving it would make it.
             if crate::discard::discard(&tx, agent.session).map_err(sql)? {
                 layout::unbind_agent(&tx, agent.session).map_err(sql)?;
                 discarded.push(agent.session);
                 continue;
             }
             let id = agent.session.to_string();
-            disposition::settle(&tx, &id, op, now).map_err(sql)?;
+            disposition::archive(&tx, &id, op, now).map_err(sql)?;
             layout::unbind_agent(&tx, agent.session).map_err(sql)?;
-            settled.push(agent.session);
+            archived.push(agent.session);
         }
-        // A settled agent's run, this removal's or an earlier settle's,
+        // An archived agent's run, this removal's or an earlier archive's,
         // is stopped; one that ended takes no restart.
         for agent in &inv.agents {
             let id = agent.session.to_string();
@@ -1069,7 +1069,7 @@ pub(crate) fn settle_and_close(
             closed.push(term.terminal);
         }
         tx.commit().map_err(sql)?;
-        (settled, closed, inv)
+        (archived, closed, inv)
     };
     // What runs of theirs, by identity: a process the runs' own cleanup
     // can't tell is theirs (a platform binary hides its environment) is
@@ -1078,19 +1078,19 @@ pub(crate) fn settle_and_close(
         .into_keys()
         .filter_map(|pid| sample::proc(pid).map(|p| (pid, p.start_us)))
         .collect();
-    if !settled.is_empty() || !closed.is_empty() {
+    if !archived.is_empty() || !closed.is_empty() {
         on_line(&format!(
             "archiving {} agent{}, closing {} terminal{}",
-            settled.len(),
-            if settled.len() == 1 { "" } else { "s" },
+            archived.len(),
+            if archived.len() == 1 { "" } else { "s" },
             closed.len(),
             if closed.len() == 1 { "" } else { "s" },
         ));
     }
     crate::discard::forget(shared, &discarded, false);
-    for session in &settled {
+    for session in &archived {
         shared.publish(GlobalMsg::Disposition(*session));
-        // Settling ended its heartbeats.
+        // Archiving ended its heartbeats.
         shared.engine().control_changed(&session.to_string());
     }
     for (session, run) in &stops {
@@ -1105,7 +1105,7 @@ pub(crate) fn settle_and_close(
     for effect in effects {
         terminal::apply(shared, effect);
     }
-    if !settled.is_empty() || !closed.is_empty() || !discarded.is_empty() {
+    if !archived.is_empty() || !closed.is_empty() || !discarded.is_empty() {
         shared.publish(GlobalMsg::Workspace);
     }
     drain(shared, &inv, &doomed, stop)

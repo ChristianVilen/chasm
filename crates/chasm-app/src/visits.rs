@@ -177,8 +177,8 @@ pub fn resume(
         let of_project = match s {
             Selection::Agent(id) => match model.agent(id) {
                 // Belongs to no project's list: alive while a pane shows it.
-                Some(a) if a.side_chat_of.is_some() => return placed && !a.settled(),
-                Some(a) if !a.settled() => a.project.as_ref() == Some(project),
+                Some(a) if a.side_chat_of.is_some() => return placed && !a.archived(),
+                Some(a) if !a.archived() => a.project.as_ref() == Some(project),
                 _ => return false,
             },
             Selection::Terminal(id) => match model.shell(id) {
@@ -204,7 +204,7 @@ pub fn resume(
             _ => {}
         }
     }
-    // Settled agents aren't the project's; snoozed ones are set aside. A
+    // Archived agents aren't the project's; snoozed ones are set aside. A
     // shell counts from its start: the model leaves out its output's
     // time, which would redraw the sidebar on every line.
     let agents = (group.worktrees.iter())
@@ -284,7 +284,7 @@ mod tests {
 
         use super::super::*;
 
-        const SETTLED: Option<Disposition> = Some(Disposition::Settled { since_ms: 1 });
+        const ARCHIVED: Option<Disposition> = Some(Disposition::Archived { since_ms: 1 });
 
         fn ulid<T: std::str::FromStr>(n: u16) -> T
         where
@@ -478,7 +478,7 @@ mod tests {
         fn falls_back_to_the_most_recent_agent_or_shell_then_the_main_worktree() {
             let view = view();
             let model = model(vec![
-                session(1, "/a", 50, SETTLED),
+                session(1, "/a", 50, ARCHIVED),
                 session(2, "/a", 90, None),
                 session(3, "/b", 40, None),
                 session(4, "/b", 99, snoozed()),
@@ -489,9 +489,9 @@ mod tests {
             let hidden = visit(Some("/b"), Some(Selection::Terminal(tid(1))));
             let without = self::model(vec![session(2, "/a", 90, None)]);
             assert_eq!(resume(&p(), Some(&hidden), &without, Some(&view)), recent);
-            // Settled, or gone altogether.
-            let settled = visit(Some("/a"), Some(Selection::Agent(sid(1))));
-            assert_eq!(resume(&p(), Some(&settled), &model, Some(&view)), recent);
+            // Archived, or gone altogether.
+            let archived = visit(Some("/a"), Some(Selection::Agent(sid(1))));
+            assert_eq!(resume(&p(), Some(&archived), &model, Some(&view)), recent);
             let gone = visit(Some("/a"), Some(Selection::Agent(sid(9))));
             assert_eq!(resume(&p(), Some(&gone), &model, Some(&view)), recent);
             // A worktree left empty that has a tab now, or is removed.

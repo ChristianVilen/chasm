@@ -17,7 +17,7 @@ impl Shell {
         let focus = || self.focus_model(cx);
         match &menu.target {
             MenuTarget::Session(id) => {
-                let row = self.model.agent(*id).filter(|r| !r.settled())?;
+                let row = self.model.agent(*id).filter(|r| !r.archived())?;
                 let process = self.agent_process(row, cx);
                 Some(menu::session_menu(row, ctx(*id), &process, &menu.opened))
             }
@@ -105,10 +105,10 @@ impl Shell {
                 let now = sidebar::now_ms();
                 Some(menu::elsewhere_menu(&focus.waiting_elsewhere, now))
             }
-            MenuTarget::Settled => {
+            MenuTarget::Archived => {
                 let focus = focus();
                 let now = sidebar::now_ms();
-                (!focus.settled.is_empty()).then(|| menu::settled_menu(&focus.settled, ctx, now))
+                (!focus.archived.is_empty()).then(|| menu::archived_menu(&focus.archived, ctx, now))
             }
             MenuTarget::SideChats(parent) => {
                 let rows = self.closed_side_chats(*parent, cx);
@@ -116,7 +116,7 @@ impl Shell {
                 (!rows.is_empty()).then(|| menu::side_chats_menu(&rows, can_act, now))
             }
             MenuTarget::Harness(id) => {
-                let row = self.model.agent(*id).filter(|r| !r.settled())?;
+                let row = self.model.agent(*id).filter(|r| !r.archived())?;
                 let mut ctx = ctx(*id);
                 ctx.pending |= self.handing_over.is_some();
                 Some(menu::handover_menu(row, &self.model.harnesses, ctx))
@@ -245,7 +245,7 @@ impl Shell {
         )
     }
 
-    /// The toast undoing the last snooze or settle, while it can.
+    /// The toast undoing the last snooze or archive, while it can.
     pub(super) fn undo_toast(
         this: &WeakEntity<Self>,
         offer: Option<&UndoOffer>,
@@ -259,7 +259,7 @@ impl Shell {
         Some(menu::toast(
             &offer,
             move |_, _, cx| {
-                if matches!(offered, Undo::Settle(_)) {
+                if matches!(offered, Undo::Archive(_)) {
                     let _ = this.update(cx, |this, _| this.restoring.insert(session));
                 }
                 undo.update(cx, |a, cx| a.undo(offered, cx));

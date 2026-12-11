@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0012_sidebar_projects.sql"),
     include_str!("../migrations/0013_reports.sql"),
     include_str!("../migrations/0014_sidebar_closed.sql"),
+    include_str!("../migrations/0015_archive.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -504,6 +505,100 @@ mod tests {
             open(&path).unwrap();
             assert_eq!(version(&path), MIGRATIONS.len() as u32);
         }
+    }
+
+    #[test]
+    fn archive_keeps_dispositions_undo_ids_heartbeat_ends_and_receipts() {
+        use crate::{command, disposition, schedule};
+        use chasm_model::ActionId;
+        use chasm_protocol::{ActResult, HeartbeatEnd, Rejection};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let conn = Connection::open(&path).unwrap();
+        for migration in &MIGRATIONS[..14] {
+            conn.execute_batch(migration).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        let snooze = ActionId(ulid::Ulid(1));
+        let archive = ActionId(ulid::Ulid(2));
+        let rejected = ActionId(ulid::Ulid(3));
+        conn.execute(
+            r#"INSERT INTO dispositions VALUES
+               ('a', 2, 'awake', NULL, NULL, NULL, NULL),
+               ('b', 3, 'snoozed', 10, 100, '["req:x"]', ?1),
+               ('c', 5, 'settled', 20, NULL, NULL, ?2)"#,
+            [snooze.to_string(), archive.to_string()],
+        )
+        .unwrap();
+        conn.execute(
+            r#"INSERT INTO schedules
+               (id, kind, session_id, prompt, cadence, created_ms, anchor_ms, ended, ended_ms)
+               VALUES ('h', 'heartbeat', 'c', 'settled', '{"At":{"at_ms":50}}',
+                       1, 1, 'settled', 20)"#,
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            r#"INSERT INTO receipts VALUES
+               (?1, zeroblob(32), '{"Done":{}}', 20),
+               (?2, zeroblob(32), '{"Rejected":{"reason":{"Settled":{}}}}', 21)"#,
+            [archive.to_string(), rejected.to_string()],
+        )
+        .unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let rows = disposition::all(&conn).unwrap();
+        assert_eq!(
+            rows["a"],
+            disposition::Stored {
+                generation: 2,
+                ..Default::default()
+            }
+        );
+        assert_eq!(rows["b"].generation, 3);
+        assert_eq!(
+            rows["b"].snooze,
+            Some(disposition::Snooze {
+                since_ms: 10,
+                until_ms: Some(100),
+                baseline: vec!["req:x".into()],
+            })
+        );
+        assert!(disposition::undo(&conn, "b", snooze, 30).unwrap());
+        assert_eq!(rows["c"].generation, 5);
+        assert_eq!(rows["c"].archived_ms, Some(20));
+        assert!(command::has_receipt(&conn, archive).unwrap());
+        assert!(disposition::archived_by(&conn, "c", archive).unwrap());
+        let beats = schedule::list(&conn, "c").unwrap();
+        assert_eq!(beats[0].prompt, "settled");
+        assert_eq!(beats[0].ended, Some((HeartbeatEnd::Archived {}, 20)));
+        assert_eq!(
+            command::receipt(&conn, rejected, &[0; 32]).unwrap(),
+            Some(ActResult::Rejected {
+                reason: Rejection::Archived {}
+            })
+        );
+        for invalid in ["kind = 'settled'", "action_id = NULL", "until_ms = 30"] {
+            assert!(
+                conn.execute(
+                    &format!("UPDATE dispositions SET {invalid} WHERE session_id = 'c'"),
+                    []
+                )
+                .is_err()
+            );
+        }
+        assert!(disposition::restore(&conn, "c").unwrap());
+        drop(conn);
+        let conn = open(&path).unwrap();
+        assert_eq!(
+            disposition::read(&conn, "c").unwrap(),
+            disposition::Stored {
+                generation: 6,
+                ..Default::default()
+            }
+        );
     }
 
     /// A project's profile survives the migrations after it was set,

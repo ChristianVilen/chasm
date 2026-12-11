@@ -291,8 +291,8 @@ fn idle_outcome(agent: &Agent, live: &LiveSnapshot) -> Option<Outcome> {
         State::Failed => Some(Outcome::Failed),
         State::NeedsYou => Some(Outcome::NeedsYou),
         State::Working => None,
-        State::Idle | State::Settled if running || pending || !live.queued.is_empty() => None,
-        State::Idle | State::Settled => Some(Outcome::Done),
+        State::Idle | State::Archived if running || pending || !live.queued.is_empty() => None,
+        State::Idle | State::Archived => Some(Outcome::Done),
     }
 }
 

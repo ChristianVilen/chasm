@@ -393,7 +393,7 @@ impl Table<'_> {
                     .into_any_element(),
             );
         }
-        // An agent the worktree doesn't list, as snoozed or settled: its
+        // An agent the worktree doesn't list, as snoozed or archived: its
         // jobs count in the total, so they show.
         let listed = |id| (self.group.agents.iter()).any(|a| a.id == id && a.disposition.is_none());
         for j in &jobs {

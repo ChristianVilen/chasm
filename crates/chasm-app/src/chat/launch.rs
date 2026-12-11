@@ -1324,9 +1324,9 @@ impl ChatView {
             a.edited(own, "", cx);
             a.set_attachments(own, Vec::new(), cx);
         });
-        // It settles, and so is discarded, once chasmd has the empty draft.
+        // Archive discards the blank session once chasmd has the empty draft.
         self.actions
-            .update(cx, |a, cx| a.settle_once_saved(own, cx));
+            .update(cx, |a, cx| a.archive_once_saved(own, cx));
         cx.emit(WorktreeStarted(session));
         cx.notify();
     }

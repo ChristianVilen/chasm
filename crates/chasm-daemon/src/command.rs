@@ -32,18 +32,18 @@
 //! [`crate::layout`]: the runs one reserves are started, and the runs of
 //! the terminals one closes ended, after its commit, before its `Ack`.
 //!
-//! Snooze and settle actions change the session's [`crate::disposition`];
+//! Snooze and archive actions change the session's [`crate::disposition`];
 //! the global actor reads it again, with the session's stop, when their
 //! `Ack` reaches it, behind the facts the session actor sends first.
 //!
-//! `Settle` is decided on the session actor's view of the session and the
-//! prompts stored: it is refused while a turn runs, a request is open, a
-//! prompt is queued, one is on its way to the run or written and its turn
-//! not started, or a resume of the session is under way. In its transaction the session is settled, its pane
-//! removed ([`crate::layout::unbind_agent`]) and a stop of its current run
-//! recorded ([`crate::stop`]), which the worker acts on after the commit.
-//! A settled session takes no prompt, snooze or pane, and no run of it
-//! starts, until a `Restore` or `UndoSettle`, which wait for the stop to
+//! `Archive` is decided on the session actor's view of the session and the
+//! prompts stored. Unless forced, it is refused while a turn runs, a
+//! request is open, a prompt is queued or on its way, or a resume is
+//! under way. The transaction archives the session, removes its pane
+//! ([`crate::layout::unbind_agent`]) and records a stop of its current run
+//! ([`crate::stop`]), which the worker acts on after the commit.
+//! An archived session takes no prompt, snooze or pane, and no run of it
+//! starts, until a `Restore` or `UndoArchive`, which wait for the stop to
 //! complete and change nothing but its disposition. No session takes a
 //! prompt while a run of it is being stopped.
 
@@ -456,7 +456,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::MarkUnread { session }
         | Action::SendQueuedNow { session, .. }
         | Action::Snooze { session, .. }
-        | Action::Settle { session, .. }
+        | Action::Archive { session, .. }
         | Action::StopAgent { session, .. }
         | Action::SetModel { session, .. }
         | Action::SetEffort { session, .. }
@@ -475,7 +475,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::MoveQueued { session, .. }
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
-        | Action::UndoSettle { session, .. }
+        | Action::UndoArchive { session, .. }
         | Action::Restore { session }
         | Action::RenameSession { session, .. }
         | Action::SetHarness { session, .. }
@@ -702,8 +702,8 @@ struct Prepared {
     /// `SetHarness`'s or a first `Send`'s session, or of a new session's
     /// directory.
     owner: Option<WorktreeRef>,
-    /// A `Settle`'s session is being resumed, as seen under the database
-    /// lock: a resume that starts later sees it settled.
+    /// An `Archive`'s session is being resumed, as seen under the database
+    /// lock: a resume that starts later sees it archived.
     resuming: bool,
     /// The modes new sessions start in by harness, for a `NewSession` or
     /// `SetHarness` (`agents.default_mode`).
@@ -1143,7 +1143,7 @@ fn execute_with(
         },
         _ => known,
     };
-    if let Action::Settle { session, .. }
+    if let Action::Archive { session, .. }
     | Action::StopAgent { session, .. }
     | Action::Rewind { session, .. } = action
     {
@@ -1255,7 +1255,7 @@ fn driver_of(tx: &Connection, session: &str) -> rusqlite::Result<&'static dyn Ha
     crate::harness::session_harness(tx, session).map(crate::harness::driver)
 }
 
-/// The chasm session, not settled, whose conversation is `harness`'s
+/// The chasm session, not archived, whose conversation is `harness`'s
 /// session `native`: Show and Continue open it. Not one a rewind of it
 /// went back from, which holds the prompts the rewind took out; until
 /// the rewind is undone, that one is a conversation of its own.
@@ -1270,7 +1270,7 @@ pub(crate) fn owner_of_provider_session(
              JOIN sessions s ON s.session_id = p.session_id \
              WHERE p.provider_session_id = ?1 AND coalesce(s.harness, ?3) = ?2 \
                AND NOT EXISTS (SELECT 1 FROM dispositions d \
-                 WHERE d.session_id = p.session_id AND d.kind = 'settled') \
+                 WHERE d.session_id = p.session_id AND d.kind = 'archived') \
                AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
                  WHERE r.session_id = p.session_id AND r.provider = p.provider_session_id)",
         )?
@@ -1282,11 +1282,11 @@ pub(crate) fn owner_of_provider_session(
     Ok(id.and_then(|id| id.parse().ok()))
 }
 
-/// The settled chasm session that last ran `harness`'s session `native`,
+/// The archived chasm session that last ran `harness`'s session `native`,
 /// when [`owner_of_provider_session`] finds none: restoring it brings the
 /// conversation back, transcript and all. Not one a rewind of it went back
 /// from.
-pub(crate) fn settled_owner_of_provider_session(
+pub(crate) fn archived_owner_of_provider_session(
     db: &Connection,
     harness: Harness,
     native: &str,
@@ -1298,7 +1298,7 @@ pub(crate) fn settled_owner_of_provider_session(
              WHERE p.provider_session_id = ?1 AND coalesce(s.harness, ?3) = ?2 \
                AND s.side_chat_of IS NULL \
                AND EXISTS (SELECT 1 FROM dispositions d \
-                 WHERE d.session_id = p.session_id AND d.kind = 'settled') \
+                 WHERE d.session_id = p.session_id AND d.kind = 'archived') \
                AND NOT EXISTS (SELECT 1 FROM session_rewinds r \
                  WHERE r.session_id = p.session_id AND r.provider = p.provider_session_id) \
              ORDER BY s.created_at DESC LIMIT 1",
@@ -1311,7 +1311,7 @@ pub(crate) fn settled_owner_of_provider_session(
     Ok(id.and_then(|id| id.parse().ok()))
 }
 
-/// The chasm session, settled or not, that last ran `harness`'s session
+/// The chasm session, archived or not, that last ran `harness`'s session
 /// `native`: a fork of it takes that session's choices.
 fn fork_owner(
     tx: &Connection,
@@ -1641,7 +1641,7 @@ struct Env<'a> {
     now: i64,
     /// The config in force, for the profiles sessions start in.
     config: &'a chasm_config::Config,
-    /// A `Settle`'s session is being resumed, as seen under the database
+    /// An `Archive`'s session is being resumed, as seen under the database
     /// lock.
     resuming: bool,
 }
@@ -1682,10 +1682,10 @@ fn decide(
         config: &config,
         resuming: prepared.resuming,
     };
-    // A side chat has no name of its own, and is settled or set aside only
+    // A side chat has no name of its own, and is archived or set aside only
     // with its parent, or deleted: on its own it would drop out of sight.
     if let Action::RenameSession { session, .. }
-    | Action::Settle { session, .. }
+    | Action::Archive { session, .. }
     | Action::Snooze { session, .. } = action
         && crate::side_chat::is_side_chat(tx, *session)?
     {
@@ -1815,13 +1815,13 @@ fn decide(
         | Action::StartSideChat { .. }
         | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
-        | Action::Settle { .. }
+        | Action::Archive { .. }
         | Action::StopAgent { .. }
         | Action::DiscardUntouched { .. }
         | Action::RenameSession { .. }
         | Action::Rewind { .. }
         | Action::UndoRewind { .. }
-        | Action::UndoSettle { .. }
+        | Action::UndoArchive { .. }
         | Action::Restore { .. }
         | Action::SetHarness { .. }
         | Action::SetApprovals { .. }
@@ -1857,11 +1857,11 @@ fn decide(
     })
 }
 
-/// Why `session` takes no prompt now, if it doesn't: it is settled, or a
+/// Why `session` takes no prompt now, if it doesn't: it is archived, or a
 /// run of it is being stopped, which a prompt would only wait behind.
 fn fenced(tx: &Connection, session: &str) -> rusqlite::Result<Option<Rejection>> {
-    Ok(if disposition::is_settled(tx, session)? {
-        Some(Rejection::Settled {})
+    Ok(if disposition::is_archived(tx, session)? {
+        Some(Rejection::Archived {})
     } else if stop::pending(tx, session)?.is_some() {
         Some(Rejection::StopPending {})
     } else {
@@ -1977,9 +1977,9 @@ fn route(action: &Action) -> Route<'_> {
         | Action::Snooze { .. }
         | Action::Wake { .. }
         | Action::UndoSnooze { .. }
-        | Action::Settle { .. }
+        | Action::Archive { .. }
         | Action::StopAgent { .. }
-        | Action::UndoSettle { .. }
+        | Action::UndoArchive { .. }
         | Action::Restore { .. }
         | Action::RenameSession { .. }
         | Action::SetHarness { .. }
@@ -2051,7 +2051,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     // Before the layout that no longer shows them, and the `Ack`; a
     // replay checks every row again, as its first may still be on its way.
     let discards = closes_panes(action, &result)
-        || matches!(action, Action::Settle { .. } | Action::DiscardUntouched {});
+        || matches!(action, Action::Archive { .. } | Action::DiscardUntouched {});
     crate::discard::forget(shared, &fx.discarded, discards);
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);
@@ -2166,7 +2166,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::ReopenSideChat { .. }
             | Action::HandOver { .. }
             | Action::CreateShell { .. }
-            | Action::Settle { .. }
+            | Action::Archive { .. }
             | Action::DiscardUntouched {}
     ) {
         shared.publish(GlobalMsg::Workspace);
@@ -2185,8 +2185,8 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             Action::Snooze { session, .. }
             | Action::Wake { session }
             | Action::UndoSnooze { session, .. }
-            | Action::Settle { session, .. }
-            | Action::UndoSettle { session, .. }
+            | Action::Archive { session, .. }
+            | Action::UndoArchive { session, .. }
             | Action::Restore { session }
             | Action::RenameSession { session, .. } => Some(*session),
             _ => None,
@@ -2541,9 +2541,9 @@ mod tests {
     }
 
     /// A fork takes the choices of whichever session of its harness last
-    /// ran the session it forks, settled or not.
+    /// ran the session it forks, archived or not.
     #[test]
-    fn a_forks_owner_is_its_harnesss_latest_session_even_settled() {
+    fn a_forks_owner_is_its_harnesss_latest_session_even_archived() {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
         let session = |harness, at| {
@@ -2561,7 +2561,7 @@ mod tests {
         db.execute(
             "INSERT INTO dispositions \
                (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
-             VALUES (?1, 1, 'settled', 0, NULL, NULL, 'a')",
+             VALUES (?1, 1, 'archived', 0, NULL, NULL, 'a')",
             [pi.to_string()],
         )
         .unwrap();

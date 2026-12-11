@@ -827,12 +827,12 @@ fn project_close_rejects_changed_or_busy_work_and_commits_the_retry() {
             session(&app, index, &agent.to_string())
                 .unwrap()
                 .disposition,
-            Some(Disposition::Settled { .. })
+            Some(Disposition::Archived { .. })
         ));
     }
     assert!(
         !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'settled')",
+            "SELECT EXISTS(SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'archived')",
             [hidden.to_string()],
             |row| row.get::<_, bool>(0),
         )
@@ -1008,7 +1008,7 @@ fn project_close_ends_the_terminal_and_keeps_its_snoozed_neighbor() {
     let (mut app, index) = app_with_index(&live);
     assert_eq!(app.summary(index, session).unwrap().disposition, snooze);
     assert_eq!(
-        app.act(Action::Settle {
+        app.act(Action::Archive {
             session,
             force: false
         }),

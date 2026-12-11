@@ -492,15 +492,15 @@ fn files(shared: &Shared, session: &str, prompt: ActionId) -> Result<Files, Stri
     Ok(Files { top, checkpoint })
 }
 
-/// The other sessions whose directory is in `top`: those not settled,
-/// and settled ones still doing something there.
+/// The other sessions whose directory is in `top`: those not archived,
+/// and archived ones still doing something there.
 fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, String> {
     let others: Vec<(String, String, Option<String>, bool)> = {
         let db = shared.db();
         let mut stmt = db
             .prepare(
                 "SELECT s.session_id, s.cwd, s.current_run, EXISTS (SELECT 1 FROM dispositions d \
-                   WHERE d.session_id = s.session_id AND d.kind = 'settled') \
+                   WHERE d.session_id = s.session_id AND d.kind = 'archived') \
                  FROM sessions s WHERE s.session_id != ?1",
             )
             .map_err(|e| e.to_string())?;
@@ -511,7 +511,7 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
         .map_err(|e| e.to_string())?
     };
     let mut out = Vec::new();
-    for (id, cwd, run, settled) in others {
+    for (id, cwd, run, archived) in others {
         let inside = Path::new(&cwd)
             .canonicalize()
             .is_ok_and(|cwd| cwd.starts_with(top));
@@ -537,7 +537,7 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
         } else {
             None
         };
-        if settled && busy.is_none() {
+        if archived && busy.is_none() {
             continue;
         }
         out.push(Sharing {
@@ -585,7 +585,7 @@ pub(crate) fn children(
                  SELECT s.session_id, s.cwd, s.profile_id, s.renamed, s.generated_title \
                  FROM sessions s JOIN kids k ON s.session_id = k.id \
                  WHERE NOT EXISTS (SELECT 1 FROM dispositions d \
-                   WHERE d.session_id = s.session_id AND d.kind = 'settled') \
+                   WHERE d.session_id = s.session_id AND d.kind = 'archived') \
                  ORDER BY s.created_at",
             )?
             .query_map(params![id, since_ms], |r| {

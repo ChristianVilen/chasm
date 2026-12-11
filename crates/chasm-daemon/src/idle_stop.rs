@@ -10,7 +10,7 @@
 //! request, a background task or subagent still running, a prompt queued
 //! or on its way, a rate limit waiting for its reset, a provider session
 //! not yet named (a resume couldn't continue it), a resume, rewind,
-//! worktree setup or removal under way, or the session settled or already
+//! worktree setup or removal under way, or the session archived or already
 //! being stopped.
 //! The agent's state is read again just before the stop is recorded, and
 //! the stored state is checked in the transaction that records it, so a
@@ -234,7 +234,7 @@ fn stop_idle(
         if busy
             || writes_mark(&tx, session).map_err(sql)? != mark
             || crate::scheduler::in_flight(&tx, session, run, live.last_turn).map_err(sql)?
-            || disposition::is_settled(&tx, session).map_err(sql)?
+            || disposition::is_archived(&tx, session).map_err(sql)?
             || crate::worktree::holds(&tx, session).map_err(sql)?
             || crate::removal::holds_session(&tx, session).map_err(sql)?
             || crate::rewind::stepping(&tx, session).map_err(sql)?

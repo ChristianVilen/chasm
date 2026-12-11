@@ -1,6 +1,6 @@
 //! Discarding blank tabs: a session made as a new agent tab
 //! (`PlaceResource::Agent`) that was never sent anything and holds no
-//! draft leaves no trace once its pane is closed or it is settled.
+//! draft leaves no trace once its pane is closed or it is archived.
 //!
 //! Such a session is marked `discardable` when it is made. One made any
 //! other way, by `NewSession` (`chasm agent new`, a resume or fork from
@@ -13,7 +13,7 @@
 //! A discardable session is [untouched](untouched) while it has no run
 //! and no prompt, stands for no other conversation (a resume, fork,
 //! handover or worktree setup), has no name the user gave it, and its
-//! draft has no text but whitespace and no attachment. Closing its pane ([`crate::layout`]), settling it
+//! draft has no text but whitespace and no attachment. Closing its pane ([`crate::layout`]), archiving it
 //! ([`crate::command`]), removing its worktree ([`crate::removal`]) or
 //! `DiscardUntouched`, which the app sends as its window closes, deletes
 //! its rows in the transaction that decides the action, so a `Send` or
@@ -24,7 +24,7 @@
 //! row, before the action's `Ack`.
 //!
 //! On start, [`sweep`] discards the untouched sessions no pane shows and
-//! the untouched settled ones: what a window closed while chasmd was away,
+//! the untouched archived ones: what a window closed while chasmd was away,
 //! or a crash, left.
 
 use std::collections::HashSet;
@@ -141,7 +141,7 @@ pub(crate) fn discard_all(tx: &Connection) -> rusqlite::Result<Vec<SessionId>> {
     discard_picked(tx, |_| Ok(true))
 }
 
-/// Discards the untouched sessions no pane shows, or that are settled.
+/// Discards the untouched sessions no pane shows, or that are archived.
 pub(crate) fn sweep(tx: &Connection) -> rusqlite::Result<Vec<SessionId>> {
     let shown: HashSet<SessionId> = crate::layout::layouts(tx)?
         .iter()
@@ -152,7 +152,7 @@ pub(crate) fn sweep(tx: &Connection) -> rusqlite::Result<Vec<SessionId>> {
         })
         .collect();
     discard_picked(tx, |session| {
-        Ok(!shown.contains(&session) || crate::disposition::is_settled(tx, &session.to_string())?)
+        Ok(!shown.contains(&session) || crate::disposition::is_archived(tx, &session.to_string())?)
     })
 }
 

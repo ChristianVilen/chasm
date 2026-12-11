@@ -191,7 +191,7 @@ fn live_shells(
 fn side_chats(tx: &Connection, agents: &[SessionId]) -> rusqlite::Result<Vec<SessionId>> {
     let mut sides = Vec::new();
     for agent in agents {
-        for side in crate::side_chat::unsettled(tx, *agent)? {
+        for side in crate::side_chat::unarchived(tx, *agent)? {
             sides.push(
                 side.parse()
                     .map_err(|_| rusqlite::Error::InvalidColumnName(side))?,
@@ -418,7 +418,7 @@ pub(super) fn close(
         return Ok(rejected(reason));
     }
     for &agent in &plan.agents {
-        let result = session::settle(env, fx, agent, true)?;
+        let result = session::archive(env, fx, agent, true)?;
         if matches!(result, ActResult::Rejected { .. }) {
             return Ok(result);
         }

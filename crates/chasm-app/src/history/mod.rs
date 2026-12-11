@@ -2134,7 +2134,7 @@ mod tests {
             path: String::new(),
             resume_command: format!("claude --resume s{n}"),
             no_fork: None,
-            settled: None,
+            archived: None,
         }
     }
 

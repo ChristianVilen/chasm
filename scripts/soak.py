@@ -52,7 +52,7 @@ throwaway channel soak-xxxxxx: SESSIONS fake-claude agents across
 WORKTREES linked worktrees, TERMINALS flooded terminals, and workers that
 send prompts (approvals, questions, long, streaming and working turns),
 edit drafts, queue, edit, remove and steer prompts, interrupt, snooze,
-wake, settle and restore. Chaos windows kill -9 chasmd and shims and restart
+wake, archive and restore. Chaos windows kill -9 chasmd and shims and restart
 chasmd and chasm-app; steady windows keep them alive to measure memory and
 file descriptors. Checkpoints quiesce the agents and check: drafts match
 what the soak wrote, every action's receipt is the result it got, every
@@ -73,7 +73,7 @@ rows older than the window to be gone.
 workers and chaos: a worktree created with a post_create hook, removed
 with local changes and restored from its snapshot; `chasm agent send
 --wait` between two agents of its own; a project opened, given a shell
-and an agent, then closed (its agent settled, its shell closed) and
+and an agent, then closed (its agent archived, its shell closed) and
 opened again; config.yaml edits, a broken one among them, that a live
 Workspace subscription must see; and a worktree where a session's
 changes are fetched while its turn runs, a fork is made, and rewinds
@@ -672,11 +672,11 @@ class Soak:
         if live.get("last_turn"):
             s.last_turn = (str(live["last_turn"]["run"]), str(live["last_turn"]["n"]))
         reqs = live.get("open_requests") or []
-        if s.settled:
-            if quiesce or now() - s.settled_at > 30 and rng.random() < 0.5:
+        if s.archived:
+            if quiesce or now() - s.archived_at > 30 and rng.random() < 0.5:
                 aid, res = self.act("restore", s.id)
                 if is_done(res):
-                    s.settled = False
+                    s.archived = False
                     self.count("restored")
             return
         if reqs:
@@ -691,7 +691,7 @@ class Soak:
                          out=(out.stdout if out else "")[-300:], err=(err or "")[-300:])
             # The run moved on, or another resume or chasmd's recovery
             # after a restart has it: refusals the caller retries.
-            benign = ("settled", "moved on", "has not ended", "being resumed already",
+            benign = ("archived", "moved on", "has not ended", "being resumed already",
                       "recovery is running")
             if not ok and not any(b in (err or "") for b in benign):
                 self.anomaly("resume_failed", session=s.id, err=(err or "")[-300:],
@@ -737,10 +737,10 @@ class Soak:
         elif roll < 0.86:
             self.act("wake", s.id)
         elif roll < 0.92 and not self.real:
-            aid, res = self.act("settle", s.id)
+            aid, res = self.act("archive", s.id)
             if is_done(res):
-                s.settled, s.settled_at = True, now()
-                self.count("settled")
+                s.archived, s.archived_at = True, now()
+                self.count("archived")
         elif s.last_turn:
             self.act("mark-seen", s.id, *s.last_turn)
 
@@ -1003,7 +1003,7 @@ class Soak:
         """Starts draft edits on up to `n` idle sessions in threads of
         their own; returns the threads."""
         with self.lock:
-            free = [s for s in self.sessions.values() if not s.busy and not s.settled]
+            free = [s for s in self.sessions.values() if not s.busy and not s.archived]
             picked = self.rng.sample(free, min(n, len(free)))
             for s in picked:
                 s.busy = True
@@ -1181,7 +1181,7 @@ class Soak:
 
     def quiesce(self, timeout=240):
         """Answers requests, interrupts working turns, resumes ended runs
-        and restores settled sessions until every agent is idle with
+        and restores archived sessions until every agent is idle with
         nothing queued."""
         end = now() + timeout
         rng = random.Random(self.opts.seed)
@@ -1193,7 +1193,7 @@ class Soak:
                     pending.append(s.id)
                     continue
                 busy = ("Running" in live.get("turn", {}) or live.get("open_requests")
-                        or s.settled)
+                        or s.archived)
                 if busy:
                     pending.append(s.id)
                     self.step(s, rng, quiesce=True)
@@ -2093,8 +2093,8 @@ class Soak:
 
     def lane_project(self, rng):
         """Open repo-proj as the picker does, start a shell and an agent in
-        it (or restore the agent it settled), then close it as the app's
-        Close project does for what has no tab: settle the agent, close the
+        it (or restore the agent it archived), then close it as the app's
+        Close project does for what has no tab: archive the agent, close the
         shell."""
         lane = self.lane
         proj = lane["repo_proj"]
@@ -2169,13 +2169,13 @@ class Soak:
         if not sid:
             return
         for _ in range(10):
-            aid, res = self.act("settle", sid)
+            aid, res = self.act("archive", sid)
             # Not attached yet after a restart: the app would try again.
             if rejection(res) != "RunUnavailable":
                 break
             time.sleep(2)
         if not is_done(res):
-            self.anomaly("project_settle_failed", session=sid, result=res)
+            self.anomaly("project_archive_failed", session=sid, result=res)
         end = now() + 30
         left = None
         while now() < end:
@@ -2200,8 +2200,8 @@ class Soak:
                         r["Session"]["id"] == sid), None)
         if tid and any("Terminal" in r and r["Terminal"].get("id") == tid for r in rows):
             self.anomaly("project_closed_terminal_listed", terminal=tid)
-        if session is None or "Settled" not in (session.get("disposition") or {}):
-            self.anomaly("project_session_not_settled", session=sid,
+        if session is None or "Archived" not in (session.get("disposition") or {}):
+            self.anomaly("project_session_not_archived", session=sid,
                          disposition=(session or {}).get("disposition"))
         else:
             self.count("project_cycles")
@@ -2312,7 +2312,7 @@ class Soak:
         rewind with files (sometimes undone and made again) while another
         session sends there; a turn that makes the rewind permanent and a
         retention pass that must take its refs; a handoff to Codex whose
-        carrier goes out once; then the sessions settled and the worktree
+        carrier goes out once; then the sessions archived and the worktree
         removed with every checkpoint ref of it. Each file change is
         checked against a manifest the lane took."""
         lane = self.lane
@@ -2922,7 +2922,7 @@ class Soak:
         return out
 
     def rewind_teardown(self, p, cyc):
-        """Stops what the cycle's sessions still run, settles them and
+        """Stops what the cycle's sessions still run, archives them and
         removes the worktree with its branch: no checkpoint ref of theirs
         may be left in the repository. Whether it all went."""
         lane = self.lane
@@ -2935,12 +2935,12 @@ class Soak:
                     self.act("interrupt", sid, str(t["run"]), str(t["n"]))
                     self.wait_turn_done(sid, None, timeout=30, report=False)
                 for _ in range(10):
-                    aid, res = self.act("settle", sid)
+                    aid, res = self.act("archive", sid)
                     if rejection(res) not in ("RunUnavailable", "Busy"):
                         break
                     time.sleep(2)
                 if not is_done(res):
-                    self.anomaly("rw_settle_failed", session=sid, result=res)
+                    self.anomaly("rw_archive_failed", session=sid, result=res)
                     ok = False
             end = now() + 30
             while now() < end:
@@ -3238,8 +3238,8 @@ class Session:
         self.pending = {}
         # The draft after an action with no result is whatever chasmd has.
         self.draft_unknown = False
-        self.settled = False
-        self.settled_at = 0
+        self.archived = False
+        self.archived_at = 0
         self.last_verb = None
         self.last_turn = None
         self.max_run = 0

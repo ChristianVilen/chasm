@@ -686,7 +686,7 @@ fn refusals(shared: &Shared, intent: &Intent, now: &WorktreeInspection, at_ms: i
 }
 
 /// Why an app may be showing the worktree at `path`: the worktree, one of
-/// its sessions (settled ones too) or terminals; or an app that hasn't
+/// its sessions (archived ones too) or terminals; or an app that hasn't
 /// said what it shows, or may be reconnecting.
 fn shown(shared: &Shared, path: &str, now: &WorktreeInspection) -> Option<String> {
     let mut sessions = Vec::new();

@@ -30,8 +30,8 @@ pub enum HeartbeatEnd {
     Expired {},
     /// It woke the session `max_runs` times.
     MaxRuns {},
-    /// Its session was settled or its worktree removed.
-    Settled {},
+    /// Its session was archived or its worktree removed.
+    Archived {},
 }
 
 /// Where the latest wake prompt of a heartbeat is on its way to the agent,
@@ -75,7 +75,7 @@ pub struct Heartbeat {
     pub ended: Option<(HeartbeatEnd, i64)>,
     /// Its latest wake prompt, while that hasn't started a turn. A wake
     /// that is neither here nor in the transcript was dropped: the session
-    /// settled, or the prompt was discarded, before it reached the agent.
+    /// was archived or the prompt discarded before it reached the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wake: Option<WakeState>,
 }

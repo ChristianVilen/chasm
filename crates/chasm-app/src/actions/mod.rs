@@ -6,7 +6,7 @@
 //! [`Prompts`] sent but not yet in the transcript, and the actions in
 //! flight with what they are about, so views can disable what is already
 //! being done. Results come from the hub's [`Acked`] events. It also
-//! holds the sidebar's [`FocusActions`]: snoozes and settles, which wait
+//! holds the sidebar's [`FocusActions`]: snoozes and archives, which wait
 //! for a session's draft to be saved, and their undo.
 
 pub mod draft;
@@ -113,8 +113,8 @@ pub struct Actions {
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
     imports: HashMap<SessionId, Imports>,
-    /// Sessions to settle once their emptied draft is saved.
-    settle_when_saved: HashSet<SessionId>,
+    /// Sessions to archive once their emptied draft is saved.
+    archive_when_saved: HashSet<SessionId>,
 }
 
 /// A session's pastes and drops being read into the attachment store,
@@ -154,7 +154,7 @@ impl Actions {
                 focus: FocusActions::default(),
                 undo_timer: None,
                 imports: HashMap::new(),
-                settle_when_saved: HashSet::new(),
+                archive_when_saved: HashSet::new(),
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -514,8 +514,8 @@ impl Actions {
         &self.focus
     }
 
-    /// Snoozes, wakes, settles or restores the session, `title` naming it
-    /// in a notice. A snooze or settle saves its draft first.
+    /// Snoozes, wakes, archives or restores the session, `title` naming it
+    /// in a notice. A snooze or archive saves its draft first.
     pub fn focus_act(
         &mut self,
         session: SessionId,
@@ -529,7 +529,7 @@ impl Actions {
         cx.notify();
     }
 
-    /// Undoes the snooze or settle the toast offers, while it offers
+    /// Undoes the snooze or archive the toast offers, while it offers
     /// `undo`.
     pub fn undo(&mut self, undo: Undo, cx: &mut Context<Self>) {
         if self.can_act(cx) && self.focus.undo(undo, Instant::now()) {
@@ -771,17 +771,16 @@ impl Actions {
         cx.notify();
     }
 
-    /// Settles `session`, which is blank, once chasmd has its draft empty:
-    /// with a draft still there, settling would archive it instead of
-    /// discarding it. This outlives the chat that asks.
-    pub fn settle_once_saved(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        self.settle_when_saved.insert(session);
-        self.settle_saved(cx);
+    /// Sends `Archive` once chasmd has the empty draft so it discards the
+    /// blank session. This outlives the chat that asks.
+    pub fn archive_once_saved(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.archive_when_saved.insert(session);
+        self.archive_saved(cx);
     }
 
-    fn settle_saved(&mut self, cx: &mut Context<Self>) {
+    fn archive_saved(&mut self, cx: &mut Context<Self>) {
         let saved: Vec<SessionId> = self
-            .settle_when_saved
+            .archive_when_saved
             .iter()
             .copied()
             .filter(|s| {
@@ -791,9 +790,9 @@ impl Actions {
             })
             .collect();
         for session in saved {
-            self.settle_when_saved.remove(&session);
+            self.archive_when_saved.remove(&session);
             self.hub.update(cx, |hub, _| {
-                hub.act(Action::Settle {
+                hub.act(Action::Archive {
                     session,
                     force: false,
                 })
@@ -805,7 +804,7 @@ impl Actions {
     fn poll(&mut self, cx: &mut Context<Self>) {
         let ready = self.connected(cx);
         let now = Instant::now();
-        // A snooze or settle doesn't wait out the save delay.
+        // A snooze or archive doesn't wait out the save delay.
         for session in self.focus.waiting().collect::<Vec<_>>() {
             if let Some(m) = self.drafts.get_mut(&session) {
                 m.flush(now);
@@ -821,7 +820,7 @@ impl Actions {
             self.apply(session, effect, cx);
         }
         self.advance_focus(cx);
-        self.settle_saved(cx);
+        self.archive_saved(cx);
         let next = self.drafts.values().filter_map(DraftMachine::due).min();
         self.timer = next.filter(|_| ready).map(|at| {
             cx.spawn(async move |this, cx| {

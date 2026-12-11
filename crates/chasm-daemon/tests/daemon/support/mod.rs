@@ -321,6 +321,13 @@ impl Env {
             env!("CARGO_BIN_EXE_chasmd"),
         ))
         .env("HOME", self.home.path())
+        // History must index only the test's transcripts. Explicit harness
+        // directories in `vars` still override the temporary home.
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("CHASM_AGY_STORE")
+        .env_remove("PI_CODING_AGENT_DIR")
+        .env_remove("PI_CODING_AGENT_SESSION_DIR")
         .env(chasm_config::CONFIG_ENV, self.config_path())
         .env("CHASM_CHANNEL", self.paths.channel.as_str())
         // No test asks a model for a title unless it says so.

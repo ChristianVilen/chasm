@@ -610,7 +610,7 @@ impl Drop for Launching<'_> {
 }
 
 /// Records run `run` of `session`, which starts in `cwd`, with `record` in
-/// a transaction of its own, unless the session is settled or a removal
+/// a transaction of its own, unless the session is archived or a removal
 /// holds `cwd`.
 fn commit_run(
     db: &mut rusqlite::Connection,
@@ -624,8 +624,8 @@ fn commit_run(
     let tx = db
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| NotStarted::Failed(e.to_string()))?;
-    // Settling it commits first, or sees the run starting and waits.
-    if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
+    // Archiving it commits first, or sees the run starting and waits.
+    if crate::disposition::is_archived(&tx, session).map_err(|e| e.to_string())? {
         return Err(format!("session {session} is archived").into());
     }
     // Nothing starts in a worktree being removed, whatever asked.
@@ -767,7 +767,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join(crate::db::DB_FILE);
         let mut db = crate::db::open(&path).unwrap();
-        // Committed after the settled check has read, a write from another
+        // Committed after the archived check has read, a write from another
         // connection would leave the run a stale snapshot to write from.
         let writer = crate::db::commit_after(&path, Duration::from_millis(300));
         commit_run(&mut db, "s", "1", Path::new("/"), |tx| {

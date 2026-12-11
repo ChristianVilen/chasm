@@ -7,8 +7,8 @@
 //! - the session's transcripts, and what its harness keeps of it alone
 //!   beside them ([`chasm_history::Adapter::deleted`]), move to the Trash,
 //!   so they can be put back;
-//! - the settled chasm sessions that ran it and no other are deleted, with
-//!   their rows, directories and checkpoint refs, so Settled offers
+//! - the archived chasm sessions that ran it and no other are deleted, with
+//!   their rows, directories and checkpoint refs, so Archived offers
 //!   nothing that would resume a conversation that's gone;
 //! - the index forgets it.
 //!
@@ -20,7 +20,7 @@
 //! a restart, finds it again.
 //!
 //! A session that may still be running is refused: one a chasm session
-//! that isn't settled, or hasn't stopped, ran or is about to resume, and
+//! that isn't archived, or hasn't stopped, ran or is about to resume, and
 //! one any of whose files was written to in the last [`QUIET`], which may
 //! be running outside Chasm.
 //!
@@ -54,8 +54,8 @@ pub(crate) const TRASH_ENV: &str = "CHASM_TEST_TRASH";
 pub(crate) struct Plan {
     /// What moves to the Trash.
     pub targets: Vec<PathBuf>,
-    /// The settled chasm sessions deleted with it.
-    pub settled: Vec<SessionId>,
+    /// The archived chasm sessions deleted with it.
+    pub archived: Vec<SessionId>,
     /// Why it can't be deleted now.
     pub refused: Option<String>,
 }
@@ -66,7 +66,7 @@ impl Plan {
             paths: (self.targets.iter())
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            settled: self.settled.len() as u32,
+            archived: self.archived.len() as u32,
             refused: self.refused.clone(),
         }
     }
@@ -75,7 +75,7 @@ impl Plan {
 /// A chasm session tied to the harness's session.
 struct Owner {
     id: String,
-    settled: bool,
+    archived: bool,
     /// Its current run has ended and no stop of it is pending.
     stopped: bool,
     /// It ran the session, rather than only being about to.
@@ -94,7 +94,7 @@ fn owners(db: &Connection, harness: Harness, native_id: &str) -> rusqlite::Resul
     let mut stmt = db.prepare_cached(&format!(
         "SELECT s.session_id, \
            EXISTS (SELECT 1 FROM dispositions d \
-             WHERE d.session_id = s.session_id AND d.kind = 'settled'), \
+             WHERE d.session_id = s.session_id AND d.kind = 'archived'), \
            (s.current_run IS NULL OR EXISTS (SELECT 1 FROM runs r \
              WHERE r.session_id = s.session_id AND r.run_id = s.current_run)) \
            AND NOT EXISTS (SELECT 1 FROM stop_intents i \
@@ -111,7 +111,7 @@ fn owners(db: &Connection, harness: Harness, native_id: &str) -> rusqlite::Resul
     stmt.query_map(params![native_id, harness.as_str()], |r| {
         Ok(Owner {
             id: r.get(0)?,
-            settled: r.get(1)?,
+            archived: r.get(1)?,
             stopped: r.get(2)?,
             ran: r.get(3)?,
             only: r.get(4)?,
@@ -145,7 +145,7 @@ pub(crate) fn plan(
         .chain([hit.last_ms])
         .max()
         .unwrap_or(0);
-    let refused = if owners.iter().any(|o| !o.settled) {
+    let refused = if owners.iter().any(|o| !o.archived) {
         Some("it's open in chasm; archive it first".to_owned())
     } else if owners.iter().any(|o| !o.stopped) {
         Some("its chasm session is still stopping".to_owned())
@@ -157,13 +157,13 @@ pub(crate) fn plan(
     } else {
         None
     };
-    let settled = (owners.iter())
+    let archived = (owners.iter())
         .filter(|o| o.ran && o.only)
         .filter_map(|o| o.id.parse().ok())
         .collect();
     Ok(Some(Plan {
         targets,
-        settled,
+        archived,
         refused,
     }))
 }
@@ -254,15 +254,15 @@ const ROWS: &[&str] = &[
     "turn_checkpoints",
 ];
 
-/// Deletes settled, stopped `session` and every row of it, queueing its
+/// Deletes archived, stopped `session` and every row of it, queueing its
 /// checkpoint refs for deletion; whether it did. One restored or running
 /// again since it was planned is kept.
-/// Whether `session` is settled, its stops have completed and its run's
+/// Whether `session` is archived, its stops have completed and its run's
 /// end is recorded: whether [`purge`] deletes it.
 fn purgeable(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM dispositions d \
-           WHERE d.session_id = ?1 AND d.kind = 'settled') \
+           WHERE d.session_id = ?1 AND d.kind = 'archived') \
          AND NOT EXISTS (SELECT 1 FROM stop_intents i \
            WHERE i.session_id = ?1 AND i.completed_ms IS NULL) \
          AND EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = ?1 \
@@ -385,7 +385,7 @@ fn trash_doomed(index: &mut Index, doomed: Vec<Doomed>) -> Result<(), Rejection>
     }
 }
 
-/// Deletes side chat `session`, settled and stopped, for good, on the
+/// Deletes side chat `session`, archived and stopped, for good, on the
 /// indexer thread between syncs: its rows go in one short transaction,
 /// then what its harness keeps of each agent session it ran that no
 /// other chasm session ran, is to resume or can undo a rewind back to,
@@ -452,14 +452,14 @@ pub(crate) fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, a
         harness,
         native_id,
         paths,
-        settled,
+        archived,
     } = action
     else {
         return;
     };
     let confirmed = HistoryDeletion {
         paths: paths.clone(),
-        settled: *settled,
+        archived: *archived,
         refused: None,
     };
     let rejection = shared.state().rejection();
@@ -529,7 +529,7 @@ fn delete_now(
         return Err(Rejection::CannotDelete { reason });
     }
     let deletion = plan.deletion();
-    if (deletion.paths, deletion.settled) != (confirmed.paths.clone(), confirmed.settled) {
+    if (deletion.paths, deletion.archived) != (confirmed.paths.clone(), confirmed.archived) {
         return Err(Rejection::CannotDelete {
             reason: "what it would delete has changed; look again".into(),
         });
@@ -547,7 +547,7 @@ fn delete_now(
         .map_err(|e| internal(format!("cannot update the history index: {e}")))?;
     let mut purged = Vec::new();
     let mut doomed = Vec::new();
-    for session in plan.settled {
+    for session in plan.archived {
         let id = session.to_string();
         // Found before its rows go: its side chats are deleted with it,
         // as DeleteSideChat would.
@@ -588,17 +588,17 @@ mod tests {
         (dir, db)
     }
 
-    fn session(db: &Connection, id: &str, current_run: Option<&str>, settled: bool) {
+    fn session(db: &Connection, id: &str, current_run: Option<&str>, archived: bool) {
         db.execute(
             "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
              VALUES (?1, 'p', '/w', ?2, 0, 'claude')",
             params![id, current_run],
         )
         .unwrap();
-        if settled {
+        if archived {
             db.execute(
                 "INSERT INTO dispositions (session_id, generation, kind, since_ms, action_id) \
-                 VALUES (?1, 1, 'settled', 0, 'a')",
+                 VALUES (?1, 1, 'archived', 0, 'a')",
                 [id],
             )
             .unwrap();
@@ -625,7 +625,7 @@ mod tests {
             owners(db, Harness::Claude, "native")
                 .unwrap()
                 .into_iter()
-                .map(|o| (o.id, o.settled, o.stopped, o.ran))
+                .map(|o| (o.id, o.archived, o.stopped, o.ran))
                 .collect::<Vec<_>>()
         };
         assert_eq!(owned(&db), [(A.to_owned(), true, true, true)]);
@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn a_purge_deletes_a_settled_session_s_rows_and_queues_its_refs() {
+    fn a_purge_deletes_an_archived_session_s_rows_and_queues_its_refs() {
         let (_dir, db) = db();
         session(&db, A, Some("r1"), true);
         db.execute(
@@ -700,7 +700,7 @@ mod tests {
             refs,
             [("/w".to_owned(), crate::checkpoints::reference(A, "p1"))]
         );
-        // One not settled stays.
+        // One not archived stays.
         assert!(!purge(&db, B).unwrap());
         let left: i64 = db
             .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))

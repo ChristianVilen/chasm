@@ -5,6 +5,7 @@
 mod support;
 
 mod agy;
+mod archive;
 mod attention;
 mod codex;
 mod commands;
@@ -20,7 +21,6 @@ mod projects;
 mod pull_requests;
 mod recovery;
 mod retention;
-mod settle;
 mod side_chat;
 mod slash;
 mod snooze;

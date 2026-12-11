@@ -638,7 +638,7 @@ impl RemoveWorktree {
         cx.notify();
     }
 
-    /// Forgets a failed removal the sheet showed. What was settled and
+    /// Forgets a failed removal the sheet showed. What was archived and
     /// closed stays so; the worktree stays as it is.
     fn forget_failed(&mut self, cx: &mut Context<Self>) {
         if let Stage::Failed(id, _) = self.stage

@@ -10,7 +10,7 @@
 //! the prompt.
 //!
 //! It isn't continued if the user sent anything since the rejection or a
-//! prompt waits, a turn runs or a request is open, the session is settled
+//! prompt waits, a turn runs or a request is open, the session is archived
 //! or snoozed, its run is being stopped, or the reset is more than
 //! [`MAX_LATE`] past, as for a machine that slept through it. Sessions are
 //! continued at most one per [`STAGGER`], so many limits resetting at once

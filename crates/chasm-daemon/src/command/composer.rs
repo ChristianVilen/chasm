@@ -592,7 +592,7 @@ pub(crate) fn queue(tx: &Connection, now: i64, prompt: Prompt<'_>) -> rusqlite::
 }
 
 /// Queues a prompt chasm itself sends to `session`, as `Action::Send`
-/// would queue the user's: refused for a session that is settled or being
+/// would queue the user's: refused for a session that is archived or being
 /// stopped, whose harness can't run, or when the prompt is too long to
 /// write. One sent while the session's run has ended resumes it. The
 /// caller pokes the scheduler once its transaction commits.

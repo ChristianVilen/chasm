@@ -147,7 +147,7 @@ fn resume_from(
         crate::harness::session_launcher(&shared.db(), &shared.settings.config(), session)?;
     // Checked again where the run is recorded; here before the transcript
     // is touched.
-    if crate::disposition::is_settled(&shared.db(), session).map_err(|e| e.to_string())? {
+    if crate::disposition::is_archived(&shared.db(), session).map_err(|e| e.to_string())? {
         return Err(format!("session {session} is archived"));
     }
     let blockers = shared.state().session_blockers(session);

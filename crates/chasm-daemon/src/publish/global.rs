@@ -18,7 +18,7 @@
 //! snapshots and reconnects carry no edges. The actor wakes when a cause
 //! lapses, so a rate limit clears at its reset time.
 //!
-//! A snoozed or settled session's row shows no attention and raises no
+//! A snoozed or archived session's row shows no attention and raises no
 //! edges: what it showed clears when it is set aside, and what comes into
 //! force meanwhile is known, so waking or restoring raises nothing old.
 //! A side chat's row never shows attention, nor raises edges. The actor ends a
@@ -200,7 +200,7 @@ pub enum GlobalMsg {
     /// ([`crate::stop`]).
     Stop(SessionId),
     /// The session's disposition changed other than by an action's `Ack`:
-    /// a removal settled it.
+    /// a removal archived it.
     Disposition(SessionId),
     /// Records the directory run `run` of terminal `terminal` last
     /// reported, if it isn't recorded yet, without waiting out

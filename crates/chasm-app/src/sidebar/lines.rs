@@ -206,23 +206,23 @@ pub(super) fn agent_line(
     let buttons = strip_buttons(row);
     let actions = row.filter(|_| can_act).map(|row| {
         let id = a.id;
-        let on_settle = cx.on_event.clone();
+        let on_archive = cx.on_event.clone();
         // Archive shows only while its menu would offer it.
-        let settle = menu::can_settle(row, (cx.props.menu_ctx)(id)).then(|| {
+        let archive = menu::can_archive(row, (cx.props.menu_ctx)(id)).then(|| {
             row_button(
-                SharedString::from(format!("settle-{id}")),
+                SharedString::from(format!("archive-{id}")),
                 Icon::Check,
                 "Archive",
             )
             .on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                on_settle(SidebarEvent::Act(id, FocusOp::Settle), window, cx)
+                on_archive(SidebarEvent::Act(id, FocusOp::Archive), window, cx)
             })
         });
         peek::quiets(
             row_actions(&group_name, selected, gpui::Rems::ZERO)
                 .child(menu_button(id, cx))
-                .children(settle),
+                .children(archive),
             cx.props.peek,
         )
     });
@@ -744,7 +744,7 @@ fn strip_buttons(row: Option<&AgentRow>) -> usize {
             can_act: true,
             ..Default::default()
         };
-        1 + usize::from(menu::can_settle(row, idle))
+        1 + usize::from(menu::can_archive(row, idle))
     })
 }
 

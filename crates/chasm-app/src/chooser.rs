@@ -313,7 +313,7 @@ struct Entry<'a> {
     /// When Chasm last used it: its latest agent or shell.
     used_ms: Option<i64>,
     history: Option<chasm_protocol::RepoUse>,
-    /// Its agents neither snoozed nor settled, and its live shells.
+    /// Its agents neither snoozed nor archived, and its live shells.
     live: usize,
 }
 
@@ -348,7 +348,7 @@ fn project_use(model: &SidebarModel, group: &sidebar::model::ProjectGroup) -> (O
         .chain(&group.loose)
         .chain(
             model
-                .settled
+                .archived
                 .iter()
                 .filter(|a| a.project.as_ref() == Some(id)),
         )

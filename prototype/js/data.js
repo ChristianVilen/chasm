@@ -273,5 +273,5 @@ if (new URLSearchParams(location.search).has('oneprofile')) {
   delete PROFILES.hobby; PROFILES.work.label = 'Default';
   PROJECTS.forEach(p => { p.profile = 'work'; }); SESSIONS.forEach(s => { delete s.profile; });
 }
-// two agents settled earlier today wait in the sidebar footer's Settled menu
-[['2d40f1b6', 90], ['5aa3e9f4', 250]].forEach(([id, m]) => { SESSIONS.find(s => s.id === id).settled = Date.now() - m * 60e3; });
+// two agents archived earlier today wait in the sidebar footer's Archived menu
+[['2d40f1b6', 90], ['5aa3e9f4', 250]].forEach(([id, m]) => { SESSIONS.find(s => s.id === id).archived = Date.now() - m * 60e3; });

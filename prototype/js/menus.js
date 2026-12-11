@@ -58,7 +58,7 @@ function menuHtml(m) {
         return off ? dis(t, "chasmd isn't available") : nb ? dis(t, `wait for its ${nb} working agent${nb === 1 ? '' : 's'}`) : nt ? dis(t, 'close its terminals first') : `<button class="mrow" data-mact="projMove" data-v="${k}"><span class="t">${t}</span><span class="r">its next agents use ${esc(PROFILES[k].label)}'s accounts</span></button>`; }).join('') : '')
       + '<hr>' + (off ? dis('Close project', "chasmd isn't available") : what ? row('projClose', 'Close project', what) : dis('Close project', 'nothing to close'))
       // a prototype extra: taking the project out of chasm altogether
-      + (nl ? dis('Remove project…', `settle its ${nl} agent${nl === 1 ? '' : 's'} first`) : nt ? dis('Remove project…', 'close its terminals first') : row('projRemove', 'Remove project', 'from chasm, not from disk'));
+      + (nl ? dis('Remove project…', `archive its ${nl} agent${nl === 1 ? '' : 's'} first`) : nt ? dis('Remove project…', 'close its terminals first') : row('projRemove', 'Remove project', 'from chasm, not from disk'));
   }
   if (m.kind === 'proc') {
     // one block per job that isn't an agent's runtime or a bare shell: what it is, its ports, and Stop for the whole job
@@ -82,15 +82,15 @@ function menuHtml(m) {
   }
   if (m.kind === 'hbeats') return hbPopHtml(s);
   if (m.kind === 'subs') { const c = current(); return '<div class="mh">Subagents in this turn</div>' + turnOfIdx(c, S.sub.i).filter(i => c.msgs[i].sub).map(i => `<button class="mrow" data-mact="sub" data-v="${i}"><span class="tic">${mi(MI.cdone, 13)}</span><span class="t">${esc(c.msgs[i].sub.title)}</span><span class="r">${fmtMs(c.msgs[i].ms)}</span></button>`).join(''); }
-  if (m.kind === 'settled') return '<div class="mh">Restore a settled session</div>' + settledList().map(x => `<button class="mrow" data-mact="restore" data-v="${x.id}"><span class="t">${esc(x.title)}</span><span class="r">${fmtAgo((Date.now() - x.settled) / 60e3)}</span></button>`).join('');
+  if (m.kind === 'archived') return '<div class="mh">Restore an archived session</div>' + archivedList().map(x => `<button class="mrow" data-mact="restore" data-v="${x.id}"><span class="t">${esc(x.title)}</span><span class="r">${fmtAgo((Date.now() - x.archived) / 60e3)}</span></button>`).join('');
   return sessionMenu(s, row, dis);
 }
 // An agent's menu: mark its finished turn read or unread, rename, the snoozes, wake while snoozed, stop its
-// process, and settle. With the daemon away, every item waits for it.
+// process, and archive. With the daemon away, every item waits for it.
 function sessionMenu(s, row, dis) {
   const off = S.offline, it = (a, t, r = '', v = '') => off ? dis(t, "chasmd isn't available") : `<button class="mrow" data-mact="${a}"${v ? ` data-v="${v}"` : ''}><span class="t">${t}</span>${r ? `<span class="r">${r}</span>` : ''}</button>`;
   const rt = runtimeJob(s), flagged = rt && rt.runaway, hasProc = !s.off && !s.draft && !!rt;
-  const settleWhy = needsYou(s) && s.state !== 'done' ? 'waiting for you' : busy(s) || s.setup ? 'turn running' : (s.queue || []).length ? 'prompt queued' : null;
+  const archiveWhy = needsYou(s) && s.state !== 'done' ? 'waiting for you' : busy(s) || s.setup ? 'turn running' : (s.queue || []).length ? 'prompt queued' : null;
   const stopWhy = busy(s) || s.state === 'approval' ? 'turn running' : (s.queue || []).length ? 'prompt queued' : blocker(s) ? `${esc(blocker(s).cmd)} is running` : null;
   const stopT = `Stop the agent's process${rt ? ' · frees ' + fmtMem(rt.mb) : ''}`;
   return (!s.snooze && s.done ? it('read', 'Mark as read') + '<hr>' : !s.snooze && s.state === 'idle' && s.msgs.length ? it('unread', 'Mark as unread') + '<hr>' : '')
@@ -99,7 +99,7 @@ function sessionMenu(s, row, dis) {
     + (s.snooze ? it('wake', 'Wake') : '')
     + (!hasProc ? dis('Agent not running', 'starts when you send') : off ? dis(stopT, "chasmd isn't available") : stopWhy ? dis(stopT, stopWhy) : it('stopAgent', stopT))
     + (flagged ? it('quietProc', "Don't flag its process", 'until it restarts', rt.pid + ':' + rt.start) : '')
-    + (off ? dis('Settle', "chasmd isn't available") : settleWhy ? dis('Settle', settleWhy) : it('settle', 'Settle', hasProc ? 'stops it, keeps it' : 'keeps it'))
+    + (off ? dis('Archive', "chasmd isn't available") : archiveWhy ? dis('Archive', archiveWhy) : it('archive', 'Archive', hasProc ? 'stops it, keeps it' : 'keeps it'))
     // a prototype extra: the app keeps removal on the worktree's menu
     + '<hr>' + (wtOf(s).main ? dis('Remove worktree…', 'main') : wtOf(s).deleted ? dis('Remove worktree…', 'already removed') : it('remove', 'Remove worktree…'));
 }
@@ -138,12 +138,12 @@ function menuAct(act, v) {
   if (act === 'effort') return setEffort(s, v);
   if (act === 'modeDef') { S.modeDef[s.harness] = v; return; }
   if (act === 'sub') { S.sub.i = +v; S.subKey = null; return renderMain(); }
-  if (act === 'restore') return restoreSettled(SESSIONS.find(x => x.id === v));
+  if (act === 'restore') return restoreArchived(SESSIONS.find(x => x.id === v));
   if (act === 'snooze') return snooze(s, v);
   if (act === 'wake') { s.snooze = null; return renderList(); }
   if (act === 'rename') return renameSession(s);
   if (act === 'debugInfo') return copyDebugInfo(s);
-  if (act === 'settle') return settle(s);
+  if (act === 'archive') return archive(s);
   if (act === 'openPort') return toast(`Opened http://localhost:${v}`, 'in the default browser');
   if (act === 'copyPort') { navigator.clipboard?.writeText(`http://localhost:${v}`).catch(() => {}); return toast('Copied', `http://localhost:${v}`); }
   if (act === 'copyAddr') { navigator.clipboard?.writeText(`localhost:${v}`).catch(() => {}); return toast('Copied', `localhost:${v}`); }

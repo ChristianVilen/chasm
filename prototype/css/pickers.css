@@ -130,12 +130,12 @@ mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: va
 .newbtn:hover { background: var(--hover); color: var(--text); }
 .newbtn .cn { font: 10.5px var(--mono); color: var(--faint); }
 .sidefoot { gap: 6px; }
-.setbtn { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); display: flex; align-items: center; gap: 7px; font-size: 12px; }
-.setbtn[hidden] { display: none; }
-.setbtn:hover { background: var(--hover); color: var(--text); }
-.setbtn .mi { color: var(--faint); }
-.setbtn:hover .mi { color: var(--text); }
-.setbtn .cn { font: 10.5px var(--mono); color: var(--faint); }
+.archivedbtn { flex: none; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); display: flex; align-items: center; gap: 7px; font-size: 12px; }
+.archivedbtn[hidden] { display: none; }
+.archivedbtn:hover { background: var(--hover); color: var(--text); }
+.archivedbtn .mi { color: var(--faint); }
+.archivedbtn:hover .mi { color: var(--text); }
+.archivedbtn .cn { font: 10.5px var(--mono); color: var(--faint); }
 
 /* ---------- new projects in the launcher (new-project.js) ---------- */
 .prow.npnew .pic { color: var(--accent); }

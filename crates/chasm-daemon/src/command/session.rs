@@ -207,7 +207,7 @@ pub(super) fn decide(
             }
             Err(reason) => rejected(reason),
         },
-        Action::Settle { session, force } => settle(env, fx, *session, *force)?,
+        Action::Archive { session, force } => archive(env, fx, *session, *force)?,
         Action::StopAgent {
             session,
             expected_run,
@@ -245,20 +245,20 @@ pub(super) fn decide(
                 Err(reason) => rejected(reason),
             }
         }
-        Action::UndoSettle { session, settle } => {
+        Action::UndoArchive { session, archive } => {
             let session = session.to_string();
-            if !has_receipt(tx, *settle)? {
+            if !has_receipt(tx, *archive)? {
                 return Ok(rejected(Rejection::NotFound {}));
             }
-            // A later settle's stop doesn't make a stale undo wait.
-            if !disposition::settled_by(tx, &session, *settle)? {
+            // A later archive's stop doesn't make a stale undo wait.
+            if !disposition::archived_by(tx, &session, *archive)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
             restore(tx, fx, &session)?
         }
         Action::Restore { session } => {
             let session = session.to_string();
-            if !disposition::is_settled(tx, &session)? {
+            if !disposition::is_archived(tx, &session)? {
                 return Ok(rejected(Rejection::AlreadyResolved {}));
             }
             restore(tx, fx, &session)?
@@ -281,8 +281,8 @@ pub(super) fn decide(
                 };
                 return Ok(rejected(Rejection::Busy { reason }));
             }
-            if crate::disposition::is_settled(tx, &id)? {
-                return Ok(rejected(Rejection::Settled {}));
+            if crate::disposition::is_archived(tx, &id)? {
+                return Ok(rejected(Rejection::Archived {}));
             }
             // It continues a conversation of its own harness, or one handed
             // over from this one.
@@ -519,8 +519,8 @@ pub(super) fn stop_agent(
 ) -> rusqlite::Result<ActResult> {
     let Env { tx, live, now, .. } = env;
     let session = id.to_string();
-    if disposition::is_settled(tx, &session)? {
-        return Ok(rejected(Rejection::Settled {}));
+    if disposition::is_archived(tx, &session)? {
+        return Ok(rejected(Rejection::Archived {}));
     }
     if crate::rewind::stepping(tx, &session)? || crate::removal::holds_session(tx, &session)? {
         return Ok(rejected(Rejection::WorktreeBusy {}));
@@ -598,8 +598,8 @@ pub(super) fn rewind(
         ..
     } = env;
     let session = id.to_string();
-    if disposition::is_settled(tx, &session)? {
-        return Ok(rejected(Rejection::Settled {}));
+    if disposition::is_archived(tx, &session)? {
+        return Ok(rejected(Rejection::Archived {}));
     }
     if stop::pending(tx, &session)?.is_some() {
         return Ok(rejected(Rejection::StopPending {}));
@@ -666,7 +666,7 @@ pub(super) fn rewind(
             resuming: false,
             ..env
         };
-        match settle(child, fx, agent.session, true)? {
+        match archive(child, fx, agent.session, true)? {
             ActResult::Done { .. } => fx.dispositions.push(agent.session),
             ActResult::Rejected { reason } => eprintln!(
                 "chasmd: rewind {action_id}: cannot archive agent {}: {reason:?}",
@@ -679,7 +679,7 @@ pub(super) fn rewind(
     Ok(done())
 }
 
-/// Where `session` stands for a settle that takes it whatever it does:
+/// Where `session` stands for an archive that takes it whatever it does:
 /// its current run and whether that is running. Its queued prompts are
 /// set aside as stashed drafts, so that none is sent if it is restored.
 fn forced(
@@ -709,9 +709,9 @@ fn forced(
     Ok(Ok((current, running)))
 }
 
-/// Settles `session`, if nothing it does could race its stop: see the
-/// module documentation. With `force` it settles it whatever it does.
-pub(super) fn settle(
+/// Archives `session`, if nothing it does could race its stop: see the
+/// module documentation. With `force` it archives it whatever it does.
+pub(super) fn archive(
     env: Env<'_>,
     fx: &mut Effects,
     id: SessionId,
@@ -721,8 +721,8 @@ pub(super) fn settle(
         tx, action_id, now, ..
     } = env;
     let session = id.to_string();
-    if disposition::is_settled(tx, &session)? {
-        return Ok(rejected(Rejection::Settled {}));
+    if disposition::is_archived(tx, &session)? {
+        return Ok(rejected(Rejection::Archived {}));
     }
     if crate::discard::discard(tx, id)? {
         crate::layout::unbind_agent(tx, id)?;
@@ -745,12 +745,12 @@ pub(super) fn settle(
         Err(reason) => return Ok(rejected(reason)),
     };
     let running = running.then_some(current.as_deref()).flatten();
-    disposition::settle(tx, &session, action_id, now)?;
+    disposition::archive(tx, &session, action_id, now)?;
     fx.schedule = true;
     crate::layout::unbind_agent(tx, id)?;
     // Its side chats go with it, busy or not.
-    let sides = crate::side_chat::settle_with(tx, id, action_id, now)?;
-    fx.dispositions.extend(sides.settled);
+    let sides = crate::side_chat::archive_with(tx, id, action_id, now)?;
+    fx.dispositions.extend(sides.archived);
     fx.stops.extend(sides.stops);
     fx.discarded.extend(sides.discarded);
     if let Some(run) = running {
@@ -762,21 +762,21 @@ pub(super) fn settle(
             Err(e) => return Ok(internal(e)),
         }
     } else if let Some(run) = &current {
-        // Its run ended for a restart that a settled session doesn't
+        // Its run ended for a restart that an archived session doesn't
         // take, and that a later restore mustn't either.
         stop::take_restart(tx, &session, run)?;
     }
     Ok(done())
 }
 
-/// Restores settled `session`, and the side chats settled with it, once
+/// Restores archived `session`, and the side chats archived with it, once
 /// their stops have completed.
 pub(super) fn restore(
     tx: &Connection,
     fx: &mut Effects,
     session: &str,
 ) -> rusqlite::Result<ActResult> {
-    let sides = crate::side_chat::settled_with(tx, session)?;
+    let sides = crate::side_chat::archived_with(tx, session)?;
     for s in sides.iter().map(String::as_str).chain([session]) {
         if stop::pending(tx, s)?.is_some() {
             return Ok(rejected(Rejection::StopPending {}));

@@ -333,15 +333,14 @@ enum Command {
     /// Archive a session: close its pane and stop its run, keeping its
     /// transcript and draft. A blank tab's session that was never sent
     /// anything and holds no draft is discarded instead
-    Settle { session: SessionId },
-    /// Restore the session a settle action settled, if nothing ended it
-    /// since
-    UndoSettle {
+    Archive { session: SessionId },
+    /// Restore a session only if the given archive action still applies
+    UndoArchive {
         session: SessionId,
-        /// The settle's action ID
-        settle: ActionId,
+        /// The archive's action ID
+        archive: ActionId,
     },
-    /// Restore a settled session, in no pane, once its run has stopped
+    /// Restore an archived session, in no pane, once its run has stopped
     Restore { session: SessionId },
     /// Make a session that never ran run another agent: claude, agy, pi or
     /// codex
@@ -656,11 +655,11 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         },
         Command::Wake { session } => Action::Wake { session },
         Command::UndoSnooze { session, snooze } => Action::UndoSnooze { session, snooze },
-        Command::Settle { session } => Action::Settle {
+        Command::Archive { session } => Action::Archive {
             session,
             force: false,
         },
-        Command::UndoSettle { session, settle } => Action::UndoSettle { session, settle },
+        Command::UndoArchive { session, archive } => Action::UndoArchive { session, archive },
         Command::Restore { session } => Action::Restore { session },
         Command::SetHarness { session, harness } => Action::SetHarness { session, harness },
         Command::SetApprovals { session, mode } => Action::SetApprovals {

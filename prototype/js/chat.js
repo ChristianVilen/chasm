@@ -1,5 +1,5 @@
 // ---------- main ----------
-const stText = { running: 'Working', approval: 'Waiting for approval', idle: 'Idle', closed: 'Settled' };
+const stText = { running: 'Working', approval: 'Waiting for approval', idle: 'Idle', closed: 'Archived' };
 // 16-unit stroke icons used by the main area and the overlays
 const mi = (d, sz = 14, cls = '') => `<svg class="mi ${cls}" viewBox="0 0 16 16" width="${sz}" height="${sz}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const MI = {

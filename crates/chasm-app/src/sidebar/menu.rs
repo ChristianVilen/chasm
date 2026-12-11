@@ -1,8 +1,8 @@
-//! The sidebar's menus: snooze, wake and settle on an agent's line,
-//! restore in the list of settled sessions, open in an editor or Finder on
+//! The sidebar's menus: snooze, wake and archive on an agent's line,
+//! restore in the list of archived sessions, open in an editor or Finder on
 //! a worktree, a project's on its heading, the agents waiting in other
 //! projects in focus mode, and the toast that undoes the last snooze or
-//! settle.
+//! archive.
 //!
 //! Items chasmd would refuse are disabled, with the reason where it fits;
 //! chasmd still decides, and its refusals show as a notice.
@@ -54,7 +54,7 @@ pub enum Pick {
     NewAgent(ProjectId),
     /// Opens a shell in the project's main worktree.
     NewShell(ProjectId),
-    /// Settles and closes what the project has live; see
+    /// Archives and closes what the project has live; see
     /// [`super::close`].
     CloseProject(ProjectId),
     /// Stops listing a project that has no live work.
@@ -98,8 +98,8 @@ pub enum OpenIn {
 pub enum MenuTarget {
     /// An agent's line or snoozed row.
     Session(SessionId),
-    /// The settled sessions.
-    Settled,
+    /// The archived sessions.
+    Archived,
     /// The agents of a folded project that need the user.
     NeedsYou(ProjectId),
     /// A worktree's card or the header of an agent in it.
@@ -129,7 +129,7 @@ pub enum MenuTarget {
 pub struct MenuCtx {
     /// chasmd takes actions now.
     pub can_act: bool,
-    /// A snooze, settle or the like is on its way for it.
+    /// A snooze, archive or the like is on its way for it.
     pub pending: bool,
     /// The composer's prompt is on its way.
     pub sending: bool,
@@ -148,14 +148,15 @@ impl MenuCtx {
     }
 }
 
-/// Whether `row` can be settled now, as its menu would offer it.
-pub fn can_settle(row: &AgentRow, cx: MenuCtx) -> bool {
-    settle_why(row, cx).is_none()
+/// Whether `row` can be archived now, as its menu would offer it.
+pub fn can_archive(row: &AgentRow, cx: MenuCtx) -> bool {
+    archive_why(row, cx).is_none()
 }
 
-/// Why `row` can't be settled now, as its menu says.
-pub fn settle_why(row: &AgentRow, cx: MenuCtx) -> Option<&'static str> {
-    cx.unavailable().or_else(|| settle_blocker(row, cx.sending))
+/// Why `row` can't be archived now, as its menu says.
+pub fn archive_why(row: &AgentRow, cx: MenuCtx) -> Option<&'static str> {
+    cx.unavailable()
+        .or_else(|| archive_blocker(row, cx.sending))
 }
 
 /// What marking `row` read or unread does now, as its menu offers it:
@@ -230,8 +231,8 @@ pub fn presets<Tz: TimeZone>(now: &DateTime<Tz>) -> Vec<Preset> {
     out
 }
 
-/// Why chasmd would refuse to settle the session now.
-pub fn settle_blocker(row: &AgentRow, sending: bool) -> Option<&'static str> {
+/// Why chasmd would refuse to archive the session now.
+pub fn archive_blocker(row: &AgentRow, sending: bool) -> Option<&'static str> {
     if row.open_request.is_some() || row.status == (SessionStatus::Blocked {}) {
         Some("waiting for you")
     } else if row.status == (SessionStatus::Working {}) {
@@ -305,7 +306,7 @@ pub struct AgentProcess {
 }
 
 /// An agent's menu: mark its finished turn read or unread, rename,
-/// snoozes, wake while snoozed, stop its process, and settle.
+/// snoozes, wake while snoozed, stop its process, and archive.
 pub fn session_menu<Tz: TimeZone>(
     row: &AgentRow,
     cx: MenuCtx,
@@ -388,7 +389,7 @@ pub fn session_menu<Tz: TimeZone>(
             Some(why) => disabled("Don't flag its process", Some(why.into()), pick),
         });
     }
-    match settle_why(row, cx) {
+    match archive_why(row, cx) {
         None => items.push(item(
             "Archive",
             // It leaves the list, restorable from the archived sessions;
@@ -397,12 +398,12 @@ pub fn session_menu<Tz: TimeZone>(
                 true => "stops the agent, hides the session".into(),
                 false => "hides the session".into(),
             }),
-            Some(Pick::Act(id, FocusOp::Settle)),
+            Some(Pick::Act(id, FocusOp::Archive)),
         )),
         Some(why) => items.push(disabled(
             "Archive",
             Some(why.into()),
-            Pick::Act(id, FocusOp::Settle),
+            Pick::Act(id, FocusOp::Archive),
         )),
     }
     items
@@ -427,8 +428,8 @@ fn label(rows: &[&AgentRow], row: &AgentRow) -> String {
     }
 }
 
-/// The settled sessions, to restore one, the latest settled first.
-pub fn settled_menu(
+/// The archived sessions, to restore one, the latest archived first.
+pub fn archived_menu(
     rows: &[&AgentRow],
     cx: impl Fn(SessionId) -> MenuCtx,
     now_ms: i64,
@@ -441,7 +442,7 @@ pub fn settled_menu(
             .unavailable()
             .or_else(|| row.stop.as_ref().map(|s| stop_tag(s).0));
         let since = match row.disposition {
-            Some(Disposition::Settled { since_ms }) => Some(super::ago(since_ms, now_ms)),
+            Some(Disposition::Archived { since_ms }) => Some(super::ago(since_ms, now_ms)),
             _ => None,
         };
         match why {
@@ -999,7 +1000,7 @@ pub fn overlay(
     .into_any_element()
 }
 
-/// The bar that undoes the last snooze or settle, at the foot of the
+/// The bar that undoes the last snooze or archive, at the foot of the
 /// sidebar's list.
 pub fn toast(
     offer: &UndoOffer,
@@ -1442,27 +1443,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn settle_is_disabled_while_chasmd_would_refuse_it() {
-        let settle = |row: &AgentRow, cx: MenuCtx| {
+    fn archive_is_disabled_while_chasmd_would_refuse_it() {
+        let archive = |row: &AgentRow, cx: MenuCtx| {
             shown(&session_menu(row, cx, &AgentProcess::default(), &now()))
                 .last()
                 .unwrap()
                 .clone()
         };
         assert_eq!(
-            settle(&row(SessionStatus::Idle {}), ctx()),
+            archive(&row(SessionStatus::Idle {}), ctx()),
             "Archive (stops the agent, hides the session)"
         );
         assert_eq!(
-            settle(&row(crate::sidebar::model::ended_status()), ctx()),
+            archive(&row(crate::sidebar::model::ended_status()), ctx()),
             "Archive (hides the session)"
         );
         assert_eq!(
-            settle(&row(SessionStatus::Working {}), ctx()),
+            archive(&row(SessionStatus::Working {}), ctx()),
             "-Archive (turn running)"
         );
         assert_eq!(
-            settle(&row(SessionStatus::Blocked {}), ctx()),
+            archive(&row(SessionStatus::Blocked {}), ctx()),
             "-Archive (waiting for you)"
         );
         let asks = AgentRow {
@@ -1470,19 +1471,19 @@ pub(crate) mod tests {
             open_request_ids: Vec::new(),
             ..row(SessionStatus::Idle {})
         };
-        assert_eq!(settle(&asks, ctx()), "-Archive (waiting for you)");
+        assert_eq!(archive(&asks, ctx()), "-Archive (waiting for you)");
         let queued = AgentRow {
             queued: 1,
             background: None,
             ..row(SessionStatus::Idle {})
         };
-        assert_eq!(settle(&queued, ctx()), "-Archive (prompt queued)");
+        assert_eq!(archive(&queued, ctx()), "-Archive (prompt queued)");
         let sending = MenuCtx {
             sending: true,
             ..ctx()
         };
         assert_eq!(
-            settle(&row(SessionStatus::Idle {}), sending),
+            archive(&row(SessionStatus::Idle {}), sending),
             "-Archive (prompt queued)"
         );
         // A saved draft doesn't keep it.
@@ -1491,13 +1492,13 @@ pub(crate) mod tests {
             ..row(SessionStatus::Idle {})
         };
         assert_eq!(
-            settle(&draft, ctx()),
+            archive(&draft, ctx()),
             "Archive (stops the agent, hides the session)"
         );
     }
 
     #[test]
-    fn snoozes_stay_while_settle_is_busy_and_wake_shows_when_snoozed() {
+    fn snoozes_stay_while_archive_is_busy_and_wake_shows_when_snoozed() {
         let working = row(SessionStatus::Working {});
         let items = shown(&session_menu(
             &working,
@@ -1582,11 +1583,11 @@ pub(crate) mod tests {
             ..row(SessionStatus::Idle {})
         };
         assert!(neither(&failed));
-        let settled = AgentRow {
-            disposition: Some(Disposition::Settled { since_ms: 0 }),
+        let archived = AgentRow {
+            disposition: Some(Disposition::Archived { since_ms: 0 }),
             ..finished.clone()
         };
-        assert!(neither(&settled));
+        assert!(neither(&archived));
     }
 
     #[test]
@@ -1674,10 +1675,10 @@ pub(crate) mod tests {
 
     #[test]
     fn restore_waits_for_the_stop() {
-        let settled = |title: &str, stop| AgentRow {
+        let archived = |title: &str, stop| AgentRow {
             title: title.into(),
             titled: true,
-            disposition: Some(Disposition::Settled { since_ms: 0 }),
+            disposition: Some(Disposition::Archived { since_ms: 0 }),
             stop,
             ..row(crate::sidebar::model::ended_status())
         };
@@ -1689,9 +1690,9 @@ pub(crate) mod tests {
             })
         };
         let rows = [
-            settled("a", None),
-            settled("b", stop(StopState::Stopping {})),
-            settled(
+            archived("a", None),
+            archived("b", stop(StopState::Stopping {})),
+            archived(
                 "c",
                 stop(StopState::Failed {
                     detail: "still running".into(),
@@ -1699,7 +1700,7 @@ pub(crate) mod tests {
             ),
         ];
         let refs: Vec<_> = rows.iter().collect();
-        let items = settled_menu(&refs, |_| ctx(), 5 * 60_000);
+        let items = archived_menu(&refs, |_| ctx(), 5 * 60_000);
         assert_eq!(
             shown(&items),
             ["a (5m)", "-b (stopping…)", "-c (stop failed)"]
@@ -1714,10 +1715,10 @@ pub(crate) mod tests {
             id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T00{n}").parse().unwrap(),
             cwd: format!("/src/acme-{n}"),
             harness,
-            ..settled("a", None)
+            ..archived("a", None)
         };
         let (a, b) = (twin(2, Harness::Claude), twin(3, Harness::Codex));
-        let items = settled_menu(&[&a, &b], |_| ctx(), 5 * 60_000);
+        let items = archived_menu(&[&a, &b], |_| ctx(), 5 * 60_000);
         assert_eq!(
             shown(&items),
             ["a · Claude · acme-2 (5m)", "a · Codex · acme-3 (5m)"]

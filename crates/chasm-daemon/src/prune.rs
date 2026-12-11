@@ -57,7 +57,7 @@
 //!
 //! Transcripts (the runs' files) and rows bounded by the number of
 //! sessions, terminals and projects are kept: sessions are deleted only by
-//! discarding or deleting them, and a settled one can be restored. Among
+//! discarding or deleting them, and an archived one can be restored. Among
 //! them is each session's prompt history ([`crate::prompts`]), which the
 //! composer recalls after the prompts' own rows are gone.
 

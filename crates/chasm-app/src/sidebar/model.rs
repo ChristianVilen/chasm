@@ -32,10 +32,10 @@ pub struct SidebarModel {
     /// Terminals running a configured popup's command, which the sidebar
     /// doesn't list.
     pub command_popups: Vec<ShellRow>,
-    /// Settled sessions, oldest first: not grouped, as the sidebar lists
+    /// Archived sessions, oldest first: not grouped, as the sidebar lists
     /// none of them.
-    pub settled: Vec<AgentRow>,
-    /// Side chats, settled or not, oldest first: the sidebar lists none,
+    pub archived: Vec<AgentRow>,
+    /// Side chats, archived or not, oldest first: the sidebar lists none,
     /// as they show only beside their parents.
     pub side_chats: Vec<AgentRow>,
     pub daemon: Option<DaemonPhase>,
@@ -246,9 +246,9 @@ pub fn ended_status() -> SessionStatus {
 }
 
 /// Whether the session has an agent to show: every one the user hasn't
-/// settled, with a process or not.
+/// archived, with a process or not.
 pub fn is_live(s: &SessionSummary) -> bool {
-    !matches!(s.disposition, Some(Disposition::Settled { .. }))
+    !matches!(s.disposition, Some(Disposition::Archived { .. }))
 }
 
 impl AgentRow {
@@ -305,8 +305,8 @@ impl AgentRow {
         matches!(self.disposition, Some(Disposition::Snoozed { .. }))
     }
 
-    pub fn settled(&self) -> bool {
-        matches!(self.disposition, Some(Disposition::Settled { .. }))
+    pub fn archived(&self) -> bool {
+        matches!(self.disposition, Some(Disposition::Archived { .. }))
     }
 }
 
@@ -402,7 +402,7 @@ impl SidebarModel {
         }
         sessions.sort_by_key(|s| (s.created_ms, s.id));
         let mut other = Vec::new();
-        let mut settled = Vec::new();
+        let mut archived = Vec::new();
         let mut side_chats = Vec::new();
         for s in sessions {
             let mut row = AgentRow::new(s);
@@ -412,7 +412,7 @@ impl SidebarModel {
                 } else if is_live(s) {
                     other.push(row);
                 } else {
-                    settled.push(row);
+                    archived.push(row);
                 }
                 continue;
             };
@@ -427,7 +427,7 @@ impl SidebarModel {
             });
             match worktree {
                 _ if s.side_chat_of.is_some() => side_chats.push(row),
-                _ if !is_live(s) => settled.push(row),
+                _ if !is_live(s) => archived.push(row),
                 Some(w) => w.agents.push(row),
                 None => project.loose.push(row),
             }
@@ -483,7 +483,7 @@ impl SidebarModel {
             other_shells,
             popups,
             command_popups,
-            settled,
+            archived,
             side_chats,
             daemon,
             harnesses,
@@ -579,7 +579,7 @@ impl SidebarModel {
                 .filter(|p| !ours(p))
                 .map(|p| p.id.clone())
                 .collect(),
-            sessions: (self.agents().chain(&self.settled).chain(&self.side_chats))
+            sessions: (self.agents().chain(&self.archived).chain(&self.side_chats))
                 .filter(|a| !mine(a))
                 .map(|a| a.id)
                 .collect(),
@@ -604,7 +604,7 @@ impl SidebarModel {
             popups: shells(&self.popups),
             command_popups: shells(&self.command_popups),
             other_shells: self.other_shells.clone(),
-            settled: self.settled.iter().filter(mine).cloned().collect(),
+            archived: self.archived.iter().filter(mine).cloned().collect(),
             side_chats: self.side_chats.iter().filter(mine).cloned().collect(),
             daemon: self.daemon.clone(),
             harnesses: self
@@ -654,7 +654,7 @@ impl SidebarModel {
     }
 
     /// Profile `id`'s agents that wait on the user, as the Dock counts
-    /// them, and its agents not settled.
+    /// them, and its agents not archived.
     pub fn counts(&self, id: &str) -> (usize, usize) {
         let agents = || self.agents().filter(|a| a.profile == id);
         let needs = agents()
@@ -671,14 +671,14 @@ impl SidebarModel {
             .chain(&self.other)
     }
 
-    /// A session's row, listed, settled or a side chat.
+    /// A session's row, listed, archived or a side chat.
     pub fn agent(&self, id: SessionId) -> Option<&AgentRow> {
-        (self.agents().chain(&self.settled).chain(&self.side_chats)).find(|a| a.id == id)
+        (self.agents().chain(&self.archived).chain(&self.side_chats)).find(|a| a.id == id)
     }
 
-    /// The side chats of `parent` not settled, oldest first.
+    /// The side chats of `parent` not archived, oldest first.
     pub fn side_chats_of(&self, parent: SessionId) -> impl Iterator<Item = &AgentRow> {
-        (self.side_chats.iter()).filter(move |a| a.side_chat_of == Some(parent) && !a.settled())
+        (self.side_chats.iter()).filter(move |a| a.side_chat_of == Some(parent) && !a.archived())
     }
 
     /// Where an agent works, as its pane's header names it: its project's
@@ -1269,7 +1269,7 @@ pub(crate) mod tests {
             session(6, "/private/tmp/alpha", Some("p1"), ended_status()),
             match session(8, "/private/tmp/alpha", Some("p1"), ended_status()) {
                 Row::Session(s) => Row::Session(SessionSummary {
-                    disposition: Some(Disposition::Settled { since_ms: 1 }),
+                    disposition: Some(Disposition::Archived { since_ms: 1 }),
                     ..s
                 }),
                 _ => unreachable!(),
@@ -1305,10 +1305,10 @@ pub(crate) mod tests {
         assert_eq!(titles(&model.projects[1].worktrees[0].agents), [id(7)]);
         assert_eq!(titles(&model.other), [id(5)]);
         assert_eq!(model.daemon, Some(DaemonPhase::Ready {}));
-        // Settled sessions aren't listed, but a pane may still show one.
+        // Archived sessions aren't listed, but a pane may still show one.
         assert_eq!(model.agents().count(), 7);
         assert!(model.agents().all(|a| a.id != id(8)));
-        assert!(model.agent(id(8)).unwrap().settled());
+        assert!(model.agent(id(8)).unwrap().archived());
     }
 
     #[test]
@@ -1383,11 +1383,11 @@ pub(crate) mod tests {
 
     #[test]
     fn side_chats_are_listed_nowhere_but_are_found() {
-        let side_chat = |n: u8, cwd: &str, project: Option<&str>, settled: bool| {
+        let side_chat = |n: u8, cwd: &str, project: Option<&str>, archived: bool| {
             let mut row = session(n, cwd, project, SessionStatus::Working {});
             if let Row::Session(s) = &mut row {
                 s.side_chat_of = Some(id(1));
-                s.disposition = settled.then_some(Disposition::Settled { since_ms: 0 });
+                s.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
             }
             row
         };
@@ -1400,16 +1400,20 @@ pub(crate) mod tests {
             side_chat(4, "/a", Some("p1"), true),
         ];
         let model = SidebarModel::build(&rows);
-        let listed: Vec<_> = model.agents().chain(&model.settled).map(|a| a.id).collect();
+        let listed: Vec<_> = model
+            .agents()
+            .chain(&model.archived)
+            .map(|a| a.id)
+            .collect();
         assert_eq!(listed, [id(1)], "only the parent is listed");
         for scoped in [&model, &model.scoped("")] {
             let found = scoped.agent(id(2)).expect("a side chat is found");
             assert_eq!(found.side_chat_of, Some(id(1)));
             assert_eq!(found.title, SIDE_CHAT);
             assert!(scoped.agent(id(3)).is_some());
-            assert!(scoped.agent(id(4)).is_some(), "settled too");
+            assert!(scoped.agent(id(4)).is_some(), "archived too");
             let open: Vec<_> = scoped.side_chats_of(id(1)).map(|a| a.id).collect();
-            assert_eq!(open, [id(2), id(3)], "the parent's, settled aside");
+            assert_eq!(open, [id(2), id(3)], "the parent's, archived aside");
             assert!(scoped.side_chats_of(id(2)).next().is_none());
         }
     }

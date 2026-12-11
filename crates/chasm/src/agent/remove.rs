@@ -24,7 +24,7 @@ pub struct RemoveOpts {
 }
 
 /// Removes `worktree` as the app's remove sheet does: by chasmd's
-/// inspection and its token, with chasmd settling the agents and closing
+/// inspection and its token, with chasmd archiving the agents and closing
 /// the terminals there first. Stops, printing what it found, where the
 /// sheet would wait for the user: when work exists only there or
 /// something runs there, unless `yes`; when processes chasm didn't start

@@ -787,7 +787,7 @@ pub(crate) mod tests {
         };
         let focused = state(Some("/acme-login"));
         assert_eq!(focused.pr.map(|p| p.number), Some(482));
-        // An agent without a process is live until settled.
+        // An agent without a process is live until archived.
         assert_eq!(focused.live, Some(3));
         assert_eq!(state(Some("/acme")).pr, None);
         assert_eq!(state(None).pr, None);

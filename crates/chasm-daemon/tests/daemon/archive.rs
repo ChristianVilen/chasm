@@ -1,4 +1,4 @@
-//! Settling a real fake-claude agent that shares its tab with a shell: the
+//! Archiving a real fake-claude agent that shares its tab with a shell: the
 //! refusals while it is busy, its pane removed and the shell's kept, its
 //! run and background task stopped across a chasmd restart, and its restore
 //! by ID with its draft, in no pane and with nothing started.
@@ -177,7 +177,7 @@ fn terminal_attached(live: &Live, terminal: TerminalId) -> Option<i32> {
 }
 
 #[test]
-fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
+fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
     let dir = tempfile::tempdir().unwrap();
     let go = dir.path().join("go");
     let mut live = live(&go);
@@ -251,7 +251,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     let shell_pid = shell_pid.unwrap();
 
     // Not while a request is open, nor while its turn runs.
-    let settle = |s| Action::Settle {
+    let archive = |s| Action::Archive {
         session: s,
         force: false,
     };
@@ -262,7 +262,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             .is_some_and(|s| s.open_request.is_some())
     });
     assert_eq!(
-        rejection(app.act(settle(id))),
+        rejection(app.act(archive(id))),
         Rejection::Busy {
             reason: BusyReason::Request {}
         }
@@ -279,7 +279,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             .is_some_and(|s| s.open_request.is_none())
     });
     assert_eq!(
-        rejection(app.act(settle(id))),
+        rejection(app.act(archive(id))),
         Rejection::Busy {
             reason: BusyReason::Turn {}
         }
@@ -290,7 +290,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             .is_some_and(|s| s.status == chasm_protocol::SessionStatus::Idle {})
     });
 
-    // A saved draft doesn't keep it from settling.
+    // A saved draft doesn't keep it from archiving.
     let set_draft = chasm_client::new_action_id();
     done(app.act_as(
         set_draft,
@@ -301,10 +301,10 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             base_rev: DraftRev(0),
         },
     ));
-    let settle_id = chasm_client::new_action_id();
-    let settled = app.act_as(settle_id, settle(id));
-    done(settled.clone());
-    // Before its Ack: its pane gone, the shell's kept, and its row settled
+    let archive_id = chasm_client::new_action_id();
+    let archived = app.act_as(archive_id, archive(id));
+    done(archived.clone());
+    // Before its Ack: its pane gone, the shell's kept, and its row archived
     // and stopping, with no attention.
     let l = layout(&app, workspace, &worktree);
     assert_eq!(l.find(&agent), None);
@@ -312,17 +312,17 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
         l.find(&Binding::Terminal { terminal: shell }),
         Some((window, shell_pane))
     );
-    let shown = row(&mut app, index, id, "settled");
+    let shown = row(&mut app, index, id, "archived");
     assert!(
-        matches!(shown.disposition, Some(Disposition::Settled { .. })),
+        matches!(shown.disposition, Some(Disposition::Archived { .. })),
         "{shown:?}"
     );
     assert!(shown.stop.is_some(), "{shown:?}");
     assert!(shown.effective_attention.is_none());
-    // The same action is the same settle; another is refused, and so are
+    // The same action is the same archive; another is refused, and so are
     // prompts, snoozes, panes and an early restore.
-    assert_eq!(app.act_as(settle_id, settle(id)), settled);
-    assert_eq!(rejection(app.act(settle(id))), Rejection::Settled {});
+    assert_eq!(app.act_as(archive_id, archive(id)), archived);
+    assert_eq!(rejection(app.act(archive(id))), Rejection::Archived {});
     assert_eq!(
         rejection(app.act(Action::Send {
             attachments: Vec::new(),
@@ -332,7 +332,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             consumes_draft_rev: None,
             from: None,
         })),
-        Rejection::Settled {}
+        Rejection::Archived {}
     );
     assert_eq!(
         rejection(app.act(Action::Layout(L::OpenAgent {
@@ -342,7 +342,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
             },
             session: id,
         }))),
-        Rejection::Settled {}
+        Rejection::Archived {}
     );
     let restore_id = chasm_client::new_action_id();
     let restore = Action::Restore { session: id };
@@ -371,7 +371,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     live.start();
     wait_until("the stop to complete", || completed(&live));
     for pid in pids {
-        assert!(!alive(pid), "{pid} of the settled run is left");
+        assert!(!alive(pid), "{pid} of the archived run is left");
     }
     assert_eq!(terminal_attached(&live, shell), Some(shell_pid));
     assert!(alive(shell_pid));
@@ -380,22 +380,22 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
     app.wait("the stop gone from the row", |app| {
         app.summary(index, id).is_some_and(|s| s.stop.is_none())
     });
-    let shown = row(&mut app, index, id, "settled after the restart");
+    let shown = row(&mut app, index, id, "archived after the restart");
     assert!(matches!(
         shown.disposition,
-        Some(Disposition::Settled { .. })
+        Some(Disposition::Archived { .. })
     ));
 
     // An undo naming another action is stale; the restore retried under
     // its ID now goes through.
-    let stale = Action::UndoSettle {
+    let stale = Action::UndoArchive {
         session: id,
-        settle: set_draft,
+        archive: set_draft,
     };
     assert_eq!(rejection(app.act(stale)), Rejection::AlreadyResolved {});
-    let unknown = Action::UndoSettle {
+    let unknown = Action::UndoArchive {
         session: id,
-        settle: ActionId(ulid::Ulid::generate()),
+        archive: ActionId(ulid::Ulid::generate()),
     };
     assert_eq!(rejection(app.act(unknown)), Rejection::NotFound {});
     done(app.act_as(restore_id, restore));
@@ -410,35 +410,35 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
         assert_eq!(current_run(&live, &session), run);
         std::thread::sleep(Duration::from_millis(50));
     }
-    // The settle's own undo is stale now too.
-    let undo = Action::UndoSettle {
+    // The archive's own undo is stale now too.
+    let undo = Action::UndoArchive {
         session: id,
-        settle: settle_id,
+        archive: archive_id,
     };
     assert_eq!(
         rejection(app.act(undo.clone())),
         Rejection::AlreadyResolved {}
     );
 
-    // Settled again with no run to stop, only the newer settle's undo
+    // Archived again with no run to stop, only the newer archive's undo
     // undoes it.
     let again = ActionId(ulid::Ulid::generate());
     done(app.act_as(
         again,
-        Action::Settle {
+        Action::Archive {
             session: id,
             force: false,
         },
     ));
-    let shown = row(&mut app, index, id, "settled again");
+    let shown = row(&mut app, index, id, "archived again");
     assert!(matches!(
         shown.disposition,
-        Some(Disposition::Settled { .. })
+        Some(Disposition::Archived { .. })
     ));
     assert_eq!(rejection(app.act(undo)), Rejection::AlreadyResolved {});
-    done(app.act(Action::UndoSettle {
+    done(app.act(Action::UndoArchive {
         session: id,
-        settle: again,
+        archive: again,
     }));
     let shown = row(&mut app, index, id, "undone");
     assert_eq!(shown.disposition, None);
@@ -447,7 +447,7 @@ fn a_settled_agent_leaves_its_split_stops_and_is_restored_by_id() {
 }
 
 #[test]
-fn a_forced_settle_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_prompt() {
+fn a_forced_archive_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let go = dir.path().join("go");
     let live = live(&go);
@@ -505,7 +505,7 @@ fn a_forced_settle_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_prom
 
     // Refused as it is; taken when forced.
     assert_eq!(
-        rejection(app.act(Action::Settle {
+        rejection(app.act(Action::Archive {
             session: id,
             force: false
         })),
@@ -513,13 +513,13 @@ fn a_forced_settle_takes_an_agent_waiting_on_a_request_and_keeps_its_queued_prom
             reason: BusyReason::Request {}
         }
     );
-    done(app.act(Action::Settle {
+    done(app.act(Action::Archive {
         session: id,
         force: true,
     }));
-    let shown = row(&mut app, index, id, "settled");
+    let shown = row(&mut app, index, id, "archived");
     assert!(
-        matches!(shown.disposition, Some(Disposition::Settled { .. })),
+        matches!(shown.disposition, Some(Disposition::Archived { .. })),
         "{shown:?}"
     );
     assert!(shown.stop.is_some(), "{shown:?}");

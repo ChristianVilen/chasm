@@ -1,5 +1,5 @@
 //! Closing a project, which takes it out of the sidebar: its agents are
-//! settled whatever they are doing, and its tabs and shells close.
+//! archived whatever they are doing, and its tabs and shells close.
 
 use std::collections::HashSet;
 
@@ -130,7 +130,7 @@ impl Closing {
         this
     }
 
-    /// What it settles and closes, briefly.
+    /// What it archives and closes, briefly.
     pub fn summary(&self) -> Option<String> {
         let count = |n: usize, one: &str| match n {
             0 => None,
@@ -331,7 +331,7 @@ mod tests {
             selection: None,
         };
         let p = ProjectId("p".into());
-        let agents: Vec<_> = (model.agents().chain(&model.settled))
+        let agents: Vec<_> = (model.agents().chain(&model.archived))
             .filter(|a| a.project.as_ref() == Some(&p))
             .collect();
         let closing = Closing::plan(&model, Some(&view), &p, &agents);

@@ -1981,7 +1981,7 @@ fn steps(
                 }
             }
             if let Err(e) =
-                crate::removal::settle_and_close(shared, op.id, &plan.path, stop, ctx.on_line)
+                crate::removal::archive_and_close(shared, op.id, &plan.path, stop, ctx.on_line)
             {
                 return Outcome::Failed {
                     step: 0,

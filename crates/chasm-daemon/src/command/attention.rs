@@ -162,8 +162,8 @@ pub(super) fn decide(
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
         }
         Action::Snooze { session, until } => {
-            if disposition::is_settled(tx, &session.to_string())? {
-                return Ok(rejected(Rejection::Settled {}));
+            if disposition::is_archived(tx, &session.to_string())? {
+                return Ok(rejected(Rejection::Archived {}));
             }
             if matches!(until, SnoozeUntil::Deadline { at_ms } if *at_ms <= now) {
                 return Ok(rejected(Rejection::Expired {}));

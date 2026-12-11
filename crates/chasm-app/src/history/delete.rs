@@ -145,7 +145,7 @@ impl DeleteHistory {
             harness: self.hit.harness,
             native_id: self.hit.native_id.clone(),
             paths: deletion.paths.clone(),
-            settled: deletion.settled,
+            archived: deletion.archived,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.stage = Stage::Deleting(id);
@@ -207,16 +207,16 @@ impl DeleteHistory {
                     block(Icon::File, "Moves to the Trash".into(), style::wait(), rows)
                         .into_any_element()
                 });
-                if deletion.settled > 0 {
+                if deletion.archived > 0 {
                     c = c.child(
                         div()
-                            .debug_selector(|| "delete-history-settled".into())
+                            .debug_selector(|| "delete-history-archived".into())
                             .child(note(
                                 &format!(
                                     "Also deletes the {} that ran it, with its \
                                      conversation in Chasm.",
                                     plural(
-                                        deletion.settled as usize,
+                                        deletion.archived as usize,
                                         "archived Chasm session",
                                         "archived Chasm sessions"
                                     )

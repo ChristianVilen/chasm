@@ -1,11 +1,11 @@
 //! How `chasm agent` names sessions.
 //!
-//! An agent that isn't settled and whose directory is in a registered
+//! An agent that isn't archived and whose directory is in a registered
 //! worktree is addressed by that worktree's directory name, its handle:
 //! `agent-cli` names the worktree's only such agent, and `agent-cli/1`,
 //! `agent-cli/2` its agents in creation order when it has several. A
 //! handle two projects share takes the project's name first,
-//! `chasm:agent-cli`. Every session, settled or not, is also named by its
+//! `chasm:agent-cli`. Every session, archived or not, is also named by its
 //! ID or a prefix of it that no other session's ID starts with. Nothing
 //! is guessed: an address that names no session or several is an error
 //! listing the candidates.
@@ -37,8 +37,8 @@ impl Agent {
         self.summary.id
     }
 
-    pub fn settled(&self) -> bool {
-        matches!(self.summary.disposition, Some(Disposition::Settled { .. }))
+    pub fn archived(&self) -> bool {
+        matches!(self.summary.disposition, Some(Disposition::Archived { .. }))
     }
 
     /// The worktree's directory name, which addresses it.
@@ -131,7 +131,7 @@ impl Agents {
         let addresses = addresses(&agents, &projects);
         let handles: HashSet<_> = agents
             .iter()
-            .filter(|a| !a.settled())
+            .filter(|a| !a.archived())
             .filter_map(Agent::handle)
             .collect();
         let mut ids: Vec<_> = agents.iter().map(|agent| agent.id().to_string()).collect();
@@ -179,7 +179,7 @@ impl Agents {
         match matches.as_slice() {
             [one] => Ok(one),
             [] => {
-                let live: Vec<&Agent> = self.agents.iter().filter(|a| !a.settled()).collect();
+                let live: Vec<&Agent> = self.agents.iter().filter(|a| !a.archived()).collect();
                 Err(self.unresolved(input, false, &live))
             }
             many => Err(self.unresolved(input, true, many)),
@@ -236,7 +236,7 @@ impl Agents {
         }
     }
 
-    /// The agents, not settled, that `input` names as a handle: every
+    /// The agents, not archived, that `input` names as a handle: every
     /// agent of the worktree unless it picks one by number.
     fn by_address(&self, input: &str) -> Vec<&Agent> {
         let (project, rest) = match input.split_once(':') {
@@ -251,7 +251,7 @@ impl Agents {
             None => (rest, None),
         };
         let mut groups: BTreeMap<(ProjectId, String), Vec<&Agent>> = BTreeMap::new();
-        for agent in self.agents.iter().filter(|a| !a.settled()) {
+        for agent in self.agents.iter().filter(|a| !a.archived()) {
             let Some(worktree) = &agent.summary.worktree else {
                 continue;
             };
@@ -334,7 +334,7 @@ impl Agents {
     }
 }
 
-/// The handle address of each agent that has one: not settled, in a
+/// The handle address of each agent that has one: not archived, in a
 /// worktree, and in the only worktree of its project with that handle.
 fn addresses(
     agents: &[Agent],
@@ -342,7 +342,7 @@ fn addresses(
 ) -> HashMap<SessionId, String> {
     // Each worktree's agents, in creation order (`agents` is sorted).
     let mut groups: BTreeMap<(ProjectId, String), Vec<&Agent>> = BTreeMap::new();
-    for agent in agents.iter().filter(|a| !a.settled()) {
+    for agent in agents.iter().filter(|a| !a.archived()) {
         if let Some(w) = &agent.summary.worktree {
             groups
                 .entry((w.project.clone(), w.path.clone()))
@@ -493,8 +493,8 @@ mod tests {
     const E: &str = "01JEB8V000000000000000000E";
 
     fn agents() -> Agents {
-        let settled = SessionSummary {
-            disposition: Some(Disposition::Settled { since_ms: 9 }),
+        let archived = SessionSummary {
+            disposition: Some(Disposition::Archived { since_ms: 9 }),
             ..session(E, "p1", "/code/chasm__worktrees/agent-cli", 0)
         };
         let rows = vec![
@@ -513,7 +513,7 @@ mod tests {
             Row::Session(session(A, "p1", "/code/chasm__worktrees/agent-cli", 1)),
             Row::Session(session(C, "p1", "/code/chasm__worktrees/fix", 3)),
             Row::Session(session(D, "p2", "/code/aven__worktrees/fix", 4)),
-            Row::Session(settled),
+            Row::Session(archived),
         ];
         Agents::of(&rows)
     }
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(address(&agents, B), "agent-cli/2");
         assert_eq!(address(&agents, C), "chasm:fix");
         assert_eq!(address(&agents, D), "aven:fix");
-        // Settled: by ID prefix only.
+        // Archived: by ID prefix only.
         assert_eq!(address(&agents, E), "01JEB8V0");
     }
 
@@ -552,7 +552,7 @@ mod tests {
         assert_eq!(resolved(&agents, "aven:fix"), D);
         assert_eq!(resolved(&agents, A), A);
         assert_eq!(resolved(&agents, "01jeb7"), D);
-        // A settled session, by its ID.
+        // An archived session, by its ID.
         assert_eq!(resolved(&agents, "01JEB8V"), E);
         // An only agent goes by its bare handle.
         let one = Agents::of(&[
@@ -583,7 +583,7 @@ mod tests {
         assert!(agents.resolve("01JEB6R2").unwrap_err().ambiguous);
         let unknown = agents.resolve("nope").unwrap_err();
         assert!(!unknown.ambiguous);
-        // The live agents, not the settled one.
+        // The live agents, not the archived one.
         assert_eq!(unknown.candidates.len(), 4);
         assert!(unknown.to_string().contains("agent-cli/1"));
         // Too short to be taken as an ID prefix.

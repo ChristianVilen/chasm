@@ -469,7 +469,7 @@ pub fn rejection(reason: &Rejection) -> String {
         Rejection::HarnessUnavailable { harness, reason } => {
             format!("chasm can't run {}: {reason}", harness.as_str())
         }
-        Rejection::Settled {} => "the agent is archived; `chasm agent restore` it first".to_owned(),
+        Rejection::Archived {} => "the agent is archived; `chasm agent restore` it first".to_owned(),
         Rejection::Busy { reason } => match reason {
             BusyReason::Turn {} => "the agent is working; --force interrupts it".to_owned(),
             BusyReason::Request {} => "the agent waits on a request".to_owned(),
@@ -665,7 +665,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
         }
         Command::Archive { agent, force } => {
             let agent = ctx.resolve(&agent)?;
-            settle(&mut ctx, &agent, force)?;
+            archive(&mut ctx, &agent, force)?;
             println!("archived {}", agent.address);
         }
         Command::Handoff {
@@ -696,7 +696,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 println!("handed {} over to {}", agent.address, new.address);
             }
             if and_archive {
-                settle(&mut ctx, &agent, false).with_context(|| {
+                archive(&mut ctx, &agent, false).with_context(|| {
                     format!(
                         "handed over to {}, but archiving {}",
                         new.address, agent.address
@@ -1083,13 +1083,13 @@ fn answers(questions: &[chasm_model::Question], choices: &[String]) -> Result<Ve
     Ok(out)
 }
 
-fn settle(ctx: &mut Ctx<'_>, agent: &Agent, force: bool) -> Result<()> {
+fn archive(ctx: &mut Ctx<'_>, agent: &Agent, force: bool) -> Result<()> {
     if force {
         interrupt_and_settle(ctx, agent)?;
     }
     let deadline = Instant::now() + SETTLE_WAIT;
     loop {
-        match ctx.chasmd.act(Action::Settle {
+        match ctx.chasmd.act(Action::Archive {
             session: agent.id(),
             force: false,
         })? {
@@ -1366,7 +1366,7 @@ fn resume(ctx: &mut Ctx<'_>, reference: &str) -> Result<()> {
         return crate::history::resume(ctx, harness, native_id);
     }
     let agent = ctx.resolve(reference)?;
-    if agent.settled() {
+    if agent.archived() {
         restore(ctx, &agent)?;
     }
     let live = ctx.live(agent.id())?;

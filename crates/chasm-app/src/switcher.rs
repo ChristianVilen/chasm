@@ -30,7 +30,7 @@ pub struct Entry {
     pub roots: Vec<String>,
     /// Its agents waiting on the user.
     pub needs: usize,
-    /// Its agents not settled.
+    /// Its agents not archived.
     pub live: usize,
     /// What its row's tooltip says.
     pub tip: String,

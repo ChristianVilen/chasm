@@ -1,6 +1,6 @@
 // ---------- panes and terminals ----------
 // Terminals and the pane layout belong to the worktree, not the session: a shell is defined by its directory, agents
-// in the same worktree work on the same files, and the shell is still wanted after a session is settled.
+// in the same worktree work on the same files, and the shell is still wanted after a session is archived.
 // A layout is a binary tree. A leaf is the chat ({ k: 'chat' }) or a terminal ({ k: 'term', id }); a split is
 // { k: 'split', dir, ratio, a, b }. dir names the flex axis: 'row' puts a and b side by side, 'col' stacks them.
 // ratio is a's share of the split.
@@ -54,7 +54,7 @@ function paneMount(p) {
 }
 // Every live agent in a worktree has a place in its windows: a window of its own, its chat the first pane, unless it
 // was started in a split. The session in view gets one even if it is a past transcript. A new agent's window goes at the end, so window numbers never shift. An agent
-// that is settled loses its chat pane; terminals split beside it stay, as a shell window.
+// that is archived loses its chat pane; terminals split beside it stay, as a shell window.
 function fitChat(w) {
   const W = winsOf(w), cur = current();
   const want = stable(SESSIONS.filter(x => x.wt === w.id && (live(x) || x === cur) && (!x.hidden || x === cur)));
@@ -255,7 +255,7 @@ function dropWin(w, i) {
   const agents = chatLeaves(L.root).map(n => SESSIONS.find(x => x.id === n.sid));
   if (agents.length && agents.every(unsent)) { leavesOf(L.root).forEach(id => delete TERMS[id]); return agents.forEach(closeDraft); }
   // a window is a view: its terminals end, its agents keep running and keep their sidebar line, and opening one of
-  // them gives it a window again. Settling an agent is separate.
+  // them gives it a window again. Archiving an agent is separate.
   agents.filter(unsent).forEach(x => { SESSIONS = SESSIONS.filter(y => y !== x); delete S.drafts[x.id]; });
   agents.filter(x => !unsent(x)).forEach(x => { x.hidden = true; });
   if (agents.some(x => !unsent(x))) toast('Window closed', `${agents.filter(x => !unsent(x)).map(x => `“${x.title}”`).join(', ')} keeps running; select it in the sidebar to open it again`);

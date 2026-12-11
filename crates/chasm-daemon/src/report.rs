@@ -540,7 +540,7 @@ fn send_one(
                 )
                 .map_err(sql)?;
                 if let Err(reason) = &queued {
-                    // Settled, stopping or unable to run: the report is
+                    // Archived, stopping or unable to run: the report is
                     // dropped, as the user's prompt would be refused.
                     eprintln!("chasmd: session {session}: not reported to {to}: {reason:?}");
                 }

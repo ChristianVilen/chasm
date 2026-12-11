@@ -5,7 +5,7 @@
 //! a snapshot. A session's edges coalesce for [`COALESCE`]; then its
 //! current `Index` row decides. The row's effective cause must be one of
 //! the burst's own, so a raised cause masked behind an older one never
-//! posts the older one; the session must be neither snoozed nor settled,
+//! posts the older one; the session must be neither snoozed nor archived,
 //! and its agent not visible. Each cause is taken once per process.
 
 use std::collections::{HashMap, HashSet};
@@ -146,7 +146,7 @@ pub fn body(reason: &AttentionReason) -> &'static str {
 }
 
 /// The Dock's count: sessions that need the user, neither snoozed nor
-/// settled.
+/// archived.
 pub fn badge_count<'a>(rows: impl IntoIterator<Item = &'a Row>) -> usize {
     rows.into_iter()
         .filter(|row| {
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn snoozed_settled_and_vanished_sessions_get_no_banner() {
+    fn snoozed_archived_and_vanished_sessions_get_no_banner() {
         let t0 = Instant::now();
         let snoozed = {
             let Row::Session(mut s) = row(id(1), Some(("a", approval()))) else {
@@ -359,14 +359,14 @@ mod tests {
             });
             Row::Session(s)
         };
-        let settled = {
+        let archived = {
             let Row::Session(mut s) = row(id(2), Some(("b", approval()))) else {
                 unreachable!()
             };
-            s.disposition = Some(Disposition::Settled { since_ms: 0 });
+            s.disposition = Some(Disposition::Archived { since_ms: 0 });
             Row::Session(s)
         };
-        let rows = rows([snoozed, settled]);
+        let rows = rows([snoozed, archived]);
         let mut policy = Policy::default();
         for (session, cause) in [(id(1), "a"), (id(2), "b"), (id(3), "c")] {
             policy.edge(&raised(session, cause), t0);
@@ -402,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn the_badge_counts_unsnoozed_unsettled_sessions_that_need_you() {
+    fn the_badge_counts_unsnoozed_unarchived_sessions_that_need_you() {
         let snoozed = {
             let Row::Session(mut s) = row(id(3), Some(("c", approval()))) else {
                 unreachable!()

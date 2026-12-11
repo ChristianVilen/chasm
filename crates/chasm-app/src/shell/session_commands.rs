@@ -24,10 +24,10 @@ impl Shell {
         }
     }
 
-    /// The shown session's row, while it isn't settled.
+    /// The shown session's row, while it isn't archived.
     fn live_agent(&self) -> Result<&AgentRow, &'static str> {
         self.shown_agent().and_then(|r| {
-            (!r.settled())
+            (!r.archived())
                 .then_some(r)
                 .ok_or("The session is archived.")
         })
@@ -53,16 +53,16 @@ impl Shell {
         match cmd {
             Cmd::ArchiveSession => {
                 let row = match self.shown_agent() {
-                    Ok(row) if row.settled() => {
+                    Ok(row) if row.archived() => {
                         return why(Err("The session is archived already."));
                     }
                     Ok(row) => row,
                     Err(e) => return why(Err(e)),
                 };
                 let ctx = self.menu_ctx(row.id, cx);
-                menu::settle_why(row, ctx).map(|w| format!("The session can't be archived: {w}."))
+                menu::archive_why(row, ctx).map(|w| format!("The session can't be archived: {w}."))
             }
-            Cmd::RestoreSession => (self.focus_model(cx).settled.is_empty())
+            Cmd::RestoreSession => (self.focus_model(cx).archived.is_empty())
                 .then(|| "No session is archived.".to_owned()),
             Cmd::SnoozeSession => why(self.live_agent().map(drop)),
             Cmd::WakeSession => match self.live_agent() {
@@ -166,7 +166,7 @@ impl Shell {
             }
         };
         match cmd {
-            Cmd::ArchiveSession => act(self, FocusOp::Settle, cx),
+            Cmd::ArchiveSession => act(self, FocusOp::Archive, cx),
             Cmd::WakeSession => act(self, FocusOp::Wake, cx),
             Cmd::ToggleRead => {
                 if let Some(op) = self.shown_agent().ok().and_then(menu::read_op) {
@@ -179,7 +179,7 @@ impl Shell {
                     act(self, FocusOp::StopAgent(run), cx);
                 }
             }
-            Cmd::RestoreSession => self.open_menu_here(MenuTarget::Settled, window, cx),
+            Cmd::RestoreSession => self.open_menu_here(MenuTarget::Archived, window, cx),
             Cmd::SnoozeSession => {
                 if let Ok(session) = session {
                     self.open_menu_here(MenuTarget::Session(session), window, cx);

@@ -45,7 +45,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
         .agents
         .agents
         .iter()
-        .filter(|a| archived || !a.settled())
+        .filter(|a| archived || !a.archived())
         .filter(|a| project.is_none() || a.project == project)
         .filter(|a| here.is_none() || a.summary.worktree == here)
         .filter(|a| parent.is_none() || a.summary.parent == parent)
@@ -56,7 +56,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, filter: Filter, json: bool) -> Result<()> {
         digest::State::Failed => 1,
         digest::State::Working => 2,
         digest::State::Idle => 3,
-        digest::State::Settled => 4,
+        digest::State::Archived => 4,
     };
     shown.sort_by(|a, b| {
         (a.project.is_none(), &a.project, rank(a), &a.address).cmp(&(

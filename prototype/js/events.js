@@ -1,6 +1,6 @@
 // ---------- events ----------
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-settle],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
+  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
   if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'subMenu' || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
   if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
@@ -8,7 +8,7 @@ document.addEventListener('click', e => {
   if (d.mact) return menuAct(d.mact, d.v);
   if (d.needs) return openMenu('needs', d.needs, t);
   if (d.snz) { e.stopPropagation(); return openMenu('row', d.snz, t); }
-  if (d.settle) return settle(SESSIONS.find(x => x.id === d.settle));
+  if (d.archive) return archive(SESSIONS.find(x => x.id === d.archive));
   if (d.wake) { SESSIONS.find(x => x.id === d.wake).snooze = null; return renderList(); }
   if (d.dclose) return closeDraft(SESSIONS.find(x => x.id === d.dclose));
   if (d.sub) { hidePeek(); S.sub = { sid: current().id, i: +d.sub }; S.subKey = null; return renderMain(); }
@@ -49,7 +49,7 @@ document.addEventListener('click', e => {
     profmenu: () => S.profMenu ? (S.profMenu = false, renderChrome()) : openProfMenu(),
     pick: openPicker, adhoc: () => newAgent(), restart, simMenu: () => openMenu('sim', null, $('status').querySelector('[data-act=simMenu]')),
     termhere: () => openTerm(wtOf(s)),
-    newwin: () => openMenu('new', null, t), settledMenu: () => openMenu('settled', null, t), connRetry,
+    newwin: () => openMenu('new', null, t), archivedMenu: () => openMenu('archived', null, t), connRetry,
     emptyShell: () => openTerm(curWt()), emptyAgent: () => newAgent(), popup: popShell,
     allow: () => decide(true), deny: () => decide(false),
     allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd.split(' ').slice(0, 2).join(' ')])]; decide(true); },

@@ -310,7 +310,7 @@ pub(crate) fn send_raw(
         if stopped {
             return Err(format!("run {run} of session {session} is being stopped"));
         }
-        if crate::disposition::is_settled(&db, session).map_err(|e| e.to_string())? {
+        if crate::disposition::is_archived(&db, session).map_err(|e| e.to_string())? {
             return Err(format!("session {session} is archived"));
         }
         outbox::enqueue(&db, &intent_id, session, &run, "raw", &payload, now_ms()).map_err(

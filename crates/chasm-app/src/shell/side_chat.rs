@@ -12,7 +12,7 @@ use crate::actions::Busy;
 const REMEMBERED: usize = 32;
 
 /// The side chats whose panes the user closed, the last closed last, each
-/// with its parent. One reopened, deleted or settled since may still be
+/// with its parent. One reopened, deleted or archived since may still be
 /// here: [`Shell::reopenable`] decides.
 #[derive(Default)]
 pub(super) struct ClosedSideChats(Vec<(SessionId, SessionId)>);
@@ -52,9 +52,9 @@ impl Shell {
     }
 
     /// Whether `session` is a side chat that can be shown again: kept,
-    /// not settled, and in no pane of any worktree.
+    /// not archived, and in no pane of any worktree.
     fn reopenable(&self, session: SessionId, cx: &App) -> bool {
-        let kept = self.side_chat_row(session).is_some_and(|a| !a.settled());
+        let kept = self.side_chat_row(session).is_some_and(|a| !a.archived());
         kept && !self.placed(session, cx)
     }
 
@@ -294,8 +294,8 @@ mod tests {
     }
 
     /// The Index: agent 0 in `/w/0`, with side chats 1 and 2, `open`'s
-    /// status `status`, and `closed` settled if `settled`.
-    fn index(status: SessionStatus, settled: bool) -> Vec<Row> {
+    /// status `status`, and `closed` archived if `archived`.
+    fn index(status: SessionStatus, archived: bool) -> Vec<Row> {
         let mut listed = rows(1, 0);
         let mut chats = Vec::new();
         for row in &mut listed {
@@ -308,7 +308,7 @@ mod tests {
                 closed.id = id(CLOSED);
                 closed.status = SessionStatus::Idle {};
                 closed.created_ms += 1;
-                closed.disposition = settled.then_some(Disposition::Settled { since_ms: 0 });
+                closed.disposition = archived.then_some(Disposition::Archived { since_ms: 0 });
                 chats.push(Row::Session(closed));
             }
         }
@@ -615,7 +615,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn reopen_shows_the_side_chat_closed_last_until_it_is_settled(cx: &mut TestAppContext) {
+    fn reopen_shows_the_side_chat_closed_last_until_it_is_archived(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 2);
         let open: SessionId = id(OPEN);
         assert!(
@@ -650,21 +650,21 @@ mod tests {
         let sent = last_acted(cx, reopen).map(|(_, a)| a);
         assert_eq!(sent, Some(Action::ReopenSideChat { session: open }));
 
-        // Settled since, it is skipped for the kept one.
-        let settle = |ids: &[SessionId]| {
+        // Archived since, it is skipped for the kept one.
+        let archive = |ids: &[SessionId]| {
             let mut rows = index(SessionStatus::Idle {}, false);
             for row in &mut rows {
                 if let Row::Session(s) = row
                     && ids.contains(&s.id)
                 {
-                    s.disposition = Some(Disposition::Settled { since_ms: 0 });
+                    s.disposition = Some(Disposition::Archived { since_ms: 0 });
                 }
             }
             rows
         };
-        serve(cx, 2, settle(&[open]), layout(3, false, 1));
+        serve(cx, 2, archive(&[open]), layout(3, false, 1));
         assert_eq!(reopening(&shell, cx), Some(closed));
-        serve(cx, 3, settle(&[open, closed]), layout(4, false, 1));
+        serve(cx, 3, archive(&[open, closed]), layout(4, false, 1));
         assert_eq!(reopening(&shell, cx), None);
         let blocked = shell.read_with(cx, |shell, cx| {
             shell.blocked(prefix::Cmd::ReopenSideChat, cx)

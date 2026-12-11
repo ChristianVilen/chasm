@@ -74,7 +74,7 @@ function keptOf(w) {
 }
 const stopsOf = w => {
   const na = SESSIONS.filter(s => s.wt === w.id && live(s) && !s.draft).length, nt = termsOf(w).length;
-  return [na ? `settles ${plural(na, 'agent')}` : '', nt ? `closes ${plural(nt, 'terminal')}` : ''].filter(Boolean).join(', ');
+  return [na ? `archives ${plural(na, 'agent')}` : '', nt ? `closes ${plural(nt, 'terminal')}` : ''].filter(Boolean).join(', ');
 };
 // a worktree's group in the sheet: its reason, Held, or Other worktrees; null when it isn't listed at all
 function groupOf(w) {
@@ -133,7 +133,7 @@ function clStart() {
 }
 function clSteps(w, br) {
   const st = ['Checking nothing changed'], na = SESSIONS.filter(s => s.wt === w.id && live(s) && !s.draft).length;
-  if (na || termsOf(w).length) st.push(na ? `Settling ${plural(na, 'agent')}` : 'Closing terminals');
+  if (na || termsOf(w).length) st.push(na ? `Archiving ${plural(na, 'agent')}` : 'Closing terminals');
   st.push('Running pre_remove', 'Saving a snapshot', 'Deleting the checkout');
   if (br) st.push('Deleting the branch');
   return st;

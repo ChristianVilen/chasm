@@ -121,7 +121,7 @@ pub enum SendMode {
 }
 
 /// What a [`Action::RemoveWorktree`] may remove, checked again under the
-/// removal's fence before anything is settled, and on a retry.
+/// removal's fence before anything is archived, and on a retry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemovalPolicy {
     /// The user reviewed it alone: what they saw is what goes, and
@@ -454,7 +454,7 @@ pub enum Action {
     /// [`InspectWorktree`](crate::FetchReq::InspectWorktree) shown to the
     /// user. While it runs, nothing new starts in the worktree: actions
     /// that would start or wake an agent or terminal there are rejected as
-    /// [`Rejection::WorktreeBusy`]. It settles the worktree's agents, even
+    /// [`Rejection::WorktreeBusy`]. It archives the worktree's agents, even
     /// mid-turn, and closes its terminals, and waits for their processes
     /// to end; then it snapshots what removing it would lose, runs
     /// `pre_remove`, and removes the checkout and, with `delete_branch`,
@@ -463,7 +463,7 @@ pub enum Action {
     /// allows. A change since the inspection (a new agent, terminal or
     /// process, an agent that got busy, a file), or a hold `policy`
     /// refuses, is rejected as [`Rejection::WorktreeChanged`] before
-    /// anything is settled. Done with [`Created::Removed`].
+    /// anything is archived. Done with [`Created::Removed`].
     RemoveWorktree {
         worktree: WorktreeRef,
         token: String,
@@ -695,34 +695,34 @@ pub enum Action {
     /// started. It leaves the Focus list, its attention and counts, and
     /// takes no prompts, until it is restored; its transcript, draft and
     /// seen mark stay. Rejected as `Busy` while a turn runs, a request is
-    /// open or a prompt is queued or on its way, and as `Settled` if it is
-    /// settled already. A blank tab's session that was never sent anything
+    /// open or a prompt is queued or on its way, and as `Archived` if it is
+    /// archived already. A blank tab's session that was never sent anything
     /// and holds no draft goes instead, as closing its pane makes it go:
     /// the result is [`Created::Discarded`].
     ///
     /// With `force` it is neither refused for a running turn, an open
     /// request or a queued prompt: the turn and request are abandoned, the
     /// run is stopped, and each queued prompt is kept as a stashed draft.
-    Settle {
+    Archive {
         session: SessionId,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         force: bool,
     },
-    /// Restores the session the `Settle` action `settle` settled, if it is
-    /// still settled by it: rejected as `AlreadyResolved` once a restore or
-    /// a later settle ended it. Otherwise as [`Self::Restore`].
-    UndoSettle {
+    /// Restores the session only if `archive` still names its current
+    /// `Archive` action. Rejected as `AlreadyResolved` after a restore or
+    /// a later archive. Otherwise as [`Self::Restore`].
+    UndoArchive {
         session: SessionId,
-        settle: ActionId,
+        archive: ActionId,
     },
     /// Discards blank agents that were never sent anything and hold no
     /// draft, with their panes. A snooze keeps the agent. The app sends
     /// this as its window closes.
     DiscardUntouched {},
-    /// Restores a settled session, in no pane, once its run has stopped:
+    /// Restores an archived session, in no pane, once its run has stopped:
     /// until then rejected as `StopPending`. Nothing is started or sent
     /// again; its draft is as it was. Rejected as `AlreadyResolved` for a
-    /// session that isn't settled.
+    /// session that isn't archived.
     Restore { session: SessionId },
     /// Names the session `title`, which then stands over every other
     /// title it has, its agent's included. Whitespace runs collapse to one
@@ -797,7 +797,7 @@ pub enum Action {
     /// left as it is, running or not. Rejected as `Unsupported` for a
     /// harness without [`side_chats`](chasm_model::HarnessCaps::side_chats)
     /// and for a `session` that is itself a side chat; rejected too while
-    /// `session` is settled or stepping through a rewind, or its directory
+    /// `session` is archived or stepping through a rewind, or its directory
     /// is gone.
     StartSideChat {
         session: SessionId,
@@ -852,8 +852,8 @@ pub enum Action {
     },
     /// Deletes a past session from History: moves its transcripts, and
     /// what its harness keeps of it beside them, to the Trash, deletes the
-    /// settled chasm sessions that ran it, and drops it from the history
-    /// index. `paths` and `settled` are the [`HistoryDeletion`] it was
+    /// archived chasm sessions that ran it, and drops it from the history
+    /// index. `paths` and `archived` are the [`HistoryDeletion`] it was
     /// confirmed on; rejected as `CannotDelete` if deleting would now do
     /// something else, or while it may still be running, in chasm or
     /// outside it. Done if the history no longer holds it.
@@ -865,7 +865,7 @@ pub enum Action {
         #[serde(default)]
         paths: Vec<String>,
         #[serde(default)]
-        settled: u32,
+        archived: u32,
     },
 }
 
@@ -979,7 +979,7 @@ pub enum Created {
         pane: PaneId,
         resource: Placed,
     },
-    /// A `Settle`'s session went instead: a blank tab's, never sent
+    /// An `Archive`'s session went instead: a blank tab's, never sent
     /// anything and with no draft. There is nothing to undo.
     Discarded {},
 }
@@ -1016,8 +1016,8 @@ pub enum Rejection {
     PayloadMismatch {},
     /// The target doesn't exist.
     NotFound {},
-    /// The request was answered, the snooze or settle an undo names
-    /// already ended, the session a restore names isn't settled, or the
+    /// The request was answered, the snooze or archive an undo names
+    /// already ended, the session a restore names isn't archived, or the
     /// run of a worktree operation an action names ended or was followed
     /// by another.
     AlreadyResolved {},
@@ -1152,10 +1152,10 @@ pub enum Rejection {
     /// The worktree operation is running, so it can't be retried,
     /// continued or dismissed, or another operation holds the worktree.
     WorktreeBusy {},
-    /// The session is settled: it takes no prompts, snooze or pane until
+    /// The session is archived: it takes no prompts, snooze or pane until
     /// it is restored.
-    Settled {},
-    /// The session can't be settled, or its process stopped, now: `reason`
+    Archived {},
+    /// The session can't be archived, or its process stopped, now: `reason`
     /// is what it is busy with.
     Busy {
         reason: BusyReason,
@@ -1170,7 +1170,7 @@ pub enum Rejection {
     },
 }
 
-/// What keeps a session from being settled.
+/// What keeps a session from being archived.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BusyReason {
     /// A turn is running.
@@ -1236,7 +1236,7 @@ pub enum WorktreeStage {
     Interrupted,
     /// Inspecting the worktree again failed.
     Check,
-    /// Settling the worktree's agents and closing its terminals failed, or
+    /// Archiving the worktree's agents and closing its terminals failed, or
     /// they didn't end in time.
     Settle,
     Snapshot,

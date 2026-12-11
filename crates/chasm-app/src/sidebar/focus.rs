@@ -8,13 +8,13 @@
 //! lines and their numbers stay put while agents work.
 //!
 //! A project is listed while it has live work, a line: an agent neither
-//! snoozed nor settled, a shell or a tab of terminals; and while the user
+//! snoozed nor archived, a shell or a tab of terminals; and while the user
 //! keeps it ([`Presentation::order`]), with live work or without. Kept
 //! projects come in the user's order, then the others in the order their
 //! live work began, so one that becomes live goes last.
 //!
-//! A snoozed agent leaves its card for the channel's Snoozed group, and a
-//! settled one leaves the list, kept apart to be restored. A
+//! A snoozed agent leaves its card for the channel's Snoozed group, and an
+//! archived one leaves the list, kept apart to be restored. A
 //! project's quiet worktrees, with no tab and no line, come after the
 //! others, past the first [`QUIET_SHOWN`] behind a disclosure. A folded
 //! project keeps its cards, for its summary, but shows none.
@@ -92,8 +92,8 @@ pub struct FocusModel<'a> {
     pub snoozed: Vec<&'a AgentRow>,
     /// The Snoozed group shows its sessions, not only their count.
     pub snoozed_open: bool,
-    /// Settled sessions, the latest settled first.
-    pub settled: Vec<&'a AgentRow>,
+    /// Archived sessions, the latest archived first.
+    pub archived: Vec<&'a AgentRow>,
     /// Focus mode is on and lists only the project in view.
     pub focused: bool,
     /// While focused, the agents waiting on the user in the other
@@ -176,7 +176,7 @@ impl<'a> FocusProject<'a> {
     }
 
     /// Whether it has live work, which is what shows it: an agent that is
-    /// neither snoozed nor settled, a shell, or a tab of terminals, each
+    /// neither snoozed nor archived, a shell, or a tab of terminals, each
     /// with a line, or a process Chasm didn't start. A tab of snoozed
     /// agents alone has none.
     fn live(&self) -> bool {
@@ -373,7 +373,7 @@ struct Join<'a> {
 
 impl<'a> Join<'a> {
     /// A tab's lines: one per agent pane, else one for its terminals.
-    /// Snoozed and settled agents have none, so a tab of them has none.
+    /// Snoozed and archived agents have none, so a tab of them has none.
     fn window(&self, window: &Window, out: &mut Vec<Line<'a>>) {
         let leaves = window.root.leaves();
         // Another profile's agents aren't listed, nor side chats.
@@ -465,7 +465,7 @@ impl<'a> FocusModel<'a> {
         let join = Join {
             agents: model
                 .agents()
-                .chain(&model.settled)
+                .chain(&model.archived)
                 .map(|a| (a.id, a))
                 .collect(),
             shells: model.shells().map(|s| (s.id, s)).collect(),
@@ -676,15 +676,15 @@ impl<'a> FocusModel<'a> {
             };
             (since, a.id)
         });
-        let mut settled: Vec<&AgentRow> = join
+        let mut archived: Vec<&AgentRow> = join
             .agents
             .values()
             .copied()
-            .filter(|a| a.settled())
+            .filter(|a| a.archived())
             .collect();
-        settled.sort_by_key(|a| {
+        archived.sort_by_key(|a| {
             let since = match a.disposition {
-                Some(Disposition::Settled { since_ms }) => since_ms,
+                Some(Disposition::Archived { since_ms }) => since_ms,
                 _ => 0,
             };
             (std::cmp::Reverse(since), a.id)
@@ -694,7 +694,7 @@ impl<'a> FocusModel<'a> {
             other: unbound.remove(&Bucket::Other).unwrap_or_default(),
             snoozed,
             snoozed_open: shown.folds.is_some_and(|f| f.snoozed_open),
-            settled,
+            archived,
             focused: focused.is_some(),
             waiting_elsewhere,
         };
@@ -1103,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_sessions_without_a_process_until_settled() {
+    fn keeps_sessions_without_a_process_until_archived() {
         let mut rows = project();
         let ended = |n, f: &dyn Fn(&mut SessionSummary)| {
             let mut s = summary(n, "/b", crate::sidebar::model::ended_status());
@@ -1405,14 +1405,14 @@ mod tests {
         assert_eq!(build(&[in_zeta(terminal(1, "/z"))], None), ["zeta"]);
         let tabbed = view(vec![("/b", vec![window(1, &[term(1)])])]);
         assert_eq!(build(&[], Some(&tabbed)), ["acme"]);
-        // A finished agent the user hasn't settled keeps it, even ended.
+        // A finished agent the user hasn't archived keeps it, even ended.
         let ended = Row::Session(SessionSummary {
             effective_attention: done(5),
             ..summary(2, "/a", crate::sidebar::model::ended_status())
         });
         assert_eq!(build(&[ended], None), ["acme"]);
-        // Settled and snoozed agents don't, even in a tab.
-        let set_aside = [settle(3, SessionStatus::Idle {}, 10), snooze(4, "/b", 20)];
+        // Archived and snoozed agents don't, even in a tab.
+        let set_aside = [archive(3, SessionStatus::Idle {}, 10), snooze(4, "/b", 20)];
         let tabs = view(vec![
             ("/a", vec![window(1, &[agent(3)])]),
             ("/b", vec![window(2, &[agent(4)])]),
@@ -1547,24 +1547,24 @@ mod tests {
         assert_eq!(f.numbered(2), None);
     }
 
-    fn settle(n: u16, status: SessionStatus, since_ms: i64) -> Row {
+    fn archive(n: u16, status: SessionStatus, since_ms: i64) -> Row {
         Row::Session(SessionSummary {
-            disposition: Some(Disposition::Settled { since_ms }),
+            disposition: Some(Disposition::Archived { since_ms }),
             draft_preview: Some("kept".into()),
             ..summary(n, "/a", status)
         })
     }
 
     #[test]
-    fn keeps_settled_sessions_apart_until_restored() {
+    fn keeps_archived_sessions_apart_until_restored() {
         let mut rows = project();
         rows.extend([
             session(1, "/a", SessionStatus::Idle {}),
             // Still in its pane while the Workspace catches up, its run
             // stopping.
-            settle(2, SessionStatus::Idle {}, 10),
+            archive(2, SessionStatus::Idle {}, 10),
             // Ended, with a draft that would otherwise keep a line.
-            settle(3, crate::sidebar::model::ended_status(), 20),
+            archive(3, crate::sidebar::model::ended_status(), 20),
             terminal(1, "/a"),
         ]);
         let m = model(&rows);
@@ -1572,15 +1572,15 @@ mod tests {
             "/a",
             vec![
                 window(1, &[agent(1)]),
-                // Until chasmd's removal of its pane shows, the settled
+                // Until chasmd's removal of its pane shows, the archived
                 // agent's tab has no line.
                 window(2, &[agent(2), term(1)]),
             ],
         )]);
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         assert_eq!(ls(&card(&f, "/a").lines), [L::A(1)]);
-        let settled: Vec<_> = f.settled.iter().map(|a| a.id).collect();
-        assert_eq!(settled, [sid(3), sid(2)]);
+        let archived: Vec<_> = f.archived.iter().map(|a| a.id).collect();
+        assert_eq!(archived, [sid(3), sid(2)]);
         assert!(f.snoozed.is_empty());
 
         // Restored, an ended session with its draft is back, in no pane.
@@ -1593,7 +1593,7 @@ mod tests {
         let v = view(vec![]);
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
         assert_eq!(ls(&card(&f, "/a").lines), [L::D(3)]);
-        assert!(f.settled.is_empty());
+        assert!(f.archived.is_empty());
     }
 
     #[test]

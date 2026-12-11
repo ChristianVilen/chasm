@@ -21,7 +21,7 @@
 //! while asleep or while chasmd was down fire once.
 //!
 //! A heartbeat ends when a wake-up fires, on `RemoveHeartbeat`, at its
-//! expiry or `max_runs`, or when its session is settled.
+//! expiry or `max_runs`, or when its session is archived.
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Weak};
@@ -153,7 +153,7 @@ pub fn pass(shared: &Arc<Shared>, now: i64) -> Result<Duration, String> {
     shared
         .db()
         .execute(
-            "UPDATE schedules SET ended = 'settled', ended_ms = ?1, pending_ms = NULL, \
+            "UPDATE schedules SET ended = 'archived', ended_ms = ?1, pending_ms = NULL, \
              next_ms = NULL WHERE kind = 'heartbeat' AND ended IS NULL AND session_id NOT IN \
              (SELECT session_id FROM sessions)",
             [now],
@@ -383,8 +383,8 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
         )
         .map_err(sql)?;
         if queued.is_err() {
-            // Settled, stopping or its harness unavailable: later, or
-            // never, which settling ends it for.
+            // Retry after a stop or once the harness is available.
+            // Archiving the session ends the heartbeat.
             return Ok(false);
         }
         tx.execute(
@@ -411,7 +411,7 @@ fn end_text(end: HeartbeatEnd) -> &'static str {
         HeartbeatEnd::Removed {} => "removed",
         HeartbeatEnd::Expired {} => "expired",
         HeartbeatEnd::MaxRuns {} => "max_runs",
-        HeartbeatEnd::Settled {} => "settled",
+        HeartbeatEnd::Archived {} => "archived",
     }
 }
 
@@ -421,7 +421,7 @@ fn parse_end(text: &str) -> Option<HeartbeatEnd> {
         "removed" => HeartbeatEnd::Removed {},
         "expired" => HeartbeatEnd::Expired {},
         "max_runs" => HeartbeatEnd::MaxRuns {},
-        "settled" => HeartbeatEnd::Settled {},
+        "archived" => HeartbeatEnd::Archived {},
         _ => return None,
     })
 }
@@ -436,10 +436,10 @@ fn end(tx: &Connection, id: &str, why: HeartbeatEnd, now: i64) -> rusqlite::Resu
     .map(drop)
 }
 
-/// Ends every live heartbeat of `session`, which is settled or gone.
+/// Ends every live heartbeat of `session`, which is archived or gone.
 pub(crate) fn end_session(tx: &Connection, session: &str, now: i64) -> rusqlite::Result<()> {
     tx.execute(
-        "UPDATE schedules SET ended = 'settled', ended_ms = ?2, pending_ms = NULL, \
+        "UPDATE schedules SET ended = 'archived', ended_ms = ?2, pending_ms = NULL, \
          next_ms = NULL WHERE session_id = ?1 AND ended IS NULL \
          AND kind = 'heartbeat'",
         params![session, now],

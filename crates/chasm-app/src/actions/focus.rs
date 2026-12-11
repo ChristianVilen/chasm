@@ -1,13 +1,13 @@
-//! Snoozing, waking, settling and restoring sessions, marking them read
-//! or unread, and undoing a snooze or settle, without GPUI.
+//! Snoozing, waking, archiving and restoring sessions, marking them read
+//! or unread, and undoing a snooze or archive, without GPUI.
 //!
-//! A session has at most one of these on its way. A snooze or settle waits
+//! A session has at most one of these on its way. A snooze or archive waits
 //! until chasmd has the session's draft as the composer shows it, so what
 //! chasmd keeps is what was last typed; a draft that won't save without the
-//! user (a conflict, a failed save) cancels it instead. A snooze or settle
+//! user (a conflict, a failed save) cancels it instead. A snooze or archive
 //! chasmd did offers its undo for [`UNDO_WINDOW`], the latest replacing the
 //! one before. The undo names the action it undoes, so chasmd refuses it
-//! once something later ended that snooze or settle.
+//! once something later ended that snooze or archive.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -17,14 +17,14 @@ use chasm_protocol::{ActResult, Action, Created, Rejection, SnoozeUntil};
 
 use super::draft::{Readiness, describe};
 
-/// How long a snooze or settle can be undone from its toast.
+/// How long a snooze or archive can be undone from its toast.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusOp {
     Snooze(SnoozeUntil),
     Wake,
-    Settle,
+    Archive,
     Restore,
     /// Marks its latest, completed turn unseen.
     MarkUnread,
@@ -36,11 +36,11 @@ pub enum FocusOp {
     Undo(Undo),
 }
 
-/// The snooze or settle an undo undoes: the action that did it.
+/// The snooze or archive an undo undoes: the action that did it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Undo {
     Snooze(ActionId),
-    Settle(ActionId),
+    Archive(ActionId),
 }
 
 impl FocusOp {
@@ -48,7 +48,7 @@ impl FocusOp {
         match self {
             Self::Snooze(until) => Action::Snooze { session, until },
             Self::Wake => Action::Wake { session },
-            Self::Settle => Action::Settle {
+            Self::Archive => Action::Archive {
                 session,
                 force: false,
             },
@@ -63,20 +63,20 @@ impl FocusOp {
                 expected_run,
             },
             Self::Undo(Undo::Snooze(snooze)) => Action::UndoSnooze { session, snooze },
-            Self::Undo(Undo::Settle(settle)) => Action::UndoSettle { session, settle },
+            Self::Undo(Undo::Archive(archive)) => Action::UndoArchive { session, archive },
         }
     }
 
     /// Whether it waits for the draft to be saved.
     fn keeps_draft(self) -> bool {
-        matches!(self, Self::Snooze(_) | Self::Settle)
+        matches!(self, Self::Snooze(_) | Self::Archive)
     }
 
     fn verb(self) -> &'static str {
         match self {
             Self::Snooze(_) => "snooze",
             Self::Wake => "wake",
-            Self::Settle => "archive",
+            Self::Archive => "archive",
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
             Self::MarkRead => "mark read",
@@ -86,7 +86,7 @@ impl FocusOp {
     }
 }
 
-/// The toast that undoes the last snooze or settle.
+/// The toast that undoes the last snooze or archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoOffer {
     pub session: SessionId,
@@ -101,7 +101,7 @@ impl UndoOffer {
     pub fn text(&self) -> String {
         let done = match self.undo {
             Undo::Snooze(_) => "Snoozed",
-            Undo::Settle(_) => "Archived",
+            Undo::Archive(_) => "Archived",
         };
         format!("{done} “{}”", self.title)
     }
@@ -152,7 +152,7 @@ impl FocusActions {
         self.undo.take_if(|o| o.undo == undo);
     }
 
-    /// The sessions whose draft a snooze or settle waits for.
+    /// The sessions whose draft a snooze or archive waits for.
     pub fn waiting(&self) -> impl Iterator<Item = SessionId> + '_ {
         self.pending
             .iter()
@@ -264,7 +264,7 @@ impl FocusActions {
             }
             // A blank tab's untouched session went instead: nothing to undo.
             (
-                FocusOp::Settle,
+                FocusOp::Archive,
                 ActResult::Done {
                     created: Some(Created::Discarded {}),
                     ..
@@ -272,8 +272,8 @@ impl FocusActions {
             ) => {
                 self.undo.take_if(|o| o.session == session);
             }
-            (FocusOp::Settle, ActResult::Done { .. }) => {
-                self.undo = Some(offer(Undo::Settle(id)));
+            (FocusOp::Archive, ActResult::Done { .. }) => {
+                self.undo = Some(offer(Undo::Archive(id)));
             }
             (FocusOp::Undo(undo), ActResult::Done { .. }) => {
                 self.undo.take_if(|o| o.undo == undo);
@@ -295,7 +295,7 @@ impl FocusActions {
                     self.undo.take_if(|o| o.undo == undo);
                     let what = match undo {
                         Undo::Snooze(_) => "it was woken or snoozed again since",
-                        Undo::Settle(_) => "it was restored or archived again since",
+                        Undo::Archive(_) => "it was restored or archived again since",
                     };
                     self.notice = Some(format!("Couldn't undo for “{title}”: {what}."));
                 } else {
@@ -312,7 +312,7 @@ impl FocusActions {
             // A blank tab's untouched session that closing its pane
             // discarded meanwhile.
             (
-                FocusOp::Settle,
+                FocusOp::Archive,
                 ActResult::Rejected {
                     reason: Rejection::NotFound {},
                 },
@@ -389,10 +389,10 @@ mod tests {
     }
 
     #[test]
-    fn a_snooze_or_settle_waits_for_the_draft() {
+    fn a_snooze_or_archive_waits_for_the_draft() {
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
-        assert!(f.start(sid(1), "a".into(), FocusOp::Settle));
+        assert!(f.start(sid(1), "a".into(), FocusOp::Archive));
         // One at a time per session.
         assert!(!f.start(sid(1), "a".into(), FocusOp::Wake));
         assert_eq!(f.waiting().collect::<Vec<_>>(), [sid(1)]);
@@ -401,7 +401,7 @@ mod tests {
         advance(&mut f, &mut sent, Readiness::Ready);
         assert_eq!(
             sent.0[0].1,
-            Action::Settle {
+            Action::Archive {
                 session: sid(1),
                 force: false
             }
@@ -419,10 +419,10 @@ mod tests {
     }
 
     #[test]
-    fn a_settle_that_discarded_offers_no_undo() {
+    fn an_archive_that_discarded_offers_no_undo() {
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
-        f.start(sid(1), "a".into(), FocusOp::Settle);
+        f.start(sid(1), "a".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
         let discarded = ActResult::Done {
             created: Some(Created::Discarded {}),
@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(f.undo_offer(), None);
         assert!(!f.is_pending(sid(1)));
         // Gone already, its pane closed: nothing to tell.
-        f.start(sid(1), "a".into(), FocusOp::Settle);
+        f.start(sid(1), "a".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
         let gone = rejected(Rejection::NotFound {});
         assert!(f.acked(sent.last(), &gone, Instant::now()));
@@ -470,16 +470,16 @@ mod tests {
     }
 
     #[test]
-    fn a_done_snooze_or_settle_offers_its_undo_for_eight_seconds() {
+    fn a_done_snooze_or_archive_offers_its_undo_for_eight_seconds() {
         let t0 = Instant::now();
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
-        f.start(sid(1), "a".into(), FocusOp::Settle);
+        f.start(sid(1), "a".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
-        let settle = sent.last();
-        assert!(f.acked(settle, &done(), t0));
+        let archive = sent.last();
+        assert!(f.acked(archive, &done(), t0));
         let offer = f.undo_offer().unwrap();
-        assert_eq!(offer.undo, Undo::Settle(settle));
+        assert_eq!(offer.undo, Undo::Archive(archive));
         assert_eq!(offer.text(), "Archived “a”");
         assert_eq!(offer.expires, t0 + UNDO_WINDOW);
         f.expire(t0 + UNDO_WINDOW - Duration::from_millis(1));
@@ -487,7 +487,7 @@ mod tests {
         f.expire(t0 + UNDO_WINDOW);
         assert!(f.undo_offer().is_none());
         // Too late.
-        assert!(!f.undo(Undo::Settle(settle), t0 + UNDO_WINDOW));
+        assert!(!f.undo(Undo::Archive(archive), t0 + UNDO_WINDOW));
     }
 
     #[test]
@@ -502,16 +502,16 @@ mod tests {
         );
         advance(&mut f, &mut sent, Readiness::Ready);
         f.acked(sent.last(), &done(), t0);
-        f.start(sid(2), "b".into(), FocusOp::Settle);
+        f.start(sid(2), "b".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
-        let settle = sent.last();
+        let archive = sent.last();
         let t1 = t0 + Duration::from_secs(2);
-        f.acked(settle, &done(), t1);
+        f.acked(archive, &done(), t1);
         // The first one's time passing leaves the second.
         f.expire(t0 + UNDO_WINDOW);
-        assert_eq!(f.undo_offer().unwrap().undo, Undo::Settle(settle));
+        assert_eq!(f.undo_offer().unwrap().undo, Undo::Archive(archive));
         // A rejected action leaves it too.
-        f.start(sid(3), "c".into(), FocusOp::Settle);
+        f.start(sid(3), "c".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
         let busy = rejected(Rejection::Busy {
             reason: chasm_protocol::BusyReason::Turn {},
@@ -531,22 +531,22 @@ mod tests {
         let t0 = Instant::now();
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
-        f.start(sid(1), "a".into(), FocusOp::Settle);
+        f.start(sid(1), "a".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
         let a = sent.last();
         f.acked(a, &done(), t0);
-        f.start(sid(2), "b".into(), FocusOp::Settle);
+        f.start(sid(2), "b".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
         let b = sent.last();
         f.acked(b, &done(), t0);
         // A toast drawn for the first offer acts on nothing.
-        f.dismiss_undo(Undo::Settle(a));
-        assert!(!f.undo(Undo::Settle(a), t0));
-        assert_eq!(f.undo_offer().unwrap().undo, Undo::Settle(b));
+        f.dismiss_undo(Undo::Archive(a));
+        assert!(!f.undo(Undo::Archive(a), t0));
+        assert_eq!(f.undo_offer().unwrap().undo, Undo::Archive(b));
         // An undo on its way can still be dismissed, and reports.
-        assert!(f.undo(Undo::Settle(b), t0));
+        assert!(f.undo(Undo::Archive(b), t0));
         advance(&mut f, &mut sent, Readiness::Ready);
-        f.dismiss_undo(Undo::Settle(b));
+        f.dismiss_undo(Undo::Archive(b));
         assert!(f.undo_offer().is_none());
         f.acked(sent.last(), &rejected(Rejection::AlreadyResolved {}), t0);
         assert!(f.notice().unwrap().starts_with("Couldn't undo for “b”"));
@@ -592,18 +592,18 @@ mod tests {
         let t0 = Instant::now();
         let mut f = FocusActions::default();
         let mut sent = Sent::default();
-        f.start(sid(1), "a".into(), FocusOp::Settle);
+        f.start(sid(1), "a".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
-        let settle = sent.last();
-        f.acked(settle, &done(), t0);
+        let archive = sent.last();
+        f.acked(archive, &done(), t0);
 
-        f.undo(Undo::Settle(settle), t0);
+        f.undo(Undo::Archive(archive), t0);
         advance(&mut f, &mut sent, Readiness::Ready);
         assert_eq!(
             sent.0.last().unwrap().1,
-            Action::UndoSettle {
+            Action::UndoArchive {
                 session: sid(1),
-                settle
+                archive
             }
         );
         f.acked(sent.last(), &rejected(Rejection::StopPending {}), t0);
@@ -614,7 +614,7 @@ mod tests {
             Some("Couldn't undo for “a”: its run is still stopping.")
         );
 
-        assert!(f.undo(Undo::Settle(settle), t0));
+        assert!(f.undo(Undo::Archive(archive), t0));
         advance(&mut f, &mut sent, Readiness::Ready);
         f.acked(sent.last(), &rejected(Rejection::AlreadyResolved {}), t0);
         assert!(f.undo_offer().is_none());

@@ -563,7 +563,7 @@ impl Shell {
         // is kept.
         let mut cursor = self.traversal.take();
         // Every profile's: one of another shows once its profile does.
-        let agents = self.all.agents().chain(&self.all.settled);
+        let agents = self.all.agents().chain(&self.all.archived);
         match traversal::step(&mut cursor, agents, shown) {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}
@@ -972,7 +972,7 @@ impl Shell {
     }
 
     /// Continues a past session the search found: shows the Chasm session
-    /// that runs it, restores the settled one that ran it, or starts one
+    /// that runs it, restores the archived one that ran it, or starts one
     /// resuming it, which shows the conversation so far.
     pub(super) fn continue_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
         self.focus_selected = true;

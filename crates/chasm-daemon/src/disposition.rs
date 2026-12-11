@@ -10,9 +10,9 @@
 //! snooze its `Snooze` action began, while that snooze is still the
 //! session's and its deadline hasn't passed.
 //!
-//! A settled session is out of the Focus list and its attention until it is
-//! restored; nothing but a restore, or an undo of the `Settle` action that
-//! settled it, ends it. A snooze doesn't replace it.
+//! An archived session is out of the Focus list and its attention until it is
+//! restored; nothing but a restore, or an undo of the `Archive` action that
+//! archived it, ends it. A snooze doesn't replace it.
 
 use std::collections::HashMap;
 
@@ -44,28 +44,28 @@ impl Snooze {
 }
 
 /// A session's disposition as stored: its generation, its snooze if it is
-/// snoozed, and since when it is settled if it is. A session without a row
+/// snoozed, and since when it is archived if it is. A session without a row
 /// is awake at generation 0.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stored {
     pub generation: i64,
     pub snooze: Option<Snooze>,
-    pub settled_ms: Option<i64>,
+    pub archived_ms: Option<i64>,
 }
 
 impl Stored {
     /// The Index row's view of it.
     pub fn disposition(&self) -> Option<Disposition> {
-        match (&self.snooze, self.settled_ms) {
+        match (&self.snooze, self.archived_ms) {
             (Some(snooze), _) => Some(snooze.disposition()),
-            (None, Some(since_ms)) => Some(Disposition::Settled { since_ms }),
+            (None, Some(since_ms)) => Some(Disposition::Archived { since_ms }),
             (None, None) => None,
         }
     }
 
-    /// Whether its attention is hidden: snoozed or settled.
+    /// Whether its attention is hidden: snoozed or archived.
     pub fn set_aside(&self) -> bool {
-        self.snooze.is_some() || self.settled_ms.is_some()
+        self.snooze.is_some() || self.archived_ms.is_some()
     }
 }
 
@@ -97,7 +97,7 @@ fn stored_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Stored> {
     let since_ms: Option<i64> = row.get(at + 2)?;
     let until_ms: Option<i64> = row.get(at + 3)?;
     let baseline: Option<String> = row.get(at + 4)?;
-    let settled_ms = (kind == "settled").then(|| since_ms.unwrap_or(0));
+    let archived_ms = (kind == "archived").then(|| since_ms.unwrap_or(0));
     let snooze = (kind == "snoozed").then(|| Snooze {
         since_ms: since_ms.unwrap_or(0),
         until_ms,
@@ -109,14 +109,14 @@ fn stored_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Stored> {
     Ok(Stored {
         generation,
         snooze,
-        settled_ms,
+        archived_ms,
     })
 }
 
-/// Whether `session` is settled.
-pub fn is_settled(db: &Connection, session: &str) -> rusqlite::Result<bool> {
+/// Whether `session` is archived.
+pub fn is_archived(db: &Connection, session: &str) -> rusqlite::Result<bool> {
     db.query_row(
-        "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'settled'",
+        "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'archived'",
         [session],
         |_| Ok(()),
     )
@@ -126,7 +126,7 @@ pub fn is_settled(db: &Connection, session: &str) -> rusqlite::Result<bool> {
 
 /// Snoozes `session` from `now` until `until`, replacing any snooze it has,
 /// with the urgent causes open now as the baseline. The caller checks that
-/// it isn't settled.
+/// it isn't archived.
 pub fn snooze(
     tx: &Connection,
     session: &str,
@@ -152,9 +152,9 @@ pub fn snooze(
     .map(drop)
 }
 
-/// Settles `session` at `now` by the `Settle` action `action_id`, replacing
-/// any snooze. The caller checks that it isn't settled already.
-pub fn settle(
+/// Archives `session` at `now` by the `Archive` action `action_id`, replacing
+/// any snooze. The caller checks that it isn't archived already.
+pub fn archive(
     tx: &Connection,
     session: &str,
     action_id: ActionId,
@@ -164,33 +164,33 @@ pub fn settle(
     tx.execute(
         "INSERT INTO dispositions \
            (session_id, generation, kind, since_ms, until_ms, baseline, action_id) \
-         VALUES (?1, 1, 'settled', ?2, NULL, NULL, ?3) \
+         VALUES (?1, 1, 'archived', ?2, NULL, NULL, ?3) \
          ON CONFLICT (session_id) DO UPDATE SET generation = generation + 1, \
-           kind = 'settled', since_ms = excluded.since_ms, until_ms = NULL, \
+           kind = 'archived', since_ms = excluded.since_ms, until_ms = NULL, \
            baseline = NULL, action_id = excluded.action_id",
         params![session, now, action_id.to_string()],
     )
     .map(drop)
 }
 
-/// Whether `session` is settled by the `Settle` action `settle`.
-pub fn settled_by(tx: &Connection, session: &str, settle: ActionId) -> rusqlite::Result<bool> {
+/// Whether `session` is archived by the `Archive` action `archive`.
+pub fn archived_by(tx: &Connection, session: &str, archive: ActionId) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'settled' \
+        "SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'archived' \
          AND action_id = ?2",
-        [session, &settle.to_string()],
+        [session, &archive.to_string()],
         |_| Ok(()),
     )
     .optional()
     .map(|r| r.is_some())
 }
 
-/// Restores `session` if it is settled; whether it was.
+/// Restores `session` if it is archived; whether it was.
 pub fn restore(tx: &Connection, session: &str) -> rusqlite::Result<bool> {
     Ok(tx.execute(
         "UPDATE dispositions SET generation = generation + 1, kind = 'awake', \
          since_ms = NULL, until_ms = NULL, baseline = NULL, action_id = NULL \
-         WHERE session_id = ?1 AND kind = 'settled'",
+         WHERE session_id = ?1 AND kind = 'archived'",
         [session],
     )? > 0)
 }
@@ -270,22 +270,22 @@ mod tests {
     }
 
     #[test]
-    fn a_settle_ends_a_snooze_and_only_a_restore_ends_it() {
+    fn an_archive_ends_a_snooze_and_only_a_restore_ends_it() {
         let (_dir, db) = db();
         snooze(&db, "s", SnoozeUntil::UntilNeeded {}, &[], id(1), 10).unwrap();
-        settle(&db, "s", id(2), 20).unwrap();
-        let settled = read(&db, "s").unwrap();
+        archive(&db, "s", id(2), 20).unwrap();
+        let archived = read(&db, "s").unwrap();
         assert_eq!(
-            (settled.generation, &settled.snooze, settled.settled_ms),
+            (archived.generation, &archived.snooze, archived.archived_ms),
             (2, &None, Some(20))
         );
         assert_eq!(
-            settled.disposition(),
-            Some(Disposition::Settled { since_ms: 20 })
+            archived.disposition(),
+            Some(Disposition::Archived { since_ms: 20 })
         );
-        assert!(is_settled(&db, "s").unwrap());
-        assert!(settled_by(&db, "s", id(2)).unwrap());
-        assert!(!settled_by(&db, "s", id(1)).unwrap());
+        assert!(is_archived(&db, "s").unwrap());
+        assert!(archived_by(&db, "s", id(2)).unwrap());
+        assert!(!archived_by(&db, "s", id(1)).unwrap());
         // Nothing that ends a snooze ends it.
         assert!(!wake(&db, "s").unwrap());
         assert!(!undo(&db, "s", id(1), 30).unwrap());
@@ -300,7 +300,7 @@ mod tests {
             }
         );
         assert!(!restore(&db, "s").unwrap());
-        assert!(!settled_by(&db, "s", id(2)).unwrap());
+        assert!(!archived_by(&db, "s", id(2)).unwrap());
     }
 
     #[test]

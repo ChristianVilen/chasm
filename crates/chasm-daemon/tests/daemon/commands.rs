@@ -1038,26 +1038,26 @@ fn a_new_session_resumes_a_claude_session_search_found() {
             "agent: back"
         ]
     );
-    // Once settled, no session shows it, but search names the settled one
+    // Once archived, no session shows it, but search names the archived one
     // to restore; restored, it is found as the session again.
     assert_eq!(
-        app.act(Action::Settle {
+        app.act(Action::Archive {
             session,
             force: false
         }),
         done(None)
     );
-    wait_until("the settled session to be found as settled", || {
+    wait_until("the archived session to be found as archived", || {
         let hits = search_history(&mut app, "zebra", 1);
-        hits[0].session.is_none() && hits[0].settled == Some(session)
+        hits[0].session.is_none() && hits[0].archived == Some(session)
     });
     // Its run is stopped first.
-    wait_until("the settled run to stop", || {
+    wait_until("the archived run to stop", || {
         app.act(Action::Restore { session }) == done(None)
     });
     wait_until("the restored session to be found again", || {
         let hits = search_history(&mut app, "zebra", 1);
-        hits[0].session == Some(session) && hits[0].settled.is_none()
+        hits[0].session == Some(session) && hits[0].archived.is_none()
     });
     // Restored, it shows the same conversation, imported once.
     wait_until("the restored session to show it all", || {
@@ -1150,7 +1150,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
         harness: chasm_model::Harness::Claude,
         native_id: sid.to_owned(),
         paths: confirmed.paths.clone(),
-        settled: confirmed.settled,
+        archived: confirmed.archived,
     };
     // A subagent of it written to just now may still be running.
     let Ok(FetchBody::HistoryDeletion { deletion }) = app.fetch(ask(A)) else {
@@ -1167,7 +1167,7 @@ fn a_deleted_past_session_goes_to_the_trash_and_stays_gone() {
         panic!("no deletion");
     };
     assert_eq!(deletion.refused, None);
-    assert_eq!(deletion.settled, 0);
+    assert_eq!(deletion.archived, 0);
     let names: Vec<_> = (deletion.paths.iter())
         .map(|p| {
             Path::new(p)
@@ -2568,7 +2568,7 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
             .query_row(
                 "SELECT NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1) \
                  OR EXISTS (SELECT 1 FROM dispositions WHERE session_id = ?1 \
-                            AND kind = 'settled')",
+                            AND kind = 'archived')",
                 [s.to_string()],
                 |r| r.get::<_, bool>(0),
             )
@@ -2692,12 +2692,12 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
         ),
         "{preview:?}"
     );
-    // Settled and quiet, it isn't in the way of the rest.
-    let settled = app.act(Action::Settle {
+    // Archived and quiet, it isn't in the way of the rest.
+    let archived = app.act(Action::Archive {
         session: twin,
         force: false,
     });
-    assert!(matches!(settled, ActResult::Done { .. }), "{settled:?}");
+    assert!(matches!(archived, ActResult::Done { .. }), "{archived:?}");
 
     let rewind = chasm_client::new_action_id();
     assert_eq!(
@@ -3660,10 +3660,10 @@ fn files_dont_go_back_while_a_worktree_operation_runs_there() {
     setup(&r, false);
 }
 
-/// A session putting files back for a rewind isn't settled or forked
+/// A session putting files back for a rewind isn't archived or forked
 /// until the rewind is recorded: what a fork would copy is about to go.
 #[test]
-fn a_session_putting_files_back_is_neither_settled_nor_forked() {
+fn a_session_putting_files_back_is_neither_archived_nor_forked() {
     let mut r = Rewinding::new(three_turns, &[]);
     let elsewhere = r.cwd.parent().unwrap().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
@@ -3695,7 +3695,7 @@ fn a_session_putting_files_back_is_neither_settled_nor_forked() {
         .unwrap();
     let busy = rejected(Rejection::WorktreeBusy {});
     for action in [
-        Action::Settle {
+        Action::Archive {
             session: r.session,
             force: false,
         },
@@ -3727,7 +3727,7 @@ fn a_session_putting_files_back_is_neither_settled_nor_forked() {
         .execute("DELETE FROM rewind_files", [])
         .unwrap();
     assert_eq!(
-        r.app.act(Action::Settle {
+        r.app.act(Action::Archive {
             session: r.session,
             force: false
         }),
@@ -5428,7 +5428,7 @@ fn held_turn_script() -> String {
 
 /// A prompt queued before its worktree's removal began waits while the
 /// removal runs, rather than starting a turn the removal would stop, and
-/// goes once the removal ends without settling the agent.
+/// goes once the removal ends without archiving the agent.
 #[test]
 fn a_queued_prompt_waits_out_a_removal_of_its_worktree() {
     let live = Live::new(&[&held_turn_script()]);
@@ -5612,7 +5612,7 @@ fn a_claude_run_reports_the_effort_it_takes() {
     });
 }
 
-/// A run idle for `agents.idle_stop` is stopped without settling its
+/// A run idle for `agents.idle_stop` is stopped without archiving its
 /// session, which still shows as idle with nothing in its timeline to
 /// mark the stop; the next prompt resumes its provider session in a new
 /// run. A run that hasn't idled that long, or whose turn runs, is left.
@@ -6087,10 +6087,10 @@ fn a_wake_up_waits_for_the_turn_and_then_wakes_the_session_once() {
 }
 
 /// A removed heartbeat's pending wake never reaches the queue, an interval
-/// heartbeat counts slots into one pending wake, and settling the session
+/// heartbeat counts slots into one pending wake, and archiving the session
 /// ends what is left.
 #[test]
-fn removing_or_settling_cancels_a_pending_wake() {
+fn removing_or_archiving_cancels_a_pending_wake() {
     use chasm_protocol::{HeartbeatCadence, HeartbeatEnd};
     let live = Live::new(&[&wake_script()]);
     let (session_id, _) = live.new_session();
@@ -6232,7 +6232,7 @@ fn removing_or_settling_cancels_a_pending_wake() {
     pass(first + 10 * every as i64);
     assert!(chasm_prompts(&live.timeline(&session_id)).is_empty());
 
-    // Settling ends the live ones.
+    // Archiving ends the live ones.
     assert!(matches!(
         app.act(heartbeat(
             session,
@@ -6241,7 +6241,7 @@ fn removing_or_settling_cancels_a_pending_wake() {
         ActResult::Done { .. }
     ));
     assert_eq!(
-        app.act(Action::Settle {
+        app.act(Action::Archive {
             session,
             force: false
         }),
@@ -6250,11 +6250,11 @@ fn removing_or_settling_cancels_a_pending_wake() {
     let all = heartbeats(&mut app, session);
     assert!(all.iter().all(|b| matches!(
         b.ended,
-        Some((HeartbeatEnd::Removed {} | HeartbeatEnd::Settled {}, _))
+        Some((HeartbeatEnd::Removed {} | HeartbeatEnd::Archived {}, _))
     )));
     assert!(
         all.iter()
-            .any(|b| matches!(b.ended, Some((HeartbeatEnd::Settled {}, _))))
+            .any(|b| matches!(b.ended, Some((HeartbeatEnd::Archived {}, _))))
     );
 }
 

@@ -1,5 +1,5 @@
 //! Side chats: sessions beside their parent that continue its
-//! conversation, started, closed, reopened, deleted and settled with it,
+//! conversation, started, closed, reopened, deleted and archived with it,
 //! against a real chasmd whose agents are fake-claude, fake-codex and
 //! fake-pi processes.
 
@@ -88,7 +88,7 @@ fn parent_script(go: &Path) -> String {
     s += &kept(
         SID,
         &format!(
-            r#"{{"type":"assistant","sessionId":"{SID}","uuid":"msg_1-u","parentUuid":"{}"}}"#,
+            r#"{{"type":"assistant","sessionId":"{SID}","timestamp":"2026-01-01T00:00:01Z","uuid":"msg_1-u","parentUuid":"{}"}}"#,
             u(1)
         ),
     );
@@ -443,9 +443,9 @@ fn a_side_chat_starts_beside_its_running_parent_and_forks_its_last_reply() {
     assert_eq!(count(&live, "turn_checkpoints", side), 0);
     assert!(count(&live, "turn_checkpoints", parent) > 0);
 
-    // A busy parent still can't be settled, its side chat left as it is.
+    // A busy parent still can't be archived, its side chat left as it is.
     assert!(matches!(
-        app.act(Action::Settle {
+        app.act(Action::Archive {
             session: parent,
             force: false
         }),
@@ -909,10 +909,10 @@ fn a_blank_question_or_a_loose_parent_starts_nothing() {
     assert_eq!((sessions(), dirs()), before);
 }
 
-/// Deleting a settled parent from History deletes its side chats with it,
+/// Deleting an archived parent from History deletes its side chats with it,
 /// their own transcripts to the Trash.
 #[test]
-fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
+fn deleting_an_archived_parent_from_history_deletes_its_side_chats() {
     let dir = tempfile::tempdir().unwrap();
     let trash = tempfile::tempdir().unwrap();
     let trash_dir: &'static str =
@@ -933,23 +933,23 @@ fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
     wait_turn(&live, &parent_id, 1);
     let (side, _) = start(&live, &mut app, parent, "why?");
     wait_turn(&live, &side.to_string(), 1);
-    done(app.act(Action::Settle {
+    done(app.act(Action::Archive {
         session: parent,
         force: false,
     }));
     for s in [parent, side] {
-        wait_until("settled and stopped", || {
+        wait_until("archived and stopped", || {
             matches!(
                 live.live_state(&s.to_string()).run,
                 chasm_model::RunState::Ended { .. }
             )
         });
     }
-    app.wait("both settled", |app| {
+    app.wait("both archived", |app| {
         [parent, side].iter().all(|s| {
             matches!(
                 disposition(app, index, *s),
-                Some(Disposition::Settled { .. })
+                Some(Disposition::Archived { .. })
             )
         })
     });
@@ -961,28 +961,44 @@ fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
             .unwrap()
             .set_modified(an_hour_ago)
             .unwrap();
+        // The parent and side chat can be indexed in separate passes.
+        // Deletion finds the side chat's transcript through the index.
+        wait_until(&format!("{native} indexed"), || {
+            matches!(
+                app.fetch(chasm_protocol::FetchReq::HistorySession {
+                    harness: Harness::Claude,
+                    native_id: native.into(),
+                }),
+                Ok(chasm_protocol::FetchBody::HistorySession { .. })
+            )
+        });
     }
-    search_after(&mut app, "first", "first");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let deletion = loop {
         let asked = app.fetch(chasm_protocol::FetchReq::HistoryDeletion {
             harness: Harness::Claude,
             native_id: SID.into(),
         });
-        if let Ok(chasm_protocol::FetchBody::HistoryDeletion { deletion }) = asked
-            && deletion.refused.is_none()
-        {
-            break deletion;
+        match asked {
+            Ok(chasm_protocol::FetchBody::HistoryDeletion { deletion })
+                if deletion.refused.is_none() =>
+            {
+                break deletion;
+            }
+            other => assert!(
+                std::time::Instant::now() < deadline,
+                "{other:?}\n{}",
+                live.log()
+            ),
         }
-        assert!(std::time::Instant::now() < deadline, "{}", live.log());
         std::thread::sleep(std::time::Duration::from_millis(100));
     };
-    assert_eq!(deletion.settled, 1);
+    assert_eq!(deletion.archived, 1);
     done(app.act(Action::DeleteHistory {
         harness: Harness::Claude,
         native_id: SID.into(),
         paths: deletion.paths.clone(),
-        settled: deletion.settled,
+        archived: deletion.archived,
     }));
     assert!(!exists(&live, parent));
     assert!(!exists(&live, side), "{}", live.log());
@@ -991,11 +1007,11 @@ fn deleting_a_settled_parent_from_history_deletes_its_side_chats() {
     assert!(!projects.join(format!("{}.jsonl", FORKS[0])).exists());
 }
 
-/// Settling a parent settles its side chats with it, a busy one stopped,
-/// their panes gone; undoing that settle, or restoring the parent, brings
-/// them back. None takes a settle, snooze or rename of its own.
+/// Archiving a parent archives its side chats with it, a busy one stopped,
+/// their panes gone; undoing that archive, or restoring the parent, brings
+/// them back. None takes an archive, snooze or rename of its own.
 #[test]
-fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
+fn archiving_a_parent_archives_its_side_chats_and_undo_brings_them_back() {
     let dir = tempfile::tempdir().unwrap();
     let never = dir.path().join("never");
     let live = Live::new(&[
@@ -1019,9 +1035,9 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
     wait_until("the busy side chat's turn to run", || {
         running(&live, &busy_id)
     });
-    // Settled, set aside or renamed only with its parent, never on its own.
+    // Archived, set aside or renamed only with its parent, never on its own.
     for action in [
-        Action::Settle {
+        Action::Archive {
             session: idle,
             force: false,
         },
@@ -1046,23 +1062,23 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
             .iter()
             .all(|s| app.summary(index, *s).is_some())
     });
-    let settled = |app: &App, s: SessionId| {
+    let archived = |app: &App, s: SessionId| {
         matches!(
             disposition(app, index, s),
-            Some(Disposition::Settled { .. })
+            Some(Disposition::Archived { .. })
         )
     };
 
-    let settle = chasm_client::new_action_id();
+    let archive = chasm_client::new_action_id();
     done(app.act_as(
-        settle,
-        Action::Settle {
+        archive,
+        Action::Archive {
             session: parent,
             force: false,
         },
     ));
-    app.wait("the parent and its side chats settled", |app| {
-        [parent, idle, busy].iter().all(|s| settled(app, *s))
+    app.wait("the parent and its side chats archived", |app| {
+        [parent, idle, busy].iter().all(|s| archived(app, *s))
     });
     for s in [parent, idle, busy] {
         assert!(layout_of(&app, ws, s).is_none(), "{s}");
@@ -1074,9 +1090,9 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
         )
     });
 
-    let undo = || Action::UndoSettle {
+    let undo = || Action::UndoArchive {
         session: parent,
-        settle,
+        archive,
     };
     let mut undone = app.act(undo());
     while undone
@@ -1088,20 +1104,20 @@ fn settling_a_parent_settles_its_side_chats_and_undo_brings_them_back() {
         undone = app.act(undo());
     }
     done(undone);
-    app.wait("the set settled with it back", |app| {
-        [parent, idle, busy].iter().all(|s| !settled(app, *s))
+    app.wait("the set archived with it back", |app| {
+        [parent, idle, busy].iter().all(|s| !archived(app, *s))
     });
 
     // Restoring the parent does the same.
-    done(app.act(Action::Settle {
+    done(app.act(Action::Archive {
         session: parent,
         force: false,
     }));
-    app.wait("settled again", |app| {
-        [parent, idle, busy].iter().all(|s| settled(app, *s))
+    app.wait("archived again", |app| {
+        [parent, idle, busy].iter().all(|s| archived(app, *s))
     });
     done(app.act(Action::Restore { session: parent }));
     app.wait("restored with it", |app| {
-        [parent, idle, busy].iter().all(|s| !settled(app, *s))
+        [parent, idle, busy].iter().all(|s| !archived(app, *s))
     });
 }

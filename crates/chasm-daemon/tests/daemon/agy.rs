@@ -1053,7 +1053,7 @@ fn search_history(app: &mut App, query: &str) -> Vec<chasm_protocol::HistoryHit>
 
 /// An approvals restart in a worktree being removed waits for the removal
 /// rather than giving the restart up: once the removal ends without
-/// settling the agent, it restarts and the prompt queued before goes to
+/// archiving the agent, it restarts and the prompt queued before goes to
 /// the new run.
 #[test]
 fn an_approvals_restart_waits_out_a_removal_of_its_worktree() {

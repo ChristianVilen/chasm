@@ -372,9 +372,9 @@ pub struct HistoryDeletion {
     /// The files and directories that would move to the Trash: the
     /// session's transcripts and what its harness keeps of it beside them.
     pub paths: Vec<String>,
-    /// Settled chasm sessions that ran it, which would be deleted with it.
+    /// Archived chasm sessions that ran it, which would be deleted with it.
     #[serde(default, skip_serializing_if = "is_zero")]
-    pub settled: u32,
+    pub archived: u32,
     /// Why it can't be deleted now, if it can't: the deletion would be
     /// refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -536,7 +536,7 @@ pub struct WorktreeInspection {
     /// Where its branch's commits are published; none on a detached HEAD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge: Option<MergeEvidence>,
-    /// chasm's agents in it that removing it settles, and what each is
+    /// chasm's agents in it that removing it archives, and what each is
     /// doing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<WorktreeAgent>,
@@ -750,7 +750,7 @@ pub struct CleanupCandidate {
     /// Commits only it has; counted only without merge evidence.
     #[serde(default)]
     pub unpushed_count: u64,
-    /// chasm's live agents in it, which removing it settles.
+    /// chasm's live agents in it, which removing it archives.
     #[serde(default)]
     pub agents: u32,
     /// chasm's open terminals of it, which removing it closes.
@@ -1091,11 +1091,11 @@ pub struct HistoryHit {
     /// showing that session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
-    /// The settled chasm session that ran it, when no unsettled one does:
+    /// The archived chasm session that ran it, when no unarchived one does:
     /// continuing it means restoring that session, which shows the
     /// conversation as it was, not starting another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settled: Option<SessionId>,
+    pub archived: Option<SessionId>,
     /// The transcript it was indexed from.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,

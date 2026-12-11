@@ -545,7 +545,7 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
             .map_err(sql)?;
         if on_its_way
             || !stale_approvals(&tx, session).map_err(sql)?
-            || crate::disposition::is_settled(&tx, session).map_err(sql)?
+            || crate::disposition::is_archived(&tx, session).map_err(sql)?
             || !matches!(
                 writable(&tx, &st, session, seq).map_err(sql)?,
                 Writable::Yes(_)
@@ -568,11 +568,11 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
 /// a thread of its own. The new run's attach pokes the scheduler again.
 /// One that can't resume gives the restart up, leaving the session ended;
 /// one that fails is tried again the next time the scheduler looks. One
-/// in a worktree being removed waits for the removal: settling the
+/// in a worktree being removed waits for the removal: archiving the
 /// session takes the restart, and a removal that ends without pokes it.
 fn resume_restarted(shared: &Arc<Shared>, session: &str, run: &str) -> Result<(), String> {
-    // Settled once the stop completed: nothing restarts it.
-    if crate::disposition::is_settled(&shared.db(), session).map_err(|e| e.to_string())? {
+    // Archived once the stop completed: nothing restarts it.
+    if crate::disposition::is_archived(&shared.db(), session).map_err(|e| e.to_string())? {
         crate::stop::take_restart(&shared.db(), session, run).map_err(|e| e.to_string())?;
         return Ok(());
     }

@@ -811,13 +811,13 @@ impl Shell {
             self.cwd_gone
                 .retain(|id, gone| runs.get(id) == Some(&gone.run));
             // A shell outside every worktree that is gone, or an agent
-            // there that is settled, isn't shown.
+            // there that is archived, isn't shown.
             let gone = match self.loose {
                 Some(Selection::Terminal(id)) => self.model.shell(id).is_none(),
                 // Or of another profile now.
                 Some(Selection::Agent(id)) => {
                     self.model.hidden.sessions.contains(&id)
-                        || self.model.agent(id).is_some_and(AgentRow::settled)
+                        || self.model.agent(id).is_some_and(AgentRow::archived)
                 }
                 None => false,
             };
@@ -826,7 +826,7 @@ impl Shell {
                 self.focus_selected = true;
             }
             // A restored session needs no pane to be back, so it is shown;
-            // one still settled once nothing is on its way wasn't restored.
+            // one still archived once nothing is on its way wasn't restored.
             let actions = Actions::global(cx).read(cx);
             let (back, keep): (Vec<_>, Vec<_>) = self
                 .restoring
@@ -834,9 +834,9 @@ impl Shell {
                 .filter(|&id| {
                     self.model
                         .agent(id)
-                        .is_some_and(|a| !a.settled() || actions.focus().is_pending(id))
+                        .is_some_and(|a| !a.archived() || actions.focus().is_pending(id))
                 })
-                .partition(|&id| self.model.agent(id).is_some_and(|a| !a.settled()));
+                .partition(|&id| self.model.agent(id).is_some_and(|a| !a.archived()));
             self.restoring.extend(keep);
             for id in back {
                 self.show(Selection::Agent(id), cx);
@@ -1928,7 +1928,7 @@ impl Shell {
         self.select_worktree(worktree, cx);
     }
 
-    /// Snoozes, wakes, settles or restores the session.
+    /// Snoozes, wakes, archives or restores the session.
     fn focus_act(&mut self, session: SessionId, op: FocusOp, cx: &mut Context<Self>) {
         let title = sidebar::model::agent_name(self.model.agent(session));
         if op == FocusOp::Restore {

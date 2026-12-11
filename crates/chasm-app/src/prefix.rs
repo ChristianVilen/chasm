@@ -181,10 +181,10 @@ pub enum Cmd {
     TextReset,
     /// Opens the list of every key, without the prefix.
     ShowKeys,
-    /// Settles the shown session, as its menu's "Settle" does.
+    /// Archives the shown session, as its menu's "Archive" does.
     ArchiveSession,
-    /// Lists the settled sessions to restore one, as the sidebar's
-    /// "Settled" does.
+    /// Lists the archived sessions to restore one, as the sidebar's
+    /// "Archived" does.
     RestoreSession,
     /// Opens the shown session's menu, with its snoozes, as its line's
     /// "Snooze" does.
@@ -225,7 +225,7 @@ pub enum Cmd {
     /// Lists the selected project's removed worktrees, as its menu's
     /// "Recently removed…" does.
     RecentlyRemoved,
-    /// Settles and closes what the selected project has live, as its
+    /// Archives and closes what the selected project has live, as its
     /// menu's "Close project" does.
     CloseProject,
     /// Runs a configured popup: the call `n` of the keymap.

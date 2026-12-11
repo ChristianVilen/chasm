@@ -115,7 +115,7 @@ function autoRuns(a) {
   return `<div class="aruns"><div class="arh"><span>Slot</span><span>Trigger</span><span>Status</span><span>Took</span><span></span></div>${a.runs.map(r => `<div class="arr ${r.st === 'running' ? 'on' : ''}"><span>${whenAt(r.slot)}${r.n ? ` <span class="dim">· run ${r.n}</span>` : ''}</span><span class="dim">${TRIG[r.trig]}</span><span class="ars">${runChip(r)}${why(r) ? `<span class="why">${esc(why(r))}</span>` : ''}</span><span class="dim">${r.dur ? fmtMins(r.dur) : r.st === 'running' ? since(r.slot) : ''}</span><span class="ago">${sess(r)}</span></div>`).join('')}</div>`;
 }
 const autoSess = r => { const x = r.sid && SESSIONS.find(y => y.id === r.sid); return x ? `<span class="link" data-act="autoGo" data-v="${x.id}">${live(x) ? 'Open session' : 'Transcript'}</span>` : ''; };
-const autoWhy = r => [r.fresh ? 'New session, since the last one was settled' : '', r.why || ''].filter(Boolean).join(' · ');
+const autoWhy = r => [r.fresh ? 'New session, since the last one was archived' : '', r.why || ''].filter(Boolean).join(' · ');
 const AUFOOT = () => `<div class="aufoot">${mi(MI.info, 12)}<span>Agents create and change automations with <span class="mono">chasm automation</span>. To add one or change a schedule or prompt, ask an agent.</span></div>`;
 // one automation: what it is, how it's doing, and its newest runs; the whole history is a step further
 function autoDetail(a) {
@@ -210,7 +210,7 @@ function agentLine(s, W, i) {
   // lines that need nothing from you recede, so the ones that do stand out
   const rc = ['running', 'idle', 'off', 'bg', 'stopped', 'setup'].includes(k) ? 'recede' : '';
   const dft = hasDraft(s) ? `<span class="dft" title="Unsent draft">${mi(MI.pencil, 11)}</span>` : '';
-  const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F q)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-settle="${s.id}" title="Settle">${mi(MI.check, 12)}</button>`}</span>`;
+  const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F q)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-archive="${s.id}" title="Archive">${mi(MI.check, 12)}</button>`}</span>`;
   const key = 's:' + s.id, chips = lineChips(jobsAt(key), key);
   return `<div class="fa ln t-${st} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? `<span class="nwin" title="In no window; select it to open one">${mi(MI.winoff, 12)}</span>` : ''}${chips}${slotTime(s)}${acts}</div></div>`;
 }
@@ -279,7 +279,7 @@ function listHtml() {
   const all = profSessions(), projs = PROJECTS.filter(p => p.profile === S.profile), wide = allProf() ? SESSIONS.filter(s => !s.draft || profOf(s) === S.profile) : all;
   S.winIds = []; S.rowOn = null;
   $('histBtn').innerHTML = S.hist ? `${svg('', 10, '<path d="M6.5 2 3.5 5l3 3"/>')}Back to agents` : `History<span class="cn">${all.filter(s => !live(s)).length}</span>`;
-  const nst = settledList().length; $('setBtn').hidden = !nst; $('setBtn').innerHTML = `${mi(MI.check, 12)}Settled<span class="cn">${nst}</span>`;
+  const nArchived = archivedList().length; $('archivedBtn').hidden = !nArchived; $('archivedBtn').innerHTML = `${mi(MI.check, 12)}Archived<span class="cn">${nArchived}</span>`;
   if (S.q) return searchHtml(wide);
   if (S.hist) return histHtml(wide);
   // a snoozed agent comes back early once it asks for something new

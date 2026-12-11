@@ -506,7 +506,7 @@ fn project_close_rechecks_second_approval(queued: bool) {
     done(app.act(close(plan(&app))));
     assert!(matches!(
         app.summary(index, session).unwrap().disposition,
-        Some(chasm_protocol::Disposition::Settled { .. })
+        Some(chasm_protocol::Disposition::Archived { .. })
     ));
     assert!(matches!(
         &app.store.get(workspace).unwrap().view,

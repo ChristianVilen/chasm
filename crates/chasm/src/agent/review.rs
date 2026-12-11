@@ -120,7 +120,9 @@ pub(super) fn review(
         let name = agents.name(a.session);
         if a.interrupted() {
             let mut what = match a.state {
-                chasm_protocol::WorktreeAgentState::Working {} => vec!["agent, mid-turn".to_owned()],
+                chasm_protocol::WorktreeAgentState::Working {} => {
+                    vec!["agent, mid-turn".to_owned()]
+                }
                 chasm_protocol::WorktreeAgentState::Waiting {} => {
                     vec!["agent, waiting for you".to_owned()]
                 }
@@ -146,7 +148,7 @@ pub(super) fn review(
     if !running.is_empty() {
         let _ = writeln!(text, "stops: {}", running.join("; "));
     }
-    let idle: Vec<String> = impact.settled.iter().map(|s| agents.name(*s)).collect();
+    let idle: Vec<String> = impact.archived.iter().map(|s| agents.name(*s)).collect();
     if !idle.is_empty() {
         let _ = writeln!(text, "archives: {}", idle.join(", "));
     }

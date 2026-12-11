@@ -491,7 +491,7 @@ pub(crate) fn start(
         None => Some(Rejection::NotFound {}),
         // No side chat of a side chat.
         Some(Some(_)) => Some(Rejection::Unsupported {}),
-        Some(None) if crate::disposition::is_settled(tx, &id)? => Some(Rejection::Settled {}),
+        Some(None) if crate::disposition::is_archived(tx, &id)? => Some(Rejection::Archived {}),
         // Putting files back for a rewind not recorded yet: what it
         // would continue is about to go.
         Some(None) if crate::rewind::stepping(tx, &id)? => Some(Rejection::WorktreeBusy {}),
@@ -568,7 +568,7 @@ pub(crate) fn is_side_chat(db: &Connection, session: SessionId) -> rusqlite::Res
     )
 }
 
-/// Shows side chat `session`, kept and not settled, beside its parent in
+/// Shows side chat `session`, kept and not archived, beside its parent in
 /// `owner`, the parent's worktree, as [`start`] places a new one, or
 /// selects the pane showing it.
 pub(crate) fn reopen(
@@ -580,8 +580,8 @@ pub(crate) fn reopen(
         Ok(parent) => parent,
         Err(reason) => return Ok(Err(reason)),
     };
-    if crate::disposition::is_settled(tx, &session.to_string())? {
-        return Ok(Err(Rejection::Settled {}));
+    if crate::disposition::is_archived(tx, &session.to_string())? {
+        return Ok(Err(Rejection::Archived {}));
     }
     match owner {
         Some(owner) => crate::layout::place_side_chat(tx, owner, parent, session),
@@ -589,30 +589,30 @@ pub(crate) fn reopen(
     }
 }
 
-/// What settling side chats did, for the caller to act on once its
+/// What archiving side chats did, for the caller to act on once its
 /// transaction commits.
 #[derive(Default)]
-pub(crate) struct Settled {
-    /// The side chats settled.
-    pub settled: Vec<SessionId>,
+pub(crate) struct Archived {
+    /// The side chats archived.
+    pub archived: Vec<SessionId>,
     /// The runs whose stop was recorded and hasn't completed.
     pub stops: Vec<(String, String)>,
     /// Side chats never used, deleted instead ([`crate::discard`]).
     pub discarded: Vec<SessionId>,
 }
 
-/// Settles `parent`'s side chats not settled yet with it, by its `Settle`
+/// Archives `parent`'s side chats not archived yet with it, by its `Archive`
 /// action `action`, so an undo of that brings back the same ones: their
 /// panes go, and a run of one is stopped, busy or not. One never used is
 /// deleted instead.
-pub(crate) fn settle_with(
+pub(crate) fn archive_with(
     tx: &Connection,
     parent: SessionId,
     action: ActionId,
     now: i64,
-) -> rusqlite::Result<Settled> {
-    let mut out = Settled::default();
-    let sides = unsettled(tx, parent)?;
+) -> rusqlite::Result<Archived> {
+    let mut out = Archived::default();
+    let sides = unarchived(tx, parent)?;
     for id in sides {
         let side: SessionId = id
             .parse()
@@ -622,19 +622,19 @@ pub(crate) fn settle_with(
             out.discarded.push(side);
             continue;
         }
-        crate::disposition::settle(tx, &id, action, now)?;
+        crate::disposition::archive(tx, &id, action, now)?;
         out.stops.extend(stop_run(tx, &id, now)?);
-        out.settled.push(side);
+        out.archived.push(side);
     }
     Ok(out)
 }
 
 /// The side chats that follow their parent into the archive.
-pub(crate) fn unsettled(tx: &Connection, parent: SessionId) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn unarchived(tx: &Connection, parent: SessionId) -> rusqlite::Result<Vec<String>> {
     tx.prepare_cached(
         "SELECT session_id FROM sessions s WHERE side_chat_of = ?1 \
              AND NOT EXISTS (SELECT 1 FROM dispositions d \
-               WHERE d.session_id = s.session_id AND d.kind = 'settled')",
+               WHERE d.session_id = s.session_id AND d.kind = 'archived')",
     )?
     .query_map([parent.to_string()], |r| r.get(0))?
     .collect()
@@ -672,13 +672,12 @@ fn stop_run(
     }
 }
 
-/// The side chats of `parent` that the `Settle` which settled it settled
-/// with it.
-pub(crate) fn settled_with(tx: &Connection, parent: &str) -> rusqlite::Result<Vec<String>> {
+/// The side chats archived by the same action as `parent`.
+pub(crate) fn archived_with(tx: &Connection, parent: &str) -> rusqlite::Result<Vec<String>> {
     tx.prepare_cached(
         "SELECT s.session_id FROM sessions s \
-         JOIN dispositions d ON d.session_id = s.session_id AND d.kind = 'settled' \
-         JOIN dispositions p ON p.session_id = ?1 AND p.kind = 'settled' \
+         JOIN dispositions d ON d.session_id = s.session_id AND d.kind = 'archived' \
+         JOIN dispositions p ON p.session_id = ?1 AND p.kind = 'archived' \
          WHERE s.side_chat_of = ?1 AND d.action_id = p.action_id",
     )?
     .query_map([parent], |r| r.get(0))?
@@ -689,7 +688,7 @@ pub(crate) fn settled_with(tx: &Connection, parent: &str) -> rusqlite::Result<Ve
 /// answered `StopPending`, to be sent again.
 const STOP_WAIT: Duration = Duration::from_secs(30);
 
-/// `DeleteSideChat`: deletes side chat `session` for good. Settled by the
+/// `DeleteSideChat`: deletes side chat `session` for good. Archived by the
 /// action, it takes no prompt and no run of it starts; its pane goes and
 /// its run is stopped. Once that run's end is recorded, the transcripts
 /// of the agent sessions it ran that no other chasm session ran or is to
@@ -718,7 +717,7 @@ pub(crate) fn delete(
     }
     let done = finish(shared, *session, &id);
     // One that can't go stays, with the reason, reachable again to try
-    // again: not settled out of sight.
+    // again: not archived out of sight.
     if done.is_err() {
         unfence(shared, *session, action_id).map_err(internal)?;
     }
@@ -761,13 +760,13 @@ fn finish(
     Ok(None)
 }
 
-/// Undoes [`fence`]'s settle of side chat `session`, if `action` made it,
+/// Undoes [`fence`]'s archive of side chat `session`, if `action` made it,
 /// so a delete that failed leaves it where its parent's menu lists it.
 fn unfence(shared: &Shared, session: SessionId, action: ActionId) -> rusqlite::Result<()> {
     let id = session.to_string();
     let mut db = shared.db();
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    if !crate::disposition::settled_by(&tx, &id, action)? {
+    if !crate::disposition::archived_by(&tx, &id, action)? {
         return Ok(());
     }
     crate::disposition::restore(&tx, &id)?;
@@ -780,7 +779,7 @@ fn unfence(shared: &Shared, session: SessionId, action: ActionId) -> rusqlite::R
 }
 
 /// On start, brings back the side chats a delete fenced and didn't finish:
-/// settled, but not with their parent. Nothing else settles one alone.
+/// archived, but not with their parent. Nothing else archives one alone.
 /// A delete that is sent again fences and finishes it as before.
 pub(crate) fn unfence_stranded(shared: &Shared) -> rusqlite::Result<usize> {
     let mut db = shared.db();
@@ -794,9 +793,9 @@ fn restore_stranded(tx: &Connection) -> rusqlite::Result<usize> {
     let stranded: Vec<String> = tx
         .prepare(
             "SELECT s.session_id FROM sessions s \
-             JOIN dispositions d ON d.session_id = s.session_id AND d.kind = 'settled' \
+             JOIN dispositions d ON d.session_id = s.session_id AND d.kind = 'archived' \
              WHERE s.side_chat_of IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dispositions p \
-               WHERE p.session_id = s.side_chat_of AND p.kind = 'settled' \
+               WHERE p.session_id = s.side_chat_of AND p.kind = 'archived' \
                  AND p.action_id = d.action_id)",
         )?
         .query_map([], |r| r.get(0))?
@@ -807,7 +806,7 @@ fn restore_stranded(tx: &Connection) -> rusqlite::Result<usize> {
     Ok(stranded.len())
 }
 
-/// Settles side chat `session` by `action`, so that undoing a settle of
+/// Archives side chat `session` by `action`, so that undoing an archive of
 /// its parent doesn't bring it back, removes its pane and has its run
 /// stopped: the run to wake the stop of.
 fn fence(
@@ -822,8 +821,8 @@ fn fence(
     if let Err(reason) = parent_of(&tx, session)? {
         return Ok(Err(reason));
     }
-    if !crate::disposition::settled_by(&tx, &id, action)? {
-        crate::disposition::settle(&tx, &id, action, now)?;
+    if !crate::disposition::archived_by(&tx, &id, action)? {
+        crate::disposition::archive(&tx, &id, action, now)?;
     }
     crate::layout::unbind_agent(&tx, session)?;
     let stopping = stop_run(&tx, &id, now)?;
@@ -1264,8 +1263,8 @@ mod tests {
         assert!(!stopped(&db, &id).unwrap());
     }
 
-    /// A side chat settled apart from its parent is a delete left half
-    /// done and is brought back; one settled with its parent stays.
+    /// A side chat archived apart from its parent is a delete left half
+    /// done and is brought back; one archived with its parent stays.
     #[test]
     fn a_half_deleted_side_chat_is_brought_back_on_start() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1283,12 +1282,12 @@ mod tests {
             "01JEB6Q9X1Y2Z3A4B5C6D7E8H8".parse().unwrap(),
         );
         for (id, action) in [("p", a), ("with", a), ("alone", b)] {
-            crate::disposition::settle(&db, id, action, 0).unwrap();
+            crate::disposition::archive(&db, id, action, 0).unwrap();
         }
         assert_eq!(restore_stranded(&db).unwrap(), 1);
-        assert!(!crate::disposition::is_settled(&db, "alone").unwrap());
-        assert!(crate::disposition::is_settled(&db, "with").unwrap());
-        assert!(crate::disposition::is_settled(&db, "p").unwrap());
+        assert!(!crate::disposition::is_archived(&db, "alone").unwrap());
+        assert!(crate::disposition::is_archived(&db, "with").unwrap());
+        assert!(crate::disposition::is_archived(&db, "p").unwrap());
     }
 
     /// A side chat that starts afresh has its seed but forks nothing.

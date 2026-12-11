@@ -380,7 +380,7 @@ mod tests {
             path: String::new(),
             resume_command: format!("claude --resume {id}"),
             no_fork: None,
-            settled: None,
+            archived: None,
         }
     }
 

@@ -64,8 +64,8 @@ pub struct RemovalImpact {
     /// Agents that something happens to: mid-turn, waiting, holding queued
     /// prompts, or with tasks.
     pub agents: Vec<AgentImpact>,
-    /// Agents with nothing running, which just settle.
-    pub settled: Vec<SessionId>,
+    /// Agents with nothing running, archived without interruption.
+    pub archived: Vec<SessionId>,
     /// Per terminal that runs something besides its shell, what it runs.
     pub terminals: Vec<Vec<String>>,
     /// Tracked paths with changes.
@@ -112,7 +112,7 @@ impl WorktreeInspection {
     /// What removing it loses and stops.
     pub fn impact(&self, delete_branch: bool) -> RemovalImpact {
         let mut agents = Vec::new();
-        let mut settled = Vec::new();
+        let mut archived = Vec::new();
         for a in &self.agents {
             let impact = AgentImpact {
                 session: a.session,
@@ -123,12 +123,12 @@ impl WorktreeInspection {
             if impact.interrupted() || !impact.tasks.is_empty() {
                 agents.push(impact);
             } else {
-                settled.push(a.session);
+                archived.push(a.session);
             }
         }
         RemovalImpact {
             agents,
-            settled,
+            archived,
             terminals: (self.terminals.iter())
                 .filter(|t| !t.running.is_empty())
                 .map(|t| t.running.clone())
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(impact.stops(), 4);
         assert_eq!(impact.dropped_prompts(), 3);
         assert_eq!(impact.agents.len(), 3);
-        assert_eq!(impact.settled.len(), 1);
+        assert_eq!(impact.archived.len(), 1);
         assert_eq!(impact.terminals, vec![vec!["vite".to_owned()]]);
     }
 }

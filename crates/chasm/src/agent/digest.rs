@@ -21,14 +21,14 @@ pub enum State {
     Idle,
     /// Its run failed or was lost.
     Failed,
-    Settled,
+    Archived,
 }
 
 impl State {
     pub fn of(agent: &Agent) -> Self {
         let s = &agent.summary;
-        if agent.settled() {
-            return Self::Settled;
+        if agent.archived() {
+            return Self::Archived;
         }
         // A cause left from an earlier turn doesn't stop a running one.
         match s.status {
@@ -56,7 +56,7 @@ impl State {
             Self::NeedsYou => "needs-you",
             Self::Idle => "idle",
             Self::Failed => "failed",
-            Self::Settled => "archived",
+            Self::Archived => "archived",
         }
     }
 }
@@ -82,7 +82,7 @@ pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
         },
         State::Idle if s.status == (SessionStatus::New {}) => "new".to_owned(),
         State::Idle => "idle".to_owned(),
-        State::Settled => "archived".to_owned(),
+        State::Archived => "archived".to_owned(),
     }
 }
 

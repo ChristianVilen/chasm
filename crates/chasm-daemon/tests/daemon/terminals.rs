@@ -2687,7 +2687,7 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     };
 
     // Opened and closed: by the close's Ack its row, its directory and
-    // its Index row are gone, and nothing is settled.
+    // its Index row are gone, and nothing is archived.
     let (window, _, opened) = blank_tab(&mut app);
     assert!(dir(&fx, opened).is_dir());
     close(&mut app, window);
@@ -2749,11 +2749,11 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     assert!(app.summary(ix, asked).is_some());
     assert!(stored(&fx, asked));
 
-    // Settling an untouched blank tab discards it instead: nothing to undo,
-    // nothing in Settled.
-    let (_, _, settled) = blank_tab(&mut app);
-    let result = app.act(Action::Settle {
-        session: settled,
+    // Archiving an untouched blank tab discards it instead: nothing to undo,
+    // nothing in Archived.
+    let (_, _, archived) = blank_tab(&mut app);
+    let result = app.act(Action::Archive {
+        session: archived,
         force: false,
     });
     assert!(
@@ -2766,8 +2766,8 @@ fn an_untouched_blank_tab_leaves_no_trace() {
         ),
         "{result:?}"
     );
-    assert!(app.summary(ix, settled).is_none());
-    assert_eq!(window_of(&app, settled), None);
+    assert!(app.summary(ix, archived).is_none());
+    assert_eq!(window_of(&app, archived), None);
     assert_eq!(count(&fx, "dispositions"), 0);
 
     // `DiscardUntouched`, as the app's window closes: the untouched blank
@@ -2781,12 +2781,12 @@ fn an_untouched_blank_tab_leaves_no_trace() {
 
     // Leftovers from before: sessions with no record of how they were
     // made count as blank tabs. On start the untouched ones no pane shows
-    // or that are settled go; a shown one, a drafted one and one that was
+    // or that are archived go; a shown one, a drafted one and one that was
     // sent a prompt stay.
     let (_, _, shown) = blank_tab(&mut app);
-    let settled = new_session(&mut app, &fx.worktree);
-    let result = app.act(Action::Settle {
-        session: settled,
+    let archived = new_session(&mut app, &fx.worktree);
+    let result = app.act(Action::Archive {
+        session: archived,
         force: false,
     });
     assert!(
@@ -2815,12 +2815,12 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     let ix = app.subscribe(Topic::Index {});
     app.wait("the Index snapshot", |app| index(app, ix).is_some());
     assert!(!stored(&fx, asked), "an untouched session in no pane");
-    assert!(!stored(&fx, settled), "an untouched settled session");
+    assert!(!stored(&fx, archived), "an untouched archived session");
     assert!(!dir(&fx, asked).exists());
     for kept in [shown, drafted, prompted] {
         assert!(stored(&fx, kept), "{kept}");
         assert!(app.summary(ix, kept).is_some(), "{kept}");
     }
     assert!(app.summary(ix, asked).is_none());
-    assert!(app.summary(ix, settled).is_none());
+    assert!(app.summary(ix, archived).is_none());
 }

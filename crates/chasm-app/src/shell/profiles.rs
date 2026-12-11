@@ -302,7 +302,7 @@ impl Shell {
         let Some(jump) = self.pending_jump.take() else {
             return;
         };
-        // What went or settled meanwhile isn't shown.
+        // What went or archived meanwhile isn't shown.
         let selection = match jump.target {
             Jump::Worktree(worktree) => {
                 let there = self.model.worktree(&worktree).is_some();
@@ -314,7 +314,7 @@ impl Shell {
             Jump::Show(selection) => selection,
         };
         let there = match selection {
-            Selection::Agent(id) => self.model.agent(id).is_some_and(|a| !a.settled()),
+            Selection::Agent(id) => self.model.agent(id).is_some_and(|a| !a.archived()),
             Selection::Terminal(id) => self.model.shell(id).is_some(),
         };
         if !there {

@@ -530,7 +530,7 @@ impl ChatView {
                 ),
             },
             Some((HeartbeatEnd::Removed {}, at)) => format!("Cancelled at {}", clock(at, now)),
-            Some((HeartbeatEnd::Settled {}, at)) => {
+            Some((HeartbeatEnd::Archived {}, at)) => {
                 format!(
                     "Never woke the agent: it was archived at {}",
                     clock(at, now)
