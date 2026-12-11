@@ -7,6 +7,7 @@
 //! A queue overflow, a write error or a closed peer closes the connection:
 //! the socket is shut down both ways, which also ends its reader.
 
+use std::io::BufReader;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -44,8 +45,7 @@ struct OutState {
 }
 
 impl Conn {
-    /// A connection over `stream`, which the writer and [`Conn::close`]
-    /// use; the reader reads its own clone.
+    /// The reader, writer and [`Conn::close`] share one socket descriptor.
     pub fn new(stream: UnixStream, limits: Limits) -> Self {
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -59,6 +59,10 @@ impl Conn {
             stream,
             app: AtomicBool::new(false),
         }
+    }
+
+    pub(super) fn reader(&self) -> BufReader<&UnixStream> {
+        BufReader::new(&self.stream)
     }
 
     /// Marks the connection the app's.
@@ -209,12 +213,8 @@ impl Conn {
 
     /// Writes queued messages until the connection closes.
     pub fn run_writer(&self) {
-        let Ok(stream) = self.stream.try_clone() else {
-            self.close();
-            return;
-        };
-        let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-        let mut out = &stream;
+        let mut out = &self.stream;
+        let _ = out.set_write_timeout(Some(WRITE_TIMEOUT));
         let mut frame = Vec::new();
         while let Some(msg) = self.next() {
             // One `write_all` of the whole frame: nothing to buffer.

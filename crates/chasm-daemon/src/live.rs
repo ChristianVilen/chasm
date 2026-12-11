@@ -22,13 +22,13 @@ use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_run::lines::Record;
 use chasm_run::session_dir::{self, INTENT, Intent, OUT};
-use chasm_shim_protocol::{Features, Request, ShimKind, write_gated, write_msg};
+use chasm_shim_protocol::{Features, Request, ShimKind, write_gated};
 
 use crate::ctl::{RunState, TailLine, TailSkipped, TailSnapshot};
 use crate::outbox::{self, EnqueueError, IntentId};
@@ -46,33 +46,61 @@ const TAIL_LINES: usize = 1000;
 pub(crate) struct Link {
     pub kind: ShimKind,
     /// What the shim's `HelloAck` agreed to.
-    pub features: Features,
-    /// For shutting the connection down; never written.
+    features: Features,
+    /// Reads and shutdown must still work while a write is blocked.
     stream: UnixStream,
-    /// Every request goes through this, so frames never interleave and rows
-    /// go out in order.
-    pub writer: Mutex<UnixStream>,
+    write_lock: Mutex<()>,
 }
 
 impl Link {
-    fn is(self: &Arc<Self>, other: Option<&Arc<Self>>) -> bool {
-        other.is_some_and(|o| Arc::ptr_eq(self, o))
-    }
-}
-
-impl Link {
-    pub fn new(kind: ShimKind, features: Features, writer: UnixStream) -> io::Result<Self> {
-        Ok(Self {
+    pub fn new(kind: ShimKind, features: Features, stream: UnixStream) -> Self {
+        Self {
             kind,
             features,
-            stream: writer.try_clone()?,
-            writer: Mutex::new(writer),
-        })
+            stream,
+            write_lock: Mutex::new(()),
+        }
+    }
+
+    pub fn reader(&self) -> io::BufReader<&UnixStream> {
+        io::BufReader::new(&self.stream)
+    }
+
+    pub fn writer(self: &Arc<Self>) -> Writer<'_> {
+        Writer {
+            link: self,
+            _guard: self.write_lock.lock().unwrap(),
+        }
     }
 
     /// Closes the connection; the run's follower then recovers it.
     pub fn shutdown(&self) {
         let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// Serializes whole frames and keeps new writes behind replay on attach.
+pub(crate) struct Writer<'a> {
+    link: &'a Arc<Link>,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl Writer<'_> {
+    fn is_current(&self, current: Option<&Arc<Link>>) -> bool {
+        current.is_some_and(|link| Arc::ptr_eq(link, self.link))
+    }
+
+    /// A partial frame ends the connection. An unnegotiated request
+    /// leaves it untouched.
+    pub fn send(&self, request: &Request) -> bool {
+        match write_gated(&mut &self.link.stream, self.link.features, request) {
+            Ok(()) => true,
+            Err(chasm_shim_protocol::Error::NotNegotiated(_)) => false,
+            Err(_) => {
+                self.link.shutdown();
+                false
+            }
+        }
     }
 }
 
@@ -83,11 +111,9 @@ pub(crate) struct Retry {
     pub due: Instant,
 }
 
-/// Writes the first pending row of run `key` the shim hasn't accepted, on
-/// `link`, the run's current link, whose `writer` the caller holds. Writes
-/// nothing while an earlier write awaits acceptance or a retry. Closes the
-/// connection if a frame can't be written whole.
-pub(crate) fn dispatch(shared: &Shared, key: &RunKey, link: &Arc<Link>, writer: &mut UnixStream) {
+/// Writes the first pending row of run `key` the shim hasn't accepted.
+/// Writes nothing while an earlier write awaits acceptance or a retry.
+pub(crate) fn dispatch(shared: &Shared, key: &RunKey, writer: &Writer<'_>) {
     let rows = match outbox::pending_for_run(&shared.db(), &key.0, &key.1) {
         Ok(rows) => rows,
         Err(e) => {
@@ -99,7 +125,7 @@ pub(crate) fn dispatch(shared: &Shared, key: &RunKey, link: &Arc<Link>, writer: 
     let mut st = shared.state();
     // A link replaced since the caller took it has had its rows taken over
     // by the new one.
-    if st.closing || st.unaccepted.contains_key(key) || !link.is(st.conns.get(key)) {
+    if st.closing || st.unaccepted.contains_key(key) || !writer.is_current(st.conns.get(key)) {
         return;
     }
     // Rows in `awaiting` were accepted, by this connection or an earlier one.
@@ -116,9 +142,7 @@ pub(crate) fn dispatch(shared: &Shared, key: &RunKey, link: &Arc<Link>, writer: 
         req_id: row.req_id,
         bytes: row.payload,
     };
-    if write_msg(writer, &write).is_err() {
-        let _ = writer.shutdown(Shutdown::Both);
-    }
+    writer.send(&write);
 }
 
 /// The shim answered the write `req_id` of run `key`: the next row may go.
@@ -137,7 +161,7 @@ pub(crate) fn answered(shared: &Shared, key: &RunKey, req_id: u128) {
 pub(crate) fn kick(shared: &Shared, key: &RunKey) {
     let link = shared.state().conns.get(key).cloned();
     if let Some(link) = link.filter(|l| l.kind == ShimKind::Agent) {
-        dispatch(shared, key, &link, &mut link.writer.lock().unwrap());
+        dispatch(shared, key, &link.writer());
     }
 }
 
@@ -444,12 +468,7 @@ pub(crate) fn signal(shared: &Shared, key: &RunKey, kind: ShimKind, sig: i32) ->
             _ => return false,
         }
     };
-    let mut writer = link.writer.lock().unwrap();
-    if write_msg(&mut *writer, &Request::Signal { sig }).is_err() {
-        link.shutdown();
-        return false;
-    }
-    true
+    link.writer().send(&Request::Signal { sig })
 }
 
 /// Sends `sig` to terminal run `key`'s foreground process group, which
@@ -468,14 +487,5 @@ pub(crate) fn signal_foreground(shared: &Shared, key: &RunKey, sig: i32, pgid: i
             _ => return false,
         }
     };
-    let request = Request::SignalForeground { sig, pgid };
-    let mut writer = link.writer.lock().unwrap();
-    match write_gated(&mut *writer, link.features, &request) {
-        Ok(()) => true,
-        Err(chasm_shim_protocol::Error::NotNegotiated(_)) => false,
-        Err(_) => {
-            link.shutdown();
-            false
-        }
-    }
+    link.writer().send(&Request::SignalForeground { sig, pgid })
 }

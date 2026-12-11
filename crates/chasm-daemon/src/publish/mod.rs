@@ -31,7 +31,7 @@ mod trees;
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::BufReader;
+use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,8 +66,8 @@ const UI_LOCK_WAIT: Duration = Duration::from_millis(500);
 const DRAFT_PREVIEW: usize = 80;
 /// How long a connection may take to say `Hello`.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
-/// How many client connections chasmd serves at once. Each holds three file
-/// descriptors, and macOS starts a process with 256.
+/// How many client connections chasmd serves at once. Each has a reader
+/// and a writer thread.
 const MAX_CONNS: usize = 64;
 /// The first and the longest wait after a failed `accept`.
 const ACCEPT_BACKOFF_MIN: Duration = Duration::from_millis(10);
@@ -721,11 +721,13 @@ enum Route {
     Gone,
 }
 
-fn serve_conn(shared: &Arc<Shared>, read: UnixStream, slot: Arc<ConnSlot>, shutdown: &Sender<()>) {
-    let Ok(write) = read.try_clone() else {
-        return;
-    };
-    let conn = Arc::new(Conn::new(write, limits()));
+fn serve_conn(
+    shared: &Arc<Shared>,
+    stream: UnixStream,
+    slot: Arc<ConnSlot>,
+    shutdown: &Sender<()>,
+) {
+    let conn = Arc::new(Conn::new(stream, limits()));
     let writer = conn.clone();
     let spawned = thread::Builder::new()
         .name("chasmd-writer".into())
@@ -737,8 +739,8 @@ fn serve_conn(shared: &Arc<Shared>, read: UnixStream, slot: Arc<ConnSlot>, shutd
         eprintln!("chasmd: cannot start a connection's writer: {e}");
         return;
     }
-    let _ = read.set_read_timeout(Some(HELLO_TIMEOUT));
-    let mut reader = BufReader::new(read);
+    let mut reader = conn.reader();
+    let _ = reader.get_ref().set_read_timeout(Some(HELLO_TIMEOUT));
     let (ui_lock, build_seq) = match hello(shared, &conn, &mut reader) {
         Hello::Accepted { ui_lock, build_seq } => {
             if ui_lock.is_some() {
@@ -1066,13 +1068,19 @@ fn handle(
             req,
             what: FetchReq::Repos {},
         } => {
-            // Reads the disk and the history: off the connection's thread.
+            // Each listing opens chasm.sqlite and history.sqlite. SQLite
+            // can keep both descriptors for reuse after the readers close.
             let paths = shared.paths.clone();
             let config = shared.settings.config();
-            let roots = crate::repos::roots(config.project_roots.as_deref());
-            spawn_fetch("chasmd-repos", conn, req, move || {
-                crate::repos::list(&paths, &roots, &config)
-            });
+            let conn = Arc::downgrade(conn);
+            shared.repo_listings.submit(Box::new(move || {
+                let Some(conn) = conn.upgrade().filter(|c| !c.is_closed()) else {
+                    return;
+                };
+                let roots = crate::repos::roots(config.project_roots.as_deref());
+                let body = crate::repos::list(&paths, &roots, &config);
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            }));
         }
         ClientMsg::Fetch { req, what } => {
             let session = match &what {
@@ -1184,7 +1192,7 @@ fn spawn_fetch(
     }
 }
 
-fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut BufReader<UnixStream>) -> Hello {
+fn hello(shared: &Arc<Shared>, conn: &Arc<Conn>, reader: &mut impl Read) -> Hello {
     let Ok(Some(ClientMsg::Hello {
         protocol_min,
         protocol_max,
@@ -1271,7 +1279,7 @@ fn ui_lock(shared: &Shared) -> Option<File> {
 fn after_refusal(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
-    reader: &mut BufReader<UnixStream>,
+    reader: &mut impl Read,
     build_seq: u64,
     shutdown: &Sender<()>,
 ) {

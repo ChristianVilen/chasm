@@ -199,6 +199,9 @@ pub struct Shared {
     /// Where worktree inspections run, for every client: two at a time,
     /// as each hashes a checkout's files.
     pub(crate) inspections: Arc<changes::Pool>,
+    /// Bounds concurrent SQLite readers without queueing the project
+    /// picker behind checkout inspections.
+    pub(crate) repo_listings: Arc<changes::Pool>,
     /// Checkout sizes measured lately, by checkout.
     pub(crate) sizes: Mutex<cleanup::Sizes>,
     /// What apps show, and the merge-removal checker's wake-up.
@@ -378,6 +381,7 @@ impl Daemon {
             changes: Arc::default(),
             patches: Default::default(),
             inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),
+            repo_listings: Arc::new(changes::Pool::new(2, "chasmd-repos")),
             sizes: Mutex::default(),
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),

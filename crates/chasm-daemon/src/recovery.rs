@@ -26,7 +26,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, BufReader, Write};
+use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -375,7 +375,8 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         .paths
         .shim_socket_path(session, run)
         .map_err(|e| Fatal(e.to_string()))?;
-    let stream = UnixStream::connect(&socket).map_err(|e| Retry(format!("cannot connect: {e}")))?;
+    let mut stream =
+        UnixStream::connect(&socket).map_err(|e| Retry(format!("cannot connect: {e}")))?;
     let io_err = |e: io::Error| Retry(e.to_string());
     stream
         .set_read_timeout(Some(HELLO_TIMEOUT))
@@ -383,8 +384,6 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     stream
         .set_write_timeout(Some(HELLO_TIMEOUT))
         .map_err(io_err)?;
-    let mut writer = stream.try_clone().map_err(io_err)?;
-    let mut reader = BufReader::new(stream);
     let hello = Request::Hello {
         protocol: PROTOCOL,
         channel: shared.paths.channel.to_string(),
@@ -396,9 +395,11 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         // Only a PTY shim agrees to it.
         features: Features::SIGNAL_FOREGROUND,
     };
-    write_msg(&mut writer, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
+    write_msg(&mut stream, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
+    // Read exactly the handshake frame. The follower buffers all later
+    // frames, even those the shim already sent alongside HelloAck.
     let (kind, build_id, child_pid, ack_run, out_end, features) =
-        match read_msg::<Event>(&mut reader) {
+        match read_msg::<Event>(&mut stream) {
             Ok(Some(Event::HelloAck { protocol, .. })) if !chasm_shim_protocol::speaks(protocol) => {
                 return Err(Fatal(format!(
                     "shim speaks protocol {protocol}, chasmd {PROTOCOL}"
@@ -430,7 +431,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             intent.kind, child.pid
         )));
     }
-    reader.get_ref().set_read_timeout(None).map_err(io_err)?;
+    stream.set_read_timeout(None).map_err(io_err)?;
 
     let key = (session.to_owned(), run.to_owned());
     let attached = RunStatus {
@@ -441,10 +442,10 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         retrying: false,
         ..status(session, run, RunState::Attached { child_pid })
     };
-    let link = Arc::new(Link::new(kind, features, writer).map_err(io_err)?);
+    let link = Arc::new(Link::new(kind, features, stream));
     // Held until the replayed rows are written, so no row enqueued meanwhile
     // goes out ahead of them.
-    let mut writer = link.writer.lock().unwrap();
+    let writer = link.writer();
     if kind == ShimKind::Agent {
         // Output up to `out_end` is read from the spool; `Attach` streams
         // the rest. A line cut by that boundary is completed by the feed.
@@ -510,7 +511,8 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             run.to_owned(),
             dir.to_owned(),
         );
-        move || follow(&shared, &session, &run, &dir, kind, reader)
+        let link = link.clone();
+        move || follow(&shared, &session, &run, &dir, link)
     });
     if kind == ShimKind::Agent {
         // A frame may be cut off mid-way, so the connection is closed and
@@ -518,11 +520,10 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         let attach = Request::Attach {
             from_offset: out_end,
         };
-        if write_msg(&mut *writer, &attach).is_err() {
-            link.shutdown();
+        if !writer.send(&attach) {
             return Ok(());
         }
-        live::dispatch(shared, &key, &link, &mut writer);
+        live::dispatch(shared, &key, &writer);
         drop(writer);
         // Prompts may have waited for this run.
         shared.engine.poke(session);
@@ -536,14 +537,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
 /// Applies a controller connection's output and acknowledgements until it
 /// closes, then recovers the run again: as ended once the shim lets go of
 /// its lock, or by attaching again if the shim lives on.
-fn follow(
-    shared: &Arc<Shared>,
-    session: &str,
-    run: &str,
-    dir: &Path,
-    kind: ShimKind,
-    mut reader: impl io::Read,
-) {
+fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<Link>) {
+    let kind = link.kind;
+    let mut reader = link.reader();
     let key = (session.to_owned(), run.to_owned());
     let mut exited = false;
     let fenced: Option<String> = loop {
@@ -701,6 +697,9 @@ fn follow(
             Err(_) => break None,
         }
     };
+    // Release the old socket before recovery tries to open another.
+    drop(reader);
+    drop(link);
     {
         let mut st = shared.state();
         if st.closing {
