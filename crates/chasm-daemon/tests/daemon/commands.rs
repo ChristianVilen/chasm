@@ -119,6 +119,29 @@ fn user_texts(items: &[(u64, Item)]) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn merge_sends_the_chasm_skill_and_keeps_the_typed_prompt() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let typed = "/merge -k";
+    assert_eq!(app.act(send(session, typed, SendMode::Queue)), done(None));
+    wait_until("the merge prompt in the transcript", || {
+        user_texts(&live.timeline(&id)) == [typed]
+    });
+    let writes = accepted(&live, &id, "1");
+    let message = writes
+        .iter()
+        .find_map(|(_, bytes)| {
+            let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+            value["message"]["content"].as_str().map(str::to_owned)
+        })
+        .unwrap();
+    assert!(message.starts_with(chasm_core::skill::MERGE));
+    assert!(message.ends_with(typed));
+}
+
 /// A draft is stashed, swapped with the composer's on restore, deleted,
 /// and kept across a restart of chasmd.
 #[test]

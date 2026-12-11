@@ -2022,7 +2022,10 @@ fn attribute(
     {
         match sent_prompt(db, session, *action) {
             Ok(Some(sent)) => {
-                if !sent.attachments.is_empty() || sent.caught_up {
+                if !sent.attachments.is_empty()
+                    || sent.caught_up
+                    || !crate::skill::prompt_prefix(&sent.text).is_empty()
+                {
                     *text = sent.text;
                     *attachments = sent.attachments;
                 }
@@ -2044,8 +2047,7 @@ struct SentPrompt {
     caught_up: bool,
 }
 
-/// The prompt `action` sent, if it had attachments, came from another
-/// agent or carried a rewind's catch-up or notes.
+/// The prompt as submitted, before adding context or expanding a command.
 fn sent_prompt(
     db: &Connection,
     session: &str,
@@ -2053,9 +2055,7 @@ fn sent_prompt(
 ) -> rusqlite::Result<Option<SentPrompt>> {
     db.query_row(
         "SELECT text, attachments, source, catch_up IS NOT NULL OR notes <> 0 FROM prompts \
-         WHERE session_id = ?1 AND action_id = ?2 \
-         AND (attachments <> '[]' OR source IS NOT NULL OR catch_up IS NOT NULL \
-           OR notes <> 0)",
+         WHERE session_id = ?1 AND action_id = ?2",
         [session, &action.to_string()],
         |r| {
             Ok(SentPrompt {

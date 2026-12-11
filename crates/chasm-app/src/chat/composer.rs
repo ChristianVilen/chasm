@@ -466,14 +466,8 @@ impl ChatView {
                 let own = side_chat::commands(self.harness(), self.is_side_chat(), draft)
                     .into_iter()
                     .chain(super::goal::command(self.harness(), draft));
-                let choices = self
-                    .live_ref(cx)
-                    .map(|l| {
-                        let mut list = l.commands().to_vec();
-                        list.extend(own);
-                        completion::commands(&list, &query)
-                    })
-                    .unwrap_or_default();
+                let list: Vec<_> = self.prompt_commands(cx).cloned().chain(own).collect();
+                let choices = completion::commands(&list, &query);
                 self.show_choices((kind, query), choices, cx);
             }
             Kind::File => self.search_files(query, cx),
@@ -595,7 +589,7 @@ impl ChatView {
         let harness = self.harness();
         let cwd = self.facts.as_ref().map(|f| PathBuf::from(&f.cwd));
         let home = crate::paths::home_dir();
-        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands()).to_vec();
+        let commands: Vec<_> = self.prompt_commands(cx).cloned().collect();
         // An answer names no commands.
         let commands = if self.answering.is_some() {
             &[][..]
@@ -2646,6 +2640,9 @@ fn command_tag(command: &chasm_model::AgentCommand) -> (Option<String>, Option<g
 /// Where the footer says a command is from.
 fn command_source(command: &chasm_model::AgentCommand, harness: &str) -> String {
     use chasm_model::{CommandKind, CommandSource};
+    if command == &*completion::MERGE {
+        return "Built into Chasm".into();
+    }
     if command.kind == CommandKind::Agent {
         return format!("A subagent {harness} can hand work to");
     }

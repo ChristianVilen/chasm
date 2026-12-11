@@ -117,7 +117,8 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
         })
         .collect();
     if !text.is_empty() || content.is_empty() {
-        content.push(PromptContent::Text(text.to_owned()));
+        let instructions = crate::skill::prompt_prefix(text);
+        content.push(PromptContent::Text(format!("{instructions}{text}")));
     }
     content
 }
@@ -244,6 +245,24 @@ mod tests {
             [PromptContent::Text("hi".into())]
         );
         assert_eq!(from_json(&to_json(&atts)), atts);
+    }
+
+    #[test]
+    fn merge_expands_only_as_the_leading_command() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        for text in ["/merge", "/merge --keep", "/merge\n-k"] {
+            let parts = content(&paths, text, &[]);
+            assert!(
+                matches!(&parts[..], [PromptContent::Text(s)] if s.starts_with(crate::skill::MERGE) && s.ends_with(text))
+            );
+        }
+        for text in ["/merge-base", "/merge/file", "explain /merge"] {
+            assert_eq!(
+                content(&paths, text, &[]),
+                [PromptContent::Text(text.into())]
+            );
+        }
     }
 
     #[test]

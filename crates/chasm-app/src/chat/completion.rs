@@ -7,6 +7,7 @@
 //! changes when one is chosen.
 
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use chasm_core::fuzzy::{positions, score};
 use chasm_model::{AgentCommand, CommandKind, CommandSource, Harness};
@@ -18,6 +19,28 @@ use crate::files::Listing;
 pub const LIMIT: usize = 50;
 /// The most entries of one directory listed.
 const LISTED: usize = 500;
+
+/// chasmd expands this command before the harness receives the prompt.
+pub(super) static MERGE: LazyLock<AgentCommand> = LazyLock::new(|| AgentCommand {
+    kind: CommandKind::Command,
+    name: "merge".into(),
+    description: Some("Commit, rebase, check and merge this worktree into its base".into()),
+    argument_hint: Some("[--keep]".into()),
+    source: Some(CommandSource::BuiltIn),
+});
+
+/// The commands available in Chasm input. Pi can prefix skill names with
+/// `skill:`, and Claude plugins qualify them with the plugin name.
+pub(super) fn prompt_commands(reported: &[AgentCommand]) -> impl Iterator<Item = &AgentCommand> {
+    reported
+        .iter()
+        .filter(|c| {
+            let name = c.name.strip_prefix("skill:").unwrap_or(&c.name);
+            c.kind == CommandKind::Agent
+                || !matches!(name, "merge" | "workmux:merge" | "workmux-status:merge")
+        })
+        .chain(std::iter::once(&*MERGE))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -634,6 +657,27 @@ mod tests {
         assert_eq!(insert, "@a");
         assert!(text.replacen("/co", &insert, 1).is_char_boundary(caret));
         assert_eq!(caret, 2 + '\u{3000}'.len_utf8());
+    }
+
+    #[test]
+    fn merge_has_one_chasm_invocation_on_every_harness() {
+        let reported = [
+            "merge",
+            "skill:merge",
+            "workmux-status:merge",
+            "other:merge",
+        ]
+        .map(|name| AgentCommand {
+            kind: CommandKind::Skill,
+            name: name.into(),
+            ..MERGE.clone()
+        });
+        for harness in Harness::ALL {
+            let commands: Vec<_> = prompt_commands(&reported).collect();
+            assert_eq!(commands.len(), 2);
+            assert_eq!(commands[0].name, "other:merge");
+            assert_eq!(commands[1].invocation(harness), "/merge");
+        }
     }
 
     #[test]

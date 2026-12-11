@@ -1,61 +1,43 @@
-# Merging your branch
+# Merge the current Chasm worktree
 
-Follow these steps when you were told to merge your work. `chasm worktree
-merge` merges and then removes your worktree, so the message that told you
-says which of two endings you want:
+When the user invokes `/merge`, merge the current branch into its local
+base and remove the worktree. With `/merge --keep` or `/merge -k`, keep
+the worktree, branch, agents and terminals. For a merge requested in prose,
+follow the requested cleanup and use `--keep` when it is unspecified.
 
-- **throwaway work**: plain `chasm worktree merge`; the worktree goes away
-  with the merge;
-- **a standing worktree**, such as one for small fixes: `chasm worktree merge
-  --keep`; the worktree stays for the next task.
-
-If it says neither, use `--keep`: it is the one you can't undo by mistake.
-
-`<base>` is the branch your worktree was created from, usually `main`; the
-message names it when it isn't.
-
-1. Commit everything. `chasm worktree merge` refuses uncommitted changes.
-2. Rebase onto the base, so your branch sits on top of its latest commits:
+1. Find the current worktree by path in the list below. Read its branch
+   and base. If it is the main worktree or has a detached HEAD, stop
+   before staging or committing anything.
 
    ```sh
-   git rebase <base>
+   chasm worktree list --json
    ```
-
-   `chasm worktree rebase` does the same onto the base recorded for the
-   worktree. On a conflict, resolve it, `git add` the files and `git rebase
-   --continue`.
-3. Run the project's checks (its `just check`, test script or the like) on
-   the rebased branch, and fix what fails.
-4. Look at what the branch changes against the base:
+2. Check `git status --porcelain`. If there are changes, stage them with
+   `git add -A`, review the staged diff and commit using the project's
+   commit conventions.
+3. Run `chasm worktree rebase` to rebase onto the recorded local base. If
+   the request names another local base, use `--onto <base>`. On conflict,
+   inspect the base branch's recent changes to each conflicting file,
+   reconcile both branches' changes, stage the resolutions and run
+   `git rebase --continue`. Ask for guidance if the intended result is
+   unclear.
+4. Run the project's checks on the rebased branch. Fix and commit any
+   failures. Review `git diff <base>...HEAD --stat` for unexpected changes.
+5. Land the checked commit by fast-forward:
 
    ```sh
-   git diff <base>...HEAD --stat
+   chasm worktree merge --no-rebase
    ```
 
-   Every file listed must be one you meant to change. A file you never
-   touched, or a change that undoes someone else's, means your branch was
-   built on a stale base: rebase again, or drop that change, before going on.
-5. Merge, by the ending you were told:
+   Add `--keep` if keeping the worktree and `--into <base>` if the
+   request named a different base. Use `--keep-branch` if asked to
+   remove the worktree but keep the branch.
+   The merge runs the project's `pre_merge` hooks. If the user explicitly
+   passed `--no-verify` or `-n`, use `--no-verify` only if the project
+   permits it. If the base advanced, repeat the rebase, checks and review
+   before retrying.
 
-   ```sh
-   chasm worktree merge                # throwaway: merge, then remove yourself
-   chasm worktree merge --keep         # standing: merge and keep the worktree
-   ```
-
-   Add `--into <base>` when the message named a base other than the branch
-   you were created from. It runs the project's `pre_merge` hooks first, then
-   fast-forwards the base to your branch. If it stops because the base gained
-   commits meanwhile, go back to step 2: rebase, run the checks and look at
-   the diff stat again, then merge. `--rebase` would land the rebased branch
-   without those checks.
-6. With `--keep`, report what was merged, then stop.
-
-Without `--keep`, the removal ends you. It removes the worktree, keeping a
-snapshot for 30 days and deleting the branch (`--keep-branch` keeps it), and
-it stops you and closes your terminals: nothing after it runs, so do
-everything else first, and don't expect to report afterwards. Your
-coordinator sees you gone.
-
-- Don't pass `--no-verify` unless you were told to.
-- If a step fails and you can't fix it, say which and why, and leave the
-  branch as it is.
+With `--keep`, report what landed. Otherwise, finish any reporting needed
+before the merge. Removal stops the worktree's agents, closes its terminals
+and deletes its branch. Chasm keeps a snapshot for 30 days and sends a merge
+report to the coordinator when one requested the merge.

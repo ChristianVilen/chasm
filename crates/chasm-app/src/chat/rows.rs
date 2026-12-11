@@ -1547,7 +1547,7 @@ impl ChatView {
             Some((index.update(cx, |i, cx| i.paths(&root, cx))?, inside))
         });
         let harness = self.harness();
-        let commands = self.live_ref(cx).map_or(&[][..], |l| l.commands()).to_vec();
+        let commands: Vec<_> = self.prompt_commands(cx).cloned().collect();
         let commands = &commands[..];
         let plain = |s: &str| Segment {
             text: SharedString::from(s.to_owned()),

@@ -570,6 +570,13 @@ impl ChatView {
         }
     }
 
+    fn prompt_commands<'a>(
+        &self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a chasm_model::AgentCommand> + use<'a> {
+        completion::prompt_commands(self.live_ref(cx).map_or(&[], LiveSnapshot::commands))
+    }
+
     /// Where the composer starts, as last painted: its top edge, across
     /// the chat's width.
     pub fn composer_edge(&self) -> Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> {
@@ -999,8 +1006,9 @@ impl ChatView {
         };
         self.model.set_running(running);
         let harness = self.harness();
-        let skills = (self.live_ref(cx).map_or(&[][..], |l| l.commands()).iter())
-            .filter(|c| c.kind == chasm_model::CommandKind::Skill)
+        let skills = self
+            .prompt_commands(cx)
+            .filter(|c| c.kind == chasm_model::CommandKind::Skill || **c == *completion::MERGE)
             .map(|c| c.invocation(harness))
             .collect();
         self.model.set_skills(skills);
@@ -2887,7 +2895,14 @@ pub(crate) mod tests {
         // Chasm's own side chat commands are listed with the agent's.
         assert_eq!(
             menu(&chat, cx),
-            ["[/compact]", "/commit", "/side", "/btw", "Explore"]
+            [
+                "[/compact]",
+                "/commit",
+                "/side",
+                "/btw",
+                "Explore",
+                "/merge"
+            ]
         );
         // The shorter name the query starts first.
         cx.simulate_input("co");

@@ -332,9 +332,7 @@ impl ChatView {
 
     /// What the agent's command list says skill `name` is for.
     fn skill_description(&self, name: &str, cx: &gpui::App) -> Option<String> {
-        let commands = self.live_ref(cx)?.commands();
-        commands
-            .iter()
+        self.prompt_commands(cx)
             .find(|c| c.kind != chasm_model::CommandKind::Agent && c.name == name)?
             .description
             .clone()

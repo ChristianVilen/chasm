@@ -40,6 +40,16 @@ pub const COORDINATOR: &str = include_str!("skill_coordinator.md");
 /// The steps a worker follows to merge its own branch.
 pub const MERGE: &str = include_str!("skill_merge.md");
 
+/// Instructions chasm puts ahead of a typed skill invocation.
+pub fn prompt_prefix(text: &str) -> &'static str {
+    match text.strip_prefix("/merge") {
+        Some(rest) if rest.is_empty() || rest.starts_with(char::is_whitespace) => {
+            concat!(include_str!("skill_merge.md"), "\nUser invocation: ")
+        }
+        _ => "",
+    }
+}
+
 /// [`COORDINATOR`] as a skill file.
 pub const COORDINATOR_SKILL_MD: &str = concat!(
     "---\n",

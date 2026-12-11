@@ -125,7 +125,9 @@ stops and stays in the worktree for you to resolve. `chasm worktree merge`
 lands a branch (see `chasm skill merge`); with `merge_strategy: rebase` in
 the workmux config it rebases first, and `--no-rebase` lands by
 fast-forward only. A merge whose rebase conflicts changes nothing: rebase
-with `chasm worktree rebase`, resolve, then merge.
+with `chasm worktree rebase`, resolve, then merge. In the Chasm composer,
+`/merge` asks the current agent to commit, rebase, check and merge its
+branch, then remove the worktree. Use `/merge --keep` to keep it open.
 
 ## Come back later
 

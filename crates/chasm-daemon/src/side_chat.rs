@@ -375,7 +375,7 @@ pub(crate) fn prepare(
     let paste = |a: &chasm_model::Attachment| crate::attach::pasted(&shared.paths, a);
     // What the scheduler lets the first prompt carry: more would be left
     // owed to a later prompt.
-    let budget = crate::scheduler::carry_budget(0, question.len());
+    let budget = crate::scheduler::carry_budget(0, question);
     let text = context(&items, &point, &paste, budget).ok_or_else(|| Rejection::BadAttachment {
         reason: "the question is too long to start a side chat with".into(),
     })?;
@@ -1099,10 +1099,12 @@ mod tests {
         }
         // The scheduler's own budget, for the longest question it allows.
         let most = chasm_shim_protocol::MAX_WRITE / 2;
-        let room = crate::scheduler::carry_budget(0, most - FRAMING.len());
+        let mut question = "q".repeat(most - FRAMING.len());
+        let room = crate::scheduler::carry_budget(0, &question);
         assert_eq!(room, FRAMING.len());
         assert!(context(&items, &Point::None, &none, room).is_some());
-        let room = crate::scheduler::carry_budget(0, most - FRAMING.len() + 1);
+        question.push('q');
+        let room = crate::scheduler::carry_budget(0, &question);
         assert_eq!(context(&items, &Point::None, &none, room), None);
     }
 
