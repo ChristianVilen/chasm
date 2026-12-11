@@ -837,6 +837,10 @@ impl<'a> Renderer<'a> {
                                     .child(code),
                             ),
                     )
+                    // The code fades out at its clipped edge; a shadow
+                    // there would cut the block in two beside the Copy
+                    // button's column.
+                    .fading_into(style.code_background)
                     .into_any_element()
                 };
                 let header = style

@@ -14,10 +14,10 @@
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, ListState, Overflow, Pixels, Point, Position, ScrollHandle, Stateful,
-    StatefulInteractiveElement, Style, Styled, UniformListScrollHandle, Window, fill,
-    linear_color_stop, linear_gradient, point, px, size,
+    AnyElement, App, Bounds, Corners, Div, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, ListState, Overflow, Pixels, Point, Position,
+    ScrollHandle, Stateful, StatefulInteractiveElement, Style, Styled, UniformListScrollHandle,
+    Window, fill, linear_color_stop, linear_gradient, point, px, size,
 };
 
 use crate::fade::{eased, reduced};
@@ -113,6 +113,14 @@ pub struct ScrollEdges {
     radius: Pixels,
 }
 
+/// What an edge is painted with: a shadow, or the surface's own colour,
+/// which fades the content out at the edge rather than darkening it.
+#[derive(Clone, Copy)]
+enum Ink {
+    Shadow,
+    Fade(Hsla),
+}
+
 impl ScrollEdges {
     /// Shades only the top edge, for a view whose bottom is its resting
     /// place, such as a chat.
@@ -192,7 +200,14 @@ impl Element for ScrollEdges {
         window: &mut Window,
         _: &mut App,
     ) {
-        paint(&self.scrolled, self.edges, self.radius, id, window);
+        paint(
+            &self.scrolled,
+            self.edges,
+            self.radius,
+            Ink::Shadow,
+            id,
+            window,
+        );
     }
 }
 
@@ -209,6 +224,7 @@ pub fn shaded(mut area: Stateful<Div>) -> Shaded {
         area: Some(area),
         edges: [y, y, x, x],
         radius: Pixels::ZERO,
+        ink: Ink::Shadow,
     }
 }
 
@@ -217,12 +233,22 @@ pub struct Shaded {
     area: Option<Stateful<Div>>,
     edges: [bool; 4],
     radius: Pixels,
+    ink: Ink,
 }
 
 impl Shaded {
     /// As [`ScrollEdges::rounded`].
     pub fn rounded(mut self, radius: Pixels) -> Self {
         self.radius = radius;
+        self
+    }
+
+    /// Fades the content out into `background`, the opaque colour behind
+    /// the area, at an edge past which there's more, instead of shading
+    /// it: for an area inside a surface of its own, such as a code block,
+    /// where a shadow would read as a divider.
+    pub fn fading_into(mut self, background: Hsla) -> Self {
+        self.ink = Ink::Fade(background);
         self
     }
 }
@@ -295,6 +321,7 @@ impl Element for Shaded {
             &Scrolled::Div(handle.clone()),
             self.edges,
             self.radius,
+            self.ink,
             id,
             window,
         );
@@ -307,6 +334,7 @@ fn paint(
     scrolled: &Scrolled,
     edges: [bool; 4],
     radius: Pixels,
+    ink: Ink,
     id: Option<&GlobalElementId>,
     window: &mut Window,
 ) {
@@ -342,7 +370,10 @@ fn paint(
     }
 
     let depth = r(DEPTH).to_pixels(window.rem_size());
-    let shadow = color::scroll_edge();
+    let shadow = match ink {
+        Ink::Shadow => color::scroll_edge(),
+        Ink::Fade(background) => background.into(),
+    };
     for (i, edge) in EDGES.into_iter().enumerate() {
         if shown[i] == 0. {
             continue;
