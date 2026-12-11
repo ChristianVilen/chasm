@@ -118,35 +118,51 @@ impl Items<'_> {
         limit: usize,
         max_bytes: usize,
     ) -> Result<(Vec<Clipped>, bool), String> {
-        // One more than asked tells whether there are older ones. The newest
-        // `limit + 1` of the cache's and the newer items together are the
-        // scope's newest, as every newer item is in the merge.
-        let mut merged: BTreeMap<ItemSeq, Item> =
-            cache::scope_items(self.cache(), self.session, scope, before, limit + 1)?
-                .into_iter()
-                .collect();
-        for (seq, item) in &self.newer {
-            if item.scope == *scope && before.is_none_or(|b| *seq < b) {
-                merged.insert(*seq, (*item).clone());
+        let mut newer = BTreeMap::new();
+        for &(seq, item) in &self.newer {
+            if item.scope == *scope && before.is_none_or(|b| seq < b) {
+                newer.insert(seq, item);
             }
         }
-        let mut rows = Vec::new();
-        let mut bytes = 0;
-        let total = merged.len();
-        while rows.len() < limit {
-            let Some((seq, item)) = merged.pop_last() else {
-                break;
-            };
-            let (item, text_total) = clip(item);
-            bytes += ROW_ENVELOPE + serde_json::to_vec(&item).map_or(0, |v| v.len());
-            if bytes > max_bytes && !rows.is_empty() {
-                break;
-            }
-            rows.push((seq, item, text_total));
-        }
-        let more = total > rows.len();
-        rows.reverse();
-        Ok((rows, more))
+        cache::scope_items(
+            self.cache(),
+            self.session,
+            scope,
+            before,
+            |mut committed| {
+                let mut rows = Vec::new();
+                let mut remaining = max_bytes;
+                let mut cached = committed.next_row()?;
+                let more = loop {
+                    let cached_seq = cached.as_ref().map(|row| row.seq);
+                    let newer_seq = newer.last_key_value().map(|(&seq, _)| seq);
+                    let Some(seq) = cached_seq.max(newer_seq) else {
+                        break false;
+                    };
+                    // At either limit the position alone proves there's another page.
+                    if rows.len() == limit || (!rows.is_empty() && remaining < ROW_ENVELOPE) {
+                        break true;
+                    }
+                    // On a tie take the newer item and advance both sources.
+                    let item = match newer.remove(&seq) {
+                        Some(item) => item.clone(),
+                        None => cached.as_ref().unwrap().decode()?,
+                    };
+                    let (item, text_total) = clip(item);
+                    let bytes = ROW_ENVELOPE + serde_json::to_vec(&item).map_or(0, |v| v.len());
+                    if bytes > remaining && !rows.is_empty() {
+                        break true;
+                    }
+                    rows.push((seq, item, text_total));
+                    remaining = remaining.saturating_sub(bytes);
+                    if cached_seq == Some(seq) {
+                        cached = committed.next_row()?;
+                    }
+                };
+                rows.reverse();
+                Ok((rows, more))
+            },
+        )
     }
 }
 
@@ -1232,6 +1248,155 @@ impl Drop for SessionPub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::publish::peek::tests::{SESSION, cache as cached, said};
+
+    const MAIN: ScopeId = ScopeId::Main {};
+
+    fn row_cost(item: &Item) -> usize {
+        ROW_ENVELOPE + serde_json::to_vec(item).unwrap().len()
+    }
+
+    #[test]
+    fn window_pages_merge_pending_rows_by_seq_before_the_cursor() {
+        let agent = ScopeId::Agent {
+            task: chasm_model::TaskId("other".into()),
+        };
+        let first = said(0, MAIN, "first");
+        let other = said(1, agent, "elsewhere");
+        let middle = said(2, MAIN, "middle");
+        let stale = said(3, MAIN, "stale");
+        let (_tmp, cache) = cached(vec![
+            first.clone(),
+            other.clone(),
+            middle.clone(),
+            stale.clone(),
+        ]);
+        let last = said(4, MAIN, "last");
+        let fresh = said(3, MAIN, "fresh");
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: vec![
+                (ItemSeq(3), &stale),
+                (ItemSeq(4), &last),
+                (ItemSeq(1), &other),
+                (ItemSeq(3), &fresh),
+            ],
+        };
+        let page = |before| items.window(&MAIN, before, 2, PAGE_BYTES).unwrap();
+        let (rows, more) = page(None);
+        assert!(more);
+        assert_eq!(
+            rows,
+            vec![
+                (ItemSeq(3), fresh.clone(), None),
+                (ItemSeq(4), last.clone(), None)
+            ]
+        );
+        assert_eq!(
+            page(Some(rows[0].0)),
+            (
+                vec![(ItemSeq(0), first, None), (ItemSeq(2), middle, None)],
+                false
+            )
+        );
+        assert_eq!(page(Some(ItemSeq(0))), (vec![], false));
+        assert_eq!(
+            items.window(&MAIN, None, 0, PAGE_BYTES).unwrap(),
+            (vec![], true)
+        );
+    }
+
+    #[test]
+    fn window_charges_clipped_json_and_always_admits_the_newest_row() {
+        let prefix = "x".repeat(ROW_TEXT_BYTES - 1);
+        let large = said(1, MAIN, &format!("{prefix}é"));
+        let preview = said(1, MAIN, &prefix);
+        let small = said(0, MAIN, "a\n\"b");
+        let (_tmp, cache) = cached(vec![small.clone(), large]);
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: vec![],
+        };
+        let exact = row_cost(&preview) + row_cost(&small);
+        let newest = (ItemSeq(1), preview, Some((ROW_TEXT_BYTES + 1) as u64));
+        for budget in [0, exact - 1] {
+            assert_eq!(
+                items.window(&MAIN, None, 2, budget).unwrap(),
+                (vec![newest.clone()], true)
+            );
+        }
+        assert_eq!(
+            items.window(&MAIN, None, 2, exact).unwrap(),
+            (vec![(ItemSeq(0), small, None), newest], false)
+        );
+    }
+
+    #[test]
+    fn window_fills_the_requested_tail_with_small_rows() {
+        let (_tmp, cache) = cached((0..=MAX_TAIL).map(|n| said(n.into(), MAIN, "x")).collect());
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: vec![],
+        };
+        for (before, start) in [(None, 1), (Some(ItemSeq(MAX_TAIL.into())), 0)] {
+            let (rows, more) = items
+                .window(&MAIN, before, MAX_TAIL as usize, SNAPSHOT_BYTES)
+                .unwrap();
+            assert_eq!(more, start == 1);
+            assert_eq!(rows.len(), MAX_TAIL as usize);
+            for (i, (seq, item, total)) in rows.into_iter().enumerate() {
+                let n = start + i as u64;
+                assert_eq!((seq, item, total), (ItemSeq(n), said(n, MAIN, "x"), None));
+            }
+        }
+    }
+
+    #[test]
+    fn window_decodes_at_most_one_rejected_row_and_skips_overrides() {
+        let newest = said(2, MAIN, "newest");
+        let middle = said(1, MAIN, "a longer reply");
+        let cost = row_cost(&middle);
+        let short = row_cost(&newest) + cost - 1;
+        let (_tmp, cache) = cached(vec![said(0, MAIN, "old"), middle, newest.clone()]);
+        cache
+            .execute(
+                "UPDATE timeline_items SET item = 'invalid' WHERE seq = 0",
+                [],
+            )
+            .unwrap();
+        let mut items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: vec![],
+        };
+        // Row 1 must be measured to discover it won't fit. Row 0 is never needed.
+        assert_eq!(
+            items.window(&MAIN, None, 3, short).unwrap(),
+            (vec![(ItemSeq(2), newest, None)], true)
+        );
+        // At the row or byte limit, only the next position is needed.
+        let before = Some(ItemSeq(2));
+        for (limit, budget) in [(1, PAGE_BYTES), (2, cost), (2, 0)] {
+            assert!(items.window(&MAIN, before, limit, budget).unwrap().1);
+        }
+        assert!(
+            items
+                .window(&MAIN, before, 2, PAGE_BYTES)
+                .unwrap_err()
+                .starts_with("item 0:")
+        );
+        let fresh = said(0, MAIN, "replacement");
+        items.newer.push((ItemSeq(0), &fresh));
+        assert_eq!(
+            items
+                .window(&MAIN, Some(ItemSeq(1)), 1, PAGE_BYTES)
+                .unwrap(),
+            (vec![(ItemSeq(0), fresh.clone(), None)], false)
+        );
+    }
 
     fn text(body: FetchBody) -> (String, u64) {
         match body {

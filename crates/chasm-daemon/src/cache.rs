@@ -213,27 +213,56 @@ fn decode_rows(
     Ok(items)
 }
 
-/// Up to `limit` committed items of one scope of `session` before
-/// `before`, or from the newest, newest first.
-pub fn scope_items(
+/// Read committed items of one scope before `before`, newest first.
+/// The cursor borrows the statement for the duration of the read.
+pub fn scope_items<T>(
     conn: &Connection,
     session: &str,
     scope: &ScopeId,
     before: Option<ItemSeq>,
-    limit: usize,
-) -> Result<Vec<(ItemSeq, Item)>, String> {
+    read: impl FnOnce(ScopeItems<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     let mut stmt = conn
         .prepare_cached(
             "SELECT seq, item FROM timeline_items \
              WHERE session_id = ?1 AND scope = ?2 AND seq < ?3 \
-             ORDER BY seq DESC LIMIT ?4",
+             ORDER BY seq DESC",
         )
         .map_err(|e| e.to_string())?;
     let before = before.map_or(i64::MAX, |s| s.0 as i64);
-    decode_rows(
-        &mut stmt,
-        params![session, scope_key(scope), before, limit as i64],
-    )
+    let rows = stmt
+        .query(params![session, scope_key(scope), before])
+        .map_err(|e| e.to_string())?;
+    read(ScopeItems(rows))
+}
+
+pub struct ScopeItems<'a>(rusqlite::Rows<'a>);
+
+/// A window can compare positions without decoding a shadowed or older item.
+pub struct ScopeItem<'a> {
+    pub seq: ItemSeq,
+    row: &'a rusqlite::Row<'a>,
+}
+
+impl ScopeItems<'_> {
+    pub fn next_row(&mut self) -> Result<Option<ScopeItem<'_>>, String> {
+        let Some(row) = self.0.next().map_err(|e| e.to_string())? else {
+            return Ok(None);
+        };
+        let seq = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
+        Ok(Some(ScopeItem {
+            seq: ItemSeq(seq as u64),
+            row,
+        }))
+    }
+}
+
+impl ScopeItem<'_> {
+    pub fn decode(&self) -> Result<Item, String> {
+        let value = self.row.get_ref(1).map_err(|e| e.to_string())?;
+        let json = value.as_str().map_err(|e| e.to_string())?;
+        serde_json::from_str(json).map_err(|e| format!("item {}: {e}", self.seq.0))
+    }
 }
 
 /// The committed item `id` of `session`, if any.
