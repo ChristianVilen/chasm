@@ -425,12 +425,25 @@ pub fn turn_key(turn: Option<TurnId>) -> String {
     turn.map_or_else(String::new, |t| format!("{}.{}", t.run, t.n))
 }
 
-/// The session an action targets, if any.
-fn target(action: &Action) -> Option<SessionId> {
+enum ActionTarget {
+    Global,
+    SessionLive(SessionId),
+    SessionStored(SessionId),
+}
+
+impl ActionTarget {
+    fn session(&self) -> Option<SessionId> {
+        match self {
+            Self::Global => None,
+            Self::SessionLive(session) | Self::SessionStored(session) => Some(*session),
+        }
+    }
+}
+
+/// The session an action targets and whether deciding it reads the actor.
+fn target(action: &Action) -> ActionTarget {
     match action {
         Action::Send { session, .. }
-        | Action::AddHeartbeat { session, .. }
-        | Action::RemoveHeartbeat { session, .. }
         | Action::Approve { session, .. }
         | Action::ApproveAlways { session, .. }
         | Action::Deny { session, .. }
@@ -438,34 +451,36 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::Interrupt { session, .. }
         | Action::StopTask { session, .. }
         | Action::SetGoal { session, .. }
+        | Action::MarkSeen { session, .. }
+        | Action::MarkUnread { session }
+        | Action::SendQueuedNow { session, .. }
+        | Action::Snooze { session, .. }
+        | Action::Settle { session, .. }
+        | Action::StopAgent { session, .. }
+        | Action::SetModel { session, .. }
+        | Action::SetEffort { session, .. }
+        | Action::Rewind { session, .. }
+        | Action::DeleteSideChat { session } => ActionTarget::SessionLive(*session),
+        Action::AddHeartbeat { session, .. }
+        | Action::RemoveHeartbeat { session, .. }
         | Action::SetDraft { session, .. }
         | Action::StashDraft { session, .. }
         | Action::RestoreStashed { session, .. }
         | Action::DropStashed { session, .. }
-        | Action::MarkSeen { session, .. }
-        | Action::MarkUnread { session }
         | Action::Resend { session, .. }
         | Action::Discard { session, .. }
         | Action::EditQueued { session, .. }
-        | Action::SendQueuedNow { session, .. }
         | Action::RemoveQueued { session, .. }
         | Action::MoveQueued { session, .. }
-        | Action::Snooze { session, .. }
         | Action::Wake { session }
         | Action::UndoSnooze { session, .. }
-        | Action::Settle { session, .. }
-        | Action::StopAgent { session, .. }
         | Action::UndoSettle { session, .. }
         | Action::Restore { session }
         | Action::RenameSession { session, .. }
         | Action::SetHarness { session, .. }
         | Action::SetApprovals { session, .. }
-        | Action::SetModel { session, .. }
         | Action::SetMode { session, .. }
-        | Action::SetEffort { session, .. }
-        | Action::Rewind { session, .. }
-        | Action::UndoRewind { session, .. }
-        | Action::DeleteSideChat { session } => Some(*session),
+        | Action::UndoRewind { session, .. } => ActionTarget::SessionStored(*session),
         Action::NewSession { .. }
         | Action::ForkSession { .. }
         | Action::StartSideChat { .. }
@@ -503,65 +518,8 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::DeleteHistory { .. }
         | Action::SetDefaultMode { .. }
         | Action::RecheckHarnesses {}
-        | Action::Layout(_) => None,
+        | Action::Layout(_) => ActionTarget::Global,
     }
-}
-
-/// Whether deciding the action reads the session's live state.
-fn needs_live(action: &Action) -> bool {
-    !matches!(
-        action,
-        Action::AddHeartbeat { .. }
-            | Action::RemoveHeartbeat { .. }
-            | Action::SetDraft { .. }
-            | Action::StashDraft { .. }
-            | Action::RestoreStashed { .. }
-            | Action::DropStashed { .. }
-            | Action::Resend { .. }
-            | Action::Discard { .. }
-            | Action::EditQueued { .. }
-            | Action::RemoveQueued { .. }
-            | Action::MoveQueued { .. }
-            | Action::NewSession { .. }
-            | Action::ForkSession { .. }
-            | Action::StartSideChat { .. }
-            | Action::ReopenSideChat { .. }
-            | Action::HandOver { .. }
-            | Action::SetHarness { .. }
-            | Action::SetApprovals { .. }
-            | Action::SetMode { .. }
-            | Action::CreateWorktree { .. }
-            | Action::RestoreWorktree { .. }
-            | Action::RemoveWorktree { .. }
-            | Action::RetryWorktreeOp { .. }
-            | Action::ContinueWorktreeOp { .. }
-            | Action::StopWorktreeOp { .. }
-            | Action::DismissWorktreeOp { .. }
-            | Action::UnlockWorktree { .. }
-            | Action::RebaseWorktree { .. }
-            | Action::MergeWorktree { .. }
-            | Action::SetUiState { .. }
-            | Action::SetDisplayState { .. }
-            | Action::KeepSidebarProjects { .. }
-            | Action::MoveSidebarProject { .. }
-            | Action::RemoveSidebarProject { .. }
-            | Action::SetActiveProfile { .. }
-            | Action::MoveProjectProfile { .. }
-            | Action::AssignPlaceProfile { .. }
-            | Action::CreateShell { .. }
-            | Action::EnsurePopup { .. }
-            | Action::RunPopup { .. }
-            | Action::CloseTerminal { .. }
-            | Action::ReopenTerminal { .. }
-            | Action::Layout(_)
-            | Action::DiscardUntouched {}
-            | Action::Wake { .. }
-            | Action::UndoSnooze { .. }
-            | Action::UndoSettle { .. }
-            | Action::Restore { .. }
-            | Action::RenameSession { .. }
-            | Action::UndoRewind { .. }
-    )
 }
 
 pub(crate) fn hash(action: &Action) -> Vec<u8> {
@@ -1068,7 +1026,8 @@ fn execute_with(
 ) -> (ActResult, Effects) {
     let mut fx = Effects::default();
     // Read without the database or state locks, which no actor waits on.
-    let session = target(action).map(|s| s.to_string());
+    let target = target(action);
+    let session = target.session().map(|s| s.to_string());
     let known = match &session {
         Some(s) => match session_row(&shared.db(), s) {
             Ok(row) => row.is_some(),
@@ -1086,8 +1045,8 @@ fn execute_with(
             Err(e) => return (internal(e), fx),
         };
     }
-    let live = match &session {
-        Some(s) if known && needs_live(action) => match shared.engine().live(s) {
+    let live = match (target, &session) {
+        (ActionTarget::SessionLive(_), Some(s)) if known => match shared.engine().live(s) {
             Ok(live) => Some(live),
             Err(e) => return (internal(e), fx),
         },
@@ -2064,7 +2023,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     if let Some(side_chat) = fx.side_chat {
         shared.poke(&side_chat.to_string());
     }
-    let session = target(action).map(|s| s.to_string());
+    let session = target(action).session().map(|s| s.to_string());
     if let (Some((rewind, files)), Some(session)) = (fx.rewound, &session) {
         crate::rewind::applied(shared, session, rewind, files);
     }
