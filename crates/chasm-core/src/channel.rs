@@ -11,6 +11,9 @@
 //!    directory the binary was built from, so each worktree gets its own
 //!    data, runtime directory and sockets.
 //!
+//! A shim instead takes the channel from its run's `intent.json`, so it
+//! stays on the channel the run started on.
+//!
 //! Per channel:
 //! - data: `~/Library/Application Support/chasm/<channel>/`
 //! - runtime: `/tmp/chasm-<uid>/<channel>/` (mode 0700). The runtime root is

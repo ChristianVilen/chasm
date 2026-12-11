@@ -10,7 +10,8 @@ use crate::topic::{Op, PageCursor, SubId, TimelineRow, Topic, TopicSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ClientMsg {
-    /// The first message on a connection.
+    /// The first message on a connection. Its shape never changes across
+    /// protocol versions, so any later client can reach any earlier chasmd.
     Hello {
         protocol_min: u16,
         protocol_max: u16,
@@ -49,7 +50,9 @@ pub enum ClientMsg {
         action: Action,
     },
     /// Asks chasmd to exit so a newer build can replace it. Refused when
-    /// `build_seq` is older than chasmd's own.
+    /// `build_seq` is older than chasmd's own. Its shape never changes across
+    /// protocol versions, so any later client can ask any earlier chasmd to
+    /// make way.
     ShutdownForUpgrade {
         build_seq: u64,
     },
@@ -120,7 +123,8 @@ pub enum ServerMsg {
     /// Refuses a `Hello` or a `ShutdownForUpgrade`. After refusing a
     /// `Hello` for a protocol mismatch, chasmd accepts only
     /// `ShutdownForUpgrade` on the connection, then closes it; any other
-    /// refusal closes it at once.
+    /// refusal closes it at once. Its shape never changes across protocol
+    /// versions.
     Refused {
         reason: Refusal,
     },
