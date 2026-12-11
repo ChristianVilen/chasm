@@ -163,9 +163,8 @@ CREATE TABLE sessions (
   discardable INTEGER NOT NULL DEFAULT 0,
   -- What chasm calls a session besides its agent's own name for it: the
   -- name the user gave it, which stands over every other, and the title
-  -- chasm generated after its first turn (`titles.generate`), which only its
-  -- first prompt stands under. `title_claimed` is 1 once a generation was
-  -- started, so each session is asked about at most once.
+  -- chasm generated from its first prompt (`titles.generate`). A generation
+  -- sets `title_claimed` to 1 and releases the claim on failure.
   renamed     TEXT,
   generated_title TEXT,
   title_claimed INTEGER NOT NULL DEFAULT 0

@@ -311,6 +311,12 @@ pub(crate) trait HarnessDriver: Sync {
         provider: Option<&str>,
     ) -> Result<(), String>;
 
+    /// Whether chasmd can offer a generated title while the turn started
+    /// by `cause` is still running.
+    fn title_during_turn(&self, _cause: &TurnCause) -> bool {
+        false
+    }
+
     /// What reads the agent's own files beside `session`'s evidence, which
     /// `source` reads, for a harness that keeps something there its runs'
     /// output doesn't say: in the directories of the session's `profile`.

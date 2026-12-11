@@ -561,6 +561,19 @@ impl HarnessDriver for Codex {
         crate::claude_jsonl::record_linked(db, session, run, provider, file.as_deref())
     }
 
+    // The mapper reads the action from chasm's turn/start or turn/steer
+    // write. The scheduler commits the dispatched prompt with its outbox
+    // row, so the title worker can already read it by then.
+    fn title_during_turn(&self, cause: &TurnCause) -> bool {
+        matches!(
+            cause,
+            TurnCause::Prompt {
+                action: Some(_),
+                ..
+            } | TurnCause::Steer { action: Some(_) }
+        )
+    }
+
     fn observer(
         &self,
         _source: &std::sync::Arc<RunSource>,

@@ -1,13 +1,11 @@
-//! Generated titles (`titles.generate`): a short title a model gives a
-//! session its agent named nothing, once its first turn has ended.
+//! Generated titles (`titles.generate`) for sessions their agents left unnamed.
 //!
-//! A session's actor offers it ([`Engine::offer_title`]) once per actor
-//! when its agent gave it no title and a turn of it has ended, or its run
-//! ended after a turn started; an older session is offered when it is next
-//! loaded. One thread takes offers in turn: it claims the session in
-//! `chasm.sqlite` (`sessions.title_claimed`), so a generation runs once at a
-//! time, unless the user named it, a title was generated already, or it is
-//! a fork or a handover, which are titled after the session they came from.
+//! Each actor offers its session once ([`Engine::offer_title`]). Codex
+//! qualifies as soon as its first prompt starts a turn. Other harnesses
+//! wait for a turn to end or for the run to cut it short. An older session
+//! is offered when next loaded. A single worker claims sessions in
+//! `chasm.sqlite` (`sessions.title_claimed`). It skips sessions already
+//! named by the user or a model, forks, handovers, imports and side chats.
 //! It then runs `claude -p` on the session's first prompt with the session
 //! profile's environment, in [`DIR`] under the channel's data directory,
 //! with no tools, hooks or MCP servers and `--no-session-persistence`, so
@@ -33,13 +31,12 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
-use chasm_model::RunState;
-
 use chasm_catalog::proc::Run;
-use chasm_model::{Harness, LiveState};
+use chasm_model::{Harness, LiveState, RunState, TurnState};
 use rusqlite::{OptionalExtension, params};
 
 use crate::Shared;
+use crate::harness::HarnessDriver;
 
 /// The program run instead of `claude` on `PATH`; empty, none is run.
 pub const TITLE_BIN_ENV: &str = "CHASM_TITLE_BIN";
@@ -66,13 +63,19 @@ the user's message below. Reply with the title only: 3 to 7 words, sentence case
 no quotes, no trailing period. Name what the user wants, keeping names of files, \
 commands and tools as written.";
 
-/// Whether a session whose live state is `live` is one to offer: its
-/// agent named it nothing, and a turn of it ended however it ended, or
-/// its run ended after a turn started, as one stopped by a signal does.
-pub(crate) fn wanted(live: &LiveState) -> bool {
-    live.title.is_none()
-        && (live.last_turn_end.is_some()
-            || (live.last_turn.is_some() && matches!(live.run, RunState::Ended { .. })))
+/// Whether to offer a title now. A turn ending or being cut short by
+/// its run's end qualifies on every harness.
+pub(crate) fn wanted(live: &LiveState, driver: &dyn HarnessDriver) -> bool {
+    if live.title.is_some() {
+        return false;
+    }
+    match &live.turn {
+        TurnState::Running { cause, .. } => driver.title_during_turn(cause),
+        TurnState::Idle {} => {
+            live.last_turn_end.is_some()
+                || (live.last_turn.is_some() && matches!(live.run, RunState::Ended { .. }))
+        }
+    }
 }
 
 /// Starts the thread that takes the offers sent to `rx`.
@@ -345,7 +348,8 @@ fn unwrap(mut text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_model::{RunOutcome, RunSeq, TurnEnd, TurnId, TurnOutcome};
+    use crate::harness::driver;
+    use chasm_model::{RunOutcome, RunSeq, TurnCause, TurnEnd, TurnId, TurnOutcome, WorkClock};
 
     #[test]
     fn an_answer_is_cleaned_to_a_title() {
@@ -446,16 +450,55 @@ mod tests {
 
     #[test]
     fn a_session_is_wanted_once_a_turn_ended_however_long_ago() {
-        assert!(!wanted(&LiveState::default()));
-        assert!(wanted(&ended(TurnOutcome::Completed {}, 1)));
-        assert!(wanted(&ended(TurnOutcome::Interrupted {}, 1)));
-        let failed = TurnOutcome::Error {
-            message: "overloaded".into(),
+        for harness in Harness::ALL {
+            let driver = driver(harness);
+            assert!(!wanted(&LiveState::default(), driver));
+            assert!(wanted(&ended(TurnOutcome::Completed {}, 1), driver));
+            assert!(wanted(&ended(TurnOutcome::Interrupted {}, 1), driver));
+            let failed = TurnOutcome::Error {
+                message: "overloaded".into(),
+            };
+            assert!(wanted(&ended(failed, 1), driver));
+            let mut named = ended(TurnOutcome::Completed {}, 1);
+            named.title = Some("Agent's own".into());
+            assert!(!wanted(&named, driver));
+        }
+    }
+
+    #[test]
+    fn only_codex_is_wanted_during_a_turn_started_by_a_dispatched_prompt() {
+        let run = RunSeq(1);
+        let turn = TurnId { run, n: 1 };
+        let mut live = LiveState {
+            last_turn: Some(turn),
+            run: RunState::Running { run },
+            ..LiveState::default()
         };
-        assert!(wanted(&ended(failed, 1)));
-        let mut named = ended(TurnOutcome::Completed {}, 1);
-        named.title = Some("Claude's own".into());
-        assert!(!wanted(&named));
+        let running = |cause| TurnState::Running {
+            turn,
+            cause,
+            since_ms: 0,
+            work: WorkClock::start(0),
+        };
+        live.turn = running(TurnCause::Resume {});
+        assert!(!wanted(&live, driver(Harness::Codex)));
+        live.turn = running(TurnCause::Prompt {
+            action: None,
+            message: None,
+        });
+        assert!(!wanted(&live, driver(Harness::Codex)));
+        let action = Some(chasm_model::ActionId(ulid::Ulid(1)));
+        live.turn = running(TurnCause::Prompt {
+            action,
+            message: None,
+        });
+        for harness in Harness::ALL {
+            assert_eq!(wanted(&live, driver(harness)), harness == Harness::Codex);
+        }
+        live.turn = running(TurnCause::Steer { action });
+        assert!(wanted(&live, driver(Harness::Codex)));
+        live.title = Some("Thread name".into());
+        assert!(!wanted(&live, driver(Harness::Codex)));
     }
 
     #[test]
@@ -463,10 +506,8 @@ mod tests {
         let run = RunSeq(1);
         let mut live = LiveState {
             last_turn: Some(TurnId { run, n: 1 }),
-            run: RunState::Running { run },
             ..LiveState::default()
         };
-        assert!(!wanted(&live), "still in its first turn");
         live.run = RunState::Ended {
             run,
             outcome: RunOutcome::Exited {
@@ -477,11 +518,11 @@ mod tests {
             cut_turn: live.last_turn,
             cut_tasks: false,
         };
-        assert!(wanted(&live));
+        assert!(wanted(&live, driver(Harness::Claude)));
         // A run that ended before any prompt reached it has nothing to
         // title.
         live.last_turn = None;
-        assert!(!wanted(&live));
+        assert!(!wanted(&live, driver(Harness::Claude)));
     }
 
     fn db() -> (tempfile::TempDir, rusqlite::Connection) {

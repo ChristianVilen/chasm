@@ -797,8 +797,55 @@ fn a_goal_goes_to_codex_and_each_change_of_it_shows() {
     );
 }
 
-/// A request chasm doesn't serve, a question Codex asks of the user, is
-/// refused, and the turn goes on without it.
+#[test]
+fn codex_is_titled_once_while_the_first_turn_is_running() {
+    use chasm_protocol::{SessionStatus, Topic};
+
+    // The script can't complete the turn until it receives a steer.
+    let mut live = Live::unstarted_codex(&scripts("steer"));
+    let bin = live.fake.path().join("title");
+    support::live::link_script(
+        &bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Choose a colour'\n",
+    );
+    live.os_vars
+        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, false);
+    let sid = session.to_string();
+    send(&mut app, session, "Pick a colour.");
+    wait_until("Codex to name its turn", || {
+        live.live_state(&sid).native_turn.is_some()
+    });
+    app.wait("the generated title during the first turn", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == SessionStatus::Working {} && s.title.as_deref() == Some("Choose a colour")
+        })
+    });
+    let state = live.live_state(&sid);
+    assert!(matches!(state.turn, TurnState::Running { .. }));
+    assert!(state.last_turn_end.is_none());
+    send_as(&mut app, session, "Make it teal.", SendMode::Steer);
+    wait_turn(&live, &sid, RunSeq(1), 2);
+
+    // Codex can still name the thread after the generated title appeared.
+    let thread = state.provider_session.unwrap();
+    fs::create_dir_all(live.codex_home()).unwrap();
+    fs::write(
+        live.codex_home().join("session_index.jsonl"),
+        format!("{{\"id\":\"{thread}\",\"thread_name\":\"Colour palette\"}}\n"),
+    )
+    .unwrap();
+    app.wait("Codex's own title", |app| {
+        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Colour palette")
+    });
+    let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
+    assert_eq!(calls.matches("<message>").count(), 1);
+    assert!(calls.contains("<message>\nPick a colour.\n</message>"));
+}
+
 /// A prompt sent as a steer while Codex's turn runs joins that turn,
 /// once Codex has named it.
 #[test]

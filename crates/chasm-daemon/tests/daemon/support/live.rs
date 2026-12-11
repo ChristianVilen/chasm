@@ -142,8 +142,7 @@ impl Live {
     /// A chasmd whose Pi runs play `pi` (as [`Self::pi`]) and whose Codex
     /// runs play `codex` (as [`Self::codex`]).
     pub fn pi_and_codex(pi: &[String], codex: &[String]) -> Self {
-        let scripts = codex;
-        let mut live = Self::unstarted(&[], &[]);
+        let mut live = Self::unstarted_codex(codex);
         if !pi.is_empty() {
             let dir = live.pi_dir();
             live.pi = Some(live.fake_harness("pi", &dir, "FAKE_PI_DIR", fake_pi(), pi));
@@ -152,6 +151,13 @@ impl Live {
                 .push(("PI_CODING_AGENT_DIR", Box::leak(agent.into_boxed_str())));
             live.vars.push(("PI_CODING_AGENT_SESSION_DIR", ""));
         }
+        live.start();
+        live
+    }
+
+    /// Like [`Self::codex`], with the environment still open to changes.
+    pub fn unstarted_codex(scripts: &[String]) -> Self {
+        let mut live = Self::unstarted(&[], &[]);
         let dir = live.codex_dir();
         live.codex =
             Some(live.fake_harness("codex", &dir, "FAKE_CODEX_DIR", fake_codex(), scripts));
@@ -160,7 +166,6 @@ impl Live {
         let home = live.codex_home().display().to_string();
         live.vars
             .push(("CODEX_HOME", Box::leak(home.into_boxed_str())));
-        live.start();
         live
     }
 

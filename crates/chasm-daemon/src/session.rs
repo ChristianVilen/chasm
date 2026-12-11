@@ -1051,7 +1051,7 @@ impl Actor {
             self.sched = Some(sched);
             self.engine.poke(&self.session);
         }
-        if !self.title_offered && crate::titles::wanted(live) {
+        if !self.title_offered && crate::titles::wanted(live, self.projector().driver()) {
             self.title_offered = true;
             self.engine.offer_title(&self.session);
         }

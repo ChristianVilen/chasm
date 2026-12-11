@@ -417,19 +417,18 @@ impl Default for Agents {
     }
 }
 
-/// `titles`: how chasm names a session its agent named nothing. Such a
-/// session goes by its first prompt read as plain text, then, once its
-/// first turn has finished, by a short title a model gives it. A name the
-/// agent gives it, or one the user gives it with Rename, stands over
-/// both.
+/// `titles`: how chasm names an unnamed session. The first prompt serves
+/// as its title until a model supplies a short one. The agent's own title
+/// takes precedence over both, and the user's Rename overrides all three.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Titles {
-    /// `titles.generate`: whether chasmd asks a model for a session's title
-    /// after its first turn. It runs `claude -p` with the session
-    /// profile's account, in a directory of chasmd's own, with no tools and
-    /// keeping no session, so the call shows nowhere in chasm; a call that
-    /// fails is logged and tried again the next time the session is
-    /// loaded, and until then the session is titled by its first prompt.
+    /// `titles.generate`: whether chasmd asks a model for a session's title.
+    /// For Codex it asks when the first prompt starts a turn. For other
+    /// agents it waits until the turn ends. It runs `claude -p` with the
+    /// session profile's account in a directory of chasmd's own, with no
+    /// tools or session persistence. The call stays out of chasm's history.
+    /// On failure, chasmd logs a warning and retries the next time it
+    /// loads the session. Until then the first prompt serves as the title.
     /// Default `true`.
     pub generate: bool,
     /// `titles.model`: the model `claude --model` is given for it, an

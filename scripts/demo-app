@@ -75,10 +75,11 @@ still; live dates the sessions relative to now and lets time run.
           default), and missing applies when a set-up DIR starts again.
 
 A lab session's generated title (titles.generate) comes from a fake
-`claude -p`: the first line of DIR/fake/title, written before the
-session's first turn ends. Without that file the call fails and the
-session keeps the title its first prompt gives it. The showcase
-generates none. A new worktree's branch, left unnamed, is named the same
+`claude -p` that reads the first line of DIR/fake/title. Write it before
+sending the first prompt for Codex, or before the first turn ends for
+other agents. Without that file the call fails and the session keeps
+the title its first prompt gives it. The showcase generates none.
+A new worktree's branch, left unnamed, is named the same
 way from DIR/fake/name, after DIR/fake/name-hold is gone; without a name
 the worktree takes a temporary one, and its branch is named from the
 prompt's first words.
