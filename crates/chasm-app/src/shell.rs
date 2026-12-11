@@ -1644,6 +1644,15 @@ impl Shell {
             | SidebarEvent::OpenChanges(..)
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
+            // The render that opens a pending Remove sheet shows the one
+            // running in the background instead.
+            SidebarEvent::ShowWorktreeOp(worktree) => {
+                self.pending_sheet = Some(PendingSheet::Remove {
+                    worktree,
+                    merge: false,
+                });
+                cx.notify();
+            }
             SidebarEvent::OpenMenu(target, at) => {
                 // The press that opens it closed it.
                 if chasm_ui::menu::closed_by(&target, at, cx) {
@@ -2182,7 +2191,7 @@ impl Shell {
         &mut self,
         view: &Entity<RemoveWorktree>,
         event: &RemoveEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let worktree = view.read(cx).worktree().clone();
@@ -2193,16 +2202,12 @@ impl Shell {
         match event {
             RemoveEvent::Background => {
                 if shown && let Some((_, sub)) = self.sheet.take() {
+                    // Its line in the sidebar follows it.
+                    let observed = cx.observe(view, |_, _, cx| cx.notify());
                     self.background_removals
-                        .insert(worktree, (view.clone(), sub));
+                        .insert(worktree, (view.clone(), Subscription::join(sub, observed)));
                     self.focus_selected = true;
                     cx.notify();
-                }
-                return;
-            }
-            RemoveEvent::Review => {
-                if !self.modal_open() {
-                    self.show_background_removal(&worktree, window, cx);
                 }
                 return;
             }
@@ -3611,12 +3616,6 @@ impl Shell {
                     .child(sidebar)
                     .child(pane)
                     .children(self.toast_stack(window, cx)),
-            )
-            .children(self.merge_bars(cx))
-            .children(
-                self.background_removals
-                    .values()
-                    .map(|(view, _)| view.clone()),
             )
             .child(self.status_bar.clone().cached(StatusBar::frame()))
             .child(spinners)

@@ -76,6 +76,8 @@ pub(super) struct SidebarInputs {
     pub open_key: Option<String>,
     /// Where the project being dragged would land.
     pub drop: Option<crate::sidebar::folds::DropAt>,
+    /// The merges and removals on worktrees' lines.
+    pub ops: std::collections::HashMap<WorktreeRef, sidebar::WorktreeOp>,
 }
 
 /// What the sidebar shows of [`Actions`].
@@ -504,6 +506,7 @@ impl Shell {
             profile: self.profile_button(),
             open_key: self.keymap.shortcut(crate::prefix::Cmd::NewShellIn),
             drop: self.project_drop.clone(),
+            ops: self.worktree_ops(cx),
         }
     }
 
@@ -740,6 +743,7 @@ impl Rows {
             open_key: inputs.open_key.as_deref(),
             reveal: self.reveal.as_ref(),
             drop: inputs.drop.as_ref(),
+            ops: &inputs.ops,
         };
         let focus = self.listing.borrow_dependent();
         sidebar::item(

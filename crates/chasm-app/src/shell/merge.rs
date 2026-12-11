@@ -6,6 +6,7 @@
 //! the merge from that sheet instead, which removes the worktree after it.
 
 use super::*;
+use crate::sidebar::{WorktreeOp, WorktreeOpState};
 
 /// How many conflicted files a notice names.
 const NAMED: usize = 3;
@@ -45,33 +46,36 @@ impl Shell {
         cx.notify();
     }
 
-    fn merge_bar(text: String, id: ActionId) -> Div {
-        crate::sheet::progress_bar(text, style::text2())
-            .debug_selector(move || format!("merge-progress-{id}"))
-    }
-
-    pub(super) fn merge_bars(&self, cx: &App) -> Vec<Div> {
-        let mut bars = Vec::new();
+    /// The merges and removals the sidebar shows on their worktrees'
+    /// lines: chasmd's merges, wherever they were started, those
+    /// this window sent before chasmd admits them, and the removals this
+    /// window runs, which may merge first.
+    pub(super) fn worktree_ops(&self, cx: &App) -> HashMap<WorktreeRef, WorktreeOp> {
+        let merging = |detail| WorktreeOp {
+            state: WorktreeOpState::Merging,
+            detail,
+            sheet: false,
+        };
+        let mut ops = HashMap::new();
         for m in self.model.merges.values() {
-            if self
-                .background_removals
-                .get(&m.worktree)
-                .is_some_and(|(view, _)| view.read(cx).shows_merge(m.id))
-            {
-                continue;
-            }
-            bars.push(Self::merge_bar(
-                format!("Merging {} into {}…", m.branch, m.into),
-                m.id,
-            ));
+            let detail = format!("Merging {} into {}", m.branch, m.into);
+            ops.insert(m.worktree.clone(), merging(detail));
         }
-        // A merge sent by this window is visible while chasmd admits it.
-        for (&id, m) in &self.merging {
-            if !self.model.merges.contains_key(&id) && self.in_scope(&m.worktree.project) {
-                bars.push(Self::merge_bar(format!("Merging {}…", m.label), id));
-            }
+        for m in self.merging.values() {
+            ops.entry(m.worktree.clone())
+                .or_insert_with(|| merging(format!("Merging {}", m.label)));
         }
-        bars
+        for (worktree, (view, _)) in &self.background_removals {
+            ops.insert(worktree.clone(), view.read(cx).sidebar_op(cx));
+        }
+        // One brought back to the sheet goes on under it.
+        let shown =
+            (self.sheet.as_ref()).and_then(|(v, _)| v.clone().downcast::<RemoveWorktree>().ok());
+        if let Some(view) = shown.filter(|v| v.read(cx).in_progress()) {
+            let view = view.read(cx);
+            ops.insert(view.worktree().clone(), view.sidebar_op(cx));
+        }
+        ops
     }
 
     /// chasmd answered the merge `id`.
@@ -218,7 +222,29 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// The worktree the tests merge and remove.
+    fn w1() -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/1".into(),
+        }
+    }
+
     fn start_merge(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Shell>,
+        Entity<SyncHub>,
+        ActionId,
+        &mut VisualTestContext,
+    ) {
+        start(true, cx)
+    }
+
+    /// Confirms the Remove sheet of `/w/1`, opened to merge first or not:
+    /// the merge or the removal it sends.
+    fn start(
+        merge: bool,
         cx: &mut TestAppContext,
     ) -> (
         Entity<Shell>,
@@ -240,14 +266,26 @@ mod tests {
             project: ProjectId("p".into()),
             path: "/w/1".into(),
         };
+        let cmd = if merge {
+            Cmd::MergeAndRemoveWorktree
+        } else {
+            Cmd::RemoveWorktree
+        };
         cx.update(|window, cx| {
             shell.update(cx, |shell, cx| {
                 shell.worktree = Some(target.clone());
-                shell.run(Cmd::MergeAndRemoveWorktree, window, cx);
+                shell.run(cmd, window, cx);
             });
         });
         cx.run_until_parked();
-        assert_removal_sheet(&shell, &hub, &target, "branch-001", Some("develop"), cx);
+        assert_removal_sheet(
+            &shell,
+            &hub,
+            &target,
+            "branch-001",
+            merge.then_some("develop"),
+            cx,
+        );
         answer_inspection(&hub, "before", &[], cx);
         cx.simulate_keystrokes("enter");
         let id = hub.read_with(cx, |hub, _| {
@@ -261,7 +299,7 @@ mod tests {
                             into: None,
                             no_verify: false,
                             ..
-                        } if worktree == &target
+                        } | Action::RemoveWorktree { worktree, .. } if worktree == &target
                     )
                     .then_some(*id)
                 })
@@ -450,8 +488,8 @@ mod tests {
 
     fn open_details(cx: &mut VisualTestContext) {
         let button = cx
-            .debug_bounds("background-removal-details")
-            .expect("background removal button");
+            .debug_bounds("worktree-op-/w/1")
+            .expect("the worktree's line shows the removal");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
         cx.run_until_parked();
     }
@@ -495,29 +533,64 @@ mod tests {
                 into: "release".into(),
             })))
         };
-        let selector =
-            |id| -> &'static str { Box::leak(format!("merge-progress-{id}").into_boxed_str()) };
+        let shown = |cx: &mut VisualTestContext| {
+            assert_eq!(
+                cx.debug_bounds("worktree-op-/w/1").is_some(),
+                shell.read_with(cx, |s, cx| s.worktree_ops(cx).contains_key(&w1()))
+            );
+            shell.read_with(cx, |s, cx| {
+                s.worktree_ops(cx).get(&w1()).map(|o| o.detail.clone())
+            })
+        };
         let external = chasm_client::new_action_id();
         delta(1, start(external), cx);
-        assert!(cx.debug_bounds(selector(external)).is_some());
+        assert_eq!(
+            shown(cx).as_deref(),
+            Some("Merging branch-001 into release")
+        );
         shell.read_with(cx, |s, _| {
             assert!(s.merging.is_empty());
             assert!(!s.modal_open());
             assert_eq!(s.merge_blocked(), Some("It is being merged."));
         });
         delta(2, Op::Remove(Key::WorktreeMerge { id: external }), cx);
-        assert!(cx.debug_bounds(selector(external)).is_none());
+        assert_eq!(shown(cx), None);
         assert_eq!(shell.read_with(cx, |s, _| s.merge_blocked()), None);
 
         shell.update(cx, |s, cx| s.merge_worktree(cx));
         cx.run_until_parked();
         let local = shell.read_with(cx, |s, _| *s.merging.keys().next().unwrap());
-        assert!(cx.debug_bounds(selector(local)).is_some());
+        assert!(shown(cx).is_some());
         delta(3, start(local), cx);
-        assert_eq!(shell.read_with(cx, |s, cx| s.merge_bars(cx).len()), 1);
+        assert_eq!(
+            shown(cx).as_deref(),
+            Some("Merging branch-001 into release")
+        );
         delta(4, Op::Remove(Key::WorktreeMerge { id: local }), cx);
         ack(&hub, local, done(), cx);
-        assert!(cx.debug_bounds(selector(local)).is_none());
+        assert_eq!(shown(cx), None);
+    }
+
+    fn state(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<WorktreeOpState> {
+        shell.read_with(cx, |s, cx| s.worktree_ops(cx).get(&w1()).map(|o| o.state))
+    }
+
+    #[gpui::test]
+    fn a_removal_runs_on_the_worktrees_line_and_ends_in_a_toast(cx: &mut TestAppContext) {
+        let (shell, hub, removal, cx) = start(false, cx);
+        assert!(hub.read_with(cx, |hub, _| {
+            hub.acted()
+                .iter()
+                .any(|(id, a)| *id == removal && matches!(a, Action::RemoveWorktree { .. }))
+        }));
+        assert_eq!(state(&shell, cx), Some(WorktreeOpState::Removing));
+        assert!(cx.debug_bounds("worktree-op-/w/1").is_some());
+        ack(&hub, removal, done(), cx);
+        assert_eq!(state(&shell, cx), None);
+        shell.read_with(cx, |s, _| {
+            assert!(s.background_removals.is_empty());
+            assert!(s.toasts.toasts.iter().any(|t| t.text.contains("Removed")));
+        });
     }
 
     #[gpui::test]
@@ -542,6 +615,7 @@ mod tests {
             cx,
         );
         assert!(shell.read_with(cx, |s, _| !s.modal_open()));
+        assert_eq!(state(&shell, cx), Some(WorktreeOpState::MergeFailed));
         open_details(cx);
         cx.simulate_keystrokes("enter");
         hub.read_with(cx, |hub, _| {
@@ -577,11 +651,9 @@ mod tests {
             hub.apply_events(index_events(handle, false, 1, vec![row]), cx);
         });
         cx.run_until_parked();
-        assert!(cx.debug_bounds("background-removal-details").is_some());
-        assert!(
-            shell.read_with(cx, |s, cx| s.merge_bars(cx).is_empty()),
-            "the removal already shows this merge"
-        );
+        let op = shell.read_with(cx, |s, cx| s.worktree_ops(cx).remove(&w1()).unwrap());
+        assert!(op.sheet, "the removal shows its merge");
+        assert!(cx.debug_bounds("worktree-op-/w/1").is_some());
         shell.update(cx, |s, cx| {
             s.pending_sheet = Some(PendingSheet::RecentlyRemoved(ProjectId("p".into())));
             cx.notify();
@@ -626,6 +698,7 @@ mod tests {
         let (shell, hub, merge, cx) = start_merge(cx);
         ack(&hub, merge, done(), cx);
         answer_inspection(&hub, "after", &["notes.txt"], cx);
+        assert_eq!(state(&shell, cx), Some(WorktreeOpState::Review));
         let view = shell.read_with(cx, |s, _| {
             assert!(!s.modal_open());
             s.background_removals.values().next().unwrap().0.clone()

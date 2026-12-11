@@ -106,6 +106,35 @@ pub enum SidebarEvent {
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
     OpenMenu(menu::MenuTarget, Point<Pixels>),
+    /// A worktree's merge or removal on its line: the sheet that runs it.
+    ShowWorktreeOp(WorktreeRef),
+}
+
+/// A merge or removal of a worktree, as the worktree's line shows it
+/// while it runs and once it stops short.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorktreeOp {
+    pub state: WorktreeOpState,
+    /// What its tooltip says.
+    pub detail: String,
+    /// A sheet shows it, which a click on it opens.
+    pub sheet: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeOpState {
+    Merging,
+    Removing,
+    /// It stopped for the user to look at what is there now.
+    Review,
+    MergeFailed,
+    RemoveFailed,
+}
+
+impl WorktreeOpState {
+    fn running(self) -> bool {
+        matches!(self, Self::Merging | Self::Removing)
+    }
 }
 
 /// What a shell did while it wasn't in view, the strongest last.
@@ -146,6 +175,8 @@ pub struct Props<'a> {
     pub reveal: Option<&'a Reveal>,
     /// Where the project being dragged would land.
     pub drop: Option<&'a folds::DropAt>,
+    /// The merges and removals to show, by worktree.
+    pub ops: &'a std::collections::HashMap<WorktreeRef, WorktreeOp>,
 }
 
 /// A line to bring into view: the line that shows `selection` marks
@@ -1085,7 +1116,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         _ if on => style::text(),
         _ => style::text2(),
     };
-    let diff = stats::view(group, worktree, cx);
+    let op = cx.props.ops.get(worktree);
+    let diff = stats::view(group, worktree, cx).filter(|_| op.is_none());
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
@@ -1170,8 +1202,13 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 )
             },
         )
-        .child(
-            icon(
+        .child(match op.map(|op| op.state) {
+            Some(state) => div()
+                .flex_none()
+                .flex()
+                .child(op_glyph(state))
+                .into_any_element(),
+            None => icon(
                 if group.folder {
                     Icon::Folder
                 } else if group.pr.is_some() {
@@ -1185,8 +1222,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
             .text_color(style::alpha(
                 group.pr.as_ref().map_or(style::faint(), pr_color),
                 if quiet { 0.7 } else { 1. },
-            )),
-        )
+            ))
+            .into_any_element(),
+        })
         .child(
             div()
                 .flex_initial()
@@ -1210,6 +1248,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .map(|pr| pr_badge(format!("pr-{}", group.path), pr, false)),
         )
         .children(diff)
+        .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
     card_frame(on, quiet)
         .child(worktree_hover::hook(
@@ -1219,6 +1258,60 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         ))
         .children(card.lines.iter().map(|l| line(l, cx)))
         .children((cx.props.strays.of_worktree(worktree).iter()).map(|s| stray_line(s, cx)))
+}
+
+/// The glyph a worktree's line leads with while `state`.
+fn op_glyph(state: WorktreeOpState) -> AnyElement {
+    match state {
+        WorktreeOpState::Merging | WorktreeOpState::Removing => {
+            status_icon(Icon::StatusRunning, style::icon::I13, style::run())
+        }
+        WorktreeOpState::Review => icon(Icon::Warn, style::icon::I13)
+            .text_color(style::wait())
+            .into_any_element(),
+        WorktreeOpState::MergeFailed | WorktreeOpState::RemoveFailed => {
+            icon(Icon::StatusFailed, style::icon::I13)
+                .text_color(style::fail())
+                .into_any_element()
+        }
+    }
+}
+
+/// What a worktree's merge or removal is at, at the end of its line: a
+/// click opens the sheet that runs it, when one does.
+fn op_tag(op: &WorktreeOp, worktree: &WorktreeRef, cx: &Ctx) -> Stateful<Div> {
+    let (text, color) = match op.state {
+        WorktreeOpState::Merging => ("merging…", style::muted()),
+        WorktreeOpState::Removing => ("removing…", style::muted()),
+        WorktreeOpState::Review => ("review", style::wait()),
+        WorktreeOpState::MergeFailed => ("merge failed", style::fail()),
+        WorktreeOpState::RemoveFailed => ("removal failed", style::fail()),
+    };
+    let id = format!("worktree-op-{}", worktree.path);
+    let tip = SharedString::from(op.detail.clone());
+    let tag = div()
+        .id(SharedString::from(id.clone()))
+        .debug_selector(move || id.clone())
+        .flex_none()
+        .ml_auto()
+        .ty(style::ty::CAPTION)
+        .whitespace_nowrap()
+        .text_color(color)
+        .when(!op.state.running(), |d| d.font_weight(FontWeight::MEDIUM))
+        .child(text)
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx));
+    if !op.sheet {
+        return tag;
+    }
+    let on_event = cx.on_event.clone();
+    let worktree = worktree.clone();
+    tag.cursor_pointer()
+        // Before a row that acts on the press.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            on_event(SidebarEvent::ShowWorktreeOp(worktree.clone()), window, cx)
+        })
 }
 
 /// Lines outside every listed worktree, under `label`.

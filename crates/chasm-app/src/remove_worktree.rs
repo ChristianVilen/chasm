@@ -33,6 +33,7 @@ use crate::sheet::{
     Look, block, block_with, button, checkbox, checking, fetch_error, inline_error, kbd, line,
     note, sheet, small_action, title,
 };
+use crate::sidebar::{WorktreeOp, WorktreeOpState};
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, Lease, SyncHub};
@@ -81,8 +82,6 @@ pub enum RemoveEvent {
     Dismissed,
     /// Keep processing replies while the user works elsewhere.
     Background,
-    /// Show the full inspection or progress sheet again.
-    Review,
     /// The worktree was removed, into `snapshot` when chasmd said it,
     /// which `RestoreWorktree` takes. `kept` says why what was asked to go
     /// along with it stayed, and `merged` what the merge before it did.
@@ -337,7 +336,7 @@ impl RemoveWorktree {
             },
         };
         self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
-        if self.merge.is_some() && !self.background {
+        if !self.background {
             self.background(cx);
         } else {
             cx.notify();
@@ -664,10 +663,6 @@ impl RemoveWorktree {
         self.background = false;
         window.focus(&self.focus, cx);
         cx.notify();
-    }
-
-    pub(crate) fn shows_merge(&self, id: ActionId) -> bool {
-        matches!(self.stage, Stage::Merging(action) if action == id)
     }
 
     pub(crate) fn in_progress(&self) -> bool {
@@ -1186,47 +1181,37 @@ fn loss(i: &WorktreeInspection, delete_branch: bool, merging: Option<&str>) -> g
 }
 
 impl RemoveWorktree {
-    fn background_bar(&self, cx: &Context<Self>) -> gpui::Div {
-        let text = match &self.stage {
-            Stage::Merging(_) => format!(
-                "Merging {} into {}…",
-                self.name,
-                self.merging().unwrap_or("its base")
+    /// What the worktree's line in the sidebar shows of it while it runs
+    /// in the background.
+    pub(crate) fn sidebar_op(&self, cx: &App) -> WorktreeOp {
+        let (state, detail) = match &self.stage {
+            Stage::Merging(_) => (
+                WorktreeOpState::Merging,
+                format!("Merging into {}", self.merging().unwrap_or("its base")),
             ),
-            Stage::Checking(_) => format!("Checking {} before removal…", self.name),
-            Stage::Removing(id) => format!("{} · {}", self.name, self.removing_step(*id, cx)),
-            Stage::Review { error: None, .. } => {
-                format!("Review {} before removing it.", self.name)
-            }
+            Stage::Checking(_) => (WorktreeOpState::Removing, "Checking it again".into()),
+            Stage::Removing(id) => (WorktreeOpState::Removing, self.removing_step(*id, cx)),
+            Stage::Review { error: None, .. } => (
+                WorktreeOpState::Review,
+                "It changed: review it before it is removed".into(),
+            ),
             Stage::Review { .. } if self.merging().is_some() => {
-                format!("Couldn't merge {}.", self.name)
+                (WorktreeOpState::MergeFailed, "Couldn't merge it".into())
             }
-            _ => format!("Couldn't remove {}.", self.name),
+            _ => (WorktreeOpState::RemoveFailed, "Couldn't remove it".into()),
         };
-        let running = self.in_progress();
-        crate::sheet::progress_bar(
-            text,
-            if running {
-                style::text2()
-            } else {
-                style::wait()
-            },
-        )
-        .child(
-            small_action(
-                ("remove-details", 0),
-                if running { "Details" } else { "Review" },
-            )
-            .debug_selector(|| "background-removal-details".into())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Review))),
-        )
+        WorktreeOp {
+            state,
+            detail,
+            sheet: true,
+        }
     }
 }
 
 impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.background {
-            return self.background_bar(cx).into_any_element();
+            return div().into_any_element();
         }
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
