@@ -71,6 +71,10 @@ const COMMENT_CONTEXT: &str = "ChangesComment";
 /// client together.
 const FETCHES: usize = 3;
 
+/// Files either side of the selected one in the tree whose patches are
+/// asked for ahead of a pick, so a pick shows at once.
+const PREFETCH: usize = 3;
+
 /// Characters of code a side of side by side needs room for, past its
 /// gutter of [`GUTTER`].
 const SPLIT_COLUMNS: f32 = 56.;
@@ -839,6 +843,7 @@ impl ChangesView {
             self.patched(asked, &fetched.body);
             self.arrive(cx);
             self.pump(cx);
+            self.prefetch(cx);
             cx.notify();
         } else if self
             .watch_req
@@ -1017,6 +1022,7 @@ impl ChangesView {
         } else {
             self.list.scroll_to(ListOffset::default());
         }
+        self.prefetch(cx);
         cx.notify();
     }
 
@@ -1293,6 +1299,48 @@ impl ChangesView {
             what,
             generation: self.generation,
         });
+    }
+
+    /// Asks for the patches of the files next to the selected one, the
+    /// nearest first, once the selected one's is in, so picking one shows
+    /// it with no wait. Only files with no patch at all are asked for: one
+    /// read before is shown as it was while it is read again. A fetch is
+    /// always left free for the file picked next.
+    fn prefetch(&mut self, cx: &mut Context<Self>) {
+        if self.all_files || self.viewing.is_some() {
+            return;
+        }
+        let Some(selected) = self.selected else {
+            return;
+        };
+        let Some(file) = self.files().get(selected) else {
+            return;
+        };
+        if !self.patches.contains_key(&file.path) {
+            return;
+        }
+        let order: Vec<usize> = (self.rows.iter())
+            .filter_map(|row| match row {
+                TreeRow::File { index, .. } => Some(*index),
+                TreeRow::Dir { .. } => None,
+            })
+            .collect();
+        let Some(at) = order.iter().position(|i| *i == selected) else {
+            return;
+        };
+        for step in 1..=PREFETCH {
+            let around = [at.checked_add(step), at.checked_sub(step)];
+            for index in around.into_iter().flatten().filter_map(|i| order.get(i)) {
+                if self.asked.len() + 1 >= FETCHES {
+                    return;
+                }
+                let has =
+                    (self.files().get(*index)).is_none_or(|f| self.patches.contains_key(&f.path));
+                if !has {
+                    self.want(*index, cx);
+                }
+            }
+        }
     }
 
     /// Asks for the patches waiting their turn, as fetches come back.
@@ -2070,21 +2118,90 @@ mod tests {
         // One file alone: only it.
         assert_eq!(asked_paths(&view, cx), ["f00.txt"]);
         patched(&view, cx);
+        // Then its neighbours, ahead of a pick.
+        assert_eq!(asked_paths(&view, cx), ["f01.txt", "f02.txt"]);
+        patched(&view, cx);
+        patched(&view, cx);
+        assert_eq!(asked_paths(&view, cx), ["f03.txt"]);
+        patched(&view, cx);
+        assert!(asked_paths(&view, cx).is_empty());
 
         view.update(cx, |view, cx| {
             view.folded.insert("f01.txt".into());
             view.set_all_files(true, cx);
         });
         cx.run_until_parked();
-        assert_eq!(asked_paths(&view, cx), ["f02.txt", "f03.txt", "f04.txt"]);
+        assert_eq!(asked_paths(&view, cx), ["f04.txt", "f05.txt", "f06.txt"]);
         let waiting = view.read_with(cx, |view, _| view.wanted.clone());
         assert!(!waiting.is_empty() && !waiting.contains(&59) && !waiting.contains(&1));
         // An answer lets the next one in view be asked.
         patched(&view, cx);
         assert_relisted(&view, cx);
         assert_eq!(asked_paths(&view, cx).len(), FETCHES);
-        assert_eq!(asked_paths(&view, cx)[..2], ["f03.txt", "f04.txt"]);
+        assert_eq!(asked_paths(&view, cx)[..2], ["f05.txt", "f06.txt"]);
         assert!(!asked_paths(&view, cx).contains(&"f59.txt".to_owned()));
+    }
+
+    /// With one file alone, the files next to it are read once it is, the
+    /// nearest first and at most a few, so a pick of one shows its rows
+    /// with no wait.
+    #[gpui::test]
+    fn the_files_next_to_the_selected_one_are_read_ahead_of_a_pick(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        let files = (0..12)
+            .map(|i| ChangedFile {
+                path: format!("f{i:02}.txt"),
+                old_path: None,
+                status: 'M',
+                lines: Some((1, 1)),
+                whitespace_only: false,
+            })
+            .collect();
+        let req = listing(&view, cx).unwrap();
+        let changes = Changes {
+            files,
+            ..Changes::default()
+        };
+        answer(&view, req, Ok(FetchBody::Changes { changes }), cx);
+        patched(&view, cx);
+        while !asked_paths(&view, cx).is_empty() {
+            patched(&view, cx);
+        }
+        view.update(cx, |view, cx| view.select(6, cx));
+        cx.run_until_parked();
+        // Asked for once it showed, its neighbours only after it came.
+        assert_eq!(asked_paths(&view, cx), ["f06.txt"]);
+        patched(&view, cx);
+        assert_eq!(asked_paths(&view, cx), ["f07.txt", "f05.txt"]);
+        while !asked_paths(&view, cx).is_empty() {
+            patched(&view, cx);
+        }
+        let read = view.read_with(cx, |view, _| {
+            let mut read: Vec<_> = view.patches.keys().cloned().collect();
+            read.sort();
+            read
+        });
+        let want: Vec<String> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+            .iter()
+            .map(|i| format!("f{i:02}.txt"))
+            .collect();
+        assert_eq!(read, want);
+        // A neighbour shows its rows at once, with no note to read.
+        view.update(cx, |view, cx| view.select(8, cx));
+        view.read_with(cx, |view, _| {
+            assert!(view.items.iter().any(|i| matches!(i, Item::Row(8, _))));
+            assert!(!view.items.iter().any(|i| matches!(i, Item::Note(_))));
+        });
+        // Its own neighbours follow, as far as they have none.
+        assert_eq!(asked_paths(&view, cx), ["f10.txt", "f11.txt"]);
     }
 
     /// The items a patch's arrival left are those of a full relist, as

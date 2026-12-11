@@ -270,6 +270,120 @@ pub fn patch(
     })
 }
 
+/// git's output for a scope's whole diff; past it the scope is read file
+/// by file.
+pub const SCOPE_CAP: usize = 16 * 1024 * 1024;
+
+/// The diff of every file of a comparison, read once, so each file's
+/// [`Patch`] is cut out of it rather than asked of git again.
+pub struct ScopeDiff {
+    bytes: Vec<u8>,
+    /// Where each file's sections are, by their `diff --git` line.
+    sections: std::collections::HashMap<String, Vec<std::ops::Range<usize>>>,
+}
+
+/// The whole diff from `from` to `to` in the worktree at `dir`, or `None`
+/// when git's output passes [`SCOPE_CAP`].
+pub fn scope_diff(
+    tools: &Tools,
+    dir: &Path,
+    from: &str,
+    to: &End,
+    whitespace: Whitespace,
+    deadline: Instant,
+) -> Result<Option<ScopeDiff>, String> {
+    let live = match to {
+        End::Live => Some(Live::new(tools, dir, &[], deadline)?),
+        End::Tree(_) => None,
+    };
+    let mut args = DIFF.to_vec();
+    if whitespace == Whitespace::Hidden {
+        args.push("-w");
+    }
+    args.extend(["--unified=3", from]);
+    if let End::Tree(to) = to {
+        args.push(to);
+    }
+    args.push("--");
+    let env = live.as_ref().map(|l| l.env());
+    let out = git_capped(
+        tools,
+        dir,
+        &args,
+        env.as_ref().map_or(&[][..], |e| &e[..]),
+        deadline,
+        SCOPE_CAP,
+    )?;
+    Ok(out.map(ScopeDiff::new))
+}
+
+impl ScopeDiff {
+    fn new(bytes: Vec<u8>) -> Self {
+        const HEADER: &[u8] = b"diff --git ";
+        let mut starts = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at..].starts_with(HEADER) {
+                starts.push(at);
+            }
+            // A hunk's lines begin with ` `, `+` or `-`, so a header
+            // can't be one of them.
+            at = match bytes[at..].iter().position(|&b| b == b'\n') {
+                Some(n) => at + n + 1,
+                None => bytes.len(),
+            };
+        }
+        let mut sections: std::collections::HashMap<String, Vec<std::ops::Range<usize>>> =
+            std::collections::HashMap::new();
+        for (i, &start) in starts.iter().enumerate() {
+            let end = starts.get(i + 1).copied().unwrap_or(bytes.len());
+            let line_end = bytes[start..end]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(end, |n| start + n);
+            let header = String::from_utf8_lossy(&bytes[start..line_end]).into_owned();
+            sections.entry(header).or_default().push(start..end);
+        }
+        Self { bytes, sections }
+    }
+
+    /// Bytes held.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// What [`patch`] reads of the file at `path`, at `old_path` before a
+    /// rename or copy. `None` for a path git quotes in its headers, which
+    /// can't be told from the other quoted ones here: it is read alone.
+    pub fn patch(&self, path: &str, old_path: Option<&str>) -> Option<Patch> {
+        let quoted = |p: &str| {
+            p.bytes()
+                .any(|b| b < 0x20 || b == 0x7f || b == b'"' || b == b'\\')
+        };
+        if quoted(path) || old_path.is_some_and(quoted) {
+            return None;
+        }
+        let wanted = sections(path, old_path);
+        let mut ranges: Vec<&std::ops::Range<usize>> = (wanted.iter())
+            .filter_map(|header| self.sections.get(header))
+            .flatten()
+            .collect();
+        ranges.sort_by_key(|r| r.start);
+        let mut text = Vec::new();
+        for range in ranges {
+            text.extend_from_slice(&self.bytes[range.clone()]);
+        }
+        if text.len() > PATCH_CAP {
+            return Some(Patch::TooLarge);
+        }
+        Some(parse_patch(&text, &wanted))
+    }
+}
+
 /// Pathspecs matching the files at `paths` and nothing under them: a
 /// pathspec naming a file that is a directory on the other side would
 /// match the directory's files too. A path with another of `paths` under

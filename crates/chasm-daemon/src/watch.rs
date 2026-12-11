@@ -150,6 +150,44 @@ impl Watches {
         Ok(moved)
     }
 
+    /// The count of the last change of the worktree at `top`, watching it
+    /// from now, for [`LINGER`] past the last call, if it isn't. A change
+    /// counts the moment it is seen, before a waiter is answered, so
+    /// what was read after the count was taken is current for as long as
+    /// the count is the same.
+    pub(crate) fn stamp(self: &Arc<Self>, tools: &Tools, top: &Path) -> Result<u64, String> {
+        let stale = self.sweep();
+        drop(stale);
+        {
+            let mut state = self.state.lock().unwrap();
+            if let Some(watch) = state.watched.get_mut(top) {
+                watch.idle_since = Instant::now();
+                return Ok(watch.moved);
+            }
+        }
+        let watcher = self.watcher(tools, top)?;
+        let mut state = self.state.lock().unwrap();
+        if let Some(watch) = state.watched.get(top) {
+            let moved = watch.moved;
+            drop(state);
+            drop(watcher);
+            return Ok(moved);
+        }
+        state.clock += 1;
+        let moved = state.clock;
+        state.watched.insert(
+            top.to_owned(),
+            Watch {
+                moved,
+                at: Instant::now(),
+                waiters: 0,
+                idle_since: Instant::now(),
+                _watcher: watcher,
+            },
+        );
+        Ok(moved)
+    }
+
     /// Takes out the watches no one waited on for [`LINGER`].
     fn sweep(&self) -> Vec<Watch> {
         let mut state = self.state.lock().unwrap();

@@ -34,6 +34,7 @@ mod cleanup;
 pub mod command;
 mod config;
 mod create;
+mod patch_cache;
 pub use chasm_protocol::ctl;
 pub mod db;
 mod direnv;
@@ -189,6 +190,8 @@ pub struct Shared {
     pub(crate) continue_pace: auto_continue::Pace,
     /// Where changes fetches run, a few at a time.
     pub(crate) changes: Arc<changes::Pool>,
+    /// The patches of the scopes read lately.
+    pub(crate) patches: patch_cache::PatchCache,
     /// Where worktree inspections run, for every client: two at a time,
     /// as each hashes a checkout's files.
     pub(crate) inspections: Arc<changes::Pool>,
@@ -365,6 +368,7 @@ impl Daemon {
             scheduling: scheduler::Busy::default(),
             continue_pace: auto_continue::Pace::default(),
             changes: Arc::default(),
+            patches: Default::default(),
             inspections: Arc::new(changes::Pool::new(2, "chasmd-inspect")),
             sizes: Mutex::default(),
             merge_removals: merge_removal::State::default(),

@@ -1561,6 +1561,268 @@ fn a_turns_changes_run_between_its_checkpoints() {
     assert_eq!(hunks[0].lines, ["-later", "+  later"]);
 }
 
+/// A file's patch is read from one diff of its scope, and follows the file
+/// as it changes: a patch asked after an edit shows the edit, whichever
+/// file of the scope was read before it.
+#[test]
+fn a_scopes_patches_follow_the_files_as_they_change() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before\n").unwrap();
+    fs::write(cwd.join("a.txt"), "a\n").unwrap();
+    fs::write(cwd.join("b.txt"), "b\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-q", "-m", "base"]);
+    let script = rewind_turns(SID, &["first"], 1, &file, "");
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { .. }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let mut project = None;
+    wait_until("the project to register", || {
+        project = live
+            .env
+            .db()
+            .query_row("SELECT project_id FROM projects", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        project.is_some()
+    });
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project.unwrap()),
+        path: cwd.to_str().unwrap().to_owned(),
+    };
+    let lines_of = |app: &mut App, path: &str| -> Vec<String> {
+        let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
+            worktree: worktree.clone(),
+            scope: chasm_protocol::ChangeScope::Uncommitted {},
+            path: path.into(),
+            old_path: None,
+            ignore_whitespace: false,
+        }) else {
+            panic!("no patch");
+        };
+        match patch {
+            chasm_protocol::FilePatch::Hunks { hunks, .. } => {
+                hunks.into_iter().flat_map(|h| h.lines).collect()
+            }
+            other => vec![format!("{other:?}")],
+        }
+    };
+    fs::write(cwd.join("a.txt"), "a1\n").unwrap();
+    fs::write(cwd.join("b.txt"), "b1\n").unwrap();
+    fs::write(cwd.join("fresh.txt"), "fresh\n").unwrap();
+    // The first read takes the scope's diff; the others are cut from it.
+    wait_until("a's edit to show", || {
+        lines_of(&mut app, "a.txt") == ["-a", "+a1"]
+    });
+    assert_eq!(lines_of(&mut app, "b.txt"), ["-b", "+b1"]);
+    assert_eq!(lines_of(&mut app, "fresh.txt"), ["+fresh"]);
+    assert_eq!(lines_of(&mut app, "a.txt"), ["-a", "+a1"]);
+
+    // An edit after they were read shows in the file asked next, and in
+    // the one read before.
+    fs::write(cwd.join("b.txt"), "b2\n").unwrap();
+    wait_until("b's second edit to show", || {
+        lines_of(&mut app, "b.txt") == ["-b", "+b2"]
+    });
+    assert_eq!(lines_of(&mut app, "a.txt"), ["-a", "+a1"]);
+    fs::write(cwd.join("a.txt"), "a2\n").unwrap();
+    wait_until("a's second edit to show", || {
+        lines_of(&mut app, "a.txt") == ["-a", "+a2"]
+    });
+    // So does a file made after the scope was read.
+    fs::write(cwd.join("later.txt"), "later\n").unwrap();
+    wait_until("the new file to show", || {
+        lines_of(&mut app, "later.txt") == ["+later"]
+    });
+    // And a commit, which empties the scope.
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-q", "-m", "all"]);
+    wait_until("the commit to empty a's patch", || {
+        lines_of(&mut app, "a.txt")
+            .iter()
+            .all(|l| l.contains("Unchanged"))
+    });
+}
+
+/// Time from asking for a file's patch to its answer, per scope, on a
+/// seeded repository: printed rather than asserted. Run with
+/// `scripts/nextest --target-dir target/test -p chasm-daemon --test daemon --run-ignored ignored-only -E 'test(timing)' --no-capture`.
+#[test]
+#[ignore = "timing, not a check"]
+fn timing_of_a_file_patch_per_scope() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    for i in 0..3000 {
+        let dir = cwd.join(format!("src/d{}", i % 60));
+        fs::create_dir_all(&dir).unwrap();
+        let body: String = (0..40).map(|l| format!("line {l} of {i}\n")).collect();
+        fs::write(dir.join(format!("f{i}.rs")), body).unwrap();
+    }
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-q", "-m", "base"]);
+    let script = rewind_turns(SID, &["first", "second"], 1, &file, "");
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+    }
+    let mut paths = Vec::new();
+    for i in 0..40 {
+        let path = format!("src/d{}/f{}.rs", i % 60, i);
+        let lines = if i % 10 == 0 { 20_000 } else { 60 };
+        let body: String = (0..lines)
+            .map(|l| format!("changed {l} of {i}\n"))
+            .collect();
+        fs::write(cwd.join(&path), body).unwrap();
+        paths.push(path);
+    }
+    for i in 0..5 {
+        let path = format!("new{i}.txt");
+        fs::write(cwd.join(&path), "fresh\n".repeat(200)).unwrap();
+        paths.push(path);
+    }
+    let mut project = None;
+    wait_until("the project to register", || {
+        project = live
+            .env
+            .db()
+            .query_row("SELECT project_id FROM projects", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        project.is_some()
+    });
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project.unwrap()),
+        path: cwd.to_str().unwrap().to_owned(),
+    };
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: chasm_protocol::ChangeScope::Uncommitted {},
+        turns_of: Some(session),
+        ignore_whitespace: false,
+    }) else {
+        panic!("no changes");
+    };
+    let latest = changes.turns[0].prompt;
+    let first = changes.turns[1].prompt;
+    let scopes = [
+        ("uncommitted", chasm_protocol::ChangeScope::Uncommitted {}),
+        ("branch", chasm_protocol::ChangeScope::Branch {}),
+        (
+            "turn (live end)",
+            chasm_protocol::ChangeScope::Turn {
+                session,
+                prompt: latest,
+            },
+        ),
+        (
+            "turn (checkpoint end)",
+            chasm_protocol::ChangeScope::Turn {
+                session,
+                prompt: first,
+            },
+        ),
+    ];
+    for (name, scope) in scopes {
+        let start = std::time::Instant::now();
+        let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+            worktree: worktree.clone(),
+            scope: scope.clone(),
+            turns_of: Some(session),
+            ignore_whitespace: false,
+        }) else {
+            panic!("no changes");
+        };
+        println!(
+            "{name}: list ({} files) {:?}",
+            changes.files.len(),
+            start.elapsed()
+        );
+        let listed: Vec<_> = changes.files.iter().map(|f| f.path.clone()).collect();
+        let mut times = Vec::new();
+        for path in paths.iter().filter(|p| listed.contains(p)) {
+            let start = std::time::Instant::now();
+            let patch = app.fetch(FetchReq::ChangedFile {
+                worktree: worktree.clone(),
+                scope: scope.clone(),
+                path: path.clone(),
+                old_path: None,
+                ignore_whitespace: false,
+            });
+            assert!(patch.is_ok(), "{patch:?}");
+            times.push((start.elapsed(), path.clone()));
+        }
+        if times.is_empty() {
+            continue;
+        }
+        let total: Duration = times.iter().map(|t| t.0).sum();
+        let first_time = times[0].0;
+        times.sort();
+        println!(
+            "{name}: patch first {first_time:?} min {:?} median {:?} max {:?} mean {:?} (n={})",
+            times[0].0,
+            times[times.len() / 2].0,
+            times[times.len() - 1].0,
+            total / times.len() as u32,
+            times.len()
+        );
+        // The same file again, as a click back on it.
+        let again = std::time::Instant::now();
+        let _ = app.fetch(FetchReq::ChangedFile {
+            worktree: worktree.clone(),
+            scope: scope.clone(),
+            path: times[0].1.clone(),
+            old_path: None,
+            ignore_whitespace: false,
+        });
+        println!("{name}: same file again {:?}", again.elapsed());
+    }
+}
+
 /// A steer sent while the agent is idle starts a turn, so the session can
 /// be rewound to before it like any queued prompt.
 #[test]

@@ -32,6 +32,7 @@ use chasm_protocol::{
 
 use crate::Shared;
 use crate::checkpoints::Recorded;
+use crate::patch_cache::{Key, Read};
 
 /// How long a fetch may take.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -248,6 +249,15 @@ pub(crate) fn fetch(
             {
                 return Err(FetchError::NotFound {});
             }
+            if let Some(patch) = cached_patch(
+                shared,
+                &tools,
+                (worktree, scope, *ignore_whitespace),
+                (path, old_path.as_deref()),
+                deadline,
+            )? {
+                return Ok(FetchBody::ChangedFile { patch });
+            }
             let (catalog, at) = checkout(shared, worktree, deadline)?;
             let dir = catalog.worktrees[at].path.clone();
             let steps = shared.steps.count(&dir);
@@ -267,25 +277,95 @@ pub(crate) fn fetch(
                 .map_err(internal)
             })?;
             Ok(FetchBody::ChangedFile {
-                patch: match patch {
-                    Patch::Hunks { hunks, truncated } => FilePatch::Hunks {
-                        hunks: (hunks.into_iter())
-                            .map(|h| Hunk {
-                                old_start: h.old_start,
-                                new_start: h.new_start,
-                                lines: h.lines,
-                            })
-                            .collect(),
-                        truncated,
-                    },
-                    Patch::Binary => FilePatch::Binary {},
-                    Patch::TooLarge => FilePatch::TooLarge {},
-                    Patch::Unchanged => FilePatch::Unchanged {},
-                },
+                patch: file_patch(patch),
             })
         }
         _ => unreachable!("only change fetches come here"),
     }
+}
+
+/// The wire form of `patch`.
+fn file_patch(patch: Patch) -> FilePatch {
+    match patch {
+        Patch::Hunks { hunks, truncated } => FilePatch::Hunks {
+            hunks: (hunks.into_iter())
+                .map(|h| Hunk {
+                    old_start: h.old_start,
+                    new_start: h.new_start,
+                    lines: h.lines,
+                })
+                .collect(),
+            truncated,
+        },
+        Patch::Binary => FilePatch::Binary {},
+        Patch::TooLarge => FilePatch::TooLarge {},
+        Patch::Unchanged => FilePatch::Unchanged {},
+    }
+}
+
+/// The patch of the file at `path` as [`crate::patch_cache`] has it,
+/// reading the whole scope's diff first if it has none read since the
+/// worktree's files last changed. `None` when the file is to be read
+/// alone: the scope is too large to keep, its path is one git quotes, or
+/// the worktree can't be watched.
+fn cached_patch(
+    shared: &Shared,
+    tools: &Tools,
+    (worktree, scope, ignore_whitespace): (&WorktreeRef, &ChangeScope, bool),
+    (path, old_path): (&str, Option<&str>),
+    deadline: Instant,
+) -> Result<Option<FilePatch>, FetchError> {
+    let internal = |message: String| FetchError::Internal { message };
+    let top = Path::new(&worktree.path)
+        .canonicalize()
+        .map_err(|_| FetchError::NotFound {})?;
+    // Taken before anything is read: a change from here on moves it.
+    let Ok(stamp) = shared.watches.stamp(tools, &top) else {
+        return Ok(None);
+    };
+    let slot = shared.patches.slot(&Key {
+        worktree: worktree.clone(),
+        scope: scope.clone(),
+        ignore_whitespace,
+    });
+    let mut read = slot.read.lock().unwrap();
+    if read.as_ref().is_none_or(|r| r.stamp != stamp) {
+        let (catalog, at) = checkout(shared, worktree, deadline)?;
+        let dir = catalog.worktrees[at].path.clone();
+        let steps = shared.steps.count(&dir);
+        let find = || ends(shared, tools, (&catalog, at), scope, deadline, steps);
+        let diff = settled(find, |found| {
+            let (from, to) = found.map_err(internal)?;
+            changes::scope_diff(
+                tools,
+                &dir,
+                &from,
+                &to,
+                whitespace(ignore_whitespace),
+                deadline,
+            )
+            .map_err(internal)
+        })?;
+        slot.keep(
+            &mut read,
+            Read {
+                stamp,
+                diff,
+                cut: HashMap::new(),
+            },
+        );
+    }
+    let read = read.as_mut().expect("read above");
+    let file = (path.to_owned(), old_path.map(str::to_owned));
+    if let Some(patch) = read.cut.get(&file) {
+        return Ok(Some(patch.clone()));
+    }
+    let Some(patch) = (read.diff.as_ref()).and_then(|d| d.patch(path, old_path)) else {
+        return Ok(None);
+    };
+    let patch = file_patch(patch);
+    read.cut.insert(file, patch.clone());
+    Ok(Some(patch))
 }
 
 fn whitespace(ignore: bool) -> changes::Whitespace {

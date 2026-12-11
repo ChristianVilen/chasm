@@ -593,3 +593,209 @@ fn hidden_whitespace_counts_and_patches_only_other_changes_and_keeps_every_file(
         [" one", "-  two", "-three", "+    two", "+THREE"]
     );
 }
+
+/// Timing of a scope's list and of each file's patch on a seeded
+/// repository, printed rather than asserted:
+/// `scripts/nextest --target-dir target/test -p chasm-catalog --test changes --run-ignored ignored-only -E 'test(timing)' --no-capture`.
+#[test]
+#[ignore = "timing, not a check"]
+fn timing_of_a_scopes_list_and_patches() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let tracked = 3000;
+    for i in 0..tracked {
+        let dir = repo.join(format!("src/d{}", i % 60));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body: String = (0..40).map(|l| format!("line {l} of file {i}\n")).collect();
+        write(&dir.join(format!("f{i}.rs")), &body);
+    }
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    let base = base.trim();
+    let mut paths = Vec::new();
+    for i in 0..40 {
+        let path = format!("src/d{}/f{}.rs", i % 60, i);
+        let large = i % 10 == 0;
+        let body: String = (0..if large { 20_000 } else { 60 })
+            .map(|l| format!("changed {l} of file {i}\n"))
+            .collect();
+        write(&repo.join(&path), &body);
+        paths.push(path);
+    }
+    for i in 0..5 {
+        let path = format!("new{i}.txt");
+        write(&repo.join(&path), &"fresh\n".repeat(200));
+        paths.push(path);
+    }
+    let time = |what: &str, mut run: Box<dyn FnMut() + '_>| {
+        run();
+        let start = Instant::now();
+        let rounds = 5;
+        for _ in 0..rounds {
+            run();
+        }
+        println!("{what}: {:?}", start.elapsed() / rounds);
+    };
+    let tools = &sandbox.tools;
+    time(
+        "live list",
+        Box::new(|| {
+            changes::files(
+                tools,
+                &repo,
+                base,
+                &End::Live,
+                Whitespace::Shown,
+                deadline(),
+            )
+            .unwrap();
+        }),
+    );
+    for path in [&paths[1], &paths[0], &paths[41]] {
+        time(
+            &format!("live patch {path}"),
+            Box::new(|| {
+                changes::patch(
+                    tools,
+                    &repo,
+                    base,
+                    &End::Live,
+                    path,
+                    None,
+                    Whitespace::Shown,
+                    deadline(),
+                )
+                .unwrap();
+            }),
+        );
+    }
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "work"]);
+    let head = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    let end = End::Tree(head.trim().to_owned());
+    time(
+        "tree list",
+        Box::new(|| {
+            changes::files(tools, &repo, base, &end, Whitespace::Shown, deadline()).unwrap();
+        }),
+    );
+    for path in [&paths[1], &paths[0]] {
+        time(
+            &format!("tree patch {path}"),
+            Box::new(|| {
+                changes::patch(
+                    tools,
+                    &repo,
+                    base,
+                    &end,
+                    path,
+                    None,
+                    Whitespace::Shown,
+                    deadline(),
+                )
+                .unwrap();
+            }),
+        );
+    }
+}
+
+/// A file's patch cut out of the whole scope's diff is the patch git gives
+/// for the file alone, for every kind of change.
+#[test]
+fn a_patch_cut_from_the_whole_diff_is_the_one_read_alone() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    write(&repo.join("edit.txt"), "one\ntwo\nthree\n");
+    write(&repo.join("gone.txt"), "bye\n");
+    write(&repo.join("moved.txt"), "a\nb\nc\nd\ne\nf\ng\nh\n");
+    write(&repo.join("with space.txt"), "x\n");
+    write(&repo.join("mode.sh"), "echo\n");
+    write(&repo.join("bin.dat"), "\0\u{1}\u{2}");
+    write(&repo.join("swap"), "a file\n");
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    write(&repo.join("edit.txt"), "one\n2\nthree\nfour\n");
+    std::fs::remove_file(repo.join("gone.txt")).unwrap();
+    std::fs::rename(repo.join("moved.txt"), repo.join("renamed.txt")).unwrap();
+    write(&repo.join("with space.txt"), "y\n");
+    std::process::Command::new("chmod")
+        .args(["+x"])
+        .arg(repo.join("mode.sh"))
+        .status()
+        .unwrap();
+    write(&repo.join("bin.dat"), "\0\u{3}\u{4}\u{5}");
+    write(&repo.join("fresh.txt"), "new\nfile\n");
+    write(&repo.join("odd\"name.txt"), "quoted\n");
+    std::fs::remove_file(repo.join("swap")).unwrap();
+    std::fs::create_dir(repo.join("swap")).unwrap();
+    write(&repo.join("swap/inside.txt"), "now a directory\n");
+
+    let ends = {
+        sandbox.git(&repo, &["add", "-A"]);
+        let tree = sandbox.git(&repo, &["write-tree"]).trim().to_owned();
+        sandbox.git(&repo, &["reset", "-q"]);
+        [End::Live, End::Tree(tree)]
+    };
+    for end in &ends {
+        for whitespace in [Whitespace::Shown, Whitespace::Hidden] {
+            let list =
+                changes::files(&sandbox.tools, &repo, &base, end, whitespace, deadline()).unwrap();
+            assert!(list.files.len() >= 9, "{:?}", names(&list.files));
+            let whole =
+                changes::scope_diff(&sandbox.tools, &repo, &base, end, whitespace, deadline())
+                    .unwrap()
+                    .expect("small");
+            let mut cut = 0;
+            for file in &list.files {
+                let alone = changes::patch(
+                    &sandbox.tools,
+                    &repo,
+                    &base,
+                    end,
+                    &file.path,
+                    file.old_path.as_deref(),
+                    whitespace,
+                    deadline(),
+                )
+                .unwrap();
+                match whole.patch(&file.path, file.old_path.as_deref()) {
+                    Some(from_whole) => {
+                        assert_eq!(from_whole, alone, "{} ({end:?})", file.path);
+                        cut += 1;
+                    }
+                    // Only a path git quotes is read alone.
+                    None => assert!(file.path.contains('"'), "{}", file.path),
+                }
+            }
+            assert!(cut >= 8, "{cut}");
+        }
+    }
+}
+
+/// A scope whose diff is more than [`changes::SCOPE_CAP`] isn't cut up.
+#[test]
+fn a_scope_diff_past_the_cap_is_not_kept() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    write(&repo.join("a.txt"), "a\n");
+    sandbox.git(&repo, &["add", "-A"]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+    let line = "x".repeat(900) + "\n";
+    for i in 0..4 {
+        write(&repo.join(format!("big{i}.txt")), &line.repeat(5000));
+    }
+    let whole = changes::scope_diff(
+        &sandbox.tools,
+        &repo,
+        &base,
+        &End::Live,
+        Whitespace::Shown,
+        deadline(),
+    )
+    .unwrap();
+    assert!(whole.is_none());
+}
