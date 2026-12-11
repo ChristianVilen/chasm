@@ -595,6 +595,7 @@ impl Inboxes {
             publisher.global.clone(),
             publisher.prs.clone(),
             shared.settings.clone(),
+            shared.watches.clone(),
             self.catalog,
         );
         let setup = global::Setup {

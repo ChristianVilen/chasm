@@ -854,6 +854,39 @@ fn the_index_follows_sessions_and_projects() {
             .any(|r| matches!(r, Row::Worktree(w) if !w.main && w.diff == edited))
     });
 
+    // The main checkout's stat follows its files with no refresh.
+    fs::write(repo.join("live.txt"), "a\nb\nc\n").unwrap();
+    let live_edit = Some(chasm_protocol::DiffStat {
+        files: 1,
+        added: 3,
+        deleted: 0,
+    });
+    wait(
+        &mut store,
+        "the main checkout's uncommitted stat",
+        &|rows| {
+            rows.values().any(|r| {
+                matches!(r, Row::Worktree(w) if w.main
+                && w.uncommitted == live_edit && w.diff == live_edit)
+            })
+        },
+    );
+    fs::write(repo.join("live.txt"), "a\n").unwrap();
+    let live_edit = Some(chasm_protocol::DiffStat {
+        files: 1,
+        added: 1,
+        deleted: 0,
+    });
+    wait(
+        &mut store,
+        "the main checkout's stat after another edit",
+        &|rows| {
+            rows.values()
+                .any(|r| matches!(r, Row::Worktree(w) if w.main && w.uncommitted == live_edit))
+        },
+    );
+    fs::remove_file(repo.join("live.txt")).unwrap();
+
     // A session in the linked worktree belongs to the project.
     let cwd = live.env.home.path().join("repo-wt").canonicalize().unwrap();
     let Response::SessionStarted { session_id, .. } = live.ctl(Ctl::SessionNew {

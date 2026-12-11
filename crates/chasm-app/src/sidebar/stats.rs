@@ -302,6 +302,40 @@ mod tests {
     }
 
     #[test]
+    fn the_main_checkout_shows_its_uncommitted_stat_on_a_typical_sidebar() {
+        // The Changes panel's "16 files · +31 −397" for the main checkout:
+        // its branch stat is the same, so only the uncommitted one shows.
+        let mut main = group("main", Some(stat(16, 31, 397)), Some(stat(16, 31, 397)), 0);
+        main.main = true;
+        for width in [240., 260., 336.] {
+            let p = plan(&main, width).unwrap();
+            assert_eq!(p.fit, Fit::Uncommitted, "at {width}px");
+            assert_eq!(p.uncommitted, Some(stat(16, 31, 397)));
+            assert_eq!(p.committed, None);
+        }
+    }
+
+    #[test]
+    fn a_long_name_and_a_pull_request_still_leave_room_for_the_numbers() {
+        let mut g = group(
+            "a-long-branch-name",
+            Some(stat(16, 31, 397)),
+            Some(stat(16, 31, 397)),
+            0,
+        );
+        g.pr = Some(chasm_protocol::PullRequest {
+            number: 1234,
+            url: String::new(),
+            state: chasm_protocol::PrState::Open,
+            checks: None,
+            review: None,
+            head_sha: None,
+            base: None,
+        });
+        assert_eq!(plan(&g, 260.).unwrap().fit, Fit::Uncommitted);
+    }
+
+    #[test]
     fn the_tooltip_names_both_stats() {
         let g = group("feature", Some(stat(9, 1786, 426)), Some(stat(3, 12, 4)), 9);
         assert_eq!(

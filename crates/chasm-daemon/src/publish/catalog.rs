@@ -28,15 +28,16 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chasm_catalog::{Catalog, Tools, Worktree};
 use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::{GlobalMsg, WorktreeDiffs};
+use crate::watch::Watches;
 
 /// Time for reading one worktree's diff stat.
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
@@ -144,11 +145,12 @@ struct Listed {
 /// Starts the catalog thread, which reads `chasm.sqlite` at `db_path`.
 /// Paths are loaded in order, so a later load's rows are never overtaken
 /// by an earlier one's.
-pub fn spawn(
+pub(crate) fn spawn(
     db_path: PathBuf,
     global: Sender<GlobalMsg>,
     prs: Sender<super::pr::PrMsg>,
     settings: Arc<crate::config::Settings>,
+    watches: Arc<Watches>,
     rx: Receiver<Load>,
 ) {
     thread::spawn(move || {
@@ -160,7 +162,7 @@ pub fn spawn(
             }
         };
         let tools = Tools::inherit();
-        let diffs = spawn_diffs(tools.clone(), global.clone());
+        let diffs = spawn_diffs(tools.clone(), watches, global.clone());
         let mut trees = super::trees::Trees::new(global.clone());
         // Each project as last listed, by common git dir.
         let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
@@ -283,31 +285,95 @@ fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
     std::fs::canonicalize(target).is_ok_and(|t| t.starts_with(git_dir))
 }
 
+/// How often the diff thread looks for edits in the worktrees it follows.
+const FOLLOW: Duration = Duration::from_millis(250);
+/// The least time between two reads of a project's diff stats while its
+/// files keep changing.
+const REREAD: Duration = Duration::from_millis(600);
+
+/// A loaded project the diff thread follows.
+struct Followed {
+    project: ProjectId,
+    generation: u64,
+    catalog: Catalog,
+    /// The watcher's change counts of its worktrees as they were taken
+    /// before the last read; `None` until it is read.
+    stamps: Option<Vec<Option<u64>>>,
+    read_at: Instant,
+}
+
+impl Followed {
+    /// The change counts of the project's checkouts, watching them from
+    /// now. A checkout that can't be watched has none.
+    fn stamp(&self, tools: &Tools, watches: &Arc<Watches>) -> Vec<Option<u64>> {
+        (self.catalog.worktrees.iter())
+            .map(|w| {
+                (!w.bare && w.path.is_dir())
+                    .then(|| watches.stamp(tools, &w.path).ok())
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// Whether the project is due a read: it was loaded again, or a file
+    /// of one of its worktrees changed and the last read isn't just done.
+    fn due(&self, tools: &Tools, watches: &Arc<Watches>) -> bool {
+        match &self.stamps {
+            None => true,
+            Some(read) => self.read_at.elapsed() >= REREAD && *read != self.stamp(tools, watches),
+        }
+    }
+}
+
+/// Follows the project of a load, read from its latest.
+fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectId, u64, Catalog)) {
+    let fresh = Followed {
+        project,
+        generation,
+        catalog,
+        stamps: None,
+        read_at: Instant::now(),
+    };
+    match followed.iter_mut().find(|f| f.project == fresh.project) {
+        Some(entry) => *entry = fresh,
+        None => followed.push(fresh),
+    }
+}
+
 /// Starts the diff thread, which reads the diff stats and bases of each
-/// loaded project's worktrees. Projects are read in the order they were first
+/// loaded project's worktrees, and again, within a second, whenever a file
+/// of one of them changes. Projects are read in the order they were first
 /// queued, each from its latest queued load.
-fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, u64, Catalog)> {
+fn spawn_diffs(
+    tools: Tools,
+    watches: Arc<Watches>,
+    global: Sender<GlobalMsg>,
+) -> Sender<(ProjectId, u64, Catalog)> {
     let (tx, rx) = mpsc::channel::<(ProjectId, u64, Catalog)>();
     thread::spawn(move || {
-        let mut unread: Vec<(ProjectId, u64, Catalog)> = Vec::new();
+        let mut followed: Vec<Followed> = Vec::new();
         loop {
-            if unread.is_empty() {
-                let Ok(first) = rx.recv() else { return };
-                unread.push(first);
-            }
             loop {
                 match rx.try_recv() {
-                    Ok((project, generation, catalog)) => {
-                        match unread.iter_mut().find(|(id, ..)| *id == project) {
-                            Some(entry) => (entry.1, entry.2) = (generation, catalog),
-                            None => unread.push((project, generation, catalog)),
-                        }
-                    }
+                    Ok(load) => queue(&mut followed, load),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
-            let (project, generation, catalog) = unread.remove(0);
+            let Some(at) = followed.iter().position(|f| f.due(&tools, &watches)) else {
+                match rx.recv_timeout(FOLLOW) {
+                    Ok(load) => queue(&mut followed, load),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+                continue;
+            };
+            let entry = &mut followed[at];
+            // Taken before git runs, so an edit during the read is read
+            // again.
+            entry.stamps = Some(entry.stamp(&tools, &watches));
+            entry.read_at = Instant::now();
+            let catalog = &entry.catalog;
             let stats = catalog.diff_stats(&tools, DIFF_TIMEOUT);
             let diffs = catalog
                 .worktrees
@@ -330,10 +396,11 @@ fn spawn_diffs(tools: Tools, global: Sender<GlobalMsg>) -> Sender<(ProjectId, u6
                 })
                 .collect();
             let msg = GlobalMsg::Diffs {
-                project,
-                generation,
+                project: entry.project.clone(),
+                generation: entry.generation,
                 diffs,
             };
+            entry.read_at = Instant::now();
             if global.send(msg).is_err() {
                 return;
             }
