@@ -1011,6 +1011,7 @@ impl<'a> Renderer<'a> {
             for (col_ix, spans) in row.iter().enumerate() {
                 let (pad_x, pad_y) = style.table_cell_padding;
                 let cell = div()
+                    .debug_selector(|| format!("table-cell-{row_ix}-{col_ix}"))
                     .px(pad_x)
                     .py(pad_y)
                     .border_r_1()
@@ -1034,23 +1035,15 @@ impl<'a> Renderer<'a> {
                 cells.push(cell.child(self.text(spans)));
             }
         }
-        chasm_ui::scroll_edges::shaded(
-            div()
-                .id(self.id())
-                .overflow_x_scroll()
-                .restrict_scroll_to_axis()
-                .flex()
-                .child(
-                    // Like GitHub, the table takes its max-content width and
-                    // scrolls instead of wrapping cells.
-                    div()
-                        .flex_none()
-                        .grid()
-                        .grid_cols_max_content(columns as u16)
-                        .children(cells),
-                ),
-        )
-        .into_any_element()
+        // Give the tracks a definite width budget. Each track grows up to
+        // its natural width, leaving more room for columns with longer cells.
+        div()
+            .w_full()
+            .min_w_0()
+            .grid()
+            .grid_cols_max_content(columns as u16)
+            .children(cells)
+            .into_any_element()
     }
 
     /// Inline content as one wrapped paragraph; web and mail links, and
@@ -1420,7 +1413,7 @@ mod tests {
     /// A body of `markdown` in the chat's look, with a Copy button.
     use gpui::{ParentElement as _, Styled as _};
 
-    struct Body(markup::Document);
+    struct Body(markup::Document, gpui::Pixels);
 
     impl gpui::Render for Body {
         fn render(
@@ -1449,7 +1442,7 @@ mod tests {
                 copied_for: std::time::Duration::from_millis(1500),
             });
             gpui::div()
-                .w(gpui::px(600.))
+                .w(self.1)
                 .child(super::render(&self.0, &style, "body", None))
         }
     }
@@ -1457,7 +1450,7 @@ mod tests {
     #[gpui::test]
     fn a_code_blocks_copy_button_copies_its_code_and_says_so(cx: &mut gpui::TestAppContext) {
         let doc = markup::github::parse("Run:\n\n```sh\nssh -t cachy 'sudo poweroff'\n```\n");
-        let (_, cx) = cx.add_window_view(|_, _| Body(doc));
+        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
         cx.run_until_parked();
         let button = cx.debug_bounds("copy-code").expect("a Copy button");
         cx.simulate_click(button.center(), gpui::Modifiers::none());
@@ -1481,7 +1474,8 @@ mod tests {
             format!("```\n{long}\n```\n"),
             format!("```\n{long}\nshort\nthird\n```\n"),
         ] {
-            let (_, cx) = cx.add_window_view(|_, _| Body(markup::github::parse(&md)));
+            let (_, cx) =
+                cx.add_window_view(|_, _| Body(markup::github::parse(&md), gpui::px(600.)));
             cx.run_until_parked();
             let button = cx.debug_bounds("copy-code").expect("a Copy button");
             let body = cx.debug_bounds("code-body").expect("a code body");
@@ -1490,6 +1484,66 @@ mod tests {
                 "{button:?} overlaps {body:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn prose_table_fits_and_wraps_when_resized(cx: &mut gpui::TestAppContext) {
+        use gpui::px;
+
+        let doc = markup::github::parse(
+            "| Key | Design | Tradeoff |\n\
+             |---|---|---|\n\
+             | **1** | **Cards** show the current step for each operation. Expand a card for hook output. | Easiest to scan, but concurrent operations take up more space. |\n\
+             | **2** | **Pill** shows running and failed counts. Click it to open the activity tray. | Smallest footprint, with details one click away. |\n\
+             | **3** | **Console** shows live hook output with a tab for each operation. | Best for diagnosing failures, but occupies the most space. |",
+        );
+        let (body, cx) = cx.add_window_view(|_, _| Body(doc, px(738.)));
+        let mut previous_height = px(0.);
+        for width in [px(738.), px(420.)] {
+            cx.update(|_, cx| {
+                body.update(cx, |body, cx| {
+                    body.1 = width;
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+
+            let [header, first, second, third] = [
+                ["table-cell-0-0", "table-cell-0-1", "table-cell-0-2"],
+                ["table-cell-1-0", "table-cell-1-1", "table-cell-1-2"],
+                ["table-cell-2-0", "table-cell-2-1", "table-cell-2-2"],
+                ["table-cell-3-0", "table-cell-3-1", "table-cell-3-2"],
+            ]
+            .map(|row| row.map(|id| cx.debug_bounds(id).unwrap()));
+            let key = header[0];
+            assert!(key.size.width < header[1].size.width);
+            assert!(key.size.width < header[2].size.width);
+            for row in [header, first, second, third] {
+                assert!(row[2].right() <= key.left() + width);
+                for (cell, heading) in row.into_iter().zip(header) {
+                    assert_eq!(cell.size.width, heading.size.width);
+                }
+            }
+            let height = first[1].size.height;
+            assert!(height > key.size.height);
+            assert!(height > previous_height);
+            previous_height = height;
+        }
+    }
+
+    #[gpui::test]
+    fn compact_table_keeps_its_natural_width(cx: &mut gpui::TestAppContext) {
+        let doc = markup::github::parse("| Key | Value |\n|---|---:|\n| A | 1 |");
+        let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
+        cx.run_until_parked();
+        let key = cx.debug_bounds("table-cell-0-0").unwrap();
+        let value = cx.debug_bounds("table-cell-0-1").unwrap();
+        assert_eq!(key.right(), value.left());
+        assert!(value.right() - key.left() < gpui::px(200.));
+        assert_eq!(
+            cx.debug_bounds("table-cell-1-1").unwrap().size.height,
+            value.size.height - gpui::px(1.)
+        );
     }
 
     #[test]
