@@ -151,6 +151,217 @@ pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::sidebar_view::tests::{index_events, mount, rows};
+    use chasm_protocol::{FetchBody, FetchReq};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn answer_inspection(
+        hub: &Entity<SyncHub>,
+        token: &str,
+        untracked: &[&str],
+        cx: &mut VisualTestContext,
+    ) {
+        hub.update(cx, |hub, cx| {
+            let req = hub
+                .asked()
+                .iter()
+                .rev()
+                .find_map(|(id, req)| {
+                    matches!(req, FetchReq::InspectWorktree { .. }).then_some(*id)
+                })
+                .unwrap();
+            let inspection = serde_json::from_value(serde_json::json!({
+                "path": "/w/1", "branch": "branch-001", "unpushed_count": 0,
+                "upstream": {"None": {}}, "token": token, "untracked": untracked,
+            }))
+            .unwrap();
+            hub.answer(req, Ok(FetchBody::InspectWorktree { inspection }), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn start_merge(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<Shell>,
+        Entity<SyncHub>,
+        ActionId,
+        &mut VisualTestContext,
+    ) {
+        cx.update(crate::remove_worktree::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, rows(2, 0)), cx);
+            hub.apply_events(workspace, cx);
+            assert!(hub.state().can_act());
+        });
+        shell.update(cx, |shell, cx| {
+            shell.pending_sheet = Some(PendingSheet::Remove {
+                worktree: WorktreeRef {
+                    project: ProjectId("p".into()),
+                    path: "/w/1".into(),
+                },
+                merge: true,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        answer_inspection(&hub, "before", &[], cx);
+        cx.simulate_keystrokes("enter");
+        let id = hub.read_with(cx, |hub, _| {
+            hub.acted()
+                .iter()
+                .find_map(|(id, a)| {
+                    matches!(
+                        a,
+                        Action::MergeWorktree {
+                            no_verify: false,
+                            ..
+                        }
+                    )
+                    .then_some(*id)
+                })
+                .unwrap()
+        });
+        shell.read_with(cx, |s, _| {
+            assert!(!s.modal_open());
+            assert_eq!(s.background_removals.len(), 1);
+        });
+        (shell, hub, id, cx)
+    }
+
+    fn ack(hub: &Entity<SyncHub>, id: ActionId, result: ActResult, cx: &mut VisualTestContext) {
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id: id,
+                    result,
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    fn done() -> ActResult {
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        }
+    }
+
+    fn open_details(cx: &mut VisualTestContext) {
+        let button = cx
+            .debug_bounds("background-removal-details")
+            .expect("background removal button");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_failed_background_merge_keeps_the_worktree_and_can_be_retried(cx: &mut TestAppContext) {
+        let (shell, hub, merge, cx) = start_merge(cx);
+        open_details(cx);
+        cx.simulate_keystrokes("escape");
+        assert!(shell.read_with(cx, |s, _| !s.modal_open()));
+        let failure = chasm_protocol::WorktreeFailure {
+            stage: chasm_protocol::WorktreeStage::Check,
+            message: "pre-merge hook exited with code 1".into(),
+            exit_code: Some(1),
+            output: "tests failed".into(),
+            truncated: false,
+        };
+        ack(
+            &hub,
+            merge,
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(failure),
+            },
+            cx,
+        );
+        assert!(shell.read_with(cx, |s, _| !s.modal_open()));
+        open_details(cx);
+        cx.simulate_keystrokes("enter");
+        hub.read_with(cx, |hub, _| {
+            assert_eq!(
+                hub.acted()
+                    .iter()
+                    .filter(|(_, a)| matches!(a, Action::MergeWorktree { .. }))
+                    .count(),
+                2
+            );
+            assert!(
+                hub.acted()
+                    .iter()
+                    .all(|(_, a)| !matches!(a, Action::RemoveWorktree { .. }))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_background_merge_finishes_without_closing_another_sheet(cx: &mut TestAppContext) {
+        let (shell, hub, merge, cx) = start_merge(cx);
+        shell.update(cx, |s, cx| {
+            s.pending_sheet = Some(PendingSheet::RecentlyRemoved(ProjectId("p".into())));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let showing = shell.read_with(cx, |s, _| s.sheet.as_ref().unwrap().0.entity_id());
+        ack(&hub, merge, done(), cx);
+        answer_inspection(&hub, "after", &[], cx);
+        let removal = hub.read_with(cx, |hub, _| {
+            hub.acted()
+                .iter()
+                .find_map(|(id, a)| match a {
+                    Action::RemoveWorktree {
+                        token,
+                        delete_branch: true,
+                        ..
+                    } if token == "after" => Some(*id),
+                    _ => None,
+                })
+                .expect("remove with the fresh inspection")
+        });
+        ack(&hub, removal, done(), cx);
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.sheet.as_ref().unwrap().0.entity_id(), showing);
+            assert!(s.background_removals.is_empty());
+            assert!(
+                s.toasts
+                    .toasts
+                    .iter()
+                    .any(|t| t.text.contains("Removed branch-001"))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn new_work_after_a_background_merge_waits_for_review(cx: &mut TestAppContext) {
+        let (shell, hub, merge, cx) = start_merge(cx);
+        ack(&hub, merge, done(), cx);
+        answer_inspection(&hub, "after", &["notes.txt"], cx);
+        let view = shell.read_with(cx, |s, _| {
+            assert!(!s.modal_open());
+            s.background_removals.values().next().unwrap().0.clone()
+        });
+        assert!(hub.read_with(cx, |hub, _| {
+            hub.acted()
+                .iter()
+                .all(|(_, a)| !matches!(a, Action::RemoveWorktree { .. }))
+        }));
+        open_details(cx);
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.sheet.as_ref().unwrap().0.entity_id()),
+            view.entity_id()
+        );
+        cx.simulate_keystrokes("enter");
+        assert!(hub.read_with(cx, |hub, _| hub.acted().iter().any(
+            |(_, a)| matches!(a, Action::RemoveWorktree { token, .. } if token == "after")
+        )));
+    }
 
     #[test]
     fn a_merge_says_what_went_in() {

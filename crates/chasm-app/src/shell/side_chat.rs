@@ -271,6 +271,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount, rows};
+    use super::super::tests::workspace_events;
     use super::*;
 
     fn id<T: std::str::FromStr>(n: u8) -> T
@@ -351,27 +352,6 @@ mod tests {
                 rev: LayoutRev(rev),
                 worktree: Some(worktree()),
             }),
-        ]
-    }
-
-    fn workspace_events(cx: &mut VisualTestContext, seq: u64, rows: Vec<Row>) -> Vec<Event> {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
-        let sub = SubId(2);
-        let body = TopicSnapshot::Workspace {
-            sidebar_projects: Vec::new(),
-            profile: None,
-            ui_state: None,
-            display: None,
-            config: None,
-            rows,
-        };
-        vec![
-            Event::Resubscribed { handle, sub },
-            Event::Topic {
-                handle,
-                msg: ServerMsg::Snapshot { sub, seq, body },
-            },
         ]
     }
 

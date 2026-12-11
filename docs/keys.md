@@ -180,11 +180,13 @@ line does; a click on either stat there opens its scope. The panel starts on
 Uncommitted, or on Branch when nothing is uncommitted.
 
 `merge-worktree` merges the selected worktree's branch into its base and keeps
-the worktree. `merge-and-remove-worktree` opens the Remove worktree sheet
-instead: `↵` merges the branch, then removes the worktree and deletes the
-branch (`b` keeps it). It removes the worktree only after a successful merge.
-If the merge left work only in the worktree, or something new runs there, the
-sheet shows it and waits for you.
+the worktree. `merge-and-remove-worktree` opens the Remove worktree sheet.
+Removal deletes the merged branch by default. Press `b` to keep it. Press
+`↵` to confirm and return to the workspace while the pre-merge hooks and
+merge run. Progress appears above the status bar. After a successful merge,
+Chasm checks the worktree again before removing it. If work exists only there
+or a new process is running, choose **Review** to see what needs your
+confirmation.
 
 A project stays in the sidebar once it has had an agent or a shell, until
 `close-project` closes it: its agents are archived, whatever they are doing,

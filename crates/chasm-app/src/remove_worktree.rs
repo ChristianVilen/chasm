@@ -79,6 +79,10 @@ pub fn init(cx: &mut App) {
 /// What a sheet asks of the shell.
 pub enum RemoveEvent {
     Dismissed,
+    /// Keep processing replies while the user works elsewhere.
+    Background,
+    /// Show the full inspection or progress sheet again.
+    Review,
     /// The worktree was removed, into `snapshot` when chasmd said it,
     /// which `RestoreWorktree` takes. `kept` says why what was asked to go
     /// along with it stayed, and `merged` what the merge before it did.
@@ -97,6 +101,10 @@ pub enum RemoveEvent {
     },
     /// Open a shell in the worktree, to deal with what is there first.
     OpenTerminal(WorktreeRef),
+}
+
+pub enum RestoreEvent {
+    Dismissed,
     /// A removed worktree was restored at this path.
     Restored(WorktreeRef),
 }
@@ -141,6 +149,7 @@ pub struct RemoveWorktree {
     stage: Stage,
     /// Set when the sheet merges the worktree before removing it.
     merge: Option<MergeFirst>,
+    background: bool,
     focus: FocusHandle,
 }
 
@@ -218,6 +227,7 @@ impl RemoveWorktree {
             unlock_error: None,
             stage: Stage::Unavailable(String::new()),
             merge,
+            background: false,
             focus,
         };
         this.check(cx);
@@ -308,7 +318,7 @@ impl RemoveWorktree {
                 remove: false,
             };
             self.stage = Stage::Merging(self.hub.update(cx, |hub, _| hub.act(action)));
-            cx.notify();
+            self.background(cx);
             return;
         }
         let action = Action::RemoveWorktree {
@@ -322,7 +332,11 @@ impl RemoveWorktree {
             },
         };
         self.stage = Stage::Removing(self.hub.update(cx, |hub, _| hub.act(action)));
-        cx.notify();
+        if self.merge.is_some() && !self.background {
+            self.background(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     /// Flips whether the branch goes too, when it has one.
@@ -635,7 +649,29 @@ impl RemoveWorktree {
         }
     }
 
+    fn background(&mut self, cx: &mut Context<Self>) {
+        self.background = true;
+        cx.emit(RemoveEvent::Background);
+        cx.notify();
+    }
+
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.background = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn in_progress(&self) -> bool {
+        matches!(self.stage, Stage::Merging(_) | Stage::Removing(_))
+            || matches!(self.stage, Stage::Checking(_))
+                && self.merge.as_ref().is_some_and(|m| m.done.is_some())
+    }
+
     fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if self.in_progress() {
+            self.background(cx);
+            return;
+        }
         self.forget_failed(cx);
         match self.merge.as_mut().and_then(|m| m.done.take()) {
             Some(text) => cx.emit(RemoveEvent::Merged {
@@ -712,7 +748,7 @@ impl RemoveWorktree {
     }
 
     /// What the removal under way is doing, as the step it is at.
-    fn removing_step(&self, id: ActionId, cx: &mut Context<Self>) -> String {
+    fn removing_step(&self, id: ActionId, cx: &App) -> String {
         self.op_row(id, cx).map_or_else(
             || "Removing…".to_owned(),
             |row| match row.steps.get(row.step as usize) {
@@ -1140,8 +1176,63 @@ fn loss(i: &WorktreeInspection, delete_branch: bool, merging: Option<&str>) -> g
     block(Icon::Warn, parts.join(" · "), style::wait(), rows)
 }
 
+impl RemoveWorktree {
+    fn background_bar(&self, cx: &Context<Self>) -> gpui::Div {
+        let text = match &self.stage {
+            Stage::Merging(_) => format!(
+                "Merging {} into {}…",
+                self.name,
+                self.merging().unwrap_or("its base")
+            ),
+            Stage::Checking(_) => format!("Checking {} before removal…", self.name),
+            Stage::Removing(id) => format!("{} · {}", self.name, self.removing_step(*id, cx)),
+            Stage::Review { error: None, .. } => {
+                format!("Review {} before removing it.", self.name)
+            }
+            Stage::Review { .. } if self.merging().is_some() => {
+                format!("Couldn't merge {}.", self.name)
+            }
+            _ => format!("Couldn't remove {}.", self.name),
+        };
+        let running = self.in_progress();
+        div()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .px(style::space::S12)
+            .py(style::space::S4)
+            .bg(style::panel())
+            .border_t_1()
+            .border_color(style::border())
+            .ty(style::ty::CAPTION)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if running {
+                        style::text2()
+                    } else {
+                        style::wait()
+                    })
+                    .child(text),
+            )
+            .child(
+                small_action(
+                    ("remove-details", 0),
+                    if running { "Details" } else { "Review" },
+                )
+                .debug_selector(|| "background-removal-details".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Review))),
+            )
+    }
+}
+
 impl Render for RemoveWorktree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.background {
+            return self.background_bar(cx).into_any_element();
+        }
         let review = match &self.stage {
             Stage::Review { inspection, .. } => Some((
                 inspection.impact(self.delete_branch).stops(),
@@ -1150,13 +1241,13 @@ impl Render for RemoveWorktree {
             )),
             _ => None,
         };
-        let removing = matches!(self.stage, Stage::Removing(_) | Stage::Merging(_));
+        let removing = self.in_progress();
         let merging = self.merging().map(str::to_owned);
         let retry = matches!(self.stage, Stage::Failed(..) | Stage::Unavailable(_));
         let mut buttons = div().flex().gap(style::r(8.)).justify_end().child(
             button(
                 "remove-cancel",
-                if removing { "Close" } else { "Cancel" },
+                if removing { "Hide details" } else { "Cancel" },
                 Look::Quiet,
             )
             .child(kbd("esc", Look::Quiet))
@@ -1272,6 +1363,7 @@ impl Render for RemoveWorktree {
         .on_action(cx.listener(|this, _: &StopAndRemove, _, cx| this.stop_and_remove(cx)))
         .on_action(cx.listener(|this, _: &Unlock, _, cx| this.unlock(cx)))
         .on_action(cx.listener(|this, _: &CheckAgain, _, cx| this.check_again(cx)))
+        .into_any_element()
     }
 }
 
@@ -1295,7 +1387,7 @@ enum List {
     Failed(String),
 }
 
-impl EventEmitter<RemoveEvent> for RecentlyRemoved {}
+impl EventEmitter<RestoreEvent> for RecentlyRemoved {}
 
 impl Focusable for RecentlyRemoved {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1398,11 +1490,11 @@ impl RecentlyRemoved {
             ActResult::Done {
                 created: Some(Created::Worktree { path, .. }),
                 ..
-            } => cx.emit(RemoveEvent::Restored(WorktreeRef {
+            } => cx.emit(RestoreEvent::Restored(WorktreeRef {
                 project: self.project.clone(),
                 path: path.clone(),
             })),
-            ActResult::Done { .. } => cx.emit(RemoveEvent::Dismissed),
+            ActResult::Done { .. } => cx.emit(RestoreEvent::Dismissed),
             ActResult::Rejected { reason } => {
                 self.error = Some(format!("Not restored: {}", describe(reason)));
             }
@@ -1548,11 +1640,11 @@ impl Render for RecentlyRemoved {
                     div().flex().justify_end().child(
                         button("removed-close", "Close", Look::Quiet)
                             .child(kbd("esc", Look::Quiet))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Dismissed))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(RestoreEvent::Dismissed))),
                     ),
                 ),
         )
-        .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RemoveEvent::Dismissed)))
+        .on_action(cx.listener(|_, _: &Dismiss, _, cx| cx.emit(RestoreEvent::Dismissed)))
         .on_action(cx.listener(|this, _: &Confirm, _, cx| this.restore_selected(cx)))
         .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.select(-1, cx)))
         .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.select(1, cx)))

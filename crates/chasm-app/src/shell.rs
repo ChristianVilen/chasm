@@ -66,7 +66,9 @@ use crate::history::delete::{DeleteEvent, DeleteHistory};
 use crate::icons::{Icon, Spinners, forget_spin_scope, icon, spin_scope};
 use crate::keymap::Keymap;
 use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
-use crate::remove_worktree::{MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree};
+use crate::remove_worktree::{
+    MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree, RestoreEvent,
+};
 use crate::rewind::{Rewind, RewindEvent};
 use crate::sidebar::close::Closing;
 use crate::sidebar::folds::Folds;
@@ -349,6 +351,8 @@ pub struct Shell {
     /// The config's keys and popups the keymap was made from.
     interaction: Interaction,
     sheet: Option<(gpui::AnyView, Subscription)>,
+    /// Confirmed removals shown in the workspace while their sheet is closed.
+    background_removals: HashMap<WorktreeRef, (Entity<RemoveWorktree>, Subscription)>,
     /// The cleanup sheet, kept while its removals run hidden.
     cleanup: Option<(Entity<Cleanup>, Subscription)>,
     /// A sheet a menu asked for, opened at the next render, which has the
@@ -679,6 +683,7 @@ impl Shell {
             keymap: Keymap::default(),
             interaction: Interaction::default(),
             sheet: None,
+            background_removals: HashMap::new(),
             pending_sheet: None,
             cleanup: None,
             pending_rename: None,
@@ -2150,6 +2155,92 @@ impl Shell {
         cx.notify();
     }
 
+    fn show_background_removal(
+        &mut self,
+        worktree: &WorktreeRef,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((view, sub)) = self.background_removals.remove(worktree) else {
+            return false;
+        };
+        self.commit_rename(cx);
+        view.update(cx, |v, cx| v.show(window, cx));
+        self.sheet = Some((view.into(), sub));
+        cx.notify();
+        true
+    }
+
+    fn remove_event(
+        &mut self,
+        view: &Entity<RemoveWorktree>,
+        event: &RemoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let worktree = view.read(cx).worktree().clone();
+        let shown = self
+            .sheet
+            .as_ref()
+            .is_some_and(|(v, _)| v.entity_id() == view.entity_id());
+        match event {
+            RemoveEvent::Background => {
+                if shown && let Some((_, sub)) = self.sheet.take() {
+                    self.background_removals
+                        .insert(worktree, (view.clone(), sub));
+                    self.focus_selected = true;
+                    cx.notify();
+                }
+                return;
+            }
+            RemoveEvent::Review => {
+                if !self.modal_open() {
+                    self.show_background_removal(&worktree, window, cx);
+                }
+                return;
+            }
+            RemoveEvent::Dismissed => {}
+            RemoveEvent::Removed {
+                name,
+                project,
+                snapshot,
+                kept,
+                merged,
+            } => {
+                let merged = merged
+                    .as_ref()
+                    .map_or_else(String::new, |m| format!("{m} "));
+                let restore = snapshot.clone().map(|snapshot| ToastAction::Restore {
+                    project: project.clone(),
+                    snapshot,
+                    name: name.clone(),
+                });
+                match kept {
+                    Some(kept) => {
+                        self.notice = Some(Notice::Failed(format!(
+                            "{merged}Removed {name}, but {kept}. Restore it from Recently \
+                         removed in its project's menu."
+                        )))
+                    }
+                    None => self.toast(format!("{merged}Removed {name}"), restore, cx),
+                }
+            }
+            RemoveEvent::Merged { worktree, text } => self.toast(
+                text.clone(),
+                Some(ToastAction::Remove(worktree.clone())),
+                cx,
+            ),
+            RemoveEvent::OpenTerminal(worktree) => self.new_shell(worktree.clone(), cx),
+        }
+        if shown {
+            self.sheet = None;
+            self.focus_selected = true;
+        } else {
+            self.background_removals.remove(&worktree);
+        }
+        cx.notify();
+    }
+
     /// Opens the sheet a menu asked for.
     fn open_pending_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = self.pending_sheet.take() else {
@@ -2158,49 +2249,11 @@ impl Shell {
         if self.modal_open() {
             return;
         }
-        let on_event = |this: &mut Self, event: &RemoveEvent, cx: &mut Context<Self>| {
-            match event {
-                RemoveEvent::Dismissed => {}
-                RemoveEvent::Removed {
-                    name,
-                    project,
-                    snapshot,
-                    kept,
-                    merged,
-                } => {
-                    let merged = merged
-                        .as_ref()
-                        .map_or_else(String::new, |m| format!("{m} "));
-                    let restore = snapshot.clone().map(|snapshot| ToastAction::Restore {
-                        project: project.clone(),
-                        snapshot,
-                        name: name.clone(),
-                    });
-                    match kept {
-                        // Part of it failed, which stays until dismissed.
-                        Some(kept) => {
-                            this.notice = Some(Notice::Failed(format!(
-                                "{merged}Removed {name}, but {kept}. Restore it from Recently \
-                                 removed in its project's menu."
-                            )))
-                        }
-                        None => this.toast(format!("{merged}Removed {name}"), restore, cx),
-                    }
-                }
-                RemoveEvent::Merged { worktree, text } => this.toast(
-                    text.clone(),
-                    Some(ToastAction::Remove(worktree.clone())),
-                    cx,
-                ),
-                RemoveEvent::OpenTerminal(worktree) => this.new_shell(worktree.clone(), cx),
-                RemoveEvent::Restored(worktree) => this.select_worktree(worktree.clone(), cx),
-            }
-            this.sheet = None;
-            this.focus_selected = true;
-            cx.notify();
-        };
         let sheet: (gpui::AnyView, Subscription) = match pending {
             PendingSheet::Remove { worktree, merge } => {
+                if self.show_background_removal(&worktree, window, cx) {
+                    return;
+                }
                 let group = self
                     .model
                     .projects
@@ -2222,9 +2275,7 @@ impl Shell {
                 let merge = merge.then(|| MergeFirst::into(group.and_then(|w| w.base.clone())));
                 let view =
                     cx.new(|cx| RemoveWorktree::new(worktree, name, titles, merge, window, cx));
-                let sub = cx.subscribe_in(&view, window, move |this, _, e, _, cx| {
-                    on_event(this, e, cx)
-                });
+                let sub = cx.subscribe_in(&view, window, Self::remove_event);
                 (view.into(), sub)
             }
             PendingSheet::Rewind {
@@ -2305,8 +2356,13 @@ impl Shell {
                     .find(|p| p.id == project)
                     .map_or_else(String::new, |p| p.name.clone());
                 let view = cx.new(|cx| RecentlyRemoved::new(project, name, window, cx));
-                let sub = cx.subscribe_in(&view, window, move |this, _, e, _, cx| {
-                    on_event(this, e, cx)
+                let sub = cx.subscribe_in(&view, window, |this, _, e: &RestoreEvent, _, cx| {
+                    if let RestoreEvent::Restored(worktree) = e {
+                        this.select_worktree(worktree.clone(), cx);
+                    }
+                    this.sheet = None;
+                    this.focus_selected = true;
+                    cx.notify();
                 });
                 (view.into(), sub)
             }
@@ -3559,6 +3615,11 @@ impl Shell {
                     .child(pane)
                     .children(self.toast_stack(window, cx)),
             )
+            .children(
+                self.background_removals
+                    .values()
+                    .map(|(view, _)| view.clone()),
+            )
             .child(self.status_bar.clone().cached(StatusBar::frame()))
             .child(spinners)
             .children(menu)
@@ -3666,7 +3727,36 @@ fn live_scope(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::sync::SyncHub;
+    use chasm_client::Event;
+    use chasm_protocol::{Row, ServerMsg, SubId, Topic, TopicSnapshot};
+    use gpui::VisualTestContext;
     use std::cell::Cell;
+
+    pub(super) fn workspace_events(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        rows: Vec<Row>,
+    ) -> Vec<Event> {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        let sub = SubId(2);
+        let body = TopicSnapshot::Workspace {
+            sidebar_projects: Vec::new(),
+            profile: None,
+            ui_state: None,
+            display: None,
+            config: None,
+            rows,
+        };
+        vec![
+            Event::Resubscribed { handle, sub },
+            Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot { sub, seq, body },
+            },
+        ]
+    }
 
     thread_local! {
         /// How many times a shell drew its frame on this thread.
