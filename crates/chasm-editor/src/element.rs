@@ -385,6 +385,16 @@ impl Element for EditorElement {
             .as_ref()
             .filter(|d| d.revision == layout.revision)
             .map(|d| d.ranges.clone());
+        // Scrolled text stops at the padding rather than running on into
+        // it, so it never slides beneath what sits above or below.
+        let bounds = if layout.content_height > bounds.size.height {
+            Bounds::from_corners(
+                bounds.origin + point(px(0.), style.padding_top),
+                bounds.bottom_right() - point(px(0.), style.padding_bottom),
+            )
+        } else {
+            bounds
+        };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             // A pill reaches 2px past its text on either side.
             for (range, color) in decorations.into_iter().flatten() {
