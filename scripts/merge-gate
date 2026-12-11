@@ -86,7 +86,7 @@ case $status in
     say "SKIPPED: the Linux check machine is disabled or unreachable, and checks here take too long; run 'just check' (and 'just check-app' if the app can be affected) once it is on"
     exit 0
     ;;
-  *) refuse "the Linux check machine answered but the rroute worker is unavailable" ;;
+  *) refuse "could not check Linux worker availability (rroute status $status)" ;;
 esac
 export RROUTE=1
 

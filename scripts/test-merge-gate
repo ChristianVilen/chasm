@@ -17,7 +17,8 @@ cat >"$bin/rroute" <<'FAKE'
 case "$*" in
   'machine status')
     printf 'status host=%s relay=%s\n' "${RROUTE_HOST-}" "${RROUTE_WAKE_RELAY-}" >>"$PROBE_LOG"
-    [[ -n ${RROUTE_HOST-} && ${WORKER-on} == on ]]
+    if [[ -n ${PROBE_ERROR-} ]]; then printf '%s\n' "$PROBE_ERROR" >&2; fi
+    exit "${PROBE_STATUS:-0}"
     ;;
   'run --no-wake check' | 'run --no-wake app')
     [[ ${RROUTE-} == 1 ]] || exit 2
@@ -33,9 +34,8 @@ if [[ $1 == -G ]]; then
   echo "$2" >>"$PROBE_LOG"
   echo "hostname ${ALIAS_HOST:-$2}"
 else
-  [[ $* == '-T -o BatchMode=yes -o ConnectTimeout=3 -o ClearAllForwardings=yes -o SessionType=default -- '*" true" ]] || exit 2
-  printf 'ssh %s\n' "${@: -2:1}" >>"$PROBE_LOG"
-  [[ ${LINUX-on} == on ]]
+  echo "unexpected SSH connection: $*" >>"$PROBE_LOG"
+  exit 2
 fi
 FAKE
 chmod +x "$bin/rroute" "$bin/ssh"
@@ -146,8 +146,23 @@ git checkout -q -- docs/a.md
 
 branch off
 change crates/chasm-daemon/src/lib.rs
-WORKER=off LINUX=off gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
-WORKER=off gate "a reachable machine with a broken worker blocks the merge" 1 "" "worker is unavailable"
+PROBE_STATUS=1 gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
+probes "status host=fake relay="
+for error in "worker command not found" "Permission denied (publickey)" "Host key verification failed"; do
+  PROBE_STATUS=125 PROBE_ERROR="$error" gate "$error blocks the merge" 1 "" "$error"
+  probes "status host=fake relay="
+done
+PROBE_STATUS=2 gate "an unexpected probe status blocks the merge" 1 "" "rroute status 2"
+probes "status host=fake relay="
+
+without_rroute=$work/without-rroute
+mkdir "$without_rroute"
+for tool in bash git paste grep; do
+  ln -s "$(command -v "$tool")" "$without_rroute/"
+done
+PATH=$without_rroute gate "a missing rroute client blocks the merge" 1 "" "rroute status 127"
+probes ""
+
 RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
 RROUTE=0 gate "RROUTE=0 skips discovery and checks" 0 "" "SKIPPED"
 probes ""
@@ -156,7 +171,7 @@ probes ""
 (
   unset RROUTE_HOST
   ALIAS_HOST=192.0.2.1 gate "known aliases supply host and relay" 0 "check,app"
-  probes $'chasm-remote\nwake-relay\nstatus host=chasm-remote relay=wake-relay\nchasm-remote\nwake-relay\nchasm-remote\nwake-relay'
+  probes $'chasm-remote\nstatus host=chasm-remote relay=\nchasm-remote\nwake-relay\nchasm-remote\nwake-relay'
   ALIAS_HOST=192.0.2.1 RROUTE_WAKE_RELAY='' gate "an empty relay disables discovery" 0 "check,app"
   probes $'chasm-remote\nstatus host=chasm-remote relay=\nchasm-remote\nchasm-remote'
   gate "an unknown alias skips the checks" 0 "" "SKIPPED"

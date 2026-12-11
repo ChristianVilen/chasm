@@ -14,8 +14,9 @@ locally if Linux reports exit 4 (no tests ran). Forced-remote runs return
 that status. For fixture updates, setting
 `CHASM_BLESS` keeps checks local, including when its value is empty.
 
-The merge gate checks reachability without waking the machine. Once it
-selects the worker, both checks require it and run with wake disabled.
+The merge gate checks reachability without waking the machine. A probe
+error blocks the merge. Once the gate selects the worker, both checks
+require it and run with wake disabled.
 Checkle logs are written to `target/check-logs/` in the client checkout,
 including on remote check failures.
 
