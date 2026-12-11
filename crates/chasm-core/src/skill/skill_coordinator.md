@@ -61,11 +61,6 @@ chasm agent wait phase-1 phase-2        # only when nothing else can go on
 `wait` prints what `read` prints for the agent that stopped it; its exit
 codes are in the Chasm skill.
 
-When you end your turn with agents still working, set
-`chasm agent heartbeat add "<what to check>" --in 30m` in case one never
-reports, such as an agent stuck in a long command. It fires once; only an
-`--every` heartbeat needs `chasm agent heartbeat rm`.
-
 - Answer an agent's requests with `chasm agent approve`, `deny` or `answer`,
   and only where the user has authorised it. Otherwise tell the user.
 - `chasm agent send <agent> "<text>"` gives an agent follow-up work, steered
