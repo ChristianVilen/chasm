@@ -13,7 +13,8 @@
 //!   that the run hasn't reported is `Context` with that model.
 //! - `command_lifecycle` `started` starts a prompt's turn, and the prompt's
 //!   echo (a user frame with `isReplay`) becomes a `UserMessage` item keyed
-//!   by its `uuid`. An echo with no lifecycle frame starts the turn itself;
+//!   by its `uuid`, unless its `origin.kind` marks an internal task
+//!   notification. An echo with no lifecycle frame starts the turn itself;
 //!   an echo repeated is dropped. Slash command output, synthetic and meta
 //!   messages and the interrupt sentinel (`[Request interrupted by user…]`)
 //!   give nothing: the turn's result reports the interrupt. The exception

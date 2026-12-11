@@ -576,6 +576,12 @@ impl Mapper {
     }
 
     fn user(&mut self, frame: &Value, at: &At, out: &mut Vec<CanonicalEvent>) -> bool {
+        // Claude serializes queued task notifications as replayed user
+        // messages. Their origin distinguishes them from a user who quotes
+        // the same markup; the system task frames carry the task state.
+        if frame["origin"]["kind"] == "task-notification" {
+            return true;
+        }
         let content = &frame["message"]["content"];
         let results: Vec<&Value> = content
             .as_array()

@@ -563,7 +563,6 @@ impl Claude {
 const CLAUDE_GENERATED: &[&str] = &[
     "<local-command",
     "<command-",
-    "<task-notification",
     "<system-reminder",
     "<bash-",
     "<user-prompt-submit-hook",
@@ -632,6 +631,8 @@ impl Adapter for Claude {
             #[serde(default)]
             is_meta: bool,
             #[serde(borrow)]
+            origin: Option<Origin<'a>>,
+            #[serde(borrow)]
             session_id: Option<Cow<'a, str>>,
             #[serde(borrow)]
             cwd: Option<Cow<'a, str>>,
@@ -644,6 +645,11 @@ impl Adapter for Claude {
             ai_title: Option<String>,
             custom_title: Option<String>,
             summary: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct Origin<'a> {
+            #[serde(borrow)]
+            kind: Option<Cow<'a, str>>,
         }
         #[derive(Deserialize)]
         struct Message {
@@ -684,7 +690,12 @@ impl Adapter for Claude {
                 out.title = l.summary.filter(|t| !t.trim().is_empty());
                 state.titled = out.title.is_some();
             }
-            Some("user") if !l.is_sidechain && !l.is_meta => {
+            Some("user")
+                if !l.is_sidechain
+                    && !l.is_meta
+                    && l.origin.as_ref().and_then(|origin| origin.kind.as_deref())
+                        != Some("task-notification") =>
+            {
                 let Some(content) = l.message.and_then(|m| m.content) else {
                     return;
                 };

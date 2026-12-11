@@ -836,6 +836,95 @@ fn background_work_after_a_turn_starts_no_turn_until_claude_does() {
 }
 
 #[test]
+fn task_notification_replays_update_task_state_not_user_messages() {
+    let task_started = |id: &str| {
+        json!({"type": "system", "subtype": "task_started", "task_id": id,
+            "tool_use_id": format!("toolu_{id}"), "task_type": "local_bash",
+            "description": "Run a check", "is_backgrounded": true})
+    };
+    let task_notification = |uuid: &str, task_id: &str, status: &str| {
+        json!({"type": "user", "message": {"role": "user", "content": format!(
+            "<task-notification>\n<task-id>{task_id}</task-id>\n<status>{status}</status>\n</task-notification>"
+        )}, "session_id": SESSION, "parent_tool_use_id": null, "uuid": uuid,
+        "isReplay": true, "origin": {"kind": "task-notification", "runId": "run-1"}})
+    };
+    let quoted_markup = "<task-notification>is this literal?</task-notification> explain it";
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        task_started("done"),
+        json!({"type": "system", "subtype": "task_updated", "task_id": "done",
+            "patch": {"status": "completed"}}),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "done",
+            "status": "completed"}),
+        task_notification("internal-done", "done", "completed"),
+        json!({"type": "assistant", "parent_tool_use_id": null,
+        "message": {"id": "done-reply", "content": [
+            {"type": "text", "text": "The check finished."}
+        ]}}),
+        result(0.1, 1),
+        task_started("stopped"),
+        json!({"type": "system", "subtype": "task_updated", "task_id": "stopped",
+            "patch": {"status": "killed"}}),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "stopped",
+            "status": "stopped"}),
+        task_notification("internal-stopped", "stopped", "killed"),
+        prompt("genuine", quoted_markup),
+    ]);
+
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::TaskUpdated { task } => Some((task.id.0.as_str(), task.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            ("done", TaskStatus::Running),
+            ("done", TaskStatus::Completed),
+            ("stopped", TaskStatus::Running),
+            ("stopped", TaskStatus::Stopped),
+        ]
+    );
+    let user_messages: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::ItemCompleted { item } => match &item.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(user_messages, [quoted_markup]);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, CanonicalEvent::Raw { .. }))
+    );
+    let turns: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::TurnStarted { cause, .. } => Some(cause.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            TurnCause::Task {
+                task: TaskId("done".into()),
+            },
+            TurnCause::Prompt {
+                action: None,
+                message: Some("genuine".into()),
+            },
+        ]
+    );
+}
+
+#[test]
 fn results_point_at_output_the_preview_leaves_out() {
     let long = "x".repeat(chasm_model::PREVIEW_MAX + 1);
     let mut mapper = Mapper::new(RunSeq(1));

@@ -49,6 +49,8 @@ fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_p
             r#"{"type":"user","message":{"content":"<local-command-stdout>x</local-command-stdout>"}}"#,
             r#"{"type":"user","isSidechain":true,"message":{"content":"subagent prompt"}}"#,
             r#"{"type":"user","message":{"content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"and images"}]}}"#,
+            r#"{"type":"user","isReplay":true,"origin":{"kind":"task-notification","runId":"run-1"},"message":{"content":"<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n</task-notification>"}}"#,
+            r#"{"type":"user","isReplay":true,"message":{"content":"<task-notification>this is literal</task-notification> please explain it"}}"#,
             r#"{"type":"ai-title","aiTitle":"Bug fix"}"#,
             "not json",
         ],
@@ -65,7 +67,11 @@ fn claude_keeps_prompts_replies_and_tool_calls_but_no_tool_output_or_generated_p
                 Role::Tool,
                 r#"{"tool":"Bash","name":"Bash","input":{"command":"ls"}}"#
             ),
-            (Role::User, "and images")
+            (Role::User, "and images"),
+            (
+                Role::User,
+                "<task-notification>this is literal</task-notification> please explain it"
+            )
         ]
     );
     assert_eq!(p.last_ms, Some(1_767_225_602_000));
