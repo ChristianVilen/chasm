@@ -2041,6 +2041,7 @@ impl ChatView {
                                         .ok();
                                 },
                             )
+                            .filterable("Filter models")
                             .owner((owner, "model-menu"))
                             .described(96.),
                         ),

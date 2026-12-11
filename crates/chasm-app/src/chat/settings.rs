@@ -847,7 +847,12 @@ impl ChatView {
                                     .ok();
                             },
                         );
-                        let panel = panel.owner((owner, menu_id));
+                        let panel = panel
+                            .filterable(match setting {
+                                Setting::Mode => "Filter modes",
+                                Setting::Effort => "Filter efforts",
+                            })
+                            .owner((owner, menu_id));
                         match described {
                             Some(width) => panel.described(width),
                             None => panel,
