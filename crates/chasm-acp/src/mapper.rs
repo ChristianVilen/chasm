@@ -533,7 +533,7 @@ impl<D: Dialect> AcpMapper<D> {
         let (ask, req) = match method {
             "session/request_permission" => {
                 let call = &params["toolCall"];
-                let item = self.tool(call, at, out);
+                let item = self.tool(call, at, false, out);
                 let body = self
                     .tool_body(call)
                     .unwrap_or_else(|| self.dialect.tool(call));
@@ -641,7 +641,7 @@ impl<D: Dialect> AcpMapper<D> {
                     self.flush_text(ItemStatus::Complete, out);
                     self.ensure_turn(out);
                 }
-                self.tool(u, at, out);
+                self.tool(u, at, true, out);
             }
             "plan" => {
                 let Some(entries) = u["entries"].as_array() else {
@@ -793,6 +793,7 @@ impl<D: Dialect> AcpMapper<D> {
         &mut self,
         update: &Value,
         at: &StdoutLine<'_>,
+        report_progress: bool,
         out: &mut Vec<CanonicalEvent>,
     ) -> Option<ItemId> {
         let call_id = update["toolCallId"].as_str()?;
@@ -824,10 +825,17 @@ impl<D: Dialect> AcpMapper<D> {
             Some(tool) if tool.done => return Some(id),
             Some(tool) => {
                 let call = merge(&tool.call, update);
-                let progress = call["status"] == "in_progress"
-                    && ["status", "rawOutput", "content"]
-                        .iter()
-                        .any(|&key| call[key] != tool.call[key]);
+                // Output can arrive without a status. Results and
+                // permission requests report their own activity.
+                let progress = report_progress
+                    && match call["status"].as_str() {
+                        Some("completed" | "failed") => false,
+                        Some("in_progress") if tool.call["status"] != "in_progress" => true,
+                        _ => {
+                            call["rawOutput"] != tool.call["rawOutput"]
+                                || call["content"] != tool.call["content"]
+                        }
+                    };
                 tool.call = call;
                 let body = self.dialect.tool(&tool.call);
                 if tool.body != body {

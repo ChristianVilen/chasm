@@ -1014,6 +1014,46 @@ fn a_call_cancelled_mid_run_is_interrupted_whenever_it_fails() {
 }
 
 #[test]
+fn partial_output_without_a_status_reports_progress_only_when_it_changes() {
+    let mut f = Feed::new();
+    f.session();
+    f.prompt(2, "go");
+    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "kind": "execute"}));
+    for update in [
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "rawOutput": "a"}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
+            "content": [{"type": "content", "content": {"type": "text", "text": "ab"}}]}),
+    ] {
+        assert_eq!(f.update(update.clone()), [CanonicalEvent::WorkObserved {}]);
+        assert!(f.update(update).is_empty());
+    }
+    let done = f.update(
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c",
+        "status": "completed", "rawOutput": "abc"}),
+    );
+    assert!(matches!(&done[..], [CanonicalEvent::ItemResult { .. }]));
+}
+
+#[test]
+fn a_permission_request_does_not_report_separate_tool_progress() {
+    let mut f = Feed::new();
+    f.session();
+    f.prompt(2, "go");
+    f.update(json!({"sessionUpdate": "tool_call", "toolCallId": "c", "kind": "execute"}));
+    let events = f.out(
+        json!({"id": "1", "method": "session/request_permission", "params": {
+            "sessionId": S,
+            "toolCall": {"sessionUpdate": "tool_call_update", "toolCallId": "c", "content": []},
+            "options": [{"optionId": "yes", "kind": "allow_once", "name": "Yes"}]
+        }}),
+    );
+    assert!(matches!(
+        &events[..],
+        [CanonicalEvent::RequestOpened { .. }]
+    ));
+}
+
+#[test]
 fn a_call_completed_by_its_status_alone_keeps_its_earlier_output() {
     let mut f = Feed::new();
     f.session();
