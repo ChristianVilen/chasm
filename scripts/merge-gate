@@ -21,9 +21,8 @@
 #   outside crates/ and vendor/ always counts, as the checks, lockfile and
 #   toolchain are shared.
 #
-# The checks run only while the Linux machine scripts/check-route routes to
-# is reachable (CHASM_REMOTE_HOST, or the ssh config's chasm-remote host; never
-# woken, and not with CHASM_REMOTE=0), since here they would take too long for
+# The checks run only while the Linux check machine is reachable
+# (RROUTE_HOST or the chasm-remote SSH alias), since here they take too long for
 # every merge. Otherwise the gate says so and lets the merge go on, after the
 # rebase and clean tree checks. With the machine on, the checks never fall back
 # to running here: one that can't run there fails.
@@ -55,18 +54,6 @@ if ((${#changed[@]} == 0)); then
   exit 0
 fi
 
-# Whether the Linux machine checks are routed to answers.
-linux_on() {
-  [[ ${CHASM_REMOTE-} != 0 ]] || return 1
-  local host=${CHASM_REMOTE_HOST-}
-  if [[ -z ${CHASM_REMOTE_HOST+set} ]] &&
-    [[ $(ssh -G chasm-remote 2>/dev/null | awk '$1 == "hostname" { print $2 }') != chasm-remote ]]; then
-    host=chasm-remote
-  fi
-  [[ -n $host ]] || return 1
-  ssh -o BatchMode=yes -o ConnectTimeout=3 "$host" true </dev/null >/dev/null 2>&1
-}
-
 # Whether a change can't affect the code or its checks.
 inert() {
   case $1 in
@@ -87,11 +74,21 @@ if ((${#live[@]} == 0)); then
   exit 0
 fi
 
-if ! linux_on; then
-  say "SKIPPED: the Linux check machine is off or unreachable (or CHASM_REMOTE=0), and checks here take too long; run 'just check' (and 'just check-app' if the app can be affected) once it is on"
-  exit 0
+if [[ ${RROUTE-} != 0 && -n ${RROUTE_SIDE-} ]]; then
+  refuse "run the merge gate outside a routed command"
 fi
-export CHASM_REMOTE=1
+
+status=0
+scripts/route-check gate-status || status=$?
+case $status in
+  0) ;;
+  1)
+    say "SKIPPED: the Linux check machine is disabled or unreachable, and checks here take too long; run 'just check' (and 'just check-app' if the app can be affected) once it is on"
+    exit 0
+    ;;
+  *) refuse "the Linux check machine answered but the rroute worker is unavailable" ;;
+esac
+export RROUTE=1
 
 # The directories of the packages chasm-app depends on or that depend on one
 # that it does, among the workspace and vendored ones.
@@ -142,10 +139,10 @@ run() {
 }
 
 say "${#live[@]} of ${#changed[@]} changed files need checks; running 'just check'"
-run just check
+run scripts/route-check run --no-wake check
 if [[ -n $app_reason ]]; then
   say "$app_reason can affect chasm-app; running 'just check-app'"
-  run just check-app
+  run scripts/route-check run --no-wake app
 else
   say "no change is in or depends on chasm-app's dependencies; skipping 'just check-app'"
 fi

@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Install chasm's Linux check tools without replacing other projects' tools.
+set -euo pipefail
+
+[[ $(uname -s) == Linux ]] || {
+  echo "install-worker-tools: run this on the Linux worker" >&2
+  exit 1
+}
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# Select a different installation when a checkout uses different pins.
+fingerprint=$(sha256sum rust-toolchain.toml scripts/install-worker-tools | sha256sum)
+tools=$HOME/.local/share/chasm/check-tools/${fingerprint%% *}
+if [[ ${1-} == --bin-dir ]]; then
+  printf '%s\n' "$tools/bin"
+  exit 0
+fi
+
+for tool in bash clang llvm-ar python3 jq rustup flock; do
+  command -v "$tool" >/dev/null || {
+    echo "install-worker-tools: missing $tool" >&2
+    exit 1
+  }
+done
+python3 -I -c 'import tomllib'
+mkdir -p "$tools"
+exec 9>>"$tools/install.lock"
+flock 9
+
+toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+rustup toolchain install "$toolchain" --profile minimal -c rustfmt -c clippy -t aarch64-apple-darwin
+ensure() {
+  local name=$1 version=$2 output=$3
+  if [[ $("$tools/bin/$name" --version 2>/dev/null || true) != "$output" ]]; then
+    rustup run "$toolchain" cargo install --locked --force --root "$tools" "$name" --version "$version"
+  fi
+}
+ensure checkle 0.1.2 'checkle 0.1.2'
+ensure cargo-nextest 0.9.59 'cargo-nextest 0.9.59'
+ensure cargo-machete 0.10.1 '0.10.1'
+ensure workmux 0.1.286 'workmux 0.1.286'

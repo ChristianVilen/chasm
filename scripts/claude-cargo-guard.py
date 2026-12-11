@@ -1,10 +1,9 @@
 """Claude Code PreToolUse hook for Bash: refuses plain `cargo test`,
 `cargo nextest` and `cargo clippy`, naming the scripts that replace them.
 
-scripts/nextest and scripts/clippy reuse `just check`'s builds, share the
-machine's test slots, and route tests to the Linux check machine (see
-scripts/check-route); plain cargo does none of that. `cargo test --doc`
-stays allowed: nextest doesn't run doctests.
+scripts/nextest and scripts/clippy reuse `just check`'s builds.
+scripts/nextest also shares the machine's test slots and can route tests
+to Linux. `cargo test --doc` stays allowed for doctests.
 
 Reads the hook's JSON on stdin. Exits 2 with the reason on stderr to block,
 0 otherwise.

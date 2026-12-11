@@ -32,19 +32,17 @@ name = "clippy"
 mode = "cargo"
 command = ["scripts/clippy", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
-# Lints for the macOS target from another OS; scripts/check-route runs it
-# on the Linux machine checks are routed to.
+# Lints for the macOS target on the Linux worker.
 [[check]]
 name = "clippy-darwin"
 mode = "cargo"
 command = ["scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
-# scripts/check-route against a fake ssh.
 [[check]]
-name = "check-route"
-command = ["scripts/test-check-route"]
+name = "prepare-check"
+command = ["scripts/test-prepare-check"]
 
-# scripts/merge-gate against a fake ssh and just.
+# scripts/merge-gate against a fake SSH host and rroute.
 [[check]]
 name = "merge-gate"
 command = ["scripts/test-merge-gate"]
@@ -82,7 +80,7 @@ command = ["scripts/clippy-darwin", "--message-format=json", "-p", "chasm-app", 
 # The cheap read-only checks every gate runs first.
 [[group]]
 name = "readonly"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "check-route", "merge-gate", "cargo-machete"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "prepare-check", "merge-gate", "cargo-machete"]
 
 # `just check` runs the read-only checks beside clippy and the tests. The
 # first check to fail stops the others (checkle 0.1.2 or later), so a gpui
@@ -97,8 +95,7 @@ checks = ["readonly", "clippy", "test"]
 name = "check-all"
 checks = ["readonly", "clippy", "test-all"]
 
-# `check` and `check-all` as scripts/check-route runs them on a Linux
-# machine, linting for the macOS target too.
+# Linux routes also lint for the macOS target.
 [[group]]
 name = "remote-check"
 checks = ["readonly", "clippy", "clippy-darwin", "test"]
@@ -115,8 +112,7 @@ checks = ["format-check", "readonly"]
 name = "app"
 checks = ["clippy-app", "test-app"]
 
-# `app` as scripts/check-route runs it on a Linux machine, linting for the
-# macOS target too, where the AppKit code builds.
+# The Linux app route also lints the AppKit code.
 [[group]]
 name = "remote-app"
 checks = ["clippy-app", "clippy-darwin-app", "test-app"]

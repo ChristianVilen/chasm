@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Select the checks and pinned worker tools for a chasm route.
+set -euo pipefail
+
+kind=$1
+shift
+if [[ ${RROUTE_SIDE-} == remote ]]; then
+  # rroute puts the mbx Cargo shim first. Keep it ahead of project tools.
+  tools=$(scripts/install-worker-tools --bin-dir)
+  for tool in checkle cargo-nextest cargo-machete workmux; do
+    if [[ ! -x $tools/$tool ]]; then
+      echo "check-command: missing $tools/$tool; run scripts/install-worker-tools on the worker" >&2
+      # EX_CONFIG lets the named routes fall back in automatic mode.
+      exit 78
+    fi
+  done
+  PATH="${PATH%%:*}:$tools:${PATH#*:}"
+  # Cargo can prefer its own subcommand directory when absent from PATH.
+  cargo_bin=${CARGO_HOME:-$HOME/.cargo}/bin
+  [[ :$PATH: == *":$cargo_bin:"* ]] || PATH="$PATH:$cargo_bin"
+  unset CHASM_BLESS
+fi
+
+case $kind in
+  check | check-all | app)
+    if [[ ${RROUTE_SIDE-} == remote ]]; then
+      kind=remote-$kind
+    fi
+    exec checkle run "$kind" "$@"
+    ;;
+  check-pkg | nextest)
+    exec "scripts/$kind" "$@"
+    ;;
+  *)
+    echo "check-command: unknown check $kind" >&2
+    exit 2
+    ;;
+esac

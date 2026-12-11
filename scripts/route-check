@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Supply chasm's default SSH aliases. An explicitly empty value disables discovery.
+set -euo pipefail
+
+has_alias() {
+  local host
+  host=$(ssh -G "$1" 2>/dev/null | awk '$1 == "hostname" { print $2 }') || return 1
+  [[ -n $host && $host != "$1" ]]
+}
+
+if [[ ${1-} == machine || ( ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} ) ]]; then
+  if [[ ! ${RROUTE_HOST+x} ]] && has_alias chasm-remote; then
+    export RROUTE_HOST=chasm-remote
+  fi
+  if [[ -n ${RROUTE_HOST-} && ! ${RROUTE_WAKE_RELAY+x} ]] && has_alias wake-relay; then
+    export RROUTE_WAKE_RELAY=wake-relay
+  fi
+fi
+
+if [[ ${1-} == gate-status ]]; then
+  # A reachable host with a broken worker should block the merge. The
+  # machine status command reports both failures with the same exit code.
+  [[ ${RROUTE-} != 0 && -n ${RROUTE_HOST-} ]] || exit 1
+  if report=$(rroute machine status 2>&1); then
+    exit 0
+  fi
+  ssh -T -o BatchMode=yes -o ConnectTimeout=3 -o ClearAllForwardings=yes \
+    -o SessionType=default -- "$RROUTE_HOST" true </dev/null >/dev/null 2>&1 ||
+    exit 1
+  printf '%s\n' "$report" >&2
+  exit 2
+fi
+
+exec rroute "$@"

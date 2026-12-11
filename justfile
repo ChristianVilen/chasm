@@ -6,24 +6,21 @@ default:
     @just --list
 
 # Formatting is left to the pre-commit hook.
-# `check`, `check-all` and `check-pkg` run on the Linux machine
-# CHASM_REMOTE_HOST or the ssh config's chasm-remote host names when it can
-# take them; see scripts/check-route.
 # Lint the default members and test the packages this checkout changes
 check:
-    @scripts/check-route check
+    @scripts/route-check run check
 
 # Lint the default members and run all of their tests
 check-all:
-    @scripts/check-route check-all
+    @scripts/route-check run check-all
 
 # Lint and test only the given packages, reusing `just check`'s builds
 check-pkg +packages:
-    @scripts/check-route check-pkg "$@"
+    @scripts/route-check run check-pkg -- "$@"
 
-# Install what checks need on the Linux machine checks are routed to
-remote-setup:
-    @scripts/check-route setup
+# Install chasm's pinned check tools on the Linux worker
+install-worker-tools:
+    @scripts/install-worker-tools
 
 # Run cheap read-only checks in parallel
 check-fast-readonly:
@@ -33,7 +30,7 @@ check-fast-readonly:
 # chasm-terminal-view and chasm-ui (builds gpui), on the Linux machine when it
 # can take them, like `check`
 check-app:
-    @scripts/check-route app
+    @scripts/route-check run app
 
 # Run clippy and fail on any warnings
 clippy:

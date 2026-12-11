@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests scripts/merge-gate in a scratch repository with a small workspace,
-# against a fake ssh and a fake `just` that records the checks run.
+# against fake SSH discovery and a fake rroute that records the checks run.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,21 +9,38 @@ trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 repo=$work/repo bin=$work/bin log=$work/log
 mkdir -p "$repo/scripts" "$bin"
-cp "$here/merge-gate" "$repo/scripts/"
+cp "$here/merge-gate" "$here/route-check" "$repo/scripts/"
 cp "$here/../rust-toolchain.toml" "$repo/"
 
-cat >"$bin/just" <<'FAKE'
+cat >"$bin/rroute" <<'FAKE'
 #!/usr/bin/env bash
-echo "just $* CHASM_REMOTE=${CHASM_REMOTE-}" >>"$LOG"
-[[ ${JUST_FAIL-} != "$1" ]]
+case "$*" in
+  'machine status')
+    printf 'status host=%s relay=%s\n' "${RROUTE_HOST-}" "${RROUTE_WAKE_RELAY-}" >>"$PROBE_LOG"
+    [[ -n ${RROUTE_HOST-} && ${WORKER-on} == on ]]
+    ;;
+  'run --no-wake check' | 'run --no-wake app')
+    [[ ${RROUTE-} == 1 ]] || exit 2
+    echo "$3" >>"$LOG"
+    [[ ${ROUTE_FAIL-} != "$3" ]]
+    ;;
+  *) exit 2 ;;
+esac
 FAKE
 cat >"$bin/ssh" <<'FAKE'
 #!/usr/bin/env bash
-[[ $1 == -G ]] && { echo "hostname $2"; exit 0; }
-[[ ${LINUX-on} == on ]]
+if [[ $1 == -G ]]; then
+  echo "$2" >>"$PROBE_LOG"
+  echo "hostname ${ALIAS_HOST:-$2}"
+else
+  [[ $* == '-T -o BatchMode=yes -o ConnectTimeout=3 -o ClearAllForwardings=yes -o SessionType=default -- '*" true" ]] || exit 2
+  printf 'ssh %s\n' "${@: -2:1}" >>"$PROBE_LOG"
+  [[ ${LINUX-on} == on ]]
+fi
 FAKE
-chmod +x "$bin/just" "$bin/ssh"
-export PATH=$bin:$PATH LOG=$log CHASM_REMOTE_HOST=fake
+chmod +x "$bin/rroute" "$bin/ssh"
+unset RROUTE RROUTE_SIDE RROUTE_WAKE_RELAY
+export PATH=$bin:$PATH LOG=$log PROBE_LOG=$work/probes RROUTE_HOST=fake
 
 # app depends on protocol; daemon depends on protocol; lone depends on nothing.
 cd "$repo"
@@ -56,14 +73,22 @@ failures=0
 gate() {
   local name=$1 want=$2 want_log=$3 pattern=${4-} status=0 out
   : >"$log"
-  out=$(WM_TARGET_BRANCH=main scripts/merge-gate 2>&1) || status=$?
-  if ((status != want)) || [[ $(sed 's/ CHASM_REMOTE=.*//' "$log" | paste -sd, -) != "$want_log" ]] ||
+  : >"$PROBE_LOG"
+  out=$(WM_TARGET_BRANCH=main WM_WORKTREE_PATH="$repo" scripts/merge-gate 2>&1) || status=$?
+  if ((status != want)) || [[ $(paste -sd, - <"$log") != "$want_log" ]] ||
     ! grep -q -- "$pattern" <<<"$out"; then
     echo "FAIL: $name (status $status, ran '$(paste -sd, "$log")')" >&2
     echo "$out" >&2
     failures=$((failures + 1))
   else
     echo "ok: $name"
+  fi
+}
+probes() {
+  if [[ $(cat "$PROBE_LOG") != "$1" ]]; then
+    echo "FAIL: unexpected discovery or status calls" >&2
+    cat "$PROBE_LOG" >&2
+    failures=$((failures + 1))
   fi
 }
 branch() {
@@ -83,30 +108,29 @@ gate "docs and prototype only skips" 0 "" "nothing to check"
 
 branch keys
 change docs/keys.md
-gate "docs/keys.md is checked" 0 "just check,just check-app" "running 'just check-app'"
+gate "docs/keys.md is checked" 0 "check,app" "running 'just check-app'"
 
 branch crate-docs
 change crates/chasm-lone/NOTES.md
-gate "markdown inside crates is checked" 0 "just check" "skipping 'just check-app'"
+gate "markdown inside crates is checked" 0 "check" "skipping 'just check-app'"
 
 branch daemon
 change crates/chasm-daemon/src/lib.rs
-gate "a daemon change runs both" 0 "just check,just check-app" "can affect chasm-app"
-grep -q 'CHASM_REMOTE=1' "$log" || { echo "FAIL: checks may run here" >&2; failures=$((failures + 1)); }
+gate "a daemon change runs both" 0 "check,app" "can affect chasm-app"
 
 branch protocol
 change crates/chasm-protocol/src/lib.rs
-gate "a protocol change runs both" 0 "just check,just check-app"
+gate "a protocol change runs both" 0 "check,app"
 
 branch lone
 change crates/chasm-lone/src/lib.rs
-gate "an unrelated crate runs check only" 0 "just check" "skipping 'just check-app'"
+gate "an unrelated crate runs check only" 0 "check" "skipping 'just check-app'"
 
 branch script
 change scripts/other
-gate "a script change runs both" 0 "just check,just check-app"
+gate "a script change runs both" 0 "check,app"
 
-JUST_FAIL=check gate "a failing check fails the gate" 1 "just check" "logs are in target/check-logs"
+ROUTE_FAIL=check gate "a failing check fails the gate" 1 "check" "logs are in target/check-logs"
 
 branch stale
 git checkout -q main
@@ -122,7 +146,22 @@ git checkout -q -- docs/a.md
 
 branch off
 change crates/chasm-daemon/src/lib.rs
-LINUX=off gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
-CHASM_REMOTE=0 gate "CHASM_REMOTE=0 skips the checks" 0 "" "SKIPPED"
+WORKER=off LINUX=off gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
+WORKER=off gate "a reachable machine with a broken worker blocks the merge" 1 "" "worker is unavailable"
+RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
+RROUTE=0 gate "RROUTE=0 skips discovery and checks" 0 "" "SKIPPED"
+probes ""
+RROUTE_HOST='' gate "an explicitly empty host skips the checks" 0 "" "SKIPPED"
+probes ""
+(
+  unset RROUTE_HOST
+  ALIAS_HOST=192.0.2.1 gate "known aliases supply host and relay" 0 "check,app"
+  probes $'chasm-remote\nwake-relay\nstatus host=chasm-remote relay=wake-relay\nchasm-remote\nwake-relay\nchasm-remote\nwake-relay'
+  ALIAS_HOST=192.0.2.1 RROUTE_WAKE_RELAY='' gate "an empty relay disables discovery" 0 "check,app"
+  probes $'chasm-remote\nstatus host=chasm-remote relay=\nchasm-remote\nchasm-remote'
+  gate "an unknown alias skips the checks" 0 "" "SKIPPED"
+  probes "chasm-remote"
+  exit "$failures"
+) || exit 1
 
 ((failures == 0)) || exit 1

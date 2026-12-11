@@ -1,0 +1,50 @@
+[routes.check]
+argv = ["scripts/check-command", "check"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "changed"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+pull = ["target/check-logs/"]
+excludes = ["history"]
+retry_exit_codes = [78]
+replay_local = true
+
+[routes.check-all]
+argv = ["scripts/check-command", "check-all"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+pull = ["target/check-logs/"]
+excludes = ["history"]
+retry_exit_codes = [78]
+replay_local = true
+
+[routes.app]
+argv = ["scripts/check-command", "app"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+pull = ["target/check-logs/"]
+excludes = ["history"]
+retry_exit_codes = [78]
+replay_local = true
+
+[routes.check-pkg]
+argv = ["scripts/check-command", "check-pkg"]
+cwd = "root"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "bless"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+excludes = ["history"]
+retry_exit_codes = [78]
+replay_local = true
+
+[routes.nextest]
+argv = ["bash", "-c", 'exec "$CHASM_CHECK_ROOT/scripts/nextest" "$@"', "chasm-nextest"]
+remote_argv = ["scripts/check-command", "nextest"]
+cwd = "root-only"
+prepare = ["python3", "-I", "scripts/prepare-check.py", "nextest"]
+remote_env = { CHASM_PARITY_REQUIRE_WORKMUX = "1" }
+forward_env = ["RUST_LOG", "RUST_BACKTRACE"]
+forward_env_prefixes = ["NEXTEST_"]
+excludes = ["history"]
+retry_exit_codes = [4, 78]
+replay_local = true

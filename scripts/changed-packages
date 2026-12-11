@@ -6,8 +6,8 @@
 # on BASE itself, relative to its upstream.
 # Committed, staged, unstaged and untracked files all count. Prints `all`
 # instead when a change affects how every package builds or tests.
-# CHASM_CHANGED_PACKAGES, when set, is printed instead: scripts/check-route
-# works the packages out where the git history is and passes them on.
+# CHASM_CHANGED_PACKAGES, when set, is printed instead. The route's prepare
+# hook determines the packages where the Git history is.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

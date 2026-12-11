@@ -19,6 +19,7 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
   Never bypass it with `--no-verify` or `--no-hooks`.
 - While working, use `just check-pkg <package>...`, `scripts/nextest` and
   `scripts/clippy`. A hook blocks plain `cargo test` and `cargo clippy`.
+- See [routed checks](docs/routed-checks.md) for client and Linux worker setup.
 - Checks may run on a Linux machine. A failure there is real: gate macOS-only
   code with `cfg(target_os = "macos")`, and press editor keys in tests through
   `chasm_editor::secondary!`.

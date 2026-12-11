@@ -1076,7 +1076,11 @@ fn a_command_fails_at_once_with_a_hint_when_chasmd_is_not_running() {
 
 #[test]
 fn a_new_agent_takes_the_calling_session_s_start_unless_told_otherwise() {
-    let chasm = Chasm::start("inherit", 2);
+    let mut chasm = Chasm::prepare("inherit", 2);
+    // These cases exercise an unavailable Pi, even on a developer's PATH.
+    chasm.vars
+        .push(("CHASM_PI_BIN", chasm.home.path().join("missing-pi").into()));
+    chasm.up();
     let config = chasm.home.path().join("config.yaml");
     std::fs::write(&config, "agents:\n  default_harness: pi\n").unwrap();
     let run = |args: &[&str], caller: Option<&str>| {

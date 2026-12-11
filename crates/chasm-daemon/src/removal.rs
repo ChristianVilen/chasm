@@ -716,12 +716,27 @@ pub(crate) fn is_tmux(pid: i32) -> bool {
     tmux(pid).is_some()
 }
 
-/// Whether process `pid` runs tmux, and if so whether as a server, which
-/// runs on its own under launchd.
+/// Whether process `pid` runs tmux, and if so whether it is the server.
 fn tmux(pid: i32) -> Option<bool> {
     procs::exe_path(pid)
         .filter(|exe| exe.file_name() == Some("tmux".as_ref()))
-        .map(|_| sample::proc(pid).is_some_and(|p| p.ppid == 1))
+        .map(|_| {
+            sample::proc(pid).is_some_and(|p| {
+                // A Linux subreaper can adopt a detached tmux server.
+                #[cfg(target_os = "linux")]
+                {
+                    match p.name.as_str() {
+                        "tmux: server" => true,
+                        "tmux: client" => false,
+                        _ => p.ppid == 1,
+                    }
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    p.ppid == 1
+                }
+            })
+        })
 }
 
 /// How long a tmux server gets to list its panes.

@@ -3,6 +3,7 @@
 #
 # Lints and tests only the given packages, reusing `just check`'s builds.
 set -euo pipefail
+(($#)) || { echo "usage: scripts/check-pkg PACKAGE..." >&2; exit 2; }
 cd "$(dirname "$0")/.."
 packages=()
 for package in "$@"; do packages+=(-p "$package"); done

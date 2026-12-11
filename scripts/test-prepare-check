@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Check the client-to-worker prepare values without an SSH connection.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+prepare=(python3 -I scripts/prepare-check.py)
+
+for packages in "" $'chasm-protocol\nchasm-worktree'; do
+  env -u CHASM_BLESS CHASM_CHANGED_PACKAGES="$packages" "${prepare[@]}" changed |
+    jq -e --arg packages "$packages" '. == {env: {CHASM_CHANGED_PACKAGES: $packages}}'
+done
+
+CHASM_BLESS='' "${prepare[@]}" bless |
+  jq -e '.local_only | contains("CHASM_BLESS")'
+env -u CHASM_BLESS "${prepare[@]}" bless changed | jq -e '. == {}'
+env -u CHASM_BLESS "${prepare[@]}" nextest |
+  jq -e --arg root "$(pwd -P)" '. == {env: {CHASM_CHECK_ROOT: $root}}'
