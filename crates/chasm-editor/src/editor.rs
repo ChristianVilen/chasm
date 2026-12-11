@@ -347,6 +347,9 @@ pub struct Editor {
     paste_handler: Option<PasteHandler>,
     menu_renderer: Option<ContextMenuRenderer>,
     pub(crate) decorations: Option<Decorations>,
+    /// Ranges drawn in a color and a heavier weight; see
+    /// [`Editor::set_emphasis`].
+    pub(crate) emphasis: Option<Decorations>,
     chips: Option<Chips>,
     /// Counts [`Editor::set_chips`] calls, which tells chip sets apart.
     chips_epoch: u64,
@@ -417,6 +420,7 @@ impl Editor {
             blinking: false,
             blink_epoch: 0,
             decorations: None,
+            emphasis: None,
             chips: None,
             chips_epoch: 0,
             chip_tip: None,
@@ -591,6 +595,30 @@ impl Editor {
         }
         self.decorations = (!ranges.is_empty()).then_some(Decorations { ranges, revision });
         cx.notify();
+    }
+
+    /// Draws each of `ranges` of the current text in its color and a medium
+    /// weight, such as a prompt's command. Unlike a chip it leaves the text
+    /// as it is: the caret moves through it. Like decorations, they show
+    /// only while the text is unchanged: set them again after an edit.
+    pub fn set_emphasis(&mut self, ranges: Vec<(Range<usize>, Hsla)>, cx: &mut Context<Self>) {
+        let revision = self.buffer.revision();
+        let same = self.emphasis.as_ref().map(|d| (&d.ranges, d.revision));
+        if same == Some((&ranges, revision)) || (ranges.is_empty() && self.emphasis.is_none()) {
+            return;
+        }
+        self.emphasis = (!ranges.is_empty()).then_some(Decorations { ranges, revision });
+        cx.notify();
+    }
+
+    /// The ranges drawn with [`Editor::set_emphasis`], while the text is
+    /// unchanged.
+    pub fn emphasis(&self) -> &[(Range<usize>, Hsla)] {
+        let revision = self.buffer.revision();
+        self.emphasis
+            .as_ref()
+            .filter(|d| d.revision == revision)
+            .map_or(&[], |d| &d.ranges)
     }
 
     /// Shows each of `chips` in place of its range of the current text:

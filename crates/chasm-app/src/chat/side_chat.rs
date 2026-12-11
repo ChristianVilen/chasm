@@ -37,6 +37,17 @@ pub(super) fn question(draft: &str) -> Option<&str> {
     (!question.is_empty()).then_some(question)
 }
 
+/// Whether `typed` is a side chat's command, for a chat that can start one.
+pub(super) fn is_command(typed: &str, harness: Harness, side_chat: bool) -> bool {
+    harness.caps().side_chats && !side_chat && TOKENS.contains(&typed)
+}
+
+/// What the Send button says of `draft` if it starts a side chat.
+pub(super) fn send_label(draft: &str, harness: Harness, side_chat: bool) -> Option<&'static str> {
+    let typed = draft.split_whitespace().next()?;
+    (is_command(typed, harness, side_chat) && question(draft).is_some()).then_some("Run")
+}
+
 /// The commands the completion menu lists besides the agent's, while
 /// `draft` is a lone `/word`: none in a side chat, which can't start
 /// another, nor for a harness without side chats.
@@ -295,5 +306,13 @@ mod tests {
         assert!(names(Harness::Agy, false, "/b").is_empty());
         assert!(names(Harness::Claude, false, "/btw why").is_empty());
         assert!(names(Harness::Claude, false, "text").is_empty());
+    }
+
+    #[test]
+    fn send_says_run_for_a_side_question_only() {
+        assert_eq!(send_label("/btw why?", Harness::Claude, false), Some("Run"));
+        assert_eq!(send_label("/btw", Harness::Claude, false), None);
+        assert_eq!(send_label("/btw why?", Harness::Claude, true), None);
+        assert_eq!(send_label("/btw why?", Harness::Agy, false), None);
     }
 }

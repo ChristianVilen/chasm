@@ -39,6 +39,33 @@ pub(super) struct Sent {
     text: String,
 }
 
+/// Whether `typed` is the goal command, for a harness that takes goals.
+pub(super) fn is_command(typed: &str, harness: Harness) -> bool {
+    typed == TOKEN && harness.caps().goals
+}
+
+/// Whether `draft` asks to change a goal, which needs a live run.
+pub(super) fn needs_run(draft: &str, harness: Harness) -> bool {
+    harness.caps().goals && matches!(typed(draft), Some(Some(_)))
+}
+
+/// What the composer says while a goal command waits for a run.
+pub(super) fn idle_hint(harness: Harness) -> String {
+    format!(
+        "{} isn't running: send it a message first, then set the goal",
+        crate::harness::short_name(harness)
+    )
+}
+
+/// What the Send button says of `draft` if it is a goal command, which
+/// Chasm carries out rather than sends.
+pub(super) fn send_label(draft: &str) -> Option<&'static str> {
+    Some(match typed(draft)? {
+        Some(GoalChange::Set { .. }) => "Set goal",
+        _ => "Run",
+    })
+}
+
 /// The command the completion menu lists besides the agent's, while
 /// `draft` is a lone `/word`, for a harness that takes goals.
 pub(super) fn command(harness: Harness, draft: &str) -> Option<AgentCommand> {
@@ -174,7 +201,6 @@ impl ChatView {
         };
         let session = self.session;
         let goal = self.live_ref(cx).and_then(|l| l.state.goal.clone());
-        let name = crate::harness::short_name(self.harness());
         let refused = match &change {
             None => Some(format!("Usage: {TOKEN} {USAGE}")),
             Some(_) if !self.draft_attachments(cx).is_empty() => {
@@ -182,11 +208,7 @@ impl ChatView {
             }
             Some(change) => refusal(change, goal.as_ref())
                 .map(str::to_owned)
-                .or_else(|| {
-                    (!self.run_alive(cx)).then(|| {
-                        format!("{name} isn't running; send it a message, then set the goal")
-                    })
-                }),
+                .or_else(|| (!self.run_alive(cx)).then(|| idle_hint(self.harness()))),
         };
         let (Some(change), None) = (change, &refused) else {
             if let Some(message) = refused {
@@ -373,6 +395,26 @@ mod tests {
         );
         assert_eq!(typed("/goals"), None);
         assert_eq!(typed("set a /goal"), None);
+    }
+
+    #[test]
+    fn send_says_what_a_goal_command_does() {
+        assert_eq!(send_label("/goal ship it"), Some("Set goal"));
+        assert_eq!(send_label("/goal pause"), Some("Run"));
+        assert_eq!(send_label("/goal clear"), Some("Run"));
+        assert_eq!(send_label("/goal"), Some("Run"));
+        assert_eq!(send_label("/goals ship it"), None);
+        assert_eq!(send_label("ship it"), None);
+    }
+
+    #[test]
+    fn a_goal_needs_a_run_only_to_change() {
+        assert!(needs_run("/goal ship it", Harness::Codex));
+        assert!(needs_run("/goal pause", Harness::Codex));
+        assert!(!needs_run("/goal", Harness::Codex));
+        assert!(!needs_run("/goal ship it", Harness::Claude));
+        assert!(is_command("/goal", Harness::Codex));
+        assert!(!is_command("/goal", Harness::Claude));
     }
 
     #[test]

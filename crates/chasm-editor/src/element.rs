@@ -645,9 +645,28 @@ fn shown(editor: &Editor, marked: Option<Range<usize>>, style: &EditorStyle) -> 
     }
     push(&mut text, &buffer[at..], base);
     let marked = marked.map(|m| map.to_display(m.start, false)..map.to_display(m.end, true));
+    // The emphasized ranges of the laid-out text, which a chip never overlaps.
+    let emphasis: Vec<(Range<usize>, Hsla)> = editor
+        .emphasis
+        .as_ref()
+        .filter(|d| d.revision == editor.buffer.revision())
+        .map(|d| {
+            (d.ranges.iter())
+                .map(|(r, c)| {
+                    (
+                        map.to_display(r.start, false)..map.to_display(r.end, true),
+                        *c,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut runs = Vec::new();
     for (range, color) in parts {
         let mut cuts = vec![range.start, range.end];
+        for (r, _) in &emphasis {
+            cuts.extend([r.start, r.end].into_iter().filter(|c| range.contains(c)));
+        }
         if let Some(m) = &marked {
             cuts.extend([m.start, m.end].into_iter().filter(|c| range.contains(c)));
         }
@@ -662,10 +681,17 @@ fn shown(editor: &Editor, marked: Option<Range<usize>>, style: &EditorStyle) -> 
                     thickness: px(1.),
                     wavy: false,
                 });
+            let emphasized = emphasis
+                .iter()
+                .find(|(r, _)| r.start <= w[0] && w[1] <= r.end);
+            let mut font = style.font.clone();
+            if emphasized.is_some() {
+                font.weight = gpui::FontWeight::MEDIUM;
+            }
             runs.push(TextRun {
                 len: w[1] - w[0],
-                font: style.font.clone(),
-                color,
+                font,
+                color: emphasized.map_or(color, |(_, c)| *c),
                 background_color: None,
                 underline,
                 strikethrough: None,

@@ -3539,6 +3539,32 @@ pub(crate) mod tests {
         assert_eq!(menu(&chat, cx), Vec::<String>::new());
     }
 
+    fn emphasized(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<(usize, usize)> {
+        chat.read_with(cx, |c, cx| {
+            (c.editor.read(cx).emphasis().iter())
+                .map(|(r, _)| (r.start, r.end))
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_recognized_command_is_drawn_as_one_and_an_unknown_one_is_not(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        cx.simulate_input("/commit the fix");
+        assert_eq!(emphasized(&chat, cx), [(0, 7)]);
+        // The arguments stay plain, and the caret still sits in the text.
+        assert_eq!(text(&chat, cx), "/commit the fix");
+        cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
+        cx.simulate_input("/zzz fix");
+        assert_eq!(emphasized(&chat, cx), []);
+        // Chasm's own commands count as recognized too.
+        cx.simulate_keystrokes(chasm_editor::secondary!("a backspace"));
+        cx.simulate_input("/btw why");
+        assert_eq!(emphasized(&chat, cx), [(0, 4)]);
+        let label = chat.read_with(cx, |c, cx| c.own_send_label(&c.draft_text(cx)));
+        assert_eq!(label, Some("Run"));
+    }
+
     #[gpui::test]
     fn commands_dont_answer_a_file_mention(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());

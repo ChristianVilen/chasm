@@ -602,7 +602,9 @@ impl ChatView {
         } else {
             &commands[..]
         };
+        let side_chat = self.is_side_chat();
         let mut pills = Vec::new();
+        let mut emphasis = Vec::new();
         let mut chips = Vec::new();
         for token in mentions::tokens(&text) {
             match &token.kind {
@@ -617,11 +619,13 @@ impl ChatView {
                     let kind = file_mention::kind(&m.path, cx);
                     chips.push(file_mention::editor_chip(token.range, &m, kind));
                 }
-                kind if known_command(kind, harness, commands) => {
-                    let color = match kind {
-                        mentions::Token::Command(_) => style::alpha(style::ask(), 0.18),
-                        _ => style::alpha(style::accent(), 0.2),
-                    };
+                kind if self.answering.is_none()
+                    && known_command(kind, harness, commands, side_chat) =>
+                {
+                    let color = style::alpha(style::accent(), 0.2);
+                    if matches!(kind, mentions::Token::Command(_)) {
+                        emphasis.push((token.range.clone(), Hsla::from(style::accent())));
+                    }
                     pills.push((token.range, Hsla::from(color)));
                 }
                 _ => {}
@@ -630,6 +634,7 @@ impl ChatView {
         self.completing.kinds_epoch = file_mention::kinds_epoch(cx);
         self.editor.update(cx, |e, cx| {
             e.set_decorations(pills, cx);
+            e.set_emphasis(emphasis, cx);
             e.set_chips(chips, cx);
         });
     }
@@ -1512,13 +1517,19 @@ impl ChatView {
                     .into_any_element()
             }
         } else {
-            let enabled = can_act && !empty && !sending && !conflict && !turn.unsupported;
-            let label = if turn.running.is_some() {
-                "Queue"
-            } else {
-                "Send"
+            let idle_goal =
+                !self.run_alive(cx) && super::goal::needs_run(&self.draft_text(cx), harness);
+            let enabled =
+                can_act && !empty && !sending && !conflict && !turn.unsupported && !idle_goal;
+            // A command Chasm carries out is neither queued nor sent.
+            let text = self.draft_text(cx);
+            let own = self.own_send_label(&text);
+            let label = match (own, turn.running.is_some()) {
+                (Some(label), _) => label,
+                (None, true) => "Queue",
+                (None, false) => "Send",
             };
-            let blocked = !can_act || sending || conflict || turn.unsupported;
+            let blocked = !can_act || sending || conflict || turn.unsupported || idle_goal;
             // An empty composer's button is plain rather than dimmed.
             let press = if enabled {
                 Press::Live
@@ -1557,6 +1568,8 @@ impl ChatView {
             ))
         } else if answering.is_some() {
             None
+        } else if !self.run_alive(cx) && super::goal::needs_run(&self.draft_text(cx), harness) {
+            Some(hint_text(super::goal::idle_hint(harness), style::wait()))
         } else if held {
             Some(hint_text("Sends when the worktree is ready", style::wait()))
         } else if turn.running.is_some()
@@ -1872,6 +1885,15 @@ impl ChatView {
 
     /// The session's harness; Claude's until the `Index` says.
     /// Whether the session's agent runs now.
+    /// What Send says of `draft` if it is a command Chasm carries out.
+    pub(super) fn own_send_label(&self, draft: &str) -> Option<&'static str> {
+        let harness = self.harness();
+        (harness.caps().goals)
+            .then(|| super::goal::send_label(draft))
+            .flatten()
+            .or_else(|| super::side_chat::send_label(draft, harness, self.is_side_chat()))
+    }
+
     pub(super) fn run_alive(&self, cx: &App) -> bool {
         self.live_ref(cx)
             .is_some_and(|l| matches!(l.state.run, chasm_model::RunState::Running { .. }))
@@ -2651,9 +2673,14 @@ fn known_command(
     token: &mentions::Token,
     harness: Harness,
     commands: &[chasm_model::AgentCommand],
+    side_chat: bool,
 ) -> bool {
     match token {
-        mentions::Token::Command(typed) => mentions::has_command(commands, typed, harness),
+        mentions::Token::Command(typed) => {
+            mentions::has_command(commands, typed, harness)
+                || super::goal::is_command(typed, harness)
+                || super::side_chat::is_command(typed, harness, side_chat)
+        }
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
         mentions::Token::Path(_) => false,
     }

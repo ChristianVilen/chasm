@@ -4250,11 +4250,11 @@ fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
         family: Some(style::mono()),
         features: Some(chasm_ui::tokens::font::code()),
         scale: Some(style::ty::CODE.size.0 / style::ty::BODY.size.0),
-        color: Some(style::ask().into()),
+        color: Some(style::accent().into()),
         chip: Some(
             chasm_ui::inline_text::Chip {
-                background: style::mix(style::ask(), 0.13, style::panel2()).into(),
-                border: Some(style::mix(style::ask(), 0.28, style::border()).into()),
+                background: style::mix(style::accent(), 0.13, style::panel2()).into(),
+                border: Some(style::mix(style::accent(), 0.28, style::border()).into()),
                 radius: style::radius::R5,
                 pad_x: px(5.5),
                 pad_top: px(1.),
@@ -4263,7 +4263,7 @@ fn command_chip(typed: &str, skill: bool, zoom: f32) -> Segment {
                     path: Icon::Book.path().into(),
                     size: px(11.),
                     gap: px(4.),
-                    color: Some(style::ask().into()),
+                    color: Some(style::accent().into()),
                 }),
                 joins_next: false,
             }
