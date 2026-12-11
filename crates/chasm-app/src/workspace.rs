@@ -793,6 +793,7 @@ mod tests {
 
     fn view(layouts: Vec<WorktreeLayout>, selected: Option<&str>) -> WorkspaceView {
         WorkspaceView {
+            sidebar_projects: Vec::new(),
             profile: None,
             ui_state: None,
             display: None,

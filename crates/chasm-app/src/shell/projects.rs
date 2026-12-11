@@ -2,16 +2,17 @@
 //! in the user's order, and gone to from their headings; and the past
 //! sessions a worktree without tabs offers to continue.
 //!
-//! The list is the `projects` of the sidebar's [`Folds`], kept in the
-//! profile's `ui_state`. A project joins it, last, when it first has live
-//! work, and leaves it when closed, or when removed, which a project with
-//! live work doesn't offer.
+//! The list is chasmd's (the `Workspace` topic's `sidebar_projects`); the
+//! window asks it to keep a project when it first has live work, to move
+//! one, and to remove one when it is closed or has no live work and the
+//! user removes it.
 
 use chasm_protocol::{FetchBody, FetchReq, HistoryFilter, HistoryHit, HistoryScope};
 
 use super::*;
 use crate::prefix::Cmd;
 use crate::sidebar::folds::DropAt;
+use chasm_protocol::{Action, SidebarPlace};
 
 /// The past sessions a worktree without tabs lists.
 const RECENT: u32 = 6;
@@ -56,29 +57,35 @@ impl Shell {
         (self.all_projects(cx).projects.iter()).any(|p| p.group.id == *project && p.empty)
     }
 
-    /// Keeps every project with live work listed from now on, and stops
-    /// listing those closed that have none left, once the window knows
-    /// its profile's projects and tabs.
+    /// Asks chasmd to keep every project with live work in the sidebar from
+    /// now on, those being closed excepted. chasmd lists a new one last, so
+    /// what two windows ask for does not undo each other's order.
     pub(super) fn keep_live_projects(&mut self, cx: &mut Context<Self>) {
         if !self.workspace_loaded || !self.loaded || self.switch_pending() {
             return;
         }
+        let view = match self.hub.read(cx).view(&self.workspace) {
+            Some((View::Workspace(view), _)) => view.sidebar_projects.clone(),
+            _ => return,
+        };
         let live: Vec<ProjectId> = (self.all_projects(cx).projects.iter())
             .filter(|p| !p.empty)
             .map(|p| p.group.id.clone())
             .collect();
-        let (leaving, gone): (Vec<ProjectId>, Vec<ProjectId>) =
-            (self.leaving.drain(..)).partition(|id| live.contains(id));
-        self.leaving = leaving;
-        let mut changed = self.folds.keep(live);
-        for project in &gone {
-            changed |= self.folds.forget(project);
+        // A closed project is let go once nothing of it lives.
+        self.leaving.retain(|id| live.contains(id));
+        let missing: Vec<ProjectId> = live
+            .into_iter()
+            .filter(|id| !view.contains(id) && !self.leaving.contains(id))
+            .collect();
+        // Asked once, until chasmd's list changes.
+        if missing.is_empty() || self.keeping == missing {
+            return;
         }
-        if changed {
-            self.ui_dirty = true;
-            self.save_ui_state(cx);
-            cx.notify();
-        }
+        self.keeping = missing.clone();
+        self.hub.update(cx, |hub, _| {
+            hub.act(Action::KeepSidebarProjects { projects: missing })
+        });
     }
 
     /// A click on `project`'s heading goes back to where the user was in
@@ -257,10 +264,8 @@ impl Shell {
     /// Moves `project` a place up the sidebar, or down.
     pub(super) fn step_project(&mut self, project: &ProjectId, down: bool, cx: &mut Context<Self>) {
         let listed = self.listed_projects(cx);
-        if self.folds.step(&listed, project, down) {
-            self.ui_dirty = true;
-            self.save_ui_state(cx);
-            cx.notify();
+        if let Some(to) = crate::sidebar::folds::step_place(&listed, project, down) {
+            self.move_in_sidebar(project.clone(), to, cx);
         }
     }
 
@@ -281,12 +286,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let at = self.project_drop.take().unwrap_or(fallback);
-        let listed = self.listed_projects(cx);
-        if self.folds.move_to(&listed, &project, &at) {
-            self.ui_dirty = true;
-            self.save_ui_state(cx);
+        if project != at.project {
+            self.move_in_sidebar(project, at.place(), cx);
         }
         cx.notify();
+    }
+
+    /// Asks chasmd to move `project` in the sidebar's list.
+    fn move_in_sidebar(&mut self, project: ProjectId, to: SidebarPlace, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, _| {
+            hub.act(Action::MoveSidebarProject { project, to })
+        });
     }
 
     /// Closes `project`; one with no live work has nothing to stop, so it
@@ -296,6 +306,15 @@ impl Shell {
             true => self.remove_from_sidebar(project, cx),
             false => self.close_project(project, cx),
         }
+    }
+
+    /// Asks chasmd to stop listing `project` in the sidebar. It isn't
+    /// listed again until it has live work once more, and not while it is
+    /// being closed.
+    pub(super) fn forget_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        self.hub.update(cx, |hub, _| {
+            hub.act(Action::RemoveSidebarProject { project })
+        });
     }
 
     /// Stops listing `project`, which has no live work, and goes to the
@@ -310,10 +329,7 @@ impl Shell {
         let next = (self.current_project().as_ref() == Some(&project))
             .then(|| self.last_project(cx))
             .flatten();
-        if self.folds.forget(&project) {
-            self.ui_dirty = true;
-            self.save_ui_state(cx);
-        }
+        self.forget_project(project, cx);
         if let Some(next) = next {
             self.switch_project(next, cx);
         }

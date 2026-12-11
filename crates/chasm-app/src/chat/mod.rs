@@ -274,8 +274,8 @@ impl EventEmitter<FocusRequested> for ChatView {}
 
 pub use file_links::OpenFile;
 pub use file_mention::OpenMentioned;
-pub use side_chat::SideChatRequested;
 pub use launch::{WorktreeChosen, WorktreeStarted};
+pub use side_chat::SideChatRequested;
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -1798,6 +1798,7 @@ pub(crate) mod tests {
                     sub: SubId(98),
                     seq: 0,
                     body: TopicSnapshot::Workspace {
+                        sidebar_projects: Vec::new(),
                         profile: None,
                         ui_state: None,
                         display: None,

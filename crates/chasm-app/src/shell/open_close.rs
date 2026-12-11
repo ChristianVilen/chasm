@@ -107,6 +107,7 @@ impl Shell {
         if !self.leaving.contains(project) {
             self.leaving.push(project.clone());
         }
+        self.forget_project(project.clone(), cx);
         cx.notify();
     }
 

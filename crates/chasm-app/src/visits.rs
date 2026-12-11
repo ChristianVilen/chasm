@@ -422,6 +422,7 @@ mod tests {
             }];
             layout.active = Some(ulid(200));
             WorkspaceView {
+                sidebar_projects: Vec::new(),
                 profile: None,
                 ui_state: None,
                 display: None,

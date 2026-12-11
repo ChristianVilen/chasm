@@ -21,8 +21,8 @@ use std::fmt;
 use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::layout::{LayoutRev, WorkspaceSelection, WorktreeLayout, validate_workspace};
 use chasm_protocol::{
-    AppConfig, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor, Row, ServerMsg, SubId,
-    TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
+    AppConfig, ItemRev, JobsSnapshot, Key, LiveSnapshot, Op, PageCursor, ProjectId, Row, ServerMsg,
+    SubId, TimelinePos, TimelineRow, Topic, TopicSnapshot, WorktreeRef,
 };
 
 use crate::core::{ConnState, Event, TopicHandle};
@@ -83,6 +83,9 @@ pub struct WorkspaceView {
     /// The active profile, whose UI state and selection these are.
     /// Replaced only by snapshots.
     pub profile: Option<String>,
+    /// The projects the sidebar lists, in order. Replaced only by
+    /// snapshots.
+    pub sidebar_projects: Vec<ProjectId>,
     pub layouts: HashMap<WorktreeRef, WorktreeLayout>,
     pub selection: Option<WorkspaceSelection>,
 }
@@ -493,6 +496,7 @@ fn snapshot_view(
                 display,
                 config,
                 profile,
+                sidebar_projects,
                 rows,
             },
         ) => {
@@ -501,6 +505,7 @@ fn snapshot_view(
                 display,
                 config: config.map(|c| *c),
                 profile,
+                sidebar_projects,
                 ..WorkspaceView::default()
             };
             let mut revs = HashMap::new();
@@ -1147,6 +1152,7 @@ mod tests {
             sub: SUB,
             seq: 0,
             body: TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
                 ui_state: None,
                 display: None,
                 config: None,

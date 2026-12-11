@@ -400,6 +400,7 @@ fn fixtures_cover_every_variant() {
         ("ClientKind", variants::<ClientKind>()),
         ("SendMode", variants::<SendMode>()),
         ("QueuePlace", variants::<QueuePlace>()),
+        ("SidebarPlace", variants::<chasm_protocol::SidebarPlace>()),
         ("TerminalKind", variants::<TerminalKind>()),
         ("TerminalLifecycle", variants::<TerminalLifecycle>()),
         ("LayoutAction", variants::<LayoutAction>()),
@@ -933,6 +934,7 @@ fn the_deepest_tree_decodes_in_a_snapshot() {
             display: None,
             config: None,
             profile: None,
+            sidebar_projects: vec![chasm_protocol::ProjectId("p".into())],
             rows: vec![Row::WorktreeLayout(layout)],
         },
     };

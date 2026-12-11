@@ -554,3 +554,96 @@ fn ctl_makes_a_project_by_name_in_a_root() {
         other => panic!("{other:?}"),
     }
 }
+
+/// The projects the sidebar lists, as the `Workspace` topic has them.
+fn sidebar(app: &App, workspace: TopicHandle) -> Vec<ProjectId> {
+    match app.store.get(workspace).map(|t| &t.view) {
+        Some(View::Workspace(view)) => view.sidebar_projects.clone(),
+        _ => panic!("not the workspace"),
+    }
+}
+
+#[test]
+fn the_sidebar_lists_projects_in_the_order_the_app_keeps_them() {
+    use chasm_protocol::SidebarPlace::{After, Before};
+
+    let mut live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    app.wait("the snapshot", |app| {
+        matches!(
+            app.store.get(workspace).map(|t| &t.view),
+            Some(View::Workspace(_))
+        )
+    });
+    assert_eq!(sidebar(&app, workspace), []);
+
+    let ids: Vec<ProjectId> = ["a", "b", "c"]
+        .into_iter()
+        .map(|name| {
+            let dir = live.env.home.path().join(name);
+            fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            open(&mut app, &dir)
+        })
+        .collect();
+    let [a, b, c] = [&ids[0], &ids[1], &ids[2]];
+    let keep = |projects: Vec<ProjectId>| Action::KeepSidebarProjects { projects };
+    let order = |app: &mut App, want: &[&ProjectId]| {
+        app.wait("the list", |app| {
+            sidebar(app, workspace).iter().eq(want.iter().copied())
+        })
+    };
+
+    // New projects go last; keeping one again, or one chasmd doesn't know,
+    // changes nothing.
+    assert_eq!(
+        app.act(keep(vec![b.clone(), a.clone(), ProjectId("nope".into())])),
+        done(None)
+    );
+    assert_eq!(app.act(keep(vec![a.clone(), c.clone()])), done(None));
+    order(&mut app, &[b, a, c]);
+
+    let move_to = |project: &ProjectId, to| Action::MoveSidebarProject {
+        project: project.clone(),
+        to,
+    };
+    assert_eq!(app.act(move_to(c, Before(b.clone()))), done(None));
+    order(&mut app, &[c, b, a]);
+    assert_eq!(app.act(move_to(c, After(a.clone()))), done(None));
+    order(&mut app, &[b, a, c]);
+    // Both must be listed.
+    let missing = ProjectId("nope".into());
+    assert_eq!(
+        app.act(move_to(&missing, Before(a.clone()))),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+
+    assert_eq!(
+        app.act(Action::RemoveSidebarProject { project: a.clone() }),
+        done(None)
+    );
+    order(&mut app, &[b, c]);
+
+    // It is the daemon's, not the window's.
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    app.wait("the snapshot", |app| {
+        matches!(
+            app.store.get(workspace).map(|t| &t.view),
+            Some(View::Workspace(v)) if v.sidebar_projects.iter().eq([b, c])
+        )
+    });
+}
+
+fn done(draft_rev: Option<chasm_protocol::DraftRev>) -> ActResult {
+    ActResult::Done {
+        created: None,
+        draft_rev,
+    }
+}

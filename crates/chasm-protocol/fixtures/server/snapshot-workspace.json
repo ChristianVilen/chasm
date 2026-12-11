@@ -5,7 +5,8 @@
     "body": {
       "Workspace": {
         "ui_state": "{\"sidebar_width\":240}",
-        "profile": "personal"
+        "profile": "personal",
+        "sidebar_projects": ["01JEB6Q8Z3M4N5P6Q7R8S9T0V1", "01JEB6Q8Z3M4N5P6Q7R8S9T0V2"]
       }
     }
   }

@@ -1811,6 +1811,7 @@ mod tests {
         layout.windows = vec![window(1, "server"), window(2, "logs")];
         layout.active = Some(ulid(202));
         WorkspaceView {
+            sidebar_projects: Vec::new(),
             profile: None,
             ui_state: None,
             display: None,

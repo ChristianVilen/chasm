@@ -343,7 +343,7 @@ impl SidebarView {
                 selected: s.worktree.as_ref(),
                 strays: &s.strays.0,
                 removed: &s.strays.1,
-                order: s.folds.order.as_deref().unwrap_or_default(),
+                order: s.view.as_ref().map_or(&[], |v| &v.sidebar_projects),
             };
             FocusModel::build(&s.model, s.view.as_ref(), shown)
         });
@@ -409,7 +409,7 @@ impl Shell {
             selected: self.shown_worktree(),
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
-            order: self.folds.order.as_deref().unwrap_or_default(),
+            order: view.map_or(&[], |v| &v.sidebar_projects),
         };
         FocusModel::build(&self.model, view, shown)
     }
@@ -425,7 +425,7 @@ impl Shell {
         let shown = Presentation {
             strays: &self.stray_shape.0,
             removed: &self.stray_shape.1,
-            order: self.folds.order.as_deref().unwrap_or_default(),
+            order: view.map_or(&[], |v| &v.sidebar_projects),
             ..Presentation::default()
         };
         FocusModel::build(&self.model, view, shown)
@@ -902,6 +902,7 @@ pub(super) mod tests {
         let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
         let snapshot = |seq: u64, display: &str, text_size: u8| {
             let body = TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
                 profile: None,
                 ui_state: None,
                 display: Some(display.to_owned()),
@@ -997,6 +998,7 @@ pub(super) mod tests {
         // The profile shown, its own folds, and the shared display state.
         let snapshot = |seq: u64, profile: &str, ui_state: &str| {
             let body = TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
                 profile: Some(profile.to_owned()),
                 ui_state: Some(ui_state.to_owned()),
                 display: Some(r#"{"text_size_offset":3,"terminal_size_offset":2}"#.into()),
@@ -1017,10 +1019,7 @@ pub(super) mod tests {
         };
         hub.update(cx, |hub, cx| {
             hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
-            hub.apply_events(
-                snapshot(0, "personal", r#"{"v":3,"focus":{"projects":["p"]}}"#),
-                cx,
-            );
+            hub.apply_events(snapshot(0, "personal", r#"{"v":3}"#), cx);
         });
         cx.run_until_parked();
         let sizes = |cx: &mut VisualTestContext| {
@@ -1034,11 +1033,7 @@ pub(super) mod tests {
         // stay.
         hub.update(cx, |hub, cx| {
             hub.apply_events(
-                snapshot(
-                    1,
-                    "work",
-                    r#"{"v":3,"focus":{"focused":true,"projects":["p"]}}"#,
-                ),
+                snapshot(1, "work", r#"{"v":3,"focus":{"focused":true}}"#),
                 cx,
             );
         });
@@ -1159,8 +1154,9 @@ pub(super) mod tests {
         }));
         let sub = SubId(2);
         let body = TopicSnapshot::Workspace {
+            sidebar_projects: Vec::new(),
             profile: None,
-            ui_state: Some(r#"{"v":3,"focus":{"focused":true,"projects":["p"]}}"#.into()),
+            ui_state: Some(r#"{"v":3,"focus":{"focused":true}}"#.into()),
             display: None,
             config: None,
             rows: Vec::new(),

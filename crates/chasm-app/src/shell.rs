@@ -417,6 +417,8 @@ pub struct Shell {
     /// waiting on the user: the sidebar stops listing each once it has
     /// none.
     leaving: Vec<ProjectId>,
+    /// The projects last asked of chasmd to keep in the sidebar.
+    keeping: Vec<ProjectId>,
     /// The project whose heading was clicked last, and when: going to it
     /// doesn't unfold it, as showing what it resumes would.
     clicked: Option<(ProjectId, std::time::Instant)>,
@@ -709,6 +711,7 @@ impl Shell {
             recent: None,
             project_drop: None,
             leaving: Vec::new(),
+            keeping: Vec::new(),
             clicked: None,
             ui_dirty: false,
             display_dirty: false,

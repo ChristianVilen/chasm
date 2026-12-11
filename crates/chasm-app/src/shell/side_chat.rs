@@ -359,6 +359,7 @@ mod tests {
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
         let sub = SubId(2);
         let body = TopicSnapshot::Workspace {
+            sidebar_projects: Vec::new(),
             profile: None,
             ui_state: None,
             display: None,

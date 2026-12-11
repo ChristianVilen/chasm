@@ -308,6 +308,7 @@ mod tests {
         tab(&mut layout, 2, &[agent(2), term(13)]);
         tab(&mut layout, 3, &[term(11)]);
         let view = WorkspaceView {
+            sidebar_projects: Vec::new(),
             profile: None,
             ui_state: None,
             display: None,

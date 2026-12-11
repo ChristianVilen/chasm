@@ -846,6 +846,7 @@ fn snapshot(p: &Publisher, topic: &Topic) -> (TopicSnapshot, TimelinePos) {
                 .collect();
             rows.extend(ws.selection.clone().map(Row::WorkspaceSelection));
             let body = TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
                 ui_state: ws.ui_state.clone(),
                 display: None,
                 config: None,

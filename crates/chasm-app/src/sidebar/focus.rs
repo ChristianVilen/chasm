@@ -967,6 +967,7 @@ mod tests {
 
     fn view(layouts: Vec<(&str, Vec<Window>)>) -> WorkspaceView {
         WorkspaceView {
+            sidebar_projects: Vec::new(),
             profile: None,
             ui_state: None,
             display: None,

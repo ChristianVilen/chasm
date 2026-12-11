@@ -84,6 +84,10 @@ pub enum TopicSnapshot {
         /// snapshot.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
+        /// The projects the sidebar lists, in order; chasmd always sends
+        /// them. They change only by a further snapshot.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sidebar_projects: Vec<ProjectId>,
         /// [`Row::WorktreeLayout`]s and at most one
         /// [`Row::WorkspaceSelection`], changed by `Upsert` and `Remove`.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

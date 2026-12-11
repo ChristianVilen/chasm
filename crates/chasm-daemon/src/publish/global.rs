@@ -480,6 +480,8 @@ struct WorkspaceState {
     /// The active profile, whose UI state and selection these are.
     profile: String,
     ui_state: Option<String>,
+    /// The projects the sidebar lists, in order.
+    sidebar_projects: Vec<ProjectId>,
     /// The display preferences, the same for every profile.
     display: Option<String>,
     config: Option<AppConfig>,
@@ -499,6 +501,7 @@ impl WorkspaceState {
         let profile = crate::profile::active(&tx, profiles)?;
         let state = Self {
             ui_state: crate::layout::ui_state_of(&tx, &profile)?,
+            sidebar_projects: crate::sidebar::list(&tx)?,
             display: crate::layout::display_state(&tx)?,
             config,
             layouts: crate::layout::layouts(&tx)?
@@ -525,6 +528,7 @@ impl WorkspaceState {
             display: self.display.clone(),
             config: self.config.clone().map(Box::new),
             profile: Some(self.profile.clone()),
+            sidebar_projects: self.sidebar_projects.clone(),
             rows,
         }
     }
@@ -660,6 +664,7 @@ impl Actor {
         }
         if next.profile != self.published.profile
             || next.ui_state != self.published.ui_state
+            || next.sidebar_projects != self.published.sidebar_projects
             || next.display != self.published.display
             || next.config != self.published.config
         {

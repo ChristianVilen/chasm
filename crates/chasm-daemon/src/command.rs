@@ -488,6 +488,9 @@ fn target(action: &Action) -> Option<SessionId> {
         | Action::StopJob { .. }
         | Action::SetUiState { .. }
         | Action::SetDisplayState { .. }
+        | Action::KeepSidebarProjects { .. }
+        | Action::MoveSidebarProject { .. }
+        | Action::RemoveSidebarProject { .. }
         | Action::SetActiveProfile { .. }
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. }
@@ -539,6 +542,9 @@ fn needs_live(action: &Action) -> bool {
             | Action::MergeWorktree { .. }
             | Action::SetUiState { .. }
             | Action::SetDisplayState { .. }
+            | Action::KeepSidebarProjects { .. }
+            | Action::MoveSidebarProject { .. }
+            | Action::RemoveSidebarProject { .. }
             | Action::SetActiveProfile { .. }
             | Action::MoveProjectProfile { .. }
             | Action::AssignPlaceProfile { .. }
@@ -1771,6 +1777,20 @@ fn decide(
             crate::layout::set_display_state(tx, display)?;
             done()
         }
+        Action::KeepSidebarProjects { projects } => {
+            crate::sidebar::keep(tx, projects)?;
+            done()
+        }
+        Action::MoveSidebarProject { project, to } => {
+            if !crate::sidebar::place(tx, project, to)? {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            done()
+        }
+        Action::RemoveSidebarProject { project } => {
+            crate::sidebar::remove(tx, project)?;
+            done()
+        }
         Action::SetActiveProfile { profile } => {
             if !crate::ownership::known(&config).contains(profile) {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -1968,6 +1988,9 @@ fn route(action: &Action) -> Route<'_> {
         | Action::HandOver { .. }
         | Action::SetUiState { .. }
         | Action::SetDisplayState { .. }
+        | Action::KeepSidebarProjects { .. }
+        | Action::MoveSidebarProject { .. }
+        | Action::RemoveSidebarProject { .. }
         | Action::SetActiveProfile { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -2112,6 +2135,9 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         action,
         Action::SetUiState { .. }
             | Action::SetDisplayState { .. }
+            | Action::KeepSidebarProjects { .. }
+            | Action::MoveSidebarProject { .. }
+            | Action::RemoveSidebarProject { .. }
             | Action::SetActiveProfile { .. }
             | Action::Layout(_)
             | Action::CloseTerminal { .. }

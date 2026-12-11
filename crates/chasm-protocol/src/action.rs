@@ -15,6 +15,14 @@ use crate::layout::{LayoutAction, LayoutRev, Placed};
 #[serde(transparent)]
 pub struct DraftRev(pub u64);
 
+/// Where [`Action::MoveSidebarProject`] puts a project: next to another
+/// the sidebar lists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarPlace {
+    Before(ProjectId),
+    After(ProjectId),
+}
+
 /// Where [`Action::MoveQueued`] puts a queued prompt: next to another,
 /// named by the action that queued it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -454,6 +462,23 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<String>,
     },
+    /// Lists each of `projects` the sidebar doesn't list yet, after those it
+    /// does, in the order given; those it lists keep their places, and a
+    /// project chasmd doesn't know is skipped. The list is
+    /// [`Topic::Workspace`]'s `sidebar_projects`.
+    ///
+    /// [`Topic::Workspace`]: crate::Topic::Workspace
+    KeepSidebarProjects { projects: Vec<ProjectId> },
+    /// Moves `project`, which the sidebar lists, next to another it lists.
+    /// Rejected as `NotFound` unless both are listed.
+    MoveSidebarProject {
+        project: ProjectId,
+        to: SidebarPlace,
+    },
+    /// Stops listing `project` in the sidebar. Its agents and terminals are
+    /// as they were; the app lists it again when it has live work and asks
+    /// chasmd to keep it.
+    RemoveSidebarProject { project: ProjectId },
     /// Replaces the app's stored display preferences, the
     /// [`Topic::Workspace`] `display` blob: the text and terminal sizes,
     /// which are the person's, not a profile's. Rejected as `LayoutLimit`
