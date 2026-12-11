@@ -942,6 +942,27 @@ mod tests {
     }
 
     #[test]
+    fn effort_hints_follow_the_composer_bindings() {
+        let keymap = Keymap::default();
+        assert_eq!(
+            keymap.composer_shortcut("increase-effort").as_deref(),
+            Some("⌥↑")
+        );
+        assert_eq!(
+            keymap.composer_shortcut("decrease-effort").as_deref(),
+            Some("⌥↓")
+        );
+        assert_eq!(keymap.shortcut(Cmd::ChooseEffort).as_deref(), Some("⌥⌘E"));
+        let keymap =
+            configured("keys:\n  composer:\n    alt-up: none\n    alt-down: increase-effort\n");
+        assert_eq!(
+            keymap.composer_shortcut("increase-effort").as_deref(),
+            Some("⌥↓")
+        );
+        assert_eq!(keymap.composer_shortcut("decrease-effort"), None);
+    }
+
+    #[test]
     fn composer_hints_show_the_keys_in_force() {
         let keymap = Keymap::default();
         assert_eq!(keymap.composer_shortcut("send").as_deref(), Some("↵"));
@@ -1066,11 +1087,11 @@ mod tests {
         for (key, _) in keys {
             vcx.simulate_keystrokes(key);
         }
-        vcx.simulate_keystrokes("k");
+        vcx.simulate_keystrokes("k alt-up alt-down");
         view.read_with(vcx, |view, _| {
             let want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
             assert_eq!(view.ran, want);
-            assert_eq!(view.typed, ["k"], "only the plain key reaches the terminal");
+            assert_eq!(view.typed, ["k", "up", "down"]);
         });
     }
 }

@@ -16,7 +16,7 @@ use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, Context, anchored, deferred, div, prelude::*};
+use gpui::{AnyElement, Context, Focusable, Window, anchored, deferred, div, prelude::*};
 
 use super::ChatView;
 use super::foot::{PillText, Squeeze};
@@ -515,12 +515,6 @@ impl ChatView {
             })
     }
 
-    fn effort_view(&self, cx: &gpui::App) -> SettingView<String> {
-        let reported = self.live_ref(cx).and_then(|l| l.state.effort.clone());
-        let view = SettingView::of(reported, self.facts.as_ref().and_then(|f| f.effort.clone()));
-        self.or_set(view, |d| &d.effort)
-    }
-
     /// What the mode pill and its menu show, for a harness with modes.
     pub(super) fn mode_state(&self, cx: &gpui::App) -> Option<ModeShown> {
         let facts = self.facts.as_ref()?;
@@ -609,58 +603,87 @@ impl ChatView {
         Some(self.setting_pill(pill, enabled, cx))
     }
 
+    /// The listed model for the next turn, chosen, reported or default.
+    fn effort_model<'a>(&self, cx: &'a gpui::App) -> Option<&'a chasm_model::ModelOption> {
+        let facts = self.facts.as_ref()?;
+        if !facts.caps().reported_models {
+            return None;
+        }
+        let live = self.live_ref(cx)?;
+        let model = facts
+            .model
+            .as_deref()
+            .or(live.state.model.as_deref())
+            .or(facts.defaults.model.as_ref().map(Preset::value));
+        match model {
+            Some(id) => live.model_option(id),
+            None => live.models().iter().find(|m| m.default),
+        }
+    }
+
     /// The efforts the next turn can take, if any.
     pub(super) fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let facts = self.facts.as_ref()?;
-        let efforts: Vec<String> = if facts.harness.caps().reported_models {
-            // The efforts of the model the next turn takes: the one
-            // chosen, else the agent's own, else the one it starts with.
-            let live = self.live_ref(cx);
-            let model =
-                facts
-                    .model
-                    .as_deref()
-                    .or(live.and_then(|l| l.state.model.as_deref()))
-                    .or(facts
-                        .defaults
-                        .model
-                        .as_ref()
-                        .map(chasm_protocol::Preset::value))
-                    .or(live.and_then(|l| {
-                        l.models().iter().find(|m| m.default).map(|m| m.id.as_str())
-                    }));
-            match model.and_then(|m| live?.model_option(m)) {
-                Some(option) => option.efforts.clone(),
-                // Its models' efforts aren't known: those the harness
-                // takes of any model, if it has any.
-                None => (facts.harness.efforts().iter())
-                    .map(|e| (*e).to_owned())
-                    .collect(),
+        let efforts = match self.effort_model(cx) {
+            Some(model) => model.efforts.clone(),
+            // Once the agent lists models, chasmd accepts only efforts of
+            // a model it can identify in that list.
+            None if facts.caps().reported_models
+                && self
+                    .live_ref(cx)
+                    .is_some_and(|l| !l.state.models.is_empty()) =>
+            {
+                return None;
             }
-        } else {
-            facts
+            None => facts
                 .harness
                 .efforts()
                 .iter()
                 .map(|e| (*e).to_owned())
-                .collect()
+                .collect(),
         };
         (!efforts.is_empty()).then_some(efforts)
+    }
+
+    fn default_effort<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
+        self.start_default(|d| &d.effort)
+            .map(Preset::value)
+            .or_else(|| self.effort_model(cx)?.default_effort.as_deref())
     }
 
     /// The effort the pill shows: the latest choice, even while the agent
     /// still reports the one its running turn began with, else the one
     /// reported, else the one the agent starts with, when known.
-    fn effort_in_force(&self, cx: &gpui::App) -> (SettingView<String>, Option<String>) {
-        let view = self.effort_view(cx);
-        let effort = shown(&view, self.fallback(&view, |d| &d.effort));
-        (view, effort)
+    fn effort_in_force(&self, cx: &gpui::App) -> Option<String> {
+        let reported = self.live_ref(cx).and_then(|l| l.state.effort.clone());
+        let chosen = self.facts.as_ref().and_then(|f| f.effort.clone());
+        shown(&SettingView::of(reported, chosen), self.default_effort(cx))
+    }
+
+    pub(super) fn step_effort(&mut self, step: isize, window: &Window, cx: &mut Context<Self>) {
+        if !self.editor.focus_handle(cx).is_focused(window) || self.completing.showing() {
+            cx.propagate();
+            return;
+        }
+        if self.mode != super::Mode::Active
+            || !self.hub.read(cx).state().can_act()
+            || self.launching()
+        {
+            return;
+        }
+        if let Some(efforts) = self.efforts(cx)
+            && let Some(current) = self.effort_in_force(cx)
+            && let Some(at) = efforts.iter().position(|e| *e == current)
+            && let Some(next) = at.checked_add_signed(step).and_then(|i| efforts.get(i))
+        {
+            self.set_effort(next.clone(), cx);
+        }
     }
 
     /// What the effort pill says, for a harness with efforts: the effort
     /// in force, else, unknown until the agent tells, "Default effort".
     pub(super) fn effort_text(&self, cx: &gpui::App) -> Option<PillText> {
-        let (_, effort) = self.effort_in_force(cx);
+        let effort = self.effort_in_force(cx);
         if self.efforts(cx).is_none() && effort.is_none() {
             return None;
         }
@@ -688,14 +711,14 @@ impl ChatView {
         let text = self.effort_text(cx)?;
         let efforts = self.efforts(cx).unwrap_or_default();
         let enabled = enabled && !efforts.is_empty();
-        let (_, effort) = self.effort_in_force(cx);
+        let effort = self.effort_in_force(cx);
         // Unlit while the effort the agent starts with is unknown.
         let level = (effort.as_ref())
             .and_then(|now| efforts.iter().position(|e| e == now))
             .map_or(0, |i| i + 1);
         let count = efforts.len();
         let checked = effort.as_ref();
-        let default = self.start_default(|d| &d.effort).map(Preset::value);
+        let default = self.default_effort(cx);
         let items = efforts
             .into_iter()
             .map(|e| {
@@ -741,6 +764,8 @@ impl ChatView {
             choose,
         } = pill;
         let steps = self.steps_modes();
+        let steps_effort =
+            setting == Setting::Effort && choices.len() > 1 && choices.iter().any(|c| c.checked);
         let (id, menu_id, heading, setting_tip) = match setting {
             Setting::Mode => (
                 "agent-mode",
@@ -752,7 +777,7 @@ impl ChatView {
                 "agent-effort",
                 "agent-effort-menu",
                 "Reasoning effort",
-                "How hard the agent thinks from its next turn".to_owned(),
+                "Reasoning effort for the next turn".to_owned(),
             ),
         };
         let pill = div()
@@ -779,7 +804,16 @@ impl ChatView {
                 p.cursor_pointer()
                     .hover(|s| s.bg(style::hover()))
                     .tooltip_beside(move |_, cx| {
-                        let tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
+                        let mut tip = own_tip.clone().unwrap_or_else(|| setting_tip.clone());
+                        if steps_effort {
+                            for (command, label) in
+                                [("increase-effort", "higher"), ("decrease-effort", "lower")]
+                            {
+                                if let Some(key) = crate::keymap::composer_shortcut(command, cx) {
+                                    tip.push_str(&format!(" · {key} {label}"));
+                                }
+                            }
+                        }
                         // Where the composer's key steps the modes, it is
                         // the key that changes this one.
                         let key = match setting {
@@ -1004,7 +1038,126 @@ fn item<A>(label: String, subtitle: Option<&'static str>, checked: bool, action:
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{asked, facts, live, session};
     use super::*;
+    use crate::keymap::{self, Keymap};
+    use chasm_model::Harness;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn effort_actions(cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| {
+            crate::sync::SyncHub::global(cx)
+                .read(cx)
+                .acted()
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    Action::SetEffort {
+                        session: id,
+                        effort,
+                    } => {
+                        assert_eq!(*id, session(1));
+                        Some(effort.clone())
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn effort_keys_step_from_the_model_default_and_keep_the_selection(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "keep this draft");
+        snapshot.state.models.push(chasm_model::ModelOption {
+            id: "custom".into(),
+            name: "Custom".into(),
+            provider: None,
+            default: true,
+            efforts: ["off", "some", "more", "most"].map(String::from).into(),
+            default_effort: Some("some".into()),
+        });
+        let (chat, cx) = asked(cx, snapshot);
+        cx.update(|_, cx| keymap::apply(&Keymap::default(), cx));
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(facts(Harness::Codex, "/".into()));
+            chat.editor.update(cx, |e, cx| e.select_range(5..9, cx));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-up alt-up alt-up");
+        assert_eq!(effort_actions(cx), ["more", "most"]);
+        cx.simulate_keystrokes("alt-down alt-down alt-down alt-down");
+        assert_eq!(effort_actions(cx), ["more", "most", "more", "some", "off"]);
+        cx.update(|window, cx| {
+            let chat = chat.read(cx);
+            assert_eq!(chat.effort_text(cx).unwrap().label, "Off effort");
+            assert_eq!(chat.setting_menu, None);
+            let editor = chat.editor.read(cx);
+            assert!(editor.focus_handle(cx).is_focused(window));
+            assert_eq!(editor.text(), "keep this draft");
+            assert_eq!(editor.selected_range(), 5..9);
+            window.focus(&chat.selection.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-up");
+        assert_eq!(effort_actions(cx).len(), 5);
+    }
+
+    #[gpui::test]
+    fn effort_keys_need_a_known_level_and_an_available_composer(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let mut session = facts(Harness::Claude, "/".into());
+        let levels = session.harness.efforts();
+        for effort in [None, Some("unlisted")] {
+            session.effort = effort.map(str::to_owned);
+            chat.update(cx, |chat, _| chat.facts = Some(session.clone()));
+            cx.simulate_keystrokes("alt-down alt-up");
+        }
+        session.effort = None;
+        session.defaults.effort = Some(Preset::Fallback {
+            value: levels[1].into(),
+        });
+        chat.update(cx, |chat, _| chat.facts = Some(session));
+        cx.simulate_input("/");
+        assert!(chat.read_with(cx, |c, _| c.completing.showing()));
+        cx.simulate_keystrokes("alt-down escape alt-up");
+        assert_eq!(effort_actions(cx), [levels[2]]);
+
+        cx.update(|_, cx| {
+            crate::sync::SyncHub::global(cx).update(cx, |hub, cx| {
+                hub.apply_events(
+                    vec![chasm_client::Event::State(
+                        chasm_client::ConnState::Disconnected,
+                    )],
+                    cx,
+                );
+            });
+        });
+        cx.simulate_keystrokes("alt-down");
+        assert_eq!(effort_actions(cx), [levels[2]]);
+    }
+
+    #[gpui::test]
+    fn a_model_with_no_efforts_does_not_step_through_harness_levels(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        snapshot.state.model = Some("plain".into());
+        snapshot.state.effort = Some(Harness::Pi.efforts()[0].into());
+        snapshot.state.models.push(chasm_model::ModelOption {
+            id: "plain".into(),
+            name: "Plain".into(),
+            provider: None,
+            default: false,
+            efforts: vec![],
+            default_effort: None,
+        });
+        let (chat, cx) = asked(cx, snapshot);
+        for model in [None, Some("unlisted")] {
+            let mut session = facts(Harness::Pi, "/".into());
+            session.model = model.map(str::to_owned);
+            chat.update(cx, |chat, _| chat.facts = Some(session));
+            cx.simulate_keystrokes("alt-up alt-down");
+        }
+        assert!(effort_actions(cx).is_empty());
+    }
 
     #[test]
     fn the_reported_value_leads_and_a_differing_choice_is_next() {

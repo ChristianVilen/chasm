@@ -160,6 +160,8 @@ const COMPOSER: &[(&str, Option<&str>)] = &[
     ("stash-draft", None),
     ("stop", Some("stop-turn")),
     ("cycle-agent", Some("choose-mode")),
+    ("increase-effort", Some("choose-effort")),
+    ("decrease-effort", Some("choose-effort")),
 ];
 
 /// Whether [`UNLISTED`] leaves `name` out of the palette.

@@ -296,8 +296,15 @@ pub const COMMAND_NAMES: &[&str] = &[
 ];
 
 /// The commands a key of `keys.composer` can name.
-pub const COMPOSER_COMMAND_NAMES: &[&str] =
-    &["send", "steer", "stash-draft", "stop", "cycle-agent"];
+pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
+    "send",
+    "steer",
+    "stash-draft",
+    "stop",
+    "cycle-agent",
+    "increase-effort",
+    "decrease-effort",
+];
 
 /// The composer's keys: what each does in its text field.
 pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
@@ -306,6 +313,8 @@ pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
     ("cmd-s", "stash-draft"),
     ("escape", "stop"),
     ("shift-tab", "cycle-agent"),
+    ("alt-up", "increase-effort"),
+    ("alt-down", "decrease-effort"),
 ];
 
 /// The keys the armed prefix takes by default, and what each runs. A

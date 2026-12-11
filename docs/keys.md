@@ -56,9 +56,8 @@ The command palette lists each of them by name.
 
 ## The composer's keys
 
-`keys.composer` sets what a key does in the composer's text field. Its
-commands are `send`, `steer`, `stash-draft`, `stop` and `cycle-agent`. The
-defaults are:
+`keys.composer` sets what a key does in the composer's text field.
+These are its commands and default keys.
 
 | Key | Command |
 |---|---|
@@ -67,6 +66,12 @@ defaults are:
 | ⌘S | `stash-draft` |
 | Esc | `stop` |
 | ⇧⇥ | `cycle-agent` |
+| ⌥↑ | `increase-effort` |
+| ⌥↓ | `decrease-effort` |
+
+⌥↑ and ⌥↓ change reasoning effort for the next turn by one level, stopping
+at the model's highest and lowest levels. If the current level is unknown,
+choose one with ⌥⌘E first.
 
 Esc twice within half a second, while the agent is idle, lists the session's
 prompts to rewind to, with the latest chosen: ↵ rewinds, ⇥ chooses to restore

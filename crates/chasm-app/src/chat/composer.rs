@@ -60,6 +60,8 @@ actions!(
         Steer,
         Stop,
         CycleAgent,
+        IncreaseEffort,
+        DecreaseEffort,
         RecallBack,
         RecallForward,
         MenuUp,
@@ -93,6 +95,8 @@ pub fn action(name: &str) -> Box<dyn gpui::Action> {
         "steer" => Box::new(Steer),
         "stash-draft" => Box::new(StashDraft),
         "stop" => Box::new(Stop),
+        "increase-effort" => Box::new(IncreaseEffort),
+        "decrease-effort" => Box::new(DecreaseEffort),
         _ => Box::new(CycleAgent),
     }
 }
@@ -1774,6 +1778,12 @@ impl ChatView {
                 if !this.cycle_harness(cx) && !this.cycle_mode(cx) {
                     cx.propagate();
                 }
+            }))
+            .on_action(cx.listener(|this, _: &IncreaseEffort, window, cx| {
+                this.step_effort(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DecreaseEffort, window, cx| {
+                this.step_effort(-1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &RecallBack, _, cx| {
                 if !this.recall_step(true, cx) {
