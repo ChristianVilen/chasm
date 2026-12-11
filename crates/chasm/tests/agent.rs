@@ -780,6 +780,98 @@ fn a_worker_merges_while_its_parent_works_in_the_base() {
     assert!(out.status.success(), "{}", text(&out));
 }
 
+/// What `agent read` prints for `address` once it contains `wanted`,
+/// within 30 seconds.
+fn read_until(chasm: &Chasm, address: &str, wanted: &str) -> String {
+    let began = std::time::Instant::now();
+    loop {
+        let read = chasm.ok(&["agent", "read", address]);
+        if read.contains(wanted) || began.elapsed().as_secs() > 30 {
+            return read;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// A worker's merge is reported to the agent that started it: a failure
+/// at once, a success once the removal after it ends, as the worker's
+/// interrupted turn reports nothing.
+#[test]
+fn a_worker_s_merge_is_reported_to_its_parent() {
+    let chasm = Chasm::start("merge-report", 2);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    let boss = ids(&chasm)[0].clone();
+    let out = chasm
+        .command(&[
+            "agent",
+            "new",
+            "--branch",
+            "kid",
+            "--wait",
+            "--timeout",
+            "60s",
+            "done b",
+        ])
+        .env("CHASM_SESSION", &boss)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let kid = ids(&chasm)[1].clone();
+    let path = chasm.ok(&["worktree", "path", "kid"]);
+    let path = Path::new(path.trim());
+    let merge = || {
+        chasm.command(&["worktree", "merge", "kid"])
+            .env("CHASM_SESSION", &kid)
+            .output()
+            .unwrap()
+    };
+
+    // Uncommitted work refuses the merge.
+    std::fs::write(path.join("wip.txt"), "wip").unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(path)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "git {args:?}");
+    };
+    git(&["add", "wip.txt"]);
+    let out = merge();
+    assert!(!out.status.success(), "{}", text(&out));
+    let read = read_until(&chasm, "proj", "merge failed");
+    assert!(
+        read.contains("[Agent kid's merge failed, sent through chasm.]")
+            && read.contains("kid wasn't merged: "),
+        "{read}"
+    );
+
+    git(&["commit", "-q", "-m", "kid"]);
+    let out = merge();
+    assert!(out.status.success(), "{}", text(&out));
+    let head = Command::new("git")
+        .current_dir(&chasm.repo)
+        .args(["rev-parse", "--short=7", "main"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+    assert!(
+        text(&out).contains("merged kid into main: 1 commit"),
+        "{}",
+        text(&out)
+    );
+    let read = read_until(&chasm, "proj", "merged its worktree");
+    assert!(
+        read.contains("[Agent kid merged its worktree, sent through chasm.]")
+            && read.contains(&format!(
+                "kid merged into main at {head} (1 commit); worktree removed \
+                 (restore it with: chasm worktree restore refs/chasm/removed/"
+            )),
+        "{read}"
+    );
+}
+
 #[test]
 fn an_agent_preset_sets_the_start_and_flags_override_it() {
     let chasm = Chasm::start("preset", 2);

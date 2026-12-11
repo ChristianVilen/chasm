@@ -2420,6 +2420,7 @@ fn merge_into_base(worktree: WorktreeRef) -> Action {
         rebase: Some(true),
         no_verify: false,
         from: None,
+        remove: false,
     }
 }
 

@@ -534,6 +534,7 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
         rebase: args.rebase,
         no_verify: args.no_verify,
         from: caller(),
+        remove: remove.is_some(),
     };
     match chasmd.act(action)? {
         ActResult::Done {

@@ -1684,6 +1684,7 @@ fn merging_into_the_base_rebases_and_fast_forwards_it() {
     sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
 
     let merged = sb.merge_into_base(&path).unwrap();
+    let head = sb.git(&sb.root, &["rev-parse", "HEAD"]);
     assert_eq!(
         merged,
         land::Merged {
@@ -1692,12 +1693,10 @@ fn merging_into_the_base_rebases_and_fast_forwards_it() {
             moved: true,
             commits: Some(2),
             rebased: true,
+            head: head.trim().to_owned(),
         }
     );
-    assert_eq!(
-        sb.git(&sb.root, &["rev-parse", "HEAD"]),
-        sb.git(&path, &["rev-parse", "HEAD"])
-    );
+    assert_eq!(head, sb.git(&path, &["rev-parse", "HEAD"]));
     assert!(sb.root.join("a").exists(), "main's checkout is updated");
     assert!(path.exists(), "the worktree stays");
     // Merging again changes nothing.

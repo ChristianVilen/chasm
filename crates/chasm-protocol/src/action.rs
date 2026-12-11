@@ -434,6 +434,11 @@ pub enum Action {
     /// or git failing. A conflict aborts the rebase and leaves both
     /// branches as they were: [`Rejection::MergeConflict`]. Done with
     /// [`Created::Merged`], also when the target has the branch already.
+    ///
+    /// When `from`'s agent has a parent, chasmd reports how the merge went to
+    /// the parent, as it reports turns' ends. With `remove`, the caller
+    /// removes the worktree next, and a merge's report waits for that
+    /// removal to end (for a while), to say how it went too.
     MergeWorktree {
         worktree: WorktreeRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -445,6 +450,8 @@ pub enum Action {
         /// As `RebaseWorktree`'s.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<SessionId>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        remove: bool,
     },
     /// Runs the failed or interrupted worktree operation `op` again from
     /// the step it stopped at; a removal starts again with its check. The

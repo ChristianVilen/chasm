@@ -20,10 +20,17 @@
 //! often the actor offers it again or chasmd restarts. Only a turn that
 //! ended in the last [`RECENT`] is reported, so a chasmd that replays old
 //! runs doesn't report what was long since read.
+//!
+//! A worker that merges its worktree is stopped by the worktree's removal,
+//! so its turn ends interrupted and reports nothing. Instead, the merge
+//! itself is reported to the parent of the agent that asked for it
+//! ([`merged`]): a failure at once, a success once the removal that
+//! follows it ends ([`removed`]), or after [`REMOVAL_WAIT`] without one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -31,7 +38,7 @@ use chasm_model::{
     ActionId, ChasmSource, Item, ItemBody, LiveState, PromptSource, Request, SessionId, TurnId,
     TurnOutcome, TurnState,
 };
-use chasm_protocol::SendMode;
+use chasm_protocol::{ActResult, Created, Rejection, RemovedBranch, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::Shared;
@@ -216,6 +223,221 @@ fn cut(reply: &str, read: &str) -> String {
         end -= 1;
     }
     format!("{}…\n\n(cut short; the rest: {read})", &reply[..end])
+}
+
+/// How long a merge's report waits for the removal its caller said
+/// follows; past it, it reports the merge alone.
+pub const REMOVAL_WAIT: Duration = Duration::from_secs(60);
+
+/// A merge whose report waits for its worktree's removal.
+struct Pending {
+    /// The merge action, which keys its report.
+    action: ActionId,
+    /// The agent that asked for it, and that agent's parent.
+    worker: SessionId,
+    parent: SessionId,
+    /// What the report calls the worker.
+    name: String,
+    /// The report's text so far: what the merge did.
+    merged: String,
+}
+
+/// The merges waiting on their worktrees' removals, by worktree.
+#[derive(Default)]
+pub(crate) struct Merges(Mutex<HashMap<PathBuf, Pending>>);
+
+/// The worktree at `path`, as both a merge and a removal name it.
+fn checkout(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
+/// A merge of a worktree, to report.
+pub(crate) struct Merge<'a> {
+    pub action: ActionId,
+    /// The worktree's.
+    pub path: &'a Path,
+    /// The agent that asked for it.
+    pub from: Option<SessionId>,
+    /// Its caller removes the worktree next.
+    pub remove: bool,
+    /// The target's commit after a merge done.
+    pub head: Option<&'a str>,
+}
+
+/// Reports how `merge`, which ended with `result`, went to the parent of
+/// the agent that asked for it, if it has one. With `remove`, a merge
+/// that happened waits for the removal.
+pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult) {
+    let Merge {
+        action,
+        path,
+        from,
+        remove,
+        head,
+    } = merge;
+    let Some(worker) = from else {
+        return;
+    };
+    let Some(parent) = parent_of(shared, worker) else {
+        return;
+    };
+    let name = name_of(path);
+    let ActResult::Done {
+        created:
+            Some(Created::Merged {
+                branch,
+                into,
+                moved,
+                commits,
+                ..
+            }),
+        ..
+    } = result
+    else {
+        let why = match result {
+            ActResult::Rejected { reason } => refusal(reason),
+            other => format!("chasm answered {other:?}"),
+        };
+        let text = format!(
+            "[Agent {name}'s merge failed, sent through chasm.]\n\n\
+             {name} wasn't merged: {why}"
+        );
+        return send_later(shared, action, worker, parent, text);
+    };
+    let head = head.unwrap_or_default();
+    let at = head.get(..7).unwrap_or(head);
+    let merged = match (moved, commits) {
+        (false, _) => format!("{name}'s branch {branch} is in {into} already, at {at}"),
+        (true, Some(n)) => format!(
+            "{name} merged into {into} at {at} ({n} commit{})",
+            if *n == 1 { "" } else { "s" }
+        ),
+        (true, None) => format!("{name} merged into {into} at {at}"),
+    };
+    let pending = Pending {
+        action,
+        worker,
+        parent,
+        name,
+        merged,
+    };
+    if !remove {
+        return send_merge(shared, pending, "its worktree stays");
+    }
+    let key = checkout(path);
+    shared.merges.0.lock().unwrap().insert(key.clone(), pending);
+    let weak = Arc::downgrade(shared);
+    let _ = thread::Builder::new()
+        .name("chasmd-merge-report".into())
+        .spawn(move || {
+            thread::sleep(REMOVAL_WAIT);
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let mut merges = shared.merges.0.lock().unwrap();
+            if merges.get(&key).is_some_and(|p| p.action == action) {
+                let pending = merges.remove(&key).expect("present");
+                drop(merges);
+                send_merge(&shared, pending, "its worktree wasn't removed");
+            }
+        });
+}
+
+/// Completes the report of a merge waiting on the removal of the worktree
+/// at `path`, which ended with `result`.
+pub(crate) fn removed(shared: &Arc<Shared>, path: &Path, result: &ActResult) {
+    let Some(pending) = shared.merges.0.lock().unwrap().remove(&checkout(path)) else {
+        return;
+    };
+    let how = match result {
+        ActResult::Done {
+            created: Some(Created::Removed {
+                snapshot, branch, ..
+            }),
+            ..
+        } => {
+            let branch = match branch {
+                RemovedBranch::NotDeleted { name, reason } => {
+                    format!("; its branch {name} wasn't deleted: {reason}")
+                }
+                _ => String::new(),
+            };
+            format!("worktree removed (restore it with: chasm worktree restore {snapshot}){branch}")
+        }
+        ActResult::Done { .. } => "worktree removed".to_owned(),
+        ActResult::Rejected { reason } => {
+            format!("its worktree wasn't removed: {}", refusal(reason))
+        }
+    };
+    send_merge(shared, pending, &how);
+}
+
+/// Sends `pending`'s report, `how` saying what became of the worktree.
+fn send_merge(shared: &Arc<Shared>, pending: Pending, how: &str) {
+    let text = format!(
+        "[Agent {} merged its worktree, sent through chasm.]\n\n{}; {how}.",
+        pending.name, pending.merged
+    );
+    send_later(shared, pending.action, pending.worker, pending.parent, text);
+}
+
+/// Sends `text`, the report of the merge `action`, to `parent` on a thread
+/// of its own, so the action's caller isn't kept waiting.
+fn send_later(
+    shared: &Arc<Shared>,
+    action: ActionId,
+    worker: SessionId,
+    parent: SessionId,
+    text: String,
+) {
+    let shared = shared.clone();
+    let _ = thread::Builder::new()
+        .name("chasmd-merge-report".into())
+        .spawn(move || {
+            let key = format!("merge:{action}");
+            if let Err(e) = send_one(&shared, worker, parent, &[key], Some(&text)) {
+                eprintln!("chasmd: session {worker}: cannot report its merge: {e}");
+            }
+        });
+}
+
+/// The agent that started `session`, if one did.
+fn parent_of(shared: &Shared, session: SessionId) -> Option<SessionId> {
+    let parent: Option<String> = shared
+        .db()
+        .query_row(
+            "SELECT parent_session FROM sessions WHERE session_id = ?1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()??;
+    parent?.parse().ok()
+}
+
+/// What a report calls the agent of the worktree at `path`.
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Why chasmd refused a merge or removal, in a line.
+fn refusal(reason: &Rejection) -> String {
+    match reason {
+        Rejection::MergeConflict { into, conflicts } => format!(
+            "rebasing onto {into} conflicts in {}; nothing changed",
+            conflicts.join(", ")
+        ),
+        Rejection::WorktreeFailed(f) => f.message.clone(),
+        Rejection::WorktreeChanged { changes, .. } => {
+            format!("it changed since it was checked: {}", changes.join(", "))
+        }
+        Rejection::Busy { .. } => "an agent there is working".to_owned(),
+        Rejection::WorktreeBusy {} => "another worktree operation runs there".to_owned(),
+        other => format!("{other:?}"),
+    }
 }
 
 /// Starts the thread that sends what actors find owed, sent to `rx`.

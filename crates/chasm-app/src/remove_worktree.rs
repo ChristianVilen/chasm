@@ -305,6 +305,7 @@ impl RemoveWorktree {
                 rebase: Some(true),
                 no_verify: false,
                 from: None,
+                remove: false,
             };
             self.stage = Stage::Merging(self.hub.update(cx, |hub, _| hub.act(action)));
             cx.notify();

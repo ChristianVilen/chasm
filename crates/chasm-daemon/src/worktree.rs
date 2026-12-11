@@ -1669,6 +1669,9 @@ fn run(
     refresh(shared, op.root());
     let concluded = conclude(shared, op, outcome, progress);
     progress.finish();
+    if let (Plan::Remove(plan), Ok(concluded)) = (&op.plan, &concluded) {
+        crate::report::removed(shared, &plan.path, &concluded.result);
+    }
     let Concluded {
         result,
         released: session,
@@ -2800,6 +2803,7 @@ pub(crate) fn land(
             rebase,
             no_verify,
             from,
+            remove,
             ..
         } => {
             let options = chasm_worktree::land::MergeOptions {
@@ -2807,7 +2811,20 @@ pub(crate) fn land(
                 rebase: *rebase,
                 no_verify: *no_verify,
             };
-            merge(shared, &mut hold, worktree, &options, *from)
+            let mut head = None;
+            let result = merge(shared, &mut hold, worktree, &options, *from, &mut head);
+            crate::report::merged(
+                shared,
+                crate::report::Merge {
+                    action: action_id,
+                    path: Path::new(&worktree.path),
+                    from: *from,
+                    remove: *remove,
+                    head: head.as_deref(),
+                },
+                &result,
+            );
+            result
         }
         _ => unreachable!("routed by its kind"),
     };
@@ -3031,13 +3048,15 @@ fn rebase(
 
 /// Merges `worktree` as `options` ask, unless an agent but `from` in it or
 /// in the target's checkout is busy, or `hold` can't take the target's
-/// checkout too. The worktree stays.
+/// checkout too. The worktree stays. A merge done sets `head` to the
+/// target's commit after it.
 fn merge(
     shared: &Shared,
     hold: &mut Hold<'_>,
     worktree: &chasm_protocol::WorktreeRef,
     options: &chasm_worktree::land::MergeOptions<'_>,
     from: Option<SessionId>,
+    head: &mut Option<String>,
 ) -> ActResult {
     let (catalog, found, tools) = match rewritable(shared, worktree, from) {
         Ok(found) => found,
@@ -3075,7 +3094,11 @@ fn merge(
     match merged {
         Ok(merged) => ActResult::Done {
             created: Some(Created::Merged {
-                branch: merged.branch,
+                // Moved out before the rest of `merged`.
+                branch: {
+                    *head = Some(merged.head);
+                    merged.branch
+                },
                 into: merged.into,
                 moved: merged.moved,
                 commits: merged.commits,

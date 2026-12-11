@@ -215,6 +215,8 @@ pub struct Merged {
     pub commits: Option<u64>,
     /// Whether the branch was rebased onto `into` first.
     pub rebased: bool,
+    /// `into`'s commit after the merge.
+    pub head: String,
 }
 
 /// Why [`merge`] merged nothing.
@@ -322,6 +324,7 @@ pub fn merge(
         into: landed.target,
         commits,
         rebased: landed.rebased,
+        head: landed.after,
     })
 }
 

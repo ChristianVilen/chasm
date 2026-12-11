@@ -38,6 +38,7 @@ impl Shell {
             rebase: Some(true),
             no_verify: false,
             from: None,
+            remove: false,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         self.merging.insert(

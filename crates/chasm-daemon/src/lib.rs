@@ -204,6 +204,8 @@ pub struct Shared {
     pub(crate) merge_removals: merge_removal::State,
     /// The worktrees clients wait on for their files to change.
     pub(crate) watches: Arc<watch::Watches>,
+    /// The merges whose reports wait for their worktrees' removals.
+    pub(crate) merges: report::Merges,
 }
 
 #[derive(Default)]
@@ -378,6 +380,7 @@ impl Daemon {
             sizes: Mutex::default(),
             merge_removals: merge_removal::State::default(),
             watches: Arc::default(),
+            merges: Default::default(),
         });
         inboxes
             .start(&shared)
