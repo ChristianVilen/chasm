@@ -557,11 +557,11 @@ impl ChatView {
                 // Its open pasted texts, as far as their panels show them.
                 let mut paras = RowText::numbered(0, full);
                 for (i, a) in attachments.iter().enumerate() {
-                    if !self.pasted.contains(&(row.key.clone(), i)) {
+                    let Some(slot) = self.pasted.get_mut(&(row.key.clone(), i)) else {
                         continue;
-                    }
+                    };
                     if let super::attachments::Pasted::Shown(shown) =
-                        super::attachments::shown_text(a.blob(), cx)
+                        super::attachments::TextPreview::for_chip(slot, a.blob(), cx)
                     {
                         paras.push(Para {
                             slot: 1,

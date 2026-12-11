@@ -1321,7 +1321,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let me = cx.entity().downgrade();
-        let opened = |i: usize| self.pasted.contains(&(key.clone(), i));
+        let opened = |i: usize| self.pasted.contains_key(&(key.clone(), i));
         let toggled = key.clone();
         let (viewed, shown) = (me.clone(), attachments.to_vec());
         let thumbnails = super::attachments::thumbnails(
@@ -1564,10 +1564,10 @@ impl ChatView {
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         for (i, a) in attachments.iter().enumerate() {
-            if !self.pasted.contains(&(key.clone(), i)) {
+            let Some(slot) = self.pasted.get_mut(&(key.clone(), i)) else {
                 continue;
-            }
-            let shown = super::attachments::shown_text(a.blob(), cx);
+            };
+            let shown = super::attachments::TextPreview::for_chip(slot, a.blob(), cx);
             let body = self.select_body(ix, 1);
             let select = Select {
                 state: body.state,

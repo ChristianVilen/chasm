@@ -1031,7 +1031,11 @@ impl ChatView {
         let Some(text) = attachments::pasted_text(attachment.blob(), cx) else {
             return;
         };
-        if self.draft_pasted.as_ref() == Some(attachment.blob()) {
+        if self
+            .draft_pasted
+            .as_ref()
+            .is_some_and(|p| &p.blob == attachment.blob())
+        {
             self.draft_pasted = None;
         }
         let mark = self.converted.len() as u64;
@@ -1106,7 +1110,10 @@ impl ChatView {
             return None;
         }
         let chat = cx.entity().downgrade();
-        let open = (self.draft_pasted.as_ref()).filter(|b| list.iter().any(|a| a.blob() == *b));
+        let open = self
+            .draft_pasted
+            .as_ref()
+            .filter(|p| list.iter().any(|a| a.blob() == &p.blob));
         let mut chips: Vec<_> = list
             .iter()
             .enumerate()
@@ -1117,7 +1124,7 @@ impl ChatView {
                 attachments::chip(
                     ix,
                     a,
-                    open == Some(a.blob()),
+                    open.is_some_and(|p| &p.blob == a.blob()),
                     move |cx| {
                         opener
                             .update(cx, |this, cx| this.toggle_draft_pasted(&blob, cx))
@@ -1142,15 +1149,16 @@ impl ChatView {
         let fresh = self.fresh_paste
             && self.answering.is_none()
             && (importing || matches!(list.last(), Some(Attachment::Text { .. })));
-        let panel = open.cloned().map(|blob| {
-            let on_edit = (list.iter().find(|a| *a.blob() == blob).cloned()).map(|attachment| {
+        let panel = open.map(|preview| {
+            let blob = &preview.blob;
+            let on_edit = (list.iter().find(|a| a.blob() == blob).cloned()).map(|attachment| {
                 let chat = chat.clone();
                 Box::new(move |window: &mut Window, cx: &mut App| {
                     chat.update(cx, |this, cx| this.edit_as_text(&attachment, window, cx))
                         .ok();
                 }) as attachments::OnEdit
             });
-            let shown = attachments::shown_text(&blob, cx);
+            let shown = preview.shown(cx);
             let select = chasm_ui::selectable::Select {
                 state: self.draft_pasted_selection.clone(),
                 key: (0, 0),
@@ -1171,7 +1179,7 @@ impl ChatView {
                 .pt(style::space::S6)
                 .child(attachments::pasted_panel(
                     "draft-pasted-copy".into(),
-                    &blob,
+                    blob,
                     &shown,
                     body.into_any_element(),
                     on_edit,
@@ -1215,9 +1223,9 @@ impl ChatView {
 
     /// Opens pasted text `blob` of the draft under its chip, or closes it.
     fn toggle_draft_pasted(&mut self, blob: &chasm_model::BlobId, cx: &mut Context<Self>) {
-        self.draft_pasted = match self.draft_pasted.as_ref() == Some(blob) {
+        self.draft_pasted = match self.draft_pasted.as_ref().is_some_and(|p| &p.blob == blob) {
             true => None,
-            false => Some(blob.clone()),
+            false => Some(attachments::open_text(blob, cx)),
         };
         self.draft_pasted_scroll.set_offset(gpui::Point::default());
         (self.draft_pasted_selection).update(cx, |s, cx| s.reset(cx));

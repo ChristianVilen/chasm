@@ -228,11 +228,11 @@ pub struct ChatView {
     wells: HashMap<(RowKey, rows::Well), ScrollHandle>,
     /// The pasted texts of sent prompts shown under their chips, by the
     /// prompt's row and the attachment's index.
-    pasted: HashSet<(RowKey, usize)>,
+    pasted: HashMap<(RowKey, usize), Option<attachments::TextPreview>>,
     /// The parts of detached subagents' cards shown open, by their rows.
     disclosed: HashSet<(RowKey, rows::Disclosure)>,
     /// The composer's pasted text shown under its chip.
-    draft_pasted: Option<chasm_model::BlobId>,
+    draft_pasted: Option<attachments::TextPreview>,
     /// The selection and the scroll of the composer's open pasted text.
     draft_pasted_selection: Entity<TextSelection>,
     draft_pasted_scroll: ScrollHandle,
@@ -511,7 +511,7 @@ impl ChatView {
             zoom,
             mono: style::code_mono(),
             wells: HashMap::new(),
-            pasted: HashSet::new(),
+            pasted: HashMap::new(),
             disclosed: HashSet::new(),
             draft_pasted: None,
             draft_pasted_selection,
@@ -830,8 +830,8 @@ impl ChatView {
         let which = (key.clone(), i);
         self.wells
             .retain(|(k, w), _| !(*k == key && *w == rows::Well::Pasted(i)));
-        if !self.pasted.remove(&which) {
-            self.pasted.insert(which);
+        if self.pasted.remove(&which).is_none() {
+            self.pasted.insert(which, None);
         }
         if let Some(ix) = self.rows.iter().position(|row| row.key == key) {
             self.selection
@@ -990,8 +990,14 @@ impl ChatView {
             .collect();
         // A skill's instructions open on their own, in a row that may not.
         let shown: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
+        // A prompt that comes back keeps its chip open and can read it again.
+        for ((key, _), preview) in &mut self.pasted {
+            if !shown.contains(key) {
+                *preview = None;
+            }
+        }
         self.wells.retain(|(k, w), _| match w {
-            rows::Well::Pasted(i) => self.pasted.contains(&(k.clone(), *i)),
+            rows::Well::Pasted(i) => self.pasted.contains_key(&(k.clone(), *i)),
             rows::Well::Instructions => shown.contains(k),
             rows::Well::Prompt => self
                 .disclosed

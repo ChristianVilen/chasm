@@ -11,7 +11,7 @@ pub(super) mod images;
 mod import_image;
 mod png_rows;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +34,11 @@ use crate::style::Typed as _;
 pub const LARGE_PASTE: usize = 10_000;
 /// The most of a pasted text its open chip shows; Copy copies all of it.
 const SHOWN_BYTES: usize = 64 * 1024;
+/// Completed previews kept for reopening chips, counting their decoded text.
+const RECENT_TEXT_BYTES: usize = 2 * 1024 * 1024;
+/// Also bounds empty previews and missing blobs in the recent reads.
+const RECENT_TEXTS: usize = 32;
+
 /// The channel's paths, for the attachment store.
 struct Store(ChannelPaths);
 
@@ -42,12 +47,46 @@ impl Global for Store {}
 /// Pasted texts read from the store, as shown, by blob.
 #[derive(Default)]
 struct Texts {
-    read: HashMap<BlobId, Pasted>,
+    read: HashMap<BlobId, gpui::WeakEntity<Pasted>>,
+    /// Recently finished reads, so reopening a chip can draw immediately.
+    recent: VecDeque<(gpui::Entity<Pasted>, usize)>,
     /// Counts reads finished.
     settled: u64,
 }
 
 impl Global for Texts {}
+
+impl Texts {
+    fn finished(&mut self, text: gpui::Entity<Pasted>, bytes: usize) {
+        self.settled += 1;
+        self.recent.push_back((text, bytes));
+        let mut total: usize = self.recent.iter().map(|(_, size)| size).sum();
+        while self.recent.len() > RECENT_TEXTS || total > RECENT_TEXT_BYTES {
+            total -= self.recent.pop_front().expect("over budget").1;
+        }
+    }
+}
+
+/// Kept by an open chip, including when find searches it off screen.
+pub(super) struct TextPreview {
+    pub blob: BlobId,
+    text: gpui::Entity<Pasted>,
+}
+
+impl TextPreview {
+    pub fn shown(&self, cx: &App) -> Pasted {
+        self.text.read(cx).clone()
+    }
+
+    pub fn for_chip(slot: &mut Option<Self>, blob: &BlobId, cx: &mut App) -> Pasted {
+        if let Some(preview) = slot
+            && preview.blob == *blob
+        {
+            return preview.shown(cx);
+        }
+        slot.insert(open_text(blob, cx)).shown(cx)
+    }
+}
 
 /// What an open chip shows of a pasted text.
 #[derive(Clone)]
@@ -295,34 +334,55 @@ pub fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {
 /// What an open chip shows of pasted text `blob`: up to [`SHOWN_BYTES`]
 /// of it, ending on a line where it can. The first ask starts reading it,
 /// and the windows draw again when it is read.
-pub fn shown_text(blob: &BlobId, cx: &mut App) -> Pasted {
-    if let Some(cached) = cx.try_global::<Texts>().and_then(|t| t.read.get(blob)) {
-        return cached.clone();
+pub(super) fn open_text(blob: &BlobId, cx: &mut App) -> TextPreview {
+    let preview = |text| TextPreview {
+        blob: blob.clone(),
+        text,
+    };
+    if let Some(text) = cx
+        .default_global::<Texts>()
+        .read
+        .get(blob)
+        .and_then(|w| w.upgrade())
+    {
+        return preview(text);
     }
     let Some(paths) = paths(cx) else {
-        return Pasted::Gone;
+        return preview(cx.new(|_| Pasted::Gone));
     };
+    let text = cx.new(|cx| {
+        let blob = blob.clone();
+        let id = cx.entity_id();
+        cx.on_release(move |_, cx| {
+            let read = &mut cx.default_global::<Texts>().read;
+            if read.get(&blob).is_some_and(|entry| entry.entity_id() == id) {
+                read.remove(&blob);
+            }
+        })
+        .detach();
+        Pasted::Loading
+    });
     cx.default_global::<Texts>()
         .read
-        .insert(blob.clone(), Pasted::Loading);
+        .insert(blob.clone(), text.downgrade());
     let path = chasm_core::attachments::path(&paths, blob.as_str());
     let read = cx.background_spawn(async move { read_shown(&path) });
-    let blob = blob.clone();
+    let opened = preview(text.clone());
     cx.spawn(async move |cx| {
         let pasted = read.await.map_or(Pasted::Gone, Pasted::Shown);
+        let bytes = pasted.shown().map_or(0, |shown| shown.text.len());
         cx.update(|cx| {
-            let texts = cx.default_global::<Texts>();
-            texts.read.insert(blob, pasted);
-            texts.settled += 1;
+            text.update(cx, |state, _| *state = pasted);
+            cx.default_global::<Texts>().finished(text, bytes);
             cx.refresh_windows();
         });
     })
     .detach();
-    Pasted::Loading
+    opened
 }
 
 /// How many pasted texts have finished reading, to tell when what
-/// [`shown_text`] gives may have changed.
+/// [`TextPreview::shown`] gives may have changed.
 pub(super) fn texts_settled(cx: &App) -> u64 {
     cx.try_global::<Texts>().map_or(0, |t| t.settled)
 }
@@ -779,6 +839,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn open_pastes_share_reads_and_outlive_the_recent_preview_budget(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        cx.update(|cx| init(paths.clone(), cx));
+        // Lossy conversion expands invalid bytes to three-byte replacement characters.
+        let mut bytes = vec![0xff; SHOWN_BYTES];
+        let mut chips = Vec::new();
+        for i in 0..=RECENT_TEXTS {
+            bytes[0] = i as u8;
+            let blob: BlobId = chasm_core::attachments::store(&paths, &bytes)
+                .unwrap()
+                .parse()
+                .unwrap();
+            chips.push(cx.update(|cx| {
+                let first = open_text(&blob, cx);
+                assert_eq!(open_text(&blob, cx).text, first.text);
+                first
+            }));
+        }
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let texts = cx.global::<Texts>();
+            assert_eq!(texts.settled as usize, chips.len());
+            assert!(texts.recent.len() < RECENT_TEXTS);
+            assert!(texts.recent.iter().map(|(_, size)| size).sum::<usize>() <= RECENT_TEXT_BYTES);
+            for chip in &chips {
+                assert_eq!(open_text(&chip.blob, cx).text, chip.text);
+                assert!(chip.shown(cx).shown().unwrap().text.len() > SHOWN_BYTES);
+            }
+        });
+        cx.update(|_| drop(chips));
+        cx.update(|cx| {
+            let texts = cx.global::<Texts>();
+            assert_eq!(texts.read.len(), texts.recent.len());
+            for i in 0..=RECENT_TEXTS {
+                let missing = format!("{i:064x}").parse().unwrap();
+                open_text(&missing, cx);
+            }
+        });
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(cx.global::<Texts>().read.len(), RECENT_TEXTS));
+    }
+
+    #[gpui::test]
     fn previews_are_read_off_the_main_thread(cx: &mut gpui::TestAppContext) {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
@@ -796,7 +902,7 @@ mod tests {
         cx.update(|cx| init(paths, cx));
 
         assert!(matches!(
-            cx.update(|cx| shown_text(&text, cx)),
+            cx.update(|cx| open_text(&text, cx).shown(cx)),
             Pasted::Loading
         ));
         assert!(
@@ -804,7 +910,7 @@ mod tests {
                 .is_none()
         );
         cx.run_until_parked();
-        let Pasted::Shown(shown) = cx.update(|cx| shown_text(&text, cx)) else {
+        let Pasted::Shown(shown) = cx.update(|cx| open_text(&text, cx).shown(cx)) else {
             panic!("the text wasn't read");
         };
         assert_eq!((shown.text.as_ref(), shown.cut), ("hello", false));
@@ -814,10 +920,10 @@ mod tests {
         );
 
         let gone: BlobId = "f".repeat(64).parse().unwrap();
-        cx.update(|cx| shown_text(&gone, cx));
+        cx.update(|cx| open_text(&gone, cx));
         cx.run_until_parked();
         assert!(matches!(
-            cx.update(|cx| shown_text(&gone, cx)),
+            cx.update(|cx| open_text(&gone, cx).shown(cx)),
             Pasted::Gone
         ));
     }
