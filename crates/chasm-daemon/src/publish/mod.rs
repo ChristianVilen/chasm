@@ -606,6 +606,7 @@ impl Inboxes {
             catalog: publisher.catalog.clone(),
             meta: publisher.meta.clone(),
             settings: shared.settings.clone(),
+            global: publisher.global.clone(),
         };
         let rx = self.global;
         thread::Builder::new()

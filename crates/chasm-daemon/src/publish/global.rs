@@ -182,6 +182,12 @@ pub enum GlobalMsg {
     CaughtUp(SessionId),
     /// A session couldn't be caught up: it is tried again later.
     CatchUpFailed(SessionId),
+    /// The poller read `harness`'s plan usage for the account of `profile`.
+    PlanUsage {
+        profile: String,
+        harness: Harness,
+        usage: chasm_model::PlanUsage,
+    },
     /// The daemon phase may have changed, or chasmd is gone.
     Phase,
     /// Answers once every message sent before it is handled.
@@ -259,6 +265,8 @@ pub struct Setup {
     pub catalog: Sender<super::catalog::Load>,
     pub meta: Arc<MetaInbox>,
     pub settings: Arc<crate::config::Settings>,
+    /// This actor's own inbox, for what its poller reports.
+    pub global: Sender<GlobalMsg>,
 }
 
 struct SessionEntry {
@@ -460,6 +468,10 @@ struct Actor {
     listed: HashMap<ProjectId, (ProjectKind, Option<String>)>,
     /// The sessions' attention edges, lapses and snooze wakes.
     attention: Attention,
+    /// Reads Claude's plan usage from Anthropic.
+    usage_poll: Sender<crate::claude_usage::Poll>,
+    /// The newest usage the poller read, by profile and harness.
+    polled: BTreeMap<(String, Harness), chasm_model::PlanUsage>,
 }
 
 /// The `Workspace` topic's state.
@@ -545,6 +557,7 @@ impl WorkspaceState {
 
 pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
     let settings = setup.settings.clone();
+    let global = setup.global.clone();
     let mut actor = Actor {
         setup,
         welcomed: HashMap::new(),
@@ -565,6 +578,8 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         generations: HashMap::new(),
         listed: HashMap::new(),
         attention: Attention::default(),
+        usage_poll: crate::claude_usage::spawn(global),
+        polled: BTreeMap::new(),
     };
     actor.index.phase = Some(actor.phase());
     actor.load();
@@ -658,7 +673,23 @@ impl Actor {
                     .is_some()
             });
         }
+        let retarget =
+            next.profile != self.published.profile || next.config != self.published.config;
         self.published = next;
+        if retarget {
+            self.point_usage_poll();
+        }
+    }
+
+    /// Has the poller read the usage of the active profile's Claude
+    /// account.
+    fn point_usage_poll(&self) {
+        let id = self.published.profile.clone();
+        let config = self.setup.settings.config();
+        if let Ok(profile) = crate::profile::Profile::resolve(&config, &id) {
+            let claude_dir = profile.claude_dir();
+            let _ = (self.usage_poll).send(crate::claude_usage::Poll::Profile { id, claude_dir });
+        }
     }
 
     fn phase(&self) -> DaemonPhase {
@@ -956,6 +987,9 @@ impl Actor {
                         let usage = entry.facts.plan_usage != facts.plan_usage;
                         entry.facts = facts;
                         if usage {
+                            // A turn reported: Claude's own figure has
+                            // likely moved too.
+                            let _ = self.usage_poll.send(crate::claude_usage::Poll::Now);
                             self.update_usage();
                         }
                     }
@@ -1019,6 +1053,14 @@ impl Actor {
             }
             GlobalMsg::Reload(root) => {
                 let _ = self.setup.catalog.send(super::catalog::Load::path(root));
+            }
+            GlobalMsg::PlanUsage {
+                profile,
+                harness,
+                usage,
+            } => {
+                self.polled.insert((profile, harness), usage);
+                self.update_usage();
             }
             GlobalMsg::Phase => {}
             GlobalMsg::CatchUp => self.catch_up(),
@@ -1806,17 +1848,23 @@ impl Actor {
         self.push(row.into_iter().collect());
     }
 
-    /// Takes each harness's newest plan usage report among its sessions'
-    /// facts, by when it was observed, and publishes the daemon row if
-    /// that changed.
+    /// Takes each harness's newest plan usage among what the active
+    /// profile's sessions reported and what the poller read for its
+    /// account, by when it was observed, and publishes the daemon row if
+    /// that changed. Another profile's account has its own usage.
     fn update_usage(&mut self) {
+        let active = &self.published.profile;
         let mut newest: BTreeMap<Harness, &chasm_model::PlanUsage> = BTreeMap::new();
-        for entry in self.sessions.values() {
-            if let Some(usage) = &entry.facts.plan_usage {
-                let slot = newest.entry(entry.harness).or_insert(usage);
-                if usage.at_ms > slot.at_ms {
-                    *slot = usage;
-                }
+        let reported = (self.sessions.values())
+            .filter(|entry| entry.profile == *active)
+            .filter_map(|entry| Some((entry.harness, entry.facts.plan_usage.as_ref()?)));
+        let polled = (self.polled.iter())
+            .filter(|((profile, _), _)| profile == active)
+            .map(|((_, harness), usage)| (*harness, usage));
+        for (harness, usage) in reported.chain(polled) {
+            let slot = newest.entry(harness).or_insert(usage);
+            if usage.at_ms > slot.at_ms {
+                *slot = usage;
             }
         }
         let usage: Vec<HarnessUsage> = (newest.into_iter())

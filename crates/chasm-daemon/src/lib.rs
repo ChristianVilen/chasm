@@ -30,6 +30,7 @@ pub(crate) mod carry;
 mod changes;
 pub(crate) mod checkpoints;
 pub mod claude_jsonl;
+pub mod claude_usage;
 mod cleanup;
 pub mod command;
 mod config;
