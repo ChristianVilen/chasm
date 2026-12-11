@@ -1122,8 +1122,8 @@ impl Shell {
     }
 
     /// Opens `path` in the editor, saying why if it can't: a terminal
-    /// editor opens in the requested worktree, the worktree at a bare path,
-    /// or the selected worktree when neither lookup finds a row.
+    /// editor opens in the requested worktree. A bare path uses its
+    /// worktree or falls back to the selected worktree.
     fn edit(
         &mut self,
         path: std::path::PathBuf,
@@ -1163,16 +1163,21 @@ impl Shell {
         worktree: Option<&WorktreeRef>,
         cx: &mut Context<Self>,
     ) {
-        let (at, cwd) = match worktree {
-            Some(w) => (self.model.worktree(w).map(|_| w.clone()), None),
+        let (worktree, cwd) = match worktree {
+            Some(w) => {
+                if self.model.worktree(w).is_none() {
+                    return self.hint("The requested worktree is no longer listed.", cx);
+                }
+                (w.clone(), None)
+            }
             None => {
                 let at = path.to_str().and_then(|p| self.model.worktree_at(p));
                 let cwd = at.as_ref().map(|w| w.path.clone());
-                (at, cwd)
+                let Some(worktree) = at.or_else(|| self.selected_worktree()) else {
+                    return self.hint("No worktree to open a terminal editor in.", cx);
+                };
+                (worktree, cwd)
             }
-        };
-        let Some(worktree) = at.or_else(|| self.selected_worktree()) else {
-            return self.hint("No worktree to open a terminal editor in.", cx);
         };
         let name = launch
             .program
@@ -1245,11 +1250,7 @@ mod tests {
                 path: "/selected".into(),
             };
             shell.worktree = Some(selected.clone());
-            let missing = WorktreeRef {
-                project: chasm_protocol::ProjectId("unlisted".into()),
-                path: path.into(),
-            };
-            for (requested, expected) in [(&target, &target), (&missing, &selected)] {
+            let edit = |shell: &mut Shell, path: &str, requested, cx: &mut Context<Shell>| {
                 shell.edit_in_terminal(
                     &open_in::Launch {
                         program: "vim".into(),
@@ -1257,23 +1258,55 @@ mod tests {
                     },
                     std::path::Path::new(path),
                     None,
-                    Some(requested),
+                    requested,
                     cx,
                 );
-                let actions = shell
+                shell
                     .ops
                     .ready(&chasm_client::WorkspaceView::default(), |_| {
                         crate::actions::draft::Readiness::Ready
-                    });
-                assert!(actions.iter().any(|(_, action)| matches!(
+                    })
+            };
+            let placed = |action: &Action, expected: &WorktreeRef| {
+                matches!(
                     action,
                     Action::Layout(LayoutAction::Place {
                         target: at,
                         resource: PlaceResource::Command { cwd: None, .. },
                         ..
                     }) if &at.worktree == expected
-                )));
-            }
+                )
+            };
+            assert!(
+                edit(shell, path, Some(&target), cx)
+                    .iter()
+                    .any(|(_, action)| placed(action, &target))
+            );
+
+            shell.model = std::rc::Rc::new(crate::sidebar::SidebarModel::build(&rows[..3]));
+            shell.worktree = Some(WorktreeRef {
+                project: chasm_protocol::ProjectId("first".into()),
+                path: path.into(),
+            });
+            let actions = edit(shell, path, Some(&target), cx);
+            assert!(
+                !actions.iter().any(|(_, action)| matches!(
+                    action,
+                    Action::Layout(LayoutAction::Place { .. })
+                )),
+                "{actions:?}"
+            );
+            assert_eq!(
+                shell.hint.as_ref().unwrap().0.as_ref(),
+                "The requested worktree is no longer listed."
+            );
+
+            shell.worktree = Some(selected.clone());
+            assert!(
+                edit(shell, "/unlisted/file", None, cx)
+                    .iter()
+                    .any(|(_, action)| placed(action, &selected))
+            );
         });
     }
 

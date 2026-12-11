@@ -170,9 +170,28 @@ pub(crate) fn conflicted(label: &str, into: &str, conflicts: &[String]) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefix::Cmd;
     use crate::shell::sidebar_view::tests::{index_events, mount, rows};
+    use crate::sidebar::model::tests::{project, worktree};
     use chasm_protocol::{FetchBody, FetchReq};
     use gpui::{TestAppContext, VisualTestContext};
+
+    fn shared_rows() -> Vec<Row> {
+        let mut rows = rows(2, 0);
+        let linked = rows
+            .iter_mut()
+            .find_map(|row| match row {
+                Row::Worktree(w) if w.path == "/w/1" => Some(w),
+                _ => None,
+            })
+            .unwrap();
+        linked.base = Some("develop".into());
+        rows.extend([
+            project("other", "A different project", "/w/1"),
+            worktree("other", "/w/1", Some("other-main"), true),
+        ]);
+        rows
+    }
 
     fn answer_inspection(
         hub: &Entity<SyncHub>,
@@ -213,21 +232,22 @@ mod tests {
         let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
         hub.update(cx, |hub, cx| {
             let handle = hub.handle(&Topic::Index {}).unwrap();
-            hub.apply_events(index_events(handle, true, 0, rows(2, 0)), cx);
+            hub.apply_events(index_events(handle, true, 0, shared_rows()), cx);
             hub.apply_events(workspace, cx);
             assert!(hub.state().can_act());
         });
-        shell.update(cx, |shell, cx| {
-            shell.pending_sheet = Some(PendingSheet::Remove {
-                worktree: WorktreeRef {
-                    project: ProjectId("p".into()),
-                    path: "/w/1".into(),
-                },
-                merge: true,
+        let target = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/1".into(),
+        };
+        cx.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.worktree = Some(target.clone());
+                shell.run(Cmd::MergeAndRemoveWorktree, window, cx);
             });
-            cx.notify();
         });
         cx.run_until_parked();
+        assert_removal_sheet(&shell, &hub, &target, "branch-001", Some("develop"), cx);
         answer_inspection(&hub, "before", &[], cx);
         cx.simulate_keystrokes("enter");
         let id = hub.read_with(cx, |hub, _| {
@@ -237,9 +257,11 @@ mod tests {
                     matches!(
                         a,
                         Action::MergeWorktree {
+                            worktree,
+                            into: None,
                             no_verify: false,
                             ..
-                        }
+                        } if worktree == &target
                     )
                     .then_some(*id)
                 })
@@ -270,6 +292,160 @@ mod tests {
             created: None,
             draft_rev: None,
         }
+    }
+
+    fn assert_removal_sheet(
+        shell: &Entity<Shell>,
+        hub: &Entity<SyncHub>,
+        target: &WorktreeRef,
+        name: &str,
+        base: Option<&str>,
+        cx: &mut VisualTestContext,
+    ) {
+        shell.read_with(cx, |s, cx| {
+            let sheet = s
+                .sheet
+                .as_ref()
+                .unwrap()
+                .0
+                .clone()
+                .downcast::<RemoveWorktree>()
+                .ok()
+                .unwrap();
+            assert_eq!(sheet.read(cx).review_labels(), (name, base));
+        });
+        hub.read_with(cx, |h, _| {
+            assert!(matches!(
+                h.asked().iter().rev().find(|(_, request)| matches!(request, FetchReq::InspectWorktree { .. })),
+                Some((_, FetchReq::InspectWorktree { worktree })) if worktree == target
+            ));
+        });
+    }
+
+    #[gpui::test]
+    fn worktree_commands_keep_the_selected_project_at_a_shared_path(cx: &mut TestAppContext) {
+        cx.update(crate::remove_worktree::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |h, cx| {
+            let index = h.handle(&Topic::Index {}).unwrap();
+            h.apply_events(index_events(index, true, 0, shared_rows()), cx);
+            h.apply_events(workspace, cx);
+        });
+
+        for (project, blocked) in [
+            ("p", None),
+            (
+                "missing",
+                Some("The selected worktree is no longer listed."),
+            ),
+        ] {
+            let target = WorktreeRef {
+                project: ProjectId(project.into()),
+                path: "/w/1".into(),
+            };
+            shell.update(cx, |s, _| {
+                s.worktree = Some(target.clone());
+                assert_eq!(s.rebase_blocked(), blocked);
+                assert_eq!(s.merge_blocked(), blocked);
+            });
+            for cmd in [Cmd::RebaseWorktree, Cmd::MergeWorktree] {
+                let before = hub.read_with(cx, |h, _| h.acted().len());
+                cx.update(|window, cx| shell.update(cx, |s, cx| s.run(cmd, window, cx)));
+                if let Some(why) = blocked {
+                    assert_eq!(hub.read_with(cx, |h, _| h.acted().len()), before);
+                    shell.read_with(cx, |s, _| {
+                        assert_eq!(s.hint.as_ref().unwrap().0.as_ref(), why)
+                    });
+                    continue;
+                }
+                let id = hub.read_with(cx, |h, _| {
+                    let (id, action) = h.acted().last().unwrap();
+                    match (cmd, action) {
+                        (
+                            Cmd::RebaseWorktree,
+                            Action::RebaseWorktree {
+                                worktree,
+                                onto: None,
+                                ..
+                            },
+                        )
+                        | (
+                            Cmd::MergeWorktree,
+                            Action::MergeWorktree {
+                                worktree,
+                                into: None,
+                                ..
+                            },
+                        ) => assert_eq!(worktree, &target),
+                        _ => panic!("unexpected action: {action:?}"),
+                    }
+                    *id
+                });
+                ack(
+                    &hub,
+                    id,
+                    ActResult::Rejected {
+                        reason: Rejection::Unsupported {},
+                    },
+                    cx,
+                );
+                let verb = if cmd == Cmd::RebaseWorktree {
+                    "rebase"
+                } else {
+                    "merge"
+                };
+                assert!(shell.read_with(cx, |s, _| {
+                    s.notice
+                        .clone()
+                        .unwrap()
+                        .into_text()
+                        .starts_with(&format!("Couldn't {verb} branch-001:"))
+                }));
+            }
+            if let Some(why) = blocked {
+                let before = hub.read_with(cx, |h, _| h.asked().len());
+                for cmd in [Cmd::RemoveWorktree, Cmd::MergeAndRemoveWorktree] {
+                    cx.update(|window, cx| shell.update(cx, |s, cx| s.run(cmd, window, cx)));
+                    cx.run_until_parked();
+                    shell.read_with(cx, |s, _| {
+                        assert!(!s.modal_open());
+                        assert_eq!(s.hint.as_ref().unwrap().0.as_ref(), why);
+                    });
+                    assert_eq!(hub.read_with(cx, |h, _| h.asked().len()), before);
+                }
+            } else {
+                cx.update(|window, cx| {
+                    shell.update(cx, |s, cx| s.run(Cmd::RemoveWorktree, window, cx))
+                });
+                cx.run_until_parked();
+                assert_removal_sheet(&shell, &hub, &target, "branch-001", None, cx);
+                answer_inspection(&hub, "direct", &[], cx);
+                cx.simulate_keystrokes("enter");
+                let removal = hub.read_with(cx, |h, _| {
+                    let (id, action) = h.acted().last().unwrap();
+                    assert!(
+                        matches!(action, Action::RemoveWorktree { worktree, token, .. }
+                        if worktree == &target && token == "direct")
+                    );
+                    *id
+                });
+                ack(&hub, removal, done(), cx);
+            }
+        }
+
+        let missing = shell.read_with(cx, |s, _| s.selected_worktree().unwrap());
+        // The target can disappear after the menu has queued the sheet.
+        shell.update(cx, |s, cx| {
+            s.pending_sheet = Some(PendingSheet::Remove {
+                worktree: missing.clone(),
+                merge: true,
+            });
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_removal_sheet(&shell, &hub, &missing, "1", Some("its base"), cx);
     }
 
     fn open_details(cx: &mut VisualTestContext) {
@@ -419,10 +595,15 @@ mod tests {
                 .iter()
                 .find_map(|(id, a)| match a {
                     Action::RemoveWorktree {
+                        worktree,
                         token,
                         delete_branch: true,
                         ..
-                    } if token == "after" => Some(*id),
+                    } if token == "after" => {
+                        assert_eq!(worktree.project, ProjectId("p".into()));
+                        assert_eq!(worktree.path, "/w/1");
+                        Some(*id)
+                    }
                     _ => None,
                 })
                 .expect("remove with the fresh inspection")

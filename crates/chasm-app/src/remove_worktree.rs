@@ -188,6 +188,11 @@ impl Focusable for RemoveWorktree {
 }
 
 impl RemoveWorktree {
+    #[cfg(test)]
+    pub(crate) fn review_labels(&self) -> (&str, Option<&str>) {
+        (&self.name, self.merging())
+    }
+
     /// The worktree it reviews.
     pub fn worktree(&self) -> &WorktreeRef {
         &self.worktree
