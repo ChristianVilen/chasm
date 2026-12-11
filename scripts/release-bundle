@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Sourced by package and install. Sets name and id using the caller's root.
+# shellcheck disable=SC2034,SC2154
+
+release_bundle() {
+  local channel=$1
+  [[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || die "invalid channel: $channel"
+  if [[ "$channel" == stable ]]; then
+    name=Chasm
+    id=fi.zendit.chasm
+  else
+    name="Chasm ($channel)"
+    id="$("$root/scripts/bundle-id" fi.zendit.chasm "$channel")"
+  fi
+}

@@ -59,7 +59,9 @@ while (($#)); do
   esac
   shift
 done
-[[ "$channel" =~ ^[a-z0-9][a-z0-9_-]{0,47}$ ]] || die "invalid channel: $channel"
+# shellcheck source=scripts/release-bundle
+source "$root/scripts/release-bundle"
+release_bundle "$channel"
 
 # mbx links target into its cache, and its collection can remove the
 # directory behind the link, after which cargo fails with "failed to create
@@ -108,14 +110,6 @@ else
 fi
 
 version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
-if [[ "$channel" == stable ]]; then
-  name=chasm
-  id=fi.zendit.chasm
-else
-  name="Chasm ($channel)"
-  id="$("$root/scripts/bundle-id" fi.zendit.chasm "$channel")"
-fi
-
 "$root/scripts/assemble-bundle" --out "$out/$name.app" --id "$id" --name "$name" \
   --channel "$channel" --version "$version" --build "$CHASM_BUILD_SEQ" ${assemble[@]+"${assemble[@]}"} \
   "${files[@]}"
