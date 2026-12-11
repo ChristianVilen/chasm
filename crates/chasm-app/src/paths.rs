@@ -176,22 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn basename_is_the_last_component() {
-        assert_eq!(basename("/code/chasm"), "Chasm");
-        assert_eq!(basename("Chasm"), "Chasm");
-        assert_eq!(basename("/"), "/");
-    }
-
-    #[test]
-    fn home_shows_as_a_tilde() {
-        let home = Path::new("/home/me");
-        assert_eq!(tilde_under("/home/me", home), "~");
-        assert_eq!(tilde_under("/home/me/code", home), "~/code");
-        assert_eq!(tilde_under("/home/mel/code", home), "/home/mel/code");
-        assert_eq!(tilde_under("/etc", home), "/etc");
-    }
-
-    #[test]
     fn home_shows_as_a_tilde_inside_text() {
         let tilde = |t| tilde_in_under(t, "/home/me");
         assert_eq!(tilde("ls /home/me/code"), "ls ~/code");

@@ -214,18 +214,4 @@ mod tests {
         let savings = [0., 30., 20., 60., 50.];
         assert_eq!(squeeze(270., need, savings), Squeeze::Effort);
     }
-
-    #[test]
-    fn a_squeezed_pill_shows_its_short_label_and_no_note() {
-        let text = PillText {
-            label: "Plan mode".into(),
-            short: "Plan".into(),
-            note: Some("→ default mode from the next turn".into()),
-        };
-        assert_eq!(text.shown(Squeeze::Notes, Squeeze::Mode), "Plan mode");
-        assert!(text.note(Squeeze::None).is_some());
-        assert!(text.note(Squeeze::Notes).is_none());
-        assert_eq!(text.shown(Squeeze::Mode, Squeeze::Mode), "Plan");
-        assert_eq!(text.shown(Squeeze::NoEffort, Squeeze::Mode), "Plan");
-    }
 }

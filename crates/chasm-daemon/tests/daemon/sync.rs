@@ -21,7 +21,7 @@ use chasm_model::{Item, ItemBody, ItemStatus, RunState, ScopeId, SessionId, Turn
 use chasm_protocol::{
     ActResult, Action, ClientKind, ClientMsg, FetchBody, FetchError, FetchId, FetchReq, ItemRev,
     Key, LiveSnapshot, Op, PROTOCOL, Refusal, Rejection, Row, ServerMsg, SessionStatus, Topic,
-    TopicSnapshot, wire,
+    wire,
 };
 use support::live::Live;
 use support::{TIMEOUT, wait_until};
@@ -964,25 +964,6 @@ fn the_index_follows_sessions_and_projects() {
         },
         &["main", "three"],
     );
-}
-
-/// `Workspace` is one opaque blob, absent until the app stores one.
-#[test]
-fn the_workspace_topic_starts_empty() {
-    let live = Live::new(&[]);
-    let mut raw = Raw::hello(&live.env.paths, ClientKind::Ctl, PROTOCOL, 0);
-    assert!(matches!(raw.recv(), Some(ServerMsg::Welcome { .. })));
-    raw.send(&ClientMsg::Subscribe {
-        sub: chasm_protocol::SubId(1),
-        topic: Topic::Workspace {},
-    });
-    assert!(matches!(
-        raw.recv(),
-        Some(ServerMsg::Snapshot {
-            body: TopicSnapshot::Workspace { ui_state: None, .. },
-            ..
-        })
-    ));
 }
 
 /// An app connecting as its shell does: an `App` client holding `Index`

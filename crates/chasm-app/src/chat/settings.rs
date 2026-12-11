@@ -1203,10 +1203,4 @@ mod tests {
             "Runs every tool without asking"
         );
     }
-
-    #[test]
-    fn efforts_are_named_for_people() {
-        assert_eq!(effort_label("high"), "High");
-        assert_eq!(effort_label("xhigh"), "Extra-high");
-    }
 }

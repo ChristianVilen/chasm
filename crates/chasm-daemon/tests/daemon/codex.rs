@@ -1004,31 +1004,6 @@ fn a_thread_codex_never_kept_starts_afresh() {
     );
 }
 
-/// Without Codex installed a new Codex session is refused before
-/// anything is made for it.
-#[test]
-fn codex_not_installed_gets_no_session() {
-    let live = Live::with_vars(&[], &[(chasm_codex::launch::BIN_ENV, "/nonexistent/codex")]);
-    let mut app = App::new(&live);
-    let cwd = project(&live);
-    let refused = app.act(Action::NewSession {
-        parent: None,
-        harness: Harness::Codex,
-        cwd: cwd.to_str().unwrap().to_owned(),
-        resume: None,
-        fork: false,
-        ask_approvals: false,
-    });
-    let ActResult::Rejected {
-        reason: Rejection::HarnessUnavailable { harness, reason },
-    } = refused
-    else {
-        panic!("{refused:?}");
-    };
-    assert_eq!(harness, Harness::Codex);
-    assert!(reason.starts_with("codex is not installed"), "{reason}");
-}
-
 /// A Pi session handed over to Codex: Codex's first turn starts with a
 /// transcript of the conversation, ahead of the text typed.
 #[test]

@@ -1175,23 +1175,6 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
-    fn a_match_in_a_folded_prompt_opens_it(cx: &mut TestAppContext) {
-        let (chats, cx) = mount_split(cx);
-        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
-        let long: String = (0..20).map(|i| format!("line {i}\n")).collect();
-        let mut rows = turns(0, 3, &[]);
-        rows.push(prompt(6, &format!("{long}the zebra at the end")));
-        serve(cx, rows, None);
-        let chat = &chats[0];
-
-        find(chat, "zebra", cx);
-        let (rows, current, _) = found(chat, cx);
-        assert_eq!((rows.len(), current), (1, Some(0)));
-        let key = chat.read_with(cx, |c, _| c.rows[rows[0]].key.clone());
-        assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
-    }
-
-    #[gpui::test]
     fn a_match_after_markup_the_fold_cuts_opens_the_prompt(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);

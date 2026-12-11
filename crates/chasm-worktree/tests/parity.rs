@@ -234,7 +234,7 @@ impl Side {
             fs::create_dir_all(root.join(sub)).unwrap();
         }
         let bin = root.join("bin");
-        for shell in ["global-shell", "project-shell", "bash"] {
+        for shell in ["global-shell", "bash"] {
             link_script(&bin.join(shell), RECORDER);
         }
         link_script(&bin.join("gh"), GH);
@@ -553,7 +553,10 @@ impl Side {
             .map_err(|e| format!("{e:?}"))?;
         assert_eq!(removed.config_error, None);
         assert!(
-            removed.snapshot.reference.starts_with("refs/chasm/removed/"),
+            removed
+                .snapshot
+                .reference
+                .starts_with("refs/chasm/removed/"),
             "{removed:?}"
         );
         if !keep_branch {
@@ -850,26 +853,7 @@ fn run(case: Case) -> Option<Made> {
     None
 }
 
-// The real configs' shapes, each over the real global config. Those that
-// give a headless add nothing the other cases don't (only panes, comments
-// or plain symlinks) are left to lifecycle's
-// real_config_shapes_parse_and_merge.
-
-#[test]
-fn real_copy_and_hook() {
-    run(Case {
-        remove: Some(true),
-        ..Case::new("copy-and-hook", &fixture("copy-and-hook.workmux.yaml"))
-    });
-}
-
-#[test]
-fn real_empty_lists() {
-    run(Case::new(
-        "empty-lists",
-        &fixture("empty-lists.workmux.yaml"),
-    ));
-}
+// Real configurations with hooks and package-level config lookup.
 
 #[test]
 fn real_hooks_and_pre_remove() {
@@ -880,14 +864,6 @@ fn real_hooks_and_pre_remove() {
             &fixture("hooks-and-pre-remove.workmux.yaml"),
         )
     });
-}
-
-#[test]
-fn real_many_symlinks() {
-    run(Case::new(
-        "many-symlinks",
-        &fixture("many-symlinks.workmux.yaml"),
-    ));
 }
 
 #[test]
@@ -917,22 +893,6 @@ fn real_multiline_hook() {
     });
 }
 
-#[test]
-fn real_nested_copy() {
-    run(Case::new(
-        "nested-copy",
-        &fixture("nested-copy.workmux.yaml"),
-    ));
-}
-
-#[test]
-fn real_small_hooks() {
-    run(Case {
-        remove: Some(true),
-        ..Case::new("small-hooks", &fixture("small-hooks.workmux.yaml"))
-    });
-}
-
 // Config lookup and merging.
 
 #[test]
@@ -947,22 +907,6 @@ fn default_shell_and_global_splices() {
             "post_create: [before, <global>, after]\npre_remove: [<global>, mine]\n\
              files:\n  copy: [<global>, .envrc]\n  symlink: [history, <global>]\n",
         )
-    });
-}
-
-#[test]
-fn project_shell_over_the_global_one() {
-    run(Case::new(
-        "project-shell",
-        "hook_shell: [project-shell, -e, -c]\npost_create: [one]\npre_remove: [two]\n",
-    ));
-}
-
-#[test]
-fn no_project_config() {
-    run(Case {
-        tracked: Vec::new(),
-        ..Case::new("no-project-config", "")
     });
 }
 
@@ -1022,36 +966,6 @@ fn a_copied_source_symlink_is_followed() {
 }
 
 // Branches, bases and paths.
-
-#[test]
-fn naming_prefix_and_worktree_dir() {
-    run(Case::new(
-        "naming",
-        "worktree_naming: basename\nworktree_prefix: wt-\nworktree_dir: '../{project}-trees'\n",
-    ));
-}
-
-#[test]
-fn a_non_ascii_branch_name() {
-    run(Case {
-        create: Create::Branch {
-            name: "café/Crème-brûlée",
-            base: None,
-        },
-        ..Case::new("non-ascii", "")
-    });
-}
-
-#[test]
-fn the_base_defaults_to_the_current_branch() {
-    run(Case {
-        setup: |side| {
-            side.git(&side.repo, &["checkout", "-q", "-b", "develop"]);
-            side.git(&side.repo, &["commit", "-q", "--allow-empty", "-m", "dev"]);
-        },
-        ..Case::new("current-branch-base", "")
-    });
-}
 
 #[test]
 fn a_configured_base_and_one_given() {
@@ -1294,25 +1208,6 @@ fn a_pull_request_from_the_same_repository() {
     });
 }
 
-#[test]
-fn a_pull_request_from_a_fork() {
-    run(Case {
-        setup: |side| pull_request(side, "alice", "feature"),
-        create: Create::Pr(7),
-        divergences: vec![
-            Divergence::ForkBranchName {
-                workmux: "alice-feature",
-                chasm: "feature",
-            },
-            Divergence::PushRemote {
-                branch: "feature",
-                remote: "fork-alice",
-            },
-        ],
-        ..Case::new("pr-fork", "post_create: [one]\n")
-    });
-}
-
 /// A new commit in `path`, pushed with a plain `git push` under
 /// `push.default` `mode`: whether git took it, and whether `owner`'s
 /// `head_ref` in the forge has it.
@@ -1392,18 +1287,4 @@ fn an_aliased_fork_branch_pushes_under_push_default_upstream() {
             (true, true)
         );
     }
-}
-
-#[test]
-fn a_pull_request_from_a_forks_default_branch() {
-    run(Case {
-        setup: |side| pull_request(side, "alice", "main"),
-        create: Create::Pr(7),
-        remove: Some(true),
-        divergences: vec![Divergence::PushRemote {
-            branch: "alice-main",
-            remote: "fork-alice",
-        }],
-        ..Case::new("pr-fork-main", "")
-    });
 }

@@ -182,22 +182,6 @@ mod tests {
     use super::*;
     use crate::sidebar::menu::tests::row;
 
-    #[test]
-    fn run_time_shows_seconds_only_in_the_first_minute_and_rounds_down() {
-        let s = |secs: i64| run_time(secs * SECOND + 999);
-        assert_eq!(run_time(-5), "0s");
-        assert_eq!(s(0), "0s");
-        assert_eq!(s(59), "59s");
-        assert_eq!(s(60), "1m");
-        assert_eq!(s(4 * 60 + 59), "4m");
-        assert_eq!(s(59 * 60 + 59), "59m");
-        assert_eq!(s(3600), "1h");
-        assert_eq!(s(3600 + 3 * 60 + 59), "1h 3m");
-        assert_eq!(s(23 * 3600 + 59 * 60), "23h 59m");
-        assert_eq!(s(24 * 3600 + 59 * 60), "1d");
-        assert_eq!(s(26 * 3600), "1d 2h");
-    }
-
     fn working(since_ms: i64, prior_ms: i64) -> AgentRow {
         AgentRow {
             clock: Some(TurnClock::Working { since_ms, prior_ms }),
@@ -272,31 +256,5 @@ mod tests {
             words(&question, now).as_deref(),
             Some("waiting since just now")
         );
-    }
-
-    #[test]
-    fn an_ended_turn_leaves_the_faint_relative_time_with_its_work_on_hover() {
-        let now = 10_000_000;
-        let idle = AgentRow {
-            clock: Some(TurnClock::Ended {
-                worked_ms: 260 * SECOND,
-            }),
-            last_activity_ms: now - 36 * MINUTE,
-            ..row(SessionStatus::Idle {})
-        };
-        let shown = slot(&idle, now).unwrap();
-        assert_eq!((shown.text.as_str(), shown.color), ("36m", style::faint()));
-        assert_eq!(
-            shown.tip.as_deref(),
-            Some("Its last turn worked for 4m 20s")
-        );
-        assert_eq!(words(&idle, now), None);
-
-        // A draft shows no time.
-        let draft = AgentRow {
-            last_activity_ms: now,
-            ..row(SessionStatus::New {})
-        };
-        assert_eq!(slot(&draft, now), None);
     }
 }

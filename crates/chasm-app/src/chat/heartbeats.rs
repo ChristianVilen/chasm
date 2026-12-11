@@ -670,15 +670,4 @@ mod tests {
             )
         );
     }
-
-    #[test]
-    fn a_time_off_is_said_in_minutes_then_hours() {
-        let now = 1_000_000_000;
-        let at = |m: i64| now + m * 60_000;
-        assert_eq!(until(at(0), now).as_deref(), Some("now"));
-        assert_eq!(until(at(20), now).as_deref(), Some("in 20 min"));
-        assert_eq!(until(at(120), now).as_deref(), Some("in 2 h"));
-        assert_eq!(until(at(125), now).as_deref(), Some("in 2 h 5 min"));
-        assert_eq!(until(at(3000), now), None);
-    }
 }

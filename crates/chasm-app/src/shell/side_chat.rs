@@ -447,10 +447,8 @@ mod tests {
     fn btw_and_side_start_a_side_chat_and_a_refusal_puts_the_draft_back(cx: &mut TestAppContext) {
         let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 1);
         let parent = id(PARENT);
-        let mounted = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.is_some());
-        assert!(mounted, "the parent's chat shows");
+        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
         cx.update(|window, cx| {
-            let chat = shell.read(cx).slots[&id(1)].chat.clone().unwrap();
             let focus = chat.read(cx).composer_focus(cx).expect("an active chat");
             window.focus(&focus, cx);
         });
@@ -459,6 +457,9 @@ mod tests {
             cx.simulate_keystrokes("enter");
             cx.run_until_parked();
             assert_eq!(draft(cx, parent), "", "the draft clears as it is asked");
+            chat.read_with(cx, |chat, cx| {
+                assert!(chat.composer_editor().read(cx).text().is_empty())
+            });
             let start = |a: &Action| matches!(a, Action::StartSideChat { .. });
             last_acted(cx, start).expect("a side chat asked for")
         };
@@ -614,8 +615,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_idle_side_chat_shows_no_dot(cx: &mut TestAppContext) {
-        let (_, cx) = shown(cx, SessionStatus::Idle {}, true, 2);
+    fn reopen_shows_the_side_chat_closed_last_until_it_is_settled(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 2);
         let open: SessionId = id(OPEN);
         assert!(
             cx.debug_bounds(sel(format!("side-chat-header-{open}")))
@@ -625,12 +626,6 @@ mod tests {
             cx.debug_bounds(sel(format!("side-chat-dot-{open}")))
                 .is_none()
         );
-    }
-
-    #[gpui::test]
-    fn reopen_shows_the_side_chat_closed_last_until_it_is_settled(cx: &mut TestAppContext) {
-        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 2);
-        let open: SessionId = id(OPEN);
         let reopening = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
             shell.read_with(cx, |shell, cx| shell.side_chat_to_reopen(cx))
         };

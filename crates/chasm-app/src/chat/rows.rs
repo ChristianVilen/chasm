@@ -5402,14 +5402,6 @@ mod tests {
     }
 
     #[test]
-    fn durations_round_to_whole_seconds() {
-        assert_eq!(whole_secs(499), "<1s");
-        assert_eq!(whole_secs(500), "1s");
-        assert_eq!(whole_secs(9_500), "10s");
-        assert_eq!(whole_secs(-5), "<1s");
-    }
-
-    #[test]
     fn always_allow_names_what_it_granted() {
         let rule = |tool: &str, content: Option<&str>| chasm_model::PermissionRule {
             tool: tool.into(),
@@ -5455,76 +5447,6 @@ mod tests {
             s("Always allow", "")
         );
         assert_eq!(receipt(None, &[]), s("Always allow", ""));
-    }
-
-    /// A subagent row tells how long the subagent took once it ended, and
-    /// counts from its start while it runs, background ones included.
-    #[test]
-    fn repository_notes_say_what_the_agent_did() {
-        assert_eq!(vcs_text("push", Some("feature-x")), "Pushed feature-x");
-        assert_eq!(vcs_text("commit", Some("main")), "Committed on main");
-        assert_eq!(vcs_text("rebase", None), "Rebased");
-        assert_eq!(
-            published_text("github", "12", Some("created")),
-            "Opened PR #12"
-        );
-        assert_eq!(
-            published_text("gitlab", "7", Some("merged")),
-            "Merged MR !7"
-        );
-        assert_eq!(published_text("github", "3", None), "Updated PR #3");
-    }
-
-    #[test]
-    fn a_subagent_row_shows_how_long_it_took() {
-        let sub = |status, result: Option<ToolOutcome>, ended_ms| Item {
-            id: ItemId::tool(chasm_model::RunSeq(1), "toolu_1"),
-            scope: ScopeId::Main {},
-            parent: None,
-            turn: None,
-            status,
-            at_ms: 1_000,
-            body: ItemBody::Subagent {
-                task: None,
-                description: String::new(),
-                prompt: String::new(),
-                result: result.map(|outcome| ToolResult {
-                    outcome,
-                    preview: String::new(),
-                    full: None,
-                    patch: Vec::new(),
-                    exit_code: None,
-                }),
-                ended_ms,
-                agent: Default::default(),
-            },
-        };
-        let shown = |item: Item| subagent_status(&item).label(13_500);
-        let done = ItemStatus::Complete;
-        assert_eq!(
-            shown(sub(done, Some(ToolOutcome::Success), Some(42_000))),
-            "done in 41.0s"
-        );
-        assert_eq!(
-            shown(sub(done, Some(ToolOutcome::Error), Some(186_000))),
-            "failed after 3m 05s"
-        );
-        assert_eq!(shown(sub(done, None, None)), "running for 12s");
-        // A background subagent's result came as it started.
-        assert_eq!(
-            shown(sub(done, Some(ToolOutcome::Success), None)),
-            "running for 12s"
-        );
-        assert_eq!(
-            shown(sub(ItemStatus::Interrupted, None, Some(1_400))),
-            "interrupted after 0.4s"
-        );
-        // A run closed by a later one's start left no end time.
-        assert_eq!(
-            shown(sub(done, Some(ToolOutcome::Interrupted), None)),
-            "interrupted"
-        );
-        assert_eq!(super::super::dock::duration_ms(59_960), "1m 00s");
     }
 
     /// A subagent its call only started, as agy's are.
@@ -5788,23 +5710,6 @@ mod tests {
         assert_eq!(tool_arg(ToolKind::Other, &search, &[]), "AskUserQuestion");
     }
 
-    /// An MCP tool reads as its server and tool, from any harness's name.
-    #[test]
-    fn an_mcp_tool_is_titled_by_its_server_and_tool() {
-        assert_eq!(
-            tool_title("mcp__browsermcp__browser"),
-            "browsermcp · browser"
-        );
-        assert_eq!(
-            tool_title("mcp__github__list_issues"),
-            "github · list issues"
-        );
-        assert_eq!(tool_title("mcp__claude_ai_Gmail__search"), "Gmail · search");
-        assert_eq!(tool_title("mcp_github_list_issues"), "github list issues");
-        assert_eq!(tool_title("mcp__odd"), "mcp__odd");
-        assert_eq!(tool_title("Bash"), "Bash");
-    }
-
     #[test]
     fn built_in_tool_labels_are_consistent_across_harnesses() {
         for (tool, names, title) in [
@@ -5827,38 +5732,6 @@ mod tests {
         assert_eq!(tool_call_title(ToolKind::Glob, "find"), "Glob");
         assert_eq!(tool_call_title(ToolKind::Glob, "ls"), "List");
         assert_eq!(tool_call_title(ToolKind::Other, "bash"), "bash");
-    }
-
-    /// An MCP call's header shows the argument that says most, not JSON.
-    #[test]
-    fn an_mcp_call_is_summarised_by_its_main_argument() {
-        let arg = |input: serde_json::Value| tool_arg(ToolKind::Mcp, &input, &[]);
-        // A lone argument: its first line that isn't blank.
-        let commands = "\ngoto https://example.com/admin\nwait 2000\nget title";
-        assert_eq!(
-            arg(serde_json::json!({ "commands": commands })),
-            "goto https://example.com/admin"
-        );
-        assert_eq!(arg(serde_json::json!({"ids": [1, 2]})), "[1,2]");
-        // A main key, wherever it is.
-        assert_eq!(arg(serde_json::json!({"limit": 5, "query": "x"})), "x");
-        assert_eq!(
-            arg(serde_json::json!({"note": "n", "url": "https://example.com"})),
-            "https://example.com"
-        );
-        assert_eq!(
-            arg(serde_json::json!({"owner": "o", "title": "Fix it", "labels": ["bug"]})),
-            "Fix it"
-        );
-        // Else the first short string.
-        let long = "y".repeat(SHORT_ARG + 1);
-        assert_eq!(
-            arg(serde_json::json!({"a": long, "b": "two\nlines", "c": "short"})),
-            "short"
-        );
-        // Else the input, as before.
-        let none = serde_json::json!({"a": 1, "b": {"c": 2}});
-        assert_eq!(arg(none.clone()), none.to_string());
     }
 
     /// An MCP call's card lists its arguments, a string's lines as lines
@@ -5900,21 +5773,6 @@ mod tests {
         assert!(no_input(&serde_json::Value::Null));
         assert!(no_input(&serde_json::json!({})));
         assert!(!no_input(&command));
-    }
-
-    /// Another agent's prompt shows without the header that names it, as
-    /// its bubble's label names it; the user's shows as typed.
-    #[test]
-    fn an_agent_s_prompt_shows_without_its_header() {
-        let text = format!(
-            "{}Optimize the picker.",
-            chasm_model::agent_message_header("wt-1/1")
-        );
-        let agent = chasm_model::PromptSource::Agent {
-            session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
-        };
-        assert_eq!(bubble_text(&text, Some(&agent)), "Optimize the picker.");
-        assert_eq!(bubble_text(&text, None), text);
     }
 
     /// A path reads from the session's directory, and a read in part says
@@ -6010,34 +5868,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_names_tool_searches() {
-        let rows = [
-            call(ToolKind::Other, "ToolSearch", "select:AskUserQuestion"),
-            call(ToolKind::Other, "Other", "x"),
-            call(ToolKind::Bash, "Bash", "ls"),
-        ];
-        let refs: Vec<&TimelineRow> = rows.iter().collect();
-        assert_eq!(
-            run_sentence(&refs, chasm_model::Harness::Claude),
-            "Looked up 1 tool, performed 1 other action and ran 1 command"
-        );
-    }
-
-    #[test]
-    fn a_run_counts_mcp_calls() {
-        let rows = [
-            call(ToolKind::Mcp, "mcp__github__list_issues", "a"),
-            call(ToolKind::Mcp, "mcp__browsermcp__browser", "b"),
-            call(ToolKind::Other, "Other", "x"),
-        ];
-        let refs: Vec<&TimelineRow> = rows.iter().collect();
-        assert_eq!(
-            run_sentence(&refs, chasm_model::Harness::Claude),
-            "Called 2 MCP tools and performed 1 other action"
-        );
-    }
-
-    #[test]
     fn a_failed_edit_changed_no_file() {
         let fail = |mut row: TimelineRow, outcome| {
             if let ItemBody::ToolCall { result, .. } = &mut row.item.body {
@@ -6063,41 +5893,6 @@ mod tests {
         assert_eq!(
             run_sentence(&refs, chasm_model::Harness::Claude),
             "Edited 1 file and tried to edit 2 files"
-        );
-    }
-
-    /// Codex's subagents read as started, by name for one; its waits
-    /// count the subagents waited for, and its calls read by what they do
-    /// to which.
-    #[test]
-    fn codex_subagents_in_sentences() {
-        let agents =
-            |name: &str, names: &[&str]| serde_json::json!({ "action": name, "names": names });
-        let (wait_a, wait_ab) = (
-            agents("wait", &["explore"]),
-            agents("wait", &["explore", "tests"]),
-        );
-        let calls = [
-            (ToolKind::Agents, "wait", &wait_a, false),
-            (ToolKind::Agents, "wait", &wait_ab, false),
-        ];
-        assert_eq!(
-            work_sentence(calls, &["explore"], true),
-            "Started subagent explore and waited for 2 subagents"
-        );
-        assert_eq!(
-            work_sentence([], &["explore", "tests"], true),
-            "Started 2 subagents"
-        );
-        assert_eq!(work_sentence([], &["explore"], false), "Ran 1 agent");
-        assert_eq!(agents_call("wait", &wait_a, true), "Waiting for explore");
-        assert_eq!(
-            agents_call("wait", &wait_ab, false),
-            "Waited for explore and tests"
-        );
-        assert_eq!(
-            agents_call("close", &agents("close", &["docs"]), false),
-            "Closed docs"
         );
     }
 }

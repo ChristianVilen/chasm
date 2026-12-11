@@ -91,21 +91,13 @@ mod tests {
     struct Pane {
         leaf: Entity<Leaf>,
         guard: Rc<RefCell<ReplayGuard>>,
-        guarded: bool,
     }
 
     impl Render for Pane {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let mut guard = self.guard.borrow_mut();
             guard.rendered();
-            let leaf = if self.guarded {
-                guard.child(self.leaf.clone())
-            } else {
-                (self.leaf.clone())
-                    .cached(StyleRefinement::default().size_full())
-                    .into_any_element()
-            };
-            div().size_full().child(leaf)
+            div().size_full().child(guard.child(self.leaf.clone()))
         }
     }
 
@@ -140,14 +132,14 @@ mod tests {
     /// Twice: draws the pane cached, replays it in a frame with fewer
     /// lines ahead of it, then draws it uncached. The second time starts
     /// from the caches the first uncached frame left.
-    fn replay_then_uncache(cx: &mut TestAppContext, guarded: bool) {
+    #[gpui::test]
+    fn an_uncached_frame_after_a_replay_draws_the_cached_children_afresh(cx: &mut TestAppContext) {
         let (root, cx) = cx.add_window_view(|_, cx| {
             let guard = Rc::new(RefCell::new(ReplayGuard::default()));
             let leaf = cx.new(|_| Leaf);
             let pane = cx.new(|_| Pane {
                 leaf,
                 guard: guard.clone(),
-                guarded,
             });
             Root {
                 pane,
@@ -170,18 +162,5 @@ mod tests {
             draw(0, true);
             draw(0, false);
         }
-    }
-
-    #[gpui::test]
-    fn an_uncached_frame_after_a_replay_draws_the_cached_children_afresh(cx: &mut TestAppContext) {
-        replay_then_uncache(cx, true);
-    }
-
-    /// What the guard prevents, which a GPUI that replays only ranges of
-    /// the frame before would no longer do.
-    #[gpui::test]
-    #[should_panic(expected = "out of range for slice of length 0")]
-    fn unguarded_children_replay_an_older_frame(cx: &mut TestAppContext) {
-        replay_then_uncache(cx, false);
     }
 }

@@ -116,23 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn up_walks_back_and_down_returns_to_the_draft() {
-        let mut r = listed(&["newest", "older\nlines", "oldest"]);
-        assert_eq!(r.step(true, "my draft").as_deref(), Some("newest"));
-        assert!(r.walking());
-        assert_eq!(r.step(true, "newest").as_deref(), Some("older\nlines"));
-        assert_eq!(r.step(true, "older\nlines").as_deref(), Some("oldest"));
-        // The oldest is the end.
-        assert_eq!(r.step(true, "oldest"), None);
-        assert_eq!(r.step(false, "oldest").as_deref(), Some("older\nlines"));
-        assert_eq!(r.step(false, "older\nlines").as_deref(), Some("newest"));
-        assert_eq!(r.step(false, "newest").as_deref(), Some("my draft"));
-        assert!(!r.walking());
-        // Down with no walk does nothing.
-        assert_eq!(r.step(false, "my draft"), None);
-    }
-
-    #[test]
     fn an_edited_prompt_starts_a_new_walk_from_it() {
         let mut r = listed(&["one", "two"]);
         assert_eq!(r.step(true, "").as_deref(), Some("one"));

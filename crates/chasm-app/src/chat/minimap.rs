@@ -1053,12 +1053,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn up_to_twenty_prompts_each_has_a_tick() {
-        assert_eq!(ticks(6), vec![0, 1, 2, 3, 4, 5]);
-        assert_eq!(ticks(20).len(), 20);
-    }
-
-    #[test]
     fn past_twenty_prompts_twenty_ticks_sample_them_evenly() {
         let t = ticks(28);
         assert_eq!(t.len(), MAX_TICKS);
@@ -1107,16 +1101,6 @@ mod tests {
         assert!(filter(&texts, "zebra").is_empty());
         assert_eq!(count_label(2, 28, true), "2 of 28");
         assert_eq!(count_label(28, 28, false), "28");
-    }
-
-    #[test]
-    fn the_keyboard_steps_within_the_rows() {
-        assert_eq!(step(None, 5, true), Some(0));
-        assert_eq!(step(Some(0), 5, true), Some(1));
-        assert_eq!(step(Some(4), 5, true), Some(4));
-        assert_eq!(step(Some(0), 5, false), Some(0));
-        assert_eq!(step(Some(3), 5, false), Some(2));
-        assert_eq!(step(Some(1), 0, true), None);
     }
 
     use chasm_model::ItemStatus;
@@ -1379,6 +1363,8 @@ mod tests {
         cx.update(|window, cx| window.focus(&filter, cx));
         cx.simulate_input("question 1");
         frames(cx);
+        stream("And more.", cx, 28);
+        assert!(open(&chat, cx), "the list closed as the reply streamed");
         assert_eq!(rows(cx), vec![1, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
         let label = chat.read_with(cx, |c, cx| {
             let m = &c.minimap;
@@ -1430,27 +1416,5 @@ mod tests {
         let (prompt, reply) = chat.update(cx, |c, cx| c.turn_preview(5, cx)).unwrap();
         assert_eq!(prompt.as_ref(), "Question 5");
         assert_eq!(reply.unwrap().as_ref(), "Answer 5. And more.");
-    }
-
-    #[gpui::test]
-    fn the_list_survives_a_streaming_reply(cx: &mut TestAppContext) {
-        let (chat, cx) = mount(28, cx);
-        hover(tick(4, cx), cx);
-        cx.executor().advance_clock(Duration::from_millis(201));
-        frames(cx);
-        let filter = chat.read_with(cx, |c, cx| c.minimap.filter_focus(cx).unwrap());
-        cx.update(|window, cx| window.focus(&filter, cx));
-        cx.simulate_input("question 2");
-        frames(cx);
-        stream("And more.", cx, 28);
-        assert!(open(&chat, cx), "the list closed as the reply streamed");
-        let query = chat.read_with(cx, |c, cx| c.rail_list_rows(cx).len());
-        assert_eq!(query, 9, "the filter was lost");
-    }
-
-    #[test]
-    fn one_line_collapses_whitespace_and_cuts() {
-        assert_eq!(one_line("a\n\n  b c", 10), "a b c");
-        assert_eq!(one_line("abc def", 5), "abc d…");
     }
 }

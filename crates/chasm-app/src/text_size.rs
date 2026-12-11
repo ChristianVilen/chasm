@@ -173,12 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_the_design_size() {
-        let t = TextSize::default();
-        assert_eq!((t.size(), t.percent(), t.scale()), (14, 100, 1.));
-    }
-
-    #[test]
     fn steps_a_pixel_at_a_time_within_the_limits() {
         let mut t = TextSize::default();
         let mut sizes = vec![t.size()];

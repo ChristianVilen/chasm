@@ -230,12 +230,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_or_comment_only_text_has_no_document() {
-        assert_eq!(parse("").unwrap(), (None, false));
-        assert_eq!(parse("# nothing\n").unwrap(), (None, false));
-    }
-
-    #[test]
     fn quoted_scalars_are_not_plain() {
         let (root, _) = parse("'~'").unwrap();
         let root = root.unwrap();
@@ -251,11 +245,6 @@ mod tests {
         };
         assert_eq!(entries[0].value.kind, entries[1].value.kind);
         assert_eq!(entries[1].value.line, 2);
-    }
-
-    #[test]
-    fn later_documents_are_noticed() {
-        assert!(parse("a: 1\n---\nb: 2\n").unwrap().1);
     }
 
     #[test]

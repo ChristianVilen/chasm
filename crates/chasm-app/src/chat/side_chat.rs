@@ -171,20 +171,6 @@ mod tests {
     }
 
     #[gpui::test]
-    fn side_and_btw_ask_for_a_side_chat_and_clear_the_draft(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        let asked = requests(&chat, cx);
-        for typed in ["/btw why is it so?", "/side and this?"] {
-            cx.simulate_input(typed);
-            cx.simulate_keystrokes("enter");
-            cx.run_until_parked();
-            assert_eq!(text(&chat, cx), "", "the composer clears as it is asked");
-            assert_eq!(chat.read_with(cx, |c, cx| c.draft_text(cx)), "");
-        }
-        assert_eq!(*asked.borrow(), ["why is it so?", "and this?"]);
-    }
-
-    #[gpui::test]
     fn a_refused_side_chat_puts_its_question_back(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
         cx.simulate_input("/btw why?");

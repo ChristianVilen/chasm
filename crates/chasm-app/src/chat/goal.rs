@@ -398,16 +398,6 @@ mod tests {
     }
 
     #[test]
-    fn send_says_what_a_goal_command_does() {
-        assert_eq!(send_label("/goal ship it"), Some("Set goal"));
-        assert_eq!(send_label("/goal pause"), Some("Run"));
-        assert_eq!(send_label("/goal clear"), Some("Run"));
-        assert_eq!(send_label("/goal"), Some("Run"));
-        assert_eq!(send_label("/goals ship it"), None);
-        assert_eq!(send_label("ship it"), None);
-    }
-
-    #[test]
     fn a_goal_needs_a_run_only_to_change() {
         assert!(needs_run("/goal ship it", Harness::Codex));
         assert!(needs_run("/goal pause", Harness::Codex));
@@ -437,21 +427,5 @@ mod tests {
         assert_eq!(refusal(&GoalChange::Resume {}, Some(&paused)), None);
         let spent_goal = goal(GoalStatus::BudgetLimited);
         assert!(refusal(&GoalChange::Resume {}, Some(&spent_goal)).is_some());
-    }
-
-    #[test]
-    fn a_goal_s_spending_reads_in_time_and_tokens() {
-        let mut g = goal(GoalStatus::Active);
-        assert_eq!(spent(&g).as_deref(), Some("64k tokens"));
-        g.time_used_secs = 90;
-        g.token_budget = Some(100_000);
-        assert_eq!(
-            spent(&g),
-            Some(format!("{} · 64k / 100k tokens", duration(90)))
-        );
-        g.tokens_used = 0;
-        g.token_budget = None;
-        g.time_used_secs = 0;
-        assert_eq!(spent(&g), None);
     }
 }

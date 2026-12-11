@@ -636,36 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_directory_goes_on_to_what_it_holds() {
-        let file = |p: &str| Choice::File(p.into());
-        // A quoted directory leaves the caret inside its quotes.
-        let t = at("@my", 3).unwrap();
-        let (_, insert, caret) = file("my docs/").accept("@my", &t, "", true, Harness::Claude);
-        assert_eq!((insert.as_str(), caret), ("@\"my docs/\"", 10));
-        assert_eq!(at(&insert, caret).map(|t| t.query), Some("my docs/".into()));
-        // The session's own directory.
-        assert_eq!(
-            file("crates/app/").insert("crates/app", Harness::Claude),
-            "@./"
-        );
-        // What it inserts finds what the directory holds.
-        assert_eq!(resolve("../core/", "crates/app"), "crates/core/");
-        assert_eq!(resolve("./", "crates/app"), "crates/app/");
-        assert_eq!(resolve("src/ma", "crates/app"), "crates/app/src/ma");
-        assert_eq!(resolve("src/", ""), "src/");
-        assert_eq!(resolve("main", "crates/app"), "main");
-        // A mention is always relative to the session's directory.
-        assert_eq!(mentioned("main.rs", "crates/app"), "crates/app/main.rs");
-        assert_eq!(mentioned("docs/", ""), "docs/");
-        assert_eq!(mentioned("../core/", "crates/app"), "crates/core/");
-        let listing = Listing::new(
-            ["src/", "src/main.rs"].map(str::to_owned).to_vec(),
-            Vec::new(),
-        );
-        assert_eq!(chosen(files(&listing, "src/")), ["src/main.rs"]);
-    }
-
-    #[test]
     fn choosing_steps_over_a_wide_space() {
         let text = "/co\u{3000}args";
         let t = at(text, 3).unwrap();

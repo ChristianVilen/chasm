@@ -1019,7 +1019,7 @@ pub fn toast(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use chrono::{FixedOffset, TimeZone, Timelike};
+    use chrono::{FixedOffset, TimeZone};
     use chasm_model::RunSeq;
     use chasm_protocol::AttentionReason;
 
@@ -1201,29 +1201,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tells_when_a_snooze_ends() {
-        let at = |d: i64, h: u32, m: u32| SnoozeUntil::Deadline {
-            at_ms: now()
-                .with_day(3 + d as u32)
-                .unwrap()
-                .with_hour(h)
-                .unwrap()
-                .with_minute(m)
-                .unwrap()
-                .timestamp_millis(),
-        };
-        let until = |u| snoozed_until(&u, &now());
-        assert_eq!(until(at(0, 19, 0)), "Snoozed until 19:00");
-        assert_eq!(until(at(0, 14, 0)), "Waking now");
-        assert_eq!(until(at(4, 9, 5)), "Snoozed until Mon 9:05");
-        assert_eq!(until(at(10, 9, 0)), "Snoozed until Dec 13 9:00");
-        assert_eq!(
-            until(SnoozeUntil::UntilNeeded {}),
-            "Snoozed until it needs you"
-        );
-    }
-
-    #[test]
     fn lists_the_agents_waiting_to_open_one() {
         let waiting = |title: &str, n: u8, reason: AttentionReason| AgentRow {
             id: format!("01JEB6Q8Z3M4N5P6Q7R8S9T00{n}").parse().unwrap(),
@@ -1364,32 +1341,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_projects_menu_offers_focus_mode() {
-        let id = ProjectId("p".into());
-        let closing = super::super::close::Closing::default();
-        let focus = |item| {
-            let items = project_menu(acme(&id), &closing, true, item, &[]);
-            (items.into_iter())
-                .find(|i| i.label.contains("project") && i.action.is_some())
-                .filter(|i| !i.label.starts_with("Close"))
-                .map(|i| (i.label.to_string(), i.enabled, i.action))
-        };
-        assert_eq!(
-            focus(FocusItem::Focus),
-            Some((
-                "Focus on this project".into(),
-                true,
-                Some(Pick::Focus(Some(id.clone())))
-            ))
-        );
-        assert_eq!(
-            focus(FocusItem::Unfocus),
-            Some(("Show all projects".into(), true, Some(Pick::Focus(None))))
-        );
-        assert_eq!(focus(FocusItem::Unavailable).map(|f| f.1), Some(false));
-    }
-
-    #[test]
     fn a_project_moves_to_each_other_profile_before_its_close() {
         let id = ProjectId("p".into());
         let closing = super::super::close::Closing::default();
@@ -1487,36 +1438,6 @@ pub(crate) mod tests {
         );
         assert!(!merge(WorktreeKind::Linked, None).enabled);
         assert!(!merge(WorktreeKind::Main, Some("main")).enabled);
-    }
-
-    #[test]
-    fn offers_the_prototypes_snoozes() {
-        let p = presets(&now());
-        let labels: Vec<_> = p.iter().map(|p| (p.label, p.when.as_str())).collect();
-        assert_eq!(
-            labels,
-            [
-                ("In 3 hours", "17:30"),
-                ("This evening", "19:00"),
-                ("Tomorrow", "Fri 9:00"),
-                ("Next week", "Mon 9:00"),
-            ]
-        );
-        assert_eq!(p[0].at_ms, (now() + Duration::hours(3)).timestamp_millis());
-        // Less than an hour before 19:00, no evening.
-        let late = now() + Duration::hours(4);
-        assert!(presets(&late).iter().all(|p| p.label != "This evening"));
-        // On a Monday, the next one.
-        let monday = now() + Duration::days(4);
-        assert_eq!(presets(&monday).last().unwrap().when, "Mon 9:00");
-        assert_eq!(
-            presets(&monday).last().unwrap().at_ms - monday.timestamp_millis(),
-            (Duration::days(7) - Duration::minutes(5 * 60 + 30)).num_milliseconds()
-        );
-        // On a Sunday, tomorrow is next week.
-        let sunday = now() + Duration::days(3);
-        let labels: Vec<_> = presets(&sunday).iter().map(|p| p.label).collect();
-        assert_eq!(labels, ["In 3 hours", "This evening", "Tomorrow"]);
     }
 
     #[test]

@@ -18,9 +18,8 @@ same commit.
 | Chasm | draftmux |
 | --- | --- |
 | `src/lib.rs`, `src/github.rs`, `src/highlight.rs` | the same paths |
-| `tests/github.rs`, `tests/fixtures.rs`, `tests/common/mod.rs` | the same paths |
-| `tests/fixtures/github/` | the same path |
-| `tests/snapshots/github__*.snap`, `tests/snapshots/fixtures__github_*.snap` | the same paths |
+| `tests/github.rs`, `tests/common/mod.rs` | the same paths |
+| `tests/snapshots/github__*.snap` | the same paths |
 
 ## Local changes
 
@@ -34,8 +33,7 @@ same commit.
   so it builds only the block tree. Nothing in Chasm read the maps; they
   served draftmux's review and editable checkboxes. `tests/github.rs` drops
   the `toggle_task` tests and the `parse_file_mapped` check.
-- `tests/fixtures.rs` keeps only the GitHub fixtures; `tests/common/mod.rs`
-  drops `posted`, the Slack outline.
+- `tests/common/mod.rs` keeps the GitHub outline.
 - `indexmap`, `serde_yaml_ng`, `unicode-width` and the `pulldown-cmark`
   dev-dependency are removed with the modules that used them.
 - `highlight.rs` returns `None` for code over `MAX_LEN` before its cache, so
@@ -51,6 +49,7 @@ same commit.
 - Tests of those modules and their fixtures and snapshots: `emoji.rs`,
   `format.rs`, `format_matrix.rs`, `rich.rs`, `rich_text.rs`, `slack.rs`,
   `fixtures/{format,mrkdwn,rich,slack}`.
+- The mixed-document snapshots in `tests/fixtures.rs` and their GitHub drafts.
 - `source_map.rs`, `review_sources.rs` and `maps/` under `tests/`. They test
   source maps through a harness shared by every target, and walk draftmux's
   review corpus (`crates/draftmux/fixtures/review`).

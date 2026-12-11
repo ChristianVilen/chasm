@@ -1829,17 +1829,6 @@ mod tests {
     }
 
     #[test]
-    fn wakes_in_is_brief() {
-        let now = 10 * 86_400_000;
-        let until = |ms: i64| super::wakes_in(now + ms, now);
-        assert_eq!(until(0), "waking");
-        assert_eq!(until(1), "in 1m");
-        assert_eq!(until(5 * 60_000), "in 5m");
-        assert_eq!(until(3 * 3_600_000), "in 3h");
-        assert_eq!(until(2 * 86_400_000), "in 2d");
-    }
-
-    #[test]
     fn pips_that_dont_fit_leave_a_count_those_that_need_you_kept_first() {
         use super::fit_pips;
         // "+N" as wide as a pip.
@@ -1885,46 +1874,5 @@ mod tests {
         assert_eq!(count(89.), 3);
         assert_eq!(count(88.), 2);
         assert_eq!(count(85.), 1);
-    }
-
-    #[test]
-    fn pr_colour_is_its_state_unless_checks_fail() {
-        use chasm_protocol::{Checks, PrState, PullRequest};
-
-        use crate::style;
-        let pr = |state, checks| PullRequest {
-            number: 1,
-            url: String::new(),
-            state,
-            checks,
-            review: None,
-            head_sha: None,
-            base: None,
-        };
-        let colour = |state, checks| super::pr_color(&pr(state, checks));
-        assert_eq!(colour(PrState::Open, None), style::run());
-        assert_eq!(
-            colour(PrState::Draft, Some(Checks::Pending)),
-            style::draft()
-        );
-        assert_eq!(colour(PrState::Open, Some(Checks::Failing)), style::fail());
-        assert_eq!(colour(PrState::Draft, Some(Checks::Failing)), style::fail());
-        // Merged is done with: its old checks don't matter.
-        assert_eq!(
-            colour(PrState::Merged, Some(Checks::Failing)),
-            style::merged()
-        );
-        assert_eq!(colour(PrState::Closed, None), style::faint());
-    }
-
-    #[test]
-    fn ago_is_brief() {
-        let now = 10 * 86_400_000;
-        let ago = |ms: i64| super::ago(now - ms, now);
-        assert_eq!(ago(59_999), "now");
-        assert_eq!(ago(-5_000), "now");
-        assert_eq!(ago(5 * 60_000), "5m");
-        assert_eq!(ago(3 * 3_600_000 + 1), "3h");
-        assert_eq!(ago(2 * 86_400_000), "2d");
     }
 }

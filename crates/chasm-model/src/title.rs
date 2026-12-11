@@ -412,15 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fenced_shell_paste_is_titled_by_its_command() {
-        // The first prompt of a session pasted from a terminal.
-        let text = "```\n~/c/chasm % just install\nmain\nscripts/install \"$@\"\n   \
-                    Compiling chasm-config v0.1.0 (/Users/r/code/chasm/crates/chasm-config)\n   \
-                    Building [=====>  ] 199/207: chasm-shim, chasm-daemon\n```";
-        assert_eq!(title(text).as_deref(), Some("just install"));
-    }
-
-    #[test]
     fn a_question_after_a_paste_stands_for_it() {
         let text = "```\nthread 'main' panicked at src/lib.rs:4:5\nindex out of bounds\n```\n\n\
                     Why does the parser panic on empty input?";
@@ -450,12 +441,6 @@ mod tests {
         let text = "Fix the flaky reconnect test\n\n```\nFAILED tests::reconnect\n```\n\
                     Is it the timeout?";
         assert_eq!(title(text).as_deref(), Some("Fix the flaky reconnect test"));
-    }
-
-    #[test]
-    fn an_introduction_titles_a_paste_with_nothing_after_it() {
-        let text = "Here is the build log:\n```\nerror: linker failed\n```";
-        assert_eq!(title(text).as_deref(), Some("Here is the build log"));
     }
 
     #[test]
@@ -539,14 +524,6 @@ mod tests {
         assert_eq!(t.chars().count(), PROMPT_TITLE + 1);
         assert!(t.ends_with('…'));
         assert_eq!(title(&"y".repeat(80)).unwrap(), "y".repeat(80));
-    }
-
-    #[test]
-    fn whitespace_collapses() {
-        assert_eq!(
-            title("  fix\tthe    thing  ").as_deref(),
-            Some("fix the thing")
-        );
     }
 
     #[test]

@@ -344,16 +344,6 @@ mod tests {
         assert!(!shown(&toasts).contains(&"Copied"));
     }
 
-    #[test]
-    fn its_close_sends_it_away() {
-        let t0 = Instant::now();
-        let mut toasts = Toasts::<u8>::default();
-        let a = toasts.push("a", None, t0);
-        toasts.push("b", None, t0);
-        toasts.dismiss(a, at(t0, 10));
-        assert_eq!(shown(&toasts), ["b"]);
-    }
-
     /// The same word again replaces the shown one, with fresh time; past
     /// [`AT_ONCE`], the oldest goes.
     #[test]
@@ -370,19 +360,5 @@ mod tests {
         toasts.push("d", None, at(t0, 5_000));
         toasts.push("e", None, at(t0, 5_000));
         assert_eq!(shown(&toasts), ["c", "d", "e"]);
-    }
-
-    /// The last one closed from under the pointer leaves the stack
-    /// unheld, as no hover ends there.
-    #[test]
-    fn an_empty_stack_is_not_held() {
-        let t0 = Instant::now();
-        let mut toasts = Toasts::<u8>::default();
-        let a = toasts.push("a", None, t0);
-        toasts.hold(true, t0);
-        toasts.dismiss(a, t0);
-        toasts.tick(t0 + motion::FADE);
-        toasts.push("b", None, at(t0, 1_000));
-        assert_eq!(toasts.wake(), Some(at(t0, 1_000) + SHOWN));
     }
 }

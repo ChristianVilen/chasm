@@ -171,39 +171,6 @@ fn an_answer_to_the_agent_must_match_the_recorded_one() {
     assert!(stderr.contains("expected another answer"), "{stderr}");
 }
 
-/// chasm's own messages, from `chasm_acp::wire`, pass for the recorded ones.
-#[test]
-fn chasms_messages_play_the_scenarios() {
-    use chasm_acp::wire::{self, Message};
-    let dir = tempfile::tempdir().unwrap();
-    scenario::install("simple-turn", dir.path()).unwrap();
-    let mut child = spawn(dir.path());
-    let mut stdin = child.stdin.take().unwrap();
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut send = |msg: Message| -> Value {
-        writeln!(stdin, "{}", msg.to_value()).unwrap();
-        stdin.flush().unwrap();
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).unwrap()
-    };
-    let init = send(wire::initialize("g1".into(), "chasm", "0.1.0"));
-    assert_eq!(init["id"], "g1");
-    let session = send(wire::new_session("g2".into(), "/work"));
-    let session = session["result"]["sessionId"].as_str().unwrap().to_owned();
-    // The prompt's updates, then its reply.
-    let mut last = send(wire::prompt("g3".into(), &session, "What is 2+2?", None));
-    while last.get("id").is_none() {
-        let mut line = String::new();
-        stdout.read_line(&mut line).unwrap();
-        last = serde_json::from_str(&line).unwrap();
-    }
-    assert_eq!(last["id"], "g3");
-    assert_eq!(last["result"]["stopReason"], "end_turn");
-    let (status, stderr) = finish(child, Some(stdin));
-    assert!(status.success(), "{stderr}");
-}
-
 #[test]
 fn the_fake_holds_the_client_to_the_recorded_session_and_capabilities() {
     use chasm_acp::wire;

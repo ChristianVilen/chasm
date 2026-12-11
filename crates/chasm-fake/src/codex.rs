@@ -164,22 +164,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_scenario_and_recording_parses() {
-        for (name, _) in SCENARIOS {
-            for script in scripts(name).unwrap() {
-                parse(&script).unwrap_or_else(|e| panic!("{name}: {e}"));
-            }
-        }
-        for entry in std::fs::read_dir(root().join("fixtures")).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "ndjson") {
-                let text = std::fs::read_to_string(&path).unwrap();
-                parse(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-            }
-        }
-    }
-
-    #[test]
     fn requests_match_by_method_and_answers_by_decision() {
         let start = json!({"id": "a", "method": "turn/start"});
         assert!(

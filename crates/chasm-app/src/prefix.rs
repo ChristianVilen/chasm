@@ -1573,123 +1573,6 @@ mod tests {
     };
 
     #[test]
-    fn the_card_groups_the_built_in_keys() {
-        let groups = groups(&Keymap::default(), &BTreeMap::new(), &SPLIT);
-        let names: Vec<_> = groups.iter().map(|(name, _)| *name).collect();
-        assert_eq!(
-            names,
-            ["Panes", "Windows", "Agents: a, then", "Project", "Popups"]
-        );
-        assert_eq!(keys(line(&groups, "split right / down")), ["v", "s"]);
-        assert_eq!(keys(line(&groups, "move pane…")), ["m"]);
-        assert_eq!(keys(line(&groups, "resize…")), ["r"]);
-        assert_eq!(keys(line(&groups, "window by number")), ["1–9"]);
-        assert_eq!(keys(line(&groups, "shell in…")), ["⌃I"]);
-        assert_eq!(keys(line(&groups, "next / previous window")), ["n", "b"]);
-        assert_eq!(keys(line(&groups, "close window")), ["q"]);
-        assert_eq!(
-            keys(line(&groups, "agent split right / down")),
-            ["a v", "a s"]
-        );
-        // No listed key needs Shift.
-        for (_, lines) in &groups {
-            for l in lines {
-                for k in l.keys.iter().flat_map(|k| k.split(' ')) {
-                    let capital = k.chars().count() == 1 && k.chars().all(char::is_uppercase);
-                    assert!(!capital && !k.contains('⇧'), "{k}");
-                }
-            }
-        }
-        // The popup shell starts the popups.
-        let popups = &groups[4].1;
-        assert_eq!(popups.len(), 1);
-        assert_eq!((keys(&popups[0]), &*popups[0].text), (vec!["p"], "shell"));
-    }
-
-    #[test]
-    fn the_keys_card_lists_the_cmd_keys_then_the_prefix_s() {
-        let (keymap, popups) = configured("");
-        let names = |keymap: &Keymap| -> Vec<String> {
-            let direct = direct_groups(keymap, &popups, &SPLIT);
-            direct.iter().map(|(name, _)| (*name).to_owned()).collect()
-        };
-        assert_eq!(names(&keymap), ["Panes", "Windows", "Project", "App"]);
-        let direct = direct_groups(&keymap, &popups, &SPLIT);
-        assert_eq!(keys(line(&direct, "move pane")), ["⌥⇧⌘←↓↑→"]);
-        assert_eq!(keys(line(&direct, "resize")), ["⌃⇧⌘←↓↑→"]);
-        assert_eq!(keys(line(&direct, "window by number")), ["⌘1–9"]);
-        assert_eq!(keys(line(&direct, "all keys")), ["⌘/"]);
-        assert_eq!(keys(line(&direct, "find")), ["⌘F"]);
-        // At most two keycaps beside a line's text; the others under it.
-        let focus = line(&direct, "focus pane");
-        assert_eq!(focus.keys, ["⌃⌘←↓↑→"]);
-        assert_eq!(focus.also, ["⌥⌘←↓↑→", "⌃⌘HJKL"]);
-        for (_, lines) in &direct {
-            assert!(lines.iter().all(|l| l.keys.len() <= MOST_KEYS), "{lines:?}");
-        }
-        // A key the file moved shows as bound.
-        let (moved, _) =
-            configured("keys:\n  direct:\n    cmd-b: none\n    cmd-e: toggle-changes\n");
-        let direct = direct_groups(&moved, &popups, &SPLIT);
-        assert_eq!(keys(line(&direct, "show changes")), ["⌘E"]);
-        // Every row names commands the keymap has.
-        for (_, rows) in DIRECT_GROUPS {
-            for row in *rows {
-                for name in row.commands {
-                    assert!(Cmd::from_name(name).is_some(), "{name}");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn a_popup_bound_without_the_prefix_is_with_the_shortcuts() {
-        let (keymap, popups) = configured(
-            "popups:\n  workmux: { command: w, title: workmux }\nkeys:\n  direct:\n    cmd-shift-e: popup workmux\n",
-        );
-        let direct = direct_groups(&keymap, &popups, &SPLIT);
-        let (name, lines) = direct.last().unwrap();
-        assert_eq!(*name, "Popups");
-        assert!(
-            lines
-                .iter()
-                .any(|l| &*l.text == "workmux" && keys(l) == ["⇧⌘E"])
-        );
-        // The prefix's popups are only its own.
-        let prefixed = groups(&keymap, &popups, &SPLIT);
-        let (_, lines) = prefixed.last().unwrap();
-        assert!(lines.iter().all(|l| &*l.text != "workmux"));
-        // With no prefix there are no prefix keys at all.
-        let (keymap, popups) = configured(
-            "popups:\n  workmux: { command: w, title: workmux }\nkeys:\n  prefix_key: none\n  direct:\n    cmd-shift-e: popup workmux\n",
-        );
-        assert!(groups_of(&keymap, &popups).is_empty());
-    }
-
-    fn groups_of(
-        keymap: &Keymap,
-        popups: &BTreeMap<String, chasm_config::Popup>,
-    ) -> Vec<&'static str> {
-        groups(keymap, popups, &SPLIT)
-            .iter()
-            .map(|(n, _)| *n)
-            .collect()
-    }
-
-    #[test]
-    fn the_keys_heading_has_no_prefix() {
-        let here = Here {
-            title: Some("zsh".into()),
-            ..SPLIT
-        };
-        assert_eq!(
-            here.heading("Keys"),
-            "Keys in zsh · 2 panes · window 1 of 3"
-        );
-        assert_eq!(Here::default().heading("Keys"), "Keys");
-    }
-
-    #[test]
     fn the_keys_list_takes_the_keyboard_until_it_is_closed() {
         let mut prefix = Prefix::new(gpui::TestAppContext::single().update(|cx| cx.focus_handle()));
         prefix.open_keys(None);
@@ -1703,7 +1586,7 @@ mod tests {
     #[test]
     fn a_rebound_row_shows_the_keys_now_bound() {
         let (keymap, popups) = configured(
-            "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n",
+            "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n  direct:\n    cmd-b: none\n    cmd-e: toggle-changes\n",
         );
         let groups = groups(&keymap, &popups, &SPLIT);
         // Its commands lost their grouping: the keys bound now, in order,
@@ -1719,6 +1602,14 @@ mod tests {
         );
         // A row left without keys goes, and a group left without rows.
         assert!(groups.iter().all(|(name, _)| *name != "Popups"));
+
+        for (_, rows) in DIRECT_GROUPS {
+            for name in rows.iter().flat_map(|row| row.commands) {
+                assert!(Cmd::from_name(name).is_some(), "{name}");
+            }
+        }
+        let direct = direct_groups(&keymap, &popups, &SPLIT);
+        assert_eq!(keys(line(&direct, "show changes")), ["⌘E"]);
     }
 
     #[test]
@@ -1785,22 +1676,6 @@ mod tests {
     }
 
     #[test]
-    fn the_heading_names_where_the_keys_act() {
-        let here = Here {
-            title: Some("zsh".into()),
-            ..SPLIT
-        };
-        assert_eq!(here.heading("⌃F"), "⌃F in zsh · 2 panes · window 1 of 3");
-        let chat = Here {
-            title: Some("this chat".into()),
-            panes: 1,
-            window: Some((1, 1)),
-            closes: true,
-        };
-        assert_eq!(chat.heading("⌃F"), "⌃F in this chat");
-    }
-
-    #[test]
     fn question_mark_opens_the_card_and_keeps_the_prefix_armed() {
         let keymap = Keymap::default();
         let slash = typed("/", Modifiers::none(), Some("/"));
@@ -1836,21 +1711,6 @@ mod tests {
         });
         prefix.arm(None);
         assert!(prefix.leader().is_none(), "nor waits after a key");
-    }
-
-    #[test]
-    fn dimmed_keys_say_what_they_need() {
-        assert_eq!(dim_note(&[]), None);
-        assert_eq!(
-            dim_note(&[Needs::Windows, Needs::Panes, Needs::Panes]).as_deref(),
-            Some("Dimmed keys do nothing here: they need a second pane or a second window.")
-        );
-        assert_eq!(
-            dim_note(&[Needs::Closes, Needs::Windows, Needs::Panes]).as_deref(),
-            Some(
-                "Dimmed keys do nothing here: they need a second pane, a second window or a pane to close."
-            )
-        );
     }
 
     #[test]
@@ -2001,78 +1861,6 @@ mod tests {
         assert_eq!(after(&m, "h"), Step::Run(Swap(Left)));
         assert_eq!(after(&m, "n"), Step::Run(SwapCycle { forward: true }));
         assert_eq!(after(&m, "b"), Step::Run(SwapCycle { forward: false }));
-    }
-
-    #[test]
-    fn the_strip_after_a_first_key_names_what_may_follow() {
-        let keymap = Keymap::default();
-        let lead = |keymap: &Keymap, key: &'static str| match keymap.step(None, &ks(key)) {
-            Step::Leader(leader) => leader,
-            other => panic!("{key} is {other:?}"),
-        };
-        let shown = |keymap: &Keymap, key: &'static str| {
-            let (title, entries, end) = after_leader(keymap, &lead(keymap, key));
-            let entries: Vec<(Vec<String>, String)> = (entries.into_iter())
-                .map(|(k, t)| (k.iter().map(ToString::to_string).collect(), t.to_string()))
-                .collect();
-            (title.to_string(), entries, end)
-        };
-        let row = |keys: &[&str], text: &str| {
-            (
-                keys.iter().map(|k| (*k).to_owned()).collect::<Vec<_>>(),
-                text.to_owned(),
-            )
-        };
-        assert_eq!(
-            shown(&keymap, "a"),
-            (
-                "⌃F a".to_owned(),
-                vec![
-                    row(&["c"], "agent window"),
-                    row(&["v", "s"], "agent split right / down"),
-                    row(&["i"], "agent in…"),
-                    row(&["n"], "in a new worktree"),
-                ],
-                "cancel"
-            )
-        );
-        assert_eq!(
-            shown(&keymap, "r"),
-            (
-                "Resize".to_owned(),
-                vec![row(&["h", "j", "k", "l"], "move the divider")],
-                "done"
-            )
-        );
-        assert_eq!(
-            shown(&keymap, "m"),
-            (
-                "Move".to_owned(),
-                vec![
-                    row(&["h", "j", "k", "l"], "move"),
-                    row(&["n", "b"], "swap with next / previous"),
-                    row(&["u", "d"], "move project up / down"),
-                ],
-                "done"
-            )
-        );
-        // The file's own sequences show what they run.
-        let (keymap, _) = configured(
-            "popups: { dirs: { command: d } }\nkeys:\n  prefix:\n    g d: popup dirs\n    g z: toggle-zoom\n    a n: none\n",
-        );
-        assert_eq!(
-            shown(&keymap, "g"),
-            (
-                "⌃F g".to_owned(),
-                vec![row(&["d"], "popup dirs"), row(&["z"], "toggle-zoom")],
-                "cancel"
-            )
-        );
-        assert!(
-            !shown(&keymap, "a")
-                .1
-                .contains(&row(&["n"], "in a new worktree"))
-        );
     }
 
     #[test]

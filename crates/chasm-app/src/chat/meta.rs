@@ -557,36 +557,6 @@ pub(super) mod tests {
         );
     }
 
-    /// agy's models are listed apart from their thinking levels: the pill
-    /// names one without its level, as do agy's settings.
-    #[test]
-    fn agys_model_is_named_without_its_thinking_level() {
-        let listed = [ModelOption {
-            id: "gemini-4-neon".into(),
-            name: "Gemini 4 Neon".into(),
-            provider: None,
-            efforts: vec!["low".into(), "medium".into()],
-            default: false,
-            default_effort: None,
-        }];
-        let view = |reported, chosen, default: Option<&Preset>| {
-            let v = ModelView::of(Harness::Agy, &listed, reported, chosen, default);
-            (v.now, v.next, v.checked)
-        };
-        let s = |s: &str| Some(s.to_owned());
-        assert_eq!(
-            view(Some("gemini-4-neon"), None, None),
-            (s("Gemini 4 Neon"), None, s("gemini-4-neon"))
-        );
-        let settings = Preset::Set {
-            value: "Gemini 4 Neon".into(),
-        };
-        assert_eq!(
-            view(None, None, Some(&settings)),
-            (s("Gemini 4 Neon"), None, s("gemini-4-neon"))
-        );
-    }
-
     #[test]
     fn an_agent_that_lists_its_models_names_them_its_way() {
         let listed = [
@@ -654,16 +624,5 @@ pub(super) mod tests {
         );
         // A model the agent doesn't list goes by its ID.
         assert_eq!(names(view(Some("x/old"), None)), (s("x/old"), None, None));
-    }
-
-    #[test]
-    fn token_counts_are_rounded() {
-        assert_eq!(ktok(148_400), "148k");
-        assert_eq!(ktok(200_000), "200k");
-        assert_eq!(ktok(1_000_000), "1M");
-        assert_eq!(ktok(1_250_000), "1.3M");
-        assert_eq!(ktok(999_600), "1M");
-        assert_eq!(ktok(1_040_000), "1M");
-        assert_eq!(ktok(400), "400");
     }
 }

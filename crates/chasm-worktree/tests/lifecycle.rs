@@ -284,6 +284,7 @@ fn create_copies_links_and_runs_hooks_in_the_configured_shell() {
     fs::write(sb.root.join(".env"), "SECRET=1").unwrap();
 
     let plan = sb.plan("feature/Login");
+    assert!(!plan.steps.contains(&chasm_worktree::Step::Name));
     assert_eq!(plan.handle, "feature-login");
     assert_eq!(plan.path, sb.base().join("repo__worktrees/feature-login"));
     assert_eq!(plan.steps.len(), 4, "{:?}", plan.steps);
@@ -1319,14 +1320,6 @@ fn a_pushed_or_switched_temporary_branch_keeps_its_name() {
         "",
         "nothing was renamed"
     );
-}
-
-#[test]
-fn a_typed_branch_has_no_naming_step() {
-    let sb = Sandbox::new("");
-    let plan = sb.plan("typed");
-    assert!(!plan.steps.contains(&chasm_worktree::Step::Name));
-    assert_eq!(plan.branch, "typed");
 }
 
 #[test]

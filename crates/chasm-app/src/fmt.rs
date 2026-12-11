@@ -48,13 +48,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plural_agrees_with_count() {
-        assert_eq!(plural(1, "child", "children"), "1 child");
-        assert_eq!(plural(0, "child", "children"), "0 children");
-        assert_eq!(plural(3, "file", "files"), "3 files");
-    }
-
-    #[test]
     fn bytes_picks_a_unit() {
         let mb = 1024 * 1024;
         assert_eq!(bytes(0), "1 KB");

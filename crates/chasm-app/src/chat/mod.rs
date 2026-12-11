@@ -2814,7 +2814,9 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn a_digit_picks_a_lone_question_s_option_then_answers(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, asking(&[(3, false)]));
+        let mut live = asking(&[(3, false)]);
+        live.state.commands = commanding().state.commands;
+        let (chat, cx) = asked(cx, live);
         cx.simulate_keystrokes("escape");
         // With a modifier, it picks nothing.
         cx.simulate_keystrokes("cmd-2");
@@ -3947,16 +3949,6 @@ pub(crate) mod tests {
             Some(crate::icons::Icon::Warn.path())
         );
         assert_ne!(shown[0].background, shown[1].background);
-    }
-
-    #[gpui::test]
-    fn digits_still_pick_with_commands_listed(cx: &mut TestAppContext) {
-        let mut live = asking(&[(3, false)]);
-        live.state.commands = commanding().state.commands;
-        let (chat, cx) = asked(cx, live);
-        cx.simulate_keystrokes("escape 2");
-        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
-        assert_eq!(text(&chat, cx), "");
     }
 
     /// `chat` as a session of `harness`, working in `cwd`.
