@@ -920,7 +920,7 @@ impl Actor {
             self.sched = Some(sched);
             self.engine.poke(&self.session);
         }
-        if !self.title_offered && crate::titles::wanted(live, crate::now_ms()) {
+        if !self.title_offered && crate::titles::wanted(live) {
             self.title_offered = true;
             self.engine.offer_title(&self.session);
         }

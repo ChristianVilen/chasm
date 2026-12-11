@@ -1,19 +1,24 @@
 //! Generated titles (`titles.generate`): a short title a model gives a
-//! session its agent named nothing, once its first turn has finished.
+//! session its agent named nothing, once its first turn has ended.
 //!
-//! A session's actor offers it ([`Engine::offer_title`]) when a turn of it
-//! completed in the last [`RECENT`] and its agent gave it no title. One
-//! thread takes offers in turn: it claims the session in `chasm.sqlite`
-//! (`sessions.title_claimed`), so each is asked about at most once, unless
-//! the user named it, a title was generated already, or it is a fork or a
-//! handover, which are titled after the session they came from. It then
-//! runs `claude -p` on the session's first prompt, in [`DIR`] under the
-//! channel's data directory, with no tools, settings or MCP servers and
-//! `--no-session-persistence`, so the call leaves no transcript for
-//! History or search to find. The
-//! answer, cleaned up ([`clean`]), is stored as `generated_title` and the
-//! session republished; a call that fails or times out leaves the session
-//! titled by its first prompt.
+//! A session's actor offers it ([`Engine::offer_title`]) once per actor
+//! when its agent gave it no title and a turn of it has ended, or its run
+//! ended after a turn started; an older session is offered when it is next
+//! loaded. One thread takes offers in turn: it claims the session in
+//! `chasm.sqlite` (`sessions.title_claimed`), so a generation runs once at a
+//! time, unless the user named it, a title was generated already, or it is
+//! a fork or a handover, which are titled after the session they came from.
+//! It then runs `claude -p` on the session's first prompt with the session
+//! profile's environment, in [`DIR`] under the channel's data directory,
+//! with no tools, hooks or MCP servers and `--no-session-persistence`, so
+//! the call leaves no transcript for History or search to find. Claude's
+//! user settings are loaded, as they hold the login of an account signed
+//! in through an `apiKeyHelper` or a gateway's `env`. The answer, cleaned
+//! up ([`clean`]), is stored as `generated_title` and the session
+//! republished. A call that fails or times out is logged as a warning and
+//! releases its claim, so the session is offered again by its next actor;
+//! until then it is titled by its first prompt. Claims no generation holds
+//! are released when the thread starts.
 //!
 //! [`CLAUDE_BIN_ENV`] doesn't apply: [`TITLE_BIN_ENV`] names the program
 //! instead, and set empty turns generation off.
@@ -29,8 +34,10 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::Duration;
 
+use chasm_model::RunState;
+
 use chasm_catalog::proc::Run;
-use chasm_model::{Harness, LiveState, TurnOutcome};
+use chasm_model::{Harness, LiveState};
 use rusqlite::{OptionalExtension, params};
 
 use crate::Shared;
@@ -40,9 +47,6 @@ pub const TITLE_BIN_ENV: &str = "CHASM_TITLE_BIN";
 
 /// The directory the calls run in, under the channel's data directory.
 pub const DIR: &str = "titles";
-
-/// How long after a turn completed its session is still offered.
-pub const RECENT: Duration = Duration::from_secs(10 * 60);
 
 /// How long a call may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -55,19 +59,21 @@ const TAIL: usize = 1000;
 /// The longest title kept, in characters.
 const MAX_TITLE: usize = 80;
 
+/// The most of a failed call's output a warning quotes, in characters.
+const MAX_REASON: usize = 200;
+
 const INSTRUCTIONS: &str = "Write a title for a coding agent session that starts with \
 the user's message below. Reply with the title only: 3 to 7 words, sentence case, \
 no quotes, no trailing period. Name what the user wants, keeping names of files, \
 commands and tools as written.";
 
-/// Whether a session whose live state is `live` is one to offer at
-/// `now_ms`: a turn of it completed lately and its agent named it nothing.
-pub(crate) fn wanted(live: &LiveState, now_ms: i64) -> bool {
+/// Whether a session whose live state is `live` is one to offer: its
+/// agent named it nothing, and a turn of it ended however it ended, or
+/// its run ended after a turn started, as one stopped by a signal does.
+pub(crate) fn wanted(live: &LiveState) -> bool {
     live.title.is_none()
-        && live.last_turn_end.as_ref().is_some_and(|end| {
-            matches!(end.outcome, TurnOutcome::Completed {})
-                && now_ms.saturating_sub(end.at_ms) < RECENT.as_millis() as i64
-        })
+        && (live.last_turn_end.is_some()
+            || (live.last_turn.is_some() && matches!(live.run, RunState::Ended { .. })))
 }
 
 /// Starts the thread that takes the offers sent to `rx`.
@@ -78,6 +84,11 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<String>) {
 }
 
 fn run(shared: &Weak<Shared>, offers: &Receiver<String>) {
+    if let Some(shared) = shared.upgrade()
+        && let Err(e) = release_stale(&shared.db())
+    {
+        eprintln!("chasmd: warning: cannot release unfinished title claims: {e}");
+    }
     while let Ok(session) = offers.recv() {
         let Some(shared) = shared.upgrade() else {
             return;
@@ -85,34 +96,45 @@ fn run(shared: &Weak<Shared>, offers: &Receiver<String>) {
         match generate(&shared, &session) {
             Ok(Some(title)) => eprintln!("chasmd: session {session}: titled {title:?}"),
             Ok(None) => {}
-            Err(e) => eprintln!("chasmd: session {session}: cannot generate a title: {e}"),
+            Err(e) => {
+                eprintln!("chasmd: warning: session {session}: cannot generate a title: {e}");
+                if let Err(e) = release(&shared.db(), &session) {
+                    eprintln!(
+                        "chasmd: warning: session {session}: cannot release its title claim: {e}"
+                    );
+                }
+            }
         }
     }
 }
 
 /// Generates and stores the title of `session` if it is to have one: the
-/// title stored.
+/// title stored. An error is returned only after the session was claimed.
 fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, String> {
     let config = shared.settings.config();
     if !config.titles.generate {
         return Ok(None);
     }
-    let driver = crate::harness::driver(Harness::Claude);
+    let bin = std::env::var_os(TITLE_BIN_ENV);
+    if bin.as_ref().is_some_and(|b| b.is_empty()) {
+        return Ok(None);
+    }
     // The session's own account writes its title, if its profile can run
     // Claude.
-    let profile = crate::profile::of_session(&shared.db(), &config, session)?;
+    let Ok(profile) = crate::profile::of_session(&shared.db(), &config, session).inspect_err(|e| {
+        eprintln!("chasmd: warning: session {session}: no profile to title it with: {e}")
+    }) else {
+        return Ok(None);
+    };
     if profile.unavailable(Harness::Claude).is_some() {
         return Ok(None);
     }
-    let env = crate::launch::agent_env(&profile, driver, None)?;
-    let program = match std::env::var_os(TITLE_BIN_ENV) {
-        Some(bin) if bin.is_empty() => return Ok(None),
-        Some(bin) => crate::harness::find_bin("claude", Some(&bin), &env)?,
-        None => crate::harness::find_bin("claude", None, &env)?,
-    };
     let Some(prompt) = claim(&shared.db(), session).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
+    let driver = crate::harness::driver(Harness::Claude);
+    let env = crate::launch::agent_env(&profile, driver, None)?;
+    let program = crate::harness::find_bin("claude", bin.as_deref(), &env)?;
     let dir = shared.paths.data_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut args = argv(&config.titles.model);
@@ -165,9 +187,31 @@ fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<St
     Ok((claimed > 0).then_some(text))
 }
 
+/// Releases the claim of `session`, whose generation failed, so it is
+/// offered again.
+fn release(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE sessions SET title_claimed = 0 \
+         WHERE session_id = ?1 AND generated_title IS NULL",
+        [session],
+    )?;
+    Ok(())
+}
+
+/// Releases every claim no generation holds: those of sessions without a
+/// title, a name or a side chat's (which is never generated), left by a
+/// call that failed or by a chasmd that stopped during one.
+fn release_stale(db: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    db.execute(
+        "UPDATE sessions SET title_claimed = 0 WHERE title_claimed = 1 \
+         AND generated_title IS NULL AND renamed IS NULL AND side_chat_of IS NULL",
+        [],
+    )
+}
+
 /// The arguments of the call, after the program and before the message:
-/// no tools, settings, hooks, MCP servers or slash commands, and no
-/// session kept.
+/// no tools, hooks, MCP servers or slash commands, and no session kept.
+/// Only the user's settings are read, for the account's login.
 fn argv(model: &str) -> Vec<String> {
     [
         "-p",
@@ -181,7 +225,7 @@ fn argv(model: &str) -> Vec<String> {
         "--strict-mcp-config",
         "--disable-slash-commands",
         "--setting-sources",
-        "",
+        "user",
         "--settings",
         r#"{"disableAllHooks":true}"#,
         "--system-prompt",
@@ -234,12 +278,28 @@ fn call(
     match run.wait(TIMEOUT).map_err(|e| e.to_string())? {
         Some(status) if status.success() => Ok(String::from_utf8_lossy(&run.stdout).into_owned()),
         Some(status) => {
-            let log = run.log();
-            let last = log.text.lines().rev().find(|l| !l.trim().is_empty());
-            Err(format!("{status}: {}", last.unwrap_or("").trim()))
+            let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
+            Err(format!("{status}: {}", reason(&run.log().text, &stdout)))
         }
         None => Err(format!("no answer in {}s", TIMEOUT.as_secs())),
     }
+}
+
+/// Why a call failed, from its output: the last line of its stderr, else
+/// of its stdout, where `claude -p` writes an error such as not being
+/// signed in. Cut to [`MAX_REASON`] characters.
+fn reason(stderr: &str, stdout: &str) -> String {
+    let last = |text: &str| {
+        text.lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_owned)
+    };
+    let line = last(stderr)
+        .or_else(|| last(stdout))
+        .unwrap_or_else(|| "no output".to_owned());
+    chasm_model::shorten(&line, MAX_REASON)
 }
 
 /// A model's answer as a title: its first line that isn't an
@@ -296,7 +356,7 @@ fn unwrap(mut text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chasm_model::{RunSeq, TurnEnd, TurnId};
+    use chasm_model::{RunOutcome, RunSeq, TurnEnd, TurnId, TurnOutcome};
 
     #[test]
     fn an_answer_is_cleaned_to_a_title() {
@@ -346,20 +406,42 @@ mod tests {
     }
 
     #[test]
-    fn the_call_keeps_no_session_and_has_no_tools_or_settings() {
+    fn the_call_keeps_no_session_and_has_no_tools() {
         let args = argv("haiku");
         assert_eq!(args[..3], ["-p", "--model", "haiku"]);
         assert!(args.iter().any(|a| a == "--no-session-persistence"));
         let value = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(value("--tools"), "");
-        assert_eq!(value("--setting-sources"), "");
         assert_eq!(value("--system-prompt"), INSTRUCTIONS);
     }
 
     #[test]
-    fn a_session_is_wanted_after_a_recent_completed_turn_without_a_title() {
-        let now = 1_000_000_000;
-        let ended = |outcome, at_ms| LiveState {
+    fn the_call_reads_the_users_settings_for_its_login() {
+        // An account signed in through an `apiKeyHelper` or a gateway's
+        // `env` in the profile's settings.json is otherwise not signed in.
+        let args = argv("haiku");
+        let value = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+        assert_eq!(value("--setting-sources"), "user");
+        assert!(value("--settings").contains("disableAllHooks"));
+    }
+
+    #[test]
+    fn a_failed_call_is_explained_by_its_stderr_else_its_stdout() {
+        assert_eq!(reason("warn\nboom\n\n", "Not logged in"), "boom");
+        assert_eq!(
+            reason("", "Not logged in · Please run /login\n"),
+            "Not logged in · Please run /login"
+        );
+        assert_eq!(reason(" \n", ""), "no output");
+        assert!(reason("", &"x".repeat(1000)).chars().count() <= MAX_REASON + 1);
+    }
+
+    fn ended(outcome: TurnOutcome, at_ms: i64) -> LiveState {
+        LiveState {
+            last_turn: Some(TurnId {
+                run: RunSeq(1),
+                n: 1,
+            }),
             last_turn_end: Some(TurnEnd {
                 turn: TurnId {
                     run: RunSeq(1),
@@ -370,17 +452,116 @@ mod tests {
                 at_ms,
             }),
             ..LiveState::default()
+        }
+    }
+
+    #[test]
+    fn a_session_is_wanted_once_a_turn_ended_however_long_ago() {
+        assert!(!wanted(&LiveState::default()));
+        assert!(wanted(&ended(TurnOutcome::Completed {}, 1)));
+        assert!(wanted(&ended(TurnOutcome::Interrupted {}, 1)));
+        let failed = TurnOutcome::Error {
+            message: "overloaded".into(),
         };
-        assert!(!wanted(&LiveState::default(), now));
-        assert!(wanted(&ended(TurnOutcome::Completed {}, now - 1000), now));
-        assert!(!wanted(
-            &ended(TurnOutcome::Interrupted {}, now - 1000),
-            now
-        ));
-        let old = now - RECENT.as_millis() as i64 - 1;
-        assert!(!wanted(&ended(TurnOutcome::Completed {}, old), now));
-        let mut named = ended(TurnOutcome::Completed {}, now);
+        assert!(wanted(&ended(failed, 1)));
+        let mut named = ended(TurnOutcome::Completed {}, 1);
         named.title = Some("Claude's own".into());
-        assert!(!wanted(&named, now));
+        assert!(!wanted(&named));
+    }
+
+    #[test]
+    fn a_session_whose_run_was_killed_during_its_first_turn_is_wanted() {
+        let run = RunSeq(1);
+        let mut live = LiveState {
+            last_turn: Some(TurnId { run, n: 1 }),
+            run: RunState::Running { run },
+            ..LiveState::default()
+        };
+        assert!(!wanted(&live), "still in its first turn");
+        live.run = RunState::Ended {
+            run,
+            outcome: RunOutcome::Exited {
+                status: None,
+                signal: Some(15),
+            },
+            at_ms: 1,
+            cut_turn: live.last_turn,
+            cut_tasks: false,
+        };
+        assert!(wanted(&live));
+        // A run that ended before any prompt reached it has nothing to
+        // title.
+        live.last_turn = None;
+        assert!(!wanted(&live));
+    }
+
+    fn db() -> (tempfile::TempDir, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("chasm.sqlite")).unwrap();
+        (dir, db)
+    }
+
+    fn add(db: &rusqlite::Connection, session: &str, prompt: &str) {
+        db.execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, created_at) \
+             VALUES (?1, 'work', '/tmp/project', 0)",
+            [session],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO prompts (session_id, action_id, text, mode, status, queued_at) \
+             VALUES (?1, ?1, ?2, 'queue', 'dispatched', 0)",
+            [session, prompt],
+        )
+        .unwrap();
+    }
+
+    fn claimed(db: &rusqlite::Connection, session: &str) -> bool {
+        db.query_row(
+            "SELECT title_claimed FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_failed_generation_is_claimable_again() {
+        let (_dir, db) = db();
+        add(&db, "s1", "Fix the login form");
+        assert_eq!(
+            claim(&db, "s1").unwrap().as_deref(),
+            Some("Fix the login form")
+        );
+        assert_eq!(claim(&db, "s1").unwrap(), None, "claimed once at a time");
+        release(&db, "s1").unwrap();
+        assert!(!claimed(&db, "s1"));
+        assert_eq!(
+            claim(&db, "s1").unwrap().as_deref(),
+            Some("Fix the login form")
+        );
+    }
+
+    #[test]
+    fn claims_without_a_title_are_released_at_start() {
+        let (_dir, db) = db();
+        for s in ["failed", "titled", "named", "side"] {
+            add(&db, s, "Fix the login form");
+            db.execute(
+                "UPDATE sessions SET title_claimed = 1 WHERE session_id = ?1",
+                [s],
+            )
+            .unwrap();
+        }
+        db.execute_batch(
+            "UPDATE sessions SET generated_title = 'Login form fix' WHERE session_id = 'titled';
+             UPDATE sessions SET renamed = 'login' WHERE session_id = 'named';
+             UPDATE sessions SET side_chat_of = 'failed' WHERE session_id = 'side';",
+        )
+        .unwrap();
+        assert_eq!(release_stale(&db).unwrap(), 1);
+        assert!(!claimed(&db, "failed"));
+        assert!(claimed(&db, "titled") && claimed(&db, "named") && claimed(&db, "side"));
+        assert!(claim(&db, "failed").unwrap().is_some());
     }
 }

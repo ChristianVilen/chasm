@@ -420,10 +420,12 @@ impl Default for Agents {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Titles {
     /// `titles.generate`: whether chasmd asks a model for a session's title
-    /// after its first turn. It runs `claude -p` once per session, in a
-    /// directory of chasmd's own, with no tools and keeping no session, so
-    /// the call shows nowhere in chasm; a call that fails leaves the
-    /// session titled by its first prompt. Default `true`.
+    /// after its first turn. It runs `claude -p` with the session
+    /// profile's account, in a directory of chasmd's own, with no tools and
+    /// keeping no session, so the call shows nowhere in chasm; a call that
+    /// fails is logged and tried again the next time the session is
+    /// loaded, and until then the session is titled by its first prompt.
+    /// Default `true`.
     pub generate: bool,
     /// `titles.model`: the model `claude --model` is given for it, an
     /// alias like `haiku` or a full model name. Default `haiku`.

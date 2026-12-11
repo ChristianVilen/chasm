@@ -5699,6 +5699,90 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
     assert_eq!(fs::read_to_string(&calls).unwrap(), asked);
 }
 
+/// A stand-in for `claude -p` that prints `stdout` and exits with
+/// `status`; its path, leaked for [`Live::with_vars`].
+fn title_bin(dir: &Path, stdout: &str, status: i32) -> &'static str {
+    let bin = dir.join("title");
+    fs::write(
+        &bin,
+        format!("#!/bin/sh\nprintf '%s\\n' '{stdout}'\nexit {status}\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    bin.to_str().unwrap().to_owned().leak()
+}
+
+fn title_claimed(live: &Live, session: &str) -> bool {
+    live.env
+        .db()
+        .query_row(
+            "SELECT title_claimed FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// A run stopped by SIGTERM (exit 143) after the agent replied, before its
+/// first turn ended, still has its session titled.
+#[test]
+fn a_session_whose_run_was_killed_during_its_first_turn_is_titled() {
+    let fake_dir = tempfile::tempdir().unwrap();
+    let bin = title_bin(fake_dir.path(), "Fix the login form", 0);
+    let u = "00000000-0000-4000-8000-000000000001";
+    let prompt = "the login form drops the password";
+    let script = format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n### exit 143\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(u, prompt),
+        system_init(),
+        replay(u, prompt),
+        assistant("msg_1", "looking"),
+    );
+    let live = Live::with_vars(&[&script], &[(chasm_daemon::titles::TITLE_BIN_ENV, bin)]);
+    let (session_id, _run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
+    app.wait("the generated title", |app| {
+        app.summary(index, session).and_then(|s| s.title).as_deref() == Some("Fix the login form")
+    });
+}
+
+/// A title call that fails, as one whose account isn't signed in, which
+/// `claude -p` reports on stdout, is logged as a warning with that reason
+/// and leaves the session to be offered again.
+#[test]
+fn a_failed_title_call_is_warned_about_and_released() {
+    let fake_dir = tempfile::tempdir().unwrap();
+    let bin = title_bin(fake_dir.path(), "Not logged in · Please run /login", 1);
+    let u = "00000000-0000-4000-8000-000000000001";
+    let prompt = "the login form drops the password";
+    let script = format!(
+        ">>> {INIT}\n{}\n>>> {}\n{}\n{}\n{}\n{}\n### hang\n",
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#,
+        user_line(u, prompt),
+        system_init(),
+        replay(u, prompt),
+        assistant("msg_1", "fixed"),
+        result()
+    );
+    let live = Live::with_vars(&[&script], &[(chasm_daemon::titles::TITLE_BIN_ENV, bin)]);
+    let (session_id, _run) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    assert_eq!(app.act(send(session, prompt, SendMode::Queue)), done(None));
+    let warning = format!(
+        "chasmd: warning: session {session_id}: cannot generate a title: \
+         exit status: 1: Not logged in · Please run /login"
+    );
+    wait_until("the warning", || live.log().contains(&warning));
+    wait_until("the claim released", || !title_claimed(&live, &session_id));
+}
+
 /// A session never sent anything shows the name it is given, which keeps
 /// it once it has one.
 #[test]
