@@ -780,6 +780,29 @@ fn neighbours_in_a_grid_and_off_the_edge() {
 }
 
 #[test]
+fn neighbours_under_a_pane_spanning_two_columns() {
+    use Direction::*;
+    //   A
+    // B | C
+    let t = split(
+        1,
+        Axis::TopBottom,
+        600,
+        leaf(A),
+        split(2, Axis::LeftRight, 500, leaf(B), leaf(C)),
+    );
+    assert_eq!(t.neighbour(pane(B), Up), Some(pane(A)));
+    assert_eq!(t.neighbour(pane(C), Up), Some(pane(A)));
+    assert_eq!(t.neighbour(pane(A), Down), Some(pane(B)));
+    assert_eq!(t.neighbour(pane(B), Right), Some(pane(C)));
+    assert_eq!(t.neighbour(pane(C), Left), Some(pane(B)));
+    assert_eq!(t.neighbour(pane(A), Up), None);
+    assert_eq!(t.neighbour(pane(B), Down), None);
+    assert_eq!(t.neighbour(pane(B), Left), None);
+    assert_eq!(t.neighbour(pane(C), Right), None);
+}
+
+#[test]
 fn neighbours_share_an_edge_not_a_corner() {
     use Direction::*;
     // A spans the top 30% on the left, C the top 70% on the right.

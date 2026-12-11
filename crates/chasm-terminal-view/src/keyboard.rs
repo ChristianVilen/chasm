@@ -640,6 +640,15 @@ mod tests {
         let cmd_v = ks("v", None, |m| m.platform = true);
         assert_eq!(kb.key_down(&cmd_v, false, false), KeyDown::Ignore);
         assert_eq!(kb.key_up(&cmd_v), None);
+        // ⌃⌘ chords, the app's pane keys, aren't the program's either.
+        for key in ["h", "j", "k", "l", "up", "down", "left", "right"] {
+            let chord = ks(key, None, |m| {
+                m.control = true;
+                m.platform = true;
+            });
+            assert_eq!(kb.key_down(&chord, false, false), KeyDown::Ignore, "{key}");
+            assert_eq!(kb.key_up(&chord), None, "{key}");
+        }
         assert_eq!(
             kb.key_down(&plain("f36", None), false, false),
             KeyDown::Ignore

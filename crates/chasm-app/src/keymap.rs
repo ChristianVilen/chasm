@@ -1007,4 +1007,70 @@ mod tests {
         cx.update(|cx| apply(&Keymap::default(), cx));
         assert_eq!(count(&cx), with_prefix, "turning it back on binds it again");
     }
+
+    /// The shell with a focused terminal in it whose key-down listener
+    /// takes every key, as a program reading raw input would.
+    struct ShellOverTerminal {
+        focus: gpui::FocusHandle,
+        ran: Vec<Cmd>,
+        typed: Vec<String>,
+    }
+
+    impl gpui::Render for ShellOverTerminal {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::{InteractiveElement, ParentElement, Styled};
+            gpui::div()
+                .key_context("Shell")
+                .size_full()
+                .on_action(cx.listener(|this, run: &Run, _, _| this.ran.push(run.0)))
+                .child(
+                    gpui::div()
+                        .key_context(chasm_terminal_view::KEY_CONTEXT)
+                        .track_focus(&self.focus)
+                        .size_full()
+                        .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                            this.typed.push(e.keystroke.key.clone());
+                            cx.stop_propagation();
+                        })),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_focused_terminal_leaves_the_direct_focus_keys_to_the_shell(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| apply(&Keymap::default(), cx));
+        let (view, vcx) = cx.add_window_view(|_, cx| ShellOverTerminal {
+            focus: cx.focus_handle(),
+            ran: Vec::new(),
+            typed: Vec::new(),
+        });
+        vcx.update(|window, cx| {
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        let keys = [
+            ("ctrl-cmd-h", Direction::Left),
+            ("ctrl-cmd-j", Direction::Down),
+            ("ctrl-cmd-k", Direction::Up),
+            ("ctrl-cmd-l", Direction::Right),
+            ("ctrl-cmd-left", Direction::Left),
+            ("ctrl-cmd-down", Direction::Down),
+            ("ctrl-cmd-up", Direction::Up),
+            ("ctrl-cmd-right", Direction::Right),
+            ("alt-cmd-up", Direction::Up),
+        ];
+        for (key, _) in keys {
+            vcx.simulate_keystrokes(key);
+        }
+        vcx.simulate_keystrokes("k");
+        view.read_with(vcx, |view, _| {
+            let want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
+            assert_eq!(view.ran, want);
+            assert_eq!(view.typed, ["k"], "only the plain key reaches the terminal");
+        });
+    }
 }
