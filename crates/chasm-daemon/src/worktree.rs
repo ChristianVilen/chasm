@@ -2749,13 +2749,13 @@ fn check_failed(message: String, exit_code: Option<i32>) -> ActResult {
     )))
 }
 
-/// `Busy` if an agent in `path` but `from` runs a turn or waits on a
-/// request.
-fn agents_busy(shared: &Shared, path: &Path, from: Option<SessionId>) -> Result<(), ActResult> {
+/// `Busy` if an agent in `path` but those of `spared` runs a turn or waits
+/// on a request.
+fn agents_busy(shared: &Shared, path: &Path, spared: &[SessionId]) -> Result<(), ActResult> {
     let agents = crate::removal::chasm_in(shared, path)
         .map_err(|e| check_failed(e, None))?
         .agents;
-    for agent in agents.into_iter().filter(|a| Some(a.session) != from) {
+    for agent in agents.into_iter().filter(|a| !spared.contains(&a.session)) {
         let reason = match agent.state {
             WorktreeAgentState::Working {} => BusyReason::Turn {},
             WorktreeAgentState::Waiting {} => BusyReason::Request {},
@@ -2766,6 +2766,20 @@ fn agents_busy(shared: &Shared, path: &Path, from: Option<SessionId>) -> Result<
     Ok(())
 }
 
+/// The agent that started the agent of `session`, if one did.
+fn parent(shared: &Shared, session: SessionId) -> Option<SessionId> {
+    let parent: Option<String> = shared
+        .with_db(|db| {
+            db.query_row(
+                "SELECT parent_session FROM sessions WHERE session_id = ?1",
+                [session.to_string()],
+                |row| row.get(0),
+            )
+        })
+        .ok()?;
+    parent?.parse().ok()
+}
+
 /// The project of `worktree`, the worktree as git lists it, and the tools
 /// to run git with, unless an agent in it but `from` is busy.
 fn rewritable(
@@ -2774,7 +2788,7 @@ fn rewritable(
     from: Option<SessionId>,
 ) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
     let path = Path::new(&worktree.path);
-    agents_busy(shared, path, from)?;
+    agents_busy(shared, path, from.as_slice())?;
     let catalog = match catalog_of(shared, &worktree.project, None) {
         Ok(Some(catalog)) => catalog,
         Ok(None) => return Err(rejected(Rejection::NotFound {})),
@@ -2896,7 +2910,11 @@ fn merge(
         if let Err(reason) = hold.add(&dir) {
             return rejected(reason);
         }
-        if let Err(result) = agents_busy(shared, &dir, from) {
+        // The agent that started the caller asked for the merge, so its turn
+        // there doesn't hold the merge back.
+        let mut spared: Vec<SessionId> = from.into_iter().collect();
+        spared.extend(from.and_then(|from| parent(shared, from)));
+        if let Err(result) = agents_busy(shared, &dir, &spared) {
             return result;
         }
     }

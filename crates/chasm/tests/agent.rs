@@ -702,6 +702,54 @@ fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
     assert!(!chasm.ok(&["agent", "read", "proj/1"]).contains("parent:"));
 }
 
+/// A worker merges its worktree while the agent that started it works in
+/// the base's checkout: that agent asked for the merge. Anyone else's merge
+/// waits for its turn to end.
+#[test]
+fn a_worker_merges_while_its_parent_works_in_the_base() {
+    let chasm = Chasm::start("merge-parent", 2);
+    chasm.ok(&["agent", "new", "work"]);
+    let boss = ids(&chasm)[0].clone();
+    let out = chasm
+        .command(&[
+            "agent",
+            "new",
+            "--branch",
+            "kid",
+            "--wait",
+            "--timeout",
+            "60s",
+            "done b",
+        ])
+        .env("CHASM_SESSION", &boss)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let kid = ids(&chasm)[1].clone();
+    let path = chasm.ok(&["worktree", "path", "kid"]);
+    let commit = Command::new("git")
+        .current_dir(path.trim())
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(["commit", "-q", "--allow-empty", "-m", "kid"])
+        .status()
+        .unwrap();
+    assert!(commit.success());
+
+    let out = chasm.run(&["worktree", "merge", "kid", "--keep"]);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("an agent there is working"),
+        "{}",
+        text(&out)
+    );
+    let out = chasm
+        .command(&["worktree", "merge", "kid", "--keep"])
+        .env("CHASM_SESSION", &kid)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+}
+
 #[test]
 fn an_agent_preset_sets_the_start_and_flags_override_it() {
     let chasm = Chasm::start("preset", 2);
