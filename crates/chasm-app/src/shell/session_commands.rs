@@ -101,7 +101,9 @@ impl Shell {
                 Ok(chat) => why(chat.read(cx).rewind_point(cx).map(drop)),
                 Err(e) => why(Err(e)),
             },
-            Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort => match self.shown_chat(cx) {
+            Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort | Cmd::ChooseAgent => match self
+                .shown_chat(cx)
+            {
                 Ok(chat) => (chat.read(cx).menu_blocked(composer_menu(cmd), cx)).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
@@ -202,7 +204,7 @@ impl Shell {
                     cx.notify();
                 }
             }
-            Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort => {
+            Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort | Cmd::ChooseAgent => {
                 if let Some(chat) = chat {
                     chat.update(cx, |chat, cx| {
                         chat.open_menu(composer_menu(cmd), window, cx)
@@ -260,6 +262,7 @@ fn composer_menu(cmd: Cmd) -> ComposerMenu {
     match cmd {
         Cmd::ChooseMode => ComposerMenu::Mode,
         Cmd::ChooseEffort => ComposerMenu::Effort,
+        Cmd::ChooseAgent => ComposerMenu::Agent,
         _ => ComposerMenu::Model,
     }
 }

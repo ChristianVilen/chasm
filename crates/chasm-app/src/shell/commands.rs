@@ -132,6 +132,7 @@ impl Shell {
             | Cmd::HandOver
             | Cmd::ChooseModel
             | Cmd::ChooseMode
+            | Cmd::ChooseAgent
             | Cmd::ChooseEffort
             | Cmd::RecentlyRemoved
             | Cmd::CloseProject => self.session_blocked(cmd, cx).map(Into::into),

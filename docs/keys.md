@@ -48,7 +48,8 @@ default:
 - The shown session: `rename-session`, `copy-debug-info`, `settle-session`,
   `restore-session`, `snooze-session`, `wake-session`, `toggle-read`,
   `stop-agent`, `stop-turn`, `fork-session`, `edit-last-prompt`, `hand-over`,
-  `choose-model`, `choose-mode`, `choose-effort` and `focus-composer`.
+  `choose-model`, `choose-mode`, `choose-effort`, `choose-agent` (a session
+  that hasn't started) and `focus-composer`.
 - The app: `show-history`, `show-processes`, `open-port` and `stop-process`.
 
 The command palette lists each of them by name.

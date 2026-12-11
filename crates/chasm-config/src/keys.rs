@@ -284,6 +284,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "hand-over",
     "choose-model",
     "choose-mode",
+    "choose-agent",
     "choose-effort",
     "focus-composer",
     "show-history",

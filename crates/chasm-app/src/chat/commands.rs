@@ -16,6 +16,8 @@ pub enum ComposerMenu {
     Model,
     Mode,
     Effort,
+    /// The agent a session that hasn't started will run.
+    Agent,
 }
 
 const NOT_ACTIVE: &str = "The session's chat isn't the one taking input.";
@@ -111,6 +113,7 @@ impl ChatView {
         }
         let open = match menu {
             ComposerMenu::Model => self.model_view(cx).is_some_and(|(_, choosable)| choosable),
+            ComposerMenu::Agent => self.agents_choosable(cx),
             ComposerMenu::Mode => {
                 self.mode_state(cx).is_some()
                     && self
@@ -126,6 +129,7 @@ impl ChatView {
             ComposerMenu::Model => "The session's models aren't known yet.",
             ComposerMenu::Mode => "The session's agent has no modes to choose.",
             ComposerMenu::Effort => "The session's model has no efforts to choose.",
+            ComposerMenu::Agent => "Only a session that hasn't started can change its agent.",
         })
     }
 
@@ -134,16 +138,18 @@ impl ChatView {
     /// closes `menu` if it is open.
     pub fn open_menu(&mut self, menu: ComposerMenu, window: &mut Window, cx: &mut Context<Self>) {
         let setting = match menu {
-            ComposerMenu::Model => None,
+            ComposerMenu::Model | ComposerMenu::Agent => None,
             ComposerMenu::Mode => Some(Setting::Mode),
             ComposerMenu::Effort => Some(Setting::Effort),
         };
         let open = match menu {
             ComposerMenu::Model => self.model_menu,
+            ComposerMenu::Agent => self.agent_menu,
             _ => self.setting_menu == setting,
         };
         self.focus_composer(window, cx);
         self.model_menu = !open && menu == ComposerMenu::Model;
+        self.agent_menu = !open && menu == ComposerMenu::Agent;
         self.setting_menu = setting.filter(|_| !open);
         cx.notify();
     }

@@ -455,6 +455,17 @@ impl ChatView {
 
     /// The session's facts while it never ran, shows nothing and holds no
     /// prompt, so it shows where it runs and the agent it starts.
+    /// Whether the session never ran and more than one agent can start it.
+    pub(super) fn agents_choosable(&self, cx: &App) -> bool {
+        self.blank_facts(cx).is_some_and(|f| {
+            CHOICES
+                .into_iter()
+                .filter(|h| *h == f.harness || f.availability(*h).ready())
+                .count()
+                > 1
+        })
+    }
+
     pub(super) fn blank_facts(&self, cx: &App) -> Option<&Facts> {
         self.facts
             .as_ref()

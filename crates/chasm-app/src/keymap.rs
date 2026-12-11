@@ -542,6 +542,7 @@ impl Cmd {
             "hand-over" => HandOver,
             "choose-model" => ChooseModel,
             "choose-mode" => ChooseMode,
+            "choose-agent" => ChooseAgent,
             "choose-effort" => ChooseEffort,
             "focus-composer" => FocusComposer,
             "show-history" => ShowHistory,

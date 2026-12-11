@@ -207,6 +207,8 @@ pub enum Cmd {
     ChooseModel,
     /// Opens the shown session's mode menu in its composer.
     ChooseMode,
+    /// Opens the menu of agents a session that hasn't started can run.
+    ChooseAgent,
     /// Opens the shown session's reasoning effort menu in its composer.
     ChooseEffort,
     /// Gives the shown session's composer focus.

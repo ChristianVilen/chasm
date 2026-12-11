@@ -430,6 +430,12 @@ const SPECS: &[Spec] = &[
         "switch change permission plan accept edits bypass approvals cycle",
     ),
     spec(
+        "choose-agent",
+        "Choose agent…",
+        Group::Agents,
+        "switch change harness provider claude codex pi agy antigravity",
+    ),
+    spec(
         "choose-effort",
         "Choose reasoning effort…",
         Group::Agents,
