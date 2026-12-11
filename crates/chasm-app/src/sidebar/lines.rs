@@ -198,10 +198,7 @@ pub(super) fn agent_line(
             chasm_protocol::StopState::Stopping {} => tag,
         }
     });
-    // The hover strip's buttons: the menu, and Archive where it applies.
-    let buttons = row.filter(|_| can_act).map_or(0, |row| {
-        1 + usize::from(menu::can_settle(row, (cx.props.menu_ctx)(a.id)))
-    });
+    let buttons = strip_buttons(row);
     let actions = row.filter(|_| can_act).map(|row| {
         let id = a.id;
         let on_settle = cx.on_event.clone();
@@ -410,7 +407,10 @@ pub(super) fn terminal_line(
     let can_act = cx.props.can_act;
     let on_close = cx.on_event.clone();
     let group_name = SharedString::from(format!("ln-{id}"));
-    let covers = can_act && close.is_some();
+    // The room kept for the close button doesn't depend on `can_act`, so the
+    // name is cut at the same place whether or not the app can act.
+    let reserves = close.is_some();
+    let covers = can_act && reserves;
     // The close button covers the line's end; what it covers hides.
     let covered = |d: Div| {
         d.when(covers, |d| {
@@ -443,7 +443,7 @@ pub(super) fn terminal_line(
         .items_center()
         .justify_end()
         .gap(style::r(8.))
-        .when(covers, |d| d.min_w(style::r(21. + 2.)))
+        .when(reserves, |d| d.min_w(style::r(21. + 2.)))
         .children(flag.map(|f| covered(div().flex_none().child(f))))
         .children(tag.map(|(tag, color)| covered(time_label(tag, color))))
         .children((panes > 1).then(|| time_label(format!("{panes} panes"), style::faint())));
@@ -727,4 +727,36 @@ pub(super) fn row_button(id: SharedString, glyph: Icon, tip: &'static str) -> St
                 .text_color(style::muted())
                 .group_hover(group, |s| s.text_color(style::text())),
         )
+}
+
+/// How many buttons the hover strip of a session's line can ever show: the
+/// menu, and Archive where the row allows it. Only the row decides, not
+/// the connection or a pending action, so the room kept for the strip, and
+/// with it where the title is cut, doesn't change when those do.
+fn strip_buttons(row: Option<&AgentRow>) -> usize {
+    row.map_or(0, |row| {
+        let idle = menu::MenuCtx {
+            can_act: true,
+            ..Default::default()
+        };
+        1 + usize::from(menu::can_settle(row, idle))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sidebar::menu::tests::row;
+
+    /// Following a session the first time holds every view's "current"
+    /// back until its snapshot arrives, which flips `can_act` for a frame.
+    /// The strip's room, and so the cut of every title, must not follow.
+    #[test]
+    fn the_strip_keeps_its_room_whatever_the_app_can_do() {
+        let idle = row(SessionStatus::Idle {});
+        assert_eq!(strip_buttons(Some(&idle)), 2);
+        let working = row(SessionStatus::Working {});
+        assert_eq!(strip_buttons(Some(&working)), 1);
+        assert_eq!(strip_buttons(None), 0);
+    }
 }
