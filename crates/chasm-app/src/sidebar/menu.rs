@@ -82,6 +82,8 @@ pub enum Pick {
     OpenUrl(String),
     /// Puts the text on the clipboard.
     Copy(String),
+    /// Puts a diff on the clipboard.
+    CopyDiff(String),
 }
 
 /// Where a worktree opens outside Chasm.
@@ -118,6 +120,8 @@ pub enum MenuTarget {
     Jobs(Vec<(i32, u64)>),
     /// A link in a terminal.
     Link(String),
+    /// A changed file, where one is listed.
+    File(crate::file_actions::FileTarget),
 }
 
 /// What besides its row decides a session's items.
@@ -764,6 +768,33 @@ pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
     ]
 }
 
+/// A changed file's menu: copy its path from its worktree's root, its
+/// whole path and its diff, open it in the editor and reveal it in
+/// Finder. A file gone from disk can only be copied.
+pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> {
+    let gone = || Some("missing".to_owned());
+    let there = |label: &str, how| match file.exists {
+        true => item(label.to_owned(), None, Some(Pick::OpenIn(how))),
+        false => disabled(label.to_owned(), gone(), Pick::OpenIn(how)),
+    };
+    let diff = match &file.diff {
+        Some(diff) => item("Copy diff", None, Some(Pick::CopyDiff(diff.clone()))),
+        None => disabled("Copy diff", None, Pick::CopyDiff(String::new())),
+    };
+    vec![
+        item("Copy path", None, Some(Pick::Copy(file.path.clone()))),
+        item(
+            "Copy absolute path",
+            None,
+            Some(Pick::Copy(file.absolute())),
+        ),
+        diff,
+        separator(),
+        there("Open in editor", OpenIn::Editor),
+        there("Reveal in Finder", OpenIn::Finder),
+    ]
+}
+
 /// How a project's menu offers focus mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FocusItem {
@@ -1023,6 +1054,46 @@ pub(crate) mod tests {
             last_activity_ms: 0,
             side_chat_of: None,
         }
+    }
+
+    #[test]
+    fn a_changed_files_menu_copies_and_opens_what_is_there() {
+        let shown = |items: &[MenuItem<Pick>]| -> Vec<(String, bool)> {
+            (items.iter())
+                .filter(|i| i.action.is_some())
+                .map(|i| (i.label.to_string(), i.enabled))
+                .collect()
+        };
+        let file = crate::file_actions::FileTarget {
+            root: "/w".into(),
+            path: "src/a.rs".into(),
+            diff: Some("--- a/src/a.rs\n".into()),
+            exists: true,
+        };
+        let items = file_menu(&file);
+        assert_eq!(items[0].action, Some(Pick::Copy("src/a.rs".into())));
+        assert_eq!(items[1].action, Some(Pick::Copy("/w/src/a.rs".into())));
+        assert_eq!(
+            items[2].action,
+            Some(Pick::CopyDiff("--- a/src/a.rs\n".into()))
+        );
+        assert!(shown(&items).iter().all(|(_, enabled)| *enabled));
+        // Gone, or its diff not read yet, it still copies its paths.
+        let gone = crate::file_actions::FileTarget {
+            diff: None,
+            exists: false,
+            ..file
+        };
+        assert_eq!(
+            shown(&file_menu(&gone)),
+            [
+                ("Copy path".into(), true),
+                ("Copy absolute path".into(), true),
+                ("Copy diff".into(), false),
+                ("Open in editor".into(), false),
+                ("Reveal in Finder".into(), false),
+            ]
+        );
     }
 
     fn ctx() -> MenuCtx {

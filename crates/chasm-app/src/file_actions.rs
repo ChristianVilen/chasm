@@ -1,0 +1,137 @@
+//! What can be done to a changed file wherever one is listed: the turn's
+//! files card in a chat, and the changes panel's tree and the headers over
+//! its diff. A button shown on the row's hover copies the file's path; a
+//! right-click opens the file's menu ([`crate::sidebar::menu::file_menu`]),
+//! which the shell draws.
+
+use chasm_ui::fade::Hover;
+use chasm_ui::tip::Beside as _;
+use gpui::{Div, Pixels, Point, SharedString, Stateful, div, prelude::*};
+
+use crate::icons::{Icon, icon};
+use crate::style;
+
+/// How long a copy button says "Copied".
+pub const COPIED_SHOWN: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// A changed file, as its menu acts on it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileTarget {
+    /// The root of its worktree.
+    pub root: String,
+    /// Relative to `root`, `/`-separated, as git and agents name it; the
+    /// whole path for a file outside the worktree.
+    pub path: String,
+    /// Its changes as a unified diff, when they are at hand.
+    pub diff: Option<String>,
+    /// It was there when the menu opened, so it can be opened or revealed.
+    pub exists: bool,
+}
+
+impl FileTarget {
+    /// The file at `path`, absolute or relative to `cwd`, in the worktree
+    /// at `root`.
+    pub fn at(root: &str, cwd: &str, path: &str, diff: Option<String>) -> Self {
+        let root = root.trim_end_matches('/');
+        let absolute = match path.starts_with('/') {
+            true => path.to_owned(),
+            false => format!("{}/{path}", cwd.trim_end_matches('/')),
+        };
+        let path = (absolute.strip_prefix(root))
+            .and_then(|p| p.strip_prefix('/'))
+            .unwrap_or(&absolute)
+            .to_owned();
+        FileTarget {
+            exists: std::path::Path::new(&absolute).exists(),
+            root: root.to_owned(),
+            path,
+            diff,
+        }
+    }
+
+    pub fn absolute(&self) -> String {
+        match self.path.starts_with('/') {
+            true => self.path.clone(),
+            false => format!("{}/{}", self.root, self.path),
+        }
+    }
+}
+
+/// A file's menu is asked for at `at`, in window coordinates.
+pub struct FileMenuRequested {
+    pub file: FileTarget,
+    pub at: Point<Pixels>,
+}
+
+/// The button copying a file's path, `id`, shown while the pointer is on
+/// the row's hover `group`, and as a check saying "Copied" while
+/// `copied`. It keeps its room while hidden, so nothing beside it moves.
+/// Copied, it is another element, so the tooltip it had closes rather
+/// than go on saying "Copy path".
+pub fn copy_path_button(id: &str, group: &SharedString, copied: bool) -> Stateful<Div> {
+    let id = SharedString::from(if copied {
+        format!("{id}-copied")
+    } else {
+        id.to_owned()
+    });
+    let color = if copied { style::run() } else { style::faint() };
+    let own: SharedString = format!("{group}-copy").into();
+    let button = div()
+        .id(id)
+        .group(own.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(style::r(18.))
+        .rounded(style::radius::R4)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .tooltip_beside(move |_, cx| {
+            crate::tooltip::text(if copied { "Copied" } else { "Copy path" }, cx)
+        })
+        .child(
+            icon(
+                if copied { Icon::Check } else { Icon::Copy },
+                style::icon::I11,
+            )
+            .text_color(color)
+            .when(!copied, |i| {
+                i.group_hover(own, |s| s.text_color(style::text()))
+            }),
+        );
+    match copied {
+        true => button,
+        false => Hover::revealed(button, group),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_in_the_worktree_is_named_from_its_root() {
+        let file = FileTarget::at("/w/", "/w/crates/a", "/w/history/plan.md", None);
+        assert_eq!(file.path, "history/plan.md");
+        assert_eq!(file.absolute(), "/w/history/plan.md");
+    }
+
+    #[test]
+    fn a_relative_path_is_from_the_directory_given() {
+        let file = FileTarget::at("/w", "/w/crates/a", "src/lib.rs", None);
+        assert_eq!(file.path, "crates/a/src/lib.rs");
+        assert_eq!(file.absolute(), "/w/crates/a/src/lib.rs");
+    }
+
+    #[test]
+    fn a_file_outside_the_worktree_keeps_its_whole_path() {
+        let file = FileTarget::at("/w", "/w", "/home/me/.config/x.yaml", None);
+        assert_eq!(file.path, "/home/me/.config/x.yaml");
+        assert_eq!(file.absolute(), "/home/me/.config/x.yaml");
+        // A sibling whose name starts with the root's isn't in it.
+        let file = FileTarget::at("/w", "/w", "/wx/a.rs", None);
+        assert_eq!(file.path, "/wx/a.rs");
+        assert!(!file.exists);
+    }
+}

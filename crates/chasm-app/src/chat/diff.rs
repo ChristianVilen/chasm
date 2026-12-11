@@ -27,16 +27,20 @@ use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, EntityId, Rgba, SharedString, div, prelude::*,
+    AnyElement, App, ClipboardItem, Context, EntityId, MouseButton, MouseDownEvent, Rgba,
+    SharedString, div, prelude::*,
 };
 use serde_json::Value;
 
 use super::ChatView;
 use super::model::{RowKey, edit_path};
+use super::output::CopyOf;
 use super::rows::Well;
 use super::ui;
+use crate::file_actions::{FileMenuRequested, FileTarget, copy_path_button};
 use crate::style;
 use crate::style::Typed as _;
+use chasm_ui::fade::Hover;
 
 /// Rows of one edit shown; the rest are counted.
 pub(super) const DIFF_ROWS: usize = 500;
@@ -190,6 +194,8 @@ pub(crate) struct Prepared {
     pub removed: usize,
     /// Rows past [`DIFF_ROWS`], not shown.
     pub hidden: usize,
+    /// Where each hunk starts in the old file and the new, if known.
+    starts: Vec<Option<(u32, u32)>>,
     /// Each side's tokens as looked up last.
     tokens: [Option<markup::highlight::Tokens>; 2],
     /// Rows' code styled with `tokens`, by row; at most [`STYLED_ROWS`].
@@ -284,11 +290,32 @@ impl Prepared {
             added,
             removed,
             hidden,
+            starts: hunks.iter().map(|h| h.start).collect(),
             tokens: [None, None],
             styled: HashMap::new(),
             ready: 0,
             settled: false,
         }
+    }
+
+    /// Its rows as a unified diff of the file at `path`.
+    pub(crate) fn unified(&self, path: &str) -> String {
+        let mut hunks: Vec<Hunk> = (self.starts.iter())
+            .map(|&start| Hunk {
+                start,
+                lines: Vec::new(),
+            })
+            .collect();
+        for (i, row) in self.rows.iter().enumerate() {
+            if let (Row::Line { sign, hunk, .. }, Some(text)) = (row, self.text(i))
+                && let Some(hunk) = hunks.get_mut(*hunk)
+            {
+                hunk.lines.push((*sign, text.to_owned()));
+            }
+        }
+        let mut out = format!("--- a/{path}\n+++ b/{path}\n");
+        unified(&hunks, &mut out);
+        out
     }
 
     /// Row `row`'s text, without its sign.
@@ -700,14 +727,25 @@ impl ChatView {
             .unwrap_or(path)
     }
 
+    /// The file an edit names at `path`, with `diff`, in the session's
+    /// worktree.
+    fn file_target(&self, path: &str, diff: Option<String>) -> Option<FileTarget> {
+        let cwd = &self.facts.as_ref()?.cwd;
+        let (root, _) = self.files_root()?;
+        Some(FileTarget::at(root.to_str()?, cwd, path, diff))
+    }
+
     /// The edits of `members` as a unified diff, a file's edits in order,
     /// each its own patch since each applies to the file the one before
-    /// left.
-    fn copy_diff(&self, members: &[ItemId], cx: &App) -> String {
+    /// left; only those of the file at `only` if given.
+    fn copy_diff(&self, members: &[ItemId], only: Option<&str>, cx: &App) -> String {
         let rows = self.member_rows(members, cx);
         let edits = edits(&rows);
         let mut out = String::new();
         for (path, edits) in by_file(&rows, &edits) {
+            if only.is_some_and(|only| only != path) {
+                continue;
+            }
             let path = self.relative(path).trim_start_matches('/');
             for edit in edits {
                 unified_edit(edit, path, &mut out);
@@ -767,7 +805,7 @@ impl ChatView {
                     .cursor_pointer()
                     .hover(|s| s.bg(style::hover()).text_color(style::text()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let diff = this.copy_diff(&copied, cx);
+                        let diff = this.copy_diff(&copied, None, cx);
                         cx.write_to_clipboard(ClipboardItem::new_string(diff));
                     }))
                     .child("Copy diff"),
@@ -792,9 +830,37 @@ impl ChatView {
                 None => ("", shown),
             };
             let toggle_path = path.to_string();
+            let group: SharedString = format!("cf-{}-{turn:?}-{i}", cx.entity_id()).into();
+            let of = CopyOf::Path(turn, path.to_string());
+            let copied = self.copying(&of).is_some();
+            let menu_path = path.to_string();
+            let menu_members = members.to_vec();
+            let copy_path = path.to_string();
+            let copy = copy_path_button(&format!("file-copy-{i}"), &group, copied).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    // Not a click on the row, which opens or closes it.
+                    cx.stop_propagation();
+                    if let Some(file) = this.file_target(&copy_path, None) {
+                        this.copied(of.clone(), file.path, cx);
+                    }
+                }),
+            );
             card = card.child(
                 div()
                     .id(("file", i))
+                    .group(group.clone())
+                    .child(Hover::probe(group))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            let diff = this.copy_diff(&menu_members, Some(&menu_path), cx);
+                            if let Some(file) = this.file_target(&menu_path, Some(diff)) {
+                                let at = event.position;
+                                cx.emit(FileMenuRequested { file, at });
+                            }
+                        }),
+                    )
                     .flex()
                     .items_center()
                     .gap_2()
@@ -841,6 +907,7 @@ impl ChatView {
                             .text_color(style::muted())
                             .child(dir.to_owned()),
                     )
+                    .child(copy)
                     .child(change_counts(counts[i])),
             );
             if open {
@@ -1113,6 +1180,29 @@ mod tests {
         assert_eq!(
             out,
             "@@ -10,2 +10,2 @@\n a\n-b\n+c\n@@ -0,0 +1,1 @@\n+x\n@@\n-y\n"
+        );
+    }
+
+    #[test]
+    fn prepared_rows_copy_as_the_patch_they_came_from() {
+        let patch = [
+            chasm_model::Hunk {
+                old_start: 3,
+                new_start: 3,
+                lines: vec![" a".into(), "-b".into(), "+c".into(), "+d".into()],
+            },
+            chasm_model::Hunk {
+                old_start: 20,
+                new_start: 21,
+                lines: vec!["-e".into()],
+            },
+        ];
+        let prepared = Prepared::capped("x.rs", &patch_hunks(&patch), usize::MAX);
+        assert_eq!(
+            prepared.unified("src/x.rs"),
+            "--- a/src/x.rs\n+++ b/src/x.rs\n\
+             @@ -3,2 +3,3 @@\n a\n-b\n+c\n+d\n\
+             @@ -20,1 +20,0 @@\n-e\n"
         );
     }
 

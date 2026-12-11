@@ -96,7 +96,11 @@ impl ChangesView {
                     Some(old) => format!("{} ← {}", basename(&file.path), old),
                     None => basename(&file.path).to_owned(),
                 };
+                let group: SharedString = format!("changes-row-{}-{i}", cx.entity_id()).into();
                 base.pl(indent(*depth))
+                    .group(group.clone())
+                    .child(Hover::probe(group.clone()))
+                    .on_mouse_down(MouseButton::Right, self.file_menu_listener(index, cx))
                     .cursor_pointer()
                     .when(on, |d| d.bg(style::sel()))
                     .when(!on, |d| d.hover(|d| d.bg(style::hover())))
@@ -120,6 +124,7 @@ impl ChangesView {
                             })
                             .child(name),
                     )
+                    .child(self.copy_path_button(index, &group, cx))
                     .when(commented > 0, |d| {
                         d.child(
                             div()
@@ -141,5 +146,79 @@ impl ChangesView {
                     .into_any_element()
             }
         }
+    }
+}
+
+/// Copying a changed file's path, and its menu.
+impl ChangesView {
+    /// The file at `index` of the listing, with its diff once read.
+    pub(super) fn file_target(&self, index: usize) -> Option<FileTarget> {
+        let root = &self.worktree.as_ref()?.path;
+        let path = &self.files().get(index)?.path;
+        let diff = match self.patches.get(path) {
+            Some(Patch::Ready { prepared, .. }) => Some(prepared.unified(path)),
+            _ => None,
+        };
+        Some(FileTarget::at(root, root, path, diff))
+    }
+
+    /// The button on the row of the file at `index` that copies its path,
+    /// shown while the pointer is on the row's `group`.
+    pub(super) fn copy_path_button(
+        &self,
+        index: usize,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let path = self.files().get(index).map(|f| f.path.clone());
+        let copied = path.is_some() && self.copied.as_ref().map(|(p, _)| p) == path.as_ref();
+        copy_path_button(&format!("{group}-copy-path"), group, copied).on_click(cx.listener(
+            move |this, _, _, cx| {
+                // Not a click on the row, which shows or folds the file.
+                cx.stop_propagation();
+                this.copy_path(index, cx);
+            },
+        ))
+    }
+
+    /// Puts the path of the file at `index` on the clipboard, and has its
+    /// buttons say so for a moment.
+    pub(super) fn copy_path(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.file_target(index) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(file.path.clone()));
+        let path = file.path;
+        let wait = cx.spawn({
+            let path = path.clone();
+            async move |this, cx| {
+                cx.background_executor().timer(COPIED_SHOWN).await;
+                this.update(cx, |this, cx| {
+                    if this.copied.as_ref().is_some_and(|(p, _)| *p == path) {
+                        this.copied = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        });
+        self.copied = Some((path, wait));
+        cx.notify();
+    }
+
+    /// Asks for the menu of the file at `index` where the right button
+    /// went down.
+    pub(super) fn file_menu_listener(
+        &self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+            cx.stop_propagation();
+            if let Some(file) = this.file_target(index) {
+                let at = event.position;
+                cx.emit(ChangesEvent::FileMenu(FileMenuRequested { file, at }));
+            }
+        })
     }
 }

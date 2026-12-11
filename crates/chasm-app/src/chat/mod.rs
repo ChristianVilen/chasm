@@ -313,6 +313,8 @@ pub struct RewindRequested {
 
 impl EventEmitter<RewindRequested> for ChatView {}
 
+impl EventEmitter<crate::file_actions::FileMenuRequested> for ChatView {}
+
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);
 

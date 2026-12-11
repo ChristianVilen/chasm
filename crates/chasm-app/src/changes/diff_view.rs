@@ -65,7 +65,7 @@ impl ChangesView {
         let sticky = (self.all_files)
             .then(|| self.items.get(self.list.logical_scroll_top().item_ix))
             .flatten()
-            .map(|item| self.file_header(item.file(), cx));
+            .map(|item| self.file_header(item.file(), true, cx));
         div()
             .id("changes-diff")
             .relative()
@@ -218,7 +218,7 @@ impl ChangesView {
             return div().into_any_element();
         };
         match item {
-            Item::Header(_) => self.file_header(file, cx),
+            Item::Header(_) => self.file_header(file, false, cx),
             Item::Note(_) => {
                 self.want(file, cx);
                 let note = match self.patches.get(&path) {
@@ -339,9 +339,18 @@ impl ChangesView {
 
     /// A file's header: its status, its path clipped from the left, and its
     /// counts; in the one scroll, a click folds it.
-    pub(super) fn file_header(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// The header over the diff of the file at `index`: the one held at
+    /// the top if `sticky`, else the one in the list.
+    pub(super) fn file_header(
+        &self,
+        index: usize,
+        sticky: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let file = &self.files()[index];
         let folded = self.folded.contains(&file.path);
+        let place = if sticky { "sticky" } else { "item" };
+        let group: SharedString = format!("changes-file-{}-{place}-{index}", cx.entity_id()).into();
         let dir = file.path.len() - basename(&file.path).len();
         let path = StyledText::new(SharedString::from(file.path.clone()))
             .with_highlights([(0..dir, style::faint().into())]);
@@ -360,6 +369,9 @@ impl ChangesView {
             .border_color(style::border())
             .ty(style::ty::CAPTION.code())
             .whitespace_nowrap()
+            .group(group.clone())
+            .child(Hover::probe(group.clone()))
+            .on_mouse_down(MouseButton::Right, self.file_menu_listener(index, cx))
             .when(self.all_files, |d| {
                 d.cursor_pointer()
                     .hover(|d| d.bg(style::mix(style::panel2(), 0.7, style::hover())))
@@ -392,6 +404,7 @@ impl ChangesView {
                     .text_color(style::text())
                     .child(path),
             )
+            .child(self.copy_path_button(index, &group, cx))
             .when(commented > 0, |d| {
                 d.child(
                     div()

@@ -258,6 +258,13 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(
+            &chat,
+            |this, _, asked: &crate::file_actions::FileMenuRequested, cx| {
+                this.open_file_menu(asked, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&chat, |this, _, chosen: &chat::WorktreeChosen, cx| {
             this.place_agent(chosen.0.clone(), cx);
         })

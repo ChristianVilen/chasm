@@ -122,6 +122,7 @@ impl Shell {
                 Some(menu::handover_menu(row, &self.model.harnesses, ctx))
             }
             MenuTarget::Link(uri) => Some(menu::link_menu(uri)),
+            MenuTarget::File(file) => Some(menu::file_menu(file)),
             MenuTarget::Worktree(worktree) => {
                 let group = (self.model.projects.iter())
                     .flat_map(|p| &p.worktrees)
@@ -162,11 +163,15 @@ impl Shell {
                         menu::Pick::Rename(session) => this.start_session_rename(session, cx),
                         menu::Pick::CopyDebugInfo(session) => this.copy_debug_info(session, cx),
                         menu::Pick::ReopenSideChat(session) => this.reopen_side_chat(session, cx),
-                        menu::Pick::OpenIn(how) => {
-                            if let Some(MenuTarget::Worktree(worktree)) = target {
-                                this.open_worktree(&worktree.path, how, cx);
+                        menu::Pick::OpenIn(how) => match target {
+                            Some(MenuTarget::Worktree(worktree)) => {
+                                this.open_worktree(&worktree.path, how, cx)
                             }
-                        }
+                            Some(MenuTarget::File(file)) => {
+                                this.open_changed_file(&file.absolute(), how, cx)
+                            }
+                            _ => {}
+                        },
                         menu::Pick::RemoveWorktree => {
                             if let Some(MenuTarget::Worktree(worktree)) = target {
                                 this.pending_sheet = Some(PendingSheet::Remove {
@@ -215,6 +220,10 @@ impl Shell {
                         menu::Pick::Processes(scope) => this.open_processes(scope, window, cx),
                         menu::Pick::OpenUrl(url) => crate::dev_control::open_url(&url, cx),
                         menu::Pick::Copy(text) => this.copy(text, cx),
+                        menu::Pick::CopyDiff(diff) => {
+                            cx.write_to_clipboard(ClipboardItem::new_string(diff));
+                            this.hint("Copied diff", cx);
+                        }
                         menu::Pick::DismissRunaway { pid, start_us } => {
                             this.hub.update(cx, |hub, _| {
                                 hub.act(chasm_protocol::Action::DismissRunaway { pid, start_us })

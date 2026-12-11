@@ -3586,6 +3586,7 @@ impl ChatView {
             CopyOf::Input(_) => "Copy the input as JSON",
             CopyOf::Reply(_) => "Copy the reply as Markdown",
             CopyOf::Prompt(_) => "Copy the prompt",
+            CopyOf::Path(..) => "Copy path",
         };
         div()
             .id(id)

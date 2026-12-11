@@ -43,9 +43,10 @@ use chasm_protocol::{
     TurnSummary, WorktreeRef,
 };
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    ListAlignment, ListOffset, ListState, Pixels, ScrollEvent, SharedString, StyledText, Task,
-    Window, actions, div, list, prelude::*, px, relative, uniform_list,
+    AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, Pixels,
+    ScrollEvent, SharedString, StyledText, Task, Window, actions, div, list, prelude::*, px,
+    relative, uniform_list,
 };
 
 use self::comments::Comment;
@@ -56,12 +57,14 @@ use chasm_ui::selectable::{self, Scroller, Select, TextSelection};
 
 use crate::actions::Actions;
 use crate::chat::diff::{self, Prepared};
+use crate::file_actions::{COPIED_SHOWN, FileMenuRequested, FileTarget, copy_path_button};
 use crate::fmt::plural;
 use crate::paths::basename;
 use crate::sheet::fetch_error;
 use crate::style;
 use crate::style::Typed as _;
 use crate::sync::{Acked, Fetched, SyncHub};
+use chasm_ui::fade::Hover;
 
 /// The key context of the panel, and of its comment's editor.
 pub const KEY_CONTEXT: &str = "Changes";
@@ -109,6 +112,8 @@ pub enum ChangesEvent {
     Maximise(bool),
     /// Set git up in the folder project's folder.
     SetUpGit(chasm_protocol::ProjectId),
+    /// Open a changed file's menu.
+    FileMenu(crate::file_actions::FileMenuRequested),
 }
 
 /// The agent comments go to, whose turns the panel offers.
@@ -377,6 +382,9 @@ pub struct ChangesView {
     /// The panel takes the keys back at the next render, the comment's
     /// editor having gone.
     refocus: bool,
+    /// The file whose path was copied last, by path, while its button
+    /// says so, and the wait until it stops.
+    copied: Option<(String, Task<()>)>,
     focus: FocusHandle,
 }
 
@@ -465,6 +473,7 @@ impl ChangesView {
             sending: None,
             outcome: None,
             refocus: false,
+            copied: None,
             focus: cx.focus_handle(),
         }
     }
@@ -2422,6 +2431,40 @@ mod tests {
             assert!(view.drafting.is_none() && !view.editing());
             assert!(view.pending().is_empty());
         });
+    }
+
+    /// A file's path copies from the worktree's root, its button saying
+    /// so for a moment, and its menu has its diff once it is read.
+    #[gpui::test]
+    fn a_files_path_copies_and_its_menu_has_its_diff(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+        });
+        listed(&view, cx);
+        let menu = view.read_with(cx, |view, _| view.file_target(0).unwrap());
+        assert_eq!((menu.path.as_str(), menu.diff.as_deref()), ("a.txt", None));
+        assert_eq!(menu.absolute(), "/w/a.txt");
+        patched(&view, cx);
+        view.update(cx, |view, cx| view.copy_path(0, cx));
+        let clipboard = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(clipboard.as_deref(), Some("a.txt"));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.copied.as_ref().map(|(p, _)| p.as_str()), Some("a.txt"));
+            let diff = view.file_target(0).unwrap().diff;
+            assert_eq!(
+                diff.as_deref(),
+                Some("--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-a\n+b\n")
+            );
+        });
+        cx.executor().advance_clock(COPIED_SHOWN);
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| assert!(view.copied.is_none()));
     }
 
     /// Side by side, the row at the top stays there when the file's

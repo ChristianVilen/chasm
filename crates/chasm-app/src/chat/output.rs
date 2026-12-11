@@ -175,6 +175,8 @@ pub(super) enum CopyOf {
     Reply(ItemId),
     /// A prompt as it was typed.
     Prompt(ItemId),
+    /// The path of a file its turn's files card lists.
+    Path(chasm_model::TurnId, String),
 }
 
 /// How the last copy asked went, shown on its button.
@@ -224,7 +226,11 @@ impl ChatView {
     pub(super) fn copied(&mut self, of: CopyOf, text: String, cx: &mut Context<Self>) {
         let text = match of {
             CopyOf::Output(_) => text.trim_end_matches('\n').to_owned(),
-            CopyOf::Command(_) | CopyOf::Input(_) | CopyOf::Reply(_) | CopyOf::Prompt(_) => text,
+            CopyOf::Command(_)
+            | CopyOf::Input(_)
+            | CopyOf::Reply(_)
+            | CopyOf::Prompt(_)
+            | CopyOf::Path(..) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.settle_copy(of, Copying::Copied, COPIED_SHOWN, cx);

@@ -5,6 +5,7 @@ mod chooser;
 mod cleanup;
 mod close_project;
 mod dev_control;
+mod file_actions;
 mod files;
 mod fmt;
 mod harness;

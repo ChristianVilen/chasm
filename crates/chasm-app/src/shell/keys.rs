@@ -753,6 +753,7 @@ impl Shell {
                 ChangesEvent::Close => this.close_changes(cx),
                 ChangesEvent::Maximise(max) => this.maximise_changes(Some(*max), window, cx),
                 ChangesEvent::SetUpGit(project) => this.set_up_git(project, cx),
+                ChangesEvent::FileMenu(asked) => this.open_file_menu(asked, cx),
             });
             Changes {
                 view,
@@ -1052,6 +1053,30 @@ impl Shell {
         let path = std::path::PathBuf::from(path);
         match how {
             _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
+            OpenIn::Finder => cx.reveal_path(&path),
+            OpenIn::Editor => self.edit(path, None, cx),
+        }
+    }
+
+    /// Opens a changed file's menu where it was asked for.
+    pub(super) fn open_file_menu(
+        &mut self,
+        asked: &crate::file_actions::FileMenuRequested,
+        cx: &mut Context<Self>,
+    ) {
+        let target = crate::sidebar::menu::MenuTarget::File(asked.file.clone());
+        self.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
+    }
+
+    /// Opens the file at `path` in the editor or reveals it in Finder,
+    /// saying so if it's gone.
+    pub(super) fn open_changed_file(&mut self, path: &str, how: OpenIn, cx: &mut Context<Self>) {
+        let path = std::path::PathBuf::from(path);
+        match how {
+            _ if !path.exists() => {
+                let shown = crate::paths::tilde(&path.display().to_string());
+                self.hint(format!("{shown} doesn't exist"), cx)
+            }
             OpenIn::Finder => cx.reveal_path(&path),
             OpenIn::Editor => self.edit(path, None, cx),
         }
