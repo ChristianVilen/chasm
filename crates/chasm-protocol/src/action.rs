@@ -6,8 +6,8 @@ use chasm_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::index::{ProjectId, WorktreeRef};
-use crate::layout::{LayoutAction, LayoutRev, Placed};
+use crate::index::{ProjectId, TurnClock, WorktreeRef};
+use crate::layout::{Binding, LayoutAction, LayoutRev, Placed};
 
 /// A draft's revision; compare-and-set on it guards against overwriting a
 /// newer draft.
@@ -21,6 +21,84 @@ pub struct DraftRev(pub u64);
 pub enum SidebarPlace {
     Before(ProjectId),
     After(ProjectId),
+}
+
+/// The work a window reviewed before asking to close a project.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectClosePlan {
+    pub agents: Vec<SessionId>,
+    pub side_chats: Vec<SessionId>,
+    pub tabs: Vec<ProjectCloseTab>,
+    /// Live shells outside tabs.
+    pub shells: Vec<(TerminalId, RunSeq)>,
+    /// Current runs of the terminals bound to the reviewed panes.
+    pub tab_terminals: Vec<(TerminalId, RunSeq)>,
+    /// The agents or side chats with a running turn or an open request.
+    pub active_agents: Vec<(SessionId, ProjectCloseActivity)>,
+    /// The reported non-shell foreground processes on the reviewed terminals.
+    pub foreground_commands: Vec<(TerminalId, String)>,
+}
+
+/// The part of an agent's activity that can change what close interrupts.
+/// A clock identifies the current stretch of work or wait where available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProjectCloseActivity {
+    Working { since_ms: Option<i64> },
+    Waiting { since_ms: Option<i64> },
+}
+
+impl ProjectCloseActivity {
+    pub fn observed(clock: Option<TurnClock>, working: bool, waiting: bool) -> Option<Self> {
+        if waiting {
+            Some(Self::Waiting {
+                since_ms: match clock {
+                    Some(TurnClock::Waiting { since_ms, .. }) => Some(since_ms),
+                    _ => None,
+                },
+            })
+        } else if working {
+            Some(Self::Working {
+                since_ms: match clock {
+                    Some(TurnClock::Working { since_ms, .. }) => Some(since_ms),
+                    _ => None,
+                },
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// A terminal's reported foreground command, excluding shells at a prompt.
+pub fn project_close_command(name: &str) -> Option<&str> {
+    let binary = name
+        .trim_start_matches('-')
+        .rsplit('/')
+        .next()
+        .unwrap_or(name);
+    (!name.is_empty()
+        && !matches!(
+            binary,
+            "sh" | "bash"
+                | "zsh"
+                | "fish"
+                | "dash"
+                | "ksh"
+                | "tcsh"
+                | "csh"
+                | "elvish"
+                | "xonsh"
+                | "pwsh"
+                | "nu"
+        ))
+    .then_some(name)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ProjectCloseTab {
+    pub worktree: WorktreeRef,
+    pub window: WindowId,
+    pub panes: Vec<(PaneId, Binding)>,
 }
 
 /// Where [`Action::MoveQueued`] puts a queued prompt: next to another,
@@ -486,7 +564,8 @@ pub enum Action {
     },
     /// Lists each of `projects` the sidebar doesn't list yet, after those it
     /// does, in the order given; those it lists keep their places, and a
-    /// project chasmd doesn't know is skipped. The list is
+    /// project that was closed needs current managed work to be listed again.
+    /// The list is
     /// [`Topic::Workspace`]'s `sidebar_projects`.
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
@@ -497,10 +576,15 @@ pub enum Action {
         project: ProjectId,
         to: SidebarPlace,
     },
-    /// Stops listing `project` in the sidebar. Its agents and terminals are
-    /// as they were; the app lists it again when it has live work and asks
-    /// chasmd to keep it.
+    /// Removes an empty project from the sidebar, leaving its tabs of
+    /// set-aside agents as they were.
     RemoveSidebarProject { project: ProjectId },
+    /// Closes the reviewed tabs and shells, archives the reviewed agents,
+    /// and removes the project from the sidebar in one transaction.
+    CloseProject {
+        project: ProjectId,
+        plan: ProjectClosePlan,
+    },
     /// Replaces the app's stored display preferences, the
     /// [`Topic::Workspace`] `display` blob: the text and terminal sizes,
     /// which are the person's, not a profile's. Rejected as `LayoutLimit`
@@ -1000,6 +1084,8 @@ pub enum Rejection {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         current: Option<LayoutRev>,
     },
+    /// The project’s work changed since the caller reviewed it.
+    ProjectCloseChanged {},
     /// The session or terminal is already shown by a pane.
     AlreadyPlaced {},
     /// The session or terminal can't go in the target worktree's layout:

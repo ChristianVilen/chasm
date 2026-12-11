@@ -58,7 +58,7 @@ impl Shell {
     }
 
     /// Asks chasmd to keep every project with live work in the sidebar from
-    /// now on, those being closed excepted. chasmd lists a new one last, so
+    /// now on. chasmd lists a new one last, so
     /// what two windows ask for does not undo each other's order.
     pub(super) fn keep_live_projects(&mut self, cx: &mut Context<Self>) {
         if !self.workspace_loaded || !self.loaded || self.switch_pending() {
@@ -76,23 +76,12 @@ impl Shell {
             .filter(|p| !p.empty)
             .map(|p| p.group.id.clone())
             .collect();
-        // A closed project is let go once nothing of it lives: it stays
-        // listed until then, so no window lists it again meanwhile.
-        let (leaving, gone): (Vec<ProjectId>, Vec<ProjectId>) =
-            (self.leaving.drain(..)).partition(|id| live.contains(id));
-        self.leaving = leaving;
-        for project in gone {
-            self.forget_project(project, cx);
-        }
-        let missing: Vec<ProjectId> = live
-            .into_iter()
-            .filter(|id| !view.contains(id) && !self.leaving.contains(id))
-            .collect();
+        let missing: Vec<ProjectId> = live.into_iter().filter(|id| !view.contains(id)).collect();
         if missing.is_empty() {
             self.keeping.clear();
             return;
         }
-        // Asked once, until chasmd's list changes.
+        // Asked once for the current view of the project's work.
         if self.keeping == missing {
             return;
         }
@@ -339,15 +328,6 @@ impl Shell {
         }
     }
 
-    /// Asks chasmd to stop listing `project` in the sidebar. It isn't
-    /// listed again until it has live work once more, and not while it is
-    /// being closed.
-    pub(super) fn forget_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        self.hub.update(cx, |hub, _| {
-            hub.act(Action::RemoveSidebarProject { project })
-        });
-    }
-
     /// Stops listing `project`, which has no live work, and goes to the
     /// project visited before it if it was the one in view.
     pub(super) fn remove_from_sidebar(&mut self, project: ProjectId, cx: &mut Context<Self>) {
@@ -360,18 +340,7 @@ impl Shell {
         if !self.project_empty(&project, cx) {
             return self.hint("Close the project first: it has agents or shells.", cx);
         }
-        let name = (self.model.projects.iter())
-            .find(|p| p.id == project)
-            .map_or_else(String::new, |p| p.name.clone());
-        let next = (self.current_project().as_ref() == Some(&project))
-            .then(|| self.last_project(cx))
-            .flatten();
-        self.forget_project(project, cx);
-        if let Some(next) = next {
-            self.switch_project(next, cx);
-        }
-        self.hint(format!("Removed {name} from the sidebar."), cx);
-        cx.notify();
+        self.submit_project_close(project, None, cx);
     }
 
     /// Why a command on the project in view can't run.

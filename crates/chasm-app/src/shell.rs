@@ -198,6 +198,7 @@ enum PendingSheet {
     /// Closing `project`, after saying what that ends.
     CloseProject {
         project: ProjectId,
+        plan: chasm_protocol::ProjectClosePlan,
         name: String,
         ends: Vec<String>,
     },
@@ -419,10 +420,8 @@ pub struct Shell {
     recent: Option<projects::Recent>,
     /// Where the project being dragged in the sidebar would land.
     project_drop: Option<sidebar::folds::DropAt>,
-    /// The projects closed that still have live work, such as an agent
-    /// waiting on the user: the sidebar stops listing each once it has
-    /// none.
-    leaving: Vec<ProjectId>,
+    /// A confirmed close waiting for local draft saves.
+    project_close: Option<(ProjectId, chasm_protocol::ProjectClosePlan)>,
     /// The projects last asked of chasmd to keep in the sidebar.
     keeping: Vec<ProjectId>,
     /// The project whose heading was clicked last, and when: going to it
@@ -540,6 +539,7 @@ impl Shell {
             }
             // A close waiting on a draft goes once it is saved.
             this.send_layout(cx);
+            this.send_project_close(cx);
         })
         .detach();
         cx.observe(index.cell(), |this, _, cx| this.index_changed(cx))
@@ -717,7 +717,7 @@ impl Shell {
             visiting: None,
             recent: None,
             project_drop: None,
-            leaving: Vec::new(),
+            project_close: None,
             keeping: Vec::new(),
             clicked: None,
             ui_dirty: false,
@@ -777,6 +777,9 @@ impl Shell {
             return;
         }
         self.index_seen = seen;
+        // A keep can be refused by work that was closed before it arrived.
+        // Changes to the Index can give a project new work worth keeping.
+        self.keeping.clear();
         self.sidebar_rev += 1;
         self.all = Rc::new(model);
         self.model = self.scoped();
@@ -2312,6 +2315,7 @@ impl Shell {
             }
             PendingSheet::CloseProject {
                 project,
+                plan,
                 name,
                 ends,
             } => {
@@ -2320,7 +2324,7 @@ impl Shell {
                     this.sheet = None;
                     this.focus_selected = true;
                     if matches!(e, CloseEvent::Confirmed) {
-                        this.close(&project, cx);
+                        this.close(project.clone(), plan.clone(), cx);
                     }
                     cx.notify();
                 });
@@ -3768,6 +3772,173 @@ pub(crate) mod tests {
             assert_eq!(candidate.project.as_ref(), Some(&target.project));
             shell.new_agent(cx);
             assert!(shell.ops.creating_in(&target));
+        });
+    }
+
+    #[gpui::test]
+    fn project_close_keeps_its_confirmed_plan_and_can_retry_after_rejection(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{ActResult, Action, Notice, ProjectId, Rejection, SidebarModel};
+        use crate::shell::sidebar_view::tests::{index_events, mount};
+        use crate::sidebar::model::tests::{project, session, worktree};
+        use chasm_protocol::SessionStatus;
+        use std::rc::Rc;
+
+        let (shell, cx) = mount(cx);
+        cx.update(|_, cx| crate::close_project::init(cx));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events(cx, 0, vec![]);
+        let project_id = ProjectId("repo".into());
+        let mut rows = vec![
+            project("repo", "Repo", "/repo"),
+            worktree("repo", "/repo", Some("main"), true),
+            session(1, "/repo", Some("repo"), SessionStatus::Working {}),
+            session(2, "/repo", Some("repo"), SessionStatus::Idle {}),
+        ];
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, vec![]), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+
+        let open_sheet = |rows: &[Row], cx: &mut VisualTestContext| {
+            shell.update(cx, |shell, cx| {
+                shell.model = Rc::new(SidebarModel::build(rows));
+                shell.close_project(project_id.clone(), cx);
+            });
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
+        };
+        open_sheet(&rows, cx);
+        rows[3] = session(2, "/repo", Some("repo"), SessionStatus::Working {});
+        rows.push(session(3, "/repo", Some("repo"), SessionStatus::New {}));
+        shell.update(cx, |shell, _| {
+            shell.model = Rc::new(SidebarModel::build(&rows))
+        });
+        let submitted = |cx: &mut VisualTestContext| {
+            hub.read_with(cx, |hub, _| {
+                hub.acted()
+                    .iter()
+                    .filter_map(|(id, action)| match action {
+                        Action::CloseProject { plan, .. } => {
+                            Some((*id, plan.agents.len(), plan.active_agents.len()))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let first = submitted(cx);
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].1, first[0].2), (2, 1));
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![Event::Ack {
+                    action_id: first[0].0,
+                    result: ActResult::Rejected {
+                        reason: Rejection::ProjectCloseChanged {},
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(matches!(&shell.notice, Some(Notice::Failed(text)) if text.contains("try closing it again")));
+            assert!(shell.sheet.is_none());
+        });
+
+        open_sheet(&rows, cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let retry = submitted(cx);
+        assert_eq!(retry.len(), 2);
+        assert_eq!((retry[1].1, retry[1].2), (3, 2));
+        assert_ne!(retry[0].0, retry[1].0);
+    }
+
+    #[gpui::test]
+    fn project_close_saves_drafts_in_tabs_even_for_agents_it_leaves_snoozed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::{ActResult, Action, Actions, Binding, ProjectId, WorktreeRef};
+        use crate::shell::sidebar_view::tests::{index_events, mount};
+        use chasm_protocol::{Draft, DraftRev, ProjectClosePlan, ProjectCloseTab};
+
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, vec![]), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        let key = "00000000000000000000000001";
+        let session = key.parse().unwrap();
+        cx.update(|_, cx| {
+            Actions::global(cx).update(cx, |actions, cx| {
+                actions.live_draft(
+                    session,
+                    &Draft {
+                        text: String::new(),
+                        rev: DraftRev(1),
+                        attachments: Vec::new(),
+                    },
+                    cx,
+                );
+                actions.edited(session, "Keep this draft", cx);
+            });
+        });
+        let project = ProjectId("repo".into());
+        let plan = ProjectClosePlan {
+            tabs: vec![ProjectCloseTab {
+                worktree: WorktreeRef {
+                    project: project.clone(),
+                    path: "/repo".into(),
+                },
+                window: key.parse().unwrap(),
+                panes: vec![(key.parse().unwrap(), Binding::Agent { session })],
+            }],
+            ..Default::default()
+        };
+        shell.update(cx, |shell, cx| shell.close(project, plan.clone(), cx));
+        let draft_save = hub.read_with(cx, |hub, _| {
+            assert!(
+                !hub.acted()
+                    .iter()
+                    .any(|(_, a)| matches!(a, Action::CloseProject { .. }))
+            );
+            hub.acted()
+                .iter()
+                .find_map(|(id, action)| {
+                    matches!(action, Action::SetDraft { session: s, .. } if *s == session)
+                        .then_some(*id)
+                })
+                .unwrap()
+        });
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![Event::Ack {
+                    action_id: draft_save,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: Some(DraftRev(2)),
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        hub.read_with(cx, |hub, _| {
+            assert!(hub.acted().iter().any(|(_, a)| matches!(
+                a, Action::CloseProject { plan: submitted, .. } if *submitted == plan
+            )));
         });
     }
 

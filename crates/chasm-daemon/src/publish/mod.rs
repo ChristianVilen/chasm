@@ -342,7 +342,7 @@ impl SessionFacts {
 }
 
 /// The turn clock `live` shows as of `at_ms`.
-fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
+pub(crate) fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
     // A turn whose start is unknown has no clock to tell.
     let work = match &live.turn {
         TurnState::Running { since_ms, work, .. } if *since_ms > 0 => Some(work),

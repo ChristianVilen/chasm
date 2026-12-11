@@ -615,7 +615,7 @@ fn parse_terminal(terminal: &str) -> rusqlite::Result<TerminalId> {
 }
 
 /// A run ID as stored.
-fn parse_run(run: &str) -> rusqlite::Result<RunSeq> {
+pub(crate) fn parse_run(run: &str) -> rusqlite::Result<RunSeq> {
     crate::source::parse_run(run).ok_or_else(|| {
         rusqlite::Error::InvalidColumnType(
             0,

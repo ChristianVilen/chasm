@@ -612,14 +612,7 @@ pub(crate) fn settle_with(
     now: i64,
 ) -> rusqlite::Result<Settled> {
     let mut out = Settled::default();
-    let sides: Vec<String> = tx
-        .prepare_cached(
-            "SELECT session_id FROM sessions s WHERE side_chat_of = ?1 \
-             AND NOT EXISTS (SELECT 1 FROM dispositions d \
-               WHERE d.session_id = s.session_id AND d.kind = 'settled')",
-        )?
-        .query_map([parent.to_string()], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    let sides = unsettled(tx, parent)?;
     for id in sides {
         let side: SessionId = id
             .parse()
@@ -634,6 +627,17 @@ pub(crate) fn settle_with(
         out.settled.push(side);
     }
     Ok(out)
+}
+
+/// The side chats that follow their parent into the archive.
+pub(crate) fn unsettled(tx: &Connection, parent: SessionId) -> rusqlite::Result<Vec<String>> {
+    tx.prepare_cached(
+        "SELECT session_id FROM sessions s WHERE side_chat_of = ?1 \
+             AND NOT EXISTS (SELECT 1 FROM dispositions d \
+               WHERE d.session_id = s.session_id AND d.kind = 'settled')",
+    )?
+    .query_map([parent.to_string()], |r| r.get(0))?
+    .collect()
 }
 
 /// Stops `session`'s current run, if it hasn't ended; else keeps a restart

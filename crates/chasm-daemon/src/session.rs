@@ -54,12 +54,13 @@
 //! mapper does, is joined to that write's `req_id` directly.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -72,7 +73,8 @@ use chasm_model::{
     TurnId, TurnState,
 };
 use chasm_protocol::{
-    CommandCatalog, FetchId, FetchReq, LiveSnapshot, PageCursor, SubId, Topic, TopicSnapshot,
+    CommandCatalog, FetchId, FetchReq, LiveSnapshot, PageCursor, ProjectCloseActivity, SubId,
+    Topic, TopicSnapshot,
 };
 use chasm_run::lines::{LineSplitter, Record, RecordBuf};
 use chasm_run::session_dir::InRecord;
@@ -188,6 +190,14 @@ struct Backlog {
     behind: AtomicBool,
 }
 
+/// The latest projected agent activity a project close needs. The last
+/// turn also identifies a dispatched prompt that is still waiting to start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CloseEvidence {
+    pub activity: Option<ProjectCloseActivity>,
+    pub last_turn: Option<TurnId>,
+}
+
 pub struct Engine {
     this: Weak<Engine>,
     paths: ChannelPaths,
@@ -200,6 +210,7 @@ pub struct Engine {
     cache: Mutex<Connection>,
     db: Mutex<Connection>,
     actors: Mutex<HashMap<String, Mailbox>>,
+    close_evidence: Mutex<HashMap<String, CloseEvidence>>,
     /// The cache's, for item revisions and page cursors.
     projection_epoch: u64,
     out: Outlets,
@@ -263,11 +274,18 @@ impl Engine {
             cache: Mutex::new(reader),
             db: Mutex::new(db),
             actors: Mutex::default(),
+            close_evidence: Mutex::default(),
             projection_epoch,
             out,
             slash: Arc::default(),
             settings,
         }))
+    }
+
+    /// Held through the close commit. Actors record evidence without
+    /// holding this lock across database access or publication.
+    pub(crate) fn close_evidence(&self) -> MutexGuard<'_, HashMap<String, CloseEvidence>> {
+        self.close_evidence.lock().unwrap()
     }
 
     pub fn projection_epoch(&self) -> u64 {
@@ -331,6 +349,7 @@ impl Engine {
             eprintln!("chasmd: cannot remove {}: {e}", dir.display());
         }
         self.actors.lock().unwrap().remove(session);
+        self.close_evidence().remove(session);
         if let Err(e) = self.writer.discard(session) {
             eprintln!("chasmd: cannot clear session {session}'s cache: {e}");
         }
@@ -739,6 +758,8 @@ struct Actor {
     cuts: crate::rewind::Cuts,
     /// It was offered a generated title ([`crate::titles`]).
     title_offered: bool,
+    /// The activity already recorded for a project close.
+    last_close_evidence: Cell<Option<CloseEvidence>>,
     /// What reports were last worked out by ([`crate::report`]): the
     /// latest ended turn and the open requests.
     reported: Option<(Option<chasm_model::TurnId>, Vec<chasm_model::RequestId>)>,
@@ -768,6 +789,7 @@ impl Actor {
             settle_until: None,
             cuts: Default::default(),
             title_offered: false,
+            last_close_evidence: Cell::new(None),
             reported: None,
         }
     }
@@ -905,6 +927,26 @@ impl Actor {
         (&mut self.publish, items)
     }
 
+    fn record_close_evidence(&self, live: &LiveState) {
+        let evidence = CloseEvidence {
+            activity: ProjectCloseActivity::observed(
+                crate::publish::clock(live, self.io.as_ref().map_or(0, |io| io.last_ms)),
+                matches!(live.turn, TurnState::Running { .. }),
+                !live.open_requests.is_empty(),
+            ),
+            last_turn: live.last_turn,
+        };
+        if self.last_close_evidence.replace(Some(evidence)) == Some(evidence) {
+            return;
+        }
+        let mut current = self.engine.close_evidence();
+        if let Some(recorded) = current.get_mut(&self.session) {
+            *recorded = evidence;
+        } else {
+            current.insert(self.session.clone(), evidence);
+        }
+    }
+
     /// Publishes the live state and reports changed facts to the index.
     /// Publishes what changed of the session's state; whether the index
     /// has its facts.
@@ -917,6 +959,7 @@ impl Actor {
         }
         let live = Self::overlaid(self.projector.as_ref().unwrap(), &self.observer);
         let live = &*live;
+        self.record_close_evidence(live);
         if !live.commands.is_empty() {
             // The agent's own list stands for chasmd's.
             self.publish.set_catalog(None);
@@ -1024,7 +1067,9 @@ impl Actor {
             Msg::Live(reply) => {
                 let live = self.catch_up().map(|()| {
                     self.observe();
-                    self.live().into_owned()
+                    let live = self.live().into_owned();
+                    self.record_close_evidence(&live);
+                    live
                 });
                 let _ = reply.send(live);
             }
@@ -1323,7 +1368,7 @@ impl Actor {
         // checkpoint commits them, the cache has them.
         if fresh && let Some(items) = crate::fork::seed(self.db()?, &session)? {
             let changes = self.projector.as_mut().expect("loaded").seed(items);
-            self.collect(changes);
+            self.collect(&changes);
         }
         Ok(())
     }
@@ -1573,7 +1618,7 @@ impl Actor {
         };
         self.waiting = false;
         let changes = self.projector.as_mut().expect("loaded").end(outcome, at_ms);
-        self.collect(changes);
+        self.collect(&changes);
         self.dirty = true;
         self.commit();
         Ok(())
@@ -1678,7 +1723,7 @@ impl Actor {
                 attribute(event, &mut io, &source, &session, db, via)
             });
             self.io = Some(io);
-            self.collect(changes);
+            self.collect(&changes);
             return Ok(false);
         }
         let Some(writes) = io.merge.before(obs_seq, mode) else {
@@ -1715,10 +1760,10 @@ impl Actor {
         });
         changes.extend(inputs(projector, &after, &mut attribute));
         self.io = Some(io);
+        self.collect(&changes);
         if mode == Mode::Live {
             self.repo_changes(&changes);
         }
-        self.collect(changes);
         self.record_provider();
         self.uncommitted += 1;
         if self.uncommitted >= CATCH_UP_LINES {
@@ -1757,7 +1802,7 @@ impl Actor {
         });
         self.io = Some(io);
         if !writes.is_empty() {
-            self.collect(changes);
+            self.collect(&changes);
             self.uncommitted += 1;
         }
         Ok(())
@@ -1861,8 +1906,9 @@ impl Actor {
         }
     }
 
-    fn collect(&mut self, changes: Vec<ItemChange>) {
-        for change in &changes {
+    fn collect(&mut self, changes: &[ItemChange]) {
+        self.record_close_evidence(self.projector().live());
+        for change in changes {
             if let ItemChange::Upsert { seq, item } = change {
                 if item.status == ItemStatus::Streaming {
                     self.pending.remove(seq);
@@ -1876,9 +1922,9 @@ impl Actor {
             // all, a line's worth of work each line during a rebuild.
             if self.publish.follows_timeline() {
                 let (publish, items) = self.split();
-                publish.changes(&changes, &items);
+                publish.changes(changes, &items);
             } else {
-                self.publish.unfollowed(&changes);
+                self.publish.unfollowed(changes);
             }
         }
     }
@@ -2255,6 +2301,44 @@ mod tests {
         assert!(actor.projector.is_none());
         actor.catch_up_live().unwrap();
         assert!(actor.projector.is_some());
+    }
+
+    #[test]
+    fn close_evidence_sees_an_acp_reply_without_more_stdout() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut actor = actor(&engine);
+        let mut projector = Projector::new(crate::harness::driver(Harness::Agy));
+        projector.begin_run(RunSeq(1));
+        let session = "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915";
+        let new = chasm_acp::wire::new_session(1.into(), "/work").to_line();
+        projector.input(1, &new, 1, 1, &mut |_, _| {});
+        let opened = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"sessionId\":\"{session}\"}}}}\n"
+        );
+        projector.line(0, opened.as_bytes(), 2, Some(2), &mut |_, _| {});
+        let prompt = chasm_acp::wire::prompt(2.into(), session, "go", None).to_line();
+        projector.input(2, &prompt, 3, 3, &mut |_, _| {});
+        let request = br#"{"jsonrpc":"2.0","id":"permit","method":"session/request_permission","params":{"toolCall":{"toolCallId":"c","title":"list files"},"options":[{"optionId":"yes","kind":"allow_once","name":"Yes"}]}}"#;
+        let changes = projector.line(opened.len() as u64, request, 4, Some(4), &mut |_, _| {});
+        actor.projector = Some(projector);
+        actor.collect(&changes);
+        assert!(matches!(
+            engine.close_evidence()[SESSION].activity,
+            Some(ProjectCloseActivity::Waiting { .. })
+        ));
+
+        let response = chasm_acp::wire::permission_selected("permit".into(), "yes").to_line();
+        let changes = actor
+            .projector
+            .as_mut()
+            .unwrap()
+            .input(3, &response, 5, 5, &mut |_, _| {});
+        actor.collect(&changes);
+        assert!(matches!(
+            engine.close_evidence()[SESSION].activity,
+            Some(ProjectCloseActivity::Working { .. })
+        ));
     }
 
     /// A discarded session's cache rows go, and a commit its stopping actor

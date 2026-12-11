@@ -4,21 +4,19 @@
 use std::collections::HashSet;
 
 use chasm_client::WorkspaceView;
-use chasm_model::{SessionId, TerminalId, WindowId};
+use chasm_model::TerminalId;
 use chasm_protocol::layout::Binding;
-use chasm_protocol::{PaneId, ProjectId, WorktreeRef};
+use chasm_protocol::{
+    ProjectCloseActivity, ProjectClosePlan, ProjectCloseTab, ProjectId, SessionStatus,
+    project_close_command,
+};
 
-use super::menu::settle_blocker;
 use super::model::{AgentRow, ShellRow, SidebarModel};
 
 /// What closing a project does.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Closing {
-    pub settle: Vec<SessionId>,
-    /// Its tabs, with their panes.
-    pub tabs: Vec<(WorktreeRef, WindowId, Vec<PaneId>)>,
-    /// Its live shells in no tab.
-    pub shells: Vec<TerminalId>,
+    pub plan: ProjectClosePlan,
     /// How many terminals the tabs and shells closed hold.
     pub terminals: usize,
     /// What the live shells it closes run besides the shell itself.
@@ -31,30 +29,12 @@ pub struct Closing {
     pub queued: usize,
 }
 
-/// Whether `name`, a foreground process, is a shell at its prompt.
-fn is_shell(name: &str) -> bool {
-    let name = name.trim_start_matches('-');
-    let name = crate::paths::basename(name);
-    matches!(
-        name,
-        "sh" | "bash"
-            | "zsh"
-            | "fish"
-            | "dash"
-            | "ksh"
-            | "tcsh"
-            | "csh"
-            | "nu"
-            | "elvish"
-            | "xonsh"
-            | "pwsh"
-    )
-}
-
-/// What `shell` runs besides itself.
 fn running(shell: &ShellRow) -> Option<&str> {
-    let fg = shell.foreground.as_deref()?;
-    (shell.is_live() && !is_shell(fg)).then_some(fg)
+    shell
+        .is_live()
+        .then_some(shell.foreground.as_deref())
+        .flatten()
+        .and_then(project_close_command)
 }
 
 impl Closing {
@@ -67,12 +47,27 @@ impl Closing {
     ) -> Self {
         let mut this = Self::default();
         for agent in agents {
-            this.settle.push(agent.id);
-            match settle_blocker(agent, false) {
-                Some("waiting for you") => this.waiting += 1,
-                Some("turn running") => this.working += 1,
-                Some(_) => this.queued += 1,
-                None => {}
+            this.plan.agents.push(agent.id);
+            for affected in std::iter::once(*agent).chain(model.side_chats_of(agent.id)) {
+                if affected.id != agent.id {
+                    this.plan.side_chats.push(affected.id);
+                }
+                let activity = ProjectCloseActivity::observed(
+                    affected.clock,
+                    affected.status == SessionStatus::Working {},
+                    affected.open_request.is_some() || affected.status == SessionStatus::Blocked {},
+                );
+                match activity {
+                    Some(activity) => {
+                        this.plan.active_agents.push((affected.id, activity));
+                        match activity {
+                            ProjectCloseActivity::Waiting { .. } => this.waiting += 1,
+                            ProjectCloseActivity::Working { .. } => this.working += 1,
+                        }
+                    }
+                    None if affected.queued > 0 => this.queued += 1,
+                    None => {}
+                }
             }
         }
         let shell = |id: TerminalId| model.shells().find(|s| s.id == id);
@@ -94,23 +89,35 @@ impl Closing {
                     })
                     .collect();
                 in_tabs.extend(&terminals);
-                this.terminals += terminals.len();
-                this.running.extend(
+                this.plan.tab_terminals.extend(
                     terminals
                         .iter()
-                        .filter_map(|t| shell(*t))
-                        .filter_map(running)
-                        .map(str::to_owned),
+                        .filter_map(|&id| shell(id).map(|s| (id, s.run))),
                 );
-                let panes = leaves.iter().map(|(p, _)| *p).collect();
-                this.tabs.push((worktree.clone(), window.id, panes));
+                this.terminals += terminals.len();
+                for id in terminals {
+                    if let Some(command) = shell(id).and_then(running) {
+                        this.running.push(command.to_owned());
+                        this.plan.foreground_commands.push((id, command.to_owned()));
+                    }
+                }
+                this.plan.tabs.push(ProjectCloseTab {
+                    worktree: worktree.clone(),
+                    window: window.id,
+                    panes: leaves.into_iter().map(|(p, b)| (p, b.clone())).collect(),
+                });
             }
         }
         for s in model.shells() {
             if s.worktree.project == *project && s.is_live() && !in_tabs.contains(&s.id) {
-                this.shells.push(s.id);
+                this.plan.shells.push((s.id, s.run));
                 this.terminals += 1;
-                this.running.extend(running(s).map(str::to_owned));
+                if let Some(command) = running(s) {
+                    this.running.push(command.to_owned());
+                    this.plan
+                        .foreground_commands
+                        .push((s.id, command.to_owned()));
+                }
             }
         }
         this
@@ -124,7 +131,7 @@ impl Closing {
             n => Some(format!("{n} {one}s")),
         };
         let parts: Vec<String> = [
-            count(self.settle.len(), "agent"),
+            count(self.plan.agents.len(), "agent"),
             count(self.terminals, "terminal"),
         ]
         .into_iter()
@@ -153,13 +160,12 @@ impl Closing {
 mod tests {
     use std::collections::HashMap;
 
-    use chasm_model::{DividerId, RunSeq};
+    use chasm_model::{DividerId, RunSeq, SessionId, WindowId};
     use chasm_protocol::layout::{Axis, LayoutRev, Side, WorktreeLayout};
     use chasm_protocol::{
-        ProjectRow, Row, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow, WorktreeRow,
+        PaneId, ProjectRow, Row, SessionSummary, TerminalKind, TerminalLifecycle, TerminalRow,
+        WorktreeRef, WorktreeRow,
     };
-
-    use chasm_protocol::SessionStatus;
 
     use super::*;
 
@@ -290,9 +296,9 @@ mod tests {
                     message: "boom".into(),
                 },
             ),
-            terminal(10, "zsh"),
+            terminal(10, "/usr/bin/nu"),
             terminal(11, "cargo"),
-            terminal(12, "-zsh"),
+            terminal(12, "-nu"),
             terminal(13, "vim"),
         ];
         let model = SidebarModel::build_placed(&rows);
@@ -322,7 +328,7 @@ mod tests {
             .collect();
         let closing = Closing::plan(&model, Some(&view), &p, &agents);
         assert_eq!(
-            closing.settle,
+            closing.plan.agents,
             [
                 ulid::<SessionId>(1),
                 ulid::<SessionId>(2),
@@ -332,9 +338,10 @@ mod tests {
         );
         assert_eq!(
             closing
+                .plan
                 .tabs
                 .iter()
-                .map(|(_, w, panes)| (*w, panes.len()))
+                .map(|tab| (tab.window, tab.panes.len()))
                 .collect::<Vec<_>>(),
             [
                 (ulid::<WindowId>(1), 2),
@@ -343,7 +350,7 @@ mod tests {
             ]
         );
         // The shell in no tab.
-        assert_eq!(closing.shells, [ulid::<TerminalId>(12)]);
+        assert_eq!(closing.plan.shells, [(ulid::<TerminalId>(12), RunSeq(1))]);
         assert_eq!(closing.terminals, 4);
         // A login shell is at its prompt.
         assert_eq!(closing.running, ["vim", "cargo"]);

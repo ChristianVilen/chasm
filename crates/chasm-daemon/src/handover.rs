@@ -165,7 +165,7 @@ pub(crate) fn waiting(db: &Connection, session: &str, live: &LiveState) -> rusql
         |r| r.get(0),
     )?;
     let in_flight = match &run {
-        Some(run) => crate::scheduler::in_flight(db, session, run, live)?,
+        Some(run) => crate::scheduler::in_flight(db, session, run, live.last_turn)?,
         None => false,
     };
     Ok(in_flight || prompting(db, session)?)

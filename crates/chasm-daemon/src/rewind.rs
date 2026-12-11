@@ -522,7 +522,7 @@ fn sharing(shared: &Shared, session: &str, top: &Path) -> Result<Vec<Sharing>, S
         let (going_out, stopping) = shared
             .with_db(|db| {
                 let going_out = match &run {
-                    Some(run) => crate::scheduler::in_flight(db, &id, run, &live)?,
+                    Some(run) => crate::scheduler::in_flight(db, &id, run, live.last_turn)?,
                     None => false,
                 };
                 Ok::<_, rusqlite::Error>((going_out, crate::stop::pending(db, &id)?.is_some()))

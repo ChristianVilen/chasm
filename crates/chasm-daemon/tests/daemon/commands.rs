@@ -488,6 +488,236 @@ fn steer_script(init: bool) -> String {
 }
 
 #[test]
+fn project_close_rechecks_a_listed_agents_new_turn() {
+    project_close_rechecks_activity(true);
+}
+
+#[test]
+fn project_close_rechecks_a_listed_shells_new_command() {
+    project_close_rechecks_activity(false);
+}
+
+fn project_close_rechecks_activity(agent_changes: bool) {
+    use chasm_model::RunSeq;
+    use chasm_protocol::{
+        ProjectCloseActivity, ProjectClosePlan, ProjectCloseTab, SessionStatus, WorktreeRef,
+    };
+    use support::viewer::Viewer;
+
+    let live = Live::with_config(&["### respond\n"], &[], "terminal:\n  shell: /bin/sh\n");
+    let mut app = App::new(&live);
+    let index = app.subscribe(chasm_protocol::Topic::Index {});
+    let workspace = app.subscribe(chasm_protocol::Topic::Workspace {});
+    let cwd = project(&live)
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let ActResult::Done {
+        created: Some(Created::Project { project, root }),
+        ..
+    } = app.act(Action::OpenProject { path: cwd.clone() })
+    else {
+        panic!("could not open the project")
+    };
+    let worktree = WorktreeRef {
+        project: project.clone(),
+        path: root,
+    };
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd,
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("could not create the agent")
+    };
+    let ActResult::Done {
+        created: Some(Created::Terminal { terminal }),
+        ..
+    } = app.act(Action::CreateShell {
+        worktree: worktree.clone(),
+    })
+    else {
+        panic!("could not start the shell")
+    };
+    let status = |app: &App, status| {
+        app.summary(index, session)
+            .is_some_and(|s| s.status == status)
+    };
+    let shell = |app: &App| {
+        let Some(chasm_client::View::Index(rows)) = app.store.get(index).map(|t| &t.view) else {
+            return None;
+        };
+        rows.values().find_map(|r| match r {
+            chasm_protocol::Row::Terminal(s) if s.id == terminal => Some(s.clone()),
+            _ => None,
+        })
+    };
+    let foreground =
+        |app: &App, name: &str| shell(app).is_some_and(|s| s.foreground.as_deref() == Some(name));
+    app.wait("shell running", |app| {
+        shell(app).is_some_and(|s| s.lifecycle == chasm_protocol::TerminalLifecycle::Running {})
+    });
+    let socket = live
+        .env
+        .paths
+        .shim_socket_path(&terminal.to_string(), "1")
+        .unwrap();
+    let mut viewer = Viewer::connect(
+        &socket,
+        live.env.paths.channel.as_str(),
+        &terminal.to_string(),
+        "1",
+    );
+    assert_eq!(
+        app.act(send(session, "done setup", SendMode::Queue)),
+        done(None)
+    );
+    app.wait("agent idle", |app| status(app, SessionStatus::Idle {}));
+    if agent_changes {
+        viewer.type_line("sleep 120");
+        app.wait("the shell's first command", |app| foreground(app, "sleep"));
+    } else {
+        assert_eq!(
+            app.act(send(session, "work existing", SendMode::Queue)),
+            done(None)
+        );
+        app.wait("existing turn working", |app| {
+            status(app, SessionStatus::Working {})
+        });
+    }
+
+    // The sheet already has one reason to ask. Neither the session nor
+    // the terminal needs a new ID to start more work while it is open.
+    let chasm_client::View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
+        panic!("no workspace");
+    };
+    let agent_activity = |app: &App| {
+        let summary = app.summary(index, session).unwrap();
+        ProjectCloseActivity::observed(
+            summary.clock,
+            summary.status == SessionStatus::Working {},
+            summary.open_request.is_some(),
+        )
+        .map(|activity| (session, activity))
+    };
+    let confirmed_command = || (terminal, "sleep".to_owned());
+    let plan = ProjectClosePlan {
+        agents: vec![session],
+        tabs: view.layouts[&worktree]
+            .windows
+            .iter()
+            .map(|w| ProjectCloseTab {
+                worktree: worktree.clone(),
+                window: w.id,
+                panes: w
+                    .root
+                    .leaves()
+                    .into_iter()
+                    .map(|(p, b)| (p, b.clone()))
+                    .collect(),
+            })
+            .collect(),
+        tab_terminals: vec![(terminal, RunSeq(1))],
+        active_agents: agent_activity(&app).into_iter().collect(),
+        foreground_commands: agent_changes.then(confirmed_command).into_iter().collect(),
+        ..Default::default()
+    };
+    if agent_changes {
+        assert_eq!(
+            app.act(send(session, "work new", SendMode::Queue)),
+            done(None)
+        );
+        app.wait("new turn working", |app| {
+            status(app, SessionStatus::Working {})
+        });
+    } else {
+        viewer.type_line("sleep 120");
+        app.wait("new foreground command", |app| foreground(app, "sleep"));
+    }
+    let close = |plan| Action::CloseProject {
+        project: project.clone(),
+        plan,
+    };
+    assert_eq!(
+        app.act(close(plan.clone())),
+        rejected(Rejection::ProjectCloseChanged {})
+    );
+
+    let db = live.env.db();
+    let terminal_id = terminal.to_string();
+    let agent_id = session.to_string();
+    let untouched = || {
+        db.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM stop_intents WHERE session_id = ?1)
+            AND EXISTS(SELECT 1 FROM terminals WHERE terminal_id = ?2 AND closed_at IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM runs WHERE session_id IN (?1, ?2))",
+            rusqlite::params![agent_id, terminal_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    };
+    assert!(untouched());
+    assert!(app.summary(index, session).unwrap().disposition.is_none());
+    assert!(foreground(&app, "sleep"));
+
+    let mut fresh = ProjectClosePlan {
+        active_agents: agent_activity(&app).into_iter().collect(),
+        foreground_commands: vec![confirmed_command()],
+        ..plan
+    };
+    if !agent_changes {
+        use chasm_shim_protocol::{InputEvent, Request};
+        viewer.send(&Request::Input(InputEvent::Paste("\x03".into())));
+        app.wait("shell back at its prompt", |app| {
+            shell(app).is_some_and(|s| {
+                s.foreground
+                    .as_deref()
+                    .is_some_and(|name| chasm_protocol::project_close_command(name).is_none())
+            })
+        });
+        viewer.type_line("cat");
+        app.wait("a different foreground command", |app| {
+            foreground(app, "cat")
+        });
+        assert_eq!(
+            app.act(close(fresh.clone())),
+            rejected(Rejection::ProjectCloseChanged {})
+        );
+        assert!(untouched());
+        fresh.foreground_commands = vec![(terminal, "cat".to_owned())];
+        viewer.type_line("output from the same command");
+        viewer.wait_row("output from the same command");
+        assert_eq!(
+            app.act(send(session, "steer in the same turn", SendMode::Steer)),
+            done(None)
+        );
+        wait_until("the working agent receives the steer", || {
+            user_texts(&live.timeline(&agent_id))
+                .last()
+                .is_some_and(|text| text == "steer in the same turn")
+        });
+    }
+    assert_eq!(app.act(close(fresh)), done(None));
+    wait_until("both processes exit after the confirmed close", || {
+        db.query_row(
+            "SELECT COUNT(*) = 2 FROM runs WHERE session_id IN (?1, ?2)",
+            rusqlite::params![agent_id, terminal_id],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    });
+}
+
+#[test]
 fn queued_prompts_wait_for_the_turn_and_a_steer_lands_in_it() {
     let live = Live::new(&[&steer_script(true)]);
     let (session_id, run) = live.new_session();

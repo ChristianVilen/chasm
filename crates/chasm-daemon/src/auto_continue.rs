@@ -206,7 +206,7 @@ fn continue_turn(
         if continued
             || sent_since
             || crate::idle_stop::writes_mark(&tx, session).map_err(sql)? != mark
-            || crate::scheduler::in_flight(&tx, session, run_id, &live).map_err(sql)?
+            || crate::scheduler::in_flight(&tx, session, run_id, live.last_turn).map_err(sql)?
             || disposition::read(&tx, session).map_err(sql)?.set_aside()
             || crate::worktree::holds(&tx, session).map_err(sql)?
             || crate::removal::holds_session(&tx, session).map_err(sql)?

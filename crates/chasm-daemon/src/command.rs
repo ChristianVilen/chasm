@@ -80,6 +80,7 @@ use crate::{Shared, State, disposition, now_ms, seal, stop, terminal};
 
 mod attention;
 mod composer;
+mod project_close;
 mod schedule;
 mod session;
 
@@ -506,6 +507,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::KeepSidebarProjects { .. }
         | Action::MoveSidebarProject { .. }
         | Action::RemoveSidebarProject { .. }
+        | Action::CloseProject { .. }
         | Action::SetActiveProfile { .. }
         | Action::MoveProjectProfile { .. }
         | Action::AssignPlaceProfile { .. }
@@ -639,6 +641,22 @@ fn execute(shared: &Shared, action_id: ActionId, action: &Action) -> (ActResult,
         _ => None,
     };
     let (result, fx) = execute_with(shared, action_id, &hash, action, prepared);
+    if matches!(
+        action,
+        Action::CloseProject { .. } | Action::RemoveSidebarProject { .. }
+    ) && matches!(
+        result,
+        ActResult::Rejected {
+            reason: Rejection::InProgress {}
+        }
+    ) {
+        // Ownership preparation missed a concurrent database change. Try
+        // once more with the same confirmed plan and a fresh snapshot.
+        return match prepare(shared, action_id, action) {
+            Ok(prepared) => execute_with(shared, action_id, &hash, action, prepared),
+            Err(error) => (internal(error), Effects::default()),
+        };
+    }
     // Files an undo put back go as they were if it didn't commit.
     if let Some(put_back) = put_back
         && !matches!(result, ActResult::Done { .. })
@@ -729,6 +747,8 @@ enum Prep {
     /// A `StopAgent`'s writes to the agent as of before its state was
     /// read, and whether chasm continues turns a rate limit failed.
     StopAgent(Option<StopAgentSeen>),
+    ProjectWork(project_close::Owners),
+    CloseProject(project_close::PreparedClose),
 }
 
 /// Takes the one kind of preparation its action made, which [`prepare`]
@@ -831,6 +851,15 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         prepared.default_modes = prepared.config.agents.default_mode.clone();
     }
     match action {
+        Action::CloseProject { plan, .. } => {
+            prepared.kind = Prep::CloseProject(project_close::prepare_close(shared, plan)?);
+        }
+        Action::RemoveSidebarProject { .. } => {
+            prepared.kind = Prep::ProjectWork(project_close::prepare(shared, None)?);
+        }
+        Action::KeepSidebarProjects { projects } => {
+            prepared.kind = Prep::ProjectWork(project_close::prepare(shared, Some(projects))?);
+        }
         Action::Send {
             session,
             text,
@@ -1120,6 +1149,8 @@ fn execute_with(
     {
         prepared.resuming = shared.resuming(&session.to_string());
     }
+    let close_evidence =
+        matches!(action, Action::CloseProject { .. }).then(|| shared.engine().close_evidence());
     let result = if let Some(reason) = st.rejection() {
         Ok(rejected(reason))
     } else if !known {
@@ -1133,6 +1164,7 @@ fn execute_with(
                     st: &st,
                     worktree_ops: &shared.worktree_ops,
                     steps: &shared.steps,
+                    close_evidence: close_evidence.as_deref(),
                 },
                 action_id,
                 action,
@@ -1168,6 +1200,7 @@ fn execute_with(
     if let Err(e) = tx.commit() {
         return (internal(e), Effects::default());
     }
+    drop(close_evidence);
     drop(st);
     (result, fx)
 }
@@ -1618,6 +1651,7 @@ struct Ctx<'a> {
     st: &'a State,
     worktree_ops: &'a crate::worktree::Running,
     steps: &'a crate::rewind::Steps,
+    close_evidence: Option<&'a HashMap<String, crate::session::CloseEvidence>>,
 }
 
 fn decide(
@@ -1635,6 +1669,7 @@ fn decide(
         st,
         worktree_ops,
         steps,
+        close_evidence,
     } = ctx;
     let env = Env {
         tx,
@@ -1739,7 +1774,10 @@ fn decide(
             done()
         }
         Action::KeepSidebarProjects { projects } => {
-            crate::sidebar::keep(tx, projects)?;
+            let Prep::ProjectWork(owners) = prepared.kind else {
+                unreachable!("project ownership prepared before deciding")
+            };
+            project_close::keep(env, &owners, projects)?;
             done()
         }
         Action::MoveSidebarProject { project, to } => {
@@ -1749,8 +1787,17 @@ fn decide(
             done()
         }
         Action::RemoveSidebarProject { project } => {
-            crate::sidebar::remove(tx, project)?;
-            done()
+            let Prep::ProjectWork(owners) = prepared.kind else {
+                unreachable!("project ownership prepared before deciding")
+            };
+            project_close::remove_empty(env, &owners, project)?
+        }
+        Action::CloseProject { project, plan } => {
+            let Prep::CloseProject(close) = prepared.kind else {
+                unreachable!("project close prepared before deciding")
+            };
+            let evidence = close_evidence.expect("close holds the evidence lock through commit");
+            project_close::close(env, fx, close, evidence, project, plan)?
         }
         Action::SetActiveProfile { profile } => {
             if !crate::ownership::known(&config).contains(profile) {
@@ -1952,6 +1999,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::KeepSidebarProjects { .. }
         | Action::MoveSidebarProject { .. }
         | Action::RemoveSidebarProject { .. }
+        | Action::CloseProject { .. }
         | Action::SetActiveProfile { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
@@ -2012,7 +2060,15 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     // The row shows the stop with the disposition, once the `Ack` reaches
     // the global actor.
     // Ahead of the `Ack`, which reads the action's session's again.
-    for session in &fx.dispositions {
+    let closed = match (action, &result) {
+        (Action::CloseProject { plan, .. }, ActResult::Done { .. }) => Some(plan),
+        _ => None,
+    };
+    let dispositions = closed
+        .into_iter()
+        .flat_map(|plan| plan.agents.iter().chain(&plan.side_chats))
+        .chain(fx.dispositions.iter().filter(|_| closed.is_none()));
+    for session in dispositions {
         shared.engine().control_changed(&session.to_string());
         shared.publish(GlobalMsg::Disposition(*session));
     }
@@ -2100,6 +2156,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
             | Action::KeepSidebarProjects { .. }
             | Action::MoveSidebarProject { .. }
             | Action::RemoveSidebarProject { .. }
+            | Action::CloseProject { .. }
             | Action::SetActiveProfile { .. }
             | Action::Layout(_)
             | Action::CloseTerminal { .. }
@@ -2368,7 +2425,8 @@ fn closes_panes(action: &Action, result: &ActResult) -> bool {
     matches!(
         (action, result),
         (
-            Action::Layout(LayoutAction::ClosePane { .. } | LayoutAction::CloseTab { .. }),
+            Action::Layout(LayoutAction::ClosePane { .. } | LayoutAction::CloseTab { .. })
+                | Action::CloseProject { .. },
             ActResult::Done { .. }
         )
     )
@@ -2587,6 +2645,7 @@ mod tests {
                 st: &State::default(),
                 worktree_ops: &crate::worktree::Running::default(),
                 steps: &crate::rewind::Steps::default(),
+                close_evidence: None,
             },
             resend,
             &Action::Resend {
@@ -2682,6 +2741,7 @@ mod tests {
                     st: &State::default(),
                     worktree_ops: &crate::worktree::Running::default(),
                     steps: &crate::rewind::Steps::default(),
+                    close_evidence: None,
                 },
                 ActionId(ulid::Ulid::generate()),
                 &action,

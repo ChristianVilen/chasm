@@ -486,7 +486,7 @@ pub(super) fn quiet(
             [session, run],
             |r| r.get(0),
         )?;
-        if on_its_way || crate::scheduler::in_flight(tx, session, run, live)? {
+        if on_its_way || crate::scheduler::in_flight(tx, session, run, live.last_turn)? {
             return busy(BusyReason::Prompt {});
         }
     } else if resuming {

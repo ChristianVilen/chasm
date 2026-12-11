@@ -288,7 +288,7 @@ pub(crate) fn in_flight(
     db: &Connection,
     session: &str,
     run: &str,
-    live: &LiveState,
+    last_turn: Option<chasm_model::TurnId>,
 ) -> rusqlite::Result<bool> {
     let latest: Option<(String, String)> = db
         .query_row(
@@ -300,7 +300,7 @@ pub(crate) fn in_flight(
         )
         .optional()?;
     Ok(latest.is_some_and(|(wait, status)| {
-        matches!(status.as_str(), "pending" | "written") && wait == turn_key(live.last_turn)
+        matches!(status.as_str(), "pending" | "written") && wait == turn_key(last_turn)
     }))
 }
 
@@ -438,7 +438,7 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
     let (steer_only, wait_turn) = match live.turn {
         TurnState::Running { .. } => (true, None),
         TurnState::Idle {} => {
-            if in_flight(&shared.db(), session, run, &live).map_err(|e| e.to_string())? {
+            if in_flight(&shared.db(), session, run, live.last_turn).map_err(|e| e.to_string())? {
                 return Ok(None);
             }
             (false, Some(turn_key(live.last_turn)))
@@ -525,7 +525,7 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
         || live.ready_session(seq).is_none()
         || !matches!(live.turn, TurnState::Idle {})
         || !live.open_requests.is_empty()
-        || in_flight(&shared.db(), session, &run, &live).map_err(sql)?
+        || in_flight(&shared.db(), session, &run, live.last_turn).map_err(sql)?
     {
         return Ok(false);
     }
@@ -776,7 +776,8 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             .open_requests
             .iter()
             .any(|r| matches!(r.req, Request::Unsupported { .. }))
-        || (!mid_turn && in_flight(&db, session, &run_id, &live).map_err(|e| e.to_string())?)
+        || (!mid_turn
+            && in_flight(&db, session, &run_id, live.last_turn).map_err(|e| e.to_string())?)
         || choice_unanswered(&db, session, &run_id, &live)?
     {
         return Ok(());

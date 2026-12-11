@@ -330,6 +330,10 @@ fn fixtures_cover_every_variant() {
         ("Row", variants::<Row>()),
         ("Key", variants::<Key>()),
         ("Action", variants::<Action>()),
+        (
+            "ProjectCloseActivity",
+            variants::<chasm_protocol::ProjectCloseActivity>(),
+        ),
         ("ActResult", variants::<ActResult>()),
         ("Rejection", variants::<Rejection>()),
         ("Availability", variants::<chasm_protocol::Availability>()),

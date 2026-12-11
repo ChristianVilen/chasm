@@ -233,7 +233,7 @@ fn stop_idle(
             .map_err(sql)?;
         if busy
             || writes_mark(&tx, session).map_err(sql)? != mark
-            || crate::scheduler::in_flight(&tx, session, run, &live).map_err(sql)?
+            || crate::scheduler::in_flight(&tx, session, run, live.last_turn).map_err(sql)?
             || disposition::is_settled(&tx, session).map_err(sql)?
             || crate::worktree::holds(&tx, session).map_err(sql)?
             || crate::removal::holds_session(&tx, session).map_err(sql)?

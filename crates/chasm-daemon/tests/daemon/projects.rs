@@ -642,6 +642,228 @@ fn the_sidebar_lists_projects_in_the_order_the_app_keeps_them() {
     });
 }
 
+#[test]
+fn project_close_rejects_changed_or_busy_work_and_commits_the_retry() {
+    use chasm_model::{RunSeq, SessionId};
+    use chasm_protocol::layout::{Binding, LayoutAction, LayoutTarget};
+    use chasm_protocol::{Disposition, ProjectClosePlan, ProjectCloseTab, WorktreeRef};
+
+    let live = Live::with_config(&["### respond\n"], &[], "terminal:\n  shell: /bin/sh\n");
+    let (mut app, index) = app_with_index(&live);
+    let mut other = App::with_kind(&live, chasm_protocol::ClientKind::Ctl);
+    let workspace = app.subscribe(Topic::Workspace {});
+    let dir = live.env.home.path().join("closing");
+    fs::create_dir(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    let project = open(&mut app, &dir);
+    let worktree = WorktreeRef {
+        project: project.clone(),
+        path: dir.canonicalize().unwrap().to_str().unwrap().into(),
+    };
+    let keep = Action::KeepSidebarProjects {
+        projects: vec![project.clone()],
+    };
+    let tabs = |app: &App| {
+        let View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
+            panic!("no workspace")
+        };
+        view.layouts
+            .get(&worktree)
+            .into_iter()
+            .flat_map(|l| &l.windows)
+            .map(|w| ProjectCloseTab {
+                worktree: worktree.clone(),
+                window: w.id,
+                panes: w
+                    .root
+                    .leaves()
+                    .into_iter()
+                    .map(|(p, b)| (p, b.clone()))
+                    .collect(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let detach = |app: &mut App, session: SessionId| {
+        let binding = Binding::Agent { session };
+        app.wait("the agent's tab", |app| {
+            tabs(app)
+                .iter()
+                .any(|tab| tab.panes.iter().any(|(_, b)| *b == binding))
+        });
+        let View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
+            panic!("no workspace")
+        };
+        let layout = &view.layouts[&worktree];
+        let (window, _) = layout.find(&binding).unwrap();
+        assert_eq!(
+            app.act(Action::Layout(LayoutAction::CloseTab {
+                target: LayoutTarget {
+                    worktree: worktree.clone(),
+                    base_rev: Some(layout.rev)
+                },
+                window,
+            })),
+            done(None)
+        );
+    };
+    let new_agent = || new_session(&live, &dir).parse::<SessionId>().unwrap();
+    let first = new_agent();
+    let hidden = new_agent();
+    detach(&mut app, hidden);
+    let db = live.env.db();
+    // A session of a different (possibly no longer configured) profile
+    // can still have a cwd inside the project.
+    db.execute(
+        "UPDATE sessions SET profile_id = 'other' WHERE session_id = ?1",
+        [hidden.to_string()],
+    )
+    .unwrap();
+    assert_eq!(app.act(keep.clone()), done(None));
+    assert_eq!(
+        app.act(Action::Send {
+            session: first,
+            text: "work existing".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            consumes_draft_rev: None,
+            from: None,
+        }),
+        done(None)
+    );
+
+    app.wait("agent's turn", |app| {
+        app.summary(index, first)
+            .is_some_and(|s| s.status == chasm_protocol::SessionStatus::Working {})
+    });
+    let active = app.summary(index, first).unwrap();
+    let close = |plan| Action::CloseProject {
+        project: project.clone(),
+        plan,
+    };
+    let plan = ProjectClosePlan {
+        agents: vec![first],
+        active_agents: vec![(
+            first,
+            chasm_protocol::ProjectCloseActivity::observed(active.clock, true, false).unwrap(),
+        )],
+        tabs: tabs(&app),
+        ..Default::default()
+    };
+    let second = new_agent();
+    detach(&mut app, second);
+    let changed = ActResult::Rejected {
+        reason: Rejection::ProjectCloseChanged {},
+    };
+    assert_eq!(app.act(close(plan.clone())), changed);
+
+    let plan = ProjectClosePlan {
+        agents: vec![first, second],
+        ..plan
+    };
+    let open_shell = |app: &mut App| {
+        let ActResult::Done {
+            created: Some(Created::Terminal { terminal }),
+            ..
+        } = app.act(Action::CreateShell {
+            worktree: worktree.clone(),
+        })
+        else {
+            panic!("could not start a shell")
+        };
+        (terminal, RunSeq(1))
+    };
+    let (terminal, run) = open_shell(&mut other);
+    assert_eq!(app.act(close(plan.clone())), changed);
+    app.wait("the shell process", |app| {
+        rows(app, index).iter().any(|row| {
+            matches!(row,
+                Row::Terminal(t) if t.id == terminal
+                    && t.lifecycle == chasm_protocol::TerminalLifecycle::Running {}
+            )
+        })
+    });
+    let current_tabs = tabs(&app);
+    assert_eq!(current_tabs.len(), 2);
+    let plan = ProjectClosePlan {
+        tabs: current_tabs.clone(),
+        tab_terminals: vec![(terminal, run)],
+        ..plan
+    };
+    db.execute(
+        "INSERT INTO rewind_files (action_id, kind, session_id, rewind, top, target, keep,
+          started_at) VALUES ('busy', 'rewind', ?1, 'r', '/nowhere', 't', 'k', 0)",
+        [second.to_string()],
+    )
+    .unwrap();
+    assert_eq!(
+        app.act(close(plan.clone())),
+        ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {}
+        }
+    );
+    for agent in [first, second] {
+        assert!(
+            session(&app, index, &agent.to_string())
+                .unwrap()
+                .disposition
+                .is_none()
+        );
+    }
+    assert_eq!(tabs(&app), current_tabs);
+    assert_eq!(sidebar(&app, workspace), std::slice::from_ref(&project));
+    assert!(
+        rows(&app, index)
+            .iter()
+            .any(|row| matches!(row, Row::Terminal(t) if t.id == terminal))
+    );
+    db.execute("DELETE FROM rewind_files WHERE action_id = 'busy'", [])
+        .unwrap();
+
+    let id = chasm_client::new_action_id();
+    assert_eq!(app.act_as(id, close(plan.clone())), done(None));
+    assert_eq!(app.act_as(id, close(plan)), done(None));
+    for agent in [first, second] {
+        assert!(matches!(
+            session(&app, index, &agent.to_string())
+                .unwrap()
+                .disposition,
+            Some(Disposition::Settled { .. })
+        ));
+    }
+    assert!(
+        !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM dispositions WHERE session_id = ?1 AND kind = 'settled')",
+            [hidden.to_string()],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    );
+    assert!(tabs(&app).is_empty());
+    assert!(
+        !rows(&app, index)
+            .iter()
+            .any(|row| matches!(row, Row::Terminal(t) if t.id == terminal))
+    );
+    assert!(sidebar(&app, workspace).is_empty());
+    support::wait_until("the closed shell and agent exit", || {
+        db.query_row(
+            "SELECT COUNT(*) = 2 FROM runs WHERE session_id IN (?1, ?2) AND run_id = '1'",
+            [terminal.to_string(), first.to_string()],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap()
+    });
+
+    assert_eq!(other.act(keep.clone()), done(None));
+    app.fetch(FetchReq::Repos {}).unwrap();
+    assert!(sidebar(&app, workspace).is_empty());
+    open_shell(&mut other);
+    assert_eq!(other.act(keep), done(None));
+    app.wait("the reopened project", |app| {
+        sidebar(app, workspace).contains(&project)
+    });
+}
+
 fn done(draft_rev: Option<chasm_protocol::DraftRev>) -> ActResult {
     ActResult::Done {
         created: None,

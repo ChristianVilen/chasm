@@ -25,8 +25,6 @@ pub enum FocusOp {
     Snooze(SnoozeUntil),
     Wake,
     Settle,
-    /// Settles it whatever it is doing, as closing its project does.
-    Close,
     Restore,
     /// Marks its latest, completed turn unseen.
     MarkUnread,
@@ -54,10 +52,6 @@ impl FocusOp {
                 session,
                 force: false,
             },
-            Self::Close => Action::Settle {
-                session,
-                force: true,
-            },
             Self::Restore => Action::Restore { session },
             Self::MarkUnread => Action::MarkUnread { session },
             Self::MarkRead => Action::MarkSeen {
@@ -75,7 +69,7 @@ impl FocusOp {
 
     /// Whether it waits for the draft to be saved.
     fn keeps_draft(self) -> bool {
-        matches!(self, Self::Snooze(_) | Self::Settle | Self::Close)
+        matches!(self, Self::Snooze(_) | Self::Settle)
     }
 
     fn verb(self) -> &'static str {
@@ -83,7 +77,6 @@ impl FocusOp {
             Self::Snooze(_) => "snooze",
             Self::Wake => "wake",
             Self::Settle => "archive",
-            Self::Close => "close",
             Self::Restore => "restore",
             Self::MarkUnread => "mark unread",
             Self::MarkRead => "mark read",
@@ -282,10 +275,6 @@ impl FocusActions {
             (FocusOp::Settle, ActResult::Done { .. }) => {
                 self.undo = Some(offer(Undo::Settle(id)));
             }
-            // Closing a project offers no undo for each of its agents.
-            (FocusOp::Close, ActResult::Done { .. }) => {
-                self.undo.take_if(|o| o.session == session);
-            }
             (FocusOp::Undo(undo), ActResult::Done { .. }) => {
                 self.undo.take_if(|o| o.undo == undo);
             }
@@ -321,10 +310,9 @@ impl FocusActions {
                 }
             }
             // A blank tab's untouched session that closing its pane
-            // discarded meanwhile, as closing a project does: there is
-            // nothing left to settle.
+            // discarded meanwhile.
             (
-                FocusOp::Settle | FocusOp::Close,
+                FocusOp::Settle,
                 ActResult::Rejected {
                     reason: Rejection::NotFound {},
                 },

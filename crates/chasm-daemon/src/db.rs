@@ -33,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0011_session_imports.sql"),
     include_str!("../migrations/0012_sidebar_projects.sql"),
     include_str!("../migrations/0013_reports.sql"),
+    include_str!("../migrations/0014_sidebar_closed.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they

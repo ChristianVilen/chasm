@@ -597,6 +597,9 @@ pub fn describe(reason: &Rejection) -> String {
         Rejection::Unsupported {} => "chasmd doesn't support this".into(),
         Rejection::BadAttachment { reason } | Rejection::BadHeartbeat { reason } => reason.clone(),
         Rejection::HarnessUnavailable { reason, .. } => reason.clone(),
+        Rejection::ProjectCloseChanged {} => {
+            "its work changed. Review the project and try closing it again".into()
+        }
         Rejection::LayoutConflict { .. } => "the layout changed elsewhere".into(),
         Rejection::AlreadyPlaced {} => "it is already shown in a pane".into(),
         Rejection::NotPlaceable {} => "it can't be shown in this worktree".into(),

@@ -340,6 +340,24 @@ pub(crate) fn owner_of_dir_in(
     Ok(owner_in(&listed(shared, false, profile)?, cwd))
 }
 
+/// Resolves a batch of session directories with one worktree listing per profile.
+pub(crate) fn owners_of_dirs<'a>(
+    shared: &Shared,
+    dirs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<Vec<Option<WorktreeRef>>, String> {
+    let mut listings = std::collections::HashMap::new();
+    dirs.into_iter()
+        .map(|(cwd, profile)| {
+            use std::collections::hash_map::Entry;
+            let worktrees = match listings.entry(profile) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(listed(shared, false, Some(profile))?),
+            };
+            Ok(owner_in(worktrees, Path::new(cwd)))
+        })
+        .collect()
+}
+
 /// The deepest of `listed` that holds `cwd`, as a worktree's key.
 fn owner_in(listed: &[Listed], cwd: &Path) -> Option<WorktreeRef> {
     let cwd = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_owned());
@@ -1410,6 +1428,36 @@ fn edit(
     }
     store(tx, &layout, Some(bytes))?;
     Ok(done(created))
+}
+
+/// Closes every remaining tab of the project's validated layouts.
+pub(crate) fn close_project(
+    tx: &Connection,
+    project: &ProjectId,
+    effects: &mut Vec<terminal::Effect>,
+    discarded: &mut Vec<SessionId>,
+) -> rusqlite::Result<ActResult> {
+    for layout in layouts(tx)?
+        .into_iter()
+        .filter(|l| &l.worktree.project == project)
+    {
+        let target = LayoutTarget {
+            worktree: layout.worktree,
+            base_rev: Some(layout.rev),
+        };
+        let result = edit(tx, &target, |layout| {
+            let bindings = layout.bindings().into_iter().cloned().collect::<Vec<_>>();
+            end(tx, &bindings, effects, discarded)?;
+            layout.windows.clear();
+            layout.active = None;
+            layout.previous = None;
+            Ok(Ok(None))
+        })?;
+        if matches!(result, ActResult::Rejected { .. }) {
+            return Ok(result);
+        }
+    }
+    Ok(done(None))
 }
 
 /// Stores `layout` at its revision, with its windows if it takes `bytes`

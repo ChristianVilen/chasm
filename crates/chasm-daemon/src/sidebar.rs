@@ -5,6 +5,8 @@
 //! renumbers the whole table, so what two windows move at once is placed
 //! against each other's result, not against the list each saw.
 
+use std::collections::HashSet;
+
 use chasm_protocol::{ProjectId, SidebarPlace};
 use rusqlite::{Connection, params};
 
@@ -16,6 +18,23 @@ pub(crate) fn list(db: &Connection) -> rusqlite::Result<Vec<ProjectId>> {
     )?
     .query_map([], |r| Ok(ProjectId(r.get(0)?)))?
     .collect()
+}
+
+/// Projects whose next automatic keep needs current managed work.
+pub(crate) fn closed<'a>(
+    tx: &Connection,
+    projects: &'a [ProjectId],
+) -> rusqlite::Result<HashSet<&'a ProjectId>> {
+    let mut stmt = tx.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE project_id = ?1 AND sidebar_closed)",
+    )?;
+    let mut closed = HashSet::new();
+    for project in projects {
+        if stmt.query_row([&project.0], |r| r.get(0))? {
+            closed.insert(project);
+        }
+    }
+    Ok(closed)
 }
 
 /// Lists each of `projects` that is a project and isn't listed yet, last.
@@ -62,6 +81,10 @@ pub(crate) fn place(
 /// Stops listing `project`.
 pub(crate) fn remove(tx: &Connection, project: &ProjectId) -> rusqlite::Result<()> {
     tx.execute(
+        "UPDATE projects SET sidebar_closed = 1 WHERE project_id = ?1",
+        [&project.0],
+    )?;
+    tx.execute(
         "DELETE FROM sidebar_projects WHERE project_id = ?1",
         [&project.0],
     )?;
@@ -75,11 +98,11 @@ mod tests {
     fn db() -> Connection {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
-            "CREATE TABLE projects (project_id TEXT PRIMARY KEY);
+            "CREATE TABLE projects (project_id TEXT PRIMARY KEY, sidebar_closed INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE sidebar_projects (project_id TEXT PRIMARY KEY, position INTEGER NOT NULL);
              CREATE TRIGGER gone AFTER DELETE ON projects BEGIN
                DELETE FROM sidebar_projects WHERE project_id = old.project_id; END;
-             INSERT INTO projects VALUES ('a'), ('b'), ('c'), ('d');",
+             INSERT INTO projects (project_id) VALUES ('a'), ('b'), ('c'), ('d');",
         )
         .unwrap();
         db

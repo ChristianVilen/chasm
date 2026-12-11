@@ -1,7 +1,25 @@
 //! Opening and closing what the sidebar lists: a repository or worktree,
 //! a project, and a worktree's shell.
 
+use std::collections::BTreeSet;
+
 use super::*;
+use crate::actions::draft::Readiness;
+use chasm_protocol::ProjectClosePlan;
+
+fn close_drafts(plan: &ProjectClosePlan) -> BTreeSet<SessionId> {
+    plan.agents
+        .iter()
+        .chain(&plan.side_chats)
+        .copied()
+        .chain(plan.tabs.iter().flat_map(|tab| &tab.panes).filter_map(
+            |(_, binding)| match binding {
+                Binding::Agent { session } => Some(*session),
+                Binding::Terminal { .. } => None,
+            },
+        ))
+        .collect()
+}
 
 impl Shell {
     /// Opens a new shell in a new tab of `worktree`, and shows it.
@@ -72,51 +90,118 @@ impl Shell {
         .flatten()
         .collect();
         if ends.is_empty() {
-            return self.close(&project, cx);
+            return self.close(project, closing.plan, cx);
         }
         let name = (self.model.projects.iter())
             .find(|p| p.id == project)
             .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
         self.pending_sheet = Some(PendingSheet::CloseProject {
             project,
+            plan: closing.plan,
             name,
             ends,
         });
         cx.notify();
     }
 
-    /// Settles the agents of `project` whatever they are doing, and
-    /// closes its tabs and shells. The sidebar stops listing it once that
-    /// leaves it no live work.
-    pub(super) fn close(&mut self, project: &ProjectId, cx: &mut Context<Self>) {
+    /// Saves the affected drafts before sending the confirmed plan.
+    pub(super) fn close(
+        &mut self,
+        project: ProjectId,
+        plan: ProjectClosePlan,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_close.is_some() {
+            return self.hint("A project close is waiting for drafts to save.", cx);
+        }
+        Actions::global(cx).update(cx, |actions, cx| {
+            for session in close_drafts(&plan) {
+                actions.flush(session, cx);
+            }
+        });
+        self.project_close = Some((project, plan));
+        self.send_project_close(cx);
+    }
+
+    pub(super) fn send_project_close(&mut self, cx: &mut Context<Self>) {
+        let Some((_, plan)) = &self.project_close else {
+            return;
+        };
+        let actions = Actions::global(cx).read(cx);
+        let mut waiting = false;
+        let mut blocked = None;
+        for session in close_drafts(plan) {
+            match actions.readiness(session) {
+                Readiness::Ready => {}
+                Readiness::Waiting => waiting = true,
+                Readiness::Blocked(reason) => blocked = Some(reason),
+            }
+        }
         if !self.hub.read(cx).state().can_act() {
+            blocked = Some("chasmd isn't connected");
+        }
+        if let Some(reason) = blocked {
+            self.project_close = None;
+            self.notice = Some(Notice::Failed(format!(
+                "Couldn't close the project: {reason}"
+            )));
+            cx.notify();
             return;
         }
-        // As it is now: something may have started while it asked. Its
-        // tabs close before the settles, which take their agents' panes
-        // out of the tabs, and a close of a changed tab is refused.
-        let closing = self.closing(project, cx);
-        for (worktree, window, panes) in &closing.tabs {
-            self.ops
-                .push_close(workspace::target(worktree), *window, panes.clone());
+        if waiting {
+            return;
         }
-        self.send_layout(cx);
-        for terminal in &closing.shells {
-            self.close_shell(*terminal, cx);
-        }
-        for session in &closing.settle {
-            self.focus_act(*session, FocusOp::Close, cx);
-        }
-        if !self.leaving.contains(project) {
-            self.leaving.push(project.clone());
-        }
-        // Away from a project that is closing, as removing one does.
-        if self.current_project().as_ref() == Some(project)
-            && let Some(next) = self.last_project(cx)
-        {
-            self.switch_project(next, cx);
-        }
-        cx.notify();
+        let (project, plan) = self.project_close.take().unwrap();
+        self.submit_project_close(project, Some(plan), cx);
+    }
+
+    pub(super) fn submit_project_close(
+        &mut self,
+        project: ProjectId,
+        plan: Option<ProjectClosePlan>,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self
+            .model
+            .projects
+            .iter()
+            .find(|p| p.id == project)
+            .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
+        let next = (self.current_project().as_ref() == Some(&project))
+            .then(|| self.last_project(cx))
+            .flatten();
+        let removing_empty = plan.is_none();
+        let action = match plan {
+            Some(plan) => Action::CloseProject {
+                project: project.clone(),
+                plan,
+            },
+            None => Action::RemoveSidebarProject {
+                project: project.clone(),
+            },
+        };
+        self.notice = None;
+        self.act_then(action, cx, move |this, _, result, cx| {
+            match result {
+                ActResult::Rejected { reason } => {
+                    this.notice = Some(Notice::Failed(format!(
+                        "Couldn't close {name}: {}",
+                        describe(&reason)
+                    )));
+                }
+                ActResult::Done { .. } => {
+                    if this.current_project().as_ref() == Some(&project)
+                        && let Some(next) = next
+                    {
+                        this.switch_project(next, cx);
+                    }
+                    if removing_empty {
+                        this.hint(format!("Removed {name} from the sidebar."), cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
     }
 
     /// Opens a shell in the main worktree of the repository holding
