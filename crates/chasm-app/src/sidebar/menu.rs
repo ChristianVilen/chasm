@@ -683,8 +683,16 @@ pub fn process_menu(
         });
     }
     if crate::resources::stoppable(job) {
-        // Which processes in the detail, which a long command can't cut.
-        let (label, which) = crate::resources::stop_parts(job);
+        // The menu's header already names the command, so the item says
+        // only how many processes it stops, and which.
+        let (label, which) = match job.procs.len() {
+            0 | 1 => ("Stop process".to_owned(), format!("pid {}", job.pid)),
+            n if job.owner == (chasm_protocol::JobOwner::Stray {}) => {
+                (format!("Stop {n} processes"), String::new())
+            }
+            n => (format!("Stop {n} processes"), format!("group {}", job.pgid)),
+        };
+        let which = (!which.is_empty()).then_some(which);
         let pick = Pick::StopJob {
             pid: job.pid,
             start_us: job.start_us,
@@ -695,7 +703,7 @@ pub fn process_menu(
             danger: can_act,
             icon_image: false,
             ..match can_act {
-                true => item(label, Some(which), Some(pick)),
+                true => item(label, which, Some(pick)),
                 false => disabled(label, Some("chasmd isn't available".into()), pick),
             }
         });
@@ -1102,7 +1110,7 @@ pub(crate) mod tests {
         };
         let one = process_menu(&job(serde_json::json!({"Command": {}}), 1), None, true, 0);
         let last = one.last().unwrap();
-        assert_eq!(shown(&one).last().unwrap(), "Stop pnpm dev (pid 7)");
+        assert_eq!(shown(&one).last().unwrap(), "Stop process (pid 7)");
         assert!(last.danger && last.enabled);
         assert_eq!(
             last.action,
@@ -1115,7 +1123,7 @@ pub(crate) mod tests {
         let group = process_menu(&job(serde_json::json!({"Command": {}}), 3), None, false, 0);
         assert_eq!(
             shown(&group).last().unwrap(),
-            "-Stop pnpm dev and what it started (chasmd isn't available)"
+            "-Stop 3 processes (chasmd isn't available)"
         );
         let runtime = process_menu(&job(serde_json::json!({"Runtime": {}}), 1), None, true, 0);
         assert!(!runtime.iter().any(|i| i.label.starts_with("Stop")));

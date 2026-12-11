@@ -768,7 +768,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             .child(
                                 div()
                                     .map(|label| match fixed {
-                                        true => label.flex_none(),
+                                        // Full width unless the menu is
+                                        // full, then cut with an ellipsis.
+                                        true => label.flex_shrink(1.).min_w_0(),
                                         false => label.flex_1().min_w_0(),
                                     })
                                     .flex()
@@ -786,9 +788,11 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             )
                             .children(item.detail.clone().map(|detail| {
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
+                                    .map(|detail| match fixed {
+                                        // Keeps its own width, at the end.
+                                        true => detail.flex_none().ml_auto(),
+                                        false => detail.flex_1().min_w_0().truncate(),
+                                    })
                                     .text_right()
                                     .pl(r(14.))
                                     .ty(ty::CAPTION)
