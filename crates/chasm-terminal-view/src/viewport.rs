@@ -604,6 +604,24 @@ mod tests {
     }
 
     #[test]
+    fn parking_keeps_cached_navigation_until_the_view_follows_live() {
+        let mut sb = Scrollback::default();
+        let s = screen(20, false, 1);
+        sb.sync(&s, vec![page(10, 20, 1)], true, None);
+        sb.scroll(&s, 8);
+        sb.trim();
+        assert_eq!(text(&sb, &s), ["h22", "h23", "h24"]);
+        sb.scroll(&s, 3);
+        assert_eq!(text(&sb, &s), ["h19", "h20", "h21"]);
+        sb.request(&s, None, |_, _| panic!("history was already cached"));
+
+        sb.follow_live();
+        sb.trim();
+        assert!(sb.rows.is_empty());
+        assert_eq!(sb.cells, 0);
+    }
+
+    #[test]
     fn scrolled_back_the_view_holds_its_rows_while_output_arrives() {
         let mut sb = Scrollback::default();
         let s = screen(20, false, 1);
