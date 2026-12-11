@@ -129,7 +129,7 @@ impl ChatView {
                             action: Some(h.as_str().to_owned()),
                             detail: None,
                             heading: false,
-                            icon: None,
+                            icon: Some((glyph(h).path().into(), 14.)),
                             icon_color: None,
                             subtitle: default_why(facts, h).map(Into::into),
                             danger: false,
@@ -627,4 +627,14 @@ fn note_row() -> Div {
                 .flex_none()
                 .text_color(style::wait()),
         )
+}
+
+/// The single-colour glyph that stands for `harness` in a menu.
+fn glyph(harness: Harness) -> Icon {
+    match harness {
+        Harness::Claude => Icon::Claude,
+        Harness::Agy => Icon::Agy,
+        Harness::Pi => Icon::Pi,
+        Harness::Codex => Icon::Codex,
+    }
 }

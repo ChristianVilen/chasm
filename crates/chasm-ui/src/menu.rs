@@ -140,6 +140,28 @@ fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
     }
 }
 
+/// The leading column's cell for `item`: its check or icon, or nothing.
+fn lead_slot<A>(
+    item: &MenuItem<A>,
+    checks: bool,
+    width: f32,
+    enabled: bool,
+    c: Palette,
+) -> gpui::Div {
+    let slot = div().w(r(width)).flex_none().flex().justify_center();
+    match lead(item, checks) {
+        Lead::Check => slot.child("✓"),
+        Lead::Icon(path, size) => slot.child(svg().path(path.clone()).size(r(size)).text_color(
+            if enabled {
+                item.icon_color.unwrap_or(c.muted)
+            } else {
+                c.faint
+            },
+        )),
+        Lead::Blank => slot,
+    }
+}
+
 /// The leading column's width, if a plain menu has checks or a row
 /// with an icon; a heading's icon sits in the heading.
 fn lead_width<A>(items: &[MenuItem<A>], checks: bool) -> Option<f32> {
@@ -583,6 +605,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         let label = item.label.clone();
                         row.h(r(ROW_HEIGHT))
                             .gap(r(12.))
+                            .children(
+                                lead_width.map(|width| lead_slot(item, false, width, enabled, c)),
+                            )
                             .child(
                                 div()
                                     .id(("menu-label", ix))
@@ -630,22 +655,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                         let fixed = item.detail.is_some() && item.subtitle.is_none();
                         row.h(r(row_height(item, false)))
                             .gap(r(9.))
-                            .children(lead_width.map(|width| {
-                                let slot = div().w(r(width)).flex_none().flex().justify_center();
-                                match lead(item, checks) {
-                                    Lead::Check => slot.child("✓"),
-                                    Lead::Icon(path, size) => slot.child(
-                                        svg().path(path.clone()).size(r(size)).text_color(
-                                            if enabled {
-                                                item.icon_color.unwrap_or(c.muted)
-                                            } else {
-                                                c.faint
-                                            },
-                                        ),
-                                    ),
-                                    Lead::Blank => slot,
-                                }
-                            }))
+                            .children(
+                                lead_width.map(|width| lead_slot(item, checks, width, enabled, c)),
+                            )
                             .child(
                                 div()
                                     .map(|label| match fixed {
