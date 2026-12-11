@@ -163,13 +163,18 @@ pub struct TextSelection {
     moved: bool,
 }
 
+/// A paragraph's nonempty, ordered, non-overlapping byte ranges.
+pub type FoundRanges = Rc<[Range<usize>]>;
+/// One entry per matching paragraph in strictly increasing key order.
+pub type FoundParagraphs = Rc<[(Key, FoundRanges)]>;
+
 /// What a search found in the surface's text.
 #[derive(Default)]
 struct Found {
     /// In reading order, without overlaps.
-    ranges: Vec<(Pos, Pos)>,
-    /// The one of `ranges` the search is at.
-    current: Option<usize>,
+    ranges: FoundParagraphs,
+    /// Start of the match the search is at.
+    current: Option<Pos>,
     /// The tint of `ranges`, and of the current one.
     colors: (Hsla, Hsla),
     /// How many times the current range was asked to be scrolled to.
@@ -235,18 +240,18 @@ impl TextSelection {
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         self.texts.clear();
         self.sources.clear();
-        self.found.ranges.clear();
+        self.found.ranges = FoundParagraphs::default();
         self.found.current = None;
         self.clear(cx);
     }
 
-    /// Tints `ranges`, which are in reading order and don't overlap, as
+    /// Tints `ranges`, grouped by paragraph in reading order, as
     /// what a search found, and the one at `current` as the match the
     /// search is at; `reveal` asks the surface to scroll to that one.
     pub fn set_found(
         &mut self,
-        ranges: Vec<(Pos, Pos)>,
-        current: Option<usize>,
+        ranges: FoundParagraphs,
+        current: Option<Pos>,
         reveal: bool,
         cx: &mut Context<Self>,
     ) {
@@ -269,25 +274,28 @@ impl TextSelection {
     /// each with its tint.
     pub fn found_in(&self, key: Key, len: usize) -> Vec<(Range<usize>, Hsla)> {
         let ranges = &self.found.ranges;
-        let first = ranges.partition_point(|(_, end)| end.key < key);
-        ranges[first..]
+        let Ok(at) = ranges.binary_search_by_key(&key, |(k, _)| *k) else {
+            return Vec::new();
+        };
+        let current = self.current_found_in(key);
+        ranges[at]
+            .1
             .iter()
-            .enumerate()
-            .take_while(|(_, (start, _))| start.key <= key)
-            .filter_map(|(ix, &(start, end))| {
-                let color = if self.found.current == Some(first + ix) {
+            .take_while(|r| r.start < len)
+            .map(|r| {
+                let color = if current == Some(r.start) {
                     self.found.colors.1
                 } else {
                     self.found.colors.0
                 };
-                Some((part_in(start, end, key, len)?, color))
+                (r.start..r.end.min(len), color)
             })
             .collect()
     }
 
     /// Where the match the search is at starts, if in paragraph `key`.
     pub(crate) fn current_found_in(&self, key: Key) -> Option<usize> {
-        let (start, _) = self.found.ranges.get(self.found.current?)?;
+        let start = self.found.current?;
         (start.key == key).then_some(start.offset)
     }
 
@@ -299,8 +307,8 @@ impl TextSelection {
     /// differs for each request, where the match starts, and where this
     /// frame's prepaint placed that, if it laid it out.
     pub fn found_reveal(&self) -> Option<(u64, Pos, Option<Bounds<Pixels>>)> {
-        let (start, _) = self.found.ranges.get(self.found.current?)?;
-        (self.found.reveal > 0).then_some((self.found.reveal, *start, self.found.rect))
+        let start = self.found.current?;
+        (self.found.reveal > 0).then_some((self.found.reveal, start, self.found.rect))
     }
 
     /// Selects from `start` to `end`.

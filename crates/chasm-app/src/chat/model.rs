@@ -103,6 +103,16 @@ pub struct Row {
     pub ver: u64,
 }
 
+impl Row {
+    /// A lone call that opens on the run's own row.
+    pub(super) fn inline_card(&self) -> bool {
+        matches!(self.key, RowKey::Run(..))
+            && self.members.len() == 1
+            && !self.held
+            && self.fold.is_none()
+    }
+}
+
 /// Space above a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Gap {
@@ -703,7 +713,7 @@ impl ChatModel {
             let open = self.is_open(&key);
             let held = !tail.is_empty();
             let mut h = DefaultHasher::new();
-            (open, held).hash(&mut h);
+            (open, held, fold).hash(&mut h);
             for member in head {
                 member.rev.hash(&mut h);
                 member.item.id.hash(&mut h);

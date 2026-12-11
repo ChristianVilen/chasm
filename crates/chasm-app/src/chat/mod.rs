@@ -1042,6 +1042,11 @@ impl ChatView {
         self.minimap.set_prompts(prompts);
         self.resume_jump(cx);
         self.refresh_find(cx);
+        // A first match in a new page or live edit can open a run
+        // during render. Its calls need another projection to appear.
+        if self.dirty {
+            window.request_animation_frame();
+        }
     }
 
     /// The rows to show, holding the scope of every open subagent and

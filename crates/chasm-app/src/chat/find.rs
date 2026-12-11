@@ -23,12 +23,11 @@
 use chasm_ui::tip::Beside as _;
 use std::collections::HashMap;
 use std::ops::Range;
-use std::rc::Rc;
 
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
-use chasm_model::{ItemBody, ItemStatus, ScopeId};
+use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId, SpoolPos};
 use chasm_protocol::TimelineRow;
-use chasm_ui::selectable::{Key, Pos};
+use chasm_ui::selectable::{FoundParagraphs, FoundRanges, Key, Pos};
 use gpui::{
     App, ClickEvent, Context, Entity, FocusHandle, Focusable, KeyBinding, Subscription, Window,
     actions, div, prelude::*, px,
@@ -74,42 +73,116 @@ pub fn init(cx: &mut App) {
 }
 
 /// One match: where it is in the transcript and in its paragraph.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Hit {
+struct Hit {
     /// The row it is in, by index and key.
-    pub row: usize,
-    pub key: RowKey,
+    row: usize,
+    key: RowKey,
     /// Its paragraph's selection key.
-    pub para: Key,
+    para: Key,
     /// Bytes of the paragraph's text.
-    pub range: Range<usize>,
+    range: Range<usize>,
     /// In a folded prompt, how much of its text shows: up to its
     /// paragraph `.0`, of which the first `.1` bytes.
-    pub folded: Option<(usize, usize)>,
+    folded: Option<(usize, usize)>,
     /// The tool card it is in, which opens to show it, if it is in one.
     /// A call of a closed run shows on a row of its own once the run
     /// opens; until then `key` is that row's and `row` the run's.
-    pub card: bool,
+    card: bool,
     /// The well of `key`'s row it is in, which scrolls on its own.
-    pub well: Option<Well>,
+    well: Option<Well>,
 }
 
-impl Hit {
-    /// What identifies it across projections, whose row indexes differ.
-    fn identity(&self) -> (RowKey, usize, usize, usize) {
-        (
-            self.key.clone(),
-            self.para.0 % 2,
-            self.para.1,
-            self.range.start,
-        )
+/// One entry per projected row, including those with no matches. A page
+/// prepend moves the rows and their cumulative counts, not the ranges.
+#[derive(Default)]
+struct Hits {
+    rows: Vec<(RowKey, RowHits)>,
+    highlights: FoundParagraphs,
+}
+
+struct RowHits {
+    ver: u64,
+    /// Rendered text of a prompt with mentions or pasted text can change
+    /// independently of its revision. Keep a fingerprint, not another copy.
+    prompt: Option<u64>,
+    end: usize,
+    paras: Vec<ParaHits>,
+    folded: Option<(usize, usize)>,
+    unread: bool,
+    outputs: Vec<(ItemId, SpoolPos, bool)>,
+}
+
+struct ParaHits {
+    slot: usize,
+    n: usize,
+    card: Option<RowKey>,
+    well: Option<Well>,
+    /// Exclusive match index in the transcript.
+    end: usize,
+    ranges: FoundRanges,
+}
+
+impl ParaHits {
+    fn first(&self) -> usize {
+        self.end - self.ranges.len()
     }
 }
 
-/// A match in a row's paragraph: the paragraph's index and the range.
-type ParaMatch = (usize, Range<usize>);
+impl Hits {
+    fn len(&self) -> usize {
+        self.rows.last().map_or(0, |(_, r)| r.end)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Number of matches before the given row.
+    fn before(&self, row: usize) -> usize {
+        self.rows[..row.min(self.rows.len())]
+            .last()
+            .map_or(0, |(_, r)| r.end)
+    }
+
+    fn get(&self, index: usize) -> Option<Hit> {
+        let row = self.rows.partition_point(|(_, r)| r.end <= index);
+        let (key, r) = self.rows.get(row)?;
+        let p = &r.paras[r.paras.partition_point(|p| p.end <= index)];
+        Some(Hit {
+            row,
+            key: p.card.as_ref().unwrap_or(key).clone(),
+            para: (row * 2 + p.slot, p.n),
+            range: p.ranges[index - p.first()].clone(),
+            folded: r.folded,
+            card: p.card.is_some(),
+            well: p.well,
+        })
+    }
+
+    /// A card can move from a closed run to its own row. Identify the
+    /// paragraph by the card, body slot and number, independent of row.
+    fn position(&self, hit: &Hit) -> Option<usize> {
+        for (key, row) in &self.rows {
+            for p in &row.paras {
+                if p.card.as_ref().unwrap_or(key) == &hit.key
+                    && (p.slot, p.n) == (hit.para.0 % 2, hit.para.1)
+                    && let Ok(i) = p.ranges.binary_search_by_key(&hit.range.start, |r| r.start)
+                {
+                    return Some(p.first() + i);
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = Hit> + '_ {
+        (0..self.len()).map(|i| self.get(i).unwrap())
+    }
+}
 
 /// A paragraph of a row's searchable text.
+#[derive(Hash)]
 struct Para {
     /// Its body slot: 0 or 1, the row's two selection bodies.
     slot: usize,
@@ -128,13 +201,12 @@ struct RowText {
     paras: Vec<Para>,
     /// For a folded prompt, how much of its text shows, as in [`Hit`].
     folded: Option<(usize, usize)>,
-    /// Whether it depends on more than the row's version, as a prompt's
-    /// fold and a call's output do.
+    /// Prompt decorations and pasted text can change without a new row version.
     volatile: bool,
     /// Whether a tool output in it is searched only as far as it was read.
     unread: bool,
-    /// The last query's matches in `paras`.
-    found: std::cell::RefCell<Option<(String, Vec<ParaMatch>)>>,
+    /// Full outputs can arrive independently of the timeline revision.
+    outputs: Vec<(ItemId, SpoolPos, bool)>,
 }
 
 impl RowText {
@@ -152,26 +224,46 @@ impl RowText {
             .collect()
     }
 
-    /// The matches of `query` in its paragraphs.
-    fn matches(&self, query: &str) -> Vec<ParaMatch> {
-        let mut found = self.found.borrow_mut();
-        if let Some((q, hits)) = &*found
-            && q == query
+    fn search(self, query: &str, ver: u64, old: Option<RowHits>) -> RowHits {
+        let prompt = self
+            .volatile
+            .then(|| super::model::rehash(ver, (&self.paras, self.folded)));
+        if let Some(old) = old
+            && old.prompt == prompt
         {
-            return hits.clone();
+            return old;
         }
-        let hits: Vec<_> = (self.paras.iter().enumerate())
-            .flat_map(|(i, p)| matches(&p.text, query).into_iter().map(move |r| (i, r)))
+        let paras = self
+            .paras
+            .into_iter()
+            .filter_map(|p| {
+                let ranges = matches(&p.text, query);
+                (!ranges.is_empty()).then(|| ParaHits {
+                    slot: p.slot,
+                    n: p.n,
+                    card: p.card,
+                    well: p.well,
+                    end: 0,
+                    ranges: ranges.into(),
+                })
+            })
             .collect();
-        *found = Some((query.to_owned(), hits.clone()));
-        hits
+        RowHits {
+            ver,
+            prompt,
+            end: 0,
+            paras,
+            folded: self.folded,
+            unread: self.unread,
+            outputs: self.outputs,
+        }
     }
 }
 
 pub(super) struct Find {
     editor: Entity<Editor>,
     query: String,
-    pub hits: Vec<Hit>,
+    hits: Hits,
     pub current: Option<usize>,
     /// Earlier pages are still to load, so more matches may come.
     partial: bool,
@@ -183,8 +275,8 @@ pub(super) struct Find {
     /// [`super::attachments::texts_settled`] when it last searched, as an
     /// open pasted text read since may match.
     pub texts_settled: u64,
-    /// Each row's text, by the row's version.
-    texts: HashMap<RowKey, (u64, Rc<RowText>)>,
+    /// Directories used to shorten tool commands and paths.
+    dirs: Vec<String>,
     /// What had focus when the bar opened.
     restore: Option<FocusHandle>,
     _edits: Subscription,
@@ -201,13 +293,13 @@ impl Find {
         Self {
             editor,
             query: String::new(),
-            hits: Vec::new(),
+            hits: Hits::default(),
             current: None,
             partial: false,
             unread: false,
             opening: false,
             texts_settled: 0,
-            texts: HashMap::new(),
+            dirs: Vec::new(),
             restore: None,
             _edits: edits,
         }
@@ -316,8 +408,9 @@ impl ChatView {
         let Some(find) = self.find.take() else {
             return;
         };
-        self.selection
-            .update(cx, |s, cx| s.set_found(Vec::new(), None, false, cx));
+        self.selection.update(cx, |s, cx| {
+            s.set_found(FoundParagraphs::default(), None, false, cx)
+        });
         // While the agent asks, focus goes where the question's keys work.
         let back = if self.asking(cx) {
             Some(self.selection.focus_handle(cx))
@@ -358,14 +451,16 @@ impl ChatView {
     fn find_edited(&mut self, cx: &mut Context<Self>) {
         let Some(find) = &mut self.find else { return };
         find.query = find.editor.read(cx).text().to_owned();
+        find.hits = Hits::default();
         find.current = None;
+        find.opening = false;
         self.search(cx);
         // A new query starts at the last match at or above the view's
         // bottom, nearest what was being read.
         let bottom = self.last_visible_row();
         let Some(find) = &mut self.find else { return };
         if !find.hits.is_empty() {
-            let at = find.hits.partition_point(|h| h.row <= bottom);
+            let at = find.hits.before(bottom + 1);
             find.current = Some(at.saturating_sub(1));
             self.reveal_found(cx);
         } else {
@@ -388,10 +483,7 @@ impl ChatView {
         if find.query.is_empty() {
             return;
         }
-        let was = find
-            .current
-            .and_then(|i| find.hits.get(i))
-            .map(|h| (h.identity(), h.key.clone()));
+        let was = find.current.and_then(|i| find.hits.get(i));
         let had = !find.hits.is_empty();
         self.search(cx);
         let Some(find) = &mut self.find else { return };
@@ -400,22 +492,19 @@ impl ChatView {
             // gone to as a new query's are.
             let bottom = self.last_visible_row();
             let Some(find) = &mut self.find else { return };
-            let at = find.hits.partition_point(|h| h.row <= bottom);
+            let at = find.hits.before(bottom + 1);
             find.current = Some(at.saturating_sub(1));
             self.reveal_found(cx);
             return;
         }
         // The match being read stays current while it is there; gone, the
         // next one in its row or after, by row identity.
-        find.current = was.and_then(|(identity, key)| {
+        find.current = was.and_then(|hit| {
             let hits = &find.hits;
-            hits.iter()
-                .position(|h| h.identity() == identity)
-                .or_else(|| {
-                    let row = self.rows.iter().position(|r| r.key == key)?;
-                    let at = hits.partition_point(|h| h.row < row);
-                    (!hits.is_empty()).then(|| at.min(hits.len() - 1))
-                })
+            hits.position(&hit).or_else(|| {
+                let row = self.rows.iter().position(|r| r.key == hit.key)?;
+                (!hits.is_empty()).then(|| hits.before(row).min(hits.len() - 1))
+            })
         });
         let opening = std::mem::take(&mut find.opening);
         if opening && find.current.is_some() {
@@ -428,51 +517,63 @@ impl ChatView {
     /// Finds the query in every row, loading the next earlier page of
     /// the main scope if there is one.
     fn search(&mut self, cx: &mut Context<Self>) {
-        let Some(query) = self.find.as_ref().map(|f| f.query.clone()) else {
-            return;
-        };
-        let older = self.has_older(cx);
-        let mut hits = Vec::new();
+        let dirs = self.dirs();
+        let Some(find) = &mut self.find else { return };
+        let query = find.query.clone();
+        let mut old: HashMap<_, _> = std::mem::take(&mut find.hits.rows).into_iter().collect();
+        if find.dirs != dirs {
+            old.clear();
+            find.dirs = dirs;
+        }
+        let older = !query.is_empty() && self.has_older(cx);
+        let mut hits = Hits::default();
         let mut unread = false;
         if !query.is_empty() {
             let rows = std::mem::take(&mut self.rows);
-            let mut old = std::mem::take(&mut self.find.as_mut().unwrap().texts);
-            let mut texts = HashMap::with_capacity(rows.len());
+            hits.rows.reserve(rows.len());
+            let mut highlights = Vec::new();
             for (ix, row) in rows.iter().enumerate() {
-                let text = match old.remove(&row.key) {
-                    Some((ver, text)) if ver == row.ver => text,
-                    _ => Rc::new(self.row_text(row, cx)),
+                let cached = old.remove(&row.key).filter(|hits| {
+                    hits.ver == row.ver
+                        && hits
+                            .outputs
+                            .iter()
+                            .all(|(id, pos, loaded)| self.loaded(id, pos) == *loaded)
+                });
+                let mut found = match cached {
+                    Some(hits) if hits.prompt.is_none() => hits,
+                    _ => self.row_text(row, cx).search(&query, row.ver, cached),
                 };
-                for (i, range) in text.matches(&query) {
-                    let para = &text.paras[i];
-                    hits.push(Hit {
-                        row: ix,
-                        key: para.card.clone().unwrap_or_else(|| row.key.clone()),
-                        para: (ix * 2 + para.slot, para.n),
-                        range,
-                        folded: text.folded,
-                        card: para.card.is_some(),
-                        well: para.well,
-                    });
+                unread |= found.unread;
+                found.end = hits.len();
+                for p in &mut found.paras {
+                    found.end += p.ranges.len();
+                    p.end = found.end;
+                    // A call of a closed run draws none of its paragraphs.
+                    if p.card.as_ref().is_none_or(|card| *card == row.key) {
+                        highlights.push(((ix * 2 + p.slot, p.n), p.ranges.clone()));
+                    }
                 }
-                unread |= text.unread;
-                if !text.volatile {
-                    texts.insert(row.key.clone(), (row.ver, text));
-                }
+                hits.rows.push((row.key.clone(), found));
             }
+            hits.highlights = highlights.into();
             self.rows = rows;
-            if let Some(find) = &mut self.find {
-                find.texts = texts;
-            }
             if older {
                 self.load_older(&ScopeId::Main {}, cx);
             }
         }
         if let Some(find) = &mut self.find {
             find.hits = hits;
-            find.partial = older && !query.is_empty();
+            find.partial = older;
             find.unread = unread;
         }
+    }
+
+    fn loaded(&self, id: &ItemId, pos: &SpoolPos) -> bool {
+        matches!(
+            self.outputs.get(id, pos),
+            Some(super::output::Output::Loaded(_))
+        )
     }
 
     /// Whether the main scope has earlier pages to load.
@@ -517,6 +618,7 @@ impl ChatView {
                 ..
             } => {
                 let attachments = attachments.clone();
+                let mut volatile = !attachments.is_empty();
                 // The text the bubble draws.
                 let text = super::rows::bubble_text(text, source.as_ref()).to_owned();
                 let reply = chasm_codex::async_questions::display(&text);
@@ -530,6 +632,7 @@ impl ChatView {
                     if shown.is_empty() {
                         return chasm_markup_view::doc_texts(&doc);
                     }
+                    volatile = true;
                     let blocks = super::markdown::reword(&doc.blocks, &|run| {
                         let segments = shown.get(&run.as_ptr())?;
                         Some(segments.iter().map(|s| s.text.as_ref()).collect())
@@ -576,7 +679,7 @@ impl ChatView {
                 RowText {
                     paras,
                     folded,
-                    volatile: true,
+                    volatile,
                     ..RowText::default()
                 }
             }
@@ -626,16 +729,15 @@ impl ChatView {
         }
     }
 
-    /// The text of run row `row`: its call's card, for a run of one, or
-    /// the cards its calls show on rows of their own once it opens. An
-    /// open run of several has none, its calls being rows themselves.
+    /// A run's inline card, or the cards its calls draw on separate rows
+    /// once the run opens. Search those calls here only while folded.
     fn run_text(&mut self, row: &Row, scope: &ScopeId, cx: &mut Context<Self>) -> RowText {
         let hub = self.hub.clone();
         let Some(view) = self.view(hub.read(cx), scope) else {
             return RowText::default();
         };
         let calls: Vec<_> = match row.members.as_slice() {
-            [one] => (view.get(one).map(|m| (m.clone(), row.key.clone())))
+            [one] if row.inline_card() => (view.get(one).map(|m| (m.clone(), row.key.clone())))
                 .into_iter()
                 .collect(),
             _ if self.model.is_open(&row.key) => Vec::new(),
@@ -654,10 +756,7 @@ impl ChatView {
     /// The text of tool `calls`, each with the row key of its card, as
     /// their cards draw it open.
     fn calls_text(&mut self, calls: &[(&TimelineRow, RowKey)]) -> RowText {
-        let mut text = RowText {
-            volatile: true,
-            ..RowText::default()
-        };
+        let mut text = RowText::default();
         for (call, card) in calls {
             let item = &call.item;
             let ItemBody::ToolCall {
@@ -671,6 +770,10 @@ impl ChatView {
             else {
                 continue;
             };
+            if let Some(pos) = result.as_ref().and_then(|r| r.full.as_ref()) {
+                text.outputs
+                    .push((item.id.clone(), pos.clone(), self.loaded(&item.id, pos)));
+            }
             let edit = super::diff::Edit {
                 id: &item.id,
                 rev: call.rev,
@@ -702,21 +805,16 @@ impl ChatView {
     /// Tints the matches, the current one strongly, and with `reveal`
     /// scrolls to it.
     fn publish_found(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let (mut ranges, mut current) = (Vec::new(), None);
-        for (i, h) in self.find.iter().flat_map(|f| f.hits.iter().enumerate()) {
-            // A call of a closed run draws none of its paragraphs.
-            if self.rows.get(h.row).is_some_and(|r| r.key != h.key) {
-                continue;
-            }
-            if self.find.as_ref().and_then(|f| f.current) == Some(i) {
-                current = Some(ranges.len());
-            }
-            let at = |offset| Pos {
+        let Some(find) = &self.find else { return };
+        let ranges = find.hits.highlights.clone();
+        let current = find
+            .current
+            .and_then(|i| find.hits.get(i))
+            .filter(|h| self.rows[h.row].key == h.key)
+            .map(|h| Pos {
                 key: h.para,
-                offset,
-            };
-            ranges.push((at(h.range.start), at(h.range.end)));
-        }
+                offset: h.range.start,
+            });
         self.selection
             .update(cx, |s, cx| s.set_found(ranges, current, reveal, cx));
     }
@@ -725,11 +823,7 @@ impl ChatView {
     /// the card and run it is in, brings its row into view and, once laid
     /// out, centers it, scrolling the well it is in first.
     fn reveal_found(&mut self, cx: &mut Context<Self>) {
-        let Some(hit) = self
-            .find
-            .as_ref()
-            .and_then(|f| f.hits.get(f.current?).cloned())
-        else {
+        let Some(hit) = self.find.as_ref().and_then(|f| f.hits.get(f.current?)) else {
             return;
         };
         if hit.card {
@@ -1116,10 +1210,28 @@ pub(super) mod tests {
         assert!(cx.update(|window, _| composer.is_focused(window)));
     }
 
-    #[gpui::test]
-    fn a_query_loads_earlier_pages_until_the_start(cx: &mut TestAppContext) {
+    fn add_page(cx: &mut VisualTestContext, rows: Vec<TimelineRow>) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId};
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let page = Event::Topic {
+            handle,
+            msg: ServerMsg::PageAdded {
+                sub: SubId(201),
+                seq: 1,
+                rows,
+                older: None,
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
+        frames(cx);
+    }
+
+    #[gpui::test]
+    fn a_query_loads_earlier_pages_until_the_start(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         // The latest 20 turns show; 10 earlier ones are on a page.
@@ -1131,21 +1243,7 @@ pub(super) mod tests {
         assert_eq!(rows.len(), 1);
         assert!(partial, "the earlier page isn't searched yet");
 
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let handle = hub.read_with(cx, |hub, _| {
-            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
-        });
-        let page = Event::Topic {
-            handle,
-            msg: ServerMsg::PageAdded {
-                sub: SubId(201),
-                seq: 1,
-                rows: turns(0, 10, &[2]),
-                older: None,
-            },
-        };
-        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
-        cx.run_until_parked();
+        add_page(cx, turns(0, 10, &[2]));
         let (rows, current, partial) = found(chat, cx);
         assert_eq!(rows.len(), 2, "the page's match is found");
         assert!(!partial);
@@ -1155,8 +1253,6 @@ pub(super) mod tests {
 
     #[gpui::test]
     fn a_first_match_on_an_earlier_page_is_gone_to(cx: &mut TestAppContext) {
-        use chasm_client::Event;
-        use chasm_protocol::{ServerMsg, SubId};
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         // The latest 20 turns show; 10 earlier ones are on a page.
@@ -1167,21 +1263,7 @@ pub(super) mod tests {
         let (rows, current, partial) = found(chat, cx);
         assert_eq!((rows.len(), current, partial), (0, None, true));
 
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        let handle = hub.read_with(cx, |hub, _| {
-            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
-        });
-        let page = Event::Topic {
-            handle,
-            msg: ServerMsg::PageAdded {
-                sub: SubId(201),
-                seq: 1,
-                rows: turns(0, 10, &[2]),
-                older: None,
-            },
-        };
-        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
-        frames(cx);
+        add_page(cx, turns(0, 10, &[2]));
         let (rows, current, partial) = found(chat, cx);
         assert_eq!((rows.len(), current, partial), (1, Some(0), false));
         assert!(in_view(chat, rows[0], cx), "row {} isn't in view", rows[0]);
@@ -1264,13 +1346,107 @@ pub(super) mod tests {
     ) -> (Hit, RowKey, Option<String>) {
         chat.read_with(cx, |c, cx| {
             let f = c.find.as_ref().unwrap();
-            let hit = f.hits[f.current.unwrap()].clone();
+            let hit = f.hits.get(f.current.unwrap()).unwrap();
             let row = c.rows[hit.row].key.clone();
             let drawn = (c.selection.read(cx).paragraphs())
                 .find(|(key, _)| *key == hit.para)
                 .map(|(_, text)| text.to_owned());
             (hit, row, drawn)
         })
+    }
+
+    #[gpui::test]
+    fn page_reuses_tool_ranges_and_moves_the_current_highlight(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(10, 30, &[]);
+        rows.push(command(60, "ls", "éKk", false));
+        serve(cx, rows, Some(20));
+        let chat = &chats[0];
+        find(chat, "k", cx);
+        let ranges = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, _| {
+                let hits = &c.find.as_ref().unwrap().hits;
+                let hit = hits.get(hits.len() - 1).unwrap();
+                hits.rows[hit.row].1.paras.last().unwrap().ranges.clone()
+            })
+        };
+        let original = ranges(cx);
+        assert_eq!(&*original, &[2..5, 5..6]);
+        let before = current(chat, cx).0;
+        assert_eq!(before.range, 5..6);
+
+        let mut earlier = turns(0, 10, &[]);
+        earlier[0] = prompt(0, "k");
+        add_page(cx, earlier);
+        assert_eq!(found(chat, cx).1, Some(2));
+        assert!(std::rc::Rc::ptr_eq(&original, &ranges(cx)));
+        let after = current(chat, cx).0;
+        assert_eq!(after.key, before.key);
+        assert_ne!(after.para, before.para);
+        let check = |offset, cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, cx| {
+                let selection = c.selection.read(cx);
+                let (_, pos, _) = selection.found_reveal().unwrap();
+                assert_eq!(
+                    pos,
+                    Pos {
+                        key: after.para,
+                        offset
+                    }
+                );
+                selection.found_in(after.para, 6)
+            })
+        };
+        let last = check(5, cx);
+        assert_ne!(last[0].1, last[1].1);
+        cx.simulate_keystrokes("shift-enter");
+        frames(cx);
+        let first = check(2, cx);
+        assert_eq!(first, [(2..5, last[1].1), (5..6, last[0].1)]);
+    }
+
+    #[gpui::test]
+    fn a_changed_call_invalidates_a_closed_runs_miss(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{Op, Row, ServerMsg, SubId};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = &chats[0];
+        serve(
+            cx,
+            vec![command(0, "ls", "a", false), command(1, "ls", "b", false)],
+            None,
+        );
+        find(chat, "z", cx);
+        assert!(found(chat, cx).0.is_empty());
+
+        let mut changed = command(1, "ls", "zzz", false);
+        changed.rev.n += 1;
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let delta = Event::Topic {
+            handle,
+            msg: ServerMsg::Delta {
+                sub: SubId(201),
+                seq: 1,
+                ops: vec![Op::Upsert(Box::new(Row::Item(changed)))],
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![delta], cx));
+        frames(cx);
+        assert_eq!(found(chat, cx).1, Some(2));
+        let (hit, key, drawn) = current(chat, cx);
+        assert_eq!(hit.key, key);
+        assert_eq!(hit.range, 2..3);
+        assert_eq!(drawn.as_deref(), Some("zzz"));
+        for (key, start) in [("enter", 0), ("shift-enter", 2)] {
+            cx.simulate_keystrokes(key);
+            frames(cx);
+            assert_eq!(current(chat, cx).0.range.start, start);
+        }
     }
 
     #[gpui::test]
@@ -1350,7 +1526,17 @@ pub(super) mod tests {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let mut rows = turns(0, 3, &[]);
-        rows.push(command(6, "make", "building zebra", true));
+        let call = command(6, "make", "building zebra", true);
+        let ItemBody::ToolCall {
+            result: Some(result),
+            ..
+        } = &call.item.body
+        else {
+            unreachable!()
+        };
+        let full = result.full.clone().unwrap();
+        let id = call.item.id.clone();
+        rows.push(call);
         serve(cx, rows, None);
         let chat = &chats[0];
 
@@ -1360,6 +1546,142 @@ pub(super) mod tests {
             (f.hits.len(), f.unread)
         });
         assert_eq!(found, (1, true));
+
+        // Loading the whole output doesn't change the timeline revision.
+        chat.update(cx, |c, cx| {
+            use chasm_protocol::{FetchBody, FetchId};
+            c.outputs.start(id, full, FetchId(9));
+            let text = "building zebra and zebra";
+            c.outputs.answered(
+                FetchId(9),
+                &Ok(FetchBody::ItemContent {
+                    text: text.into(),
+                    offset: 0,
+                    total: text.len() as u64,
+                }),
+            );
+            c.invalidate(cx);
+        });
+        frames(cx);
+        chat.read_with(cx, |c, _| {
+            let f = c.find.as_ref().unwrap();
+            assert_eq!((f.hits.len(), f.unread, f.current), (2, false, Some(0)));
+        });
+    }
+
+    #[gpui::test]
+    fn one_call_in_a_finished_turn_has_one_match_on_its_own_card(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = vec![
+            prompt(0, "go"),
+            command(1, "ls", "zebra", false),
+            reply(2, "Done.", ItemStatus::Complete),
+        ];
+        for row in &mut rows {
+            row.item.turn = Some(chasm_model::TurnId {
+                run: chasm_model::RunSeq(1),
+                n: 1,
+            });
+        }
+        serve(cx, rows, None);
+        let chat = &chats[0];
+        find(chat, "zebra", cx);
+        assert_eq!(found(chat, cx).0.len(), 1);
+        let (hit, key, drawn) = current(chat, cx);
+        assert!(matches!(key, RowKey::Item(..)));
+        assert_eq!(hit.key, key);
+        assert_eq!(drawn.as_deref(), Some("zebra"));
+
+        // The separate card draws the command in both its header and well.
+        find(chat, "ls", cx);
+        assert_eq!(found(chat, cx).0.len(), 2);
+        for n in [2, 1] {
+            let (hit, _, drawn) = current(chat, cx);
+            assert_eq!(hit.para.1, n);
+            assert_eq!(drawn.as_deref(), Some("ls"));
+            cx.simulate_keystrokes("shift-enter");
+            frames(cx);
+        }
+    }
+
+    #[gpui::test]
+    fn an_empty_input_does_not_shift_the_output_highlight(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut row = command(0, "", "zebra", false);
+        let ItemBody::ToolCall {
+            tool, name, input, ..
+        } = &mut row.item.body
+        else {
+            unreachable!()
+        };
+        *tool = chasm_model::ToolKind::Mcp;
+        *name = "mcp__test__list".into();
+        *input = serde_json::json!({});
+        serve(cx, vec![row], None);
+        let chat = &chats[0];
+        find(chat, "zebra", cx);
+        assert_eq!(current(chat, cx).2.as_deref(), Some("zebra"));
+        find(chat, "{}", cx);
+        assert!(found(chat, cx).0.is_empty());
+    }
+
+    #[gpui::test]
+    fn a_new_query_cancels_a_pending_card_reveal(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        serve(
+            cx,
+            vec![
+                prompt(0, "ok"),
+                command(1, "ls", "zebra", false),
+                command(2, "ls", "foo", false),
+            ],
+            None,
+        );
+        let chat = &chats[0];
+        find(chat, "miss", cx);
+        chat.update(cx, |c, cx| {
+            let editor = c.find.as_ref().unwrap().editor.clone();
+            editor.update(cx, |e, cx| e.set_text("zebra", cx));
+            c.find_edited(cx);
+            assert!(c.find.as_ref().unwrap().opening);
+            editor.update(cx, |e, cx| e.set_text("ok", cx));
+            c.find_edited(cx);
+            assert!(!c.find.as_ref().unwrap().opening);
+        });
+    }
+
+    #[gpui::test]
+    fn unchanged_prompt_with_a_paste_reuses_ranges(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let mut rows = turns(10, 30, &[]);
+        let mut row = prompt(60, "zebra @file");
+        let ItemBody::UserMessage { attachments, .. } = &mut row.item.body else {
+            unreachable!()
+        };
+        attachments.push(chasm_model::Attachment::Text {
+            blob: "a".repeat(64).parse().unwrap(),
+            bytes: 1,
+            lines: 1,
+        });
+        rows.push(row);
+        serve(cx, rows, Some(20));
+        let chat = &chats[0];
+        find(chat, "zebra", cx);
+        let ranges = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, _| {
+                let hits = &c.find.as_ref().unwrap().hits;
+                hits.rows[hits.get(0).unwrap().row].1.paras[0]
+                    .ranges
+                    .clone()
+            })
+        };
+        let old = ranges(cx);
+        add_page(cx, turns(0, 10, &[]));
+        assert!(std::rc::Rc::ptr_eq(&old, &ranges(cx)));
     }
 
     #[test]

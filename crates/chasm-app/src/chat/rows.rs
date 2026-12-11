@@ -235,7 +235,7 @@ impl ChatView {
                     }
                     // A lone call reads as a run of one; open, its card
                     // follows, open.
-                    (RowKey::Run(..), [one]) if !row.held && row.fold.is_none() => {
+                    (RowKey::Run(..), [one]) if row.inline_card() => {
                         let header = self.run(&row.key, &[one], row.worked, cx);
                         if self.model.is_open(&row.key) {
                             let card = self.tool(&row.key, one, ix, true, cx);
@@ -1813,7 +1813,7 @@ impl ChatView {
 
     /// The directories this session runs in, its cwd and its worktree's
     /// root: a `cd` into one of them says nothing a card needs.
-    fn dirs(&self) -> Vec<String> {
+    pub(super) fn dirs(&self) -> Vec<String> {
         let Some(facts) = &self.facts else {
             return Vec::new();
         };
@@ -3574,7 +3574,7 @@ impl ChatView {
                 }
                 _ => None,
             },
-            _ if !input_well_shown(tool, name) || no_input(input) => None,
+            _ if !input_well_shown(tool, name, input) => None,
             _ => match tool_questions(input) {
                 Some(questions) => {
                     let list = questions_list(&questions, &self.select_at(ix, next));
@@ -3776,7 +3776,7 @@ impl ChatView {
                 paras.push((next, Some(Well::Input), command));
                 next += 1;
             }
-        } else if input_well_shown(tool, name) {
+        } else if input_well_shown(tool, name, input) {
             match tool_questions(input) {
                 Some(questions) => {
                     for (i, (text, options)) in question_lines(&questions).enumerate() {
@@ -3990,7 +3990,7 @@ fn opens(tool: ToolKind, state: ToolState, result: Option<&ToolResult>) -> bool 
 
 /// Whether an open card shows a call's input in a well of its own, rather
 /// than its header saying all of it.
-fn input_well_shown(tool: ToolKind, name: &str) -> bool {
+fn input_well_shown(tool: ToolKind, name: &str, input: &serde_json::Value) -> bool {
     let told = matches!(
         tool,
         ToolKind::Bash
@@ -4001,7 +4001,7 @@ fn input_well_shown(tool: ToolKind, name: &str) -> bool {
             | ToolKind::WebSearch
     );
     // A tool search's header says what it looked for.
-    !told && name != TOOL_SEARCH
+    !told && name != TOOL_SEARCH && !no_input(input)
 }
 
 /// Whether a call has no input to show: none has streamed in yet, or it
