@@ -433,6 +433,8 @@ fn section(text: &str) -> gpui::Div {
 impl Render for SearchPalette {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let typed = !self.query.read(cx).text().trim().is_empty();
+        let query_ready = crate::dev_control::targets_enabled()
+            && self.query.read(cx).focus_handle(cx).is_focused(window);
         // Untyped, the recent sessions are grouped by when they were
         // active. A row and its group's heading are one item, so the list
         // scrolls to a row by its place.
@@ -522,6 +524,9 @@ impl Render for SearchPalette {
                                     .flex_1()
                                     .min_w_0()
                                     .child(self.query.clone())
+                                    .when(query_ready, |d| {
+                                        d.child(crate::dev_control::target("search-query"))
+                                    })
                                     .when(self.query.read(cx).text().is_empty(), |d| {
                                         d.child(
                                             div()

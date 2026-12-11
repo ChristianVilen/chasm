@@ -31,6 +31,10 @@
 //!   then presses and releases the left (or right) button, or the left
 //!   twice as a double click, or three times as a triple click. Points are
 //!   inside the content. With `cmd`, ⌘ is held throughout.
+//! - In a hidden debug window, `wait-id ID` waits up to three seconds
+//!   for a unique, unclipped [target] whose center accepts mouse input.
+//!   `click-id ID` also moves to its center and clicks there if the ID
+//!   still has those bounds after hover.
 //! - `opened` answers the URLs the app was asked to open in the user's own
 //!   application, oldest first, space separated. Under dev control it
 //!   opens none ([`open_url`] records them), as a demo must not launch
@@ -76,9 +80,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
-    AnyWindowHandle, App, AsyncApp, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OperatingSystem, PlatformInput, Point, ScrollDelta, ScrollEvent,
-    TouchPhase, Window, point, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Hitbox, IntoElement, KeyUpEvent, Keystroke, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
+    PlatformInput, Point, ScrollDelta, ScrollEvent, SharedString, Styled, TouchPhase, Window,
+    point, px, size,
 };
 
 // The requests that order, float or place the window drive its NSWindow;
@@ -275,18 +280,30 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .join(" ")),
-        (Some(verb @ ("move" | "click")), rest) => {
+        (Some("wait-id"), [id]) => {
+            wait_for_target(id, window, cx).await?;
+            Ok(String::new())
+        }
+        (Some(verb @ ("move" | "click" | "click-id")), rest) => {
             let (rest, modifiers) = match rest.split_last() {
-                Some((&"cmd", rest)) => (rest, Modifiers::command()),
+                Some((&"cmd", rest)) if verb != "click-id" => (rest, Modifiers::command()),
                 _ => (rest, Modifiers::default()),
             };
+            let mut target = None;
             let (at, button, clicks) = match (verb, rest) {
+                ("click-id", [id]) => {
+                    let bounds = wait_for_target(id, window, cx).await?;
+                    target = Some((*id, bounds));
+                    (bounds.center(), Some(MouseButton::Left), 1)
+                }
                 ("move", [x, y]) => (parse_point(x, y)?, None, 0),
                 ("click", [x, y]) => (parse_point(x, y)?, Some(MouseButton::Left), 1),
                 ("click", [x, y, "right"]) => (parse_point(x, y)?, Some(MouseButton::Right), 1),
                 ("click", [x, y, "double"]) => (parse_point(x, y)?, Some(MouseButton::Left), 2),
                 ("click", [x, y, "triple"]) => (parse_point(x, y)?, Some(MouseButton::Left), 3),
-                _ => bail!("usage: move X Y [cmd], or click X Y [right|double|triple] [cmd]"),
+                _ => bail!(
+                    "usage: move X Y [cmd], click X Y [right|double|triple] [cmd], or click-id ID"
+                ),
             };
             inside(window, at, cx)?;
             window.update(cx, |_, window, cx| {
@@ -306,26 +323,19 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 // the press and the release, and no button stays held.
                 for click_count in 1..=clicks {
                     window.update(cx, |_, window, cx| {
-                        window.dispatch_event(
-                            PlatformInput::MouseDown(MouseDownEvent {
+                        click(
+                            target,
+                            MouseDownEvent {
                                 button,
                                 position: at,
                                 modifiers,
                                 click_count,
                                 first_mouse: false,
-                            }),
+                            },
+                            window,
                             cx,
-                        );
-                        window.dispatch_event(
-                            PlatformInput::MouseUp(MouseUpEvent {
-                                button,
-                                position: at,
-                                modifiers,
-                                click_count,
-                            }),
-                            cx,
-                        );
-                    })?;
+                        )
+                    })??;
                     // A second click lands on what the first one left.
                     drawn(window, cx).await?;
                 }
@@ -552,12 +562,116 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         _ => bail!(
             "unknown request {line:?}; one of: frame, size WxH, front [WxH] [passthrough] [corner], \
              back, capture PATH (with demo-capture), \
-             keys KEY..., move X Y, click X Y [right|double|triple], \
+             keys KEY..., move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, paste-as-text PATH|text:TEXT, drop X Y PATH..., \
              mark TEXT, info"
         ),
     }
+}
+
+/// Only the hits painted during one explicit draw count. A cached view can
+/// otherwise keep a button's old position, or a button that has gone away.
+struct Probe {
+    id: SharedString,
+    hits: Vec<Hitbox>,
+}
+
+impl gpui::Global for Probe {}
+
+/// Keep the extra elements out of the optimized builds used to time frames.
+pub fn targets_enabled() -> bool {
+    cfg!(debug_assertions) && enabled()
+}
+
+/// An absolute child of the control named by `id`. Its hitbox blocks
+/// nothing and sees the same clipping and occluding overlays as the control.
+pub fn target(id: impl Into<SharedString>) -> impl IntoElement {
+    let id = id.into();
+    gpui::canvas(
+        move |bounds, window, cx| {
+            cx.try_global::<Probe>()
+                .filter(|probe| probe.id == id)
+                .map(|_| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal))
+        },
+        |_, hit, _, cx| {
+            if let Some(hit) = hit {
+                cx.global_mut::<Probe>().hits.push(hit);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn painted(id: &str, window: &mut Window, cx: &mut App) -> Result<Option<Bounds<Pixels>>> {
+    cx.set_global(Probe {
+        id: id.to_owned().into(),
+        hits: Vec::new(),
+    });
+    window.refresh();
+    window.draw(cx).clear(cx);
+    let probe = cx.remove_global::<Probe>();
+    let hit = match probe.hits.as_slice() {
+        [] => return Ok(None),
+        [hit] => hit,
+        hits => bail!("ambiguous target {id:?}: {} painted", hits.len()),
+    };
+    let bounds = hit.bounds;
+    let viewport = Bounds::new(Point::default(), window.viewport_size());
+    let clip = viewport.intersect(&hit.content_mask.bounds);
+    if bounds.is_empty() || bounds.intersect(&clip) != bounds {
+        bail!("target {id:?} is empty or clipped");
+    }
+    if !hit.is_hovered_at(bounds.center(), window) {
+        bail!("target {id:?} is covered");
+    }
+    Ok(Some(bounds))
+}
+
+async fn wait_for_target(
+    id: &str,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<Bounds<Pixels>> {
+    if !targets_enabled() {
+        bail!("named targets require a debug build with dev control");
+    }
+    let start = Instant::now();
+    while start.elapsed() < FRAME_TIMEOUT {
+        if let Some(bounds) = window.update(cx, |_, window, cx| {
+            if ordered_in(window)? {
+                bail!("named targets require a hidden window");
+            }
+            painted(id, window, cx)
+        })?? {
+            return Ok(bounds);
+        }
+        cx.background_executor().timer(TICK).await;
+    }
+    bail!("timed out waiting for target {id:?} to be painted")
+}
+
+fn click(
+    target: Option<(&str, Bounds<Pixels>)>,
+    down: MouseDownEvent,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<()> {
+    if let Some((id, bounds)) = target
+        && painted(id, window, cx)? != Some(bounds)
+    {
+        bail!("stale target {id:?}: moved or disappeared after hover");
+    }
+    let up = MouseUpEvent {
+        button: down.button,
+        position: down.position,
+        modifiers: down.modifiers,
+        click_count: down.click_count,
+    };
+    window.dispatch_event(PlatformInput::MouseDown(down), cx);
+    window.dispatch_event(PlatformInput::MouseUp(up), cx);
+    Ok(())
 }
 
 /// Floats the window, lets the pointer through if asked, resizes it and
@@ -817,5 +931,94 @@ fn parse_point(x: &str, y: &str) -> Result<Point<gpui::Pixels>> {
             Ok(point(px(x), px(y)))
         }
         _ => bail!("a point is two non-negative numbers of points, e.g. 40 120"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, Render, TestAppContext, div, prelude::*};
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Scene {
+        Ready,
+        Missing,
+        Duplicate,
+        Clipped,
+        Covered,
+        Moved,
+    }
+
+    struct Controls {
+        scene: Scene,
+        presses: usize,
+    }
+
+    impl Render for Controls {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let scene = self.scene;
+            div()
+                .size_full()
+                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.presses += 1))
+                .child(
+                    div()
+                        .w(px(if scene == Scene::Clipped { 90. } else { 120. }))
+                        .h(px(50.))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(if scene == Scene::Moved { 1. } else { 0. }))
+                                .w(px(100.))
+                                .h(px(40.))
+                                .when(scene != Scene::Missing, |d| d.child(target("button")))
+                                .when(scene == Scene::Duplicate, |d| d.child(target("button"))),
+                        ),
+                )
+                .when(scene == Scene::Covered, |d| {
+                    d.child(div().absolute().inset_0().occlude())
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn rechecks_the_painted_target_before_pressing(cx: &mut TestAppContext) {
+        let (controls, cx) = cx.add_window_view(|_, _| Controls {
+            scene: Scene::Ready,
+            presses: 0,
+        });
+        let bounds = cx.update(|window, cx| painted("button", window, cx).unwrap().unwrap());
+        let press = |window: &mut Window, cx: &mut App| {
+            click(
+                Some(("button", bounds)),
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: bounds.center(),
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                window,
+                cx,
+            )
+        };
+        // Even a partly clipped button or a one-point move leaves the old
+        // center over the button. Neither may receive the press.
+        for (scene, reason) in [
+            (Scene::Duplicate, "ambiguous"),
+            (Scene::Clipped, "clipped"),
+            (Scene::Covered, "covered"),
+            (Scene::Moved, "stale"),
+            (Scene::Missing, "disappeared"),
+        ] {
+            controls.update(cx, |view, _| view.scene = scene);
+            let error = cx.update(press).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(controls.read_with(cx, |view, _| view.presses), 0);
+        }
+        assert!(cx.update(|window, cx| painted("button", window, cx).unwrap().is_none()));
+        controls.update(cx, |view, _| view.scene = Scene::Ready);
+        cx.update(press).unwrap();
+        assert_eq!(controls.read_with(cx, |view, _| view.presses), 1);
     }
 }

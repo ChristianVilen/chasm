@@ -539,6 +539,9 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
         .id("history")
+        .when(crate::dev_control::targets_enabled(), |d| {
+            d.child(crate::dev_control::target("history"))
+        })
         .group("history")
         .flex_1()
         .min_w_0()

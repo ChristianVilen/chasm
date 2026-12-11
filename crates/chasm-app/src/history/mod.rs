@@ -1417,6 +1417,9 @@ impl HistoryBrowser {
                     .child(
                         div()
                             .id("history-close")
+                            .when(crate::dev_control::targets_enabled(), |d| {
+                                d.child(crate::dev_control::target("history-close"))
+                            })
                             .flex_none()
                             .cursor_pointer()
                             .ty(style::ty::CAPTION)

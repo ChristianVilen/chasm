@@ -1244,6 +1244,9 @@ impl Shell {
             None => div()
                 .id(SharedString::from(format!("session-title-{id}")))
                 .debug_selector(move || format!("session-title-{id}"))
+                .when(crate::dev_control::targets_enabled(), |d| {
+                    d.child(crate::dev_control::target(format!("session-title-{id}")))
+                })
                 .self_start()
                 .max_w_full()
                 .overflow_hidden()
