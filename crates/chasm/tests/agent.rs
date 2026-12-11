@@ -827,9 +827,9 @@ fn read_until(chasm: &Chasm, address: &str, wanted: &str) -> String {
     }
 }
 
-/// A worker's merge is reported to the agent that started it: a failure
-/// at once, a success once the removal after it ends, as the worker's
-/// interrupted turn reports nothing.
+/// A worker's merge is reported to the agent that started it once the
+/// removal after it ends, as the worker's interrupted turn reports
+/// nothing. A refused merge isn't: the worker's turn-end report covers it.
 #[test]
 fn a_worker_s_merge_is_reported_to_its_parent() {
     let chasm = Chasm::start("merge-report", 2);
@@ -874,12 +874,6 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     git(&["add", "wip.txt"]);
     let out = merge();
     assert!(!out.status.success(), "{}", text(&out));
-    let read = read_until(&chasm, "proj", "merge failed");
-    assert!(
-        read.contains("[Agent kid's merge failed, sent through chasm.]")
-            && read.contains("kid wasn't merged: "),
-        "{read}"
-    );
 
     git(&["commit", "-q", "-m", "kid"]);
     let out = merge();
@@ -901,7 +895,9 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
             && read.contains(&format!(
                 "kid merged into main at {head} (1 commit); worktree removed \
                  (restore it with: chasm worktree restore refs/chasm/removed/"
-            )),
+            ))
+            && !read.contains("merge failed")
+            && !read.contains("wasn't merged"),
         "{read}"
     );
 }

@@ -80,12 +80,14 @@ pub enum UserWorktree {
         /// by default, else the main branch
         #[arg(long)]
         into: Option<String>,
-        /// Rebase the branch onto the target first, as a diverged branch
-        /// needs; the default with `merge_strategy: rebase`. A conflict
-        /// leaves everything as it was
+        /// Rebase the branch onto the target when it lacks the target's
+        /// commits, and again if the target moves while the `pre_merge`
+        /// hooks run; the default unless `merge_strategy` names one chasm
+        /// doesn't support. A conflict leaves the target as it was
         #[arg(long)]
         rebase: bool,
-        /// Merge by fast-forward only, even with `merge_strategy: rebase`
+        /// Merge by fast-forward only: refuse a branch that lacks the
+        /// target's commits instead of rebasing it
         #[arg(long, conflicts_with = "rebase")]
         no_rebase: bool,
         /// Skip the `pre_merge` hooks
@@ -408,7 +410,7 @@ fn refusal(reason: &Rejection) -> String {
             conflicts.join(", ")
         ),
         Rejection::MergeConflict { into, conflicts } => format!(
-            "rebasing onto {into} conflicts in {}, so nothing changed; `chasm worktree rebase` \
+            "rebasing onto {into} conflicts in {}, so {into} didn't move; `chasm worktree rebase` \
              it and resolve them, then merge again",
             conflicts.join(", ")
         ),

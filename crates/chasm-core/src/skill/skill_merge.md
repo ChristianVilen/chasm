@@ -15,27 +15,28 @@ follow the requested cleanup and use `--keep` when it is unspecified.
 2. Check `git status --porcelain`. If there are changes, stage them with
    `git add -A`, review the staged diff and commit using the project's
    commit conventions.
-3. Run `chasm worktree rebase` to rebase onto the recorded local base. If
-   the request names another local base, use `--onto <base>`. On conflict,
-   inspect the base branch's recent changes to each conflicting file,
-   reconcile both branches' changes, stage the resolutions and run
-   `git rebase --continue`. Ask for guidance if the intended result is
-   unclear.
-4. Run the project's checks on the rebased branch. Fix and commit any
-   failures. Review `git diff <base>...HEAD --stat` for unexpected changes.
-5. Land the checked commit by fast-forward:
+3. Run the project's checks. Fix and commit any failures. Review
+   `git diff <base>...HEAD --stat` for unexpected changes.
+4. Merge:
 
    ```sh
-   chasm worktree merge --no-rebase
+   chasm worktree merge
    ```
 
    Add `--keep` if keeping the worktree and `--into <base>` if the
    request named a different base. Use `--keep-branch` if asked to
    remove the worktree but keep the branch.
-   The merge runs the project's `pre_merge` hooks. If the user explicitly
-   passed `--no-verify` or `-n`, use `--no-verify` only if the project
-   permits it. If the base advanced, repeat the rebase, checks and review
-   before retrying.
+   The merge rebases onto the base when needed, runs the project's
+   `pre_merge` hooks, and fast-forwards the base. If the base moves while
+   it runs, it rebases and runs the hooks again on its own. If the user
+   explicitly passed `--no-verify` or `-n`, use `--no-verify` only if the
+   project permits it.
+5. If the merge reports that rebasing conflicts, nothing landed. Run
+   `chasm worktree rebase` (`--onto <base>` for a named base), inspect the
+   base branch's recent changes to each conflicting file, reconcile both
+   branches' changes, stage the resolutions and run
+   `git rebase --continue`. Ask for guidance if the intended result is
+   unclear. Then repeat from step 3.
 
 With `--keep`, report what landed. Otherwise, finish any reporting needed
 before the merge. Removal stops the worktree's agents, closes its terminals

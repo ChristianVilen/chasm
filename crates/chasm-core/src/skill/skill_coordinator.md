@@ -52,8 +52,9 @@ review and merge what they deliver. Every command takes `--help`.
 When the turn your prompt started ends, Chasm sends you the agent's last
 reply as a report, `[Agent phase-1 finished its turn, sent through chasm.]`.
 It also reports an agent that waits on the user or whose turn failed, and
-how an agent's `chasm worktree merge` went: `phase-1 merged into main at
-a05b2a0 (2 commits); worktree removed`, or why it wasn't merged. A
+an agent's `chasm worktree merge` as it lands: `phase-1 merged into main at
+a05b2a0 (2 commits); worktree removed`. A refused merge isn't reported on
+its own: the worker deals with it, and its turn-end report says how. A
 report goes into your running turn, or starts one if you are idle. So once
 the agents are started, work on what doesn't need them or end your turn:
 each report wakes you. Don't poll with `read` or loop on `wait`.

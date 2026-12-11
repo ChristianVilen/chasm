@@ -24,8 +24,9 @@
 //! A worker that merges its worktree is stopped by the worktree's removal,
 //! so its turn ends interrupted and reports nothing. Instead, the merge
 //! itself is reported to the parent of the agent that asked for it
-//! ([`merged`]): a failure at once, a success once the removal that
-//! follows it ends ([`removed`]), or after [`REMOVAL_WAIT`] without one.
+//! ([`merged`]) once the removal that follows it ends ([`removed`]), or
+//! after [`REMOVAL_WAIT`] without one. A refused merge isn't: the worker
+//! is still running, and its turn-end report says how it dealt with it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -264,9 +265,9 @@ pub(crate) struct Merge<'a> {
     pub head: Option<&'a str>,
 }
 
-/// Reports how `merge`, which ended with `result`, went to the parent of
-/// the agent that asked for it, if it has one. With `remove`, a merge
-/// that happened waits for the removal.
+/// Reports `merge`, if `result` says it was done, to the parent of the
+/// agent that asked for it, if it has one. With `remove`, the report waits
+/// for the removal.
 pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult) {
     let Merge {
         action,
@@ -278,10 +279,6 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
     let Some(worker) = from else {
         return;
     };
-    let Some(parent) = parent_of(shared, worker) else {
-        return;
-    };
-    let name = name_of(path);
     let ActResult::Done {
         created:
             Some(Created::Merged {
@@ -294,16 +291,12 @@ pub(crate) fn merged(shared: &Arc<Shared>, merge: Merge<'_>, result: &ActResult)
         ..
     } = result
     else {
-        let why = match result {
-            ActResult::Rejected { reason } => refusal(reason),
-            other => format!("chasm answered {other:?}"),
-        };
-        let text = format!(
-            "[Agent {name}'s merge failed, sent through chasm.]\n\n\
-             {name} wasn't merged: {why}"
-        );
-        return send_later(shared, action, worker, parent, text);
+        return;
     };
+    let Some(parent) = parent_of(shared, worker) else {
+        return;
+    };
+    let name = name_of(path);
     let head = head.unwrap_or_default();
     let at = head.get(..7).unwrap_or(head);
     let merged = match (moved, commits) {
@@ -426,10 +419,6 @@ fn name_of(path: &Path) -> String {
 /// Why chasmd refused a merge or removal, in a line.
 fn refusal(reason: &Rejection) -> String {
     match reason {
-        Rejection::MergeConflict { into, conflicts } => format!(
-            "rebasing onto {into} conflicts in {}; nothing changed",
-            conflicts.join(", ")
-        ),
         Rejection::WorktreeFailed(f) => f.message.clone(),
         Rejection::WorktreeChanged { changes, .. } => {
             format!("it changed since it was checked: {}", changes.join(", "))

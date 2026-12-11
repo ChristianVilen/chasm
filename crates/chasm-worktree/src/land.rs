@@ -1,5 +1,5 @@
 //! A worktree's branch merged into its base branch, by fast-forward, after
-//! a rebase if asked, and after the config's `pre_merge` hooks.
+//! a rebase if needed, and after the config's `pre_merge` hooks.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -15,8 +15,9 @@ pub struct LandRequest<'a> {
     pub worktree: &'a Worktree,
     /// The branch it goes into; its recorded base, else the main branch.
     pub into: Option<&'a str>,
-    /// Rebase it onto that branch first, so a diverged branch can land;
-    /// none follows the config's `merge_strategy`.
+    /// Rebase it onto that branch when it lacks some of its commits, again
+    /// if that branch moves while checking it; false refuses such a branch.
+    /// None rebases unless the config's `merge_strategy` is unsupported.
     pub rebase: Option<bool>,
     /// Skip the `pre_merge` hooks.
     pub no_verify: bool,
@@ -41,7 +42,8 @@ fn fail(message: impl Into<String>) -> StepError {
 
 /// Merges the request's branch into its target. Nothing moves unless every
 /// check, the rebase and the hooks pass; the target branch advances
-/// last, from the commit the checks saw.
+/// last, from the commit the checks saw. A target that moves meanwhile has
+/// the branch rebased onto it and checked again, up to [`RETRIES`] times.
 pub fn land(
     project: &Project,
     request: &LandRequest<'_>,
@@ -69,13 +71,11 @@ pub fn land(
     }
     let rebase = match (request.rebase, config.merge_strategy) {
         (Some(rebase), _) => rebase,
-        (None, None) => false,
-        (None, Some(MergeStrategy::Rebase)) => true,
+        (None, None | Some(MergeStrategy::Rebase)) => true,
         (None, Some(other)) => {
             return Err(fail(format!(
-                "merge_strategy {} isn't supported; chasm merges by fast-forward, after a \
-                 rebase with --rebase (or merge_strategy: rebase); pass --rebase or \
-                 --no-rebase to choose",
+                "merge_strategy {} isn't supported; chasm merges by fast-forward, \
+                 rebasing first unless --no-rebase; pass --rebase or --no-rebase to choose",
                 other.name()
             )));
         }
@@ -103,66 +103,58 @@ pub fn land(
         merge::is_ancestor(tools, &project.root, a, b, by)
             .ok_or_else(|| fail("git couldn't tell how the two branches relate"))
     };
-    let before = tip(&target)?;
-    let source = tip(&branch)?;
-    if ancestor(&source, &before)? {
-        return Ok(Landed {
-            branch,
-            target,
-            after: before.clone(),
-            before,
-            rebased: false,
-        });
-    }
-    if let Some(t) = &target_dir {
-        ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree")).map_err(fail)?;
-    }
-    let fast_forwards = ancestor(&before, &source)?;
-    if !fast_forwards && !rebase {
-        return Err(fail(format!(
-            "{target} has commits {branch} lacks; rebase {branch} onto it, or pass --rebase"
-        )));
-    }
-
     let mut rebased = false;
-    if !fast_forwards {
-        (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
-        rebase_onto(tools, dir, &target, Some("then merge again"))?;
-        rebased = true;
-    }
-
-    if !request.no_verify {
-        let cwd = match config.rel_dir.as_os_str().is_empty() {
-            true => dir.clone(),
-            false => dir.join(&config.rel_dir),
-        };
-        let cwd = if cwd.is_dir() { cwd } else { dir.clone() };
-        let handle = dir.file_name().map(OsString::from).unwrap_or_default();
-        let vars = [
-            ("WM_HANDLE", handle.clone()),
-            ("WORKMUX_HANDLE", handle),
-            ("WM_WORKTREE_PATH", dir.clone().into_os_string()),
-            ("WM_PROJECT_ROOT", project.root.clone().into_os_string()),
-            ("WM_CONFIG_DIR", cwd.clone().into_os_string()),
-            ("WM_BRANCH", OsString::from(&branch)),
-            ("WM_TARGET_BRANCH", OsString::from(&target)),
-        ];
-        for command in &config.pre_merge {
-            hooks::run(&config.hook_shell, command, &cwd, &vars, ctx)?;
+    let mut attempt = 0;
+    let (before, after) = loop {
+        let before = tip(&target)?;
+        let source = tip(&branch)?;
+        if ancestor(&source, &before)? {
+            return Ok(Landed {
+                branch,
+                target,
+                after: before.clone(),
+                before,
+                rebased,
+            });
         }
-        // A hook that edits tracked files would have them left out.
-        ensure_clean(tools, dir, Some(&branch), "it")
-            .map_err(|e| fail(format!("a pre_merge hook left it changed: {e}")))?;
-    }
-
-    let after = tip(&branch)?;
-    // A hook may have moved the branch off the commit checked, or the
-    // target's worktree may have switched branches meanwhile.
-    if !ancestor(&before, &after)? || tip(&target)? != before {
-        return Err(fail(format!(
-            "{target} or {branch} moved while merging; run it again"
-        )));
-    }
+        if let Some(t) = &target_dir {
+            ensure_clean(tools, t, Some(&target), &format!("{target}'s worktree")).map_err(fail)?;
+        }
+        if !ancestor(&before, &source)? {
+            if !rebase {
+                return Err(fail(format!(
+                    "{target} has commits {branch} lacks; rebase {branch} onto it, or \
+                     merge without --no-rebase"
+                )));
+            }
+            if attempt == 0 {
+                (ctx.on_line)(&format!("rebasing {branch} onto {target}"));
+            }
+            rebase_onto(tools, dir, &before, Some("then merge again"))?;
+            if attempt > 0 {
+                let short = before.get(..7).unwrap_or(&before);
+                (ctx.on_line)(&format!(
+                    "{target} moved; rebased onto {short}, checking again"
+                ));
+            }
+            rebased = true;
+        }
+        if !request.no_verify {
+            pre_merge(&config, project, dir, &branch, &target, ctx)?;
+        }
+        let after = tip(&branch)?;
+        // A hook may have moved the branch off the commit checked.
+        if !ancestor(&before, &after)? {
+            return Err(fail(format!("{branch} moved while merging; run it again")));
+        }
+        if tip(&target)? == before {
+            break (before, after);
+        }
+        attempt += 1;
+        if !rebase || attempt > RETRIES {
+            return Err(fail(format!("{target} moved while merging; run it again")));
+        }
+    };
     if let Some(t) = &target_dir {
         let on = git::maybe(tools, t, ["symbolic-ref", "--quiet", "HEAD"]).map_err(fail)?;
         if on.as_deref() != Some(format!("refs/heads/{target}").as_str()) {
@@ -189,6 +181,43 @@ pub fn land(
         after,
         rebased,
     })
+}
+
+/// How often [`land`] rebases again onto a target that moved while it
+/// checked the branch.
+const RETRIES: u32 = 3;
+
+/// Runs the `pre_merge` hooks in the worktree at `dir`, which must stay
+/// clean.
+fn pre_merge(
+    config: &crate::config::Config,
+    project: &Project,
+    dir: &Path,
+    branch: &str,
+    target: &str,
+    ctx: &mut StepCtx<'_>,
+) -> Result<(), StepError> {
+    let cwd = match config.rel_dir.as_os_str().is_empty() {
+        true => dir.to_owned(),
+        false => dir.join(&config.rel_dir),
+    };
+    let cwd = if cwd.is_dir() { cwd } else { dir.to_owned() };
+    let handle = dir.file_name().map(OsString::from).unwrap_or_default();
+    let vars = [
+        ("WM_HANDLE", handle.clone()),
+        ("WORKMUX_HANDLE", handle),
+        ("WM_WORKTREE_PATH", dir.as_os_str().to_owned()),
+        ("WM_PROJECT_ROOT", project.root.clone().into_os_string()),
+        ("WM_CONFIG_DIR", cwd.clone().into_os_string()),
+        ("WM_BRANCH", OsString::from(branch)),
+        ("WM_TARGET_BRANCH", OsString::from(target)),
+    ];
+    for command in &config.pre_merge {
+        hooks::run(&config.hook_shell, command, &cwd, &vars, ctx)?;
+    }
+    // A hook that edits tracked files would have them left out.
+    ensure_clean(ctx.tools, dir, Some(branch), "it")
+        .map_err(|e| fail(format!("a pre_merge hook left it changed: {e}")))
 }
 
 /// What [`merge`] merges, and how.
@@ -223,7 +252,8 @@ pub struct Merged {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeRefused {
     /// The rebase onto `into` conflicts in `conflicts`; it was aborted, so
-    /// neither branch moved.
+    /// `into` didn't move, nor the branch unless an earlier rebase onto a
+    /// since-moved `into` went cleanly.
     Conflict {
         into: String,
         conflicts: Vec<String>,
@@ -301,7 +331,7 @@ pub fn merge(
             if conflicts.is_empty() {
                 let git = e.message.split("\nthe rebase stopped in ").next();
                 return Err(fail(format!(
-                    "the rebase onto {into} failed, so nothing changed: {}",
+                    "the rebase onto {into} failed, so {into} didn't move: {}",
                     git.unwrap_or_default()
                 ))
                 .into());

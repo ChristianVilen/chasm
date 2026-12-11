@@ -125,9 +125,10 @@ A worktree is named by its directory name, its branch or its path; without
 a name, `rebase`, `set-base` and `remove` act on the worktree you are in.
 `list --json` prints one JSON object per worktree. A rebase that conflicts
 stops and stays in the worktree for you to resolve. `chasm worktree merge`
-lands a branch (see `chasm skill merge`); with `merge_strategy: rebase` in
-the workmux config it rebases first, and `--no-rebase` lands by
-fast-forward only. A merge whose rebase conflicts changes nothing: rebase
+lands a branch (see `chasm skill merge`): it rebases onto the base when
+needed, again if the base moves while the `pre_merge` hooks run, and
+fast-forwards the base; `--no-rebase` refuses a branch that needs a
+rebase. A merge whose rebase conflicts leaves the base as it was: rebase
 with `chasm worktree rebase`, resolve, then merge. In the Chasm composer,
 `/merge` asks the current agent to commit, rebase, check and merge its
 branch, then remove the worktree. Use `/merge --keep` to keep it open.

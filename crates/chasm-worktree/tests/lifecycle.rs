@@ -213,6 +213,30 @@ impl Sandbox {
         land::merge(&project, worktree, &options, &mut ctx)
     }
 
+    /// Merges the worktree at `path` into its base with no rebase option
+    /// given; the lines it printed too.
+    fn merge_default(
+        &self,
+        path: &Path,
+    ) -> (Vec<String>, Result<land::Merged, land::MergeRefused>) {
+        let project = self.project();
+        let worktrees = chasm_catalog::list_worktrees(&self.tools, &project).unwrap();
+        let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut lines = Vec::new();
+        let mut on_line = |l: &str| lines.push(l.to_owned());
+        let mut ctx = StepCtx {
+            tools: &self.tools,
+            timeout: Duration::from_secs(30),
+            stop: &stop,
+            on_line: &mut on_line,
+            on_spawn: &mut |_| {},
+        };
+        let options = land::MergeOptions::default();
+        let result = land::merge(&project, worktree, &options, &mut ctx);
+        (lines, result)
+    }
+
     /// The base of the worktree at `path`.
     fn branch_base(&self, path: &Path) -> Option<String> {
         let project = self.project();
@@ -1587,16 +1611,71 @@ fn a_diverged_branch_needs_a_rebase_and_hooks_see_the_rebased_tree() {
     sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
 
     let err = sb.land(&path, false, false).unwrap_err();
-    assert!(err.message.contains("--rebase"), "{}", err.message);
+    assert!(err.message.contains("--no-rebase"), "{}", err.message);
     assert!(sb.record().is_empty(), "no hook ran before the check");
 
-    let landed = sb.land(&path, true, false).unwrap();
-    assert!(landed.rebased);
-    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), landed.after);
+    let merged = sb.merge_default(&path).1.unwrap();
+    assert!(merged.rebased);
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), merged.head);
     assert_eq!(
         sb.git(&sb.root, &["rev-list", "--merges", "--count", "main"]),
         "0"
     );
+}
+
+/// A `pre_merge` hook that commits `file` to main the first time it runs.
+fn advancing_hook(file: &str) -> String {
+    format!(
+        "pre_merge:\n  - 'test -f \"$WM_PROJECT_ROOT/.git/moved\" || {{ touch \
+         \"$WM_PROJECT_ROOT/.git/moved\" && echo main > \"$WM_PROJECT_ROOT/{file}\" && \
+         git -C \"$WM_PROJECT_ROOT\" add {file} && git -C \"$WM_PROJECT_ROOT\" commit -qm \
+         moved; }}'\n"
+    )
+}
+
+#[test]
+fn a_base_that_moves_during_the_hooks_is_rebased_onto_and_checked_again() {
+    let sb = Sandbox::new(&advancing_hook("moved"));
+    let path = sb.created("feat");
+    fs::write(path.join("f"), "1").unwrap();
+    sb.git(&path, &["add", "f"]);
+    sb.git(&path, &["commit", "-q", "-m", "f"]);
+
+    let (lines, merged) = sb.merge_default(&path);
+    let merged = merged.unwrap();
+    let moved = sb.git(&sb.root, &["rev-parse", "--short=7", "main~1"]);
+    assert!(
+        lines.contains(&format!("main moved; rebased onto {moved}, checking again")),
+        "{lines:?}"
+    );
+    assert!(merged.rebased);
+    assert_eq!(sb.record().matches("cmd=").count(), 2, "the hook ran again");
+    assert_eq!(sb.git(&sb.root, &["rev-parse", "main"]), merged.head);
+    assert!(sb.root.join("moved").exists() && sb.root.join("f").exists());
+}
+
+#[test]
+fn a_base_that_moves_during_the_hooks_into_a_conflict_stops_the_merge() {
+    let sb = Sandbox::new(&advancing_hook("README"));
+    let path = sb.created("feat");
+    fs::write(path.join("README"), "feature\n").unwrap();
+    sb.git(&path, &["commit", "-qam", "f"]);
+    let feat = sb.git(&path, &["rev-parse", "HEAD"]);
+
+    let (_, result) = sb.merge_default(&path);
+    assert_eq!(
+        result,
+        Err(land::MergeRefused::Conflict {
+            into: "main".into(),
+            conflicts: vec!["README".into()],
+        })
+    );
+    assert_eq!(
+        sb.git(&sb.root, &["log", "-1", "--format=%s", "main"]),
+        "moved"
+    );
+    assert_eq!(sb.git(&path, &["rev-parse", "HEAD"]), feat);
+    assert_eq!(land::stopped_rebase(&sb.tools, &path), None);
 }
 
 #[test]

@@ -202,18 +202,18 @@ fn merge_keep_branch_removes_only_the_worktree() {
 }
 
 #[test]
-fn a_diverged_branch_is_refused_without_rebase_and_lands_with_it() {
+fn a_diverged_branch_is_rebased_unless_no_rebase() {
     let chasm = Chasm::start("diverged");
     let path = chasm.worktree("feat");
     chasm.advance_main();
     let main = chasm.rev("main");
-    let out = chasm.run(&["worktree", "merge", "feat"]);
+    let out = chasm.run(&["worktree", "merge", "feat", "--no-rebase"]);
     assert!(!out.status.success(), "{}", text(&out));
-    assert!(stderr(&out).contains("--rebase"), "{}", text(&out));
+    assert!(stderr(&out).contains("--no-rebase"), "{}", text(&out));
     assert_eq!(chasm.rev("main"), main);
     assert!(path.exists());
 
-    chasm.ok(&["worktree", "merge", "feat", "--rebase"]);
+    chasm.ok(&["worktree", "merge", "feat"]);
     assert_ne!(chasm.rev("main"), main);
     assert_eq!(
         chasm.git(&chasm.repo, &["rev-list", "--merges", "--count", "main"]),
@@ -223,23 +223,6 @@ fn a_diverged_branch_is_refused_without_rebase_and_lands_with_it() {
     // Both commits are on main.
     assert!(chasm.repo.join("feat.txt").exists());
     assert!(chasm.repo.join("main.txt").exists());
-}
-
-#[test]
-fn merge_strategy_rebase_rebases_without_the_flag_and_no_rebase_overrides_it() {
-    let chasm = Chasm::start("strategy");
-    chasm.global_config("merge_strategy: rebase\n");
-    let path = chasm.worktree("feat");
-    chasm.advance_main();
-    let main = chasm.rev("main");
-    let out = chasm.run(&["worktree", "merge", "feat", "--no-rebase"]);
-    assert!(!out.status.success(), "{}", text(&out));
-    assert_eq!(chasm.rev("main"), main);
-    assert!(path.exists());
-
-    chasm.ok(&["worktree", "merge", "feat"]);
-    assert!(chasm.repo.join("feat.txt").exists());
-    assert!(!path.exists());
 }
 
 #[test]
