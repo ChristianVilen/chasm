@@ -216,6 +216,16 @@ impl Render for DragChip {
             .bg(style::panel2())
             .border_1()
             .border_color(style::edge())
+            .max_w(style::r(220.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_ellipsis()
+            .shadow(vec![chasm_ui::shadow(
+                style::alpha(style::shadow(), 0.35).into(),
+                6.,
+                18.,
+                0.,
+            )])
             .ty(style::ty::UI)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(style::text())

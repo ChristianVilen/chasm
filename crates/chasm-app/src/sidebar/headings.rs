@@ -168,6 +168,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
     // No line in any card, as a quiet card shows none.
     let quiet = project.elsewhere.is_empty() && project.cards.iter().all(|c| c.lines.is_empty());
     let (color, weight) = match () {
+        _ if project.empty && current => (style::text2(), FontWeight::MEDIUM),
         _ if project.empty => (style::faint(), FontWeight::MEDIUM),
         _ if quiet => (style::muted(), FontWeight::MEDIUM),
         _ if current => (style::text(), FontWeight::SEMIBOLD),
@@ -274,6 +275,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         project: project.group.id.clone(),
         name: SharedString::from(project.group.name.clone()),
     };
+    let bare = project.bare();
     let chevron = if folded {
         Icon::ChevronRight
     } else {
@@ -306,6 +308,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         // The chevron folds it with a single click.
         .child(
             tic(icon(chevron, style::icon::I10).text_color(style::faint()))
+                .when(bare, |c| c.invisible())
                 .id(SharedString::from(format!("fold-{}", project.group.id.0)))
                 .size(style::r(20.))
                 .mx(style::r(-3.))

@@ -84,19 +84,26 @@ impl Shell {
     /// A click on `project`'s heading goes back to where the user was in
     /// it, as the project switcher does.
     pub(super) fn project_clicked(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        self.clicked = Some((project.clone(), self.folds.is_folded(&project)));
+        self.clicked = Some((project.clone(), std::time::Instant::now()));
         self.close_history(cx);
         self.switch_project(project, cx);
+    }
+
+    /// Whether `project`'s heading was clicked just now, the click that
+    /// is taking the window there.
+    pub(super) fn heading_clicked(&self, project: &ProjectId) -> bool {
+        const WHILE_GOING: std::time::Duration = std::time::Duration::from_secs(1);
+        self.clicked
+            .as_ref()
+            .is_some_and(|(id, at)| id == project && at.elapsed() < WHILE_GOING)
     }
 
     /// A double click on `project`'s heading folds it, or unfolds it, as
     /// it was before the click that went to it.
     pub(super) fn project_flipped(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        let before = match self.clicked.take() {
-            Some((clicked, folded)) if clicked == project => folded,
-            _ => self.folds.is_folded(&project),
-        };
-        self.folds.set_folded(&project, !before);
+        self.clicked = None;
+        let folded = self.folds.is_folded(&project);
+        self.folds.set_folded(&project, !folded);
         self.ui_dirty = true;
         self.save_ui_state(cx);
         cx.notify();

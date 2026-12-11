@@ -417,9 +417,9 @@ pub struct Shell {
     /// waiting on the user: the sidebar stops listing each once it has
     /// none.
     leaving: Vec<ProjectId>,
-    /// The project whose heading was clicked last, and whether it was
-    /// folded before that click, which unfolds it.
-    clicked: Option<(ProjectId, bool)>,
+    /// The project whose heading was clicked last, and when: going to it
+    /// doesn't unfold it, as showing what it resumes would.
+    clicked: Option<(ProjectId, std::time::Instant)>,
     /// Folds or a visit changed since last stored.
     ui_dirty: bool,
     /// A size changed since last stored.
@@ -1755,6 +1755,9 @@ impl Shell {
 
     /// Unfolds `project`, to be stored.
     fn unfold(&mut self, project: &ProjectId) {
+        if self.heading_clicked(project) {
+            return;
+        }
         if self.folds.unfold(project) {
             self.ui_dirty = true;
         }

@@ -143,6 +143,11 @@ pub struct FocusProject<'a> {
 }
 
 impl<'a> FocusProject<'a> {
+    /// It is its heading alone, with nothing under it to fold.
+    pub fn bare(&self) -> bool {
+        self.empty && self.cards.is_empty()
+    }
+
     /// Its agents, each once, in line order.
     pub fn agents(&self) -> Vec<&'a AgentRow> {
         let mut seen = HashSet::new();
@@ -611,6 +616,14 @@ impl<'a> FocusModel<'a> {
             })
             .map(|mut p| {
                 p.empty = !p.live();
+                // Outside focus mode a project with no live work is its
+                // heading alone: its quiet worktrees would list rows that
+                // say nothing.
+                if p.empty && !shown.folds.is_some_and(|f| f.focused) {
+                    p.cards.clear();
+                    p.quiet_hidden = 0;
+                    p.quiet_open = false;
+                }
                 p
             })
             .filter(|p| !p.empty || shown.order.contains(&p.group.id))
@@ -1455,6 +1468,34 @@ mod tests {
         );
         // Once its shell closes, zeta is live since its agent: after acme.
         assert_eq!(build(vec![acme_agent, zeta_agent]), ["acme", "zeta"]);
+    }
+
+    #[test]
+    fn a_kept_project_without_live_work_is_its_heading_alone_unless_focused() {
+        let rows = project();
+        let m = model(&rows);
+        let order = [ProjectId("p".into())];
+        let shown = |folds: Option<&Folds>| {
+            let f = FocusModel::build(
+                &m,
+                None,
+                Presentation {
+                    folds,
+                    order: &order,
+                    ..Default::default()
+                },
+            );
+            let p = &f.projects[0];
+            (p.empty, p.bare(), p.cards.len())
+        };
+        assert_eq!(shown(None), (true, true, 0));
+        let focus = Folds {
+            focused: true,
+            ..Default::default()
+        };
+        // Focused on it, the quiet worktrees list so one can be picked.
+        let (empty, bare, cards) = shown(Some(&focus));
+        assert!(empty && !bare && cards > 0);
     }
 
     #[test]
