@@ -28,7 +28,7 @@ use chasm_model::{
 };
 use chasm_pi::launch::Resume;
 use chasm_pi::wire;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde_json::Value;
 
 use super::{
@@ -389,16 +389,7 @@ impl HarnessDriver for Pi {
                 None,
             ));
         }
-        let linked: Option<String> = shared
-            .db()
-            .query_row(
-                "SELECT source_path FROM run_jsonl \
-                 WHERE session_id = ?1 AND provider_session_id = ?2 AND state = 'linked' \
-                 ORDER BY recorded_at DESC LIMIT 1",
-                rusqlite::params![session, native],
-                |r| r.get(0),
-            )
-            .optional()
+        let linked = crate::claude_jsonl::last_linked_transcript(&shared.db(), session, native)
             .map_err(|e| e.to_string())?;
         Ok(match linked {
             Some(path) => (

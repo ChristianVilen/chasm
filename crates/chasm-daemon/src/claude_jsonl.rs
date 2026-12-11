@@ -78,6 +78,22 @@ pub fn record_linked(
     .map_err(|e| format!("cannot record the session of run {run}: {e}"))
 }
 
+/// Where the latest run that linked this provider session found its transcript.
+pub(crate) fn last_linked_transcript(
+    db: &Connection,
+    session: &str,
+    provider_session: &str,
+) -> rusqlite::Result<Option<String>> {
+    db.query_row(
+        "SELECT source_path FROM run_jsonl \
+         WHERE session_id = ?1 AND provider_session_id = ?2 AND state = 'linked' \
+         ORDER BY recorded_at DESC LIMIT 1",
+        params![session, provider_session],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// Copies the transcript of `provider_session` as it is now into the
 /// directory of `run`, which has ended, and records it. A run recorded
 /// already is left alone, so the copy is always what the run left.
