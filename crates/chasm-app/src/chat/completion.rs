@@ -25,7 +25,7 @@ pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 2]> = LazyLock::new(|| {
     [
         (
             "merge",
-            "Commit, rebase, check and merge this worktree into its base",
+            "Commit any changes and merge this worktree into its base",
             "[--keep]",
         ),
         (

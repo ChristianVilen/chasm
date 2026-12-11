@@ -15,9 +15,8 @@ follow the requested cleanup and use `--keep` when it is unspecified.
 2. Check `git status --porcelain`. If there are changes, stage them with
    `git add -A`, review the staged diff and commit using the project's
    commit conventions.
-3. Run the project's checks. Fix and commit any failures. Review
-   `git diff <base>...HEAD --stat` for unexpected changes.
-4. Merge:
+3. Merge directly. Rely on the project's configured `pre_merge` hooks
+   for merge checks. Don't run those checks separately.
 
    ```sh
    chasm worktree merge
@@ -31,12 +30,16 @@ follow the requested cleanup and use `--keep` when it is unspecified.
    it runs, it rebases and runs the hooks again on its own. If the user
    explicitly passed `--no-verify` or `-n`, use `--no-verify` only if the
    project permits it.
-5. If the merge reports that rebasing conflicts, nothing landed. Run
-   `chasm worktree rebase` (`--onto <base>` for a named base), inspect the
-   base branch's recent changes to each conflicting file, reconcile both
-   branches' changes, stage the resolutions and run
-   `git rebase --continue`. Ask for guidance if the intended result is
-   unclear. Then repeat from step 3.
+4. If the merge fails, address the cause and retry step 3.
+
+   - If a check fails, investigate it. For a genuine failure, fix it and
+     commit the fix as in step 2.
+   - If the merge reports rebase conflicts, nothing landed. Run
+     `chasm worktree rebase` (`--onto <base>` for a named base), inspect the
+     base branch's recent changes to each conflicting file, reconcile both
+     branches' changes, stage the resolutions and run
+     `git rebase --continue`. Ask for guidance if the intended result is
+     unclear.
 
 With `--keep`, report what landed. Otherwise, finish any reporting needed
 before the merge. Removal stops the worktree's agents, closes its terminals
