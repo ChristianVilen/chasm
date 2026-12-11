@@ -259,6 +259,7 @@ fn item(
         icon_color: None,
         subtitle: None,
         danger: false,
+        icon_image: false,
     }
 }
 
@@ -688,6 +689,7 @@ pub fn process_menu(
         items.push(separator());
         items.push(MenuItem {
             danger: can_act,
+            icon_image: false,
             ..match can_act {
                 true => item(label, Some(which), Some(pick)),
                 false => disabled(label, Some("chasmd isn't available".into()), pick),

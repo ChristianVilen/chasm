@@ -478,6 +478,7 @@ impl ChatView {
             icon_color: None,
             subtitle: None,
             danger: false,
+            icon_image: false,
         })
     }
 
@@ -813,6 +814,7 @@ impl ChatView {
                 icon_color: None,
                 subtitle: None,
                 danger: false,
+                icon_image: false,
             })
             .chain(choices)
             .collect();
@@ -988,6 +990,7 @@ fn item<A>(label: String, subtitle: Option<&'static str>, checked: bool, action:
         icon_color: None,
         subtitle: subtitle.map(Into::into),
         danger: false,
+        icon_image: false,
     }
 }
 

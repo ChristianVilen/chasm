@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui::{
     App, ClickEvent, FocusHandle, FontWeight, Hsla, IntoElement, MouseButton, MouseDownEvent,
     Pixels, Point, RenderOnce, ScrollHandle, SharedString, Window, anchored, div, ease_out_quint,
-    point, prelude::*, px, svg,
+    img, point, prelude::*, px, svg,
 };
 
 use crate::shadow;
@@ -36,6 +36,9 @@ pub struct MenuItem<A> {
     pub subtitle: Option<SharedString>,
     /// Draws the label in the fail colour: the item ends something.
     pub danger: bool,
+    /// Draws the icon as an image in its own colours, not as a one-colour
+    /// glyph in `icon_color`.
+    pub icon_image: bool,
 }
 
 gpui::actions!(menu, [Previous, Next, Confirm, Cancel]);
@@ -57,6 +60,8 @@ struct MenuState {
     scroll: ScrollHandle,
     closed: bool,
     opened: Instant,
+    /// What a filterable menu's keys have typed.
+    query: String,
 }
 
 impl MenuState {
@@ -140,6 +145,11 @@ fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
     }
 }
 
+/// Whether `item`'s label contains `query`, in any case.
+fn matches<A>(item: &MenuItem<A>, query: &str) -> bool {
+    item.label.to_lowercase().contains(&query.to_lowercase())
+}
+
 /// The leading column's cell for `item`: its check or icon, or nothing.
 fn lead_slot<A>(
     item: &MenuItem<A>,
@@ -151,6 +161,11 @@ fn lead_slot<A>(
     let slot = div().w(r(width)).flex_none().flex().justify_center();
     match lead(item, checks) {
         Lead::Check => slot.child("✓"),
+        Lead::Icon(path, size) if item.icon_image => slot.child(
+            img(path.clone())
+                .size(r(size))
+                .opacity(if enabled { 1. } else { 0.4 }),
+        ),
         Lead::Icon(path, size) => slot.child(svg().path(path.clone()).size(r(size)).text_color(
             if enabled {
                 item.icon_color.unwrap_or(c.muted)
@@ -280,9 +295,19 @@ pub struct MenuPanel<A: Clone + 'static> {
     described: Option<f32>,
     /// The key of the control that opens it.
     owner: Option<u64>,
+    /// Typing narrows the rows to the labels that contain it.
+    filterable: bool,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
+    /// Typed text narrows the rows to those whose label contains it, in
+    /// any case; the first of them is selected, and Backspace widens the
+    /// rows again.
+    pub fn filterable(mut self) -> Self {
+        self.filterable = true;
+        self
+    }
+
     pub fn popup(mut self) -> Self {
         self.popup = true;
         self
@@ -347,6 +372,7 @@ pub fn menu_panel<A: Clone + 'static>(
         popup: false,
         described: None,
         owner: None,
+        filterable: false,
     }
 }
 
@@ -418,12 +444,20 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 scroll,
                 closed: false,
                 opened: Instant::now(),
+                query: String::new(),
             }
         };
         let state = window.use_keyed_state("menu-panel", cx, initialize);
         if state.read(cx).closed {
             state.update(cx, |state, cx| *state = initialize(window, cx));
         }
+        let query = state.read(cx).query.clone();
+        let visible: Vec<bool> = (self.items.iter())
+            .map(|item| query.is_empty() || (item.action.is_some() && matches(item, &query)))
+            .collect();
+        let enabled: Vec<bool> = (enabled.iter().zip(&visible))
+            .map(|(enabled, visible)| *enabled && *visible)
+            .collect();
         let selected = state.read(cx).selected;
         let pick = {
             let state = state.clone();
@@ -499,7 +533,40 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     }
                 }
             })
-            .on_key_down(|_, _, cx| cx.stop_propagation());
+            .on_key_down({
+                let state = state.clone();
+                let items = self.items.clone();
+                let filterable = self.filterable;
+                move |event, _, cx| {
+                    cx.stop_propagation();
+                    if !filterable {
+                        return;
+                    }
+                    let keystroke = &event.keystroke;
+                    let held = keystroke.modifiers.control
+                        || keystroke.modifiers.platform
+                        || keystroke.modifiers.alt;
+                    state.update(cx, |state, cx| {
+                        let before = state.query.len();
+                        match keystroke.key_char.as_deref() {
+                            _ if keystroke.key == "backspace" => {
+                                state.query.pop();
+                            }
+                            Some(text) if !held && !text.chars().any(char::is_control) => {
+                                state.query.push_str(text);
+                            }
+                            _ => {}
+                        }
+                        if state.query.len() != before {
+                            state.selected = items.iter().position(|item| {
+                                item.enabled && item.action.is_some() && matches(item, &state.query)
+                            });
+                            state.scroll.set_offset(point(px(0.), px(0.)));
+                            cx.notify();
+                        }
+                    });
+                }
+            });
         let mut rows = div()
             .id("menu-rows")
             .flex()
@@ -508,7 +575,31 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .p(r(INSET - 1.))
             .overflow_y_scroll()
             .track_scroll(&state.read(cx).scroll);
+        if self.filterable && !query.is_empty() {
+            rows = rows.child(
+                div()
+                    .flex_none()
+                    .px(r(8.))
+                    .h(r(ROW_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .ty(ty::CAPTION)
+                    .text_color(if visible.contains(&true) {
+                        c.muted
+                    } else {
+                        c.faint
+                    })
+                    .child(if visible.contains(&true) {
+                        query.clone()
+                    } else {
+                        format!("{query}: no match")
+                    }),
+            );
+        }
         for (ix, item) in self.items.iter().enumerate() {
+            if !visible[ix] {
+                continue;
+            }
             rows = rows.child(match &item.action {
                 None if item.heading && described.is_some() => div()
                     .id(("menu-heading", ix))
@@ -741,8 +832,28 @@ impl gpui::Render for Tip {
 mod tests {
     use super::{
         HEADING_HEIGHT, INSET, Lead, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
-        TALL_ROW_HEIGHT, label_column, lead, lead_width, next_enabled, popup_geometry, row_height,
+        TALL_ROW_HEIGHT, label_column, lead, lead_width, matches, next_enabled, popup_geometry,
+        row_height,
     };
+
+    #[test]
+    fn a_query_matches_any_part_of_a_label_in_any_case() {
+        let item = MenuItem {
+            label: "Claude Code".into(),
+            checked: false,
+            enabled: true,
+            action: Some(()),
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+            icon_image: false,
+        };
+        assert!(matches(&item, "CODE") && matches(&item, "lau") && matches(&item, ""));
+        assert!(!matches(&item, "pi"));
+    }
 
     #[test]
     fn icons_and_checks_share_one_leading_column() {
@@ -757,6 +868,7 @@ mod tests {
             icon_color: None,
             subtitle: None,
             danger: false,
+            icon_image: false,
         };
         let shield = Lead::Icon(&"shield.svg".into(), 12.);
         // Every row has one column before its label, whatever it holds.
@@ -822,6 +934,7 @@ mod tests {
             icon_color: None,
             subtitle: None,
             danger: false,
+            icon_image: false,
         };
         assert_eq!(row_height(&item(false, Some(())), false), ROW_HEIGHT);
         let tall = MenuItem {
@@ -877,6 +990,7 @@ mod tests {
                 icon_color: None,
                 subtitle: None,
                 danger: false,
+                icon_image: false,
             };
             let items: Vec<MenuItem<usize>> = std::iter::once(heading)
                 .chain((1..=self.0).map(|ix| MenuItem {
@@ -890,6 +1004,7 @@ mod tests {
                     icon_color: None,
                     subtitle: None,
                     danger: false,
+                    icon_image: false,
                 }))
                 .collect();
             use gpui::ParentElement as _;
@@ -940,6 +1055,7 @@ mod tests {
                 icon_color: None,
                 subtitle: None,
                 danger: false,
+                icon_image: false,
             };
             let this = cx.entity().downgrade();
             div()

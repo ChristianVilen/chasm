@@ -198,6 +198,7 @@ fn context_menu(items: Vec<ContextMenuItem>, _: &mut Window, cx: &mut App) -> An
                 icon_color: None,
                 subtitle: None,
                 danger: false,
+                icon_image: false,
             };
             (menu_item, item.action)
         })

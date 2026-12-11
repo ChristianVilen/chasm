@@ -988,6 +988,7 @@ impl HistoryBrowser {
             icon_color: None,
             subtitle: None,
             danger: false,
+            icon_image: false,
         };
         let separator = || MenuItem {
             action: None,
@@ -1982,6 +1983,7 @@ fn item(label: String, checked: bool, pick: Pick) -> MenuItem<Pick> {
         icon_color: None,
         subtitle: None,
         danger: false,
+        icon_image: false,
     }
 }
 

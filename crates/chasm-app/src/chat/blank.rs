@@ -130,9 +130,16 @@ impl ChatView {
                             detail: None,
                             heading: false,
                             icon: Some((glyph(h).path().into(), 14.)),
-                            icon_color: None,
+                            icon_color: Some(
+                                match h {
+                                    Harness::Claude => style::claude(),
+                                    _ => style::text(),
+                                }
+                                .into(),
+                            ),
                             subtitle: default_why(facts, h).map(Into::into),
                             danger: false,
+                            icon_image: h == Harness::Agy,
                         }
                     })
                     .collect();
@@ -170,6 +177,7 @@ impl ChatView {
                                             .ok();
                                     },
                                 )
+                                .filterable()
                                 .owner((owner, "agent-menu"))
                                 .described(96.),
                             ),

@@ -1977,6 +1977,7 @@ impl ChatView {
                 icon_color: Some(style::claude().into()),
                 subtitle: None,
                 danger: false,
+                icon_image: false,
             };
             let choice = |id: String, name: String, subtitle: Option<String>| MenuItem {
                 label: name.into(),
@@ -1989,6 +1990,7 @@ impl ChatView {
                 icon_color: None,
                 subtitle: subtitle.map(Into::into),
                 danger: false,
+                icon_image: false,
             };
             let choices: Vec<_> = if harness.caps().reported_models {
                 listed

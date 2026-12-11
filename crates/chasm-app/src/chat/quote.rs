@@ -373,6 +373,7 @@ impl ChatView {
             icon_color: None,
             subtitle: None,
             danger: false,
+            icon_image: false,
         };
         let items = [item("Quote in reply", ">", true), item("Copy", "⌘C", false)];
         let pick = cx.entity().downgrade();
