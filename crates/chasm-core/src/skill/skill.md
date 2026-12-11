@@ -67,6 +67,9 @@ the command's output.
 chasm agent new --branch fix-login "Fix the login redirect loop; see #123."
 chasm agent new --worktree feature-x "Write the docs for the new flag."
 chasm agent new --harness codex --wait "Review the diff on this branch."
+chasm agent new --branch fix-x <<'PROMPT'
+A longer prompt, read from stdin. The quoted delimiter keeps `code` and $VARS.
+PROMPT
 ```
 
 `--branch` creates a worktree on a new branch (running the project's setup

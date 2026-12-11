@@ -68,6 +68,40 @@ fn new_then_send_wait_prints_the_reply_and_exits_done() {
 }
 
 #[test]
+fn new_reads_the_prompt_from_stdin() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let chasm = Chasm::start("new-stdin", 1);
+    let run = |input: &str| {
+        let mut child = chasm
+            .command(&["agent", "new", "--wait", "--timeout", "60s"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+
+    let out = run("");
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("the prompt is empty"), "{}", text(&out));
+
+    let out = run("done `from` $stdin\n");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(started(&stdout), "proj");
+    assert!(stdout.contains("done `from` $stdin"), "{stdout}");
+}
+
+#[test]
 fn an_agent_s_prompt_names_its_sender() {
     let chasm = Chasm::start("from", 2);
     assert_eq!(

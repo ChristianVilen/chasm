@@ -91,7 +91,7 @@ pub fn run(ctx: &mut Ctx<'_>, cmd: HeartbeatCmd) -> Result<()> {
             agent,
         } => {
             let session = target(ctx, agent.as_deref())?;
-            let text = prompt(text, file, true)?;
+            let text = prompt(text, file)?;
             let now = now_ms();
             let cadence = match (every, inside, at) {
                 (Some(every), ..) => HeartbeatCadence::Every {

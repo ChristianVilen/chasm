@@ -7,8 +7,7 @@ review and merge what they deliver. Every command takes `--help`.
 
 1. Split the work into pieces that can proceed on their own. Where one
    needs another's result, start it after that one is merged.
-2. Write every prompt to a file first, then start the agents. A prompt
-   stands on its own: the agent has none of your conversation. Give the goal,
+2. Write each agent's prompt. A prompt stands on its own: the agent has none of your conversation. Give the goal,
    the files and docs to read, what to leave alone, what "done" means (the
    checks to pass) and when to stop. Ask it to end its turn with its report
    when it is done or blocked: Chasm sends you that reply. Refer to files by
@@ -17,14 +16,21 @@ review and merge what they deliver. Every command takes `--help`.
    comes with a line naming its file, such as `[Image: source: /abs/path]`;
    to hand it on, give that absolute path and tell the agent to look at
    it.
-3. Start each one:
+3. Start each one, passing its prompt on stdin:
 
    ```sh
-   chasm agent new --branch phase-1 --file prompts/phase-1.md
-   chasm agent new --branch phase-2 --base phase-1 --model <model> --effort <effort> --file prompts/phase-2.md
-   chasm agent new --harness codex --branch review-x --file prompts/review-x.md
+   chasm agent new --branch phase-1 <<'PROMPT'
+   Goal: ...
+   PROMPT
+   chasm agent new --branch phase-2 --base phase-1 --model <model> --effort <effort> <<'PROMPT'
+   ...
+   PROMPT
+   chasm agent new --harness codex --branch review-x --file review-x.md
    ```
 
+   - Quote the heredoc delimiter (`<<'PROMPT'`) so the shell leaves
+     backticks and `$` in the prompt alone. `--file` takes a prompt that
+     already exists as a file.
    - `--base` branches from something other than the project's base branch,
      such as another worktree's branch.
    - Without `--harness` or `--agent`, an agent runs your harness, and your

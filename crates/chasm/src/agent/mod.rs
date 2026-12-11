@@ -137,7 +137,7 @@ enum Command {
     },
     /// Start an agent and send it its first prompt, printing its address
     New {
-        /// The prompt; else --file
+        /// The prompt; else --file, else stdin
         prompt: Option<String>,
         /// Read the prompt from this file
         #[arg(long, conflicts_with = "prompt")]
@@ -537,7 +537,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             json,
         } => {
             let agent = ctx.resolve(&agent)?;
-            let text = prompt(text, file, true)?;
+            let text = prompt(text, file)?;
             // An agent's message reaches the receiver in its running turn,
             // where it can act on it; the user's waits its turn.
             let mode = match steer || (me().is_some() && !queue && !interrupt) {
@@ -576,7 +576,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             wait,
             json,
         } => {
-            let text = prompt(text, file, false)?;
+            let text = prompt(text, file)?;
             let preset = preset
                 .map(|name| anyhow::Ok((name.clone(), crate::config::agent_preset(paths, &name)?)))
                 .transpose()?;
@@ -756,13 +756,13 @@ pub fn deadline(timeout: Duration) -> Result<Option<Instant>> {
     }
 }
 
-/// The prompt: `text`, else `file`'s content, else stdin if `stdin`.
-fn prompt(text: Option<String>, file: Option<PathBuf>, stdin: bool) -> Result<String> {
+/// The prompt: `text`, else `file`'s content, else stdin.
+fn prompt(text: Option<String>, file: Option<PathBuf>) -> Result<String> {
     let text = match (text, file) {
         (Some(text), _) => text,
         (None, Some(file)) => std::fs::read_to_string(&file)
             .with_context(|| format!("cannot read {}", file.display()))?,
-        (None, None) if stdin => {
+        (None, None) => {
             use std::io::IsTerminal as _;
             if std::io::stdin().is_terminal() {
                 bail!("give the prompt as an argument, with --file, or on stdin");
@@ -771,7 +771,6 @@ fn prompt(text: Option<String>, file: Option<PathBuf>, stdin: bool) -> Result<St
             std::io::stdin().read_to_string(&mut text)?;
             text
         }
-        (None, None) => bail!("give the prompt as an argument or with --file"),
     };
     if text.trim().is_empty() {
         bail!("the prompt is empty");
