@@ -864,6 +864,143 @@ fn project_close_rejects_changed_or_busy_work_and_commits_the_retry() {
     });
 }
 
+#[test]
+fn project_close_ends_the_terminal_and_keeps_its_snoozed_neighbor() {
+    use chasm_protocol::layout::{
+        Axis, Binding, LayoutAction, LayoutTarget, PlaceResource, Placed, Placement, Side,
+    };
+    use chasm_protocol::{
+        Disposition, ProjectClosePlan, ProjectCloseTab, SnoozeUntil, TerminalLifecycle, WorktreeRef,
+    };
+
+    let live = Live::with_config(&[""], &[], "terminal:\n  shell: /bin/sh\n");
+    let (mut app, index) = app_with_index(&live);
+    let workspace = app.subscribe(Topic::Workspace {});
+    let dir = live.env.home.path().join("closing");
+    fs::create_dir(&dir).unwrap();
+    let project = open(&mut app, &dir);
+    let worktree = WorktreeRef {
+        project: project.clone(),
+        path: dir.canonicalize().unwrap().to_str().unwrap().into(),
+    };
+    let layout = |app: &App| {
+        let View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
+            panic!("no workspace");
+        };
+        view.layouts.get(&worktree).cloned()
+    };
+    let place = |app: &mut App, resource, at| {
+        let base_rev = layout(app).map(|l| l.rev);
+        app.act(Action::Layout(LayoutAction::Place {
+            target: LayoutTarget {
+                worktree: worktree.clone(),
+                base_rev,
+            },
+            resource,
+            at,
+        }))
+    };
+    let ActResult::Done {
+        created:
+            Some(Created::Placed {
+                window,
+                pane,
+                resource: Placed::Agent { session },
+            }),
+        ..
+    } = place(
+        &mut app,
+        PlaceResource::Agent {
+            cwd: None,
+            harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
+        },
+        Placement::NewTab {
+            name: None,
+            activate: true,
+        },
+    )
+    else {
+        panic!("could not place agent")
+    };
+    let ActResult::Done {
+        created:
+            Some(Created::Placed {
+                resource: Placed::Terminal { terminal, run },
+                ..
+            }),
+        ..
+    } = place(
+        &mut app,
+        PlaceResource::Shell { cwd: None },
+        Placement::Split {
+            window,
+            pane,
+            axis: Axis::LeftRight,
+            side: Side::After,
+        },
+    )
+    else {
+        panic!("could not split terminal")
+    };
+    assert_eq!(
+        app.act(Action::KeepSidebarProjects {
+            projects: vec![project.clone()]
+        }),
+        done(None)
+    );
+    assert_eq!(
+        app.act(Action::Snooze {
+            session,
+            until: SnoozeUntil::UntilNeeded {}
+        }),
+        done(None)
+    );
+    app.wait("the live terminal and snoozed agent", |app| {
+        matches!(app.summary(index, session).and_then(|s| s.disposition), Some(Disposition::Snoozed { .. }))
+            && rows(app, index).iter().any(|r| matches!(r, Row::Terminal(t) if t.id == terminal && t.lifecycle == TerminalLifecycle::Running {}))
+    });
+    let snooze = app.summary(index, session).unwrap().disposition;
+    let panes = layout(&app).unwrap().windows[0]
+        .root
+        .leaves()
+        .into_iter()
+        .map(|(pane, binding)| (pane, binding.clone()))
+        .collect::<Vec<_>>();
+    assert!(panes.contains(&(pane, Binding::Agent { session })));
+    assert_eq!(
+        app.act(Action::RemoveSidebarProject {
+            project: project.clone()
+        }),
+        ActResult::Rejected {
+            reason: Rejection::ProjectCloseChanged {}
+        }
+    );
+    assert_eq!(
+        app.act(Action::CloseProject {
+            project,
+            plan: ProjectClosePlan {
+                tabs: vec![ProjectCloseTab {
+                    worktree: worktree.clone(),
+                    window,
+                    panes
+                }],
+                tab_terminals: vec![(terminal, run)],
+                ..Default::default()
+            },
+        }),
+        done(None)
+    );
+    assert!(layout(&app).is_none());
+    assert!(sidebar(&app, workspace).is_empty());
+    assert!(
+        !rows(&app, index)
+            .iter()
+            .any(|r| matches!(r, Row::Terminal(t) if t.id == terminal))
+    );
+    assert_eq!(app.summary(index, session).unwrap().disposition, snooze);
+}
+
 fn done(draft_rev: Option<chasm_protocol::DraftRev>) -> ActResult {
     ActResult::Done {
         created: None,

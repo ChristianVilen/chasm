@@ -86,6 +86,7 @@ pub struct SessionFacts {
     pub causes: Vec<Cause>,
     /// One line describing the oldest open request.
     pub open_request: Option<String>,
+    pub open_request_ids: Vec<chasm_model::RequestId>,
     /// When the latest evidence of activity was observed.
     pub last_activity_ms: i64,
     /// A turn ended after the latest one the user has seen.
@@ -172,6 +173,7 @@ impl SessionFacts {
             status,
             causes,
             open_request: request.map(|r| request_line(&r.req)),
+            open_request_ids: live.open_requests.iter().map(|r| r.id.clone()).collect(),
             last_activity_ms: at_ms,
             unseen: false,
             completed: completed(live),
@@ -317,6 +319,7 @@ impl SessionFacts {
         self.status == other.status
             && self.causes == other.causes
             && self.open_request == other.open_request
+            && self.open_request_ids == other.open_request_ids
             && self.unseen == other.unseen
             && self.completed == other.completed
             && self.draft_preview == other.draft_preview

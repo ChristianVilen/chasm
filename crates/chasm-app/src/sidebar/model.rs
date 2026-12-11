@@ -199,6 +199,7 @@ pub struct AgentRow {
     pub clock: Option<TurnClock>,
     /// The oldest open request, in one line.
     pub open_request: Option<String>,
+    pub open_request_ids: Vec<chasm_model::RequestId>,
     pub unseen: bool,
     /// Its latest turn completed and no other has started.
     pub completed: bool,
@@ -269,6 +270,7 @@ impl AgentRow {
             status: s.status.clone(),
             clock: s.clock,
             open_request: s.open_request.clone(),
+            open_request_ids: s.open_request_ids.clone(),
             unseen: s.unseen,
             completed: s.completed,
             needs_you: s
@@ -915,6 +917,7 @@ pub(crate) mod tests {
             queued: 0,
             background: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             created_ms: i64::from(n),
             last_activity_ms: 0,
         })

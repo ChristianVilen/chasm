@@ -205,6 +205,7 @@ mod tests {
             queued: 0,
             background: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             created_ms: 0,
             last_activity_ms: 0,
         })

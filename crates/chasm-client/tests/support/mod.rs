@@ -528,6 +528,7 @@ impl Publisher {
             queued: u32::from(n),
             background: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             created_ms: 0,
             last_activity_ms: i64::from(n),
         });

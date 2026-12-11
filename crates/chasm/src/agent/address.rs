@@ -480,6 +480,7 @@ mod tests {
             queued: 0,
             background: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             created_ms,
             last_activity_ms: created_ms,
         }

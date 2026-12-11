@@ -97,7 +97,7 @@ impl Shell {
             .map_or_else(|| "the project".to_owned(), |p| p.name.clone());
         self.pending_sheet = Some(PendingSheet::CloseProject {
             project,
-            plan: closing.plan,
+            plan: Box::new(closing.plan),
             name,
             ends,
         });

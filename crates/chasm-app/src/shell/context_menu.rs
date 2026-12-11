@@ -91,7 +91,7 @@ impl Shell {
                 let listed = self.all_projects(cx);
                 let at = listed.projects.iter().position(|p| p.group.id == *id)?;
                 let ends = (at == 0, at + 1 == listed.projects.len());
-                let empty = listed.projects[at].empty;
+                let empty = listed.projects[at].empty && closing.summary().is_none();
                 Some(menu::with_listing(items, id, empty, ends))
             }
             MenuTarget::Elsewhere(project) => {
@@ -275,6 +275,134 @@ mod tests {
     use crate::shell::sidebar_view::tests::mount;
     use crate::sidebar::model::tests::{project, worktree};
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn project_menu_closes_the_terminal_beside_a_snoozed_agent(cx: &mut TestAppContext) {
+        use crate::shell::sidebar_view::tests::index_events;
+        use crate::sidebar::model::tests::{session, terminal};
+        use chasm_client::Event;
+        use chasm_protocol::layout::{Axis, LayoutRev, Side, WorktreeLayout};
+        use chasm_protocol::{Disposition, SessionStatus, SnoozeUntil, TerminalKind};
+
+        let (shell, cx) = mount(cx);
+        cx.update(|_, cx| {
+            chasm_ui::menu::init(cx);
+            crate::close_project::init(cx);
+        });
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let id = ProjectId("repo".into());
+        let target = WorktreeRef {
+            project: id.clone(),
+            path: "/repo".into(),
+        };
+        let mut agent = session(1, "/repo", Some("repo"), SessionStatus::Idle {});
+        let Row::Session(row) = &mut agent else {
+            unreachable!()
+        };
+        row.disposition = Some(Disposition::Snoozed {
+            until: SnoozeUntil::UntilNeeded {},
+            since_ms: 1,
+        });
+        let session = row.id;
+        let mut shell_row = terminal(1, "repo", "/repo", TerminalKind::Shell);
+        let Row::Terminal(row) = &mut shell_row else {
+            unreachable!()
+        };
+        row.foreground = Some("sleep".into());
+        let terminal = row.id;
+        let run = row.run;
+        let key = "00000000000000000000000001";
+        let window = key.parse().unwrap();
+        let pane = key.parse().unwrap();
+        let mut layout = WorktreeLayout::new(target, LayoutRev(1));
+        layout
+            .open_window(window, pane, Binding::Agent { session }, None, true)
+            .unwrap();
+        layout
+            .split(
+                window,
+                pane,
+                "00000000000000000000000002".parse().unwrap(),
+                key.parse().unwrap(),
+                Binding::Terminal { terminal },
+                Axis::LeftRight,
+                Side::After,
+            )
+            .unwrap();
+        let mut workspace =
+            crate::shell::tests::workspace_events(cx, 0, vec![Row::WorktreeLayout(layout)]);
+        for event in &mut workspace {
+            if let Event::Topic {
+                msg:
+                    chasm_protocol::ServerMsg::Snapshot {
+                        body:
+                            chasm_protocol::TopicSnapshot::Workspace {
+                                sidebar_projects, ..
+                            },
+                        ..
+                    },
+                ..
+            } = event
+            {
+                sidebar_projects.push(id.clone());
+                sidebar_projects.push(ProjectId("empty".into()));
+            }
+        }
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(
+                index_events(
+                    handle,
+                    true,
+                    0,
+                    vec![
+                        project("repo", "Repo", "/repo"),
+                        worktree("repo", "/repo", Some("main"), true),
+                        project("empty", "Empty", "/empty"),
+                        worktree("empty", "/empty", Some("main"), true),
+                        agent,
+                        shell_row,
+                    ],
+                ),
+                cx,
+            );
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+
+        for (project, key) in [(id.clone(), 1), (ProjectId("empty".into()), 2)] {
+            shell.update(cx, |shell, cx| {
+                shell.menu = Some(OpenMenu {
+                    target: MenuTarget::Project(project),
+                    at: Point::default(),
+                    opened: sidebar::local_now(),
+                    key,
+                    picks: None,
+                });
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("up enter");
+            cx.run_until_parked();
+            if key == 1 {
+                shell.read_with(cx, |shell, _| assert!(shell.sheet.is_some()));
+                cx.simulate_keystrokes("enter");
+                cx.run_until_parked();
+                hub.read_with(cx, |hub, _| {
+                    assert!(hub.acted().iter().any(|(_, action)| matches!(
+                        action, Action::CloseProject { project, plan } if *project == id
+                        && plan.agents.is_empty() && plan.tab_terminals == [(terminal, run)]
+                    )))
+                });
+            } else {
+                hub.read_with(cx, |hub, _| {
+                    assert!(hub.acted().iter().any(|(_, action)| matches!(
+                        action, Action::RemoveSidebarProject { project } if project.0 == "empty"
+                    )))
+                });
+            }
+        }
+    }
 
     #[gpui::test]
     fn worktree_menu_uses_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {

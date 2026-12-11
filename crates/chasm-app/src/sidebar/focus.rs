@@ -877,6 +877,7 @@ mod tests {
             queued: 0,
             background: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             stop: None,
             created_ms: 100 - i64::from(n),
             last_activity_ms: 1000 + i64::from(n),

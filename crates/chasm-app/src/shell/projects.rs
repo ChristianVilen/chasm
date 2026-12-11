@@ -55,6 +55,7 @@ impl Shell {
     /// Whether the sidebar lists `project` with no live work.
     fn project_empty(&self, project: &ProjectId, cx: &App) -> bool {
         (self.all_projects(cx).projects.iter()).any(|p| p.group.id == *project && p.empty)
+            && self.closing(project, cx).summary().is_none()
     }
 
     /// Asks chasmd to keep every project with live work in the sidebar from

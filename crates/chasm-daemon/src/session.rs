@@ -54,7 +54,7 @@
 //! mapper does, is joined to that write's `req_id` directly.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -192,10 +192,11 @@ struct Backlog {
 
 /// The latest projected agent activity a project close needs. The last
 /// turn also identifies a dispatched prompt that is still waiting to start.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CloseEvidence {
     pub activity: Option<ProjectCloseActivity>,
     pub last_turn: Option<TurnId>,
+    pub open_requests: Vec<chasm_model::RequestId>,
 }
 
 pub struct Engine {
@@ -759,7 +760,7 @@ struct Actor {
     /// It was offered a generated title ([`crate::titles`]).
     title_offered: bool,
     /// The activity already recorded for a project close.
-    last_close_evidence: Cell<Option<CloseEvidence>>,
+    last_close_evidence: RefCell<Option<CloseEvidence>>,
     /// What reports were last worked out by ([`crate::report`]): the
     /// latest ended turn and the open requests.
     reported: Option<(Option<chasm_model::TurnId>, Vec<chasm_model::RequestId>)>,
@@ -789,7 +790,7 @@ impl Actor {
             settle_until: None,
             cuts: Default::default(),
             title_offered: false,
-            last_close_evidence: Cell::new(None),
+            last_close_evidence: RefCell::new(None),
             reported: None,
         }
     }
@@ -935,16 +936,16 @@ impl Actor {
                 !live.open_requests.is_empty(),
             ),
             last_turn: live.last_turn,
+            open_requests: live.open_requests.iter().map(|r| r.id.clone()).collect(),
         };
-        if self.last_close_evidence.replace(Some(evidence)) == Some(evidence) {
+        let mut last = self.last_close_evidence.borrow_mut();
+        if last.as_ref() == Some(&evidence) {
             return;
         }
-        let mut current = self.engine.close_evidence();
-        if let Some(recorded) = current.get_mut(&self.session) {
-            *recorded = evidence;
-        } else {
-            current.insert(self.session.clone(), evidence);
-        }
+        *last = Some(evidence.clone());
+        self.engine
+            .close_evidence()
+            .insert(self.session.clone(), evidence);
     }
 
     /// Publishes the live state and reports changed facts to the index.

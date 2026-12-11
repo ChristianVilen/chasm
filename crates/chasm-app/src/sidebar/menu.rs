@@ -1038,6 +1038,7 @@ pub(crate) mod tests {
             status,
             clock: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             unseen: false,
             completed: false,
             needs_you: false,
@@ -1466,6 +1467,7 @@ pub(crate) mod tests {
         );
         let asks = AgentRow {
             open_request: Some("Run ls?".into()),
+            open_request_ids: Vec::new(),
             ..row(SessionStatus::Idle {})
         };
         assert_eq!(settle(&asks, ctx()), "-Archive (waiting for you)");

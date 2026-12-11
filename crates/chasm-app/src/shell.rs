@@ -198,7 +198,7 @@ enum PendingSheet {
     /// Closing `project`, after saying what that ends.
     CloseProject {
         project: ProjectId,
-        plan: chasm_protocol::ProjectClosePlan,
+        plan: Box<chasm_protocol::ProjectClosePlan>,
         name: String,
         ends: Vec<String>,
     },
@@ -2324,7 +2324,7 @@ impl Shell {
                     this.sheet = None;
                     this.focus_selected = true;
                     if matches!(e, CloseEvent::Confirmed) {
-                        this.close(project.clone(), plan.clone(), cx);
+                        this.close(project.clone(), (*plan).clone(), cx);
                     }
                     cx.notify();
                 });

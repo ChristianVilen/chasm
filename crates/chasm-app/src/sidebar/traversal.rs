@@ -141,6 +141,7 @@ mod tests {
             status: SessionStatus::Idle {},
             clock: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             unseen: false,
             completed: false,
             needs_you: rank == Some(AttentionRank::NeedsYou),

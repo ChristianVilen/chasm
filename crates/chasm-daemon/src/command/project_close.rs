@@ -285,6 +285,27 @@ fn activity_changed(
         let Some(evidence) = evidence.get(&session) else {
             return Ok(Some(Rejection::InProgress {}));
         };
+        let reviewed_requests = plan
+            .open_requests
+            .iter()
+            .filter_map(|(agent, request)| (*agent == id).then_some(request));
+        if evidence.activity.is_some() && !evidence.open_requests.iter().eq(reviewed_requests) {
+            return Ok(Some(Rejection::ProjectCloseChanged {}));
+        }
+        // A reply commits before the shim writes it and the projector
+        // removes its request. Check that gap inside the close transaction.
+        for request in &evidence.open_requests {
+            let intent = IntentId::approve(&session, &request.run.to_string(), &request.provider);
+            if tx
+                .prepare_cached(
+                    "SELECT EXISTS(SELECT 1 FROM outbox WHERE intent_id = ?1
+                 AND status IN ('pending', 'written', 'uncertain'))",
+                )?
+                .query_row([intent], |row| row.get::<_, bool>(0))?
+            {
+                return Ok(Some(Rejection::ProjectCloseChanged {}));
+            }
+        }
         let expected = plan
             .active_agents
             .iter()
@@ -402,7 +423,7 @@ pub(super) fn close(
             return Ok(result);
         }
     }
-    let result = crate::layout::close_project(tx, project, &mut fx.terminals, &mut fx.discarded)?;
+    let result = crate::layout::close_project(tx, project, &mut fx.terminals)?;
     if matches!(result, ActResult::Rejected { .. }) {
         return Ok(result);
     }

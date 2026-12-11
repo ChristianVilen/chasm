@@ -257,6 +257,193 @@ fn a_command_codex_asks_to_run_is_approved() {
     assert_eq!(texts(&timeline).last().unwrap().1, "done");
 }
 
+#[test]
+fn project_close_rechecks_a_queued_reply_to_the_second_approval() {
+    project_close_rechecks_second_approval(true);
+}
+
+#[test]
+fn project_close_rechecks_a_projected_reply_to_the_second_approval() {
+    project_close_rechecks_second_approval(false);
+}
+
+fn project_close_rechecks_second_approval(queued: bool) {
+    use chasm_client::View;
+    use chasm_protocol::{ProjectCloseActivity, ProjectClosePlan, ProjectCloseTab, Topic};
+
+    let script = scripts("tool-approval").remove(0);
+    let mut steps = String::new();
+    for line in script.lines() {
+        let mut step: Value = serde_json::from_str(line).unwrap();
+        if step["dir"] == "in" && step["msg"]["id"] == 0 {
+            step["msg"]["id"] = 1.into();
+            steps += &format!("{step}\n");
+            break;
+        }
+        steps += line;
+        steps.push('\n');
+        if step["msg"]["method"] == "item/commandExecution/requestApproval" {
+            step["msg"]["id"] = 1.into();
+            steps += &format!("{step}\n");
+        }
+    }
+    let live = Live::codex(&[steps]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let workspace = app.subscribe(Topic::Workspace {});
+    let cwd = project(&live)
+        .canonicalize()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let ActResult::Done {
+        created: Some(Created::Project { project, .. }),
+        ..
+    } = app.act(Action::OpenProject { path: cwd.clone() })
+    else {
+        panic!("could not open project")
+    };
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Codex,
+        cwd,
+        resume: None,
+        fork: false,
+        ask_approvals: true,
+    })
+    else {
+        panic!("could not create agent")
+    };
+    done(app.act(Action::KeepSidebarProjects {
+        projects: vec![project.clone()],
+    }));
+    send(&mut app, session, "Ask twice");
+    let detail = app.subscribe(Topic::Live { session });
+    app.wait("two approvals", |app| {
+        app.live(detail)
+            .is_some_and(|s| s.state.open_requests.len() == 2)
+            && app
+                .summary(index, session)
+                .is_some_and(|s| s.open_request_ids.len() == 2)
+    });
+    let requests = app.live(detail).unwrap().state.open_requests;
+    let plan = |app: &App| {
+        let summary = app.summary(index, session).unwrap();
+        let View::Workspace(view) = &app.store.get(workspace).unwrap().view else {
+            panic!("no workspace");
+        };
+        assert!(view.sidebar_projects.contains(&project));
+        ProjectClosePlan {
+            agents: vec![session],
+            tabs: view
+                .layouts
+                .values()
+                .flat_map(|l| {
+                    l.windows.iter().map(|w| ProjectCloseTab {
+                        worktree: l.worktree.clone(),
+                        window: w.id,
+                        panes: w
+                            .root
+                            .leaves()
+                            .into_iter()
+                            .map(|(p, b)| (p, b.clone()))
+                            .collect(),
+                    })
+                })
+                .collect(),
+            active_agents: vec![(
+                session,
+                ProjectCloseActivity::observed(summary.clock, false, true).unwrap(),
+            )],
+            open_requests: summary
+                .open_request_ids
+                .into_iter()
+                .map(|request| (session, request))
+                .collect(),
+            ..Default::default()
+        }
+    };
+    let stale = plan(&app);
+    let sid = session.to_string();
+    // Pausing the disposable shim keeps the real Approve action's reply
+    // committed in the outbox without a matching projected input.
+    struct Paused(i32);
+    impl Drop for Paused {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGCONT) };
+        }
+    }
+    let paused = queued.then(|| {
+        let child: session_dir::ChildInfo =
+            session_dir::read_json(&live.dir(&sid, "1"), session_dir::CHILD)
+                .unwrap()
+                .unwrap();
+        let pid = chasm_run::sample::proc(child.pid).unwrap().ppid;
+        assert!(pid > 1);
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGSTOP) }, 0);
+        Paused(pid)
+    });
+    done(app.act(Action::Approve {
+        session,
+        request: requests[1].id.clone(),
+    }));
+    let reply_projected = |app: &App| {
+        app.live(detail).is_some_and(|s| {
+            s.state.open_requests.len() == 1 && s.state.open_requests[0].id == requests[0].id
+        })
+    };
+    if queued {
+        let status: String = live
+            .env
+            .db()
+            .query_row(
+                "SELECT status FROM outbox WHERE intent_id = ?1",
+                [chasm_daemon::outbox::IntentId::approve(
+                    &sid,
+                    "1",
+                    &requests[1].id.provider,
+                )],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "pending");
+        assert_eq!(app.live(detail).unwrap().state.open_requests.len(), 2);
+    } else {
+        app.wait("second reply projected", reply_projected);
+    }
+    let close = |plan| Action::CloseProject {
+        project: project.clone(),
+        plan,
+    };
+    assert_eq!(
+        app.act(close(stale.clone())),
+        ActResult::Rejected {
+            reason: Rejection::ProjectCloseChanged {}
+        }
+    );
+    assert_eq!(plan(&app).tabs, stale.tabs);
+    assert!(app.summary(index, session).unwrap().disposition.is_none());
+    drop(paused);
+    app.wait("second reply projected", reply_projected);
+    app.wait("one approval in the sidebar", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.open_request_ids == [requests[0].id.clone()])
+    });
+    done(app.act(close(plan(&app))));
+    assert!(matches!(
+        app.summary(index, session).unwrap().disposition,
+        Some(chasm_protocol::Disposition::Settled { .. })
+    ));
+    assert!(matches!(
+        &app.store.get(workspace).unwrap().view,
+        View::Workspace(view) if !view.sidebar_projects.contains(&project) && view.layouts.is_empty()
+    ));
+}
+
 /// A model and an effort chosen while a turn runs, and a steer sent then,
 /// wait for the turn's end: Codex can't steer. The choices are written
 /// first, each once Codex answered the one before, and the prompt after

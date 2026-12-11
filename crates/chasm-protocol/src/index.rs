@@ -1,7 +1,8 @@
 //! `Index` topic rows: the sidebar.
 
 use chasm_model::{
-    ActionId, ApprovalMode, Harness, InterruptReason, PlanUsage, RunSeq, SessionId, TerminalId,
+    ActionId, ApprovalMode, Harness, InterruptReason, PlanUsage, RequestId, RunSeq, SessionId,
+    TerminalId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -108,6 +109,9 @@ pub struct SessionSummary {
     /// One line describing the oldest open request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_request: Option<String>,
+    /// All projected open requests, for confirming a project close.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_request_ids: Vec<RequestId>,
     pub created_ms: i64,
     pub last_activity_ms: i64,
 }

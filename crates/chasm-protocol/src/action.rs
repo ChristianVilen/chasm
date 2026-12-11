@@ -35,6 +35,9 @@ pub struct ProjectClosePlan {
     pub tab_terminals: Vec<(TerminalId, RunSeq)>,
     /// The agents or side chats with a running turn or an open request.
     pub active_agents: Vec<(SessionId, ProjectCloseActivity)>,
+    /// Open requests on the reviewed agents and side chats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_requests: Vec<(SessionId, RequestId)>,
     /// The reported non-shell foreground processes on the reviewed terminals.
     pub foreground_commands: Vec<(TerminalId, String)>,
 }

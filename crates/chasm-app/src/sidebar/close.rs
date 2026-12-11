@@ -52,6 +52,13 @@ impl Closing {
                 if affected.id != agent.id {
                     this.plan.side_chats.push(affected.id);
                 }
+                this.plan.open_requests.extend(
+                    affected
+                        .open_request_ids
+                        .iter()
+                        .cloned()
+                        .map(|request| (affected.id, request)),
+                );
                 let activity = ProjectCloseActivity::observed(
                     affected.clock,
                     affected.status == SessionStatus::Working {},
@@ -211,6 +218,7 @@ mod tests {
             queued: 0,
             background: None,
             open_request: None,
+            open_request_ids: Vec::new(),
             created_ms: 1,
             last_activity_ms: 1,
         })
