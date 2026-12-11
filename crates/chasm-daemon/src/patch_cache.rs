@@ -17,7 +17,7 @@ use chasm_catalog::changes::ScopeDiff;
 use chasm_protocol::{ChangeScope, FilePatch, WorktreeRef};
 
 /// Scopes kept at once.
-const SCOPES: usize = 8;
+const SCOPES: usize = 16;
 /// Bytes of git's output kept across scopes; the least recently asked go
 /// first.
 const BYTES: usize = 64 << 20;
@@ -36,7 +36,11 @@ pub(crate) type File = (String, Option<String>);
 
 /// A scope as read at one count of its worktree's changes.
 pub(crate) struct Read {
+    /// The worktree's change count when it was read.
     pub stamp: u64,
+    /// The scope ends at a checkpoint, not at the files now: what it
+    /// holds can't change, whatever the count.
+    pub ended: bool,
     /// `None` when the scope's diff was too large to keep: its files are
     /// read one at a time.
     pub diff: Option<ScopeDiff>,
@@ -61,13 +65,42 @@ impl Slot {
     }
 }
 
+/// The files of an ended scope, as listed.
+pub(crate) type Listed = (Vec<chasm_protocol::ChangedFile>, u32);
+
+/// Lists kept.
+const LISTS: usize = 64;
+
 #[derive(Default)]
 pub(crate) struct PatchCache {
     /// Least recently asked first.
     slots: Mutex<Vec<(Key, Arc<Slot>)>>,
+    /// The files of the scopes that end at a checkpoint: a turn that
+    /// another began after keeps its files for good.
+    lists: Mutex<Vec<(Key, Listed)>>,
 }
 
 impl PatchCache {
+    /// The files of the ended scope `key`, as kept.
+    pub(crate) fn listed(&self, key: &Key) -> Option<Listed> {
+        let mut lists = self.lists.lock().unwrap();
+        let at = lists.iter().position(|(k, _)| k == key)?;
+        let kept = lists.remove(at);
+        let found = kept.1.clone();
+        lists.push(kept);
+        Some(found)
+    }
+
+    /// Keeps the files of the ended scope `key`.
+    pub(crate) fn keep_listed(&self, key: Key, listed: Listed) {
+        let mut lists = self.lists.lock().unwrap();
+        lists.retain(|(k, _)| *k != key);
+        lists.push((key, listed));
+        while lists.len() > LISTS {
+            lists.remove(0);
+        }
+    }
+
     /// The slot of `key`, made if there is none, now the most recent.
     pub(crate) fn slot(&self, key: &Key) -> Arc<Slot> {
         let mut slots = self.slots.lock().unwrap();
@@ -128,5 +161,34 @@ mod tests {
         cache.slot(&key(100));
         assert!(Arc::ptr_eq(&first, &cache.slot(&key(0))));
         assert!(!Arc::ptr_eq(&second, &cache.slot(&key(1))));
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    fn key(n: u64) -> Key {
+        Key {
+            worktree: WorktreeRef {
+                project: chasm_protocol::ProjectId("p".into()),
+                path: format!("/w{n}"),
+            },
+            scope: ChangeScope::Uncommitted {},
+            ignore_whitespace: false,
+        }
+    }
+
+    #[test]
+    fn a_kept_list_comes_back_and_the_oldest_goes_first() {
+        let cache = PatchCache::default();
+        assert!(cache.listed(&key(0)).is_none());
+        cache.keep_listed(key(0), (Vec::new(), 3));
+        assert_eq!(cache.listed(&key(0)).map(|l| l.1), Some(3));
+        for n in 1..=LISTS as u64 {
+            cache.keep_listed(key(n), (Vec::new(), 0));
+        }
+        assert!(cache.listed(&key(0)).is_none());
+        assert!(cache.listed(&key(LISTS as u64)).is_some());
     }
 }

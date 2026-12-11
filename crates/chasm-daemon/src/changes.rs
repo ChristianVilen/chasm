@@ -149,8 +149,9 @@ pub(crate) fn fetch(
             turns_of,
             ignore_whitespace,
         } => {
-            let (catalog, at) = checkout(shared, worktree, deadline)?;
-            let dir = catalog.worktrees[at].path.clone();
+            let dir = Path::new(&worktree.path)
+                .canonicalize()
+                .map_err(|_| FetchError::NotFound {})?;
             let in_turn = |of: &SessionId| matches!(scope, ChangeScope::Turn { session, .. } if session == of);
             let listed = match turns_of {
                 // The branch's changes don't need the turns to be shown.
@@ -170,10 +171,16 @@ pub(crate) fn fetch(
                 }
                 _ => false,
             };
-            let steps = shared.steps.count(&dir);
-            let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
+            let key = Key {
+                worktree: worktree.clone(),
+                scope: scope.clone(),
+                ignore_whitespace: *ignore_whitespace,
+            };
             let turn = matches!(scope, ChangeScope::Turn { .. });
             let read = || {
+                let (catalog, at) = checkout(shared, worktree, deadline)?;
+                let steps = shared.steps.count(&dir);
+                let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
                 settled(find, |found| {
                     let (from, to) = match found {
                         Err(unavailable) => {
@@ -220,11 +227,31 @@ pub(crate) fn fetch(
                 turn_gone: true,
                 ..Changes::default()
             };
-            let mut changes = match gone {
-                true => gone_now,
-                false => match read() {
+            // A turn another began after ends at a checkpoint, so its files
+            // are what they were when first listed.
+            let kept = if turn && !gone {
+                shared.patches.listed(&key)
+            } else {
+                None
+            };
+            let mut changes = match (gone, kept) {
+                (true, _) => gone_now,
+                (false, Some((files, omitted))) => Changes {
+                    files,
+                    omitted,
+                    ..Changes::default()
+                },
+                (false, None) => match read() {
                     Err(FetchError::NotFound {}) if turn => gone_now,
-                    read => read?,
+                    read => {
+                        let read = read?;
+                        if turn && !read.live && read.unavailable.is_none() && !read.turn_gone {
+                            shared
+                                .patches
+                                .keep_listed(key, (read.files.clone(), read.omitted));
+                        }
+                        read
+                    }
                 },
             };
             if let Some((_, turns)) = listed {
@@ -253,7 +280,7 @@ pub(crate) fn fetch(
                 shared,
                 &tools,
                 (worktree, scope, *ignore_whitespace),
-                (path, old_path.as_deref()),
+                Some((path, old_path.as_deref())),
                 deadline,
             )? {
                 return Ok(FetchBody::ChangedFile { patch });
@@ -281,6 +308,66 @@ pub(crate) fn fetch(
             })
         }
         _ => unreachable!("only change fetches come here"),
+    }
+}
+
+/// Reads the turns next to the one just listed, the previous and the next,
+/// in the background, so stepping to them finds their files and patches
+/// kept. Only turns another began after are read: the latest changes while
+/// its agent works, and is read when asked.
+pub(crate) fn warm_neighbours(
+    shared: &std::sync::Arc<Shared>,
+    what: &FetchReq,
+    body: &Result<FetchBody, FetchError>,
+) {
+    let (
+        FetchReq::Changes {
+            worktree,
+            scope: ChangeScope::Turn { session, prompt },
+            ignore_whitespace,
+            ..
+        },
+        Ok(FetchBody::Changes { changes }),
+    ) = (what, body)
+    else {
+        return;
+    };
+    // The latest first.
+    let Some(at) = changes.turns.iter().position(|t| t.prompt == *prompt) else {
+        return;
+    };
+    for next in [at.checked_sub(1), at.checked_add(1)].into_iter().flatten() {
+        let Some(turn) = changes.turns.get(next).filter(|_| next > 0) else {
+            continue;
+        };
+        let scope = ChangeScope::Turn {
+            session: *session,
+            prompt: turn.prompt,
+        };
+        let (shared, worktree) = (shared.clone(), worktree.clone());
+        let ignore_whitespace = *ignore_whitespace;
+        let pool = shared.changes.clone();
+        pool.submit(Box::new(move || {
+            let deadline = deadline();
+            let Ok(tools) = crate::worktree::tools(&shared) else {
+                return;
+            };
+            let list = FetchReq::Changes {
+                worktree: worktree.clone(),
+                scope: scope.clone(),
+                turns_of: None,
+                ignore_whitespace,
+            };
+            if fetch(&shared, &list, deadline).is_ok() {
+                let _ = cached_patch(
+                    &shared,
+                    &tools,
+                    (&worktree, &scope, ignore_whitespace),
+                    None,
+                    deadline,
+                );
+            }
+        }));
     }
 }
 
@@ -312,7 +399,7 @@ fn cached_patch(
     shared: &Shared,
     tools: &Tools,
     (worktree, scope, ignore_whitespace): (&WorktreeRef, &ChangeScope, bool),
-    (path, old_path): (&str, Option<&str>),
+    file: Option<(&str, Option<&str>)>,
     deadline: Instant,
 ) -> Result<Option<FilePatch>, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
@@ -329,13 +416,14 @@ fn cached_patch(
         ignore_whitespace,
     });
     let mut read = slot.read.lock().unwrap();
-    if read.as_ref().is_none_or(|r| r.stamp != stamp) {
+    if read.as_ref().is_none_or(|r| !r.ended && r.stamp != stamp) {
         let (catalog, at) = checkout(shared, worktree, deadline)?;
         let dir = catalog.worktrees[at].path.clone();
         let steps = shared.steps.count(&dir);
         let find = || ends(shared, tools, (&catalog, at), scope, deadline, steps);
-        let diff = settled(find, |found| {
+        let (diff, ended) = settled(find, |found| {
             let (from, to) = found.map_err(internal)?;
+            let ended = matches!(to, End::Tree(_));
             changes::scope_diff(
                 tools,
                 &dir,
@@ -344,18 +432,24 @@ fn cached_patch(
                 whitespace(ignore_whitespace),
                 deadline,
             )
+            .map(|diff| (diff, ended))
             .map_err(internal)
         })?;
         slot.keep(
             &mut read,
             Read {
                 stamp,
+                ended,
                 diff,
                 cut: HashMap::new(),
             },
         );
     }
     let read = read.as_mut().expect("read above");
+    // Only the scope was to be read.
+    let Some((path, old_path)) = file else {
+        return Ok(None);
+    };
     let file = (path.to_owned(), old_path.map(str::to_owned));
     if let Some(patch) = read.cut.get(&file) {
         return Ok(Some(patch.clone()));

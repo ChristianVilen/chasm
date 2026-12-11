@@ -1829,6 +1829,291 @@ fn timing_of_a_file_patch_per_scope() {
     }
 }
 
+/// A turn another began after keeps the files and patches it had, however
+/// the files change later and however often it is asked, while the latest
+/// turn, whose end is the files now, follows them.
+#[test]
+fn an_ended_turn_keeps_its_diff_and_the_running_one_follows_the_files() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before\n").unwrap();
+    fs::write(cwd.join("a.txt"), "a\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-q", "-m", "base"]);
+    let script = rewind_turns(SID, &["first", "second", "third"], 1, &file, "");
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    for (n, text) in [(1, "first"), (2, "second"), (3, "third")] {
+        assert_eq!(app.act(send(session, text, SendMode::Queue)), done(None));
+        wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+        // What the turn left, which the next one's checkpoint finds.
+        fs::write(cwd.join("a.txt"), format!("a after {n}\n")).unwrap();
+    }
+    let mut project = None;
+    wait_until("the project to register", || {
+        project = live
+            .env
+            .db()
+            .query_row("SELECT project_id FROM projects", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        project.is_some()
+    });
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project.unwrap()),
+        path: cwd.to_str().unwrap().to_owned(),
+    };
+    let list = |app: &mut App, scope: chasm_protocol::ChangeScope| {
+        let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+            worktree: worktree.clone(),
+            scope,
+            turns_of: Some(session),
+            ignore_whitespace: false,
+        }) else {
+            panic!("no changes");
+        };
+        changes
+    };
+    let patch_a = |app: &mut App, scope: chasm_protocol::ChangeScope| -> Vec<String> {
+        let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
+            worktree: worktree.clone(),
+            scope,
+            path: "a.txt".into(),
+            old_path: None,
+            ignore_whitespace: false,
+        }) else {
+            panic!("no patch");
+        };
+        match patch {
+            chasm_protocol::FilePatch::Hunks { hunks, .. } => {
+                hunks.into_iter().flat_map(|h| h.lines).collect()
+            }
+            other => vec![format!("{other:?}")],
+        }
+    };
+    let turns = list(&mut app, chasm_protocol::ChangeScope::Uncommitted {}).turns;
+    let turn = |n: usize| chasm_protocol::ChangeScope::Turn {
+        session,
+        prompt: turns[n].prompt,
+    };
+    // Latest first: 0 is the third turn, 2 the first.
+    let (latest, first) = (turn(0), turn(2));
+    assert_eq!(patch_a(&mut app, first.clone()), ["-a", "+a after 1"]);
+    assert_eq!(patch_a(&mut app, turn(1)), ["-a after 1", "+a after 2"]);
+    // The latest turn goes on to the files now.
+    wait_until("the latest turn to show its edit", || {
+        patch_a(&mut app, latest.clone()) == ["-a after 2", "+a after 3"]
+    });
+    fs::write(cwd.join("a.txt"), "a changed again\n").unwrap();
+    fs::write(cwd.join("b.txt"), "b\n").unwrap();
+    wait_until("the latest turn to follow the files", || {
+        patch_a(&mut app, latest.clone()) == ["-a after 2", "+a changed again"]
+    });
+    let files: Vec<_> = list(&mut app, latest.clone())
+        .files
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    assert!(files.contains(&"b.txt".to_owned()), "{files:?}");
+    // The turns before it are as they were, listed and patched, though
+    // the files they ran from changed since.
+    for _ in 0..2 {
+        assert_eq!(patch_a(&mut app, first.clone()), ["-a", "+a after 1"]);
+        assert_eq!(patch_a(&mut app, turn(1)), ["-a after 1", "+a after 2"]);
+        let listed: Vec<_> = list(&mut app, first.clone())
+            .files
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(listed, ["a.txt", "notes.txt"]);
+        let listed = list(&mut app, turn(1));
+        assert!(!listed.live);
+        assert!(!listed.files.iter().any(|f| f.path == "b.txt"));
+    }
+}
+
+/// Time to switch between turns, each of which changed several files, one
+/// of them large: the list of a turn's files, then every file's patch, going
+/// from the latest turn back to the first and forward again. Printed, not
+/// asserted. Run with `scripts/nextest --target-dir target/test -p chasm-daemon
+/// --test daemon --run-ignored ignored-only -E 'test(timing_of_switching)'
+/// --no-capture`.
+#[test]
+#[ignore = "timing, not a check"]
+fn timing_of_switching_turns() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("proj");
+    fs::create_dir(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    git(&cwd, &["init", "-q"]);
+    for i in 0..1500 {
+        let dir = cwd.join(format!("src/d{}", i % 40));
+        fs::create_dir_all(&dir).unwrap();
+        let body: String = (0..40).map(|l| format!("line {l} of {i}\n")).collect();
+        fs::write(dir.join(format!("f{i}.rs")), body).unwrap();
+    }
+    let file = cwd.join("notes.txt");
+    fs::write(&file, "before\n").unwrap();
+    git(&cwd, &["add", "-A"]);
+    git(&cwd, &["commit", "-q", "-m", "base"]);
+    let turns = 10;
+    let prompts: Vec<String> = (1..=turns).map(|n| format!("turn {n}")).collect();
+    let refs: Vec<&str> = prompts.iter().map(String::as_str).collect();
+    // A long conversation: each turn says a lot before it ends.
+    let bulk: usize = std::env::var("BULK")
+        .ok()
+        .and_then(|b| b.parse().ok())
+        .unwrap_or(300);
+    let filler = "word ".repeat(300);
+    let script: String = rewind_turns(SID, &refs, 1, &file, "")
+        .lines()
+        .flat_map(|line| {
+            let mut out = Vec::new();
+            if line.starts_with(r#"{"type":"assistant""#) && line.contains("did turn") {
+                let n = line
+                    .split("msg_")
+                    .nth(1)
+                    .unwrap_or("0")
+                    .split('\"')
+                    .next()
+                    .unwrap();
+                for j in 0..bulk {
+                    out.push(assistant(&format!("bulk_{n}_{j}"), &filler));
+                }
+            }
+            out.push(line.to_owned());
+            out
+        })
+        .map(|l| l + "\n")
+        .collect();
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: chasm_model::Harness::Claude,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let id = session.to_string();
+    for n in 1..=turns {
+        assert_eq!(
+            app.act(send(session, &format!("turn {n}"), SendMode::Queue)),
+            done(None)
+        );
+        wait_until("the turn to end", || {
+            let state = live.live_state(&id);
+            state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == n)
+        });
+        // What the turn left, as the next one's checkpoint finds it.
+        for k in 0..6 {
+            let lines = if k == 0 { 400 } else { 20 };
+            let body: String = (0..lines)
+                .map(|l| format!("turn {n} file {k} line {l}\n"))
+                .collect();
+            fs::write(cwd.join(format!("src/d{k}/f{k}.rs")), body).unwrap();
+        }
+    }
+    let mut project = None;
+    wait_until("the project to register", || {
+        project = live
+            .env
+            .db()
+            .query_row("SELECT project_id FROM projects", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok();
+        project.is_some()
+    });
+    let worktree = chasm_protocol::WorktreeRef {
+        project: chasm_protocol::ProjectId(project.unwrap()),
+        path: cwd.to_str().unwrap().to_owned(),
+    };
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worktree.clone(),
+        scope: chasm_protocol::ChangeScope::Uncommitted {},
+        turns_of: Some(session),
+        ignore_whitespace: false,
+    }) else {
+        panic!("no changes");
+    };
+    // Latest first.
+    let prompts: Vec<_> = changes.turns.iter().map(|t| t.prompt).collect();
+    let order: Vec<usize> = (1..prompts.len()).rev().chain(0..prompts.len()).collect();
+    for (visit, &at) in order.iter().enumerate() {
+        let scope = chasm_protocol::ChangeScope::Turn {
+            session,
+            prompt: prompts[at],
+        };
+        let start = std::time::Instant::now();
+        let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+            worktree: worktree.clone(),
+            scope: scope.clone(),
+            turns_of: Some(session),
+            ignore_whitespace: false,
+        }) else {
+            panic!("no changes");
+        };
+        let list = start.elapsed();
+        let start = std::time::Instant::now();
+        let mut first = None;
+        for f in &changes.files {
+            let one = std::time::Instant::now();
+            let patch = app.fetch(FetchReq::ChangedFile {
+                worktree: worktree.clone(),
+                scope: scope.clone(),
+                path: f.path.clone(),
+                old_path: f.old_path.clone(),
+                ignore_whitespace: false,
+            });
+            assert!(patch.is_ok(), "{patch:?}");
+            first.get_or_insert(one.elapsed());
+        }
+        println!(
+            "{} turn {}: list {list:?} ({} files), patches first {:?} all {:?}",
+            if visit < prompts.len() - 1 {
+                "cold"
+            } else {
+                "again"
+            },
+            prompts.len() - at,
+            changes.files.len(),
+            first.unwrap_or_default(),
+            start.elapsed()
+        );
+    }
+}
+
 /// A steer sent while the agent is idle starts a turn, so the session can
 /// be rewound to before it like any queued prompt.
 #[test]

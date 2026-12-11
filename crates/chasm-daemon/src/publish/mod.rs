@@ -1023,6 +1023,7 @@ fn handle(
                     return;
                 }
                 let body = crate::changes::fetch(&job_shared, &what, deadline);
+                crate::changes::warm_neighbours(&job_shared, &what, &body);
                 conn.push_global(ServerMsg::FetchResult { req, body });
             }));
         }
