@@ -24,7 +24,7 @@ use chasm_protocol::layout::{
     LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
 };
 use chasm_protocol::{
-    ActResult, Action, Created, Rejection, Row, TerminalRow, Topic, TopicSnapshot, WorktreeRef,
+    ActResult, Action, Created, Key, Rejection, Row, TerminalRow, Topic, TopicSnapshot, WorktreeRef,
 };
 
 use crate::act;
@@ -353,14 +353,15 @@ fn wait_ended(
 ) -> Result<Ended> {
     use chasm_protocol::TerminalLifecycle as L;
     let index = chasmd.follow(Topic::Index {});
+    let key = Key::Terminal { id: terminal };
     let mut seen = false;
     loop {
         if let Some(View::Index(rows)) = chasmd.view(index) {
-            let row = rows.values().find_map(|r| match r {
-                Row::Terminal(t) if t.id == terminal => Some(t),
+            let lifecycle = match rows.get(&key) {
+                Some(Row::Terminal(t)) => Some(&t.lifecycle),
                 _ => None,
-            });
-            match row.map(|t| &t.lifecycle) {
+            };
+            match lifecycle {
                 Some(L::Exited { .. }) => return Ok(Ended::Exited),
                 Some(L::Failed { message }) => return Ok(Ended::Failed(message.clone())),
                 Some(_) => seen = true,
