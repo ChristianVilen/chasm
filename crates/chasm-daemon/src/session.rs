@@ -60,7 +60,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -97,6 +97,8 @@ use crate::spool::Follower;
 
 /// How long an actor with no running run waits for work before exiting.
 const IDLE: Duration = Duration::from_secs(30);
+/// Actors that may hold connections at once ([`Leases`]).
+const LEASES: usize = 8;
 /// Lines decoded between checkpoints while catching up from disk.
 const CATCH_UP_LINES: usize = 1000;
 /// How long a line's `out.idx` record may lag the line in `out.bin`: the
@@ -205,11 +207,12 @@ pub struct Engine {
     /// The guide bundles of the channel's data directory.
     plugins: crate::plugin::Plugins,
     source: Arc<RunSource>,
-    cache_path: PathBuf,
     writer: cache::Writer,
     /// For [`Engine::resume`] and [`Engine::ended`].
     cache: Mutex<Connection>,
     db: Mutex<Connection>,
+    /// What actors read the cache and chasm.sqlite with.
+    leases: Leases,
     actors: Mutex<HashMap<String, Mailbox>>,
     close_evidence: Mutex<HashMap<String, CloseEvidence>>,
     /// The cache's, for item revisions and page cursors.
@@ -243,10 +246,58 @@ fn projected(key: &RunKey) -> Option<(SessionId, RunSeq)> {
     Some((key.0.parse().ok()?, parse_run(&key.1)?))
 }
 
-fn open_db(paths: &ChannelPaths) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(paths.data_dir.join(crate::db::DB_FILE))?;
+fn open_db(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     Ok(conn)
+}
+
+/// The connections actors read chasm.sqlite and the cache with, lent to at
+/// most [`LEASES`] actors at once. SQLite keeps the descriptors of closed
+/// connections open while others hold the file in WAL mode, so chasmd holds
+/// as many as were ever open together: leases keep that bound, however many
+/// sessions have actors.
+struct Leases {
+    db_path: PathBuf,
+    cache_path: PathBuf,
+    state: Mutex<LeaseState>,
+    returned: Condvar,
+}
+
+#[derive(Default)]
+struct LeaseState {
+    lent: usize,
+    /// Connections returned with their leases, opened as first needed.
+    idle: Vec<(Option<Connection>, Option<Connection>)>,
+}
+
+impl Leases {
+    fn new(db_path: PathBuf, cache_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            cache_path,
+            state: Mutex::default(),
+            returned: Condvar::new(),
+        }
+    }
+
+    /// A lease's connections to chasm.sqlite and the cache, waiting while
+    /// [`LEASES`] are lent.
+    fn take(&self) -> (Option<Connection>, Option<Connection>) {
+        let mut state = self.state.lock().unwrap();
+        while state.lent >= LEASES {
+            state = self.returned.wait(state).unwrap();
+        }
+        state.lent += 1;
+        state.idle.pop().unwrap_or_default()
+    }
+
+    fn give(&self, db: Option<Connection>, cache: Option<Connection>) {
+        let mut state = self.state.lock().unwrap();
+        state.lent -= 1;
+        state.idle.push((db, cache));
+        self.returned.notify_one();
+    }
 }
 
 impl Engine {
@@ -264,13 +315,14 @@ impl Engine {
             .map_err(|e| format!("cannot open {}: {e}", cache::CACHE_FILE))?;
         let projection_epoch = cache::epoch(&conn).map_err(|e| e.to_string())?;
         let reader = cache::open_reader(&cache_path).map_err(|e| e.to_string())?;
-        let db = open_db(&paths).map_err(|e| e.to_string())?;
+        let db_path = paths.data_dir.join(crate::db::DB_FILE);
+        let db = open_db(&db_path).map_err(|e| e.to_string())?;
         Ok(Arc::new_cyclic(|this| Self {
             this: this.clone(),
             plugins: crate::plugin::Plugins::new(paths.data_dir.clone()),
             paths,
             source,
-            cache_path,
+            leases: Leases::new(db_path, cache_path),
             writer: cache::Writer::spawn(conn),
             cache: Mutex::new(reader),
             db: Mutex::new(db),
@@ -739,6 +791,9 @@ struct Actor {
     uncommitted: usize,
     /// The state changed since the last commit.
     dirty: bool,
+    /// The lease's connections, while the actor holds one: from when it
+    /// first reads until it waits for work.
+    leased: bool,
     db: Option<Connection>,
     cache: Option<Connection>,
     publish: SessionPub,
@@ -766,6 +821,12 @@ struct Actor {
     reported: Option<(Option<chasm_model::TurnId>, Vec<chasm_model::RequestId>)>,
 }
 
+impl Drop for Actor {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl Actor {
     fn new(engine: Arc<Engine>, id: SessionId, session: String, backlog: Arc<Backlog>) -> Self {
         let publish = SessionPub::new(id, engine.projection_epoch);
@@ -779,6 +840,7 @@ impl Actor {
             in_flight: VecDeque::new(),
             uncommitted: 0,
             dirty: false,
+            leased: false,
             db: None,
             cache: None,
             publish,
@@ -812,7 +874,10 @@ impl Actor {
             });
             let received = match next.take() {
                 Some(msg) => Ok(msg),
-                None => rx.recv_timeout(timeout),
+                None => {
+                    self.release();
+                    rx.recv_timeout(timeout)
+                }
             };
             let msg = match received {
                 Ok(msg) => Some(msg),
@@ -911,11 +976,16 @@ impl Actor {
         self.observer.is_some() && (self.decoding() || self.settling())
     }
 
-    /// The publisher, and the items it publishes from. Only once loaded.
-    fn split(&mut self) -> (&mut SessionPub, Items<'_>) {
+    /// The publisher, and the items it publishes from. Only once loaded;
+    /// `None`, said why, if the cache can't be read.
+    fn split(&mut self) -> Option<(&mut SessionPub, Items<'_>)> {
+        if let Err(e) = self.cache() {
+            eprintln!("chasmd: session {}: {e}", self.session);
+            return None;
+        }
         let projector = self.projector.as_ref().expect("loaded");
         let items = Items {
-            cache: self.cache.as_ref().expect("loaded"),
+            cache: self.cache.as_ref().expect("borrowed"),
             session: &self.session,
             newer: self
                 .in_flight
@@ -925,7 +995,7 @@ impl Actor {
                 .chain(projector.open_items())
                 .collect(),
         };
-        (&mut self.publish, items)
+        Some((&mut self.publish, items))
     }
 
     fn record_close_evidence(&self, live: &LiveState) {
@@ -1018,7 +1088,9 @@ impl Actor {
         if !recent && live.open_requests.is_empty() {
             return;
         }
-        let (_, items) = self.split();
+        let Some((_, items)) = self.split() else {
+            return;
+        };
         let items = match items.latest(&ScopeId::Main {}, crate::report::ITEMS) {
             Ok(items) => items,
             Err(e) => {
@@ -1102,15 +1174,20 @@ impl Actor {
                 }
                 let live = self.live().into_owned();
                 let db = self.db.take().expect("opened");
-                let (publish, items) = self.split();
-                publish.subscribe(conn, sub, topic, &items, &live, &db);
+                match self.split() {
+                    Some((publish, items)) => {
+                        publish.subscribe(conn, sub, topic, &items, &live, &db)
+                    }
+                    None => conn.close(),
+                }
                 self.db = Some(db);
             }
             Msg::Unsubscribe { conn, sub } => self.publish.unsubscribe(conn, sub),
             Msg::Closed(conn) => self.publish.closed(conn),
             Msg::LoadOlder { conn, sub, cursor } => {
-                if self.projector.is_some() {
-                    let (publish, items) = self.split();
+                if self.projector.is_some()
+                    && let Some((publish, items)) = self.split()
+                {
                     publish.load_older(conn, sub, cursor, &items);
                 }
             }
@@ -1133,7 +1210,15 @@ impl Actor {
                     self.live().into_owned()
                 });
                 let driver = self.projector().driver();
-                let (publish, items) = self.split();
+                let Some((publish, items)) = self.split() else {
+                    conn.push_global(chasm_protocol::ServerMsg::FetchResult {
+                        req,
+                        body: Err(chasm_protocol::FetchError::Internal {
+                            message: "cannot read the cache".to_owned(),
+                        }),
+                    });
+                    return;
+                };
                 let spool = Spool {
                     source: &source,
                     driver,
@@ -1273,11 +1358,42 @@ impl Actor {
             .ok()
     }
 
+    /// Takes a lease ([`Leases`]) unless the actor holds one.
+    fn lease(&mut self) {
+        if !self.leased {
+            (self.db, self.cache) = self.engine.leases.take();
+            self.leased = true;
+        }
+    }
+
+    /// The lease's connection to chasm.sqlite, held until [`Self::release`].
     fn db(&mut self) -> Result<&Connection, String> {
+        self.lease();
         if self.db.is_none() {
-            self.db = Some(open_db(&self.engine.paths).map_err(|e| e.to_string())?);
+            let path = &self.engine.leases.db_path;
+            self.db =
+                Some(open_db(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?);
         }
         Ok(self.db.as_ref().unwrap())
+    }
+
+    /// The lease's connection to the cache, held until [`Self::release`].
+    fn cache(&mut self) -> Result<&Connection, String> {
+        self.lease();
+        if self.cache.is_none() {
+            let path = &self.engine.leases.cache_path;
+            let conn = cache::open_reader(path)
+                .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+            self.cache = Some(conn);
+        }
+        Ok(self.cache.as_ref().unwrap())
+    }
+
+    /// Gives the lease back, as before waiting for work.
+    fn release(&mut self) {
+        if std::mem::take(&mut self.leased) {
+            self.engine.leases.give(self.db.take(), self.cache.take());
+        }
     }
 
     /// Restores the checkpoint, or starts from nothing, and rebuilds the
@@ -1288,9 +1404,11 @@ impl Actor {
         }
         // A commit of an actor of the session that exited may be queued.
         self.engine.writer.flush();
-        let cache = cache::open_reader(&self.engine.cache_path).map_err(|e| e.to_string())?;
-        let checkpoint = cache::checkpoint(&cache, &self.session).map_err(|e| e.to_string())?;
-        self.cache = Some(cache);
+        let checkpoint = {
+            self.cache()?;
+            cache::checkpoint(self.cache.as_ref().unwrap(), &self.session)
+                .map_err(|e| e.to_string())?
+        };
         let session = self.session.clone();
         let driver = crate::harness::session_driver(self.db()?, &session)?;
         let cuts = crate::rewind::Cuts::load(self.db()?, &session)?;
@@ -1416,8 +1534,9 @@ impl Actor {
         self.commit();
         match &self.projector {
             Some(_) => {
-                let (publish, items) = self.split();
-                publish.reprojected(&items);
+                if let Some((publish, items)) = self.split() {
+                    publish.reprojected(&items);
+                }
             }
             None => self.publish.close_timelines(),
         }
@@ -1918,12 +2037,13 @@ impl Actor {
                 }
             }
         }
-        if !changes.is_empty() && self.cache.is_some() {
+        if !changes.is_empty() && self.projector.is_some() {
             // Gathering the items not committed yet costs a walk of them
             // all, a line's worth of work each line during a rebuild.
             if self.publish.follows_timeline() {
-                let (publish, items) = self.split();
-                publish.changes(changes, &items);
+                if let Some((publish, items)) = self.split() {
+                    publish.changes(changes, &items);
+                }
             } else {
                 self.publish.unfollowed(changes);
             }
@@ -1995,7 +2115,8 @@ impl Actor {
     ) -> Result<Vec<(ItemSeq, Item)>, String> {
         self.catch_up()?;
         self.commit();
-        let cache = self.cache.as_ref().expect("loaded");
+        self.cache()?;
+        let cache = self.cache.as_ref().unwrap();
         let mut items: BTreeMap<ItemSeq, Item> = cache::items(cache, &self.session, after, limit)?
             .into_iter()
             .collect();
@@ -2349,7 +2470,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let engine = engine(home.path());
         let committed = |engine: &Engine| {
-            let reader = cache::open_reader(&engine.cache_path).unwrap();
+            let reader = cache::open_reader(&engine.leases.cache_path).unwrap();
             cache::checkpoint(&reader, SESSION).unwrap().is_some()
         };
         let commit = |engine: &Engine| {
@@ -2372,7 +2493,7 @@ mod tests {
             .recv()
             .unwrap()
             .unwrap();
-        let reader = cache::open_reader(&engine.cache_path).unwrap();
+        let reader = cache::open_reader(&engine.leases.cache_path).unwrap();
         assert!(cache::checkpoint(&reader, other).unwrap().is_some());
     }
 

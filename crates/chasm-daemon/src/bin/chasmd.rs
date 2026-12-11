@@ -36,6 +36,7 @@ fn main() -> ExitCode {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         set
     };
+    chasm_core::fds::raise_limit_logged("chasmd");
     let paths = match ChannelPaths::current() {
         Ok(paths) => paths,
         Err(e) => {

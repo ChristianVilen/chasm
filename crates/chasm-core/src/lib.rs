@@ -8,6 +8,7 @@ pub mod channel;
 pub mod clock;
 pub mod crash;
 pub mod daemon;
+pub mod fds;
 pub mod fuzzy;
 pub mod new_project;
 pub mod skill;

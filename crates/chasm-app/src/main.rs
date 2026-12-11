@@ -84,6 +84,7 @@ fn main() -> Result<()> {
 }
 
 fn run_shell() -> Result<()> {
+    chasm_core::fds::raise_limit_logged("chasm-app");
     let paths = ChannelPaths::current()?;
     paths.ensure_runtime_dir()?;
     // The window menu and Mission Control show the title; any channel but
