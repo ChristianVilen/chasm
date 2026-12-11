@@ -28,12 +28,6 @@ pub fn mark(harness: Harness, slot: gpui::Rems, tone: Rgba, opacity: f32) -> Any
     draw_mark(harness, slot, tone, opacity, false)
 }
 
-/// The harness's mark in `tone` alone, at `opacity`: Claude's drawn in it,
-/// Antigravity's in greys.
-pub fn plain_mark(harness: Harness, slot: gpui::Rems, tone: Rgba, opacity: f32) -> AnyElement {
-    draw_mark(harness, slot, style::alpha(tone, opacity), opacity, true)
-}
-
 fn draw_mark(
     harness: Harness,
     slot: gpui::Rems,

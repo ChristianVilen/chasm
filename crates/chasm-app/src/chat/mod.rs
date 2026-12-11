@@ -123,6 +123,8 @@ pub struct ChatView {
     restored: usize,
     /// The model menu is open.
     model_menu: bool,
+    /// The menu of the agents a blank session can start is open.
+    agent_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
     /// The room a popover has in the window, as of the last frame.
@@ -446,6 +448,7 @@ impl ChatView {
             follow_up_caret: None,
             restored: 0,
             model_menu: false,
+            agent_menu: false,
             heartbeat_menu: false,
             room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,

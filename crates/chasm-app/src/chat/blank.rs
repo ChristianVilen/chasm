@@ -4,15 +4,14 @@
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
 use chasm_protocol::{Action, Availability};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use chasm_ui::tip::Beside as _;
-use gpui::{AnyElement, App, Context, Div, SharedString, div, prelude::*};
+use gpui::{AnyElement, App, Context, Div, SharedString, anchored, deferred, div, prelude::*, px};
 
 use super::ChatView;
 use super::facts::{Facts, Place};
 use super::ui::{Cap, kbd, text_button};
-use crate::harness::{
-    CHOICES, FALLBACKS, mark, next_choice, pick, plain_mark, setup_steps, unavailable,
-};
+use crate::harness::{CHOICES, FALLBACKS, mark, next_choice, pick, setup_steps, unavailable};
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -81,7 +80,6 @@ impl ChatView {
     pub(super) fn launch_rows(&self, can_act: bool, cx: &Context<Self>) -> Option<Div> {
         let facts = self.blank_facts(cx)?;
         let can_act = can_act && self.mode == super::Mode::Active;
-        let inert = self.mode == super::Mode::ReadOnly;
         let own_unavailable = facts.unavailable().is_some();
         // The agents that can run, and its own even if it can't.
         let shown: Vec<_> = CHOICES
@@ -89,45 +87,95 @@ impl ChatView {
             .filter(|h| *h == facts.harness || facts.availability(*h).ready())
             .collect();
         let agent = if shown.len() > 1 {
-            let segments = shown.into_iter().map(|h| {
-                let chosen = h == facts.harness;
-                let tip = SharedString::from(match default_why(facts, h) {
-                    Some(why) => format!("{} · {why}", h.display_name()),
-                    None => h.display_name().to_owned(),
+            let chip = div()
+                .id("blank-harness")
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(style::space::S6)
+                .h(style::height::H26)
+                .px(style::space::S8)
+                .rounded(style::radius::R5)
+                .bg(style::sel())
+                .text_color(style::text())
+                .child(mark(facts.harness, style::icon::I14, style::text(), 1.))
+                .child(facts.harness.display_name())
+                .child(
+                    icon(Icon::ChevronDown, style::icon::I10)
+                        .flex_none()
+                        .text_color(style::faint()),
+                )
+                .when(own_unavailable, |d| d.opacity(0.4))
+                .when(can_act, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .on_menu_click(
+                            (cx.entity_id(), "agent-menu"),
+                            cx.listener(|this, _, _, cx| {
+                                this.agent_menu = !this.agent_menu;
+                                cx.notify();
+                            }),
+                        )
                 });
-                div()
-                    .id(SharedString::from(format!("blank-harness-{}", h.as_str())))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S6)
-                    .h_full()
-                    .px(style::space::S8)
-                    .rounded(style::radius::R5)
-                    .when(!inert, |d| {
-                        d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+            let menu = (can_act && self.agent_menu).then(|| {
+                let items: Vec<_> = shown
+                    .iter()
+                    .map(|&h| {
+                        let ready = facts.availability(h).ready();
+                        MenuItem {
+                            label: h.display_name().into(),
+                            checked: h == facts.harness,
+                            enabled: ready,
+                            action: Some(h.as_str().to_owned()),
+                            detail: None,
+                            heading: false,
+                            icon: None,
+                            icon_color: None,
+                            subtitle: default_why(facts, h).map(Into::into),
+                            danger: false,
+                        }
                     })
-                    .map(|d| match chosen {
-                        true => d.bg(style::sel()).text_color(style::text()).child(mark(
-                            h,
-                            style::icon::I14,
-                            style::text(),
-                            1.,
-                        )),
-                        false => d.text_color(style::muted()).child(plain_mark(
-                            h,
-                            style::icon::I14,
-                            style::muted(),
-                            0.7,
-                        )),
-                    })
-                    .child(h.display_name())
-                    .when(chosen && own_unavailable, |d| d.opacity(0.4))
-                    .when(can_act && !chosen, |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.bg(style::hover()).text_color(style::text()))
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_harness(h, cx)))
-                    })
+                    .collect();
+                let this = cx.entity().downgrade();
+                let dismiss = this.clone();
+                let owner = cx.entity_id();
+                deferred(
+                    anchored()
+                        .anchor(gpui::Anchor::TopLeft)
+                        .offset(gpui::point(
+                            px(0.),
+                            style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                        ))
+                        .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                        .child(
+                            div().id("agent-menu").child(
+                                menu_panel(
+                                    &chasm_ui::theme::Palette::dark(),
+                                    &items,
+                                    move |name: String, _, cx| {
+                                        if let Some(h) = Harness::parse(&name) {
+                                            this.update(cx, |this, cx| {
+                                                this.agent_menu = false;
+                                                this.set_harness(h, cx);
+                                            })
+                                            .ok();
+                                        }
+                                    },
+                                    move |_, cx| {
+                                        dismiss
+                                            .update(cx, |this, cx| {
+                                                this.agent_menu = false;
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                    },
+                                )
+                                .owner((owner, "agent-menu"))
+                                .described(96.),
+                            ),
+                        ),
+                )
+                .with_priority(1)
             });
             div()
                 .flex_none()
@@ -136,10 +184,9 @@ impl ChatView {
                 .gap(style::space::S8)
                 .child(
                     div()
-                        .flex()
-                        .h(style::height::H26)
-                        .gap(style::r(2.))
-                        .children(segments),
+                        .relative()
+                        .child(chip)
+                        .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m))),
                 )
                 .child(kbd("⇧⇥", Cap::Outline))
         } else {
