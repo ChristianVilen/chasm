@@ -7,8 +7,8 @@ use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
     AlwaysOffer, CanonicalEvent, Delta, Harness, Item, ItemBody, ItemId, ItemKind, ItemStatus,
     Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, Request, RequestId, ResetCause,
-    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, SpoolFile,
-    SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
+    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine,
+    TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
     UsageSnapshot,
 };
 use serde_json::Value;
@@ -130,8 +130,7 @@ enum Asked {
 
 /// One line being decoded: where it is and when it was read.
 struct At<'a> {
-    offset: u64,
-    bytes: &'a [u8],
+    line: StdoutLine<'a>,
     ms: i64,
 }
 
@@ -229,13 +228,11 @@ impl Mapper {
     /// reducer takes as an update.
     pub fn line(&mut self, offset: u64, line: &[u8], at_ms: i64) -> Vec<CanonicalEvent> {
         let at = At {
-            offset,
-            bytes: line,
+            line: StdoutLine::new(offset, line),
             ms: at_ms,
         };
         let mut out = Vec::new();
-        let text = line.strip_suffix(b"\n").unwrap_or(line);
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = at.line.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return out;
         }
@@ -244,7 +241,7 @@ impl Mapper {
                 self.run.ensure(frame["session_id"].as_str(), &mut out);
                 if !self.frame(&frame, &at, &mut out) {
                     out.push(CanonicalEvent::Raw {
-                        at: self.pos(&at),
+                        at: at.line.position(self.run.seq),
                         json: raw_json(text),
                     });
                 }
@@ -254,7 +251,7 @@ impl Mapper {
             Err(_) => {
                 self.run.ensure(None, &mut out);
                 out.push(CanonicalEvent::Raw {
-                    at: self.pos(&at),
+                    at: at.line.position(self.run.seq),
                     json: raw_json_or_text(text),
                 });
             }
@@ -954,8 +951,8 @@ impl Mapper {
         let subtype = request["subtype"].as_str().unwrap_or_default();
         let Some(provider) = frame["request_id"].as_str() else {
             out.push(CanonicalEvent::Raw {
-                at: self.pos(at),
-                json: raw_json(at.bytes),
+                at: at.line.position(self.run.seq),
+                json: raw_json(at.line.bytes()),
             });
             return;
         };
@@ -986,7 +983,7 @@ impl Mapper {
                 Asked::Unsupported,
                 Request::Unsupported {
                     subtype: subtype.to_owned(),
-                    raw: raw_json(at.bytes),
+                    raw: raw_json(at.line.bytes()),
                 },
             ),
         };
@@ -1136,7 +1133,7 @@ impl Mapper {
             result.outcome = ToolOutcome::Interrupted;
         }
         if cut {
-            result.full = Some(self.pos(at));
+            result.full = Some(at.line.position(self.run.seq));
         }
         if result.outcome == ToolOutcome::Success {
             result.patch = tools::patch(applied);
@@ -1384,15 +1381,6 @@ impl Mapper {
         RequestId {
             run: self.run.seq,
             provider: provider.to_owned(),
-        }
-    }
-
-    fn pos(&self, at: &At) -> SpoolPos {
-        SpoolPos {
-            run: self.run.seq,
-            file: SpoolFile::Out,
-            offset: at.offset,
-            len: at.bytes.len() as u64,
         }
     }
 }

@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use chasm_model::{
     AgentCommand, AlwaysOffer, ApprovalOptions, AtKind, CanonicalEvent, CommandKind, Delta,
     Handshake, Item, ItemBody, ItemId, ItemKind, ItemStatus, Request, RequestId, Resolution,
-    RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, SpoolFile, SpoolPos, Todo,
-    TodoOp, TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, Todo, TodoOp,
+    TodoStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -118,8 +118,7 @@ enum Ask {
 
 /// One line being decoded: where it is and when it was read.
 struct At<'a> {
-    offset: u64,
-    bytes: &'a [u8],
+    line: StdoutLine<'a>,
     ms: i64,
 }
 
@@ -133,8 +132,7 @@ impl<D: Dialect> RunMapper for AcpMapper<D> {
                 at_ms,
             } => {
                 let at = At {
-                    offset,
-                    bytes: line,
+                    line: StdoutLine::new(offset, line),
                     ms: at_ms,
                 };
                 self.out(&at, &mut out);
@@ -189,8 +187,7 @@ impl<D: Dialect> AcpMapper<D> {
 
     /// A line of the agent's stdout.
     fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
-        let text = at.bytes.strip_suffix(b"\n").unwrap_or(at.bytes);
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = at.line.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
@@ -225,7 +222,7 @@ impl<D: Dialect> AcpMapper<D> {
         if !known {
             let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
-                at: self.pos(at),
+                at: at.line.position(self.run.seq),
                 json,
             });
         }
@@ -608,7 +605,7 @@ impl<D: Dialect> AcpMapper<D> {
                 Ask::Unsupported,
                 Request::Unsupported {
                     subtype: method.to_owned(),
-                    raw: raw_json(at.bytes),
+                    raw: raw_json(at.line.bytes()),
                 },
             ),
         };
@@ -737,7 +734,7 @@ impl<D: Dialect> AcpMapper<D> {
             } else {
                 (ItemKind::AssistantText {}, AtKind::Text)
             };
-            let id = ItemId::at(at_kind, &self.pos(at));
+            let id = ItemId::at(at_kind, &at.line.position(self.run.seq));
             out.push(CanonicalEvent::ItemStarted {
                 id: id.clone(),
                 kind,
@@ -849,7 +846,7 @@ impl<D: Dialect> AcpMapper<D> {
             result: ToolResult {
                 outcome,
                 preview: preview.to_owned(),
-                full: (cut && readable).then(|| self.pos(at)),
+                full: (cut && readable).then(|| at.line.position(self.run.seq)),
                 patch: Vec::new(),
                 exit_code: None,
             },
@@ -998,15 +995,6 @@ impl<D: Dialect> AcpMapper<D> {
         RequestId {
             run: self.run.seq,
             provider: id.provider(),
-        }
-    }
-
-    fn pos(&self, at: &At) -> SpoolPos {
-        SpoolPos {
-            run: self.run.seq,
-            file: SpoolFile::Out,
-            offset: at.offset,
-            len: at.bytes.len() as u64,
         }
     }
 }

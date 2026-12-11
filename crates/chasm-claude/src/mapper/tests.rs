@@ -1,7 +1,8 @@
 use serde_json::json;
 
 use chasm_model::{
-    AgentCommand, CommandKind, CommandSource, Hunk, Todo, TodoOp, TodoStatus, ToolKind,
+    AgentCommand, CommandKind, CommandSource, Hunk, SpoolFile, SpoolPos, Todo, TodoOp, TodoStatus,
+    ToolKind,
 };
 
 use super::*;

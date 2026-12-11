@@ -7,7 +7,7 @@ use chasm_model::{
     AgentCommand, AtKind, CanonicalEvent, CommandKind, CommandSource, Delta, Handshake, Item,
     ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, Question, QuestionOption, Request,
     RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId,
-    SpoolFile, SpoolPos, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    StdoutLine, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -102,8 +102,7 @@ struct Tool {
 
 /// One line being decoded: where it is and when it was read.
 struct At<'a> {
-    offset: u64,
-    bytes: &'a [u8],
+    line: StdoutLine<'a>,
     ms: i64,
 }
 
@@ -117,8 +116,7 @@ impl RunMapper for PiMapper {
                 at_ms,
             } => {
                 let at = At {
-                    offset,
-                    bytes: line,
+                    line: StdoutLine::new(offset, line),
                     ms: at_ms,
                 };
                 self.out(&at, &mut out);
@@ -174,8 +172,7 @@ impl PiMapper {
 
     /// A line of Pi's stdout.
     fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
-        let text = at.bytes.strip_suffix(b"\n").unwrap_or(at.bytes);
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = at.line.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
@@ -189,7 +186,7 @@ impl PiMapper {
         if !known {
             let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
-                at: self.pos(at),
+                at: at.line.position(self.run.seq),
                 json,
             });
         }
@@ -569,7 +566,7 @@ impl PiMapper {
     /// The item of streaming block `ix`, opened at `at` if it has none
     /// yet.
     fn open_text(&mut self, ix: usize, at: &At, out: &mut Vec<CanonicalEvent>) -> ItemId {
-        let pos = self.pos(at);
+        let pos = at.line.position(self.run.seq);
         let open = &mut self.texts[ix];
         if let Some(id) = &open.id {
             return id.clone();
@@ -784,7 +781,7 @@ impl PiMapper {
             result: ToolResult {
                 outcome,
                 preview: preview.to_owned(),
-                full: cut.then(|| self.pos(at)),
+                full: cut.then(|| at.line.position(self.run.seq)),
                 patch: Vec::new(),
                 exit_code,
             },
@@ -851,7 +848,7 @@ impl PiMapper {
             "setStatus" | "setWidget" | "setTitle" | "set_editor_text" => return true,
             _ => Request::Unsupported {
                 subtype: method.to_owned(),
-                raw: raw_json(at.bytes),
+                raw: raw_json(at.line.bytes()),
             },
         };
         self.flush_text(ItemStatus::Complete, out);
@@ -1017,15 +1014,6 @@ impl PiMapper {
         self.turn = None;
         self.failure = None;
         self.aborting = false;
-    }
-
-    fn pos(&self, at: &At) -> SpoolPos {
-        SpoolPos {
-            run: self.run.seq,
-            file: SpoolFile::Out,
-            offset: at.offset,
-            len: at.bytes.len() as u64,
-        }
     }
 }
 

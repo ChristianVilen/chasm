@@ -30,3 +30,34 @@ pub struct SpoolPos {
     pub offset: u64,
     pub len: u64,
 }
+
+/// A borrowed line of stdout at its original byte offset in the spool.
+pub struct StdoutLine<'a> {
+    offset: u64,
+    bytes: &'a [u8],
+}
+
+impl<'a> StdoutLine<'a> {
+    pub fn new(offset: u64, bytes: &'a [u8]) -> Self {
+        Self { offset, bytes }
+    }
+
+    pub fn bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The line with its trailing LF and CR removed, if present.
+    pub fn payload(&self) -> &'a [u8] {
+        let bytes = self.bytes.strip_suffix(b"\n").unwrap_or(self.bytes);
+        bytes.strip_suffix(b"\r").unwrap_or(bytes)
+    }
+
+    pub fn position(&self, run: RunSeq) -> SpoolPos {
+        SpoolPos {
+            run,
+            file: SpoolFile::Out,
+            offset: self.offset,
+            len: self.bytes.len() as u64,
+        }
+    }
+}

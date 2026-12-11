@@ -7,7 +7,7 @@ use chasm_model::{
     AgentInfo, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item, ItemBody,
     ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question, QuestionOption,
     RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq,
-    RunTracker, ScopeId, SpoolFile, SpoolPos, TaskId, TaskKind, TaskState, TaskStatus, ToolKind,
+    RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus, ToolKind,
     ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
@@ -167,8 +167,7 @@ struct Totals {
 
 /// One line being decoded: where it is and when it was read.
 struct At<'a> {
-    offset: u64,
-    bytes: &'a [u8],
+    line: StdoutLine<'a>,
     ms: i64,
 }
 
@@ -182,8 +181,7 @@ impl RunMapper for CodexMapper {
                 at_ms,
             } => {
                 let at = At {
-                    offset,
-                    bytes: line,
+                    line: StdoutLine::new(offset, line),
                     ms: at_ms,
                 };
                 self.out(&at, &mut out);
@@ -275,8 +273,7 @@ impl CodexMapper {
 
     /// A line of Codex's stdout.
     fn out(&mut self, at: &At, out: &mut Vec<CanonicalEvent>) {
-        let text = at.bytes.strip_suffix(b"\n").unwrap_or(at.bytes);
-        let text = text.strip_suffix(b"\r").unwrap_or(text);
+        let text = at.line.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
             return;
         }
@@ -292,7 +289,7 @@ impl CodexMapper {
         if !known {
             let json = raw_json_or_text(text);
             out.push(CanonicalEvent::Raw {
-                at: self.pos(at),
+                at: at.line.position(self.run.seq),
                 json,
             });
         }
@@ -1126,7 +1123,7 @@ impl CodexMapper {
         ToolResult {
             outcome: ended.outcome,
             preview: preview.to_owned(),
-            full: (cut && whole).then(|| self.pos(at)),
+            full: (cut && whole).then(|| at.line.position(self.run.seq)),
             patch: ended.patch,
             exit_code: ended.exit_code,
         }
@@ -1205,12 +1202,12 @@ impl CodexMapper {
                 Some(questions) => Request::Question { questions },
                 None => Request::Unsupported {
                     subtype: method.to_owned(),
-                    raw: raw_json(at.bytes),
+                    raw: raw_json(at.line.bytes()),
                 },
             },
             _ => Request::Unsupported {
                 subtype: method.to_owned(),
-                raw: raw_json(at.bytes),
+                raw: raw_json(at.line.bytes()),
             },
         };
         let req_id = RequestId {
@@ -1401,15 +1398,6 @@ impl CodexMapper {
         self.failure = None;
         self.compacting = false;
     }
-
-    fn pos(&self, at: &At) -> SpoolPos {
-        SpoolPos {
-            run: self.run.seq,
-            file: SpoolFile::Out,
-            offset: at.offset,
-            len: at.bytes.len() as u64,
-        }
-    }
 }
 
 /// Subagents: the threads Codex starts for the run's agent, each one card
@@ -1560,7 +1548,7 @@ impl CodexMapper {
                     .as_str()
                     .and_then(|p| p.rsplit('/').find(|s| !s.is_empty()))
                     .map(str::to_owned);
-                self.spawn(thread, name, None, agent_info(item), origin, at, out);
+                self.spawn(thread, name, None, agent_info(item), origin, at.ms, out);
             }
             Some("completed") if completed => self.finish(thread, TaskStatus::Completed, out),
             Some("interrupted") if completed => self.finish(thread, TaskStatus::Stopped, out),
@@ -1590,11 +1578,11 @@ impl CodexMapper {
             "spawnAgent" => {
                 let prompt = item["prompt"].as_str();
                 for thread in &receivers {
-                    self.spawn(thread, None, prompt, agent_info(item), origin, at, out);
+                    self.spawn(thread, None, prompt, agent_info(item), origin, at.ms, out);
                 }
                 if completed && receivers.is_empty() {
                     // Codex couldn't start it: its card says so.
-                    self.spawn(native, None, prompt, agent_info(item), origin, at, out);
+                    self.spawn(native, None, prompt, agent_info(item), origin, at.ms, out);
                     if let Some(agent) = self.agents.get_mut(native) {
                         agent.error = Some("Codex couldn't start the agent".to_owned());
                     }
@@ -1692,7 +1680,7 @@ impl CodexMapper {
         prompt: Option<&str>,
         info: AgentInfo,
         origin: &Origin,
-        at: &At,
+        at_ms: i64,
         out: &mut Vec<CanonicalEvent>,
     ) {
         if let Some(agent) = self.agents.get_mut(thread) {
@@ -1738,7 +1726,7 @@ impl CodexMapper {
             parent: origin.parent.clone(),
             turn: origin.ended_turn.or(self.turn),
             status: ItemStatus::Complete,
-            at_ms: at.ms,
+            at_ms,
             body: ItemBody::Subagent {
                 task: Some(TaskId(thread.to_owned())),
                 description: name.unwrap_or_else(|| "subagent".to_owned()),
@@ -1783,13 +1771,17 @@ impl CodexMapper {
                 parent: agent.card.parent.clone(),
                 ended_turn: None,
             };
-            let at = At {
-                offset: 0,
-                bytes: &[],
-                ms: agent.card.at_ms,
-            };
+            let at_ms = agent.card.at_ms;
             let name = Some(nickname.to_owned());
-            self.spawn(thread, name, None, AgentInfo::default(), &origin, &at, out);
+            self.spawn(
+                thread,
+                name,
+                None,
+                AgentInfo::default(),
+                &origin,
+                at_ms,
+                out,
+            );
         }
     }
 
