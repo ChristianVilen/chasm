@@ -1301,6 +1301,60 @@ mod tests {
     }
 
     #[test]
+    fn openai_summary_sections_stay_apart() {
+        // Pi passes an OpenAI model's reasoning summary through as
+        // thinking, ending each section with a blank line.
+        let update = |ev: Value| json!({"type": "message_update", "assistantMessageEvent": ev});
+        let delta =
+            |d: &str| update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": d}));
+        let sections = [
+            "**Reviewing alias mapping tests**",
+            "\n\n",
+            "**Running app",
+            " clippy check**",
+            "\n\n",
+            "**Checking tests**\n\nThe tests cover both cases.",
+            "\n\n",
+        ];
+        let summary = "**Reviewing alias mapping tests**\n\n**Running app clippy check**\n\n\
+            **Checking tests**\n\nThe tests cover both cases.";
+        let mut lines = vec![
+            (0, pi("agent_start").1),
+            (
+                0,
+                update(json!({"type": "thinking_start", "contentIndex": 0})),
+            ),
+        ];
+        lines.extend(sections.iter().map(|d| (1, delta(d))));
+        lines.push((
+            2,
+            update(json!({"type": "thinking_end", "contentIndex": 0, "content": summary})),
+        ));
+        let events = feed(&lines);
+        let streamed: String = (events.iter())
+            .filter_map(|e| match e {
+                CanonicalEvent::ItemDelta {
+                    delta: Delta::Text { text },
+                    ..
+                } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(streamed, format!("{summary}\n\n"));
+        let done = events.iter().find_map(|e| match e {
+            CanonicalEvent::ItemCompleted {
+                item:
+                    Item {
+                        body: ItemBody::Reasoning { text },
+                        ..
+                    },
+            } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(done, Some(summary));
+    }
+
+    #[test]
     fn a_running_command_reports_its_output_and_exit_code() {
         let ended = json!({"result": {"content": [{"type": "text",
             "text": "a\nb\nc\n\nCommand exited with code 101"}]}, "isError": true});
