@@ -1842,7 +1842,7 @@ impl HistoryBrowser {
                         .border_color(style::border())
                         .rounded(style::radius::R8)
                         .overflow_hidden()
-                        .child(tool_name(&t.name))
+                        .child(tool_name(t.tool, &t.name))
                         .child(selectable_tool_summary(
                             t.tool,
                             &t.input,

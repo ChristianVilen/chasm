@@ -2347,9 +2347,9 @@ impl ChatView {
             // open for, so its header is selectable as an open one's.
             .when(!hides_name, |d| {
                 d.child(if open || still {
-                    selectable_tool_name(name, self.select_at(ix, 0))
+                    selectable_tool_name(*tool, name, self.select_at(ix, 0))
                 } else {
-                    tool_name(name)
+                    tool_name(*tool, name)
                 })
             })
             .child(if hides_command {
@@ -2849,13 +2849,13 @@ fn live_tail_well(lines: Vec<String>) -> Div {
 
 /// A tool call's name, as its header shows it: Claude's `ToolSearch` by
 /// what it does.
-pub(crate) fn tool_name(name: &str) -> Div {
-    tool_name_box().child(SharedString::from(tool_title(name)))
+pub(crate) fn tool_name(tool: ToolKind, name: &str) -> Div {
+    tool_name_box().child(SharedString::from(tool_call_title(tool, name)))
 }
 
 /// [`tool_name`] selectable as `select`.
-fn selectable_tool_name(name: &str, select: Select) -> Div {
-    tool_name_box().child(plain(tool_title(name)).selectable(Some(select)))
+fn selectable_tool_name(tool: ToolKind, name: &str, select: Select) -> Div {
+    tool_name_box().child(plain(tool_call_title(tool, name)).selectable(Some(select)))
 }
 
 fn tool_name_box() -> Div {
@@ -2864,6 +2864,22 @@ fn tool_name_box() -> Div {
         .font_weight(FontWeight::SEMIBOLD)
         .ty(style::ty::LABEL)
         .text_color(style::soft())
+}
+
+/// A recognized built-in tool's stable label, independent of its harness.
+pub(super) fn tool_call_title(tool: ToolKind, name: &str) -> String {
+    match tool {
+        ToolKind::Bash => "Bash".to_owned(),
+        ToolKind::Read => "Read".to_owned(),
+        ToolKind::Edit => "Edit".to_owned(),
+        ToolKind::Write => "Write".to_owned(),
+        ToolKind::Glob if matches!(name, "ls" | "List") => "List".to_owned(),
+        ToolKind::Glob => "Glob".to_owned(),
+        ToolKind::Grep => "Grep".to_owned(),
+        ToolKind::WebFetch => "WebFetch".to_owned(),
+        ToolKind::WebSearch => "WebSearch".to_owned(),
+        _ => tool_title(name),
+    }
 }
 
 /// A tool's name as its card's header shows it: an MCP tool's as its
@@ -3710,7 +3726,7 @@ impl ChatView {
         // Under its own run's row, an MCP call's header leaves its name to
         // that row.
         if !(under_run && tool == ToolKind::Mcp) {
-            paras.push((0, None, tool_title(name)));
+            paras.push((0, None, tool_call_title(tool, name)));
         }
         // Opened under its own run's row, a command's header leaves its
         // text to that row and the well.
@@ -5746,6 +5762,30 @@ mod tests {
         assert_eq!(tool_title("mcp_github_list_issues"), "github list issues");
         assert_eq!(tool_title("mcp__odd"), "mcp__odd");
         assert_eq!(tool_title("Bash"), "Bash");
+    }
+
+    #[test]
+    fn built_in_tool_labels_are_consistent_across_harnesses() {
+        for (tool, names, title) in [
+            (ToolKind::Bash, ["bash", "Bash"], "Bash"),
+            (ToolKind::Read, ["read", "Read"], "Read"),
+            (ToolKind::Edit, ["edit", "Edit"], "Edit"),
+            (ToolKind::Write, ["write", "Write"], "Write"),
+            (ToolKind::Grep, ["grep", "Grep"], "Grep"),
+            (ToolKind::WebFetch, ["web_fetch", "WebFetch"], "WebFetch"),
+            (
+                ToolKind::WebSearch,
+                ["web_search", "WebSearch"],
+                "WebSearch",
+            ),
+        ] {
+            for name in names {
+                assert_eq!(tool_call_title(tool, name), title, "{name}");
+            }
+        }
+        assert_eq!(tool_call_title(ToolKind::Glob, "find"), "Glob");
+        assert_eq!(tool_call_title(ToolKind::Glob, "ls"), "List");
+        assert_eq!(tool_call_title(ToolKind::Other, "bash"), "bash");
     }
 
     /// An MCP call's header shows the argument that says most, not JSON.
