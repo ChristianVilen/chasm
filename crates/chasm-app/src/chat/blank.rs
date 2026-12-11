@@ -20,7 +20,9 @@ use crate::style::Typed as _;
 
 impl ChatView {
     /// The pane of a session that never ran and shows nothing yet: one
-    /// line over the composer saying where its agent works.
+    /// line over the composer saying where its agent works. While the
+    /// composer is choosing a new worktree or a pull request, the head
+    /// says where, and the line is left out.
     pub(super) fn blank_caption(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let facts = self.blank_facts(cx)?;
         let place = match facts.place {
@@ -33,7 +35,8 @@ impl ChatView {
             Some(Place::Home) => "The agent works in your home folder.".to_owned(),
             None => format!("The agent works in {}.", crate::paths::tilde(&facts.cwd)),
         };
-        let new_worktree = (facts.place == Some(Place::Main))
+        let choosing = self.starts_worktree();
+        let new_worktree = (facts.place == Some(Place::Main) && !choosing)
             .then(|| crate::keymap::shortcut(Cmd::NewWorktree, cx))
             .flatten();
         Some(
@@ -56,7 +59,7 @@ impl ChatView {
                         .gap_y(style::space::S4)
                         .ty(style::ty::CAPTION)
                         .text_color(style::faint())
-                        .child(SharedString::from(place))
+                        .when(!choosing, |d| d.child(SharedString::from(place)))
                         .when_some(new_worktree, |d, key| {
                             d.child(
                                 div()
