@@ -22,6 +22,9 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const WORKTREE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 /// How often a connection that failed checks whether a chasmd is starting.
 const LOCK_POLL: Duration = Duration::from_millis(250);
+/// How long a lost connection retries quietly before saying why it can't
+/// connect: about what a restart of chasmd takes.
+const RESTART_GRACE: Duration = Duration::from_secs(5);
 
 /// How long to wait for `action`'s result.
 fn act_timeout(action: &Action) -> Duration {
@@ -42,6 +45,12 @@ pub struct Chasmd<'a> {
     client: Client,
     events: Events,
     store: Store,
+    /// chasmd welcomed it once: a failure to connect since is a lost
+    /// connection, retried quietly for [`RESTART_GRACE`].
+    welcomed: bool,
+    /// A failure to connect since the connection was lost, not told yet,
+    /// and when it came.
+    unheard: Option<(Instant, String)>,
 }
 
 impl<'a> Chasmd<'a> {
@@ -56,6 +65,8 @@ impl<'a> Chasmd<'a> {
             client,
             events,
             store: Store::new(),
+            welcomed: false,
+            unheard: None,
         };
         let end = Instant::now() + TIMEOUT;
         let mut failed = false;
@@ -212,12 +223,25 @@ impl<'a> Chasmd<'a> {
         mut want: impl FnMut(&Event) -> Option<T>,
     ) -> Result<Stop<T>> {
         loop {
-            let event = match deadline {
-                Some(deadline) => {
-                    let left = deadline.saturating_duration_since(Instant::now());
+            let tell = self.unheard.as_ref().map(|(at, _)| *at + RESTART_GRACE);
+            let wake = match (deadline, tell) {
+                (Some(d), Some(t)) => Some(d.min(t)),
+                (d, t) => d.or(t),
+            };
+            let event = match wake {
+                Some(wake) => {
+                    let left = wake.saturating_duration_since(Instant::now());
                     match self.events.recv_timeout(left) {
                         Ok(event) => event,
-                        Err(_) => return Ok(Stop::Deadline),
+                        Err(_) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                            return Ok(Stop::Deadline);
+                        }
+                        Err(_) => {
+                            if let Some((_, e)) = self.unheard.take() {
+                                eprintln!("chasm: cannot connect: {e}; still trying");
+                            }
+                            continue;
+                        }
                     }
                 }
                 None => match self.events.recv() {
@@ -225,7 +249,21 @@ impl<'a> Chasmd<'a> {
                     None => bail!("the connection to chasmd closed"),
                 },
             };
-            crate::connection_event(&event)?;
+            match &event {
+                Event::Welcome { .. } => {
+                    self.welcomed = true;
+                    self.unheard = None;
+                }
+                // Lost, maybe to a restart: quiet until it lasts.
+                Event::ConnectFailed(e) if self.welcomed => {
+                    self.unheard
+                        .get_or_insert_with(|| (Instant::now(), e.clone()));
+                }
+                _ => {}
+            }
+            if !matches!(event, Event::ConnectFailed(_)) || !self.welcomed {
+                crate::connection_event(&event)?;
+            }
             let found = want(&event);
             let changed = match self.store.apply(event) {
                 Ok(chasm_client::Applied::Changed(_)) => true,

@@ -872,6 +872,28 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     );
 }
 
+/// `wait` outlasts a restart of chasmd without telling of the failed
+/// connections between.
+#[test]
+fn wait_rides_out_a_chasmd_restart_quietly() {
+    let chasm = Chasm::start("wait-restart", 1);
+    chasm.ok(&["agent", "new", "work"]);
+    let waiting = chasm
+        .command(&["agent", "wait", "proj", "--timeout", "8s"])
+        .stderr(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    // Down for a moment, as while a new build is installed.
+    chasm.ok(&["ctl", "stop"]);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    chasm.ok(&["ctl", "start"]);
+    let out = waiting.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(5), "{}", text(&out));
+    assert!(!text(&out).contains("cannot connect"), "{}", text(&out));
+}
+
 #[test]
 fn an_agent_preset_sets_the_start_and_flags_override_it() {
     let chasm = Chasm::start("preset", 2);
