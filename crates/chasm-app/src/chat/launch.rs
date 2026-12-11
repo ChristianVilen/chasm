@@ -388,6 +388,27 @@ impl ChatView {
         self.launch.new.is_some()
     }
 
+    /// Whether the send's create is on its way: the draft, the agent and
+    /// its settings went with it, so none of them can change until it
+    /// hands over or comes back.
+    pub(super) fn launching(&self) -> bool {
+        self.launch.new.as_ref().is_some_and(|n| n.op.is_some())
+    }
+
+    /// Sets the create on its way, or back, and the prompt's lock with it.
+    fn set_launch_op(&mut self, op: Option<ActionId>, cx: &mut Context<Self>) {
+        if let Some(new) = &mut self.launch.new {
+            new.op = op;
+            if op.is_none() {
+                new.naming = false;
+                new.stopping = false;
+            }
+        }
+        let locked = self.mode != Mode::Active || self.launching();
+        self.editor
+            .update(cx, |editor, cx| editor.set_read_only(locked, cx));
+    }
+
     fn launch_done(&mut self, _: &LaunchDone, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_composer(window, cx);
     }
@@ -1187,8 +1208,8 @@ impl ChatView {
             effort: facts.effort.clone().filter(|_| !onto_pull),
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.set_launch_op(Some(id), cx);
         if let Some(new) = &mut self.launch.new {
-            new.op = Some(id);
             new.naming = naming;
             new.stopping = false;
             new.error = None;
@@ -1245,9 +1266,8 @@ impl ChatView {
             return self.launched(session, cx);
         }
         let failed = |this: &mut Self, why: String, cx: &mut Context<Self>| {
+            this.set_launch_op(None, cx);
             if let Some(new) = &mut this.launch.new {
-                new.op = None;
-                new.naming = false;
                 new.error = Some(why);
             }
             cx.notify();
@@ -1283,11 +1303,7 @@ impl ChatView {
             } if failure.stage == WorktreeStage::Stopped
                 && self.launch.new.as_ref().is_some_and(|n| n.stopping) =>
             {
-                if let Some(new) = &mut self.launch.new {
-                    new.op = None;
-                    new.naming = false;
-                    new.stopping = false;
-                }
+                self.set_launch_op(None, cx);
                 cx.notify();
             }
             ActResult::Rejected {
@@ -1300,6 +1316,7 @@ impl ChatView {
     }
 
     fn launched(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        self.set_launch_op(None, cx);
         self.launch.new = None;
         // Its prompt went with the worktree; the blank session closes.
         let own = self.session;
@@ -1377,13 +1394,7 @@ impl ChatView {
                 .flex()
                 .items_center()
                 .gap(style::space::S8)
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(style::muted())
-                        .child(label),
-                )
+                .child(div().min_w_0().truncate().child(super::ui::shimmer(label)))
                 .child(div().flex_1())
                 .child(
                     text_button("launch-stop-naming", "Cancel", !new.stopping)
@@ -1393,6 +1404,7 @@ impl ChatView {
                 )
                 .into_any_element()
         } else if new.op.is_some() {
+            let branch = row.as_ref().and_then(|r| r.branch.clone());
             let step = row.map_or_else(
                 || "Creating the worktree…".to_owned(),
                 |row| match row.steps.get(row.step as usize) {
@@ -1403,10 +1415,27 @@ impl ChatView {
                 },
             );
             div()
+                .flex_1()
                 .min_w_0()
-                .truncate()
-                .text_color(style::muted())
-                .child(SharedString::from(step))
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .children(branch.map(|branch| {
+                    div()
+                        .flex_none()
+                        .max_w(style::r(200.))
+                        .truncate()
+                        .ty(style::ty::CODE)
+                        .text_color(style::text())
+                        .child(SharedString::from(branch))
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(style::muted())
+                        .child(SharedString::from(step)),
+                )
                 .into_any_element()
         } else if let Some(chosen) = &new.pull {
             div()
@@ -1713,6 +1742,9 @@ mod tests {
             let new = chat.launch.new.as_ref().expect("still starting");
             assert_eq!(new.error, None);
             assert!(new.op.is_some());
+            // The draft went with the create: it can't change meanwhile.
+            assert!(chat.launching());
+            assert!(chat.editor.read(cx).is_read_only());
         });
         let acted = cx.update(|_, cx| crate::sync::SyncHub::global(cx).read(cx).acted().to_vec());
         match acted.last().map(|(_, a)| a) {

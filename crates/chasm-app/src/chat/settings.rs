@@ -901,7 +901,10 @@ impl ChatView {
         if modes.iter().filter(|m| m.cycles()).count() < 2 {
             return false;
         }
-        if self.mode != super::Mode::Active || !self.hub.read(cx).state().can_act() {
+        if self.mode != super::Mode::Active
+            || !self.hub.read(cx).state().can_act()
+            || self.launching()
+        {
             return true;
         }
         let view = self.mode_view(cx);

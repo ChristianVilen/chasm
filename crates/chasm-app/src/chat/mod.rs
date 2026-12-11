@@ -629,9 +629,9 @@ impl ChatView {
         // The hover listeners are drawn only while the chat is active, so
         // a pointer that left meanwhile would never clear these.
         self.reply_hovered = None;
-        self.editor.update(cx, |editor, cx| {
-            editor.set_read_only(mode != Mode::Active, cx)
-        });
+        let locked = mode != Mode::Active || self.launching();
+        self.editor
+            .update(cx, |editor, cx| editor.set_read_only(locked, cx));
         self.complete(true, cx);
         cx.notify();
     }

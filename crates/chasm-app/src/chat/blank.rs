@@ -79,7 +79,7 @@ impl ChatView {
     /// agent it starts, which can change until then, and where it runs.
     pub(super) fn launch_rows(&self, can_act: bool, cx: &Context<Self>) -> Option<Div> {
         let facts = self.blank_facts(cx)?;
-        let can_act = can_act && self.mode == super::Mode::Active;
+        let can_act = can_act && self.mode == super::Mode::Active && !self.launching();
         let own_unavailable = facts.unavailable().is_some();
         // The agents that can run, and its own even if it can't.
         let shown: Vec<_> = CHOICES
@@ -545,7 +545,10 @@ impl ChatView {
         let Some(facts) = &self.facts else {
             return false;
         };
-        if self.mode != super::Mode::Active || !self.hub.read(cx).state().can_act() {
+        if self.mode != super::Mode::Active
+            || !self.hub.read(cx).state().can_act()
+            || self.launching()
+        {
             return true;
         }
         let ready = |h: Harness| Some(h) != from && facts.availability(h).ready();

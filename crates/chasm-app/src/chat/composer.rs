@@ -1494,6 +1494,10 @@ impl ChatView {
                 b.on_click(cx.listener(|this, _, _, cx| this.answer_own(cx)))
             })
             .into_any_element()
+        } else if self.launching() {
+            // The draft went with the create; it is in hand until that
+            // hands over to the agent's chat or comes back.
+            send_button("send", "Starting…", None, None, Press::Dimmed).into_any_element()
         } else if turn.running.is_some() && empty {
             let enabled = can_act && !stopping;
             if stopping && lingers {
@@ -1627,6 +1631,8 @@ impl ChatView {
                 })
         });
         let squeeze = self.foot_squeeze(window, cx);
+        // A create on its way took the agent's settings as they were.
+        let settable = can_act && !self.launching();
         let text = div()
             .relative()
             .child(self.editor.clone())
@@ -1660,10 +1666,10 @@ impl ChatView {
                 self.live_ref(cx).map(|l| &l.state),
                 harness,
                 false,
-                self.model_pill(can_act, false, cx),
+                self.model_pill(settable, false, cx),
                 [
-                    self.mode_pill(can_act, squeeze, cx),
-                    self.effort_pill(can_act, squeeze, cx),
+                    self.mode_pill(settable, squeeze, cx),
+                    self.effort_pill(settable, squeeze, cx),
                 ],
                 hint,
                 foot_action,
