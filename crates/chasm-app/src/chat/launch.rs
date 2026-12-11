@@ -6,7 +6,8 @@
 //! the base one of the branches to start from. Sending creates the
 //! worktree with the draft as its agent's first prompt, and the new
 //! agent's chat takes over while the setup goes on in it. A branch left
-//! empty is named from the prompt by chasmd once the worktree is made.
+//! empty is named from the prompt by chasmd before the worktree is made,
+//! which the head shows, with a way to stop it and keep the draft.
 //!
 //! The branch field also takes `#123` or a pull request's URL, which start
 //! the agent on that pull request instead.
@@ -16,7 +17,7 @@ use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
     ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
-    OpenPullRequest, ProjectId, Rejection, Row, WorktreeOpRow, WorktreeRef,
+    OpenPullRequest, ProjectId, Rejection, Row, WorktreeOpRow, WorktreeRef, WorktreeStage,
 };
 use chasm_ui::menu::MenuTrigger as _;
 use chasm_ui::tip::Beside as _;
@@ -149,6 +150,10 @@ struct NewWorktree {
     reuse: bool,
     /// The create on its way, and so the operation it runs as.
     op: Option<ActionId>,
+    /// The create names its branch before its operation starts.
+    naming: bool,
+    /// Its naming was asked to stop: a stop's rejection says nothing.
+    stopping: bool,
     error: Option<String>,
     branches: Remote<Vec<String>>,
     pulls: Remote<(String, Vec<OpenPullRequest>)>,
@@ -355,6 +360,8 @@ impl ChatView {
                     pull: None,
                     reuse: false,
                     op: None,
+                    naming: false,
+                    stopping: false,
                     error: None,
                     branches: Remote::default(),
                     pulls: Remote::default(),
@@ -1163,6 +1170,7 @@ impl ChatView {
             return true;
         }
         let onto_pull = pull.is_some();
+        let naming = name.is_empty() && !onto_pull && !prompt.is_empty();
         let action = Action::CreateWorktree {
             project,
             name,
@@ -1181,10 +1189,27 @@ impl ChatView {
         let id = self.hub.update(cx, |hub, _| hub.act(action));
         if let Some(new) = &mut self.launch.new {
             new.op = Some(id);
+            new.naming = naming;
+            new.stopping = false;
             new.error = None;
         }
         cx.notify();
         true
+    }
+
+    /// Stops the create naming its branch; its draft stays.
+    fn stop_naming(&mut self, cx: &mut Context<Self>) {
+        let Some(new) = &mut self.launch.new else {
+            return;
+        };
+        let (Some(op), false) = (new.op, new.stopping) else {
+            return;
+        };
+        new.stopping = true;
+        self.hub.update(cx, |hub, _| {
+            hub.act(Action::StopWorktreeOp { op, attempt: op })
+        });
+        cx.notify();
     }
 
     /// The operation's row, once the index has it.
@@ -1222,6 +1247,7 @@ impl ChatView {
         let failed = |this: &mut Self, why: String, cx: &mut Context<Self>| {
             if let Some(new) = &mut this.launch.new {
                 new.op = None;
+                new.naming = false;
                 new.error = Some(why);
             }
             cx.notify();
@@ -1251,6 +1277,19 @@ impl ChatView {
                 cx.notify();
             }
             ActResult::Done { .. } => failed(self, "Nothing was started.".into(), cx),
+            // Stopped while naming, as asked.
+            ActResult::Rejected {
+                reason: Rejection::WorktreeFailed(failure),
+            } if failure.stage == WorktreeStage::Stopped
+                && self.launch.new.as_ref().is_some_and(|n| n.stopping) =>
+            {
+                if let Some(new) = &mut self.launch.new {
+                    new.op = None;
+                    new.naming = false;
+                    new.stopping = false;
+                }
+                cx.notify();
+            }
             ActResult::Rejected {
                 reason: Rejection::WorktreeFailed(failure),
             } => failed(self, failure.message.clone(), cx),
@@ -1325,8 +1364,36 @@ impl ChatView {
             )
             .child(project)
             .child(div().text_color(style::faint()).child("›"));
-        let body = if let Some(op) = new.op {
-            let step = self.launch_op(op, cx).map_or_else(
+        let row = new.op.and_then(|op| self.launch_op(op, cx));
+        let body = if new.op.is_some() && row.is_none() && new.naming {
+            let label = if new.stopping {
+                "Stopping…"
+            } else {
+                "Naming the worktree…"
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(style::muted())
+                        .child(label),
+                )
+                .child(div().flex_1())
+                .child(
+                    text_button("launch-stop-naming", "Cancel", !new.stopping)
+                        .when(!new.stopping, |b| {
+                            b.on_click(cx.listener(|this, _, _, cx| this.stop_naming(cx)))
+                        }),
+                )
+                .into_any_element()
+        } else if new.op.is_some() {
+            let step = row.map_or_else(
                 || "Creating the worktree…".to_owned(),
                 |row| match row.steps.get(row.step as usize) {
                     Some(label) => {

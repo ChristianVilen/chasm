@@ -492,6 +492,7 @@ impl Side {
                 &project,
                 &CreateRequest {
                     branch: Some(name),
+                    generated: None,
                     base,
                     start: Some(&self.repo.join(case.start)),
                 },

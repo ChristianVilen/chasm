@@ -21,8 +21,11 @@
 //! tab, its first prompt and the row's `session_id`. While the row is
 //! there the session [`holds`]: the scheduler starts no run for its
 //! prompts. A create without a branch name has its branch named by
-//! `claude` from the prompt while the other steps run, and renamed in its
-//! last step, before the agent can start.
+//! `claude` from the prompt before it is planned, for at most
+//! [`NAMING_WAIT`]: the name is its branch's and its directory's. Without
+//! an answer by then it takes a temporary name, and the answer, when it
+//! comes while the other steps run, renames the branch in its last step,
+//! before the agent can start; the directory keeps the temporary name.
 //!
 //! When the run ends, the project's worktrees are read again and queued
 //! for the global actor, then one transaction stores the receipt and
@@ -92,6 +95,9 @@ const ORPHAN_GRACE: Duration = Duration::from_secs(3);
 pub const NAMING_BIN_ENV: &str = "CHASM_NAMING_BIN";
 /// How long naming a branch may take.
 const NAMING_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a create without a branch name waits for its name before it
+/// takes a temporary one. Naming usually takes about two seconds.
+const NAMING_WAIT: Duration = Duration::from_secs(3);
 
 /// A removal's first step, before [`RemovePlan`]'s.
 const SETTLE_LABEL: &str = "Stop agents and terminals";
@@ -121,6 +127,9 @@ pub struct Running {
     runs: Mutex<HashMap<ActionId, Waiters>>,
     /// The checkouts each rebase, merge or unlock works in, by its action.
     held: Mutex<HashMap<ActionId, Vec<PathBuf>>>,
+    /// The stop flag of each create waiting for its name to be planned,
+    /// by its action.
+    naming: Mutex<HashMap<ActionId, Arc<AtomicBool>>>,
 }
 
 struct Waiters {
@@ -397,11 +406,12 @@ fn publish(shared: &Shared, id: ActionId, row: Option<WorktreeOpRow>) {
 
 /// Handles a worktree action from `conn`: answers it now when it is
 /// decided or rejected, or starts a run, or joins it to the same run
-/// already going. Returns without waiting for the run, or for GitHub: a
-/// pull request is looked up on a thread of its own.
+/// already going. Returns without waiting for the run, for GitHub or for
+/// a branch's name: a pull request is looked up, and a create without a
+/// name planned, on a thread of its own.
 pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     let conn = &Reply::Conn(conn.clone());
-    if let Action::CreateWorktree { pr: Some(_), .. } = action {
+    if matches!(action, Action::CreateWorktree { pr: Some(_), .. }) || named_on_plan(action) {
         let (thread_shared, thread_conn, thread_action) =
             (shared.clone(), conn.clone(), action.clone());
         let spawned = thread::Builder::new()
@@ -420,7 +430,7 @@ pub fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: 
                 shared,
                 conn,
                 action_id,
-                internal(format!("cannot start looking up the pull request: {e}")),
+                internal(format!("cannot start planning the worktree: {e}")),
             );
         }
         return;
@@ -472,6 +482,8 @@ fn act_now(
         }
         Joined::No => {}
     }
+    // The branch's name asked for while planning, unanswered or failed.
+    let mut namer_asked = None;
     let started = match action {
         Action::StopWorktreeOp { op, attempt } => {
             let result = stop(shared, &running, action_id, &hash, *op, *attempt);
@@ -509,7 +521,10 @@ fn act_now(
                 Joined::No => {}
             }
             match planned {
-                Ok(Planned::Op(profile, op)) => admit(shared, &running, *op, &profile),
+                Ok(Planned::Op(profile, op, asked)) => {
+                    namer_asked = asked;
+                    admit(shared, &running, *op, &profile)
+                }
                 Ok(Planned::Reopen {
                     path,
                     working_dir,
@@ -563,7 +578,7 @@ fn act_now(
     );
     drop(running);
     publish(shared, op.id, Some(progress.row()));
-    let namer = namer(shared, &op);
+    let namer = namer_asked.or_else(|| namer(shared, &op));
     let op = Arc::new(op);
     let (thread_shared, thread_op, thread_stop, thread_progress) =
         (shared.clone(), op.clone(), stop.clone(), progress.clone());
@@ -734,8 +749,9 @@ fn plan_failure(message: impl Into<String>) -> ActResult {
 
 /// What an action that starts comes to.
 enum Planned {
-    /// An operation planned in a profile, by ID.
-    Op(String, Box<Op>),
+    /// An operation planned in a profile, by ID, and the branch's name
+    /// asked for if a temporary branch waits for it.
+    Op(String, Box<Op>, Option<Namer>),
     /// A pull request's worktree is there already; an agent for the
     /// request's first prompt starts in `working_dir`.
     Reopen {
@@ -799,6 +815,7 @@ fn plan(
     let profile = crate::profile::of_project(shared, project_id).map_err(fail)?;
     let tools = tools_for(shared, &profile).map_err(fail)?;
     let mut request = Request::default();
+    let mut namer_asked = None;
     let plan = match action {
         Action::CreateWorktree {
             name,
@@ -902,8 +919,32 @@ fn plan(
                 request.prompt = prompt;
                 request.attachments = attachments.clone();
                 request.from = *from;
+                let mut generated = None;
+                if name.is_empty()
+                    && let Some(prompt) = &request.prompt
+                {
+                    match name_first(shared, action_id, &profile, prompt) {
+                        Named::Stopped => {
+                            return Err(store_rejection(
+                                shared,
+                                action_id,
+                                hash,
+                                rejected(Rejection::WorktreeFailed(WorktreeFailure {
+                                    stage: WorktreeStage::Stopped,
+                                    message: "naming the worktree was stopped".into(),
+                                    exit_code: None,
+                                    output: String::new(),
+                                    truncated: false,
+                                })),
+                            ));
+                        }
+                        Named::Name(name) => generated = Some(name),
+                        Named::Later(asked) => namer_asked = Some(asked),
+                    }
+                }
                 let req = CreateRequest {
                     branch: (!name.is_empty()).then_some(name),
+                    generated: generated.as_deref(),
                     base: base.as_deref().map(str::trim).filter(|b| !b.is_empty()),
                     start: None,
                 };
@@ -948,6 +989,8 @@ fn plan(
         }
         _ => unreachable!(),
     };
+    // A plan that kept its temporary name renames it with the answer.
+    let renames = matches!(&plan, Plan::Create(p) if p.steps.contains(&chasm_worktree::Step::Name));
     Ok(Planned::Op(
         profile.id,
         Box::new(Op {
@@ -962,7 +1005,73 @@ fn plan(
             started_ms: now_ms(),
             session: None,
         }),
+        namer_asked.filter(|_| renames),
     ))
+}
+
+/// Whether `action` is a create whose branch is named from its prompt
+/// while it is planned.
+fn named_on_plan(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::CreateWorktree { name, pr: None, prompt: Some(prompt), .. }
+            if name.trim().is_empty() && !prompt.trim().is_empty()
+    )
+}
+
+/// What naming a branch before planning it came to.
+enum Named {
+    /// `StopWorktreeOp` stopped it.
+    Stopped,
+    Name(String),
+    /// No name in [`NAMING_WAIT`], or none could be found: the asking,
+    /// still going or failed, for the naming step.
+    Later(Namer),
+}
+
+/// Asks for a name for the branch of the create `action_id` from
+/// `prompt`, and waits for it for at most [`NAMING_WAIT`] or until a
+/// `StopWorktreeOp` for the action.
+fn name_first(shared: &Shared, action_id: ActionId, profile: &Profile, prompt: &str) -> Named {
+    let (prompt, dir, profile) = (
+        prompt.to_owned(),
+        shared.paths.data_dir.join("naming"),
+        profile.clone(),
+    );
+    let spawned = thread::Builder::new()
+        .name("chasmd-naming".into())
+        .spawn(move || ask_name(profile, &prompt, &dir));
+    let namer = match spawned {
+        Ok(namer) => namer,
+        Err(e) => {
+            let message = format!("cannot start naming: {e}");
+            return Named::Later(thread::spawn(move || Err(message)));
+        }
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let naming = &shared.worktree_ops.naming;
+    naming.lock().unwrap().insert(action_id, stop.clone());
+    let deadline = Instant::now() + NAMING_WAIT;
+    while !namer.is_finished() && Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Under the lock, so a stop that found the entry is seen here.
+    let stopped = {
+        let mut naming = naming.lock().unwrap();
+        naming.remove(&action_id);
+        stop.load(Ordering::Relaxed)
+    };
+    if stopped {
+        return Named::Stopped;
+    }
+    if !namer.is_finished() {
+        return Named::Later(namer);
+    }
+    match namer.join() {
+        Ok(Ok(name)) => Named::Name(name),
+        Ok(Err(e)) => Named::Later(thread::spawn(move || Err(e))),
+        Err(_) => Named::Later(thread::spawn(|| Err("naming panicked".into()))),
+    }
 }
 
 /// Whether an operation, rebase, merge or unlock runs on the worktree at
@@ -1353,6 +1462,17 @@ fn stop(
 ) -> ActResult {
     if let Err(result) = decided(&shared.db(), shared, action_id, hash) {
         return result;
+    }
+    // A create waiting for its branch's name, before it has a row.
+    if id == attempt
+        && let Some(naming) = shared.worktree_ops.naming.lock().unwrap().get(&id)
+    {
+        naming.store(true, Ordering::Relaxed);
+        let done = ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        return store_rejection(shared, action_id, hash, done);
     }
     // A run stays in the map a moment after its end is stored: the row
     // says whether it still runs.
@@ -2411,10 +2531,7 @@ fn name_branch(
     progress: &Progress,
 ) -> Result<(), StepError> {
     // Named already, by a run chasmd stopped during before it moved on.
-    if !plan
-        .branch
-        .starts_with(chasm_worktree::create::TEMPORARY_PREFIX)
-    {
+    if !chasm_worktree::create::is_temporary(&plan.branch) {
         return Ok(());
     }
     let Some(prompt) = &op.request.prompt else {

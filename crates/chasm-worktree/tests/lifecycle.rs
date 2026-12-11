@@ -131,6 +131,7 @@ impl Sandbox {
             &self.project(),
             &CreateRequest {
                 branch: Some(branch),
+                generated: None,
                 base: None,
                 start: None,
             },
@@ -406,6 +407,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
         &sb.project(),
         &CreateRequest {
             branch: Some("from-remote"),
+            generated: None,
             base: Some("origin/main"),
             start: None,
         },
@@ -430,6 +432,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
         &sb.project(),
         &CreateRequest {
             branch: Some("main"),
+            generated: None,
             base: None,
             start: None,
         },
@@ -443,6 +446,7 @@ fn bases_can_be_remote_tracking_and_taken_branches_are_refused() {
         &sb.project(),
         &CreateRequest {
             branch: Some("busy"),
+            generated: None,
             base: None,
             start: None,
         },
@@ -1003,6 +1007,7 @@ fn copying_never_writes_through_a_symlink_the_branch_has() {
         &sb.project(),
         &CreateRequest {
             branch: Some("from-linked"),
+            generated: None,
             base: Some("linked"),
             start: None,
         },
@@ -1150,6 +1155,7 @@ fn an_unnamed_worktree_gets_a_temporary_branch_renamed_by_its_last_step() {
         &sb.project(),
         &CreateRequest {
             branch: None,
+            generated: None,
             base: None,
             start: None,
         },
@@ -1184,6 +1190,7 @@ fn an_unnamed_worktree_gets_a_temporary_branch_renamed_by_its_last_step() {
         &sb.project(),
         &CreateRequest {
             branch: Some(""),
+            generated: None,
             base: None,
             start: None,
         },
@@ -1206,6 +1213,7 @@ fn an_unnamed_worktree_gets_a_temporary_branch_renamed_by_its_last_step() {
         &sb.project(),
         &CreateRequest {
             branch: Some(""),
+            generated: None,
             base: None,
             start: None,
         },
@@ -1219,6 +1227,60 @@ fn an_unnamed_worktree_gets_a_temporary_branch_renamed_by_its_last_step() {
 }
 
 #[test]
+fn a_generated_name_names_the_branch_and_directory_made_free() {
+    let sb = Sandbox::new("worktree_prefix: pre-\npost_create:\n  - echo set up\n");
+    let generated = |wanted: &str| {
+        create::plan(
+            &sb.tools,
+            &sb.project(),
+            &CreateRequest {
+                branch: None,
+                generated: Some(wanted),
+                base: None,
+                start: None,
+            },
+        )
+        .unwrap()
+    };
+    let plan = generated("Fix Login");
+    assert_eq!(plan.branch, "fix-login");
+    assert_eq!(
+        plan.handle, "pre-fix-login",
+        "the config's handle rules apply"
+    );
+    assert!(plan.path.ends_with("pre-fix-login"));
+    assert!(
+        !plan.steps.contains(&chasm_worktree::Step::Name),
+        "nothing is left to rename"
+    );
+    assert!(matches!(plan.source, create::Source::NewBranch { .. }));
+    let (_, result) = sb.create(&plan, 0);
+    result.unwrap();
+    assert_eq!(
+        sb.git(&plan.path, &["symbolic-ref", "--short", "HEAD"]),
+        "fix-login"
+    );
+
+    // A branch, a branch below the name, and a directory each take one.
+    assert_eq!(generated("fix-login").branch, "fix-login-2");
+    sb.git(&sb.root, &["branch", "docs/intro"]);
+    assert_eq!(generated("docs").branch, "docs-2");
+    let dir = plan.path.parent().unwrap().join("pre-notes");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("left"), "").unwrap();
+    assert_eq!(generated("notes").branch, "notes-2");
+
+    // Nothing usable falls back to a temporary branch, named later.
+    let fallback = generated("?!");
+    assert!(
+        create::is_temporary(&fallback.branch),
+        "{}",
+        fallback.branch
+    );
+    assert_eq!(fallback.steps.last(), Some(&chasm_worktree::Step::Name));
+}
+
+#[test]
 fn a_pushed_or_switched_temporary_branch_keeps_its_name() {
     let sb = Sandbox::new("");
     let unnamed = || {
@@ -1227,6 +1289,7 @@ fn a_pushed_or_switched_temporary_branch_keeps_its_name() {
             &sb.project(),
             &CreateRequest {
                 branch: None,
+                generated: None,
                 base: None,
                 start: None,
             },
@@ -1274,6 +1337,7 @@ fn copying_spares_the_worktrees_git_and_never_copies_into_itself() {
         &sb.project(),
         &CreateRequest {
             branch: Some("everything"),
+            generated: None,
             base: None,
             start: None,
         },
@@ -1295,6 +1359,7 @@ fn copying_spares_the_worktrees_git_and_never_copies_into_itself() {
         &sb.project(),
         &CreateRequest {
             branch: Some("looping"),
+            generated: None,
             base: None,
             start: None,
         },
@@ -1726,6 +1791,7 @@ fn a_target_checked_out_nowhere_advances_without_touching_the_main_worktree() {
         &sb.project(),
         &CreateRequest {
             branch: Some("feat"),
+            generated: None,
             base: Some("dev"),
             start: None,
         },

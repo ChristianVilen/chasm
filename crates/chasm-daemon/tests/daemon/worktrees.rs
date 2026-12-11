@@ -981,6 +981,50 @@ fn create_unnamed(fx: &Fixture, prompt: Option<&str>) -> Action {
 }
 
 #[test]
+fn an_unnamed_worktree_takes_its_generated_name_for_branch_and_directory() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let (path, _) = created(&app.act(create_unnamed(&fx, Some("Fix the login page"))));
+    assert_eq!(Path::new(&path), fx.path("fix-login-page"));
+    assert_eq!(
+        git(Path::new(&path), &["branch", "--show-current"]),
+        "fix-login-page"
+    );
+    // The same name again, then with its directory taken, gets the next.
+    let (path, _) = created(&app.act(create_unnamed(&fx, Some("Fix it again"))));
+    assert_eq!(Path::new(&path), fx.path("fix-login-page-2"));
+    assert_eq!(
+        git(Path::new(&path), &["branch", "--show-current"]),
+        "fix-login-page-2"
+    );
+    fs::create_dir_all(fx.path("fix-login-page-3")).unwrap();
+    fs::write(fx.path("fix-login-page-3").join("left"), "").unwrap();
+    let (path, _) = created(&app.act(create_unnamed(&fx, Some("And again"))));
+    assert_eq!(Path::new(&path), fx.path("fix-login-page-4"));
+}
+
+#[test]
+fn a_stop_while_naming_starts_nothing() {
+    let fx = Fixture::new(30_000);
+    fs::write(fx.dir.join("name-gate"), "").unwrap();
+    let mut app = App::new(&fx.live);
+    let id = chasm_client::new_action_id();
+    app.client
+        .act_with_id(id, create_unnamed(&fx, Some("Fix the login page")));
+    wait_until("naming to start", || {
+        fx.named().contains("Fix the login page")
+    });
+    let mut ctl = App::with_kind(&fx.live, ClientKind::Ctl);
+    done(&ctl.act(Action::StopWorktreeOp {
+        op: id,
+        attempt: id,
+    }));
+    assert_eq!(failure(app.ack(id)).stage, WorktreeStage::Stopped);
+    assert_eq!(git(&fx.root, &["branch", "--list"]), "* main");
+    fs::write(fx.dir.join("name-release"), "").unwrap();
+}
+
+#[test]
 fn an_unnamed_worktree_is_named_from_its_prompt_before_the_agent_starts() {
     let fx = Fixture::new(30_000);
     fs::write(fx.dir.join("name-gate"), "").unwrap();
@@ -997,8 +1041,12 @@ fn an_unnamed_worktree_is_named_from_its_prompt_before_the_agent_starts() {
         })
     });
     let row = op_row(&app, index, id).unwrap();
+    // The generator was slower than the wait: the branch is temporary.
     let temporary = row.branch.clone().unwrap();
-    assert!(temporary.starts_with("wt-"), "{temporary}");
+    assert!(
+        chasm_worktree::create::is_temporary(&temporary),
+        "{temporary}"
+    );
     let session = row.session.expect("the session exists during setup");
     assert_eq!(fx.run_of(session), None);
     let wt = Path::new(&row.path).to_path_buf();
@@ -1043,6 +1091,9 @@ fn naming_falls_back_to_the_prompt_and_needs_one() {
     fs::write(fx.dir.join("name"), "").unwrap();
     let mut app = App::new(&fx.live);
     let (path, _) = created(&app.act(create_unnamed(&fx, Some("Add dark mode, please"))));
+    // The generator failed: the directory keeps the temporary name.
+    let dir = Path::new(&path).file_name().unwrap().to_str().unwrap();
+    assert!(chasm_worktree::create::is_temporary(dir), "{dir}");
     assert_eq!(
         git(Path::new(&path), &["branch", "--show-current"]),
         "add-dark-mode-please"

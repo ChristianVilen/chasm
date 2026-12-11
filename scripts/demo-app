@@ -78,7 +78,10 @@ A lab session's generated title (titles.generate) comes from a fake
 `claude -p`: the first line of DIR/fake/title, written before the
 session's first turn ends. Without that file the call fails and the
 session keeps the title its first prompt gives it. The showcase
-generates none.
+generates none. A new worktree's branch, left unnamed, is named the same
+way from DIR/fake/name, after DIR/fake/name-hold is gone; without a name
+the worktree takes a temporary one, and its branch is named from the
+prompt's first words.
 
 History lists past sessions written into the fixture: Claude's, Pi's and
 Codex's, over six weeks in acme, beacon and a scratch directory outside
@@ -1293,6 +1296,13 @@ printf '%s\n' '#!/usr/bin/env bash' 'cat >/dev/null' \
   "[[ -s $(printf %q "$fake/title") ]] || { echo 'no demo title' >&2; exit 1; }" \
   "head -n 1 $(printf %q "$fake/title")" >"$CHASM_TITLE_BIN"
 chmod +x "$CHASM_TITLE_BIN"
+# Stands for `claude -p` asked for a new worktree's branch name (see usage).
+export CHASM_NAMING_BIN="$fixture/namer"
+printf '%s\n' '#!/usr/bin/env bash' \
+  "while [[ -e $(printf %q "$fake/name-hold") ]]; do sleep 0.1; done" \
+  "[[ -s $(printf %q "$fake/name") ]] || { echo 'no demo name' >&2; exit 1; }" \
+  "head -n 1 $(printf %q "$fake/name")" >"$CHASM_NAMING_BIN"
+chmod +x "$CHASM_NAMING_BIN"
 # chasmd runs agy's agents against fake-agy, unless agy is to be missing.
 export CHASM_DEMO_AGY="${CHASM_DEMO_AGY:-ready}"
 case "$CHASM_DEMO_AGY" in

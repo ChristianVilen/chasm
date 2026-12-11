@@ -307,10 +307,15 @@ pub enum Action {
     /// `.workmux.yaml` configures, optionally starting an agent in it. It
     /// runs as a worktree operation keyed by this action's ID, whose
     /// [`Row::WorktreeOp`](crate::Row::WorktreeOp) shows its steps and
-    /// output. An empty `name` creates a temporary `wt-xxxx` branch, named
-    /// from `prompt` in the operation's last step, which then needs a
-    /// `prompt` or `attachments`; the worktree's directory keeps the
-    /// temporary name.
+    /// output. An empty `name` names the branch from `prompt` before the
+    /// operation starts: the name, made free with a `-2`, `-3`… suffix,
+    /// is the branch's and the directory's. Without a name in a few
+    /// seconds, or with `attachments` and no `prompt`, it creates a
+    /// temporary `wt-xxxx` branch, renamed from `prompt` in the
+    /// operation's last step; the worktree's directory keeps the
+    /// temporary name. An empty `name` needs a `prompt` or `attachments`.
+    /// [`Self::StopWorktreeOp`] stops the naming before the operation
+    /// starts.
     ///
     /// With an agent, the session is made as soon as the checkout exists,
     /// before files and hooks, and the operation's row names it; its
@@ -453,7 +458,10 @@ pub enum Action {
     /// `Unsupported` for a removal.
     ContinueWorktreeOp { op: ActionId, attempt: ActionId },
     /// Stops the running step of worktree operation `op`, which then fails
-    /// as stopped. Rejected as `AlreadyResolved` for a run that ended.
+    /// as stopped, or a create naming its branch before it starts, whose
+    /// `Ack` is then a rejection as stopped, with no operation; `attempt`
+    /// is the create's ID then. Rejected as `AlreadyResolved` for a run
+    /// that ended.
     StopWorktreeOp { op: ActionId, attempt: ActionId },
     /// Forgets the failed or interrupted worktree operation `op`, and the
     /// prompt it held. The worktree stays as it is. `Unsupported` for one

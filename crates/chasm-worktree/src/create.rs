@@ -9,9 +9,11 @@
 //! naming its branch. A failed step leaves what the earlier ones made.
 //! Running the worktree step again finds the worktree it made.
 //!
-//! A worktree created without a branch name gets a temporary one,
-//! `wt-xxxx`, which is also its directory's name for good. The caller
-//! names the branch ([`crate::naming`]) and renames it in the last step
+//! A worktree created without a branch name takes the name the caller
+//! generated for it ([`crate::naming`]), made free with a `-2`, `-3`…
+//! suffix, for both its branch and its directory. Without one it gets a
+//! temporary name, `wt-xxxx`, which is also its directory's name for
+//! good; the caller then renames the branch in the last step
 //! ([`CreatePlan::rename_branch`]), before anything it starts there can
 //! push it.
 
@@ -32,8 +34,14 @@ use crate::panes::PaneLayout;
 #[derive(Clone, Debug)]
 pub struct CreateRequest<'a> {
     /// The branch: checked out if it exists, else created from `base`.
-    /// `None` makes a new temporary branch, named later.
+    /// `None` makes a new branch named `generated`, else a temporary one,
+    /// named later.
     pub branch: Option<&'a str>,
+    /// A name generated for the new branch when `branch` is `None`: the
+    /// first of it, `it-2`, `it-3`… that no branch, worktree or directory
+    /// has. A temporary branch stands in when it is slugged to nothing or
+    /// all are taken.
+    pub generated: Option<&'a str>,
     /// The base of a new branch, a local branch or any revision such as
     /// `origin/main`; the config's `base_branch`, else the current branch
     /// of `start`, by default.
@@ -169,17 +177,28 @@ pub fn plan(
     let start = request.start.unwrap_or(root);
     let config = config(tools, project, start)?;
     let worktrees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
-    let temporary = request.branch.is_none_or(|b| b.trim().is_empty());
+    let unnamed = request.branch.is_none_or(|b| b.trim().is_empty());
+    let mut temporary = false;
     let owned;
-    let branch = if temporary {
-        owned = temporary_branch(tools, root, &config, &worktrees)?;
+    let branch = if unnamed {
+        let generated = match request.generated {
+            Some(wanted) => free_branch(tools, root, &config, &worktrees, wanted)?,
+            None => None,
+        };
+        owned = match generated {
+            Some(name) => name,
+            None => {
+                temporary = true;
+                temporary_branch(tools, root, &config, &worktrees)?
+            }
+        };
         owned.as_str()
     } else {
         request.branch.unwrap_or_default().trim()
     };
     git::run(tools, root, ["check-ref-format", "--branch", branch])
         .map_err(|_| format!("{branch:?} isn't a valid branch name"))?;
-    let source = if !temporary && git::branch_exists(tools, root, branch)? {
+    let source = if !unnamed && git::branch_exists(tools, root, branch)? {
         if let Some(w) = worktrees.iter().find(|w| w.branch_name() == Some(branch)) {
             return Err(format!(
                 "branch {branch} is already checked out at {}",
@@ -221,6 +240,70 @@ pub fn plan(
 
 /// The prefix of a temporary branch's name.
 pub const TEMPORARY_PREFIX: &str = "wt-";
+/// The length of a temporary branch name's random suffix.
+const TEMPORARY_SUFFIX: usize = 4;
+
+/// Whether `branch` has the form of a temporary branch's name, `wt-`
+/// and four lowercase letters or digits.
+pub fn is_temporary(branch: &str) -> bool {
+    branch.strip_prefix(TEMPORARY_PREFIX).is_some_and(|suffix| {
+        suffix.len() == TEMPORARY_SUFFIX
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    })
+}
+
+/// The first of `wanted` slugged, then `wanted-2`, `wanted-3`… that git
+/// takes as a new branch and no worktree or directory has: as a branch
+/// name, as a worktree's branch, or as the directory its handle gives.
+/// `None` if `wanted` slugs to nothing, has a temporary name's form, or
+/// every variant is taken.
+fn free_branch(
+    tools: &Tools,
+    root: &Path,
+    config: &Config,
+    worktrees: &[chasm_catalog::Worktree],
+    wanted: &str,
+) -> Result<Option<String>, String> {
+    let wanted = config::slugify(wanted);
+    if wanted.is_empty() || is_temporary(&wanted) {
+        return Ok(None);
+    }
+    let base = resolved(
+        &config
+            .worktree_base(root, &tools.env)
+            .map_err(|e| e.to_string())?,
+    );
+    for n in 1..=50 {
+        let name = match n {
+            1 => wanted.clone(),
+            n => format!("{wanted}-{n}"),
+        };
+        let handle = config.handle(&name);
+        let taken = handle.is_empty()
+            || git::run(tools, root, ["check-ref-format", "--branch", &name]).is_err()
+            || git::branch_exists(tools, root, &name)?
+            // A branch below it, `name/…`, refuses it as a ref.
+            || !git::text(
+                tools,
+                root,
+                [
+                    "for-each-ref",
+                    "--count=1",
+                    "--format=%(refname)",
+                    &format!("refs/heads/{name}/"),
+                ],
+            )?
+            .is_empty()
+            || worktrees.iter().any(|w| w.branch_name() == Some(name.as_str()))
+            || check_free(&base.join(&handle), worktrees).is_err();
+        if !taken {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
 
 /// A new `wt-xxxx` branch name no branch, worktree or directory has.
 fn temporary_branch(
@@ -243,7 +326,7 @@ fn temporary_branch(
                 .map_or(0, |d| d.as_nanos()),
         );
         let n = hasher.finish();
-        let suffix: String = (0..4)
+        let suffix: String = (0..TEMPORARY_SUFFIX)
             .map(|i| {
                 let d = (n >> (i * 8)) % 36;
                 char::from_digit(d as u32, 36).expect("below 36")
