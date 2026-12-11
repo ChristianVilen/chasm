@@ -1109,8 +1109,8 @@ impl<'a> Renderer<'a> {
             } else if span.link.is_some() {
                 segments.push(Segment {
                     text: span.text.clone().into(),
-                    color: Some(style.link_color),
-                    underline: style.link_underline,
+                    color: link.as_ref().map(|_| style.link_color).or(base.color),
+                    underline: link.is_some() && style.link_underline,
                     link,
                     ..base
                 });
@@ -1639,12 +1639,16 @@ mod tests {
                     }))
                 })
         }));
-        let text = "See src/a.rs:4, src/b.rs and `justfile` or [it](src/a.rs#L2),                     [web](https://x.y) 🎉.";
+        style.link_underline = true;
+        let text = "See src/a.rs:4, src/b.rs and `justfile` or [it](src/a.rs#L2), \
+                    [missing](src/missing.rs), [web](https://x.y) 🎉.";
         let doc = markup::github::parse(text);
         let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
             panic!("a paragraph");
         };
         let segments = super::Renderer::new(&style, None).segments(spans);
+        let missing = segments.iter().find(|s| s.text == "missing").unwrap();
+        assert!(missing.color.is_none() && !missing.underline);
         let linked: Vec<(&str, Option<&str>)> = segments
             .iter()
             .filter_map(|s| {

@@ -4,7 +4,7 @@
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
 //! read off the main thread and kept, so checking a citation is a lookup.
-//! Explicit absolute HTML links can also open local documents directly.
+//! Explicit absolute links to HTML and Markdown can open local documents directly.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -32,14 +32,13 @@ pub struct OpenFile {
 
 impl gpui::EventEmitter<OpenFile> for ChatView {}
 
-pub(crate) fn local_html_link(target: &str) -> Option<Link> {
+pub(crate) fn local_document_link(target: &str) -> Option<Link> {
     let path = Path::new(target);
-    if !path.is_absolute()
-        || target.starts_with("//")
-        || !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
-    {
+    let ext = path.extension()?;
+    let document = ["html", "htm", "md", "markdown"]
+        .iter()
+        .any(|suffix| ext.eq_ignore_ascii_case(suffix));
+    if !path.is_absolute() || target.starts_with("//") || !document {
         return None;
     }
     let url = url::Url::from_file_path(path).ok()?;
@@ -145,16 +144,25 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn opens_an_absolute_html_link_without_a_source_index(cx: &mut TestAppContext) {
+    fn click_document_link(filename: &str, cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("worktree-op-toasts.html");
-        std::fs::write(&path, "<!doctype html><title>Toast prototype</title>").unwrap();
-        let markdown = format!("[Open the interactive toast prototype]({})", path.display());
+        let path = dir.path().join(filename);
+        std::fs::File::create(&path).unwrap();
+        let markdown = format!("[Live test runbook]({})", path.display());
         let (_, window) = cx.add_window_view(|_, _| Reply(markup::github::parse(&markdown)));
         let at = point(px(16.), px(8.));
         window.simulate_mouse_move(at, None, Modifiers::none());
         window.simulate_click(at, Modifiers::none());
         assert_eq!(cx.opened_url(), Some(format!("file://{}", path.display())));
+    }
+
+    #[gpui::test]
+    fn opens_an_absolute_html_link_without_a_source_index(cx: &mut TestAppContext) {
+        click_document_link("prototype.html", cx);
+    }
+
+    #[gpui::test]
+    fn opens_an_absolute_markdown_link_without_a_source_index(cx: &mut TestAppContext) {
+        click_document_link("README.md", cx);
     }
 }
