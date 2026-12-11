@@ -1,8 +1,7 @@
 # Coordinating agents
 
 You split work across other agents, each in a worktree of its own, then
-review and merge what they deliver. You dispatch, review and merge; you
-don't edit the source yourself. Every command takes `--help`.
+review and merge what they deliver. Every command takes `--help`.
 
 ## Dispatch
 
@@ -35,14 +34,9 @@ don't edit the source yourself. Every command takes `--help`.
    - `agent new` returns the agent's address once the prompt is delivered,
      and fails with the reason if the agent can't start. `agent send` behaves
      the same. Use `--worktree` to start an agent in an existing worktree.
-4. Keep a list of every agent you started: address, branch, and whether it
-   is working, waiting for review, merged or removed. Keep it up to date.
-   Track each until it is merged or removed, also across interruptions by the
-   user: after answering a request, check the whole set again and go back to
-   waiting. Your list lives in your conversation, which a compaction can
-   lose: `chasm agent list --children` lists the agents you started, wherever
-   they work, and `--json` adds each one's model and effort. Check it after
-   an interruption and before your final report.
+4. Track every agent you started until it is merged or removed, also
+   across interruptions by the user. `chasm agent list --children` lists
+   them: check it after answering a request and before your final report.
 
 ## Hearing back
 
@@ -61,10 +55,8 @@ chasm agent list --children             # the agents you started
 chasm agent wait phase-1 phase-2        # only when nothing else can go on
 ```
 
-`wait` exits 0 when an agent's turn ended, 3 when it needs the user, 4 when
-it failed, 5 on timeout (`--timeout 10m` by default; `0` waits for good), and
-6 when a message or another agent's report reached you, which follows its
-output. It prints what `read` prints for the agent that stopped it.
+`wait` prints what `read` prints for the agent that stopped it; its exit
+codes are in the Chasm skill.
 
 When you end your turn with agents still working, set
 `chasm agent heartbeat add "<what to check>" --in 30m` in case one never
@@ -92,15 +84,10 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
 - The diff stat shows files the agent shouldn't have touched. A stale base
   shows only once the branch is rebased onto the base, which the worker's
   merge steps do (`chasm skill merge`).
-- `--worktree` takes the worktree's directory, not its handle:
-  `chasm worktree path phase-1` prints it, and `chasm worktree list` shows
-  every worktree with its base, changes and commits ahead or behind. Check
-  another worktree's files with `git -C "$(chasm worktree path phase-1)" ...`.
-- `terminal create --wait` runs the command in a tab of that worktree, prints
-  its output and exits with its exit code: 0 passed; another number, the
-  command's own; 124 if `--timeout` ran out and left it running; 125 if Chasm
-  couldn't tell how it ended. Use the project's own check command in place of
-  `just check`.
+- `terminal create --worktree` takes the worktree's directory
+  (`chasm worktree path phase-1`), not its handle. It runs the check in a tab
+  the user can see and exits with its exit code. Use the project's own check
+  command in place of `just check`.
 - Merge one branch at a time, and choose the ending when you hand out the
   merge. Tell the worker in plain text to run `chasm skill merge` and follow
   it, and say which ending:
@@ -114,8 +101,7 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
     removes the worktree (keeping a snapshot for 30 days and deleting the
     branch) and stops the worker, which can't report afterwards. Chasm
     reports the merge to you instead, with the commit it landed at and
-    whether the worktree went. The agent shows as archived, and
-    `chasm agent read` or `wait` on its address then fails with `no agent`.
+    whether the worktree went.
   - `--keep` suits standing worktrees, such as one for small fixes: the
     worker merges and reports, and the worktree stays for its next task.
 
@@ -127,11 +113,8 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
   chasm agent remove phase-1
   ```
 
-  `agent remove` stops the agent, closes its terminals and removes the
-  worktree, keeping a snapshot of the work for 30 days. It stops and lists
-  what it found (also ignored files such as build output) until you have
-  looked and pass `--yes`; processes Chasm didn't start need
-  `--allow-processes`.
+  It lists what would be lost and removes nothing until you have looked and
+  pass `--yes`.
 
 ## Rules
 
