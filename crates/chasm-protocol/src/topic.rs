@@ -125,6 +125,10 @@ pub struct AppConfig {
     /// program as Meta (Esc-prefixed).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub option_as_meta: bool,
+    /// `terminal.copy_on_select`, whether a finished mouse selection in a
+    /// terminal is copied to the clipboard.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub copy_on_select: bool,
     /// `terminal.padding_color`, what colours the space round a
     /// terminal's grid.
     #[serde(default, skip_serializing_if = "chasm_config::PaddingColor::is_default")]
@@ -269,4 +273,12 @@ pub struct ItemRev {
 pub struct PageCursor {
     pub epoch: u64,
     pub before: TimelinePos,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_yes(b: &bool) -> bool {
+    *b
 }

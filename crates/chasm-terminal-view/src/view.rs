@@ -145,7 +145,7 @@ pub struct TerminalView {
     pub(crate) selection: Option<Selection>,
     pub(crate) pointer: Pointer,
     /// A copy waiting for history rows of the selection.
-    copy: Option<CopyText>,
+    pub(crate) copy: Option<CopyText>,
     /// What decided the rows the grid was last prepared from.
     prepared: Option<Slots>,
     /// Graphemes the last prepare shaped that no view had shaped.

@@ -99,6 +99,13 @@ pub struct OptionAsMeta(pub bool);
 
 impl gpui::Global for OptionAsMeta {}
 
+/// Whether every pane copies a mouse selection to the clipboard when it
+/// ends; on without this global.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyOnSelect(pub bool);
+
+impl gpui::Global for CopyOnSelect {}
+
 /// A live view of one terminal run.
 pub struct TerminalPane {
     paths: ChannelPaths,

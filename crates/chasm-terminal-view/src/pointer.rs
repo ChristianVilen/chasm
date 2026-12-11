@@ -13,8 +13,10 @@
 //!    screen, the program gets presses, releases and motion as cells, for
 //!    the shim to encode. Shift or Option keeps the gesture local.
 //! 3. Otherwise the left button selects: drag for cells, double-click for
-//!    words, triple-click for lines. Dragging past the top or bottom edge
-//!    scrolls.
+//!    words, triple-click for lines. Shift-click extends the selection
+//!    there. Dragging past the top or bottom edge scrolls. With
+//!    [`CopyOnSelect`] on, the release copies a selection that isn't
+//!    empty, which stays selected.
 //!
 //! The wheel goes to the program when it can take input, the view is
 //! live, no selection is being dragged, neither Shift nor Option is held,
@@ -39,6 +41,7 @@ use gpui::{
 use crate::geometry::CellGeometry;
 use crate::keyboard::{KEY_CONTEXT, mods};
 use crate::links::{self, Link};
+use crate::pane::CopyOnSelect;
 use crate::selection::{Mode, Point as SelectionPoint, Selection};
 use crate::view::{TerminalView, ViewRequest};
 
@@ -427,7 +430,7 @@ impl TerminalView {
         if event.button != MouseButton::Left {
             return false;
         }
-        let Some(screen) = self.screen() else {
+        let Some(screen) = &self.screen else {
             return false;
         };
         let Some(line) = self.scroll.line(screen, hit.row) else {
@@ -445,9 +448,21 @@ impl TerminalView {
         };
         let scroll = &self.scroll;
         let rows = |l| scroll.row(screen, l).map(|(row, _)| row);
-        let selection = Selection::new(mode, at, hit.col, cols, rows);
-        self.clear_selection();
-        self.selection = Some(selection);
+        match &mut self.selection {
+            // Shift-click goes on with the selection there, in its mode.
+            Some(selection)
+                if m.shift
+                    && mode == Mode::Cells
+                    && !selection.is_empty()
+                    && selection.start.line.same_screen(line) =>
+            {
+                selection.extend(at, hit.col, cols, rows);
+            }
+            _ => {
+                self.selection = Some(Selection::new(mode, at, hit.col, cols, rows));
+                self.copy = None;
+            }
+        }
         self.pointer.gesture = Gesture::Select;
         cx.notify();
         true
@@ -533,8 +548,12 @@ impl TerminalView {
             }
             Gesture::Select => {
                 self.set_autoscroll(0, cx);
-                if self.selection.as_ref().is_some_and(Selection::is_empty) {
-                    self.clear_selection();
+                match &self.selection {
+                    Some(s) if s.is_empty() => self.clear_selection(),
+                    Some(_) if cx.try_global::<CopyOnSelect>().is_none_or(|c| c.0) => {
+                        self.copy(cx);
+                    }
+                    _ => {}
                 }
                 cx.notify();
             }
@@ -724,7 +743,160 @@ impl TerminalView {
 
 #[cfg(test)]
 mod tests {
+    use chasm_shim::frames::{ClientFrames, Snapshot};
+    use chasm_shim::vt::Core;
+    use chasm_shim_protocol::Features;
+    use gpui::{AppContext as _, Bounds, ClipboardItem, TestAppContext, size};
+
     use super::*;
+    use crate::geometry::FontMetrics;
+
+    /// A 20×4 view of what `bytes` draw, and its cells, 10×20 px.
+    fn view_of(bytes: &[u8], cx: &mut TestAppContext) -> (Entity<TerminalView>, CellGeometry) {
+        let mut core = Core::new(20, 4);
+        core.feed(bytes, &mut Vec::new());
+        let frame = ClientFrames::new(Features::EMPTY).frame(&Snapshot::of(&mut core), || 1);
+        let frame = frame.unwrap();
+        let metrics = FontMetrics {
+            advance: px(10.),
+            line_height: px(20.),
+            baseline: px(15.),
+            descent: px(4.),
+            cap_height: px(10.),
+        };
+        let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(80.)));
+        let view = cx.new(|cx| {
+            let mut view = TerminalView::empty(cx);
+            view.apply_frame(&frame, cx).unwrap();
+            view
+        });
+        (view, CellGeometry::new(metrics, bounds, 1.))
+    }
+
+    /// Just inside the cell at `col`, `row`: on the boundary before it.
+    fn at(g: &CellGeometry, col: usize, row: usize) -> Point<Pixels> {
+        point(g.col_x(col) + px(1.), g.row_y(row) + px(1.))
+    }
+
+    fn down(position: Point<Pixels>, clicks: usize, modifiers: Modifiers) -> MouseDownEvent {
+        MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count: clicks,
+            first_mouse: false,
+        }
+    }
+
+    fn drag(position: Point<Pixels>, modifiers: Modifiers) -> MouseMoveEvent {
+        MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }
+    }
+
+    fn up(position: Point<Pixels>, clicks: usize, modifiers: Modifiers) -> MouseUpEvent {
+        MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers,
+            click_count: clicks,
+        }
+    }
+
+    fn clipboard(cx: &mut TestAppContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// Drags from `from` to `to` (cells), with `modifiers`, and returns
+    /// the clipboard just before the release and after it.
+    fn select(
+        view: &Entity<TerminalView>,
+        g: &CellGeometry,
+        from: (usize, usize),
+        to: (usize, usize),
+        modifiers: Modifiers,
+        cx: &mut TestAppContext,
+    ) -> (Option<String>, Option<String>) {
+        view.update(cx, |v, cx| {
+            v.mouse_down(&down(at(g, from.0, from.1), 1, modifiers), g, cx);
+            v.mouse_move(&drag(at(g, to.0, to.1), modifiers), true, g, cx);
+        });
+        let before = clipboard(cx);
+        view.update(cx, |v, cx| {
+            v.mouse_up(&up(at(g, to.0, to.1), 1, modifiers), g, cx)
+        });
+        (before, clipboard(cx))
+    }
+
+    #[gpui::test]
+    fn a_finished_drag_copies_its_selection_and_keeps_it(cx: &mut TestAppContext) {
+        let (view, g) = view_of(b"hello world\r\nsecond", cx);
+        let (during, after) = select(&view, &g, (6, 0), (3, 1), Modifiers::default(), cx);
+        assert_eq!(during, None, "copied while dragging");
+        assert_eq!(after.as_deref(), Some("world\nsec"));
+        assert!(view.read_with(cx, |v, _| v.selection.is_some()));
+    }
+
+    #[gpui::test]
+    fn a_click_copies_nothing(cx: &mut TestAppContext) {
+        let (view, g) = view_of(b"hello", cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));
+        let (_, after) = select(&view, &g, (1, 0), (1, 0), Modifiers::default(), cx);
+        assert_eq!(after.as_deref(), Some("kept"));
+        assert!(view.read_with(cx, |v, _| v.selection.is_none()));
+    }
+
+    #[gpui::test]
+    fn double_and_triple_clicks_copy_a_word_and_a_line(cx: &mut TestAppContext) {
+        // The line wraps; its blanks after the text aren't copied.
+        let (view, g) = view_of(b"one two three four five", cx);
+        let m = Modifiers::default();
+        for (clicks, text) in [(2, "three"), (3, "one two three four five")] {
+            view.update(cx, |v, cx| {
+                v.mouse_down(&down(at(&g, 9, 0), clicks, m), &g, cx);
+                v.mouse_up(&up(at(&g, 9, 0), clicks, m), &g, cx);
+            });
+            assert_eq!(clipboard(cx).as_deref(), Some(text));
+        }
+    }
+
+    #[gpui::test]
+    fn shift_click_extends_the_selection_and_copies_it(cx: &mut TestAppContext) {
+        let (view, g) = view_of(b"hello world", cx);
+        select(&view, &g, (0, 0), (2, 0), Modifiers::default(), cx);
+        assert_eq!(clipboard(cx).as_deref(), Some("he"));
+        let shift = Modifiers::shift();
+        view.update(cx, |v, cx| {
+            v.mouse_down(&down(at(&g, 8, 0), 1, shift), &g, cx);
+            v.mouse_up(&up(at(&g, 8, 0), 1, shift), &g, cx);
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("hello wo"));
+    }
+
+    #[gpui::test]
+    fn a_selection_over_a_mouse_reporting_program_is_copied(cx: &mut TestAppContext) {
+        // The program asked for clicks: a plain drag is its.
+        let (view, g) = view_of(b"\x1b[?1000hhello world", cx);
+        let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::default(), cx);
+        assert_eq!(after, None);
+        let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::shift(), cx);
+        assert_eq!(after.as_deref(), Some("hello"));
+        let (_, after) = select(&view, &g, (6, 0), (11, 0), Modifiers::alt(), cx);
+        assert_eq!(after.as_deref(), Some("world"));
+    }
+
+    #[gpui::test]
+    fn copy_on_select_off_leaves_the_clipboard(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_global(CopyOnSelect(false)));
+        let (view, g) = view_of(b"hello", cx);
+        let (_, after) = select(&view, &g, (0, 0), (5, 0), Modifiers::default(), cx);
+        assert_eq!(after, None);
+        // ⌘C still copies it.
+        view.update(cx, |v, cx| v.copy(cx));
+        assert_eq!(clipboard(cx).as_deref(), Some("hello"));
+    }
 
     #[test]
     fn the_wheel_goes_to_programs_that_take_it() {

@@ -1073,6 +1073,8 @@ impl Shell {
         let option_as_meta = chasm_terminal_view::OptionAsMeta(
             view.config.as_ref().is_some_and(|c| c.option_as_meta),
         );
+        let copy_on_select =
+            chasm_terminal_view::CopyOnSelect(view.config.as_ref().is_none_or(|c| c.copy_on_select));
         let padding_color = chasm_terminal_view::PaddingColor(
             (view.config.as_ref())
                 .map(|c| c.padding_color)
@@ -1183,6 +1185,9 @@ impl Shell {
         }
         if cx.try_global::<chasm_terminal_view::OptionAsMeta>() != Some(&option_as_meta) {
             cx.set_global(option_as_meta);
+        }
+        if cx.try_global::<chasm_terminal_view::CopyOnSelect>() != Some(&copy_on_select) {
+            cx.set_global(copy_on_select);
         }
         if cx.try_global::<chasm_terminal_view::PaddingColor>() != Some(&padding_color) {
             cx.set_global(padding_color);

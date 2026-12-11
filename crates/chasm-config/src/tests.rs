@@ -35,7 +35,7 @@ fn every_key_is_read() {
         "editor: zed --new-window\n\
          project_roots: [/a]\n\
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
-         terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n\
+         terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
          ui:\n  text_size: 17\n",
     );
@@ -51,6 +51,8 @@ fn every_key_is_read() {
     assert_eq!(c.terminal.padding_color, PaddingColor::ExtendAlways);
     assert_eq!(config("").terminal.padding_color, PaddingColor::Extend);
     assert!(c.terminal.remain_on_exit);
+    assert!(!c.terminal.copy_on_select);
+    assert!(config("").terminal.copy_on_select);
     assert_eq!(c.worktree.hook_timeout, Duration::from_secs(120));
     assert_eq!(
         c.worktree.cleanup_idle_after,

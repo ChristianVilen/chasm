@@ -146,6 +146,11 @@ pub struct Terminal {
     /// there. Default `false`: its pane closes, and its tab with its last
     /// pane.
     pub remain_on_exit: bool,
+    /// `terminal.copy_on_select`: whether selecting text in a terminal
+    /// with the mouse copies it to the clipboard when the selection ends
+    /// (the button is released), as ⌘C would. The selection stays.
+    /// Default true.
+    pub copy_on_select: bool,
 }
 
 /// The values of `terminal.padding_color`, Ghostty's
@@ -521,6 +526,7 @@ impl Default for Config {
                 padding_color: PaddingColor::default(),
                 font: TerminalFont::default(),
                 remain_on_exit: false,
+                copy_on_select: true,
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
@@ -909,6 +915,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.terminal.remain_on_exit.to_string()),
+        default: "",
+    },
+    Key {
+        path: "terminal.copy_on_select",
+        set: |c, n, _| {
+            c.terminal.copy_on_select = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.terminal.copy_on_select.to_string()),
         default: "",
     },
     Key {
