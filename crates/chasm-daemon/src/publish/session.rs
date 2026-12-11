@@ -22,6 +22,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
@@ -38,6 +39,9 @@ use crate::cache;
 use crate::command::{self, Control};
 use crate::harness::HarnessDriver;
 use crate::source::RunSource;
+
+/// Minimum spacing for reports that only advance the activity time.
+pub(crate) const ACTIVITY_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Bytes of items a snapshot carries at most; the rest are on older pages.
 const SNAPSHOT_BYTES: usize = 1 << 20;
@@ -305,6 +309,8 @@ pub struct SessionPub {
     /// They were read since the live snapshot was last built.
     control_unpublished: bool,
     facts: Option<SessionFacts>,
+    last_facts_at: Option<Instant>,
+    activity_due: Option<Instant>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
     outputs: Outputs,
@@ -364,6 +370,8 @@ impl SessionPub {
             control_stale: true,
             control_unpublished: false,
             facts: None,
+            last_facts_at: None,
+            activity_due: None,
             catalog: None,
             outputs: Outputs::default(),
         }
@@ -926,6 +934,7 @@ impl SessionPub {
     /// report. None until the durable state can be read: without it they
     /// would say the session has no draft or queue.
     pub fn facts(&mut self, live: &LiveState, at_ms: i64, db: &Connection) -> Option<SessionFacts> {
+        self.activity_due = None;
         if !self.read_control(db) {
             return None;
         }
@@ -940,17 +949,35 @@ impl SessionPub {
             }
             _ => false,
         };
-        let facts = SessionFacts::from_live(&self.session, live, at_ms).with_control_stopped(
+        let mut facts = SessionFacts::from_live(&self.session, live, at_ms).with_control_stopped(
             &self.session,
             live,
             control,
             stopped,
         );
-        if self.facts.as_ref().is_some_and(|f| f.same_state(&facts)) {
-            return None;
+        let now = Instant::now();
+        if let Some(previous) = &self.facts {
+            facts.last_activity_ms = facts.last_activity_ms.max(previous.last_activity_ms);
+            if previous.same_state(&facts) {
+                if facts.last_activity_ms == previous.last_activity_ms {
+                    return None;
+                }
+                if let Some(due) = self.last_facts_at.map(|at| at + ACTIVITY_INTERVAL)
+                    && now < due
+                {
+                    self.activity_due = Some(due);
+                    return None;
+                }
+            }
         }
         self.facts = Some(facts.clone());
+        self.last_facts_at = Some(now);
         Some(facts)
+    }
+
+    /// When to publish buffered activity even if no more evidence arrives.
+    pub fn activity_due(&self) -> Option<Instant> {
+        self.activity_due
     }
 
     /// Whether the index has the facts of the durable state as last read,
@@ -1628,6 +1655,33 @@ mod tests {
         publish.live_changed(&live, &db);
         let shown = publish.live.as_ref().unwrap();
         assert_eq!(shown.resume_blocked.as_deref(), Some("blocked"));
+    }
+
+    #[test]
+    fn activity_waits_for_one_flush_and_survives_a_failed_control_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&tmp.path().join(crate::db::DB_FILE)).unwrap();
+        let broken = Connection::open_in_memory().unwrap();
+        let session = "01M91M5TCT9HJRT52DHQ2HS1QE".parse().unwrap();
+        let mut publish = SessionPub::new(session, 1);
+        let live = LiveState::default();
+        assert_eq!(
+            publish.facts(&live, 100, &db).unwrap().last_activity_ms,
+            100
+        );
+        assert!(publish.facts(&live, 200, &db).is_none());
+        let due = publish.activity_due().unwrap();
+        assert!(publish.facts(&live, 300, &db).is_none());
+        assert_eq!(publish.activity_due(), Some(due));
+        publish.control_changed();
+        assert!(publish.facts(&live, 300, &broken).is_none());
+        assert_eq!(publish.activity_due(), Some(due));
+        publish.last_facts_at = Some(Instant::now() - ACTIVITY_INTERVAL);
+        assert_eq!(
+            publish.facts(&live, 300, &db).unwrap().last_activity_ms,
+            300
+        );
+        assert!(publish.activity_due().is_none());
     }
 
     /// A tool output read for its first chunk serves the next ones; the

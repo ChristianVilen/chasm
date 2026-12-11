@@ -76,8 +76,8 @@ const ACCEPT_BACKOFF_MAX: Duration = Duration::from_secs(1);
 /// Characters of a failure message an attention reason carries.
 const REASON_MESSAGE: usize = 200;
 
-/// What a session actor tells the index about its session. Changes on
-/// state transitions only, never while text streams.
+/// What a session actor tells the index about its session, including
+/// coalesced progress between state transitions.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionFacts {
     pub status: SessionStatus,
@@ -86,7 +86,7 @@ pub struct SessionFacts {
     pub causes: Vec<Cause>,
     /// One line describing the oldest open request.
     pub open_request: Option<String>,
-    /// When the latest evidence behind these facts was observed.
+    /// When the latest evidence of activity was observed.
     pub last_activity_ms: i64,
     /// A turn ended after the latest one the user has seen.
     pub unseen: bool,

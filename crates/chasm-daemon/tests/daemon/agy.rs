@@ -12,7 +12,10 @@ use chasm_model::{
     ActionId, AgentMode, ApprovalMode, Handshake, Harness, Item, ItemBody, Notice, Request,
     RunOutcome, RunSeq, RunState, SessionId, TurnState,
 };
-use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
+use chasm_protocol::{
+    ActResult, Action, ClientKind, Created, QuestionAnswer, Rejection, SendMode, SessionStatus,
+    Topic,
+};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use rusqlite::OptionalExtension;
 use serde_json::Value;
@@ -136,6 +139,78 @@ fn lose_cache(live: &Live) {
     fs::remove_file(dir.join(chasm_daemon::cache::CACHE_FILE)).unwrap();
     for suffix in ["-wal", "-shm"] {
         let _ = fs::remove_file(dir.join(format!("{}{suffix}", chasm_daemon::cache::CACHE_FILE)));
+    }
+}
+
+#[test]
+fn tool_only_work_advances_the_index_before_the_turn_ends() {
+    let simple = scripts("simple-turn").remove(0);
+    let mut lines: Vec<_> = simple.lines().take(5).map(str::to_owned).collect();
+    for (gate, status) in [("call", "in_progress"), ("result", "completed")] {
+        lines.push(serde_json::json!({"do": "wait", "file": gate}).to_string());
+        lines.push(
+            serde_json::json!({
+                "dir": "out",
+                "msg": {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": "5c1f0e2a-7b44-4d0e-9a51-3f2d8c6b1e07",
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "call_1",
+                            "name": "view_file",
+                            "kind": "read",
+                            "title": "Read notes",
+                            "status": status
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        );
+    }
+    lines.push(r#"{"do":"wait","file":"end"}"#.into());
+    lines.push(simple.lines().last().unwrap().into());
+    let live = Live::agy(&[lines.join("\n")]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, false);
+    send(&mut app, session, "Read notes.");
+    app.wait("the working row", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.status == (SessionStatus::Working {}))
+    });
+    for gate in ["call", "result"] {
+        let before = app.summary(index, session).unwrap().last_activity_ms;
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        fs::write(live.agy_dir().join(gate), "").unwrap();
+        app.wait(gate, |app| {
+            app.summary(index, session).is_some_and(|s| {
+                s.status == (SessionStatus::Working {}) && s.last_activity_ms > before
+            })
+        });
+    }
+    fs::write(live.agy_dir().join("end"), "").unwrap();
+    app.wait("the idle row", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.status == (SessionStatus::Idle {}))
+    });
+    let ended = app.summary(index, session).unwrap().last_activity_ms;
+    for _ in 0..3 {
+        assert_eq!(
+            live.live_state(&session.to_string()).turn,
+            TurnState::Idle {}
+        );
+        let mut reader = App::with_kind(&live, ClientKind::Ctl);
+        let snapshot = reader.subscribe(Topic::Index {});
+        reader.wait("the polled row", |app| {
+            app.summary(snapshot, session).is_some()
+        });
+        assert_eq!(
+            reader.summary(snapshot, session).unwrap().last_activity_ms,
+            ended
+        );
     }
 }
 

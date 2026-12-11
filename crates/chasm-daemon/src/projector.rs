@@ -55,6 +55,8 @@ struct Saved {
     obs_seq: u64,
     /// `run` has ended.
     ended: bool,
+    /// Time of the newest evidence of session activity.
+    last_activity_ms: i64,
     /// Every `user:` item, by the run that first showed it.
     users: BTreeMap<ItemId, u32>,
     /// The rewinds whose cuts the evidence was decoded with, oldest first,
@@ -141,6 +143,10 @@ impl Projector {
 
     pub fn live(&self) -> &LiveState {
         self.saved.reducer.live()
+    }
+
+    pub(crate) fn last_activity_ms(&self) -> i64 {
+        self.saved.last_activity_ms
     }
 
     pub fn open_items(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
@@ -312,6 +318,9 @@ impl Projector {
     /// the time of its last evidence.
     pub fn end(&mut self, outcome: RunOutcome, at_ms: i64) -> Vec<ItemChange> {
         let run = self.saved.run.expect("a run");
+        if !matches!(outcome, RunOutcome::IdleStopped {}) {
+            self.saved.last_activity_ms = self.saved.last_activity_ms.max(at_ms);
+        }
         let driver = self.driver;
         let events = self
             .mapper
@@ -344,6 +353,26 @@ impl Projector {
         for mut event in events {
             if self.is_echo(run, &event) {
                 continue;
+            }
+            // End can synthesize item completions that have no evidence
+            // of their own.
+            if ev.pos.len > 0
+                && matches!(
+                    event,
+                    CanonicalEvent::TurnStarted { .. }
+                        | CanonicalEvent::TurnEnded { .. }
+                        | CanonicalEvent::ItemStarted { .. }
+                        | CanonicalEvent::ItemDelta { .. }
+                        | CanonicalEvent::ItemCompleted { .. }
+                        | CanonicalEvent::ItemResult { .. }
+                        | CanonicalEvent::ToolProgress { .. }
+                        | CanonicalEvent::RequestOpened { .. }
+                        | CanonicalEvent::RequestResolved { .. }
+                        | CanonicalEvent::TaskUpdated { .. }
+                        | CanonicalEvent::Todos { .. }
+                )
+            {
+                self.saved.last_activity_ms = self.saved.last_activity_ms.max(ev.at_ms);
             }
             attribute(&mut event, via);
             changes.extend(self.saved.reducer.apply(ev, event));
@@ -379,6 +408,17 @@ mod tests {
 
     use super::*;
     use crate::harness::claude::Claude;
+
+    #[test]
+    fn a_quiet_run_does_not_count_as_activity() {
+        let mut projector = Projector::new(crate::harness::driver(chasm_model::Harness::Agy));
+        projector.begin_run(RunSeq(1));
+        let init =
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}"#;
+        projector.input(1, init, 100, 1, &mut |_, _| {});
+        projector.end(RunOutcome::IdleStopped {}, 200);
+        assert_eq!(projector.last_activity_ms(), 0);
+    }
 
     /// The stdout lines of a fake-claude scenario script.
     fn script_lines(script: &str) -> Vec<Vec<u8>> {

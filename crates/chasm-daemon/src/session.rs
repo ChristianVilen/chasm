@@ -85,7 +85,7 @@ use crate::merge::{Merge, Mode, Write};
 use crate::projector::Projector;
 use crate::publish::global::{Ack, GlobalMsg};
 use crate::publish::out::{Conn, ConnId};
-use crate::publish::session::{Items, SessionPub, Spool};
+use crate::publish::session::{ACTIVITY_INTERVAL, Items, SessionPub, Spool};
 use crate::recovery;
 use crate::scheduler::Poke;
 use crate::seal::{self, End};
@@ -776,19 +776,29 @@ impl Actor {
         let mut next = None;
         loop {
             let observing = self.observing();
+            let timeout = if self.waiting {
+                WAIT_RETRY
+            } else if observing {
+                OBSERVE_EVERY
+            } else {
+                IDLE
+            };
+            let activity_due = self.publish.activity_due();
+            let timeout = activity_due.map_or(timeout, |due| {
+                timeout.min(due.saturating_duration_since(Instant::now()))
+            });
             let received = match next.take() {
                 Some(msg) => Ok(msg),
-                None => rx.recv_timeout(if self.waiting {
-                    WAIT_RETRY
-                } else if observing {
-                    OBSERVE_EVERY
-                } else {
-                    IDLE
-                }),
+                None => rx.recv_timeout(timeout),
             };
             let msg = match received {
                 Ok(msg) => Some(msg),
                 Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout)
+                    if activity_due.is_some_and(|due| Instant::now() >= due) =>
+                {
+                    None
+                }
                 Err(RecvTimeoutError::Timeout) if self.waiting => {
                     let run = self.projector().cursor().run.expect("a waiting run");
                     Some(Msg::Written { run })
@@ -815,10 +825,14 @@ impl Actor {
                     }
                 }
             };
+            // Give publication a turn even if the inbox stays busy.
+            let batch_until = activity_due.unwrap_or_else(|| Instant::now() + ACTIVITY_INTERVAL);
             if let Some(msg) = msg {
                 self.handle(msg);
             }
-            while let Ok(msg) = rx.try_recv() {
+            while Instant::now() < batch_until
+                && let Ok(msg) = rx.try_recv()
+            {
                 self.handle(msg);
             }
             if self.backlog.behind.swap(false, Ordering::Relaxed)
@@ -853,7 +867,10 @@ impl Actor {
     /// Whether the session has no run being decoded, no subscription and
     /// no agent files to watch.
     fn idle(&mut self) -> bool {
-        !self.publish.subscribed() && !self.decoding() && !self.settling()
+        self.publish.activity_due().is_none()
+            && !self.publish.subscribed()
+            && !self.decoding()
+            && !self.settling()
     }
 
     fn decoding(&self) -> bool {
@@ -932,7 +949,7 @@ impl Actor {
             self.reported = Some(reported);
             live.clone()
         });
-        let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
+        let at_ms = self.projector().last_activity_ms();
         if let Some(facts) = self.publish.facts(live, at_ms, db)
             && let Ok(session) = self.session.parse()
         {

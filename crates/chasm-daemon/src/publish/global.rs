@@ -3,8 +3,8 @@
 //!
 //! Index rows are whole records, published only when they differ from what
 //! was published last. Session rows combine the `sessions` table with the
-//! [`SessionFacts`] each session actor reports when they change, which they
-//! don't while text streams; sessions without a running actor start from
+//! [`SessionFacts`] each session actor reports when they change, including
+//! coalesced activity; sessions without a running actor start from
 //! their cache checkpoint. A discarded session's row is dropped on
 //! [`GlobalMsg::Discarded`], which goes before the discarding action's
 //! `Ack`.
@@ -838,16 +838,17 @@ impl Actor {
             };
             // Facts of a run that is over, read to its end, are whole.
             let mut whole = true;
-            let mut live = match run {
+            let (mut live, last_activity_ms) = match run {
                 Some(run) => {
-                    let (live, stale) = cold_live(&db, &cache, session, harness, &run);
+                    let (live, stale, last_activity_ms) =
+                        cold_live(&db, &cache, session, harness, &run);
                     if stale {
                         self.stale.push(session);
                     }
                     whole = !stale && matches!(live.run, chasm_model::RunState::Ended { .. });
-                    live
+                    (live, last_activity_ms)
                 }
-                None => LiveState::default(),
+                None => (LiveState::default(), 0),
             };
             if harness == Harness::Agy
                 && let Some(provider) = &live.provider_session
@@ -873,13 +874,7 @@ impl Actor {
                 });
                 live.title = titles.get(provider).cloned();
             }
-            let mut facts = SessionFacts::from_live(&session, &live, created_ms);
-            // Stopping an agent that was doing nothing isn't activity.
-            if let chasm_model::RunState::Ended { at_ms, outcome, .. } = &live.run
-                && !matches!(outcome, chasm_model::RunOutcome::IdleStopped {})
-            {
-                facts.last_activity_ms = facts.last_activity_ms.max(*at_ms);
-            }
+            let facts = SessionFacts::from_live(&session, &live, created_ms.max(last_activity_ms));
             let control = match controls.as_mut().and_then(|c| c.remove(&id)) {
                 Some(control) => Ok(control),
                 None => crate::command::control(&db, &id),
@@ -1019,8 +1014,7 @@ impl Actor {
             GlobalMsg::Facts { session, mut facts } => {
                 match self.sessions.get_mut(&session) {
                     Some(entry) => {
-                        // A session actor loaded without new output reports
-                        // no time; activity never goes back.
+                        // Keep activity monotonic across actor loads and replays.
                         facts.last_activity_ms =
                             facts.last_activity_ms.max(entry.facts.last_activity_ms);
                         // Nor does a title the actor couldn't read yet go.
@@ -1996,7 +1990,7 @@ fn cold_live(
     id: SessionId,
     harness: Harness,
     run: &str,
-) -> (LiveState, bool) {
+) -> (LiveState, bool, i64) {
     let session = &id.to_string();
     let driver = crate::harness::driver(harness);
     let restored = match cache::checkpoint(cache, session) {
@@ -2007,11 +2001,19 @@ fn cold_live(
     let readable = restored.is_some();
     let mut projector = restored.unwrap_or_else(|| Projector::new(driver));
     let (Some(seq), Ok(Some(end))) = (parse_run(run), seal::ended(db, session, run)) else {
-        return (projector.live().clone(), !readable);
+        return (
+            projector.live().clone(),
+            !readable,
+            projector.last_activity_ms(),
+        );
     };
     let cursor = projector.cursor();
     if cursor.run > Some(seq) || (cursor.run == Some(seq) && cursor.ended) {
-        return (projector.live().clone(), false);
+        return (
+            projector.live().clone(),
+            false,
+            projector.last_activity_ms(),
+        );
     }
     let ended_ms = seal::ended_ms(db, session, run).ok().flatten().unwrap_or(0);
     if cursor.run < Some(seq) {
@@ -2033,7 +2035,7 @@ fn cold_live(
         *cut_turn = None;
         *cut_tasks = false;
     }
-    (live, true)
+    (live, true, projector.last_activity_ms())
 }
 
 /// The columns of `projects` [`project_row`] reads, in its order.
