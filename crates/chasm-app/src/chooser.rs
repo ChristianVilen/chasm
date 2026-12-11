@@ -736,7 +736,7 @@ pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
 /// its project's name, before a match in the path alone. Matches about as
 /// good keep the rows' order: the most recently used first.
 pub fn rank(rows: &[Row], query: &str) -> Vec<usize> {
-    use crate::chat::completion::{EXACT, STEP, score};
+    use chasm_core::fuzzy::{EXACT, STEP, score};
     /// A worktree found by its project's name, a tier below one found by
     /// its own.
     const PROJECT: i32 = EXACT;
@@ -1047,8 +1047,10 @@ impl Chooser {
                 self.shown = rank(&self.rows, &query);
                 self.ranked = !query.trim().is_empty();
             }
-            None if self.mode == Mode::Switch => self.shown = rank(&self.rows, &query),
-            None => self.shown = filter(&self.rows, &query),
+            None => {
+                self.shown = rank(&self.rows, &query);
+                self.ranked = self.mode == Mode::Windows && !query.trim().is_empty();
+            }
         }
     }
 
@@ -1872,6 +1874,24 @@ mod tests {
         // By path.
         assert_eq!(titles(&rows, &filter(&rows, "/b")), ["feat-login"]);
         assert!(filter(&rows, "nothing").is_empty());
+    }
+
+    #[test]
+    fn the_window_chooser_matches_names_across_separators() {
+        let view = view();
+        let rows = window_rows(&model(), Some(&view), None);
+        let found = |q: &str| titles(&rows, &rank(&rows, q));
+        assert_eq!(found("featlogin"), ["feat-login"]);
+        assert_eq!(found("FIXCRASH"), ["fix-crash"]);
+        // A worktree named by the query comes before its tabs, which
+        // match by its branch.
+        assert_eq!(found("main")[0], "main");
+        assert!(found("acme main").starts_with(&["main".to_owned()]));
+        // A name's word starts beat letters inside other words.
+        assert_eq!(found("fc")[0], "fix-crash");
+        assert!(found("nothing").is_empty());
+        // Nothing typed lists every row in order.
+        assert_eq!(rank(&rows, ""), filter(&rows, ""));
     }
 
     fn repo(path: &str, project: Option<&str>, last: Option<i64>) -> Repo {

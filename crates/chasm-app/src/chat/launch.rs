@@ -676,7 +676,7 @@ impl ChatView {
         };
         let query = new.filter.read(cx).text().trim().to_owned();
         let bare = query.trim_start_matches('#').to_owned();
-        let fit = |text: &str| query.is_empty() || super::completion::score(&bare, text).is_some();
+        let fit = |text: &str| query.is_empty() || chasm_core::fuzzy::score(&bare, text).is_some();
         let mut rows = Vec::new();
         match picker.kind {
             Kind::Location => {
@@ -783,7 +783,7 @@ impl ChatView {
                             let score = if query.is_empty() {
                                 Some(0)
                             } else {
-                                super::completion::score(&bare, &text)
+                                chasm_core::fuzzy::score(&bare, &text)
                             }?;
                             Some((p, score, at))
                         })

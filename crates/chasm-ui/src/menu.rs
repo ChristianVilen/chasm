@@ -146,9 +146,19 @@ fn lead<A>(item: &MenuItem<A>, checks: bool) -> Lead<'_> {
     }
 }
 
-/// Whether `item`'s label contains `query`, in any case.
+/// Whether `query` matches `item`'s label, as a fuzzy subsequence.
 fn matches<A>(item: &MenuItem<A>, query: &str) -> bool {
-    item.label.to_lowercase().contains(&query.to_lowercase())
+    chasm_core::fuzzy::score(query, &item.label).is_some()
+}
+
+/// The enabled row `query` matches best, the first of equals: rows keep
+/// their order, under their headings, so the best match is selected.
+fn best_match<A>(items: &[MenuItem<A>], query: &str) -> Option<usize> {
+    (items.iter().enumerate())
+        .filter(|(_, item)| item.enabled && item.action.is_some())
+        .filter_map(|(ix, item)| Some((chasm_core::fuzzy::score(query, &item.label)?, ix)))
+        .max_by_key(|&(score, ix)| (score, std::cmp::Reverse(ix)))
+        .map(|(_, ix)| ix)
 }
 
 /// The leading column's cell for `item`: its check or icon, or nothing.
@@ -309,8 +319,8 @@ pub struct MenuPanel<A: Clone + 'static> {
 
 impl<A: Clone + 'static> MenuPanel<A> {
     /// A filter field tops the menu, showing `placeholder` until text is
-    /// typed. Typed text narrows the rows to those whose label contains
-    /// it, in any case; the first of them is selected, and Backspace
+    /// typed. Typed text narrows the rows to those whose label it matches
+    /// as a fuzzy subsequence; the best match is selected, and Backspace
     /// widens the rows again.
     pub fn filterable(mut self, placeholder: impl Into<SharedString>) -> Self {
         self.filter = Some(placeholder.into());
@@ -582,9 +592,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             _ => {}
                         }
                         if state.query.len() != before {
-                            state.selected = items.iter().position(|item| {
-                                item.enabled && item.action.is_some() && matches(item, &state.query)
-                            });
+                            state.selected = best_match(&items, &state.query);
                             state.scroll.set_offset(point(px(0.), px(0.)));
                             cx.notify();
                         }
@@ -886,14 +894,14 @@ impl gpui::Render for Tip {
 mod tests {
     use super::{
         HEADING_HEIGHT, INSET, Lead, MenuItem, NAME_MAX, ROW_HEIGHT, SEPARATOR_HEIGHT,
-        TALL_ROW_HEIGHT, label_column, lead, lead_width, matches, next_enabled, popup_geometry,
-        row_height,
+        TALL_ROW_HEIGHT, best_match, label_column, lead, lead_width, matches, next_enabled,
+        popup_geometry, row_height,
     };
 
     #[test]
-    fn a_query_matches_any_part_of_a_label_in_any_case() {
-        let item = MenuItem {
-            label: "Claude Code".into(),
+    fn a_query_matches_a_label_as_a_subsequence_in_any_case() {
+        let item = |label: &str| MenuItem {
+            label: label.to_owned().into(),
             checked: false,
             enabled: true,
             action: Some(()),
@@ -905,8 +913,16 @@ mod tests {
             danger: false,
             icon_image: false,
         };
-        assert!(matches(&item, "CODE") && matches(&item, "lau") && matches(&item, ""));
-        assert!(!matches(&item, "pi"));
+        let claude = item("Claude Code");
+        assert!(matches(&claude, "CODE") && matches(&claude, "lau") && matches(&claude, ""));
+        assert!(matches(&claude, "claudecode") && matches(&claude, "clc"));
+        assert!(!matches(&claude, "pi"));
+        // Rows keep their order; the best match is selected.
+        let items = ["Opus (1M context)", "Sonnet 4.5", "Opus 4.5", "opus"].map(item);
+        assert_eq!(best_match(&items, "opus"), Some(3));
+        assert_eq!(best_match(&items, "op45"), Some(2));
+        assert_eq!(best_match(&items, ""), Some(0));
+        assert_eq!(best_match(&items, "zz"), None);
     }
 
     #[test]
