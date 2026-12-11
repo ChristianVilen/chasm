@@ -400,16 +400,62 @@ fn percent_decode(s: &str) -> String {
 
 const PLANNER: &[u8] = b"PLANNER_RESPONSE";
 
-/// The latest model call one conversation's transcript records, read on
-/// from where the last read stopped. A transcript replaced, cut short, or
-/// given up for the full one is read again from its start.
+/// The lines a file gained since the last read, read on from where it
+/// stopped. A file replaced, cut short, or given up for another path is
+/// read again from its start; a line agy is still writing is read once it
+/// ends.
 #[derive(Debug, Default)]
-pub struct LatestCall {
+pub struct Tail {
     path: Option<PathBuf>,
     /// The file's identity and length when last read.
     stat: Option<(u64, u64, u64)>,
     /// Where the first line not read yet starts.
     offset: u64,
+}
+
+impl Tail {
+    /// Calls `line` with each whole line `path` gained since the last
+    /// read. Returns `true` if it read `path` from its start, and nothing
+    /// read before counts.
+    pub fn read(&mut self, path: &Path, mut line: impl FnMut(&[u8])) -> io::Result<bool> {
+        let file = File::open(path)?;
+        let stat = file_id(&file.metadata()?);
+        let same_file = self.path.as_deref() == Some(path)
+            && self
+                .stat
+                .is_some_and(|s| (s.0, s.1) == (stat.0, stat.1) && stat.2 >= self.offset);
+        if !same_file {
+            *self = Self {
+                path: Some(path.to_owned()),
+                ..Self::default()
+            };
+        }
+        if self.stat == Some(stat) {
+            return Ok(!same_file);
+        }
+        let mut file = BufReader::new(file);
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut rest = file.take(stat.2 - self.offset);
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            let n = rest.read_until(b'\n', &mut buf)?;
+            if n == 0 || buf.last() != Some(&b'\n') {
+                break;
+            }
+            self.offset += n as u64;
+            line(&buf);
+        }
+        self.stat = Some(stat);
+        Ok(!same_file)
+    }
+}
+
+/// The latest model call one conversation's transcript records, read on
+/// from where the last read stopped ([`Tail`]).
+#[derive(Debug, Default)]
+pub struct LatestCall {
+    tail: Tail,
     call: Option<ModelCall>,
 }
 
@@ -421,42 +467,140 @@ impl LatestCall {
             *self = Self::default();
             return Ok(None);
         };
-        let file = File::open(&path)?;
-        let stat = file_id(&file.metadata()?);
-        let same_file = self.path.as_ref() == Some(&path)
-            && self
-                .stat
-                .is_some_and(|s| (s.0, s.1) == (stat.0, stat.1) && stat.2 >= self.offset);
-        if !same_file {
-            *self = Self {
-                path: Some(path.clone()),
-                ..Self::default()
-            };
-        }
-        if self.stat == Some(stat) {
-            return Ok(self.call.as_ref());
-        }
-        let mut file = BufReader::new(file);
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut rest = file.take(stat.2 - self.offset);
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let n = rest.read_until(b'\n', &mut line)?;
-            // A line agy is still writing is read once it ends.
-            if n == 0 || line.last() != Some(&b'\n') {
-                break;
-            }
-            self.offset += n as u64;
+        let mut latest = None;
+        let fresh = self.tail.read(&path, |line| {
             // Most lines are tool output, too long to decode for nothing.
             if line.windows(PLANNER.len()).any(|w| w == PLANNER)
-                && let Some(call) = Step::decode(&line).and_then(|s| s.model_call())
+                && let Some(call) = Step::decode(line).and_then(|s| s.model_call())
             {
-                self.call = Some(call);
+                latest = Some(call);
             }
+        })?;
+        if fresh {
+            self.call = None;
         }
-        self.stat = Some(stat);
+        if latest.is_some() {
+            self.call = latest;
+        }
         Ok(self.call.as_ref())
+    }
+}
+
+/// Where agy keeps conversation `id`'s own records of its subagents and
+/// messages, under its brain directory.
+pub fn system_dir(root: &Path, id: &str) -> PathBuf {
+    brain(root, id).join(".system_generated")
+}
+
+/// The subagents conversation `id` started: `subagents/<child>.json`.
+pub fn subagents_dir(root: &Path, id: &str) -> PathBuf {
+    system_dir(root, id).join("subagents")
+}
+
+/// Conversation `id`'s inbox: one `<message id>.json` per message sent
+/// to it, beside `read.json`, its read receipts.
+pub fn inbox_dir(root: &Path, id: &str) -> PathBuf {
+    system_dir(root, id).join("messages")
+}
+
+/// The name of an inbox's read receipts, which aren't a message.
+pub const READ_RECEIPTS: &str = "read.json";
+
+/// A message in a conversation's inbox: from another conversation (a
+/// subagent's report, its parent's assignment), the user, the runtime
+/// (`system`), or a background command (`<conversation>/task-<n>`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub sender: String,
+    #[serde(default)]
+    pub recipient: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub source_metadata: SourceMetadata,
+}
+
+/// What sent a message: the conversation, and the tool call, if one did.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceMetadata {
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub tool: Option<SourceTool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceTool {
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    #[serde(default)]
+    pub tool_call: Option<SourceCall>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct SourceCall {
+    pub id: String,
+    pub name: String,
+}
+
+impl Message {
+    /// The message a file holds; `None` if it doesn't read as one, as
+    /// while agy still writes it.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok()
+    }
+
+    /// When it was sent, in Unix milliseconds.
+    pub fn at_ms(&self) -> Option<i64> {
+        self.timestamp.as_deref().and_then(parse_time)
+    }
+
+    /// The tool call conversation `from` sent it with, if it did.
+    pub fn call_from(&self, from: &str) -> Option<&SourceCall> {
+        let tool = self.source_metadata.tool.as_ref()?;
+        let by = tool.conversation_id.as_deref().unwrap_or(&self.sender);
+        (self.sender == from && by == from)
+            .then_some(tool.tool_call.as_ref())
+            .flatten()
+    }
+}
+
+/// What a conversation records of a subagent it started, in
+/// `subagents/<child>.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentRecord {
+    #[serde(default)]
+    pub conversation_id: Option<String>,
+    /// `SUBAGENT_STATE_ALIVE`, or `SUBAGENT_STATE_KILLED` once stopped.
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub subagent_descriptor: Option<Descriptor>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Descriptor {
+    #[serde(default)]
+    pub role: Option<String>,
+}
+
+impl SubagentRecord {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        serde_json::from_slice(bytes).ok()
+    }
+
+    /// Whether its parent stopped it.
+    pub fn killed(&self) -> bool {
+        self.state.as_deref() == Some("SUBAGENT_STATE_KILLED")
     }
 }
 

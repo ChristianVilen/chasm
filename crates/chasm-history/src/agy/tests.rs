@@ -162,9 +162,12 @@ fn the_latest_call_is_read_on_as_the_transcript_grows() {
     std::io::Write::write_all(&mut f, part.as_bytes()).unwrap();
     assert_eq!(latest.read(&brain).unwrap().unwrap().step, Some(1));
     // Not read again while it stays unfinished.
-    let offset = latest.offset;
+    let offset = latest.tail.offset;
     assert_eq!(latest.read(&brain).unwrap().unwrap().step, Some(1));
-    assert_eq!(latest.stat.map(|s| s.2), Some(offset + part.len() as u64));
+    assert_eq!(
+        latest.tail.stat.map(|s| s.2),
+        Some(offset + part.len() as u64)
+    );
     std::io::Write::write_all(&mut f, end.as_bytes()).unwrap();
     let call = latest.read(&brain).unwrap().unwrap().clone();
     assert_eq!(call.step, Some(5));

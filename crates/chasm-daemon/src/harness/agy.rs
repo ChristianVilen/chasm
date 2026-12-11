@@ -31,6 +31,8 @@ use crate::Shared;
 use crate::resume::Check;
 use crate::source::RunSource;
 
+mod children;
+
 pub(crate) struct Agy;
 
 /// Whether agy takes `key` from chasmd's environment: its Gemini and
@@ -128,10 +130,7 @@ impl HarnessDriver for Agy {
 
     /// agy's sessions are UUIDs.
     fn valid_native_id(&self, id: &str) -> bool {
-        !id.is_empty()
-            && id.len() <= MAX_SESSION_ID
-            && !id.starts_with('-')
-            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        valid_id(id)
     }
 
     fn handshake(&self, run: &RunCtx<'_>, live: &LiveState) -> Next {
@@ -375,14 +374,16 @@ impl HarnessDriver for Agy {
         crate::claude_jsonl::record_linked(db, session, run, provider, brain.as_deref())
     }
 
+    /// Reads the store of the session's profile, where its agy keeps the
+    /// session.
     fn observer(
         &self,
         _source: &std::sync::Arc<RunSource>,
         _session: &str,
-        _profile: &crate::profile::Profile,
+        profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Transcript {
-            root: chasm_history::agy::root()?,
+            root: crate::import::agy::store(&profile.harness_env())?,
             ..Transcript::default()
         }))
     }
@@ -394,8 +395,9 @@ impl HarnessDriver for Agy {
 const TITLE_EVERY: Duration = Duration::from_secs(5);
 
 /// agy's own record of a conversation: the model call its transcript
-/// records last, which ACP doesn't report, and its title in
-/// `conversation_summaries.db`.
+/// records last, which ACP doesn't report, its title in
+/// `conversation_summaries.db`, and what its detached subagents did
+/// ([`children`]).
 #[derive(Default)]
 struct Transcript {
     root: PathBuf,
@@ -404,6 +406,8 @@ struct Transcript {
     call: Option<ModelCall>,
     title: Option<String>,
     title_read: Option<Instant>,
+    children: children::Children,
+    roles: BTreeMap<String, String>,
 }
 
 impl Observer for Transcript {
@@ -428,6 +432,10 @@ impl Observer for Transcript {
             self.call = call.cloned();
             changed = true;
         }
+        if self.children.refresh(&self.root, provider) {
+            self.roles = self.children.roles();
+            changed = true;
+        }
         if self.title_read.is_none_or(|at| {
             at.elapsed() >= crate::test_time::or_env("CHASM_TEST_AGY_TITLE_EVERY_MS", TITLE_EVERY)
         }) {
@@ -444,11 +452,21 @@ impl Observer for Transcript {
     fn apply(&self, live: &mut LiveState) {
         live.model_call.clone_from(&self.call);
         live.title.clone_from(&self.title);
+        children::apply(self.children.work(), &self.roles, live);
     }
 }
 
 /// The longest agy session ID chasm takes; agy's are UUIDs.
 pub(crate) const MAX_SESSION_ID: usize = 64;
+
+/// Whether `id` can be an agy conversation's ID, and so a directory's
+/// name in its store.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_SESSION_ID
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
 
 /// The handshake step `step` of `run`.
 fn intent(step: &str, run: &RunCtx<'_>) -> String {
