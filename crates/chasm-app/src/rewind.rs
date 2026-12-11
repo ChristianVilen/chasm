@@ -4,8 +4,10 @@
 //! to restore them, and the agents the rewound part started, which go
 //! with it, from chasmd's preview of it.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::time::Duration;
 
 use chasm_model::{ActionId, ItemId, SessionId};
@@ -14,8 +16,8 @@ use chasm_protocol::{
 };
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, actions,
-    div, prelude::*, px, uniform_list,
+    KeyDownEvent, Pixels, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window,
+    actions, div, prelude::*, px, uniform_list,
 };
 
 use crate::actions::draft::describe;
@@ -55,6 +57,9 @@ const LABEL_MAX_CHARS: usize = 200;
 
 /// How long selection rests on a prompt before asking chasmd for its preview.
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(120);
+
+/// Time on one selection before a pending preview needs visible feedback.
+const CHECKING_DELAY: Duration = Duration::from_millis(500);
 
 const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
@@ -153,8 +158,11 @@ pub struct Rewind {
     previews: HashMap<ItemId, Preview>,
     /// Fetch IDs currently in flight, mapping back to their prompt.
     in_flight: HashMap<FetchId, ItemId>,
-    /// Delayed preview fetch for the chosen prompt; dropping cancels it.
-    debounce: Option<Task<()>>,
+    /// Fetch and feedback timers belong to the current selection.
+    preview_timer: Option<Task<()>>,
+    show_checking: bool,
+    /// Space to reserve while the next selection's preview is pending.
+    body_height: Rc<Cell<Pixels>>,
     /// The rewind sent, until chasmd answers it.
     rewinding: Option<ActionId>,
     /// Why the last rewind didn't go ahead.
@@ -199,13 +207,15 @@ impl Rewind {
             files: false,
             previews: HashMap::new(),
             in_flight: HashMap::new(),
-            debounce: None,
+            preview_timer: None,
+            show_checking: false,
+            body_height: Rc::default(),
             rewinding: None,
             error: None,
             scroll,
             focus,
         };
-        this.check(cx);
+        this.schedule_check(Duration::ZERO, cx);
         this
     }
 
@@ -215,6 +225,10 @@ impl Rewind {
 
     fn preview(&self) -> Option<&Preview> {
         self.chosen().and_then(|p| self.previews.get(&p.id))
+    }
+
+    fn preview_pending(&self) -> bool {
+        matches!(self.preview(), None | Some(Preview::Checking(_)))
     }
 
     /// The chosen prompt's preview, when it can go ahead.
@@ -227,7 +241,6 @@ impl Rewind {
 
     /// Asks for the chosen prompt's preview, unless it is had or asked.
     fn check(&mut self, cx: &mut Context<Self>) {
-        self.debounce = None;
         if self.rewinding.is_some() {
             return;
         }
@@ -248,19 +261,27 @@ impl Rewind {
         cx.notify();
     }
 
-    /// Schedules a preview fetch for the chosen prompt after [`PREVIEW_DEBOUNCE`],
-    /// unless it is already had or in flight.
-    fn schedule_check(&mut self, cx: &mut Context<Self>) {
-        self.debounce = None;
-        if self
-            .chosen()
-            .is_none_or(|p| self.previews.contains_key(&p.id))
-        {
+    fn schedule_check(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.preview_timer = None;
+        self.show_checking = false;
+        if !self.preview_pending() {
             return;
         }
-        self.debounce = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
-            let _ = this.update(cx, |this, cx| this.check(cx));
+        if delay.is_zero() {
+            self.check(cx);
+        }
+        self.preview_timer = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |this, cx| this.check(cx));
+            }
+            cx.background_executor()
+                .timer(CHECKING_DELAY.saturating_sub(delay))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.show_checking = true;
+                cx.notify();
+            });
         }));
     }
 
@@ -280,18 +301,18 @@ impl Rewind {
             Err(e) => Preview::Unavailable(format!("It can't be rewound: {}", fetch_error(e))),
         };
         if self.chosen().is_some_and(|p| p.id == id) {
+            self.preview_timer = None;
             cx.notify();
         }
     }
 
     fn check_again(&mut self, cx: &mut Context<Self>) {
-        self.debounce = None;
         if let Some(to) = self.chosen().map(|p| p.id.clone())
             && let Some(Preview::Checking(req)) = self.previews.remove(&to)
         {
             self.in_flight.remove(&req);
         }
-        self.check(cx);
+        self.schedule_check(Duration::ZERO, cx);
     }
 
     fn select(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -303,7 +324,7 @@ impl Rewind {
         self.files = false;
         self.error = None;
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
-        self.schedule_check(cx);
+        self.schedule_check(PREVIEW_DEBOUNCE, cx);
         cx.notify();
     }
 
@@ -478,7 +499,12 @@ impl Rewind {
         }
         let col = || div().flex().flex_col().gap(px(10.));
         match self.preview() {
-            None | Some(Preview::Checking(_)) => checking("Looking at what changed since…", cx),
+            None | Some(Preview::Checking(_)) => div()
+                .min_h(self.body_height.get())
+                .when(self.show_checking, |body| {
+                    body.child(checking("Looking at what changed since…", cx))
+                })
+                .into_any_element(),
             Some(Preview::Unavailable(message)) => inline_error(message).into_any_element(),
             // Refused, what it would do doesn't apply: only why.
             Some(Preview::Ready(preview)) if preview.refused.is_some() => div()
@@ -646,6 +672,7 @@ fn restorable(preview: &RewindPreview) -> bool {
 impl Render for Rewind {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let waiting = self.rewinding.is_some();
+        let pending = self.preview_pending();
         // Only a preview that can go ahead offers to.
         let review = (!waiting).then(|| self.ready().map(restorable)).flatten();
         let files = self.files && review == Some(true);
@@ -662,7 +689,7 @@ impl Render for Rewind {
                 .child(kbd("esc", Look::Quiet))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(RewindEvent::Dismissed))),
         );
-        if review.is_some() {
+        if review.is_some() || pending {
             let (label, look) = if files {
                 ("Rewind and restore files", Look::Danger)
             } else {
@@ -672,7 +699,10 @@ impl Render for Rewind {
                 button("rewind-confirm", label, look)
                     .debug_selector(|| "rewind-confirm".into())
                     .child(kbd("↵", look))
-                    .on_click(cx.listener(move |this, _, _, cx| this.confirm(files, cx))),
+                    .when(pending, |b| b.opacity(0.45).cursor_default())
+                    .when(!pending, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| this.confirm(files, cx)))
+                    }),
             );
         } else if retry {
             foot = foot.child(
@@ -685,7 +715,16 @@ impl Render for Rewind {
             Some(Preview::Ready(p)) => p.prompts as usize,
             _ => self.prompts.len() - self.selected,
         };
-        let body = self.body(cx);
+        let body = div()
+            .child(self.body(cx))
+            .when(!pending && !waiting, |body| {
+                let height = self.body_height.clone();
+                body.on_children_prepainted(move |children, _, _| {
+                    if let Some(bounds) = children.first() {
+                        height.set(bounds.size.height);
+                    }
+                })
+            });
         sheet(
             KEY_CONTEXT,
             &self.focus,
