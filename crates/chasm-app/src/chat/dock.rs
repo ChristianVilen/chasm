@@ -127,12 +127,8 @@ impl ChatView {
         let prompts = self.prompts(live, can_act, actions, cx);
         let strip = self.task_strip(state, false, cx);
         let goal = self.goal_strip(state, false, cx);
-        if cards.is_empty()
-            && tasks.is_none()
-            && prompts.is_none()
-            && strip.is_none()
-            && goal.is_none()
-        {
+        let rest = [tasks, goal, strip, prompts];
+        if cards.is_empty() && rest.iter().all(Option::is_none) {
             return None;
         }
         Some(
@@ -144,23 +140,16 @@ impl ChatView {
                     .overflow_y_scroll()
                     .w_full()
                     .flex()
-                    .justify_center()
+                    .flex_col()
+                    .items_center()
+                    .gap(style::space::S6)
                     .px(style::column::GUTTER)
                     // The cards' gap, clear of the composer's 3px focus ring.
                     .pb(style::space::S9)
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(style::column::MAX_WIDTH)
-                            .flex()
-                            .flex_col()
-                            .gap(style::space::S6)
-                            .children(cards)
-                            .children(tasks)
-                            .children(goal)
-                            .children(strip)
-                            .children(prompts),
-                    ),
+                    // GPUI measures scroll extent from direct children. Give each
+                    // card its own row so later requests can scroll into view.
+                    .children(cards)
+                    .children(rest.into_iter().flatten().map(|row| dock_row().child(row))),
             )
             .into_any_element(),
         )
@@ -356,9 +345,7 @@ impl ChatView {
             Request::Question { .. } => (style::ask(), 0.38, 0.04),
             _ => (style::wait(), 0.40, 0.05),
         };
-        let card = div()
-            .flex()
-            .flex_col()
+        let card = dock_row()
             .gap(style::space::S10)
             .pt(style::space::S12)
             .px(style::space::S14)
@@ -387,6 +374,7 @@ impl ChatView {
                         Tone::Secondary,
                         on,
                     )
+                    .max_w_full()
                     .child(
                         div()
                             .min_w_0()
@@ -445,29 +433,43 @@ impl ChatView {
                         });
                     }))
                 });
-                card.child(
-                    card_heading(tone).child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(style::space::S6)
-                            .min_w_0()
-                            .child("Allow")
-                            .child(tool_chip(tool.clone()))
-                            .child(SharedString::from(verb)),
-                    ),
-                )
-                .children(body.map(|(shell, b)| well(&open.id, shell, b).into_any_element()))
-                .child(
-                    buttons()
-                        .child(allow)
-                        .children(always)
-                        .child(div().flex_1())
-                        .children(no_always)
-                        .child(deny),
-                )
-                .into_any_element()
+                let heading = card_heading(tone).flex_none().child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(style::space::S6)
+                        .min_w_0()
+                        .child("Allow")
+                        .child(tool_chip(tool.clone()))
+                        .child(SharedString::from(verb)),
+                );
+                // The heading can wrap too. Scroll it with the input so
+                // even a shallow pane leaves every row of actions in view.
+                let review = chasm_ui::scroll_edges::shaded(
+                    div()
+                        .id(ElementId::Name(format!("review-{:?}", open.id).into()))
+                        .debug_selector(|| "approval-review".into())
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(style::space::S10)
+                        .child(heading)
+                        .children(body.map(|(shell, b)| well(&open.id, shell, b))),
+                );
+                card.max_h(relative(1.))
+                    .child(review)
+                    .child(
+                        buttons()
+                            .debug_selector(|| format!("approval-buttons-{}", open.id.provider))
+                            .flex_none()
+                            .child(allow)
+                            .children(always)
+                            .child(div().flex_1())
+                            .children(no_always)
+                            .child(deny),
+                    )
+                    .into_any_element()
             }
             Request::Question { questions } if self.is_form(questions) => self.form_card(
                 open,
@@ -1881,6 +1883,15 @@ fn buttons() -> Div {
         .gap(style::space::S8)
 }
 
+fn dock_row() -> Div {
+    div()
+        .flex_none()
+        .w_full()
+        .max_w(style::column::MAX_WIDTH)
+        .flex()
+        .flex_col()
+}
+
 /// What the approval asks, after the tool name, and all of the input it
 /// would allow.
 /// A shell command's text comes without its `$`, which the well adds.
@@ -2095,6 +2106,8 @@ fn prefixed(prefix: &str, text: &str) -> String {
 /// shell command follows a faint `$`.
 fn well(request: &impl std::fmt::Debug, shell: bool, text: String) -> Div {
     div()
+        .debug_selector(|| "approval-text".into())
+        .flex_none()
         .flex()
         .gap(style::space::S9)
         .px(style::r(11.))

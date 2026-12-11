@@ -2807,6 +2807,84 @@ pub(crate) mod tests {
         (chat, cx)
     }
 
+    fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
+        chasm_model::OpenRequest {
+            id: RequestId {
+                provider: provider.into(),
+                ..ask_id()
+            },
+            req: chasm_model::Request::Approval {
+                tool: "Bash".into(),
+                input: serde_json::json!({"command": command}),
+                item: None,
+                always: Some(chasm_model::AlwaysOffer::Rules {
+                    rules: vec![chasm_model::PermissionRule {
+                        tool: "Bash".into(),
+                        content: Some("echo:*".into()),
+                    }],
+                }),
+                options: None,
+            },
+            opened_ms: 0,
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_approval_keeps_its_actions_in_view(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        let command = format!("echo {}\necho last", "wrapped text ".repeat(150));
+        snapshot.state.open_requests = vec![approval("long", &command)];
+        let (chat, cx) = asked(cx, snapshot);
+        // The host gives the active chat a third of the width.
+        for (width, height, wrapped) in [(2700., 600., false), (915., 350., true)] {
+            cx.simulate_resize(gpui::size(px(width), px(height)));
+            find::tests::frames(cx);
+            let edge = chat.read_with(cx, |chat, _| chat.composer_edge.get().unwrap().top());
+            let buttons = cx.debug_bounds("approval-buttons-long").unwrap();
+            let review = cx.debug_bounds("approval-review").unwrap();
+            assert!(review.size.height > px(30.) && review.bottom() < buttons.top());
+            assert!(buttons.bottom() < edge, "{buttons:?} below {edge:?}");
+            assert_eq!(buttons.size.height > px(40.), wrapped);
+            let text = cx.debug_bounds("approval-text").unwrap();
+            assert!(text.bottom() > review.bottom());
+            cx.simulate_event(gpui::ScrollEvent {
+                position: review.center(),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10000.))),
+                ..Default::default()
+            });
+            find::tests::frames(cx);
+            let end = cx.debug_bounds("approval-text").unwrap().bottom();
+            assert!(
+                end > review.top() && end <= review.bottom(),
+                "{end:?} in {review:?}"
+            );
+            assert_eq!(cx.debug_bounds("approval-buttons-long"), Some(buttons));
+        }
+    }
+
+    #[gpui::test]
+    fn short_approvals_stay_compact_and_the_stack_scrolls(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        snapshot.state.open_requests = (0..5)
+            .map(|n| approval(&n.to_string(), "echo ok"))
+            .collect();
+        let (chat, cx) = asked(cx, snapshot);
+        cx.simulate_resize(gpui::size(px(2700.), px(600.)));
+        find::tests::frames(cx);
+        let edge = chat.read_with(cx, |chat, _| chat.composer_edge.get().unwrap().top());
+        let first = cx.debug_bounds("approval-buttons-0").unwrap();
+        assert!(first.bottom() < edge - px(100.));
+        assert!(cx.debug_bounds("approval-buttons-4").unwrap().bottom() > edge);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: first.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-10000.))),
+            ..Default::default()
+        });
+        find::tests::frames(cx);
+        let last = cx.debug_bounds("approval-buttons-4").unwrap();
+        assert!(last.bottom() < edge && last.top() > first.top());
+    }
+
     fn answering(cx: &mut VisualTestContext) -> bool {
         cx.update(|_, cx| {
             Actions::global(cx)
