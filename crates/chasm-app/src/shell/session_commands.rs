@@ -103,7 +103,7 @@ impl Shell {
                 Err(e) => why(Err(e)),
             },
             Cmd::EditLastPrompt => match self.shown_chat(cx) {
-                Ok(chat) => why(chat.read(cx).rewind_point(cx).map(drop)),
+                Ok(chat) => chat.read(cx).rewind_blocked(cx).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
             Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort | Cmd::ChooseAgent => match self

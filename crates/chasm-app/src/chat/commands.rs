@@ -58,16 +58,7 @@ impl ChatView {
             .ok_or("No reply of this session can be forked from.")
     }
 
-    /// The latest prompt of the main conversation that the session can be
-    /// rewound to before, as its "Edit from here" offers.
-    pub fn rewind_point(&self, cx: &App) -> Result<ItemId, &'static str> {
-        let mut prompts = self.rewind_prompts(cx)?;
-        Ok(prompts.pop().expect("not empty").id)
-    }
-
-    /// The prompts of the main conversation that the session can be
-    /// rewound to before, oldest first; never none.
-    pub fn rewind_prompts(&self, cx: &App) -> Result<Vec<Prompt>, &'static str> {
+    fn rewind_eligible(&self, cx: &App) -> Result<(), &'static str> {
         if let Some(why) = self.inactive(cx) {
             return Err(why);
         }
@@ -80,6 +71,34 @@ impl ChatView {
         ) {
             return Err("Available when the agent is idle.");
         }
+        Ok(())
+    }
+
+    /// Why the session can't be rewound now; `None` if it can.
+    pub fn rewind_blocked(&self, cx: &App) -> Option<&'static str> {
+        if let Err(why) = self.rewind_eligible(cx) {
+            return Some(why);
+        }
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {});
+        let any = (view.into_iter().flat_map(|v| v.rows.values().rev())).any(is_rewindable);
+        (!any).then_some("No prompt of this session can be edited from.")
+    }
+
+    /// The latest prompt of the main conversation that the session can be
+    /// rewound to before, as its "Edit from here" offers.
+    pub fn rewind_point(&self, cx: &App) -> Result<ItemId, &'static str> {
+        self.rewind_eligible(cx)?;
+        let view = self.view(self.hub.read(cx), &ScopeId::Main {});
+        (view.into_iter().flat_map(|v| v.rows.values().rev()))
+            .find(|r| is_rewindable(r))
+            .map(|r| r.item.id.clone())
+            .ok_or("No prompt of this session can be edited from.")
+    }
+
+    /// The prompts of the main conversation that the session can be
+    /// rewound to before, oldest first; never none.
+    pub fn rewind_prompts(&self, cx: &App) -> Result<Vec<Prompt>, &'static str> {
+        self.rewind_eligible(cx)?;
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
         let prompts: Vec<Prompt> = (view.into_iter().flat_map(|v| v.rows.values()))
             .filter(|r| r.item.status == ItemStatus::Complete)
@@ -89,12 +108,12 @@ impl ChatView {
                     action: Some(_),
                     attachments,
                     ..
-                } => Some(Prompt {
-                    id: r.item.id.clone(),
-                    text: text.clone(),
-                    attachments: attachments.len(),
-                    at_ms: r.item.at_ms,
-                }),
+                } => Some(Prompt::from_message(
+                    r.item.id.clone(),
+                    text,
+                    attachments.len(),
+                    r.item.at_ms,
+                )),
                 _ => None,
             })
             .collect();
@@ -176,4 +195,15 @@ impl ChatView {
         self.setting_menu = setting.filter(|_| !open);
         cx.notify();
     }
+}
+
+fn is_rewindable(row: &chasm_protocol::TimelineRow) -> bool {
+    row.item.status == ItemStatus::Complete
+        && matches!(
+            &row.item.body,
+            ItemBody::UserMessage {
+                action: Some(_),
+                ..
+            }
+        )
 }

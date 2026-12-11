@@ -46,13 +46,13 @@ impl ChatView {
         }
         let now = Instant::now();
         let second = (self.esc.at.take()).is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC);
-        let Ok(to) = self.rewind_point(cx) else {
-            return;
-        };
         if second {
+            let Ok(to) = self.rewind_point(cx) else {
+                return;
+            };
             cx.stop_propagation();
             cx.emit(RewindRequested { to });
-        } else {
+        } else if self.rewind_blocked(cx).is_none() {
             self.esc = EscPair {
                 at: Some(now),
                 fresh: true,
@@ -183,5 +183,23 @@ mod tests {
         });
         cx.simulate_keystrokes("escape escape");
         assert_eq!(asked.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn rewind_blocked_and_point_match_rewind_prompts(cx: &mut TestAppContext) {
+        let (chat, _asked, cx) = two_prompts(cx);
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.rewind_blocked(cx), None);
+            assert_eq!(chat.rewind_point(cx), Ok(ItemId::user("i3")));
+            let prompts = chat.rewind_prompts(cx).unwrap();
+            assert_eq!(prompts.len(), 2);
+            assert_eq!(prompts[0].label, "first");
+            assert_eq!(prompts[1].label, "second");
+        });
+        serve_timeline(cx, 1, Vec::new());
+        chat.read_with(cx, |chat, cx| {
+            assert!(chat.rewind_blocked(cx).is_some());
+            assert_eq!(chat.rewind_point(cx).err(), chat.rewind_blocked(cx));
+        });
     }
 }

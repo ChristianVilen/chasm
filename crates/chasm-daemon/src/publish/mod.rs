@@ -991,12 +991,18 @@ fn handle(
             req,
             what: FetchReq::RewindPreview { session, to },
         } => {
-            // Reads git and the session's state: off the connection's thread.
-            let shared = shared.clone();
-            spawn_fetch("chasmd-rewind-preview", conn, req, move || {
-                crate::rewind::preview(&shared, session, &to)
-                    .map(|preview| FetchBody::RewindPreview { preview })
-            });
+            // Reads git and the session's state: on the changes pool, off
+            // the connection's thread.
+            let (job_shared, conn) = (shared.clone(), conn.clone());
+            shared.changes.submit(Box::new(move || {
+                // A client gone needs no answer.
+                if conn.is_closed() {
+                    return;
+                }
+                let body = crate::rewind::preview(&job_shared, session, &to)
+                    .map(|preview| FetchBody::RewindPreview { preview });
+                conn.push_global(ServerMsg::FetchResult { req, body });
+            }));
         }
         ClientMsg::Fetch {
             req,

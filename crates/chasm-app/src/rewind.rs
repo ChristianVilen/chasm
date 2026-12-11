@@ -5,14 +5,17 @@
 //! with it, from chasmd's preview of it.
 
 use std::collections::HashMap;
+use std::ops::Range;
+use std::time::Duration;
 
 use chasm_model::{ActionId, ItemId, SessionId};
 use chasm_protocol::{
     ActResult, Action, FetchBody, FetchId, FetchReq, RewindFiles, RewindPreview, RewoundAgent,
 };
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, KeyDownEvent,
-    ScrollHandle, SharedString, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    KeyDownEvent, ScrollStrategy, SharedString, Task, UniformListScrollHandle, Window, actions,
+    div, prelude::*, px, uniform_list,
 };
 
 use crate::actions::draft::describe;
@@ -29,8 +32,31 @@ use crate::sync::{Acked, Fetched, SyncHub};
 /// Paths the files line names before counting the rest.
 const PATHS_NAMED: usize = 3;
 
-/// The prompt list's height, at most: about seven rows.
+/// One prompt row's height, in design px.
+const ROW_HEIGHT: f32 = 30.;
+
+/// Vertical gap between prompt rows, in design px.
+const ROW_GAP: f32 = 2.;
+
+/// Each uniform-list slot holds one row and half a gap above and below it.
+const ROW_PITCH: f32 = ROW_HEIGHT + ROW_GAP;
+
+/// The prompt list's outer height, at most: about seven rows.
 const LIST_MAX: f32 = 236.;
+
+/// Vertical padding (3 px each side) and border (1 px each side) around the
+/// prompt list; each slot adds half a gap (1 px) at its top and bottom.
+const LIST_CHROME_Y: f32 = 8.;
+
+/// Characters kept from a prompt's first non-blank line; wider than a sheet
+/// row fits, so truncation happens at the row's edge without cloning or
+/// shaping arbitrarily long single-line prompts.
+const LABEL_MAX_CHARS: usize = 200;
+
+/// How long selection rests on a prompt before asking chasmd for its preview.
+const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(120);
+
+const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
 
 actions!(
     rewind,
@@ -64,15 +90,38 @@ pub fn init(cx: &mut App) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
     pub id: ItemId,
-    pub text: String,
-    /// How many attachments it carried.
-    pub attachments: usize,
+    /// Its first non-blank line, or how many attachments it carried.
+    pub label: SharedString,
     pub at_ms: i64,
+}
+
+impl Prompt {
+    /// A picker entry from a user message's text and attachment count.
+    pub fn from_message(id: ItemId, text: &str, attachments: usize, at_ms: i64) -> Self {
+        Self {
+            id,
+            label: prompt_label(text, attachments),
+            at_ms,
+        }
+    }
+}
+
+fn prompt_label(text: &str, attachments: usize) -> SharedString {
+    match text.lines().find_map(|line| {
+        let trimmed = line.trim();
+        (!trimmed.is_empty()).then_some(trimmed)
+    }) {
+        Some(line) => match line.char_indices().nth(LABEL_MAX_CHARS) {
+            Some((end, _)) => format!("{}…", &line[..end]).into(),
+            None => line.to_owned().into(),
+        },
+        None => plural(attachments, "attachment", "attachments").into(),
+    }
 }
 
 /// Where the list starts: at `to` among `prompts`, else at the latest.
 pub fn start_at(prompts: &[Prompt], to: &ItemId) -> usize {
-    (prompts.iter().position(|p| p.id == *to)).unwrap_or(prompts.len().saturating_sub(1))
+    (prompts.iter().rposition(|p| p.id == *to)).unwrap_or(prompts.len().saturating_sub(1))
 }
 
 /// What the sheet asks of the shell: either way, to close it.
@@ -102,11 +151,15 @@ pub struct Rewind {
     /// Whether rewinding restores the files too.
     files: bool,
     previews: HashMap<ItemId, Preview>,
+    /// Fetch IDs currently in flight, mapping back to their prompt.
+    in_flight: HashMap<FetchId, ItemId>,
+    /// Delayed preview fetch for the chosen prompt; dropping cancels it.
+    debounce: Option<Task<()>>,
     /// The rewind sent, until chasmd answers it.
     rewinding: Option<ActionId>,
     /// Why the last rewind didn't go ahead.
     error: Option<String>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
 
@@ -136,8 +189,8 @@ impl Rewind {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let selected = selected.min(prompts.len().saturating_sub(1));
-        let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(selected);
+        let scroll = UniformListScrollHandle::new();
+        scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
         let mut this = Self {
             hub,
             session,
@@ -145,6 +198,8 @@ impl Rewind {
             prompts,
             files: false,
             previews: HashMap::new(),
+            in_flight: HashMap::new(),
+            debounce: None,
             rewinding: None,
             error: None,
             scroll,
@@ -172,6 +227,10 @@ impl Rewind {
 
     /// Asks for the chosen prompt's preview, unless it is had or asked.
     fn check(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
+        if self.rewinding.is_some() {
+            return;
+        }
         let Some(to) = self.chosen().map(|p| p.id.clone()) else {
             return;
         };
@@ -184,27 +243,53 @@ impl Rewind {
         };
         let me = cx.weak_entity();
         let req = (self.hub).update(cx, |hub, _| hub.fetch_to(what, me, Self::fetched));
+        self.in_flight.insert(req, to.clone());
         self.previews.insert(to, Preview::Checking(req));
         cx.notify();
     }
 
+    /// Schedules a preview fetch for the chosen prompt after [`PREVIEW_DEBOUNCE`],
+    /// unless it is already had or in flight.
+    fn schedule_check(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
+        if self
+            .chosen()
+            .is_none_or(|p| self.previews.contains_key(&p.id))
+        {
+            return;
+        }
+        self.debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
+            let _ = this.update(cx, |this, cx| this.check(cx));
+        }));
+    }
+
     fn fetched(&mut self, fetched: &Fetched, cx: &mut Context<Self>) {
-        let Some(preview) = (self.previews.values_mut())
-            .find(|p| matches!(p, Preview::Checking(req) if *req == fetched.req))
-        else {
+        let Some(id) = self.in_flight.remove(&fetched.req) else {
             return;
         };
+        let Some(preview) = self.previews.get_mut(&id) else {
+            return;
+        };
+        if !matches!(preview, Preview::Checking(req) if *req == fetched.req) {
+            return;
+        }
         *preview = match &fetched.body {
             Ok(FetchBody::RewindPreview { preview }) => Preview::Ready(Box::new(preview.clone())),
             Ok(_) => Preview::Unavailable("chasmd answered something else.".into()),
             Err(e) => Preview::Unavailable(format!("It can't be rewound: {}", fetch_error(e))),
         };
-        cx.notify();
+        if self.chosen().is_some_and(|p| p.id == id) {
+            cx.notify();
+        }
     }
 
     fn check_again(&mut self, cx: &mut Context<Self>) {
-        if let Some(to) = self.chosen().map(|p| p.id.clone()) {
-            self.previews.remove(&to);
+        self.debounce = None;
+        if let Some(to) = self.chosen().map(|p| p.id.clone())
+            && let Some(Preview::Checking(req)) = self.previews.remove(&to)
+        {
+            self.in_flight.remove(&req);
         }
         self.check(cx);
     }
@@ -217,8 +302,8 @@ impl Rewind {
         // Restoring files is chosen for one prompt's files at a time.
         self.files = false;
         self.error = None;
-        self.scroll.scroll_to_item(at);
-        self.check(cx);
+        self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        self.schedule_check(cx);
         cx.notify();
     }
 
@@ -299,81 +384,91 @@ impl Rewind {
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let now = crate::sidebar::now_ms();
-        let rows = self.prompts.iter().enumerate().map(|(at, prompt)| {
-            let selected = at == self.selected;
-            let label = match prompt.text.lines().find(|l| !l.trim().is_empty()) {
-                Some(line) => line.trim().to_owned(),
-                None => plural(prompt.attachments, "attachment", "attachments"),
-            };
-            div()
-                .id(("rewind-prompt", at))
-                .flex_none()
-                .h(style::r(30.))
-                .px(style::r(8.))
-                .flex()
-                .items_center()
-                .gap(style::r(10.))
-                .rounded(style::radius::R7)
-                .cursor_pointer()
-                .when(selected, |d| d.bg(style::sel()))
-                .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
-                .on_click(cx.listener(move |this, _, _, cx| this.select(at, cx)))
-                .child(
-                    div()
-                        .flex_none()
-                        .w(style::r(10.))
-                        .flex()
-                        .justify_end()
-                        .ty(style::ty::CAPTION.mono())
-                        .text_color(style::faint())
-                        .child(SharedString::from(if at < 9 {
-                            (at + 1).to_string()
-                        } else {
-                            String::new()
-                        })),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .ty(style::ty::LABEL)
-                        .text_color(if selected {
-                            style::strong()
-                        } else {
-                            style::text()
-                        })
-                        .child(SharedString::from(label)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(SharedString::from(
-                            match crate::sidebar::ago(prompt.at_ms, now) {
-                                ago if ago == "now" => ago,
-                                ago => format!("{ago} ago"),
-                            },
-                        )),
-                )
-        });
+        let count = self.prompts.len();
         div()
-            .id("rewind-list")
             .debug_selector(|| "rewind-list".into())
-            .track_scroll(&self.scroll)
-            .max_h(style::r(LIST_MAX))
-            .overflow_y_scroll()
-            .p(style::r(4.))
-            .flex()
-            .flex_col()
-            .gap(style::r(2.))
+            .px(style::r(4.))
+            .py(style::r(3.))
             .rounded(style::radius::R8)
             .border_1()
             .border_color(style::border())
             .bg(style::bg())
-            .children(rows)
+            .child(
+                uniform_list(
+                    "rewind-list",
+                    count,
+                    cx.processor(|this, range: Range<usize>, _, cx| {
+                        let now = crate::sidebar::now_ms();
+                        range.map(|at| this.prompt_row(at, now, cx)).collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .w_full()
+                .h(style::r(
+                    (ROW_PITCH * count as f32).min(LIST_MAX - LIST_CHROME_Y),
+                )),
+            )
+    }
+
+    fn prompt_row(&self, at: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let prompt = &self.prompts[at];
+        let selected = at == self.selected;
+        div()
+            .w_full()
+            .h(style::r(ROW_PITCH))
+            .py(style::r(ROW_GAP / 2.))
+            .child(
+                div()
+                    .id(("rewind-prompt", at))
+                    .size_full()
+                    .px(style::r(8.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(10.))
+                    .rounded(style::radius::R7)
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(style::sel()))
+                    .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select(at, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(style::r(10.))
+                            .flex()
+                            .justify_end()
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::faint())
+                            .child(SharedString::new_static(
+                                DIGITS.get(at).copied().unwrap_or(""),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .ty(style::ty::LABEL)
+                            .text_color(if selected {
+                                style::strong()
+                            } else {
+                                style::text()
+                            })
+                            .child(prompt.label.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(SharedString::from(
+                                match crate::sidebar::ago(prompt.at_ms, now) {
+                                    ago if ago == "now" => ago,
+                                    ago => format!("{ago} ago"),
+                                },
+                            )),
+                    ),
+            )
+            .into_any_element()
     }
 
     /// What rewinding to the chosen prompt does, or why it can't.
@@ -658,12 +753,12 @@ mod tests {
     }
 
     fn prompt(n: usize) -> Prompt {
-        Prompt {
-            id: ItemId::message_block(chasm_model::RunSeq(n as u32), "m", 0),
-            text: format!("prompt {n}"),
-            attachments: 0,
-            at_ms: 0,
-        }
+        Prompt::from_message(
+            ItemId::message_block(chasm_model::RunSeq(n as u32), "m", 0),
+            &format!("prompt {n}"),
+            0,
+            0,
+        )
     }
 
     fn frames(cx: &mut VisualTestContext) {
@@ -750,8 +845,8 @@ mod tests {
         assert!(!shows(cx, "rewind-confirm"));
     }
 
-    /// The keys move through the prompts, the latest first chosen, and
-    /// each prompt chosen is checked once.
+    /// The keys move through the prompts, the latest first chosen; each
+    /// prompt chosen is checked once selection rests on it.
     #[gpui::test]
     fn the_keys_choose_a_prompt(cx: &mut TestAppContext) {
         let (sheet, cx) = mount(cx, 3);
@@ -760,15 +855,57 @@ mod tests {
         frames(cx);
         assert_eq!((at(cx), asked(cx)), (2, 1));
         cx.simulate_keystrokes("up");
+        assert_eq!((at(cx), asked(cx)), (1, 1));
+        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
+        cx.run_until_parked();
         assert_eq!((at(cx), asked(cx)), (1, 2));
         cx.simulate_keystrokes("ctrl-p up");
         assert_eq!(at(cx), 0, "past the oldest");
+        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), 3);
         cx.simulate_keystrokes("down");
         assert_eq!(at(cx), 1);
         cx.simulate_keystrokes("3");
         assert_eq!((at(cx), asked(cx)), (2, 3));
         cx.simulate_keystrokes("9");
         assert_eq!(at(cx), 2, "a digit past the list");
+    }
+
+    /// Stepping across prompts before the debounce elapses asks chasmd only
+    /// for the prompt selection rests on, and returning to one already
+    /// checked cancels any pending fetch.
+    #[gpui::test]
+    fn rapid_movement_fetches_only_where_selection_rests(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx, 5);
+        let asked = |cx: &mut VisualTestContext| sheet.read_with(cx, |s, _| s.previews.len());
+        frames(cx);
+        assert_eq!(asked(cx), 1, "initial selection fetches at once");
+
+        let step = PREVIEW_DEBOUNCE / 3;
+        for _ in 0..4 {
+            cx.simulate_keystrokes("up");
+            cx.executor().advance_clock(step);
+            cx.run_until_parked();
+        }
+        assert_eq!(asked(cx), 1, "intermediate rows aren't fetched");
+
+        cx.executor().advance_clock(PREVIEW_DEBOUNCE);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), 2, "final row is fetched once selection rests");
+        assert!(
+            sheet.read_with(cx, |s, _| s.previews.contains_key(&s.prompts[0].id)),
+            "preview is for the resting prompt"
+        );
+
+        // Moving onto an unchecked row and back onto a checked one cancels
+        // the pending fetch.
+        cx.simulate_keystrokes("down");
+        cx.executor().advance_clock(step);
+        cx.simulate_keystrokes("up");
+        cx.executor().advance_clock(PREVIEW_DEBOUNCE * 2);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), 2);
     }
 
     /// Tab restores the files too, only when there are files to.
@@ -883,5 +1020,19 @@ mod tests {
         let prompts: Vec<Prompt> = (1..=3).map(prompt).collect();
         assert_eq!(start_at(&prompts, &prompts[0].id), 0);
         assert_eq!(start_at(&prompts, &prompt(9).id), 2);
+    }
+
+    #[test]
+    fn prompt_label_takes_first_non_blank_line_or_attachments_and_caps_length() {
+        assert_eq!(
+            prompt_label("\n  \n  hello world  \nsecond line", 0),
+            "hello world"
+        );
+        assert_eq!(prompt_label("   \n\t", 1), "1 attachment");
+        assert_eq!(prompt_label("", 3), "3 attachments");
+        let long = "a".repeat(LABEL_MAX_CHARS + 50);
+        let capped = prompt_label(&long, 0);
+        assert_eq!(capped.chars().count(), LABEL_MAX_CHARS + 1);
+        assert!(capped.ends_with('…'));
     }
 }
