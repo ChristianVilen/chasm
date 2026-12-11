@@ -177,7 +177,7 @@ impl ChatView {
                                             .ok();
                                     },
                                 )
-                                .filterable()
+                                .filterable("Filter agents")
                                 .owner((owner, "agent-menu"))
                                 .described(96.),
                             ),

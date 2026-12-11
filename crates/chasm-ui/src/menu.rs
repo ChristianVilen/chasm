@@ -296,15 +296,16 @@ pub struct MenuPanel<A: Clone + 'static> {
     /// The key of the control that opens it.
     owner: Option<u64>,
     /// Typing narrows the rows to the labels that contain it.
-    filterable: bool,
+    filter: Option<SharedString>,
 }
 
 impl<A: Clone + 'static> MenuPanel<A> {
-    /// Typed text narrows the rows to those whose label contains it, in
-    /// any case; the first of them is selected, and Backspace widens the
-    /// rows again.
-    pub fn filterable(mut self) -> Self {
-        self.filterable = true;
+    /// A filter field tops the menu, showing `placeholder` until text is
+    /// typed. Typed text narrows the rows to those whose label contains
+    /// it, in any case; the first of them is selected, and Backspace
+    /// widens the rows again.
+    pub fn filterable(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.filter = Some(placeholder.into());
         self
     }
 
@@ -372,7 +373,7 @@ pub fn menu_panel<A: Clone + 'static>(
         popup: false,
         described: None,
         owner: None,
-        filterable: false,
+        filter: None,
     }
 }
 
@@ -492,7 +493,8 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .debug_selector(|| "menu-panel".to_owned())
             .track_focus(&state.read(cx).focus)
             .key_context("Menu")
-            .min_w(r(220.))
+            // A filtered menu keeps its width as the rows narrow.
+            .min_w(r(if self.filter.is_some() { 300. } else { 220. }))
             .max_w(r(360.))
             .max_h(r(height))
             // The rows scroll inside the frame: GPUI counts every child of
@@ -536,7 +538,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .on_key_down({
                 let state = state.clone();
                 let items = self.items.clone();
-                let filterable = self.filterable;
+                let filterable = self.filter.is_some();
                 move |event, _, cx| {
                     cx.stop_propagation();
                     if !filterable {
@@ -575,7 +577,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
             .p(r(INSET - 1.))
             .overflow_y_scroll()
             .track_scroll(&state.read(cx).scroll);
-        if self.filterable && !query.is_empty() {
+        if self.filter.is_some() && !visible.contains(&true) {
             rows = rows.child(
                 div()
                     .flex_none()
@@ -583,17 +585,9 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     .h(r(ROW_HEIGHT))
                     .flex()
                     .items_center()
-                    .ty(ty::CAPTION)
-                    .text_color(if visible.contains(&true) {
-                        c.muted
-                    } else {
-                        c.faint
-                    })
-                    .child(if visible.contains(&true) {
-                        query.clone()
-                    } else {
-                        format!("{query}: no match")
-                    }),
+                    .ty(ty::LABEL)
+                    .text_color(c.faint)
+                    .child("No match"),
             );
         }
         for (ix, item) in self.items.iter().enumerate() {
@@ -783,6 +777,38 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                     }
                 }
             });
+        }
+        if let Some(placeholder) = &self.filter {
+            panel = panel.child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(r(6.))
+                    .h(r(ROW_HEIGHT))
+                    .mx(r(INSET - 1.))
+                    .px(r(8.))
+                    .border_b_1()
+                    .border_color(c.menu_line)
+                    .ty(ty::LABEL)
+                    .child(
+                        svg()
+                            .flex_none()
+                            .path("app/icons/search.svg")
+                            .size(r(12.))
+                            .text_color(c.faint),
+                    )
+                    .child(if query.is_empty() {
+                        div().text_color(c.faint).child(placeholder.clone())
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .text_color(c.text)
+                            .child(query.clone())
+                            .child(div().flex_none().w(px(1.)).h(r(14.)).bg(c.accent))
+                    }),
+            );
         }
         panel = panel.child(rows).child(
             crate::scroll_edges::scroll_edges(&state.read(cx).scroll)
