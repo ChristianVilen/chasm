@@ -58,6 +58,7 @@ struct MenuState {
     focus: FocusHandle,
     previous: Option<FocusHandle>,
     selected: Option<usize>,
+    reveal_selected: bool,
     scroll: ScrollHandle,
     closed: bool,
     opened: Instant,
@@ -66,6 +67,11 @@ struct MenuState {
 }
 
 impl MenuState {
+    fn select(&mut self, selected: Option<usize>) {
+        self.selected = selected;
+        self.reveal_selected = selected.is_some();
+    }
+
     fn restore(&mut self, window: &mut Window, cx: &mut App) {
         if !self.closed {
             self.closed = true;
@@ -460,6 +466,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                 focus,
                 previous,
                 selected: checked,
+                reveal_selected: false,
                 scroll,
                 closed: false,
                 opened: Instant::now(),
@@ -481,7 +488,17 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         let enabled: Vec<bool> = (enabled.iter().zip(&visible))
             .map(|(enabled, visible)| *enabled && *visible)
             .collect();
-        let selected = state.read(cx).selected;
+        let selected = state.update(cx, |state, _| {
+            // Count rows under the current query, including disabled matches.
+            if std::mem::take(&mut state.reveal_selected)
+                && let Some(ix) = state.selected
+                && visible.get(ix) == Some(&true)
+            {
+                let drawn = visible[..ix].iter().filter(|shown| **shown).count();
+                state.scroll.scroll_to_item(drawn);
+            }
+            state.selected
+        });
         let pick = {
             let state = state.clone();
             let on_pick = self.on_pick;
@@ -500,16 +517,10 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
         };
         let navigate = {
             let state = state.clone();
-            let visible = visible.clone();
             let enabled = enabled.clone();
             move |backwards, cx: &mut App| {
                 state.update(cx, |state, cx| {
-                    state.selected = next_enabled(&enabled, state.selected, backwards);
-                    if let Some(ix) = state.selected {
-                        // Rows that don't match the filter aren't drawn.
-                        let drawn = visible[..ix].iter().filter(|shown| **shown).count();
-                        state.scroll.scroll_to_item(drawn);
-                    }
+                    state.select(next_enabled(&enabled, state.selected, backwards));
                     cx.notify();
                 })
             }
@@ -592,8 +603,7 @@ impl<A: Clone + 'static> RenderOnce for MenuPanel<A> {
                             _ => {}
                         }
                         if state.query.len() != before {
-                            state.selected = best_match(&items, &state.query);
-                            state.scroll.set_offset(point(px(0.), px(0.)));
+                            state.select(best_match(&items, &state.query));
                             cx.notify();
                         }
                     });
@@ -1043,12 +1053,8 @@ mod tests {
     /// A menu of a heading and `self.0` items.
     struct Long(usize);
 
-    impl gpui::Render for Long {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl gpui::IntoElement {
+    impl Long {
+        fn items(&self) -> Vec<MenuItem<usize>> {
             let heading = MenuItem {
                 label: "Heading".into(),
                 checked: false,
@@ -1062,7 +1068,7 @@ mod tests {
                 danger: false,
                 icon_image: false,
             };
-            let items: Vec<MenuItem<usize>> = std::iter::once(heading)
+            std::iter::once(heading)
                 .chain((1..=self.0).map(|ix| MenuItem {
                     label: format!("item {ix}").into(),
                     checked: false,
@@ -1076,16 +1082,100 @@ mod tests {
                     danger: false,
                     icon_image: false,
                 }))
-                .collect();
+                .collect()
+        }
+    }
+
+    impl gpui::Render for Long {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
             use gpui::ParentElement as _;
             // Sized by its rows, not stretched to the window.
             gpui::div().child(super::menu_panel(
                 &crate::theme::Palette::dark(),
-                &items,
+                &self.items(),
                 |_, _, _| {},
                 |_, _| {},
             ))
         }
+    }
+
+    struct Filtered(Option<usize>);
+
+    impl gpui::Render for Filtered {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            let mut items = Long(33).items();
+            // The heading and the first item disappear, but the disabled
+            // exact match following the 30 partial matches stays in the list.
+            items[1].label = "ite".into();
+            items[32].label = "item".into();
+            items[32].enabled = false;
+            items[33].label = "item".into();
+            let view = cx.entity();
+            gpui::div().child(
+                super::menu_panel(
+                    &crate::theme::Palette::dark(),
+                    &items,
+                    move |ix, _, cx| view.update(cx, |view, _| view.0 = Some(ix)),
+                    |_, _| {},
+                )
+                .filterable("Filter"),
+            )
+        }
+    }
+
+    fn five_rows(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<Filtered>, &mut gpui::VisualTestContext) {
+        use gpui::{px, size};
+        cx.update(super::init);
+        let (view, cx) = cx.add_window_view(|_, _| Filtered(None));
+        // The filter field and five rows.
+        let height = px(6. * ROW_HEIGHT + 2. * INSET);
+        cx.simulate_resize(size(px(400.), height + super::WINDOW_MARGIN * 2.));
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("menu-panel").unwrap().size.height, height);
+        (view, cx)
+    }
+
+    #[gpui::test]
+    fn filtering_reveals_the_best_match_and_enter_picks_it(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = five_rows(cx);
+        cx.simulate_keystrokes("i t e");
+        let panel = cx.debug_bounds("menu-panel").unwrap();
+        assert!(cx.debug_bounds("menu-item-33").unwrap().top() > panel.bottom());
+
+        cx.simulate_keystrokes("m");
+        assert!(cx.debug_bounds("menu-item-1").is_none());
+        let partial = cx.debug_bounds("menu-item-31").unwrap();
+        let disabled = cx.debug_bounds("menu-item-32").unwrap();
+        let exact = cx.debug_bounds("menu-item-33").unwrap();
+        assert_eq!(partial.bottom(), disabled.top());
+        assert_eq!(disabled.bottom(), exact.top());
+        assert!(exact.top() >= panel.top() + gpui::px(ROW_HEIGHT));
+        assert!(exact.bottom() <= panel.bottom());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |view, _| view.0), Some(33));
+    }
+
+    #[gpui::test]
+    fn backspace_reveals_the_best_match_and_up_skips_disabled_rows(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = five_rows(cx);
+        cx.simulate_keystrokes("i t e m 3");
+        assert!(cx.debug_bounds("menu-item-33").is_none());
+        cx.simulate_keystrokes("backspace");
+        let panel = cx.debug_bounds("menu-panel").unwrap();
+        assert!(cx.debug_bounds("menu-item-33").unwrap().bottom() <= panel.bottom());
+        cx.simulate_keystrokes("up enter");
+        assert_eq!(view.read_with(cx, |view, _| view.0), Some(31));
     }
 
     #[gpui::test]
