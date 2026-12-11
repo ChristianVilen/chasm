@@ -39,8 +39,6 @@ pub(crate) enum Tone {
     /// Something didn't work, or can't: a muted red, not the full alarm
     /// of a destructive button.
     Error,
-    /// Nothing is wrong; there is just nothing to show or do.
-    Quiet,
 }
 
 /// A message inside a sheet, under or in place of the field it concerns:
@@ -50,7 +48,6 @@ pub(crate) fn inline(tone: Tone, text: &str) -> gpui::Div {
     let ty = style::ty::LABEL;
     let (glyph, color) = match tone {
         Tone::Error => (Icon::Warn, style::mix(style::fail(), 0.55, style::muted())),
-        Tone::Quiet => (Icon::Info, style::muted()),
     };
     div()
         .flex()
