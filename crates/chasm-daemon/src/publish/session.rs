@@ -59,9 +59,8 @@ const ROW_TEXT_BYTES: usize = 256 << 10;
 /// Bytes a row's encoding takes beside its item, counted against a window's
 /// budget: the position, revision and the envelope around them.
 const ROW_ENVELOPE: usize = 256;
-/// Tool outputs kept read, for their next chunks, at most; and their bytes
-/// at most, though the newest is kept whatever its size until its last
-/// chunk is read.
+/// Limits on unfinished tool outputs. The most recently used output can
+/// exceed the byte limit on its own.
 const OUTPUTS: usize = 4;
 const OUTPUT_BYTES: usize = 16 << 20;
 
@@ -323,32 +322,44 @@ pub(crate) struct Spool<'a> {
     pub driver: &'a dyn HarnessDriver,
 }
 
-/// Tool outputs read from the lines carrying them, least recently used
-/// first, so reading one in chunks reads and decodes its line once. A line
-/// never changes, so neither does the output read from it.
+/// Tool outputs kept between chunks, least recently used first. The last
+/// chunk releases the output. A later read can decode the same line again.
 #[derive(Default)]
 struct Outputs(VecDeque<((SpoolPos, String), String)>);
 
 impl Outputs {
-    /// The output of tool call `id` at `pos`, read with `read` unless kept.
-    fn get<E>(
+    /// A chunk of tool call `id` at `pos`, reading the output on a miss.
+    fn chunk<E>(
         &mut self,
         pos: &SpoolPos,
         id: &str,
+        offset: u64,
+        max: u32,
         read: impl FnOnce() -> Result<String, E>,
-    ) -> Result<&str, E> {
+    ) -> Result<FetchBody, E> {
         let at = self.0.iter().position(|((p, i), _)| p == pos && i == id);
         let entry = match at {
             Some(at) => self.0.remove(at).expect("present"),
             None => ((pos.clone(), id.to_owned()), read()?),
         };
+        let body = chunk(&entry.1, offset, max);
+        // A completed read must not displace another output still in use.
+        if let FetchBody::ItemContent {
+            text,
+            offset: start,
+            total,
+        } = &body
+            && start + text.len() as u64 == *total
+        {
+            return Ok(body);
+        }
         self.0.push_back(entry);
         let mut bytes: usize = self.0.iter().map(|(_, text)| text.len()).sum();
         while self.0.len() > 1 && (self.0.len() > OUTPUTS || bytes > OUTPUT_BYTES) {
             let (_, text) = self.0.pop_front().expect("present");
             bytes -= text.len();
         }
-        Ok(&self.0.back().expect("pushed").1)
+        Ok(body)
     }
 }
 
@@ -1094,7 +1105,7 @@ fn item_content(
         } => match &result.full {
             Some(pos) if pos.file == SpoolFile::Out => {
                 let tool_use_id = id.tool_use_id().unwrap_or_default();
-                let output = outputs.get(pos, tool_use_id, || {
+                return outputs.chunk(pos, tool_use_id, offset, max, || {
                     let mut line = Vec::new();
                     (spool.source)
                         .read_out(
@@ -1111,19 +1122,7 @@ fn item_content(
                     Ok((spool.driver)
                         .tool_output(&line, tool_use_id)
                         .unwrap_or_else(|| result.preview.clone()))
-                })?;
-                let (body, oversized) = (chunk(output, offset, max), output.len() > OUTPUT_BYTES);
-                if let FetchBody::ItemContent {
-                    text,
-                    offset,
-                    total,
-                } = &body
-                    && oversized
-                    && offset + text.len() as u64 >= *total
-                {
-                    outputs.0.pop_back();
-                }
-                return Ok(body);
+                });
             }
             _ => &result.preview,
         },
@@ -1712,37 +1711,70 @@ mod tests {
         assert!(publish.facts_due().is_none());
     }
 
-    /// A tool output read for its first chunk serves the next ones; the
-    /// outputs kept stay within their count.
-    #[test]
-    fn a_tool_output_is_read_once_for_all_its_chunks() {
-        let pos = |offset| SpoolPos {
+    fn output_pos(offset: u64) -> SpoolPos {
+        SpoolPos {
             run: chasm_model::RunSeq(1),
             file: SpoolFile::Out,
             offset,
             len: 10,
-        };
+        }
+    }
+
+    #[test]
+    fn only_unfinished_tool_outputs_count_toward_the_cache_limit() {
         let mut outputs = Outputs::default();
-        let mut reads = 0;
-        let mut get = |outputs: &mut Outputs, offset| {
-            outputs
-                .get(&pos(offset), "t", || {
-                    reads += 1;
-                    Ok::<_, ()>(format!("output {offset}"))
+        let mut reads = Vec::new();
+        let mut get = |outputs: &mut Outputs, offset, max| {
+            let body = outputs
+                .chunk(&output_pos(offset), "t", 0, max, || {
+                    reads.push(offset);
+                    Ok::<_, ()>("ab".to_owned())
                 })
-                .unwrap()
-                .to_owned()
+                .unwrap();
+            text(body).0
         };
-        for _ in 0..3 {
-            assert_eq!(get(&mut outputs, 0), "output 0");
+        let limit = OUTPUTS as u64;
+        for offset in 0..limit {
+            assert_eq!(get(&mut outputs, offset, 1), "a");
         }
-        for offset in 1..=OUTPUTS as u64 {
-            get(&mut outputs, offset);
-        }
+        // A single chunk leaves all unfinished reads in place.
+        assert_eq!(get(&mut outputs, limit, 2), "ab");
         assert_eq!(outputs.0.len(), OUTPUTS);
-        // The first was used least recently, so it went.
-        get(&mut outputs, 0);
-        assert_eq!(reads, 2 + OUTPUTS);
+        assert_eq!(get(&mut outputs, 0, 1), "a");
+        // Another unfinished read evicts the least recently used one.
+        get(&mut outputs, limit, 1);
+        assert_eq!(outputs.0.len(), OUTPUTS);
+        get(&mut outputs, 1, 1);
+        assert_eq!(reads, (0..=limit).chain([limit, 1]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn tool_outputs_are_kept_only_until_their_final_chunk() {
+        let mut outputs = Outputs::default();
+        let mut reads = Vec::new();
+        let mut read = |outputs: &mut Outputs, id: &'static str, offset, max| {
+            let body = outputs
+                .chunk(&output_pos(0), id, offset, max, || {
+                    reads.push(id);
+                    Ok::<_, ()>(if id == "a" { "a😀z" } else { "bc" }.to_owned())
+                })
+                .unwrap();
+            text(body)
+        };
+        assert_eq!(read(&mut outputs, "a", 0, 2), ("a".into(), 0));
+        assert_eq!(read(&mut outputs, "b", 0, 1), ("b".into(), 0));
+        // The emoji starts at byte 1. Using the requested offset of 2
+        // would put the end of this chunk one byte too far.
+        assert_eq!(read(&mut outputs, "a", 2, 1), ("😀".into(), 1));
+        assert_eq!(read(&mut outputs, "b", 1, 1), ("c".into(), 1));
+        assert_eq!(outputs.0.len(), 1);
+        assert_eq!(read(&mut outputs, "a", 5, 1), ("z".into(), 5));
+        assert!(outputs.0.is_empty());
+
+        assert_eq!(read(&mut outputs, "a", 0, 5), ("a😀".into(), 0));
+        assert_eq!(read(&mut outputs, "a", 5, 1), ("z".into(), 5));
+        assert!(outputs.0.is_empty());
+        assert_eq!(reads, ["a", "b", "a"]);
     }
 
     #[test]
