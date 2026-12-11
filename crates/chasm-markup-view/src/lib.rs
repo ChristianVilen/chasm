@@ -811,7 +811,11 @@ impl<'a> Renderer<'a> {
                     .children(self.blocks(blocks, style.block_gap))
                     .into_any_element()
             }
-            Block::Code { lang, text } => {
+            Block::Code {
+                lang,
+                text,
+                trailing_blank_lines,
+            } => {
                 let code = self.code(lang.as_deref(), text);
                 let body = if style.code_wraps {
                     self.code_inset(div())
@@ -874,7 +878,7 @@ impl<'a> Renderer<'a> {
                     });
                 CodeBlock {
                     id: self.id(),
-                    text: SharedString::from(text.clone()),
+                    text: SharedString::from(format!("{text}{trailing_blank_lines}")),
                     copy: style.code_copy.clone(),
                     frame: self.code_box().flex().flex_col().overflow_hidden(),
                     header,
@@ -1449,7 +1453,9 @@ mod tests {
 
     #[gpui::test]
     fn a_code_blocks_copy_button_copies_its_code_and_says_so(cx: &mut gpui::TestAppContext) {
-        let doc = markup::github::parse("Run:\n\n```sh\nssh -t cachy 'sudo poweroff'\n```\n");
+        let doc = markup::github::parse_prompt(
+            "Run:\n\n```sh\nssh -t cachy 'sudo poweroff'\n\n \t\n```\n",
+        );
         let (_, cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(600.)));
         cx.run_until_parked();
         let button = cx.debug_bounds("copy-code").expect("a Copy button");
@@ -1457,7 +1463,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
-            Some("ssh -t cachy 'sudo poweroff'")
+            Some("ssh -t cachy 'sudo poweroff'\n\n \t")
         );
         assert!(cx.debug_bounds("code-copied").is_some());
         cx.executor()
@@ -1573,6 +1579,7 @@ mod tests {
         let code = markup::Block::Code {
             lang: None,
             text: String::new(),
+            trailing_blank_lines: String::new(),
         };
         let gap = |block, prev| style.gap_before(block, prev, px(16.));
         assert_eq!(gap(&para, None), px(0.));

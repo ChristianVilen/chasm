@@ -53,7 +53,7 @@ fn write_block(out: &mut String, block: &Block, depth: usize) {
             writeln!(out, "{pad}alert {kind:?}").unwrap();
             write_blocks(out, blocks, depth + 1);
         }
-        Block::Code { lang, text } => {
+        Block::Code { lang, text, .. } => {
             writeln!(out, "{pad}code lang={lang:?} {text:?}").unwrap();
         }
         Block::Table(table) => {

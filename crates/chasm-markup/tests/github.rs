@@ -159,6 +159,15 @@ fn prompt_fenced_code() {
 }
 
 #[test]
+fn prompt_code_hides_only_trailing_blank_lines() {
+    assert_eq!(
+        prompt("```sh\r\n\r\nfirst\r\n\r\n  last  \r\n \t\r\n\r\n```\r\nafter"),
+        "code lang=Some(\"sh\") \"\\r\\nfirst\\r\\n\\r\\n  last  \"\nparagraph\n  \"after\"\n"
+    );
+    assert_eq!(prompt("```\n\n \t\n\n"), "code lang=None \"\"\n");
+}
+
+#[test]
 fn prompt_keeps_line_breaks_and_indentation() {
     assert_eq!(
         prompt("error: boom\n  at a (x.js:1)\n    at b"),

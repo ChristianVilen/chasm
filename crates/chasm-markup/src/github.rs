@@ -34,7 +34,8 @@ pub fn parse(markdown: &str) -> Document {
 /// - a quote is only `>` lines, each `>` alone or followed by a space,
 ///   so a line typed under a quote answers it and `>out` stays as typed;
 /// - a single newline is a line break, and the lines of a top-level
-///   paragraph keep their indentation.
+///   paragraph keep their indentation;
+/// - code blocks hide trailing blank lines.
 pub fn parse_prompt(markdown: &str) -> Document {
     let mut blocks = Vec::new();
     for chunk in prompt_chunks(markdown) {
@@ -43,6 +44,18 @@ pub fn parse_prompt(markdown: &str) -> Document {
         blocks.extend(walk.document().blocks);
     }
     Document { blocks }
+}
+
+/// Code through its last nonblank line, including any spaces on that line.
+fn visible_prompt_code(text: &str) -> &str {
+    let content_end = text.trim_end_matches([' ', '\t', '\r', '\n']).len();
+    if content_end == 0 {
+        return "";
+    }
+    match text[content_end..].find(['\r', '\n']) {
+        Some(offset) => &text[..content_end + offset],
+        None => text,
+    }
 }
 
 /// `text` cut before each line that markdown would continue a top-level
@@ -284,9 +297,15 @@ impl<'s> Walk<'s> {
             }
             NodeValue::CodeBlock(code) => {
                 let text = code.literal.strip_suffix('\n').unwrap_or(&code.literal);
+                let shown = if self.prompt {
+                    visible_prompt_code(text)
+                } else {
+                    text
+                };
                 Block::Code {
                     lang: code.info.split_whitespace().next().map(str::to_owned),
-                    text: text.to_owned(),
+                    text: shown.to_owned(),
+                    trailing_blank_lines: text[shown.len()..].to_owned(),
                 }
             }
             NodeValue::Table(table) => {

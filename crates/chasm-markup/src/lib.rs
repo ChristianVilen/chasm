@@ -32,8 +32,10 @@ pub enum Block {
     Code {
         /// First word of the fence info string, if any.
         lang: Option<String>,
-        /// The code without a trailing newline.
+        /// The code as displayed, excluding the fence's final newline.
         text: String,
+        /// Blank lines hidden at the end of a prompt's code, retained for copying.
+        trailing_blank_lines: String,
     },
     Table(Table),
     Rule,
