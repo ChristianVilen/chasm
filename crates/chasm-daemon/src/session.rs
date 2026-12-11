@@ -64,6 +64,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
+use chasm_model::ScopeId;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
     ActionId, Attachment, CanonicalEvent, Harness, InterruptReason, Item, ItemBody, ItemStatus,
@@ -216,6 +217,8 @@ pub struct Outlets {
     pub scheduler: Sender<Poke>,
     /// Where sessions are offered a generated title ([`crate::titles`]).
     pub titles: Sender<String>,
+    /// Where actors send the reports they owe ([`crate::report`]).
+    pub reports: Sender<crate::report::Owed>,
     /// Told the path an agent changed the repository at: the catalog reads
     /// the worktree's git state again.
     pub catalog: Sender<crate::publish::catalog::Load>,
@@ -736,6 +739,9 @@ struct Actor {
     cuts: crate::rewind::Cuts,
     /// It was offered a generated title ([`crate::titles`]).
     title_offered: bool,
+    /// What reports were last worked out by ([`crate::report`]): the
+    /// latest ended turn and the open requests.
+    reported: Option<(Option<chasm_model::TurnId>, Vec<chasm_model::RequestId>)>,
 }
 
 impl Actor {
@@ -762,6 +768,7 @@ impl Actor {
             settle_until: None,
             cuts: Default::default(),
             title_offered: false,
+            reported: None,
         }
     }
 
@@ -917,13 +924,53 @@ impl Actor {
             self.title_offered = true;
             self.engine.offer_title(&self.session);
         }
+        let reported = (
+            live.last_turn_end.as_ref().map(|e| e.turn),
+            live.open_requests.iter().map(|r| r.id.clone()).collect(),
+        );
+        let report = (self.reported.as_ref() != Some(&reported)).then(|| {
+            self.reported = Some(reported);
+            live.clone()
+        });
         let at_ms = self.io.as_ref().map_or(0, |io| io.last_ms);
         if let Some(facts) = self.publish.facts(live, at_ms, db)
             && let Ok(session) = self.session.parse()
         {
             let _ = (self.engine.out.global).send(GlobalMsg::Facts { session, facts });
         }
+        if let Some(live) = report {
+            self.offer_reports(&live);
+        }
         self.publish.reported()
+    }
+
+    /// Sends what the session owes the agents that prompted it, with its
+    /// live state `live` ([`crate::report`]).
+    fn offer_reports(&mut self, live: &LiveState) {
+        let Ok(session) = self.session.parse() else {
+            return;
+        };
+        let now = crate::now_ms();
+        let recent = live.last_turn_end.as_ref().is_some_and(|end| {
+            now.saturating_sub(end.at_ms) < crate::report::RECENT.as_millis() as i64
+        });
+        if !recent && live.open_requests.is_empty() {
+            return;
+        }
+        let (_, items) = self.split();
+        let items = match items.latest(&ScopeId::Main {}, crate::report::ITEMS) {
+            Ok(items) => items,
+            Err(e) => {
+                eprintln!(
+                    "chasmd: session {}: cannot read its items: {e}",
+                    self.session
+                );
+                return;
+            }
+        };
+        for owed in crate::report::owed(session, live, &items, now) {
+            let _ = self.engine.out.reports.send(owed);
+        }
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -2152,6 +2199,7 @@ mod tests {
             global: mpsc::channel().0,
             scheduler: mpsc::channel().0,
             titles: mpsc::channel().0,
+            reports: mpsc::channel().0,
             catalog: mpsc::channel().0,
             prs: mpsc::channel().0,
         };

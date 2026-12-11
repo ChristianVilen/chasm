@@ -75,6 +75,9 @@ pub enum ChasmSource {
         once: bool,
         run: u32,
     },
+    /// To report on a turn of the agent of `session` that took a prompt of
+    /// this session's agent: the turn ended, or waits on the user.
+    Report { session: SessionId },
 }
 
 impl PromptSource {

@@ -99,6 +99,12 @@ impl Items<'_> {
         cache::item(self.cache(), self.session, id.as_str())
     }
 
+    /// The newest `limit` items of `scope`, oldest first, as published.
+    pub(crate) fn latest(&self, scope: &ScopeId, limit: usize) -> Result<Vec<Item>, String> {
+        let (rows, _) = self.window(scope, None, limit, usize::MAX)?;
+        Ok(rows.into_iter().map(|(_, item, _)| item).collect())
+    }
+
     /// The newest `limit` items of `scope` before `before`, oldest first, as
     /// published (see [`clip`]), at most `max_bytes` of their encoded rows
     /// (but at least one), and whether older ones exist.

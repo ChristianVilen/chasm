@@ -378,6 +378,7 @@ fn admit(shared: &Arc<Shared>, id: &str, session: &str, now: i64) -> Result<bool
                 action_id: ActionId(ulid::Ulid::generate()),
                 text: &text,
                 source: &source,
+                mode: chasm_protocol::SendMode::Queue,
             },
         )
         .map_err(sql)?;

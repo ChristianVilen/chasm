@@ -1283,6 +1283,10 @@ impl ChatView {
                                 .into_any_element(),
                         ),
                     },
+                    chasm_model::ChasmSource::Report { session } => (
+                        Icon::Agent,
+                        format!("Report on {}", self.sender_name(session, cx)).into_any_element(),
+                    ),
                 };
                 div()
                     .id("from")

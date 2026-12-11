@@ -5,6 +5,12 @@
 //! prompt's own user message belongs to, however many prompts were queued
 //! before it; an unfenced one for the agent to be idle with nothing
 //! queued or on its way.
+//!
+//! An agent that waits (CHASM_SESSION) also stops waiting once another
+//! agent's message, or chasm's report on another agent's turn, reaches its
+//! own session ([`Inbox`]): steered into its turn, the agent reads it as
+//! soon as the command returns, so the wait returns at once instead of
+//! holding the agent from it.
 
 use std::process::ExitCode;
 use std::time::Instant;
@@ -12,15 +18,104 @@ use std::time::Instant;
 use anyhow::Result;
 use chasm_client::{TopicHandle, View};
 use chasm_model::{
-    ActionId, ItemBody, RunOutcome, RunSeq, RunState, ScopeId, SessionId, TurnId, TurnState,
+    ActionId, ChasmSource, ItemBody, PromptSource, RunOutcome, RunSeq, RunState, ScopeId, SessionId,
+    TurnId, TurnState,
 };
-use chasm_protocol::{AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionStatus, Topic};
+use chasm_protocol::{
+    AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionStatus, TimelinePos, Topic,
+};
 
 use super::Ctx;
 use super::address::{Agent, Agents};
 use super::digest::State;
 use crate::chasmd::Chasmd;
 use chasm_core::clock::now_ms;
+
+/// The exit code of a wait a message to the waiting agent ended.
+pub const MESSAGE_EXIT: u8 = 6;
+
+/// The waiting agent's own session, watched for what reaches it from
+/// other agents.
+pub struct Inbox {
+    timeline: TopicHandle,
+    /// The newest item as the first snapshot showed it, once it arrived:
+    /// only later ones reached it during the wait.
+    seen: Option<Option<TimelinePos>>,
+}
+
+/// What reached the waiting agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrived {
+    /// A message from the agent of this session.
+    Message(SessionId),
+    /// chasm's report on a turn of the agent of this session.
+    Report(SessionId),
+}
+
+impl Inbox {
+    /// Starts following the session `me`.
+    pub fn follow(chasmd: &mut Chasmd<'_>, me: SessionId) -> Self {
+        Self {
+            timeline: chasmd.follow(Topic::Timeline {
+                session: me,
+                scope: ScopeId::Main {},
+                tail: 1,
+            }),
+            seen: None,
+        }
+    }
+
+    /// The first message or report that reached the session since its
+    /// first snapshot, but for reports on the agents of `waited`, whose
+    /// wait tells their end itself.
+    fn arrived(&mut self, chasmd: &Chasmd<'_>, waited: &[SessionId]) -> Option<Arrived> {
+        let Some(View::Timeline(timeline)) = chasmd.view(self.timeline) else {
+            return None;
+        };
+        let Some(seen) = self.seen else {
+            self.seen = Some(timeline.rows.keys().next_back().copied());
+            return None;
+        };
+        timeline
+            .rows
+            .iter()
+            .filter(|(pos, _)| seen.is_none_or(|seen| **pos > seen))
+            .filter_map(|(_, row)| match &row.item.body {
+                ItemBody::UserMessage {
+                    source: Some(source),
+                    ..
+                } => arrival(source),
+                _ => None,
+            })
+            .find(|arrived| !matches!(arrived, Arrived::Report(on) if waited.contains(on)))
+    }
+}
+
+/// What a prompt from `source` is to the agent it reached, if it is from
+/// another agent or about one.
+fn arrival(source: &PromptSource) -> Option<Arrived> {
+    match source {
+        PromptSource::Agent { session } => Some(Arrived::Message(*session)),
+        PromptSource::Chasm {
+            reason: ChasmSource::Report { session },
+        } => Some(Arrived::Report(*session)),
+        PromptSource::Chasm { .. } => None,
+    }
+}
+
+/// The line a wait that `arrived` ended prints.
+pub fn arrived_line(agents: &Agents, arrived: Arrived) -> String {
+    match arrived {
+        Arrived::Message(from) => format!(
+            "stopped waiting: a message from agent {} reached you; it follows this output",
+            agents.name(from)
+        ),
+        Arrived::Report(on) => format!(
+            "stopped waiting: chasm's report on agent {} reached you; it follows this output",
+            agents.name(on)
+        ),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Outcome {
@@ -330,15 +425,18 @@ pub fn started(
 }
 
 /// Waits on `watches` until the first ends, or every one with `all`, or
-/// the deadline passes; each one's outcome, `Timeout` for one still
-/// waiting.
+/// the deadline passes, or something reaches the waiting agent's `inbox`:
+/// each one's outcome, `Timeout` for one still waiting, and what reached
+/// the agent if anything did.
 pub fn until(
     ctx: &mut Ctx<'_>,
     watches: &mut [Watch],
     all: bool,
+    mut inbox: Option<&mut Inbox>,
     deadline: Option<Instant>,
-) -> Result<Vec<Outcome>> {
+) -> Result<(Vec<Outcome>, Option<Arrived>)> {
     let mut outcomes: Vec<Option<Outcome>> = vec![None; watches.len()];
+    let mut arrived = None;
     loop {
         for (watch, outcome) in watches.iter().zip(outcomes.iter_mut()) {
             if outcome.is_none() {
@@ -349,14 +447,22 @@ pub fn until(
         if ended == watches.len() || (!all && ended > 0) {
             break;
         }
+        if let Some(inbox) = inbox.as_deref_mut() {
+            let waited: Vec<SessionId> = watches.iter().map(|w| w.session).collect();
+            arrived = inbox.arrived(&ctx.chasmd, &waited);
+            if arrived.is_some() {
+                break;
+            }
+        }
         if !ctx.chasmd.changed(deadline)? {
             break;
         }
     }
-    Ok(outcomes
+    let outcomes = outcomes
         .into_iter()
         .map(|o| o.unwrap_or(Outcome::Timeout))
-        .collect())
+        .collect();
+    Ok((outcomes, arrived))
 }
 
 /// `chasm agent wait`: prints the digest of each agent whose wait ended
@@ -372,8 +478,24 @@ pub fn many(
         .iter()
         .map(|a| Watch::follow(&mut ctx.chasmd, a.id()))
         .collect();
-    let outcomes = until(ctx, &mut watches, all, deadline)?;
+    let mut inbox = super::me().map(|me| Inbox::follow(&mut ctx.chasmd, me));
+    let (outcomes, arrived) = until(ctx, &mut watches, all, inbox.as_mut(), deadline)?;
     ctx.refresh()?;
+    if let Some(arrived) = arrived {
+        // The agents waited on are still going; what reached the agent
+        // comes first.
+        match json {
+            true => println!(
+                "{}",
+                serde_json::json!({
+                    "outcome": "message",
+                    "line": arrived_line(&ctx.agents, arrived),
+                })
+            ),
+            false => println!("{}", arrived_line(&ctx.agents, arrived)),
+        }
+        return Ok(ExitCode::from(MESSAGE_EXIT));
+    }
     let mut worst = None;
     let first = !all && outcomes.iter().any(|o| *o != Outcome::Timeout);
     let mut printed = false;

@@ -84,6 +84,7 @@ pub(crate) mod sidebar;
 pub mod singleton;
 pub mod sink;
 pub use chasm_core::skill;
+pub mod report;
 pub(crate) mod slash;
 pub mod source;
 pub mod spool;
@@ -335,12 +336,14 @@ impl Daemon {
         let (publisher, inboxes) = Publisher::channels();
         let (scheduler_tx, scheduler_rx) = mpsc::channel();
         let (titles_tx, titles_rx) = mpsc::channel();
+        let (reports_tx, reports_rx) = mpsc::channel();
         let (stops, stops_rx) = mpsc::channel();
         let (schedule_wake, schedule_rx) = mpsc::channel();
         let outlets = session::Outlets {
             global: publisher.global.clone(),
             scheduler: scheduler_tx,
             titles: titles_tx,
+            reports: reports_tx,
             catalog: publisher.catalog.clone(),
             prs: publisher.prs.clone(),
         };
@@ -383,6 +386,7 @@ impl Daemon {
         scheduler::spawn(Arc::downgrade(&shared), scheduler_rx);
         stop::spawn(Arc::downgrade(&shared), stops_rx);
         titles::spawn(Arc::downgrade(&shared), titles_rx);
+        report::spawn(Arc::downgrade(&shared), reports_rx);
         Ok(Self {
             shared,
             schedule_inbox: Mutex::new(Some(schedule_rx)),

@@ -23,7 +23,10 @@ fn new_then_send_wait_prints_the_reply_and_exits_done() {
     let out = chasm.ok(&["agent", "new", "done first"]);
     let agent = started(&out);
     assert_eq!(agent, "proj");
-    assert!(out.contains("\nsent\n"), "{out}");
+    assert!(
+        out.contains("\nsent: proj started a turn for it\n"),
+        "{out}"
+    );
 
     let out = chasm.run(&[
         "agent",
@@ -107,8 +110,12 @@ fn an_agent_s_prompt_names_its_sender() {
         read.contains(&format!("prompt (from agent {sender}):")),
         "{read}"
     );
+    // The header names the sender, and no way to answer it: the turn's
+    // end is reported back.
     assert!(
-        read.contains(&format!("chasm agent send {sender}")),
+        read.contains(&format!(
+            "[Message from agent {sender}, sent through chasm.]"
+        )),
         "{read}"
     );
     let timeline = chasm.ok(&["ctl", "timeline", ids[1]]);
@@ -124,6 +131,103 @@ fn an_agent_s_prompt_names_its_sender() {
         .output()
         .unwrap();
     assert!(!out.status.success(), "{}", text(&out));
+}
+
+/// The session IDs of the agents started so far, in order.
+fn ids(chasm: &Chasm) -> Vec<String> {
+    chasm.sessions().lines().map(str::to_owned).collect()
+}
+
+/// `send` says whether the prompt started a turn, was steered into the
+/// running one, or waits behind it: an agent's message steers, the user's
+/// queues.
+#[test]
+fn send_says_how_the_prompt_was_delivered() {
+    let chasm = Chasm::start("delivery", 2);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done first"]);
+    let out = chasm.ok(&["agent", "new", "work"]);
+    assert_eq!(started(&out), "proj/2");
+    assert!(
+        out.contains("\nsent: proj/2 started a turn for it\n"),
+        "{out}"
+    );
+    let me = ids(&chasm)[0].clone();
+
+    let out = chasm.ok(&["agent", "send", "proj/2", "done later"]);
+    assert_eq!(
+        out.trim(),
+        "queued until proj/2's turn ends (0 ahead): it hasn't seen it yet"
+    );
+    let out = chasm
+        .command(&["agent", "send", "proj/2", "done now"])
+        .env("CHASM_SESSION", &me)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "steered into proj/2's running turn: it sees it once its current step ends"
+    );
+    let out = chasm
+        .command(&["agent", "send", "proj/2", "--queue", "--json", "done after"])
+        .env("CHASM_SESSION", &me)
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["result"], "queued", "{}", text(&out));
+
+    let out = chasm
+        .command(&["agent", "send", "proj/1", "done again"])
+        .env("CHASM_SESSION", ids(&chasm)[1].as_str())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "sent: proj/1 started a turn for it",
+        "{}",
+        text(&out)
+    );
+}
+
+/// The end of a turn an agent's prompt started is reported to that agent,
+/// and an agent waiting on another stops waiting once the report reaches
+/// it, exiting 6.
+#[test]
+fn a_report_reaches_the_agent_that_prompted_and_ends_its_wait() {
+    let chasm = Chasm::start("report", 3);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    chasm.ok(&["agent", "new", "work"]);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done worker"]);
+    let boss = ids(&chasm)[0].clone();
+
+    // The boss waits on proj/2, whose turn doesn't end.
+    let waiting = chasm
+        .command(&["agent", "wait", "proj/2", "--timeout", "60s"])
+        .env("CHASM_SESSION", &boss)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let out = chasm
+        .command(&["agent", "send", "proj/3", "done the task"])
+        .env("CHASM_SESSION", &boss)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+
+    let out = waiting.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(6), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "stopped waiting: chasm's report on agent proj/3 reached you; it follows this output"
+    );
+    let read = chasm.ok(&["agent", "read", "proj/1"]);
+    assert!(read.contains("prompt (from chasm):"), "{read}");
+    assert!(
+        read.contains("[Agent proj finished its turn, sent through chasm.]"),
+        "{read}"
+    );
 }
 
 /// Each agent's worktree, by address, from `agent list --json`.

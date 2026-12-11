@@ -11,9 +11,10 @@ don't edit the source yourself. Every command takes `--help`.
 2. Write every prompt to a file first, then start the agents. A prompt
    stands on its own: the agent has none of your conversation. Give the goal,
    the files and docs to read, what to leave alone, what "done" means (the
-   checks to pass) and when to stop and report. Refer to files by relative
-   paths: each agent runs in its own worktree, so paths from your checkout
-   don't exist there.
+   checks to pass) and when to stop. Ask it to end its turn with its report
+   when it is done or blocked: Chasm sends you that reply. Refer to files by
+   relative paths: each agent runs in its own worktree, so paths from your
+   checkout don't exist there.
 3. Start each one:
 
    ```sh
@@ -39,28 +40,36 @@ don't edit the source yourself. Every command takes `--help`.
    user: after answering a request, check the whole set again and go back to
    waiting.
 
-## Wait and read
+## Hearing back
+
+When the turn your prompt started ends, Chasm sends you the agent's last
+reply as a report, `[Agent phase-1 finished its turn, sent through chasm.]`.
+It also reports an agent that waits on the user or whose turn failed. A
+report goes into your running turn, or starts one if you are idle. So once
+the agents are started, work on what doesn't need them or end your turn:
+each report wakes you. Don't poll with `read` or loop on `wait`.
 
 ```sh
-chasm agent wait phase-1 phase-2 phase-3         # until the first of them stops
-chasm agent wait phase-1 phase-2 --all --timeout 30m
-chasm agent read phase-1 --turns 2
+chasm agent read phase-1 --turns 2      # more than the report shows
 chasm agent list
+chasm agent wait phase-1 phase-2        # only when nothing else can go on
 ```
 
 `wait` exits 0 when an agent's turn ended, 3 when it needs the user, 4 when
-it failed and 5 on timeout (`--timeout 10m` by default; `0` waits for good),
-and prints what `read` prints for the agent that stopped it. After each wake,
-look at which one stopped and handle it, then wait on the rest again.
+it failed, 5 on timeout (`--timeout 10m` by default; `0` waits for good), and
+6 when a message or another agent's report reached you, which follows its
+output. It prints what `read` prints for the agent that stopped it.
 
-For a wait of an hour or more, don't block your turn: set
-`chasm agent heartbeat add "<what to check>" --in 20m` and end the turn. It
-fires once; only an `--every` heartbeat needs `chasm agent heartbeat rm`.
+When you end your turn with agents still working, set
+`chasm agent heartbeat add "<what to check>" --in 30m` in case one never
+reports, such as an agent stuck in a long command. It fires once; only an
+`--every` heartbeat needs `chasm agent heartbeat rm`.
 
 - Answer an agent's requests with `chasm agent approve`, `deny` or `answer`,
   and only where the user has authorised it. Otherwise tell the user.
-- `chasm agent send <agent> "<text>"` gives an agent follow-up work. Reuse
-  an agent for follow-ups to its own work rather than starting a new one.
+- `chasm agent send <agent> "<text>"` gives an agent follow-up work, steered
+  into its turn if it is still working. Reuse an agent for follow-ups to
+  its own work rather than starting a new one.
 - `chasm agent interrupt` stops a running turn.
 
 ## Review, then merge

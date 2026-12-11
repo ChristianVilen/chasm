@@ -30,15 +30,23 @@ chasm agent send feature-x --wait "What does parse_ref return for an empty strin
 chasm agent send feature-x --file notes.md
 ```
 
-- The prompt is queued after the agent's running turn; `--steer` sends it
-  into that turn instead, `--interrupt` stops the turn first.
-- The receiver sees who sent it and how to reply to you; its reply comes
-  back as a prompt from it, not as output of your command.
+- Sent by an agent, the prompt goes into the receiver's running turn, which
+  sees it once its current step ends. Sent from outside an agent, it is
+  queued after that turn. `--steer` and `--queue` choose; `--interrupt`
+  stops the turn first. `send` prints which happened: `sent`, `steered` or
+  `queued`.
+- The receiver sees who sent it. When the turn that took your prompt ends,
+  Chasm sends you that turn's last reply as a report: into your turn if you
+  are working, else starting one. You also get a report if the agent stops
+  to wait on the user or fails. So don't wait for the reply or poll for it.
+- When another agent's message reaches you, answer in your reply and end
+  your turn: Chasm reports it back. Don't `chasm agent send` a reply or a
+  progress report.
 - `--wait` waits for the turn your prompt starts, then prints what `read`
   prints. Exit codes: 0 done, 3 it needs the user, 4 it failed, 5 timed out
-  (`--timeout 10m` by default; `--timeout 0` waits for good).
-- Don't message yourself, and don't start a loop of replies with an agent
-  that will answer every message.
+  (`--timeout 10m` by default; `--timeout 0` waits for good), 6 another
+  agent's message reached you.
+- Don't message yourself.
 
 ### Wait
 
@@ -48,7 +56,9 @@ chasm agent wait feature-x bugfix-y      # until the first of them stops
 chasm agent wait feature-x bugfix-y --all
 ```
 
-Same exit codes as `send --wait`.
+Same exit codes as `send --wait`. Exit 6 means a message from another agent,
+or Chasm's report on an agent you weren't waiting on, reached you: it follows
+the command's output.
 
 ### Start an agent
 

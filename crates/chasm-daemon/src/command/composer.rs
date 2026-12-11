@@ -552,6 +552,7 @@ pub(crate) struct SystemPrompt<'a> {
     pub action_id: ActionId,
     pub text: &'a str,
     pub source: &'a PromptSource,
+    pub mode: SendMode,
 }
 
 /// Queues `prompt`. Only the user's own prompts are kept for the composer to
@@ -608,6 +609,7 @@ pub(crate) fn queue_system_prompt(
         action_id,
         text,
         source,
+        mode,
     } = prompt;
     let id = session.to_string();
     if let Some(reason) = fenced(tx, &id)? {
@@ -636,7 +638,7 @@ pub(crate) fn queue_system_prompt(
             session: &id,
             text,
             attachments: &[],
-            mode: SendMode::Queue,
+            mode,
             from: Some(source.clone()),
         },
     )?;

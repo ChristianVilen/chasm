@@ -537,6 +537,72 @@ fn a_steer_joins_the_turn_codex_runs() {
     );
 }
 
+/// An agent prompted by another reports to it when its turn ends: the
+/// report, with its reply, is steered into the running Codex turn of the
+/// agent that sent the prompt, and shows as chasm's report on it.
+#[test]
+fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
+    let pi = chasm_fake::pi::scripts("simple-turn").unwrap();
+    let live = Live::pi_and_codex(&pi, &scripts("steer"));
+    let mut app = App::new(&live);
+    let boss = new_session(&live, &mut app, false);
+    let boss_id = boss.to_string();
+    send(&mut app, boss, "Pick a colour.");
+    wait_until("Codex to name its turn", || {
+        live.live_state(&boss_id).native_turn.is_some()
+    });
+    let worker = match app.act(Action::NewSession {
+        parent: Some(boss),
+        harness: Harness::Pi,
+        cwd: project(&live).to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    done(app.act(Action::Send {
+        attachments: Vec::new(),
+        session: worker,
+        text: "Say hello.".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: Some(boss),
+    }));
+    // The worker's turn ends, and its report lands in the boss's turn.
+    wait_turn(&live, &boss_id, RunSeq(1), 2);
+    let writes = written(&live, &boss_id, "1");
+    let steer = writes
+        .iter()
+        .find(|w| w["method"] == "turn/steer")
+        .unwrap_or_else(|| panic!("no steer: {writes:?}\n{}", live.log()));
+    let text = steer["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("finished its turn, sent through chasm.]\n\nHello!"),
+        "{text}"
+    );
+    let report = live
+        .timeline(&boss_id)
+        .into_iter()
+        .find_map(|(_, i)| match i.body {
+            ItemBody::UserMessage {
+                source: Some(source),
+                ..
+            } => Some(source),
+            _ => None,
+        });
+    assert_eq!(
+        report,
+        Some(chasm_model::PromptSource::Chasm {
+            reason: chasm_model::ChasmSource::Report { session: worker },
+        })
+    );
+}
+
 /// Codex's question for the user opens a question card, and the answer
 /// goes back by the question's ID.
 #[test]

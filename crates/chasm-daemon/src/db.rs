@@ -32,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0010_side_chat_context.sql"),
     include_str!("../migrations/0011_session_imports.sql"),
     include_str!("../migrations/0012_sidebar_projects.sql"),
+    include_str!("../migrations/0013_reports.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -395,6 +396,7 @@ mod tests {
                 "provider_sessions",
                 "pull_requests",
                 "receipts",
+                "reports",
                 "resume_attempts",
                 "rewind_files",
                 "run_jsonl",

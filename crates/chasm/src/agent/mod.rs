@@ -89,7 +89,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Send an agent a prompt, queued after its running turn by default
+    /// Send an agent a prompt. From another agent (CHASM_SESSION) it goes
+    /// into the receiver's running turn; otherwise it is queued after it.
+    /// The receiver's turn that takes it is reported back to the sending
+    /// agent when it ends
     Send {
         agent: String,
         /// The prompt; else --file, else stdin
@@ -98,8 +101,11 @@ enum Command {
         #[arg(long, conflicts_with = "text")]
         file: Option<PathBuf>,
         /// Send it into the running turn instead of queueing it
-        #[arg(long, conflicts_with = "interrupt")]
+        #[arg(long, conflicts_with_all = ["interrupt", "queue"])]
         steer: bool,
+        /// Queue it after the running turn, also from another agent
+        #[arg(long, conflicts_with = "interrupt")]
+        queue: bool,
         /// Interrupt the running turn, then send
         #[arg(long)]
         interrupt: bool,
@@ -110,7 +116,9 @@ enum Command {
     },
     /// Wait until an agent's turn ends, it needs you, or its run fails,
     /// then print what `read` prints. Exits 0 when done, 3 when it needs
-    /// you, 4 when it failed, 5 on timeout
+    /// you, 4 when it failed, 5 on timeout. From an agent (CHASM_SESSION),
+    /// also returns once another agent's message or a report reaches it,
+    /// exiting 6
     Wait {
         #[arg(required = true)]
         agents: Vec<String>,
@@ -509,13 +517,16 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             text,
             file,
             steer,
+            queue,
             interrupt,
             wait,
             json,
         } => {
             let agent = ctx.resolve(&agent)?;
             let text = prompt(text, file, true)?;
-            let mode = match steer {
+            // An agent's message reaches the receiver in its running turn,
+            // where it can act on it; the user's waits its turn.
+            let mode = match steer || (me().is_some() && !queue && !interrupt) {
                 true => SendMode::Steer,
                 false => SendMode::Queue,
             };
@@ -823,12 +834,25 @@ fn send_as(
     if let Some(watch) = start {
         confirm_start(ctx, agent, id, watch)?;
     }
-    let sent = match (mode, running || ahead > 0) {
-        (SendMode::Steer, true) => "steered".to_owned(),
-        (_, false) => "sent".to_owned(),
-        (SendMode::Queue, true) => format!("queued ({ahead} ahead)"),
-    };
-    report_sent(ctx, agent, id, &sent, watch, wait, json)
+    let (result, line) = sent(&agent.address, mode, running, ahead);
+    report_sent(ctx, agent, id, (result, &line), watch, wait, json)
+}
+
+/// What `send` tells of a prompt sent to the agent at `address` in `mode`,
+/// with its turn `running` and `ahead` prompts queued before it: its
+/// `--json` result, and the line it prints.
+fn sent(address: &str, mode: SendMode, running: bool, ahead: usize) -> (&'static str, String) {
+    match (mode, running, ahead) {
+        (SendMode::Steer, true, _) => (
+            "steered",
+            format!("steered into {address}'s running turn: it sees it once its current step ends"),
+        ),
+        (_, false, 0) => ("sent", format!("sent: {address} started a turn for it")),
+        (_, _, ahead) => (
+            "queued",
+            format!("queued until {address}'s turn ends ({ahead} ahead): it hasn't seen it yet"),
+        ),
+    }
 }
 
 /// How long a prompt may take to start its turn before `send` and `new`
@@ -856,15 +880,16 @@ fn confirm_start(
     bail!("{} did not start its turn: {reason}", agent.address)
 }
 
-/// Reports the prompt `id` sent to `agent`, after waiting for its turn
-/// with `watch`, if the command waits.
+/// Reports the prompt `id` sent to `agent` as `sent`, its `--json`
+/// result and the line printed otherwise, after waiting for its turn with
+/// `watch`, if the command waits.
 /// `json` is `Some` for `--json`, holding the start `new` chose, or
 /// `null` for none, which it prints as `start`.
 fn report_sent(
     ctx: &mut Ctx<'_>,
     agent: &Agent,
     id: ActionId,
-    sent: &str,
+    (result, sent): (&str, &str),
     watch: Option<wait::Watch>,
     wait: &Wait,
     json: Option<serde_json::Value>,
@@ -875,7 +900,7 @@ fn report_sent(
                 let mut out = serde_json::json!({
                     "agent": agent.address,
                     "session": agent.id(),
-                    "result": sent,
+                    "result": result,
                     "action_id": id,
                 });
                 if !start.is_null() {
@@ -891,8 +916,27 @@ fn report_sent(
         println!("{sent}");
     }
     watch.fence(id);
-    let outcome = wait::until(ctx, &mut [watch], false, deadline(wait.timeout)?)?[0];
+    let mut inbox = me().map(|me| wait::Inbox::follow(&mut ctx.chasmd, me));
+    let (outcomes, arrived) = wait::until(
+        ctx,
+        &mut [watch],
+        false,
+        inbox.as_mut(),
+        deadline(wait.timeout)?,
+    )?;
     ctx.refresh()?;
+    if let Some(arrived) = arrived {
+        let line = wait::arrived_line(&ctx.agents, arrived);
+        match json {
+            Some(_) => println!(
+                "{}",
+                serde_json::json!({"outcome": "message", "line": line})
+            ),
+            None => println!("{line}"),
+        }
+        return Ok(ExitCode::from(wait::MESSAGE_EXIT));
+    }
+    let outcome = outcomes[0];
     let agent = ctx.agent(agent.id())?;
     let Some(start) = json else {
         if outcome == Outcome::Timeout {
@@ -1297,10 +1341,18 @@ fn new_worktree(
     // watch starts: it reads the timeline from the start.
     let watch = wait::Watch::follow_new(&mut ctx.chasmd, session);
     if wait.wait {
-        return report_sent(ctx, &agent, id, "sent", Some(watch), wait, started);
+        return report_sent(
+            ctx,
+            &agent,
+            id,
+            ("sent", "sent"),
+            Some(watch),
+            wait,
+            started,
+        );
     }
     confirm_start(ctx, &agent, id, watch)?;
-    report_sent(ctx, &agent, id, "sent", None, wait, started)
+    report_sent(ctx, &agent, id, ("sent", "sent"), None, wait, started)
 }
 
 /// Continues an ended agent, or a past session from history.

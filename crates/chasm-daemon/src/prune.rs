@@ -144,6 +144,7 @@ pub fn run(shared: &Shared, now: i64) -> Result<Pruned, String> {
     pruned.resume_attempts = db(&mut |tx| resume_attempts(tx, cutoff))?;
     db(&mut |tx| crate::schedule::prune(tx, cutoff))?;
     db(&mut |tx| auto_continues(tx, cutoff))?;
+    db(&mut |tx| reports(tx, cutoff))?;
     db(&mut |tx| stopped_jobs(tx, cutoff))?;
     db(&mut |tx| blank_wake_prompts(tx, cutoff))?;
     let (copies, bytes) = transcript_copies(shared).map_err(|e| e.to_string())?;
@@ -274,6 +275,19 @@ fn auto_continues(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
                WHERE s.session_id = a.session_id \
                AND a.cause_id LIKE 'limit:' || s.session_id || ':' || s.current_run || ':%') \
              LIMIT {BATCH})"
+        ),
+        [cutoff],
+    )
+}
+
+/// Deletes the records of reports made before `cutoff`: a turn is reported
+/// only within [`crate::report::RECENT`] of its end, which the retention
+/// outlasts.
+fn reports(tx: &Connection, cutoff: i64) -> rusqlite::Result<usize> {
+    tx.execute(
+        &format!(
+            "DELETE FROM reports WHERE rowid IN \
+             (SELECT rowid FROM reports WHERE at_ms < ?1 LIMIT {BATCH})"
         ),
         [cutoff],
     )

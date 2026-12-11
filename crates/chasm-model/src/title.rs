@@ -4,12 +4,10 @@
 const AGENT_MESSAGE: &str = "[Message from agent ";
 
 /// The header an agent's prompt to another starts with, so the receiver
-/// knows who wrote it and how to answer.
+/// knows who wrote it. It names no way to answer: chasm reports the end of
+/// the turn the prompt joins to its sender, reply and all.
 pub fn agent_message_header(sender: &str) -> String {
-    format!(
-        "{AGENT_MESSAGE}{sender}, sent through chasm. Reply with: \
-         chasm agent send {sender} \"<reply>\"]\n\n"
-    )
+    format!("{AGENT_MESSAGE}{sender}, sent through chasm.]\n\n")
 }
 
 /// `text` past an [`agent_message_header`], if it starts with one.
