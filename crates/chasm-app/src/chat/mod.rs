@@ -3926,6 +3926,51 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn clicking_a_file_chip_edits_its_path_in_place(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let _dir = in_files(&chat, &["docs/old note.md", "other.rs"], cx);
+        let draft = r#"see @"docs/old note.md" and @other.rs "#;
+        cx.simulate_input(draft);
+        find::tests::frames(cx);
+        let chips = editor_chips(&chat, cx);
+        assert_eq!(chips.len(), 2);
+        let range = &chips[0].range;
+        let click_chip = |offset, cx: &mut VisualTestContext| {
+            let at = chat.read_with(cx, |chat, cx| {
+                chat.editor.read(cx).offset_bounds(offset).unwrap().center()
+            });
+            cx.simulate_click(at + gpui::point(px(3.), px(0.)), gpui::Modifiers::none());
+            find::tests::frames(cx);
+        };
+        click_chip(range.start, cx);
+        assert_eq!(text(&chat, cx), draft);
+        assert_eq!(editor_chips(&chat, cx), chips[1..]);
+        let caret = range.end - 1;
+        assert_eq!(caret_range(&chat, cx), caret..caret);
+
+        cx.simulate_keystrokes("shift-left shift-left");
+        cx.simulate_input("txt");
+        assert_eq!(
+            text(&chat, cx),
+            r#"see @"docs/old note.txt" and @other.rs "#
+        );
+        assert_eq!(editor_chips(&chat, cx).len(), 1);
+        find::tests::frames(cx);
+
+        let other = editor_chips(&chat, cx)[0].range.clone();
+        click_chip(other.start, cx);
+        assert_eq!(editor_chips(&chat, cx)[0].range.start, range.start);
+        assert_eq!(caret_range(&chat, cx), other.end..other.end);
+        cx.simulate_input("x");
+        assert_eq!(
+            text(&chat, cx),
+            r#"see @"docs/old note.txt" and @other.rsx "#
+        );
+        cx.simulate_keystrokes("right");
+        assert_eq!(editor_chips(&chat, cx).len(), 2);
+    }
+
+    #[gpui::test]
     fn a_mention_of_a_missing_path_is_a_muted_chip(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());
         let dir = in_files(&chat, &["here.md"], cx);

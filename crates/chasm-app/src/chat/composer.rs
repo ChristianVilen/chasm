@@ -170,8 +170,8 @@ pub(super) struct Completing {
     search: u64,
     /// The latest file search off the main thread, and its query.
     searching: Option<(String, Task<()>)>,
-    /// The start of the mention being typed, which shows as text, not a
-    /// chip, until the caret leaves it.
+    /// The start of the mention being edited, kept as text while the
+    /// caret or selection stays in it.
     typing: Option<usize>,
     /// The draft's length when `typing` was last followed.
     typed_len: usize,
@@ -310,6 +310,14 @@ impl ChatView {
             match *event {
                 EditorEvent::Undone(mark) => this.unconvert(mark, cx),
                 EditorEvent::Redone(mark) => this.reconvert(mark, cx),
+                EditorEvent::ChipClicked(ref range) => {
+                    let mention = &editor.read(cx).text()[range.clone()];
+                    let caret = range.end - usize::from(mention.starts_with("@\""));
+                    this.completing.typing = Some(range.start);
+                    this.paint_mentions(cx);
+                    editor.update(cx, |e, cx| e.select_range(caret..caret, cx));
+                    this.complete(false, cx);
+                }
                 _ => {}
             }
             if *event == EditorEvent::Edited {
@@ -562,13 +570,13 @@ impl ChatView {
         cx.notify();
     }
 
-    /// Notes the mention the caret is typing: one that typing (`edited`
-    /// to longer text) put the caret in, until the caret leaves it. A
-    /// deletion up to a mention's end leaves it a chip.
+    /// Follows the mention opened by typing or clicking its chip. A deletion
+    /// up to a collapsed mention's end leaves it a chip.
     fn follow_typing(&mut self, edited: bool, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
         let len = editor.text().len();
-        let at = completion::trigger(editor.text(), editor.selected_range())
+        let selection = editor.selected_range();
+        let at = completion::trigger(editor.text(), selection.clone())
             .filter(|t| t.kind == Kind::File)
             .map(|t| t.range.start);
         let menu = &mut self.completing;
@@ -576,6 +584,18 @@ impl ChatView {
         menu.typed_len = len;
         menu.typing = match menu.typing {
             Some(start) if at == Some(start) => Some(start),
+            // Selecting part of the path (or its quotes) keeps it editable,
+            // even though there's no completion query for that selection.
+            Some(start)
+                if start <= selection.start
+                    && mentions::tokens(editor.text()).iter().any(|t| {
+                        t.range.start == start
+                            && selection.end <= t.range.end
+                            && matches!(t.kind, mentions::Token::Path(_))
+                    }) =>
+            {
+                Some(start)
+            }
             _ if typed => at,
             _ => None,
         };

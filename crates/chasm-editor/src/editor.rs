@@ -252,6 +252,8 @@ pub enum EditorEvent {
     SelectionChanged(Range<usize>),
     /// The extra selections changed; see [`Editor::extra_selections`].
     ExtraSelectionsChanged,
+    /// A plain click on a chip in the editable text.
+    ChipClicked(Range<usize>),
     /// An edit [`Editor::paste_text_marked`] made was undone, by its mark.
     Undone(u64),
     /// An edit [`Editor::paste_text_marked`] made was redone, by its mark.
@@ -318,6 +320,8 @@ pub struct Editor {
     pub(crate) layout: Option<Rc<Layout>>,
     /// A mouse drag selection is in progress.
     selecting: bool,
+    /// The chip and its bounds when a single press began.
+    pressed_chip: Option<(Range<usize>, Bounds<Pixels>)>,
     /// What the drag selects by, and the unit it started on.
     drag: (Granularity, Range<usize>),
     /// Where the dragging pointer last was, in window coordinates.
@@ -406,6 +410,7 @@ impl Editor {
             autoscroll: false,
             layout: None,
             selecting: false,
+            pressed_chip: None,
             drag: (Granularity::Char, 0..0),
             drag_pointer: Point::default(),
             drag_scrolling: false,
@@ -1020,9 +1025,16 @@ impl Editor {
             return;
         };
         let granularity = Granularity::from_click_count(event.click_count);
-        let chip = (self.current_chips().is_some())
-            .then(|| self.layout.as_ref()?.chip_at(event.position))
-            .flatten();
+        let chip = self
+            .layout
+            .as_ref()
+            .filter(|layout| {
+                layout.revision == self.buffer.revision() && self.current_chips().is_some()
+            })
+            .and_then(|layout| layout.chip_at(event.position));
+        self.pressed_chip = chip
+            .clone()
+            .filter(|_| !self.read_only && event.click_count == 1 && !event.modifiers.modified());
         // The secondary modifier keeps the selection and adds a new one;
         // a plain press drops the extra ones. Shift extends the selection
         // and leaves them.
@@ -1048,7 +1060,7 @@ impl Editor {
             self.drag = (granularity, anchor..anchor);
         } else {
             let unit = match (granularity, chip) {
-                (Granularity::Word, Some(chip)) => chip,
+                (Granularity::Word, Some((range, _))) => range,
                 _ => granularity.unit(self.buffer.text(), offset),
             };
             self.buffer.select_range(unit.clone(), false);
@@ -1254,9 +1266,16 @@ impl Editor {
         self.after_change(Some(window), true, cx);
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if self.selecting {
             self.selecting = false;
+            if let Some((range, bounds)) = self.pressed_chip.take()
+                && bounds.contains(&event.position)
+                && self.selected_range().is_empty()
+                && self.chips().iter().any(|chip| chip.range == range)
+            {
+                cx.emit(EditorEvent::ChipClicked(range));
+            }
             cx.notify();
         }
     }

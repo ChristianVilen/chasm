@@ -170,13 +170,13 @@ impl Layout {
         rects
     }
 
-    /// The text range of the chip at a window position.
-    pub fn chip_at(&self, position: Point<Pixels>) -> Option<Range<usize>> {
+    /// The text range and row bounds of the chip at a window position.
+    pub fn chip_at(&self, position: Point<Pixels>) -> Option<(Range<usize>, Bounds<Pixels>)> {
         self.chips.iter().find_map(|chip| {
             self.shown_rects(chip.display.clone(), false)
-                .iter()
-                .any(|r| r.contains(&position))
-                .then(|| chip.buffer.clone())
+                .into_iter()
+                .find(|r| r.contains(&position))
+                .map(|bounds| (chip.buffer.clone(), bounds))
         })
     }
 
