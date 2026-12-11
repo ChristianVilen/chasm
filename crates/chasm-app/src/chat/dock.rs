@@ -1075,7 +1075,9 @@ impl ChatView {
         if key.key == "enter" && !key.modifiers.modified() && !event.is_held {
             if let Some((request, questions)) = self.form_target(cx) {
                 cx.stop_propagation();
-                self.advance(&request, &questions, cx);
+                if !self.composer_importing(cx) {
+                    self.advance(&request, &questions, cx);
+                }
             }
             return;
         }

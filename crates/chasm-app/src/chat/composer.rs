@@ -1114,15 +1114,20 @@ impl ChatView {
         }
     }
 
-    /// The chips of what the composer has attached, removable.
-    fn chips(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let list = self.shown_attachments(cx);
-        let importing = match &self.answering {
+    /// Only the draft the composer is editing waits for its imports.
+    pub(super) fn composer_importing(&self, cx: &App) -> bool {
+        match &self.answering {
             Some((request, qi)) => (self.forms.get(request))
                 .and_then(|f| f.own.get(*qi))
                 .is_some_and(|o| o.importing > 0),
             None => self.actions.read(cx).importing(self.session),
-        };
+        }
+    }
+
+    /// The chips of what the composer has attached, removable.
+    fn chips(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = self.shown_attachments(cx);
+        let importing = self.composer_importing(cx);
         if list.is_empty() && !importing {
             return None;
         }
@@ -1439,21 +1444,19 @@ impl ChatView {
         if self.editor.read(cx).is_composing() {
             return;
         }
-        if self.answering.is_some() {
-            self.answer_own(cx);
-        } else {
-            self.send(mode, cx);
-        }
+        self.send(mode, cx);
     }
 
     fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
-        if self.mode != Mode::Active || self.answering.is_some() {
+        if self.mode != Mode::Active || self.composer_importing(cx) {
+            return;
+        }
+        if self.answering.is_some() {
+            self.answer_own(cx);
             return;
         }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
-        // Nothing goes, a side question included, without what is still
-        // being attached to it.
-        if turn.unsupported || self.actions.read(cx).importing(self.session) {
+        if turn.unsupported {
             return;
         }
         self.adopt_recalled(cx);
@@ -1551,7 +1554,7 @@ impl ChatView {
                 Press::when(enabled),
             )
             .when(enabled, |b| {
-                b.on_click(cx.listener(|this, _, _, cx| this.answer_own(cx)))
+                b.on_click(cx.listener(move |this, _, _, cx| this.send(mode, cx)))
             })
             .into_any_element()
         } else if self.launching() {

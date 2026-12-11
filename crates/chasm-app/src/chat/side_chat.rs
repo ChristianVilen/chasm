@@ -171,6 +171,21 @@ mod tests {
     }
 
     #[gpui::test]
+    fn send_keys_wait_before_interpreting_a_side_question(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let asked = requests(&chat, cx);
+        chat.update(cx, |chat, cx| {
+            chat.actions.update(cx, |a, _| a.hold_import(chat.session));
+        });
+        cx.simulate_input("/btw why?");
+        cx.simulate_keystrokes("enter alt-enter");
+        assert!(asked.borrow().is_empty());
+        assert_eq!(notice(&chat, cx), None);
+        assert_eq!(text(&chat, cx), "/btw why?");
+        assert_eq!(chat.read_with(cx, |c, cx| c.draft_text(cx)), "/btw why?");
+    }
+
+    #[gpui::test]
     fn a_refused_side_chat_puts_its_question_back(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
         cx.simulate_input("/btw why?");

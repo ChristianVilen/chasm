@@ -3882,15 +3882,16 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn enter_waits_for_what_is_being_attached(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
+    fn send_keys_wait_for_what_is_being_attached(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, running_live());
         cx.update(|_, cx| {
             Actions::global(cx).update(cx, |a, _| a.hold_import(session(1)));
         });
-        cx.simulate_input("/btw why is it so?");
-        cx.simulate_keystrokes("enter");
-        // Asked, it would have left the composer.
-        assert_eq!(text(&chat, cx), "/btw why is it so?");
+        cx.simulate_input("see this");
+        cx.simulate_keystrokes("enter alt-enter");
+        assert_eq!(sent(cx), 0);
+        assert_eq!(text(&chat, cx), "see this");
+        assert_eq!(follow_up(cx), "see this");
     }
 
     #[gpui::test]
@@ -4371,16 +4372,67 @@ pub(crate) mod tests {
         let (chat, cx) = form_over(cx, "follow-up");
         cx.simulate_input("see this");
         chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 1);
-        cx.simulate_keystrokes("enter");
-        chat.read_with(cx, |chat, _| {
-            assert!(!chat.answered(&ask_id(), 0));
-            assert_eq!(chat.answering, Some((ask_id(), 0)));
-        });
+        for key in ["enter", "alt-enter", "escape enter"] {
+            cx.simulate_keystrokes(key);
+            chat.read_with(cx, |chat, _| {
+                assert!(!chat.answered(&ask_id(), 0));
+                assert_eq!(chat.answering, Some((ask_id(), 0)), "{key}");
+            });
+            assert!(!answering(cx));
+            assert_eq!(sent(cx), 0);
+            assert_eq!(text(&chat, cx), "see this");
+            assert_eq!(own(&chat, 0, cx), "see this");
+            assert_eq!(follow_up(cx), "follow-up");
+        }
         chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 0).importing = 0);
         cx.simulate_keystrokes("enter");
         chat.read_with(cx, |chat, _| {
             assert_eq!(chat.answering, Some((ask_id(), 1)))
         });
+    }
+
+    #[gpui::test]
+    fn a_form_submits_with_its_attachment_while_the_follow_up_imports(cx: &mut TestAppContext) {
+        let (chat, cx) = form_over(cx, "follow-up");
+        let (_home, paths) = store(cx);
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("enter");
+        cx.simulate_input("second");
+        chat.update(cx, |chat, _| chat.own_mut(&ask_id(), 1).importing = 1);
+        cx.simulate_keystrokes("enter alt-enter");
+        assert!(!answering(cx));
+        assert_eq!(text(&chat, cx), "second");
+
+        let file =
+            attachments::import(&paths, attachments::Pending::Text("details".into())).unwrap();
+        let path = chasm_core::attachments::path(&paths, file.blob().as_str());
+        chat.update(cx, |chat, cx| {
+            let own = chat.own_mut(&ask_id(), 1);
+            own.importing = 0;
+            own.attachments.push(file);
+            chat.actions.update(cx, |a, _| a.hold_import(chat.session));
+        });
+        cx.simulate_keystrokes("alt-enter");
+        cx.update(|_, cx| {
+            let hub = SyncHub::global(cx);
+            let answers: Vec<_> = hub
+                .read(cx)
+                .acted()
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    chasm_protocol::Action::Answer { answers, .. } => Some(answers),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0][0].text.as_deref(), Some("first"));
+            assert_eq!(
+                answers[0][1].text,
+                Some(format!("second\n{}", path.display()))
+            );
+        });
+        assert_eq!(sent(cx), 0);
+        assert_eq!(follow_up(cx), "follow-up");
     }
 
     #[gpui::test]
