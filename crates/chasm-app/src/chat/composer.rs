@@ -1987,6 +1987,52 @@ impl ChatView {
         (view.now.is_some() || choosable || blank).then_some((view, choosable))
     }
 
+    fn model_choices(
+        &self,
+        checked: Option<&str>,
+        hide_older_codex_models: bool,
+        cx: &App,
+    ) -> Vec<MenuItem<String>> {
+        let harness = self.harness();
+        let hide_older = harness == Harness::Codex && hide_older_codex_models;
+        let checked = if hide_older {
+            self.next_model(cx).map(|m| m.id.as_str())
+        } else {
+            checked
+        };
+        let choice = |id: String, name: String, subtitle: Option<String>| MenuItem {
+            label: name.into(),
+            checked: checked == Some(&id),
+            enabled: true,
+            action: Some(id),
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: subtitle.map(Into::into),
+            danger: false,
+            icon_image: false,
+        };
+        if harness.caps().reported_models {
+            let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
+            meta::picker_models(listed, hide_older, checked)
+                .map(|m| choice(m.id.clone(), m.name.clone(), m.provider.clone()))
+                .collect()
+        } else {
+            harness
+                .models()
+                .iter()
+                .map(|m| {
+                    choice(
+                        m.id.to_owned(),
+                        m.name.to_owned(),
+                        Some(m.description.to_owned()),
+                    )
+                })
+                .collect()
+        }
+    }
+
     /// The session's model, with a menu to choose the one its next turns
     /// use if `enabled` and the harness has a choice; a choice the agent
     /// hasn't taken yet shows in it at once.
@@ -2001,7 +2047,6 @@ impl ChatView {
         let id = (state.and_then(|s| s.model.as_deref())).filter(|id| {
             view.next.is_none() && view.now.as_deref() != Some(*id) && ran.as_deref() != Some(*id)
         });
-        let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
         let enabled = enabled && choosable;
         let pill = meta::model_pill(harness, view.now, id, ran.as_deref(), choosable, inert, cx)
             .when(enabled, |p| {
@@ -2030,37 +2075,12 @@ impl ChatView {
                 danger: false,
                 icon_image: false,
             };
-            let choice = |id: String, name: String, subtitle: Option<String>| MenuItem {
-                label: name.into(),
-                checked: view.checked.as_ref() == Some(&id),
-                enabled: true,
-                action: Some(id),
-                detail: None,
-                heading: false,
-                icon: None,
-                icon_color: None,
-                subtitle: subtitle.map(Into::into),
-                danger: false,
-                icon_image: false,
-            };
-            let choices: Vec<_> = if harness.caps().reported_models {
-                listed
-                    .iter()
-                    .map(|m| choice(m.id.clone(), m.name.clone(), m.provider.clone()))
-                    .collect()
-            } else {
-                harness
-                    .models()
-                    .iter()
-                    .map(|m| {
-                        choice(
-                            m.id.to_owned(),
-                            m.name.to_owned(),
-                            Some(m.description.to_owned()),
-                        )
-                    })
-                    .collect()
-            };
+            let choices = self.model_choices(
+                view.checked.as_deref(),
+                self.app_config(cx)
+                    .is_some_and(|c| c.hide_older_codex_models),
+                cx,
+            );
             let items: Vec<_> = std::iter::once(heading).chain(choices).collect();
             let this = cx.entity().downgrade();
             let dismiss = this.clone();
@@ -2743,5 +2763,102 @@ fn known_command(
         }
         mentions::Token::Agent(name) => mentions::has_agent(commands, name),
         mentions::Token::Path(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{asked, facts, live};
+    use super::*;
+    use chasm_model::ModelOption;
+
+    fn model(id: &str) -> ModelOption {
+        ModelOption {
+            id: id.into(),
+            name: "Same label".into(),
+            provider: None,
+            efforts: Vec::new(),
+            default: false,
+            default_effort: None,
+        }
+    }
+
+    #[test]
+    fn picker_compares_numeric_versions_only_within_the_same_gpt_family() {
+        let listed = [
+            "gpt-6.9-iris",
+            "gpt-6-iris-mini",
+            "gpt-6-iris",
+            "gpt-6.10-iris",
+            "gpt-6.1-iris-mini",
+            "gpt-6-iris-pro",
+            "gpt-6.2.1-iris",
+            "gpt-6.x-iris",
+            "gpt-6.01-iris",
+            "gpt-6--iris",
+            "gpt-6-iris-2026-01-01",
+            "gpt-7-iris-2026-01-01",
+            "custom-6-iris",
+            "openai/gpt-6-iris",
+        ]
+        .map(model);
+        assert!(meta::picker_models(&listed, true, None).eq(&listed[3..]));
+    }
+
+    #[gpui::test]
+    fn only_the_codex_picker_hides_older_models_and_keeps_the_next_turn_checked(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut snapshot = live(1, "");
+        let ids = [
+            "gpt-6.3-astra",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6.1-sol",
+            "gpt-6-astra",
+            "gpt-6-sol",
+            "gpt-6-luna",
+            "gpt-5.6-luna",
+        ];
+        let mut models = ids.map(model);
+        models[3].name = "GPT-6.1 Terra".into();
+        models[5].default = true;
+        models[8].efforts = vec!["low".into(), "high".into()];
+        snapshot.state.models = models.to_vec();
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, cx| {
+            let choices = |chat: &ChatView, hide| {
+                let (view, _) = chat.model_view(cx).unwrap();
+                chat.model_choices(view.checked.as_deref(), hide, cx)
+            };
+            let visible = |rows: &[MenuItem<String>]| {
+                rows.iter()
+                    .map(|m| m.action.clone().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            for harness in [Harness::Pi, Harness::Agy] {
+                chat.facts = Some(facts(harness, "/".into()));
+                assert_eq!(visible(&choices(chat, true)), ids);
+            }
+            chat.facts = Some(facts(Harness::Codex, "/".into()));
+            assert_eq!(visible(&choices(chat, false)), ids);
+            let rows = choices(chat, true);
+            assert_eq!(visible(&rows), [ids[0], ids[1], ids[3], ids[5], ids[7]]);
+            assert!(rows[3].checked);
+            assert_eq!(rows[2].label.as_ref(), "GPT-6.1 Terra");
+
+            chat.facts.as_mut().unwrap().model = Some(ids[1].into());
+            let rows = choices(chat, true);
+            assert_eq!(visible(&rows), [ids[0], ids[1], ids[3], ids[7]]);
+            assert!(rows[1].checked);
+
+            chat.facts.as_mut().unwrap().model = Some(ids[8].into());
+            let rows = choices(chat, true);
+            assert_eq!(visible(&rows), [ids[0], ids[1], ids[3], ids[7], ids[8]]);
+            assert!(rows[4].checked);
+            assert_eq!(chat.efforts(cx).unwrap(), ["low", "high"]);
+            assert_eq!(chat.live_ref(cx).unwrap().models(), models);
+        });
     }
 }

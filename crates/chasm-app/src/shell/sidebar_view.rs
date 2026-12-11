@@ -920,6 +920,7 @@ pub(super) mod tests {
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
                     default_modes: Default::default(),
+                    hide_older_codex_models: false,
                     diagnostics: Vec::new(),
                 })),
                 rows: Vec::new(),

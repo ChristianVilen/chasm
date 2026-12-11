@@ -153,6 +153,9 @@ pub struct AppConfig {
     /// in, where the file names one.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub default_modes: std::collections::BTreeMap<chasm_model::Harness, chasm_model::AgentMode>,
+    /// `agents.hide_older_models.codex`, for the composer's model picker.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_older_codex_models: bool,
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,

@@ -365,6 +365,26 @@ fn a_default_mode_is_one_of_its_harness_s_modes() {
 }
 
 #[test]
+fn hiding_older_codex_models_is_opt_in_and_overridable_per_channel() {
+    let enabled = "agents:\n  hide_older_models:\n    codex: true\n";
+    assert!(!config("").agents.hide_older_codex_models);
+    assert!(config(enabled).agents.hide_older_codex_models);
+    let overridden = format!(
+        "{enabled}channels:\n  dev-x:\n    agents: {{ hide_older_models: {{ codex: false }} }}\n"
+    );
+    assert!(!config(&overridden).agents.hide_older_codex_models);
+    let bad = parse("agents: { hide_older_models: { codex: sometimes, pi: true } }");
+    assert!(!bad.config.as_ref().unwrap().agents.hide_older_codex_models);
+    assert_eq!(
+        rendered(&bad),
+        [
+            "config.yaml:1: agents.hide_older_models.codex: expected true or false, not \"sometimes\"",
+            "config.yaml:1: warning: agents.hide_older_models.pi: unknown key",
+        ]
+    );
+}
+
+#[test]
 fn agent_presets_are_checked_against_their_harness() {
     let parsed = parse(
         "agents:\n  presets:\n    fast: { model: opus, effort: low }\n    \

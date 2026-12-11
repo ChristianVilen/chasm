@@ -385,16 +385,18 @@ impl ChatView {
         }
     }
 
+    pub(super) fn app_config<'a>(&self, cx: &'a gpui::App) -> Option<&'a chasm_protocol::AppConfig> {
+        match self.hub.read(cx).view(&self.workspace.lease)? {
+            (chasm_client::View::Workspace(view), _) => view.config.as_ref(),
+            _ => None,
+        }
+    }
+
     /// `agents.default_mode` for the session's harness, if the file names
     /// one.
     fn configured_mode(&self, cx: &gpui::App) -> Option<AgentMode> {
         let harness = self.facts.as_ref()?.harness;
-        match self.hub.read(cx).view(&self.workspace.lease)? {
-            (chasm_client::View::Workspace(view), _) => {
-                view.config.as_ref()?.default_modes.get(&harness).copied()
-            }
-            _ => None,
-        }
+        self.app_config(cx)?.default_modes.get(&harness).copied()
     }
 
     /// The mode new sessions of the harness start in, without
@@ -604,7 +606,7 @@ impl ChatView {
     }
 
     /// The listed model for the next turn, chosen, reported or default.
-    fn effort_model<'a>(&self, cx: &'a gpui::App) -> Option<&'a chasm_model::ModelOption> {
+    pub(super) fn next_model<'a>(&self, cx: &'a gpui::App) -> Option<&'a chasm_model::ModelOption> {
         let facts = self.facts.as_ref()?;
         if !facts.caps().reported_models {
             return None;
@@ -624,7 +626,7 @@ impl ChatView {
     /// The efforts the next turn can take, if any.
     pub(super) fn efforts(&self, cx: &gpui::App) -> Option<Vec<String>> {
         let facts = self.facts.as_ref()?;
-        let efforts = match self.effort_model(cx) {
+        let efforts = match self.next_model(cx) {
             Some(model) => model.efforts.clone(),
             // Once the agent lists models, chasmd accepts only efforts of
             // a model it can identify in that list.
@@ -648,7 +650,7 @@ impl ChatView {
     fn default_effort<'a>(&'a self, cx: &'a gpui::App) -> Option<&'a str> {
         self.start_default(|d| &d.effort)
             .map(Preset::value)
-            .or_else(|| self.effort_model(cx)?.default_effort.as_deref())
+            .or_else(|| self.next_model(cx)?.default_effort.as_deref())
     }
 
     /// The effort the pill shows: the latest choice, even while the agent

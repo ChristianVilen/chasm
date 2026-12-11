@@ -329,8 +329,7 @@ impl OutsideProcesses {
     }
 }
 
-/// `agents`: how new sessions' agents start, and what chasmd does with
-/// them unasked.
+/// `agents`: session defaults, model choices and agent lifecycle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agents {
     /// `agents.default_mode.<harness>`: the mode a new session of
@@ -341,6 +340,25 @@ pub struct Agents {
     /// `bypassPermissions`. The composer's Mode menu writes it for the
     /// session's harness ("Use … for new … sessions").
     pub default_mode: BTreeMap<Harness, AgentMode>,
+    /// Set `agents.hide_older_models.codex` to show the newest version of
+    /// each GPT family in the Codex model picker. It defaults to `false`.
+    /// Saving `config.yaml` updates open sessions too.
+    ///
+    /// ```yaml
+    /// agents:
+    ///   hide_older_models:
+    ///     codex: true
+    /// ```
+    ///
+    /// For IDs like `gpt-6-sol` and `gpt-6.1-sol`, chasm groups by the full
+    /// suffix (lowercase words separated by hyphens) and compares major
+    /// and minor numbers, treating a missing minor as zero. For example,
+    /// `gpt-6.10-sol` supersedes `gpt-6.9-sol`, while `gpt-6-sol-mini` stays
+    /// separate. The picker keeps Codex's order and labels, leaves other
+    /// IDs alone and always shows the next turn's model checked, even
+    /// when it's an older default. Sessions, effort choices, presets and
+    /// the CLI still use the full catalog.
+    pub hide_older_codex_models: bool,
     /// `agents.idle_stop`: how long an agent waits for a prompt before
     /// chasmd stops its process to free its memory, or `off`. The session
     /// stays open, and its next prompt resumes the agent's conversation in
@@ -408,6 +426,7 @@ impl Default for Agents {
     fn default() -> Self {
         Self {
             default_mode: BTreeMap::new(),
+            hide_older_codex_models: false,
             idle_stop: Some(Duration::from_secs(3600)),
             auto_continue: true,
             direnv: true,
@@ -987,6 +1006,15 @@ const KEYS: &[Key] = &[
         set: |c, n, _| set_mode(c, Harness::Codex, n),
         get: |c| get_mode(c, Harness::Codex),
         default: "bypassPermissions",
+    },
+    Key {
+        path: "agents.hide_older_models.codex",
+        set: |c, n, _| {
+            c.agents.hide_older_codex_models = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.agents.hide_older_codex_models.to_string()),
+        default: "",
     },
     Key {
         path: "agents.idle_stop",

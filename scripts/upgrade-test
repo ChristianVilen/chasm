@@ -3,9 +3,9 @@
 # checkout's; see usage below.
 set -euo pipefail
 
-# The commit before the latest chasm-protocol bump: at chasm-protocol 70,
+# The commit before the latest chasm-protocol bump: at chasm-protocol 71,
 # with shim protocol 1. Moved forward to the commit before each bump.
-default_old=b50fa3a45987cbff8f6d6f0d357781f18afb8f4c
+default_old=4f9351e3750f4764c21fce984dab87e411c6df07
 
 usage() {
   cat <<USAGE

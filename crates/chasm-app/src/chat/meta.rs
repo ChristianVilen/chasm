@@ -4,7 +4,7 @@
 
 use chasm_ui::tip::Beside as _;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::f32::consts::TAU;
 
 use chasm_model::{Harness, LiveState, ModelOption, model_short_name};
@@ -89,6 +89,47 @@ impl ModelView {
                 .map(|c| c.id.to_owned()),
         }
     }
+}
+
+/// Only group unambiguous GPT IDs. The full suffix distinguishes variants,
+/// and a date or another version in it could identify a specific snapshot.
+fn gpt_family(id: &str) -> Option<(&str, (u32, u32))> {
+    let (version, family) = id.strip_prefix("gpt-")?.split_once('-')?;
+    if !family
+        .split('-')
+        .all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return None;
+    }
+    let number = |s: &str| {
+        if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+            return None;
+        }
+        s.parse::<u32>().ok()
+    };
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    Some((family, (number(major)?, number(minor)?)))
+}
+
+/// Keep the agent's order and the checked row, even when its family has
+/// a newer version elsewhere in the list.
+pub(super) fn picker_models<'a>(
+    listed: &'a [ModelOption],
+    hide_older: bool,
+    checked: Option<&'a str>,
+) -> impl Iterator<Item = &'a ModelOption> {
+    let mut newest = HashMap::new();
+    if hide_older {
+        for (family, version) in listed.iter().filter_map(|m| gpt_family(&m.id)) {
+            let latest = newest.entry(family).or_insert(version);
+            *latest = version.max(*latest);
+        }
+    }
+    listed.iter().filter(move |m| {
+        !hide_older
+            || checked == Some(&m.id)
+            || gpt_family(&m.id).is_none_or(|(family, version)| newest[family] == version)
+    })
 }
 
 /// What the model pill says while the model a session starts with isn't
