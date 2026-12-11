@@ -568,6 +568,52 @@ mod tests {
     }
 
     #[gpui::test]
+    fn double_clicking_the_parent_title_in_a_split_renames_the_session(cx: &mut TestAppContext) {
+        let (shell, cx) = shown(cx, SessionStatus::Idle {}, true, 1);
+        cx.update(|_, cx| crate::tabs::init(cx));
+        let parent: SessionId = id(PARENT);
+        let selector = sel(format!("session-title-{parent}"));
+        let position = cx
+            .debug_bounds(selector)
+            .expect("the session title")
+            .center();
+        let renaming = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |shell, _| shell.renaming.as_ref()?.session())
+        };
+        let rename = |a: &Action| matches!(a, Action::RenameSession { .. });
+        cx.simulate_click(position, gpui::Modifiers::none());
+        assert_eq!(renaming(cx), None);
+
+        let double_click = |cx: &mut VisualTestContext| {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Default::default(),
+                click_count: 2,
+                first_mouse: false,
+            });
+            cx.run_until_parked();
+            assert_eq!(renaming(cx), Some(parent));
+            cx.simulate_input("new session title");
+        };
+        double_click(cx);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(renaming(cx), None);
+        assert!(last_acted(cx, rename).is_none());
+
+        double_click(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(renaming(cx), None);
+        assert_eq!(
+            last_acted(cx, rename).map(|(_, action)| action),
+            Some(Action::RenameSession {
+                session: parent,
+                title: "new session title".into(),
+            })
+        );
+    }
+
+    #[gpui::test]
     fn an_idle_side_chat_shows_no_dot(cx: &mut TestAppContext) {
         let (_, cx) = shown(cx, SessionStatus::Idle {}, true, 2);
         let open: SessionId = id(OPEN);

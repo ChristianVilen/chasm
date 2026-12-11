@@ -1239,6 +1239,38 @@ impl Shell {
             .children(beats)
             .when_some(place, |m, p| m.child(sep()).child(p))
             .children(pr);
+        let title = match self.renaming.as_ref().filter(|r| r.session() == Some(id)) {
+            Some(renaming) => self.rename_editor(renaming, cx),
+            None => div()
+                .id(SharedString::from(format!("session-title-{id}")))
+                .debug_selector(move || format!("session-title-{id}"))
+                .self_start()
+                .max_w_full()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(SharedString::from(title))
+                .when(can_act && self.model.agent(id).is_some(), |title| {
+                    title
+                        .cursor_pointer()
+                        .tooltip(|_, cx| {
+                            crate::tooltip::command(
+                                "Double-click to rename session",
+                                Cmd::RenameSession,
+                                cx,
+                            )
+                        })
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                if event.click_count == 2 {
+                                    window.prevent_default();
+                                    this.start_session_rename(id, cx);
+                                }
+                            }),
+                        )
+                })
+                .into_any_element(),
+        };
         let top = div()
             .min_w_0()
             .flex()
@@ -1248,19 +1280,14 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
+                    .flex()
+                    .flex_col()
                     .ty(style::ty::TITLE)
                     // The header's height, so the title centres in it.
                     .line_height(style::height::H26)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(style::strong())
-                    .map(
-                        |d| match self.renaming.as_ref().filter(|r| r.session() == Some(id)) {
-                            Some(renaming) => d.child(self.rename_editor(renaming, cx)),
-                            None => d.child(SharedString::from(title)),
-                        },
-                    ),
+                    .child(title),
             )
             .children(self.side_chats_button(id, cx))
             .children((!can_act).then(read_only))
