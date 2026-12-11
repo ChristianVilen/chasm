@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Usage: scripts/with-gpui-packages COMMAND [ARG]...
+# Prepend the GPUI workspace package selectors to COMMAND's arguments.
+set -euo pipefail
+
+command=$1
+shift
+here=$(dirname "${BASH_SOURCE[0]}")
+packages=()
+while IFS= read -r package || [[ -n $package ]]; do
+  packages+=(-p "$package")
+done <"$here/lib/gpui-packages"
+[[ -n ${packages[0]-} ]] || { echo "with-gpui-packages: empty package list" >&2; exit 1; }
+exec "$command" "${packages[@]}" "$@"

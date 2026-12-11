@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
 # Fails if any default workspace member depends on a gpui crate, directly or
 # transitively, on any target, through normal, build or dev dependencies, or
-# if a workspace member other than the GPUI crates below is left out of
+# if a workspace member outside the GPUI package list is left out of
 # default-members (and so out of `just check`). Extra arguments go to cargo
 # (e.g. --locked, --manifest-path).
 set -euo pipefail
 
-gpui_crates=(chasm-app chasm-editor chasm-markup-view chasm-terminal-view chasm-ui)
+here=$(dirname "${BASH_SOURCE[0]}")
 
 roots() { cargo tree "$@" --depth 0 --prefix none --format '{p}' --color never | awk 'NF { print $1 }' | sort -u; }
 
-missing="$(comm -23 <(roots "$@" --workspace) <(roots "$@") | grep -vxF -f <(printf '%s\n' "${gpui_crates[@]}") || true)"
+workspace_roots="$(roots "$@" --workspace)"
+default_roots="$(roots "$@")"
+missing="$(comm -23 <(printf '%s\n' "$workspace_roots") <(printf '%s\n' "$default_roots") |
+  awk 'FILENAME == ARGV[1] { gpui[$0] = 1; next } !($0 in gpui)' "$here/lib/gpui-packages" -)"
 if [[ -n "$missing" ]]; then
   echo 'error: workspace members missing from default-members:' >&2
   while IFS= read -r name; do echo "  $name" >&2; done <<<"$missing"
-  echo 'add them to default-members, or to gpui_crates in this script' >&2
+  echo 'add them to default-members, or to scripts/lib/gpui-packages' >&2
   exit 1
 fi
 

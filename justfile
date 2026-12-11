@@ -26,8 +26,7 @@ install-worker-tools:
 check-fast-readonly:
     @checkle run fast-readonly
 
-# Run clippy and tests on chasm-app, chasm-editor, chasm-markup-view,
-# chasm-terminal-view and chasm-ui (builds gpui), on the Linux machine when it
+# Run clippy and tests on the GPUI packages, on the Linux machine when it
 # can take them, like `check`
 check-app:
     @scripts/route-check run app

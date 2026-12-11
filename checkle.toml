@@ -25,8 +25,8 @@ name = "file-picker"
 command = ["scripts/test-chasm-file-picker"]
 
 # Without --workspace, clippy and tests cover the default members only, so
-# they never build gpui. `just check-app` lints and tests chasm-app,
-# chasm-editor, chasm-markup-view, chasm-terminal-view and chasm-ui.
+# they never build gpui. `just check-app` lints and tests the packages in
+# scripts/lib/gpui-packages.
 [[check]]
 name = "clippy"
 mode = "cargo"
@@ -69,17 +69,17 @@ command = ["scripts/nextest", "--target-dir", "target/test", "--all-targets", "-
 [[check]]
 name = "test-app"
 mode = "nextest"
-command = ["scripts/nextest", "--target-dir", "target/test", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
+command = ["scripts/with-gpui-packages", "scripts/nextest", "--target-dir", "target/test", "--all-targets", "--locked", "--no-fail-fast", "--status-level", "fail"]
 
 [[check]]
 name = "clippy-app"
 mode = "cargo"
-command = ["scripts/clippy", "--message-format=json", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/with-gpui-packages", "scripts/clippy", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
 [[check]]
 name = "clippy-darwin-app"
 mode = "cargo"
-command = ["scripts/clippy-darwin", "--message-format=json", "-p", "chasm-app", "-p", "chasm-editor", "-p", "chasm-markup-view", "-p", "chasm-terminal-view", "-p", "chasm-ui", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
+command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-format=json", "--all-targets", "--locked", "--", "-D", "warnings", "-D", "clippy::all"]
 
 # The cheap read-only checks every gate runs first.
 [[group]]
