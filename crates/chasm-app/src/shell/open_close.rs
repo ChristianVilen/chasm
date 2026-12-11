@@ -57,6 +57,9 @@ impl Shell {
             );
         }
         let closing = self.closing(&project, cx);
+        if closing.summary().is_none() {
+            return self.hint("The project has nothing to close.", cx);
+        }
         let ends: Vec<String> = [
             closing.interrupts().map(|what| format!("{what}.")),
             match closing.running.as_slice() {
@@ -107,7 +110,12 @@ impl Shell {
         if !self.leaving.contains(project) {
             self.leaving.push(project.clone());
         }
-        self.forget_project(project.clone(), cx);
+        // Away from a project that is closing, as removing one does.
+        if self.current_project().as_ref() == Some(project)
+            && let Some(next) = self.last_project(cx)
+        {
+            self.switch_project(next, cx);
+        }
         cx.notify();
     }
 

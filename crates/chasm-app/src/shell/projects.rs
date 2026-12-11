@@ -68,18 +68,32 @@ impl Shell {
             Some((View::Workspace(view), _)) => view.sidebar_projects.clone(),
             _ => return,
         };
+        if !self.hub.read(cx).state().can_act() {
+            self.keeping.clear();
+            return;
+        }
         let live: Vec<ProjectId> = (self.all_projects(cx).projects.iter())
             .filter(|p| !p.empty)
             .map(|p| p.group.id.clone())
             .collect();
-        // A closed project is let go once nothing of it lives.
-        self.leaving.retain(|id| live.contains(id));
+        // A closed project is let go once nothing of it lives: it stays
+        // listed until then, so no window lists it again meanwhile.
+        let (leaving, gone): (Vec<ProjectId>, Vec<ProjectId>) =
+            (self.leaving.drain(..)).partition(|id| live.contains(id));
+        self.leaving = leaving;
+        for project in gone {
+            self.forget_project(project, cx);
+        }
         let missing: Vec<ProjectId> = live
             .into_iter()
             .filter(|id| !view.contains(id) && !self.leaving.contains(id))
             .collect();
+        if missing.is_empty() {
+            self.keeping.clear();
+            return;
+        }
         // Asked once, until chasmd's list changes.
-        if missing.is_empty() || self.keeping == missing {
+        if self.keeping == missing {
             return;
         }
         self.keeping = missing.clone();
@@ -108,6 +122,15 @@ impl Shell {
     /// A double click on `project`'s heading folds it, or unfolds it, as
     /// it was before the click that went to it.
     pub(super) fn project_flipped(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        // Nothing is under a heading alone to fold.
+        if self
+            .all_projects(cx)
+            .projects
+            .iter()
+            .any(|p| p.group.id == project && p.bare())
+        {
+            return;
+        }
         self.clicked = None;
         let folded = self.folds.is_folded(&project);
         self.folds.set_folded(&project, !folded);
@@ -129,7 +152,12 @@ impl Shell {
         if self.recent.as_ref().is_some_and(|r| r.project == project) {
             return;
         }
-        let group = self.model.projects.iter().find(|p| p.id == project);
+        // Not before chasmd has listed the project, or an empty answer
+        // would be kept for it.
+        let Some(group) = self.model.projects.iter().find(|p| p.id == project) else {
+            return;
+        };
+        let group = Some(group);
         // Its worktrees' sessions; a folder project's folder holds only
         // its own.
         let roots: Vec<String> = (group.into_iter())
@@ -294,6 +322,9 @@ impl Shell {
 
     /// Asks chasmd to move `project` in the sidebar's list.
     fn move_in_sidebar(&mut self, project: ProjectId, to: SidebarPlace, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint("chasmd isn't connected; the project can't be moved now.", cx);
+        }
         self.hub.update(cx, |hub, _| {
             hub.act(Action::MoveSidebarProject { project, to })
         });
@@ -320,6 +351,12 @@ impl Shell {
     /// Stops listing `project`, which has no live work, and goes to the
     /// project visited before it if it was the one in view.
     pub(super) fn remove_from_sidebar(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if !self.hub.read(cx).state().can_act() {
+            return self.hint(
+                "chasmd isn't connected; the project can't be removed now.",
+                cx,
+            );
+        }
         if !self.project_empty(&project, cx) {
             return self.hint("Close the project first: it has agents or shells.", cx);
         }

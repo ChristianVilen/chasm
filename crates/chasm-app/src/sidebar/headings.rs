@@ -315,6 +315,10 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                 .rounded(style::radius::R6)
                 .hover(|s| s.bg(style::stripe()))
                 .on_click(move |_: &ClickEvent, window, cx| {
+                    // Hidden, it leaves the click to the heading.
+                    if bare {
+                        return;
+                    }
                     cx.stop_propagation();
                     on_toggle(SidebarEvent::ToggleFold(toggle.clone()), window, cx)
                 }),
