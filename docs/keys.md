@@ -45,7 +45,7 @@ default:
 - Panes and worktrees: `rotate-panes`, `close-terminal`, `set-up-git`,
   `rebase-worktree`, `merge-worktree`, `copy-branch-name`, `reveal-in-finder`,
   `recently-removed` and `close-project`.
-- The shown session: `rename-session`, `copy-debug-info`, `settle-session`,
+- The shown session: `rename-session`, `copy-debug-info`, `archive-session`,
   `restore-session`, `snooze-session`, `wake-session`, `toggle-read`,
   `stop-agent`, `stop-turn`, `fork-session`, `edit-last-prompt`, `hand-over`,
   `choose-model`, `choose-mode`, `choose-effort`, `choose-agent` (a session

@@ -1004,7 +1004,7 @@ pub(crate) fn settle_and_close(
 ) -> Result<(), StepError> {
     let sql = |e: rusqlite::Error| StepError::failed(e.to_string());
     if stop.load(Ordering::Relaxed) {
-        return Err(stopped("stopped before anything was settled"));
+        return Err(stopped("stopped before anything was archived"));
     }
     let now = now_ms();
     let mut effects = Vec::new();
@@ -1065,7 +1065,7 @@ pub(crate) fn settle_and_close(
         .collect();
     if !settled.is_empty() || !closed.is_empty() {
         on_line(&format!(
-            "settling {} agent{}, closing {} terminal{}",
+            "archiving {} agent{}, closing {} terminal{}",
             settled.len(),
             if settled.len() == 1 { "" } else { "s" },
             closed.len(),

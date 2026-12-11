@@ -157,7 +157,7 @@ enum Ctl {
     /// Continue a session whose current run has ended in a new run
     Resume { session: String },
     /// Stop a session's current run and what it left running; its end
-    /// draws no attention. For debugging: settling a session stops it
+    /// draws no attention. For debugging: archiving a session stops it
     #[command(hide = true)]
     StopRun {
         session: String,

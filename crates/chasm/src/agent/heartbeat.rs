@@ -223,7 +223,7 @@ fn line(beat: &Heartbeat, now: i64) -> String {
                 HeartbeatEnd::Removed {} => "removed",
                 HeartbeatEnd::Expired {} => "expired",
                 HeartbeatEnd::MaxRuns {} => "max runs",
-                HeartbeatEnd::Settled {} => "agent settled",
+                HeartbeatEnd::Settled {} => "agent archived",
             };
             out += &format!("  ended: {why} at {}", clock(at, now));
         }

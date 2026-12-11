@@ -193,7 +193,7 @@ fn list_here_and_remove_follow_the_worktree() {
     assert!(shown.contains("only here: 1 untracked"), "{shown}");
     assert!(shown.contains("? notes.txt"), "{shown}");
     assert!(shown.contains("branch other is deleted too"), "{shown}");
-    assert!(shown.contains("settles: other"), "{shown}");
+    assert!(shown.contains("archives: other"), "{shown}");
     assert!(shown.contains("not removed: --yes"), "{shown}");
     assert!(Path::new(&other_path).exists());
 
@@ -213,7 +213,7 @@ fn list_here_and_remove_follow_the_worktree() {
     assert!(!String::from_utf8_lossy(&branches.stdout).contains("other"));
     let live: Vec<String> = worktrees(&chasm, &[]).into_iter().map(|(a, _)| a).collect();
     assert_eq!(live, ["proj"]);
-    assert_eq!(worktrees(&chasm, &["--settled"]).len(), 2);
+    assert_eq!(worktrees(&chasm, &["--archived"]).len(), 2);
 }
 
 /// A worktree's first prompt waits through a failed setup hook, and goes,

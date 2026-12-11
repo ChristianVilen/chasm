@@ -535,7 +535,7 @@ impl Cmd {
             "text-smaller" => TextSmaller,
             "text-reset" => TextReset,
             "show-keys" => ShowKeys,
-            "settle-session" => SettleSession,
+            "archive-session" => ArchiveSession,
             "restore-session" => RestoreSession,
             "snooze-session" => SnoozeSession,
             "wake-session" => WakeSession,

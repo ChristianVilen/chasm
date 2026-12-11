@@ -146,7 +146,7 @@ pub(crate) fn plan(
         .max()
         .unwrap_or(0);
     let refused = if owners.iter().any(|o| !o.settled) {
-        Some("it's open in chasm; settle it first".to_owned())
+        Some("it's open in chasm; archive it first".to_owned())
     } else if owners.iter().any(|o| !o.stopped) {
         Some("its chasm session is still stopping".to_owned())
     } else if now_ms() - written < QUIET.as_millis() as i64 {

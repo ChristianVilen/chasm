@@ -26,8 +26,11 @@ impl Shell {
 
     /// The shown session's row, while it isn't settled.
     fn live_agent(&self) -> Result<&AgentRow, &'static str> {
-        self.shown_agent()
-            .and_then(|r| (!r.settled()).then_some(r).ok_or("The session is settled."))
+        self.shown_agent().and_then(|r| {
+            (!r.settled())
+                .then_some(r)
+                .ok_or("The session is archived.")
+        })
     }
 
     fn menu_ctx(&self, session: SessionId, cx: &App) -> MenuCtx {
@@ -48,17 +51,19 @@ impl Shell {
     pub(super) fn session_blocked(&self, cmd: Cmd, cx: &App) -> Option<String> {
         let why = |r: Result<(), &str>| r.err().map(str::to_owned);
         match cmd {
-            Cmd::SettleSession => {
+            Cmd::ArchiveSession => {
                 let row = match self.shown_agent() {
-                    Ok(row) if row.settled() => return why(Err("The session is settled already.")),
+                    Ok(row) if row.settled() => {
+                        return why(Err("The session is archived already."));
+                    }
                     Ok(row) => row,
                     Err(e) => return why(Err(e)),
                 };
                 let ctx = self.menu_ctx(row.id, cx);
-                menu::settle_why(row, ctx).map(|w| format!("The session can't settle: {w}."))
+                menu::settle_why(row, ctx).map(|w| format!("The session can't be archived: {w}."))
             }
             Cmd::RestoreSession => (self.focus_model(cx).settled.is_empty())
-                .then(|| "No session is settled.".to_owned()),
+                .then(|| "No session is archived.".to_owned()),
             Cmd::SnoozeSession => why(self.live_agent().map(drop)),
             Cmd::WakeSession => match self.live_agent() {
                 Ok(row) if !row.snoozed() => why(Err("The session isn't snoozed.")),
@@ -161,7 +166,7 @@ impl Shell {
             }
         };
         match cmd {
-            Cmd::SettleSession => act(self, FocusOp::Settle, cx),
+            Cmd::ArchiveSession => act(self, FocusOp::Settle, cx),
             Cmd::WakeSession => act(self, FocusOp::Wake, cx),
             Cmd::ToggleRead => {
                 if let Some(op) = self.shown_agent().ok().and_then(menu::read_op) {

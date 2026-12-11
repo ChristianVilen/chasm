@@ -148,7 +148,7 @@ pub(super) fn review(
     }
     let idle: Vec<String> = impact.settled.iter().map(|s| agents.name(*s)).collect();
     if !idle.is_empty() {
-        let _ = writeln!(text, "settles: {}", idle.join(", "));
+        let _ = writeln!(text, "archives: {}", idle.join(", "));
     }
     if !i.processes.is_empty() {
         let _ = writeln!(

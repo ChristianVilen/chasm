@@ -182,7 +182,7 @@ pub enum Cmd {
     /// Opens the list of every key, without the prefix.
     ShowKeys,
     /// Settles the shown session, as its menu's "Settle" does.
-    SettleSession,
+    ArchiveSession,
     /// Lists the settled sessions to restore one, as the sidebar's
     /// "Settled" does.
     RestoreSession,

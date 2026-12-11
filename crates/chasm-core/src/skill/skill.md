@@ -20,7 +20,7 @@ when that worktree has several agents, and `project:feature-x` where two
 projects share a handle. A session ID or its unique prefix works too.
 `list` prints the shortest address and marks your own line `(you)`.
 Status is `working 3m`, `idle`, `needs you: approval`, `failed` or
-`settled`. `read` doesn't mark anything seen for the user.
+`archived`. `read` doesn't mark anything seen for the user.
 
 ### Message another agent
 
@@ -71,7 +71,7 @@ chasm agent approve feature-x --always
 chasm agent deny feature-x --reason "Don't touch the lockfile."
 chasm agent answer feature-x 2            # pick option 2 of its question
 chasm agent interrupt feature-x
-chasm agent settle feature-x              # archive it; --force interrupts first
+chasm agent archive feature-x             # --force interrupts its turn first
 chasm agent restore feature-x
 chasm agent remove feature-x              # remove its worktree; prints what would be lost
 chasm agent resume feature-x
@@ -81,18 +81,18 @@ chasm agent handoff feature-x --to pi     # a new Pi agent there, given the conv
 `handoff` starts an agent of another harness in the same worktree. Its
 first prompt (the optional text after the agent, or the next `send`)
 carries the conversation so far; the agent handed over is left as it
-is, unless `--settle`.
+is, unless `--archive`.
 
 `read` numbers open requests; `--request N` picks one when there are
 several. Answer with an option's number or label, comma-separated where
 several are allowed, or free text.
 
-`remove` settles the worktree's agents, closes its terminals and deletes
+`remove` archives the worktree's agents, closes its terminals and deletes
 the directory and its branch (`--keep-branch` keeps it), keeping a
 snapshot for 30 days (`chasm worktree restore <snapshot>`). It first prints
 what exists only there and what it would stop, and stops without `--yes`
 if there is any; processes Chasm didn't start need `--allow-processes`.
-Approve, settle and remove only what the user asked you to.
+Approve, archive and remove only what the user asked you to.
 
 ### Worktrees
 
@@ -130,7 +130,7 @@ chasm agent heartbeat rm ci
 
 - `--in` and `--at` set a wake-up, which fires once; `--every` (at least
   `1m`) sets a heartbeat, which repeats until you `rm` it, `--expires-in`
-  or `--max-runs` ends it, or your agent is settled. Remove a heartbeat as
+  or `--max-runs` ends it, or your agent is archived. Remove a heartbeat as
   soon as it has served its purpose: every wake costs a turn.
 - Write the prompt for a later you with none of this turn in mind: what to
   look at, and what to do with what you find.

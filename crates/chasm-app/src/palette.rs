@@ -468,14 +468,14 @@ const SPECS: &[Spec] = &[
         "kill quit free memory idle session",
     ),
     spec(
-        "settle-session",
-        "Settle session",
+        "archive-session",
+        "Archive session",
         Group::Agents,
-        "done finish finished complete resolve dismiss hide archive close",
+        "settle done finish finished complete resolve dismiss hide archive close",
     ),
     spec(
         "restore-session",
-        "Restore a settled session…",
+        "Restore an archived session…",
         Group::Agents,
         "settled unsettle undo show list archived done unarchive",
     ),
@@ -1816,10 +1816,11 @@ mod tests {
                 .collect()
         };
         for (query, name) in [
-            ("settle", "settle-session"),
-            ("done", "settle-session"),
-            ("archive", "settle-session"),
-            ("close", "settle-session"),
+            ("settle", "archive-session"),
+            ("done", "archive-session"),
+            ("archive", "archive-session"),
+            ("archived", "restore-session"),
+            ("close", "archive-session"),
             ("unsettle", "restore-session"),
             ("settled", "restore-session"),
             ("snooze", "snooze-session"),
@@ -1839,7 +1840,7 @@ mod tests {
             assert!(found(query).contains(&name.to_owned()), "{query} → {name}");
         }
         // A title match still ranks first.
-        assert_eq!(found("settle")[0], "settle-session");
+        assert_eq!(found("archive")[0], "archive-session");
         assert_eq!(found("close")[0], "close-tab");
     }
 

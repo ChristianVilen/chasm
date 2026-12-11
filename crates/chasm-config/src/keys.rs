@@ -274,7 +274,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "text-smaller",
     "text-reset",
     "show-keys",
-    "settle-session",
+    "archive-session",
     "restore-session",
     "snooze-session",
     "wake-session",

@@ -123,7 +123,7 @@ impl Shell {
                 }
                 _ => why("No session is shown."),
             },
-            Cmd::SettleSession
+            Cmd::ArchiveSession
             | Cmd::RestoreSession
             | Cmd::SnoozeSession
             | Cmd::WakeSession

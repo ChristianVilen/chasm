@@ -56,7 +56,7 @@ impl State {
             Self::NeedsYou => "needs-you",
             Self::Idle => "idle",
             Self::Failed => "failed",
-            Self::Settled => "settled",
+            Self::Settled => "archived",
         }
     }
 }
@@ -82,7 +82,7 @@ pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
         },
         State::Idle if s.status == (SessionStatus::New {}) => "new".to_owned(),
         State::Idle => "idle".to_owned(),
-        State::Settled => "settled".to_owned(),
+        State::Settled => "archived".to_owned(),
     }
 }
 

@@ -148,7 +148,7 @@ fn resume_from(
     // Checked again where the run is recorded; here before the transcript
     // is touched.
     if crate::disposition::is_settled(&shared.db(), session).map_err(|e| e.to_string())? {
-        return Err(format!("session {session} is settled"));
+        return Err(format!("session {session} is archived"));
     }
     let blockers = shared.state().session_blockers(session);
     if !blockers.is_empty() {

@@ -10,7 +10,7 @@ pub(super) fn run(
     ctx: &mut Ctx<'_>,
     project: Option<String>,
     here: bool,
-    settled: bool,
+    archived: bool,
     json: bool,
 ) -> Result<()> {
     let here = match here {
@@ -28,7 +28,7 @@ pub(super) fn run(
         .agents
         .agents
         .iter()
-        .filter(|a| settled || !a.settled())
+        .filter(|a| archived || !a.settled())
         .filter(|a| project.is_none() || a.project == project)
         .filter(|a| here.is_none() || a.worktree == here)
         .cloned()

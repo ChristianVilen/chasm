@@ -627,7 +627,7 @@ fn commit_run(
         .map_err(|e| NotStarted::Failed(e.to_string()))?;
     // Settling it commits first, or sees the run starting and waits.
     if crate::disposition::is_settled(&tx, session).map_err(|e| e.to_string())? {
-        return Err(format!("session {session} is settled").into());
+        return Err(format!("session {session} is archived").into());
     }
     // Nothing starts in a worktree being removed, whatever asked.
     if crate::removal::fenced(&tx, cwd).map_err(|e| NotStarted::Failed(e.to_string()))? {

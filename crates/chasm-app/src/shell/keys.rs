@@ -123,7 +123,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::TextReset
         | Cmd::ShowKeys
         | Cmd::NextAttention
-        | Cmd::SettleSession
+        | Cmd::ArchiveSession
         | Cmd::RestoreSession
         | Cmd::SnoozeSession
         | Cmd::WakeSession
@@ -245,7 +245,7 @@ impl Shell {
             Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::ReopenSideChat => self.reopen_last_side_chat(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
-            Cmd::SettleSession
+            Cmd::ArchiveSession
             | Cmd::RestoreSession
             | Cmd::SnoozeSession
             | Cmd::WakeSession

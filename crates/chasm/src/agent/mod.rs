@@ -68,9 +68,9 @@ enum Command {
         /// holding the current directory
         #[arg(long)]
         here: bool,
-        /// Settled agents too
+        /// Archived agents too
         #[arg(long)]
-        settled: bool,
+        archived: bool,
         /// One JSON object per agent
         #[arg(long)]
         json: bool,
@@ -201,15 +201,15 @@ enum Command {
     },
     /// Stop an agent's running turn
     Interrupt { agent: String },
-    /// Archive an agent, as the app's settle does: it leaves the list and
-    /// its run stops; restore brings it back
-    Settle {
+    /// Archive an agent, as the app does: it leaves the list and its run
+    /// stops; restore brings it back
+    Archive {
         agent: String,
         /// Interrupt its running turn first
         #[arg(long)]
         force: bool,
     },
-    /// Bring a settled agent back
+    /// Bring an archived agent back
     Restore { agent: String },
     /// Continue an agent's conversation in another harness: a new agent
     /// in the same worktree whose first prompt carries the conversation so
@@ -229,16 +229,16 @@ enum Command {
         /// Interrupt the agent's running turn first
         #[arg(long)]
         force: bool,
-        /// Settle the agent handed over once the new one exists
+        /// Archive the agent handed over once the new one exists
         #[arg(long)]
-        settle: bool,
+        archive: bool,
         #[command(flatten)]
         wait: Wait,
         #[arg(long)]
         json: bool,
     },
     /// Remove an agent's worktree as the app's "Remove worktree…" does, and
-    /// its branch unless --keep-branch: its agents are settled and its
+    /// its branch unless --keep-branch: its agents are archived and its
     /// terminals closed, and a snapshot keeps its work for 30 days. Prints
     /// what it would lose and stop, and stops there unless --yes or there
     /// is nothing
@@ -430,7 +430,7 @@ pub fn rejection(reason: &Rejection) -> String {
         Rejection::HarnessUnavailable { harness, reason } => {
             format!("chasm can't run {}: {reason}", harness.as_str())
         }
-        Rejection::Settled {} => "the agent is settled; `chasm agent restore` it first".to_owned(),
+        Rejection::Settled {} => "the agent is archived; `chasm agent restore` it first".to_owned(),
         Rejection::Busy { reason } => match reason {
             BusyReason::Turn {} => "the agent is working; --force interrupts it".to_owned(),
             BusyReason::Request {} => "the agent waits on a request".to_owned(),
@@ -465,9 +465,9 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
         Command::List {
             project,
             here,
-            settled,
+            archived,
             json,
-        } => list::run(&mut ctx, project, here, settled, json)?,
+        } => list::run(&mut ctx, project, here, archived, json)?,
         Command::Read {
             agent,
             turns,
@@ -609,17 +609,17 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 false => println!("not working"),
             }
         }
-        Command::Settle { agent, force } => {
+        Command::Archive { agent, force } => {
             let agent = ctx.resolve(&agent)?;
             settle(&mut ctx, &agent, force)?;
-            println!("settled {}", agent.address);
+            println!("archived {}", agent.address);
         }
         Command::Handoff {
             agent,
             to,
             text,
             force,
-            settle: and_settle,
+            archive: and_archive,
             wait,
             json,
         } => {
@@ -641,10 +641,10 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             } else {
                 println!("handed {} over to {}", agent.address, new.address);
             }
-            if and_settle {
+            if and_archive {
                 settle(&mut ctx, &agent, false).with_context(|| {
                     format!(
-                        "handed over to {}, but settling {}",
+                        "handed over to {}, but archiving {}",
                         new.address, agent.address
                     )
                 })?;

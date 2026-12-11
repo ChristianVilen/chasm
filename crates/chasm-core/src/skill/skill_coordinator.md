@@ -95,7 +95,7 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
   - Plain `chasm worktree merge` suits throwaway work: it merges, then chasmd
     removes the worktree (keeping a snapshot for 30 days and deleting the
     branch) and stops the worker, which can't report afterwards. The agent
-    shows as settled, and `chasm agent read` or `wait` on its address then
+    shows as archived, and `chasm agent read` or `wait` on its address then
     fails with `no agent`. Confirm it with `git log <base> --stat -3` or
     `git branch`.
   - `--keep` suits standing worktrees, such as one for small fixes: the
