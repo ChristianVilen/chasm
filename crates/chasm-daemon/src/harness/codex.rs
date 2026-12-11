@@ -788,18 +788,8 @@ impl Observer for Names {
 /// start if it is shorter: how far its whole lines go, and the last name
 /// they give thread `id`, if any does.
 fn read_names(file: &Path, from: u64, id: &str) -> Option<(u64, Option<String>)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(file).ok()?;
-    let len = f.metadata().ok()?.len();
-    if len == from {
-        return None;
-    }
-    let from = if len < from { 0 } else { from };
-    f.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = Vec::new();
-    f.take(len - from).read_to_end(&mut bytes).ok()?;
-    let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let text = String::from_utf8_lossy(&bytes[..whole]);
+    let (read, bytes) = super::read_complete_lines(file, from)?;
+    let text = String::from_utf8_lossy(&bytes);
     let name = text
         .lines()
         .rev()
@@ -813,7 +803,7 @@ fn read_names(file: &Path, from: u64, id: &str) -> Option<(u64, Option<String>)>
                 .filter(|n| !n.is_empty())
                 .map(str::to_owned)
         });
-    Some((from + whole as u64, name))
+    Some((read, name))
 }
 
 /// `codex`: [`chasm_codex::launch::BIN_ENV`], else the first on `env`'s
@@ -1245,6 +1235,13 @@ mod tests {
         assert_eq!(name.as_deref(), Some("Fix the build"));
         assert_eq!(read, text.len() as u64);
         assert!(read_names(&file, read, THREAD).is_none());
+
+        let shorter = line(THREAD, "after truncation") + &line("other", THREAD);
+        std::fs::write(&file, &shorter).unwrap();
+        assert_eq!(
+            read_names(&file, read, THREAD),
+            Some((shorter.len() as u64, Some("after truncation".into())))
+        );
     }
 
     #[test]

@@ -584,19 +584,9 @@ impl Observer for Files {
 /// is shorter: how far its whole lines go, and the name the last of them
 /// to name the session (`/name`) gives it, if one does.
 fn read_names(file: &Path, from: u64) -> Option<(u64, Option<Option<String>>)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(file).ok()?;
-    let len = f.metadata().ok()?.len();
-    if len == from {
-        return None;
-    }
-    let from = if len < from { 0 } else { from };
-    f.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = Vec::new();
-    f.take(len - from).read_to_end(&mut bytes).ok()?;
-    let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    let name = session_name(&String::from_utf8_lossy(&bytes[..whole]));
-    Some((from + whole as u64, name))
+    let (read, bytes) = super::read_complete_lines(file, from)?;
+    let name = session_name(&String::from_utf8_lossy(&bytes));
+    Some((read, name))
 }
 
 /// The name the last of `text`'s lines to name the session gives it:
@@ -1101,5 +1091,12 @@ mod tests {
         assert_eq!(name, Some(Some("Fix the build".into())));
         assert_eq!(read, text.len() as u64);
         assert!(read_names(&file, read).is_none());
+
+        let clear = concat!(r#"{"type":"session_info","name":""}"#, "\n");
+        std::fs::write(&file, clear).unwrap();
+        assert_eq!(
+            read_names(&file, read),
+            Some((clear.len() as u64, Some(None)))
+        );
     }
 }

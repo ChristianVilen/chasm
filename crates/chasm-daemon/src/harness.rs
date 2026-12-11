@@ -16,6 +16,7 @@ pub(crate) mod pi;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use chasm_model::PromptContent;
@@ -32,6 +33,24 @@ use crate::profile::Profile;
 use crate::resume::Check;
 use crate::source::RunSource;
 use std::sync::Arc;
+
+/// Reads through the last newline within the file's length at open time.
+/// Returns the next offset and the complete lines, starting at zero if the
+/// file is shorter than the previous offset.
+fn read_complete_lines(path: &Path, from: u64) -> Option<(u64, Vec<u8>)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len == from {
+        return None;
+    }
+    let from = if len < from { 0 } else { from };
+    file.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(len - from).read_to_end(&mut bytes).ok()?;
+    let whole = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    bytes.truncate(whole);
+    Some((from + whole as u64, bytes))
+}
 
 /// One harness's side of chasmd. Implementations hold no state: per-run
 /// state lives in the [`RunMapper`] and the database.
