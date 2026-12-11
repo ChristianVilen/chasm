@@ -189,6 +189,7 @@ sheet shows it and waits for you.
 | ⇧⌘J | `switch-project` |
 | ⌥⌘P | `switch-profile` |
 | ⌥⌘F | `toggle-focus` |
+| ⌥⌘A | `choose-agent` |
 | ⌥⌘1 | `line-1` |
 | ⌥⌘2 | `line-2` |
 | ⌥⌘3 | `line-3` |

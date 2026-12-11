@@ -442,6 +442,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("alt-cmd-p", "switch-profile"),
     ("shift-cmd-j", "switch-project"),
     ("alt-cmd-f", "toggle-focus"),
+    ("alt-cmd-a", "choose-agent"),
     ("cmd-,", "open-config"),
     ("cmd-/", "show-keys"),
     ("cmd-k", "search"),
