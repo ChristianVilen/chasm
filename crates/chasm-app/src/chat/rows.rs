@@ -173,6 +173,7 @@ impl ChatView {
                         open,
                         None,
                         ix,
+                        window,
                         cx,
                     );
                     return frame(&row, div().opacity(0.7).child(user).into_any_element());
@@ -259,7 +260,7 @@ impl ChatView {
                     (_, [one, ..]) => {
                         // An item row's members are its skill's instructions.
                         let instructions = row.members.first().and_then(|m| view.get(m)).cloned();
-                        self.item(&row.key, one, instructions.as_ref(), ix, cx)
+                        self.item(&row.key, one, instructions.as_ref(), ix, window, cx)
                     }
                 }
             }
@@ -275,6 +276,7 @@ impl ChatView {
         row: &TimelineRow,
         instructions: Option<&TimelineRow>,
         ix: usize,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = &row.item;
@@ -295,6 +297,7 @@ impl ChatView {
                 open,
                 instructions,
                 ix,
+                window,
                 cx,
             ),
             ItemBody::AssistantText { text, .. } => {
@@ -382,6 +385,7 @@ impl ChatView {
         open: bool,
         instructions: Option<&TimelineRow>,
         ix: usize,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // A prompt Chasm sent to the main conversation can be rewound to.
@@ -408,6 +412,7 @@ impl ChatView {
             open,
             instructions,
             ix,
+            window,
             cx,
         )
     }
@@ -1312,6 +1317,7 @@ impl ChatView {
         open: bool,
         instructions: Option<&TimelineRow>,
         ix: usize,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let me = cx.entity().downgrade();
@@ -1338,6 +1344,7 @@ impl ChatView {
                     })
                     .ok();
             },
+            window,
             cx,
         );
         let pasted = self.pasted_panels(key, attachments, ix, cx);

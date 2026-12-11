@@ -9,7 +9,7 @@
 //! so a file stays at least a retention window past its last send.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,8 +30,15 @@ pub fn path(paths: &ChannelPaths, id: &str) -> PathBuf {
 
 /// The name `bytes` have in the store.
 pub fn id_of(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+    chunks_id(&[bytes])
+}
+
+fn chunks_id(chunks: &[impl AsRef<[u8]>]) -> String {
+    let mut hasher = Sha256::new();
+    for chunk in chunks {
+        hasher.update(chunk.as_ref());
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 /// Puts `bytes` in the store, if not there already, and returns their
@@ -39,24 +46,33 @@ pub fn id_of(bytes: &[u8]) -> String {
 /// alone; one there that holds other bytes is replaced. One kept gets
 /// the current time as its modification time.
 pub fn store(paths: &ChannelPaths, bytes: &[u8]) -> io::Result<String> {
-    let id = id_of(bytes);
+    store_chunks(paths, &[bytes])
+}
+
+/// Like [`store`], hashing and writing `chunks` sequentially without
+/// concatenating them into one contiguous allocation.
+pub fn store_chunks(paths: &ChannelPaths, chunks: &[impl AsRef<[u8]>]) -> io::Result<String> {
+    let id = chunks_id(chunks);
+    let len = chunks.iter().map(|c| c.as_ref().len() as u64).sum::<u64>();
     let dir = dir(paths);
     let target = dir.join(&id);
     // Refreshed, then found still in place: chasmd moves a file aside
     // before it deletes it, and puts back one refreshed meanwhile.
     let kept = fs::symlink_metadata(&target)
-        .is_ok_and(|m| m.file_type().is_file() && m.len() == bytes.len() as u64)
-        && fs::read(&target).is_ok_and(|held| held == bytes)
+        .is_ok_and(|m| m.file_type().is_file() && m.len() == len)
         && fs::OpenOptions::new()
+            .read(true)
             .write(true)
             .open(&target)
-            .and_then(|f| {
+            .and_then(|mut f| {
+                if !matches_chunks(&mut f, chunks)? {
+                    return Ok(false);
+                }
                 f.set_modified(std::time::SystemTime::now())?;
-                f.metadata()
+                let inode = f.metadata()?.ino();
+                Ok(fs::symlink_metadata(&target)?.ino() == inode)
             })
-            .is_ok_and(|held| {
-                fs::symlink_metadata(&target).is_ok_and(|now| now.ino() == held.ino())
-            });
+            .unwrap_or(false);
     if kept {
         return Ok(id);
     }
@@ -64,8 +80,22 @@ pub fn store(paths: &ChannelPaths, bytes: &[u8]) -> io::Result<String> {
         .recursive(true)
         .mode(0o700)
         .create(&dir)?;
-    write_new(&dir, &target, bytes)?;
+    write_new(&dir, &target, chunks)?;
     Ok(id)
+}
+
+fn matches_chunks(file: &mut fs::File, chunks: &[impl AsRef<[u8]>]) -> io::Result<bool> {
+    let mut buf = [0u8; 64 * 1024];
+    for chunk in chunks {
+        for part in chunk.as_ref().chunks(buf.len()) {
+            file.read_exact(&mut buf[..part.len()])?;
+            if buf[..part.len()] != *part {
+                return Ok(false);
+            }
+        }
+    }
+    let mut extra = [0u8; 1];
+    Ok(file.read(&mut extra)? == 0)
 }
 
 /// Marks the file of the attachment named `id` used now, as a store of
@@ -82,7 +112,7 @@ pub fn refresh(paths: &ChannelPaths, id: &str) {
     }
 }
 
-fn write_new(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+fn write_new(dir: &Path, target: &Path, chunks: &[impl AsRef<[u8]>]) -> io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".tmp-{}-{n}", std::process::id()));
@@ -91,10 +121,13 @@ fn write_new(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(&tmp)?;
-    let written = file
-        .write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .and_then(|()| fs::rename(&tmp, target));
+    let written = (|| -> io::Result<()> {
+        for chunk in chunks {
+            file.write_all(chunk.as_ref())?;
+        }
+        file.sync_all()?;
+        fs::rename(&tmp, target)
+    })();
     if written.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -139,5 +172,15 @@ mod tests {
         assert!(touched > old, "a refresh refreshes its time");
         refresh(&paths, &"0".repeat(64));
         assert!(!path(&paths, &"0".repeat(64)).exists());
+
+        // Multi-chunk store matches single-slice store and replaces corrupted files.
+        let chunked = store_chunks(&paths, &[&b"hel"[..], &b"lo"[..]]).unwrap();
+        assert_eq!(chunked, id);
+        fs::write(path(&paths, &id), b"wrong").unwrap();
+        assert_eq!(
+            store_chunks(&paths, &[&b"hel"[..], &b"lo"[..]]).unwrap(),
+            id
+        );
+        assert_eq!(fs::read(path(&paths, &id)).unwrap(), b"hello");
     }
 }

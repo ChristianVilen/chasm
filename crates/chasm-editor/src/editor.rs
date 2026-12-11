@@ -12,7 +12,7 @@ use gpui::{
     actions, anchored, deferred, div, font, prelude::*, px, rgb, rgba,
 };
 
-type PasteHandler = Rc<dyn Fn(&ClipboardItem, &mut Window, &mut App) -> bool>;
+type PasteHandler = Rc<dyn Fn(&mut ClipboardItem, &mut Window, &mut App) -> bool>;
 
 /// What the next paste reads instead of the system clipboard, once: a
 /// test or a dev-control client pastes through it without touching the
@@ -945,17 +945,17 @@ impl Editor {
     /// editor, which is being updated.
     pub fn set_paste_handler(
         &mut self,
-        handler: impl Fn(&ClipboardItem, &mut Window, &mut App) -> bool + 'static,
+        handler: impl Fn(&mut ClipboardItem, &mut Window, &mut App) -> bool + 'static,
     ) {
         self.paste_handler = Some(Rc::new(handler));
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(item) = take_clipboard(cx) else {
+        let Some(mut item) = take_clipboard(cx) else {
             return;
         };
         if let Some(handler) = self.paste_handler.clone()
-            && handler(&item, window, cx)
+            && handler(&mut item, window, cx)
         {
             return;
         }

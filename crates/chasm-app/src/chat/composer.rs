@@ -1095,7 +1095,7 @@ impl ChatView {
     }
 
     /// The chips of what the composer has attached, removable.
-    fn chips(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn chips(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.shown_attachments(cx);
         let importing = match &self.answering {
             Some((request, qi)) => (self.forms.get(request))
@@ -1133,6 +1133,7 @@ impl ChatView {
                         chat.update(cx, |this, cx| this.detach(&attachment, cx))
                             .ok();
                     },
+                    window,
                     cx,
                 )
                 .into_any_element()
@@ -1475,7 +1476,7 @@ impl ChatView {
     }
 
     pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let chips = self.chips(cx);
+        let chips = self.chips(window, cx);
         let turn = Turn::of(self.live_ref(cx));
         let can_act = self.hub.read(cx).state().can_act();
         let actions = self.actions.read(cx);

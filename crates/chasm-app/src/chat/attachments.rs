@@ -5,22 +5,23 @@
 //!
 //! Images and pasted texts are read from the store off the main thread;
 //! the windows draw again as each arrives. Read images are kept up to
-//! [`IMAGE_BUDGET`], the least recently drawn dropped first.
+//! a byte budget, the least recently drawn dropped first.
 
-use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read as _};
+pub(super) mod images;
+mod import_image;
+mod png_rows;
+
+use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, BlobId};
 use chasm_ui::selectable::Select;
 use gpui::{
-    AnyElement, App, ClipboardItem, Div, ElementId, Global, Image, ImageFormat, ObjectFit, Pixels,
-    SharedString, Stateful, div, img, prelude::*,
+    AnyElement, App, ClipboardItem, Div, ElementId, Global, ObjectFit, Pixels, SharedString,
+    Stateful, Window, div, img, prelude::*,
 };
-use image::metadata::Orientation;
-use image::{GenericImageView, ImageDecoder, ImageFormat as Format, ImageReader};
 
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -31,103 +32,12 @@ use crate::style::Typed as _;
 /// prompt written elsewhere stays text to edit, and ⇧⌘V pastes a longer
 /// one as text too.
 pub const LARGE_PASTE: usize = 10_000;
-/// The most bytes an image is sent as: base64 of it stays under the 5 MB
-/// Claude takes.
-const MAX_IMAGE_BYTES: usize = 3_750_000;
-/// An image's longest edge, beyond which it is scaled down: Claude scales
-/// larger ones down to about this anyway.
-const MAX_EDGE: u32 = 1568;
-/// The largest image file read, to scale down.
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
-
 /// The most of a pasted text its open chip shows; Copy copies all of it.
 const SHOWN_BYTES: usize = 64 * 1024;
-/// The most the images kept in memory may take, counting each one's file
-/// and its decoded pixels.
-const IMAGE_BUDGET: usize = 128 * 1024 * 1024;
-
 /// The channel's paths, for the attachment store.
 struct Store(ChannelPaths);
 
 impl Global for Store {}
-
-/// Images read from the store, by blob, for chips, thumbnails and the
-/// viewer, within a budget.
-struct Images {
-    /// Being read, or not to be read again: its file is gone.
-    loading: HashSet<BlobId>,
-    ready: HashMap<BlobId, Cached>,
-    /// What `ready` takes, by [`Cached::cost`].
-    cost: usize,
-    budget: usize,
-    /// Counts draws, for [`Cached::used`].
-    clock: u64,
-}
-
-struct Cached {
-    image: Arc<Image>,
-    /// Its file's bytes and its decoded pixels'.
-    cost: usize,
-    /// When it was last drawn, by [`Images::clock`].
-    used: u64,
-}
-
-impl Default for Images {
-    fn default() -> Self {
-        Self::new(IMAGE_BUDGET)
-    }
-}
-
-impl Global for Images {}
-
-impl Images {
-    fn new(budget: usize) -> Self {
-        Self {
-            loading: HashSet::new(),
-            ready: HashMap::new(),
-            cost: 0,
-            budget,
-            clock: 0,
-        }
-    }
-
-    /// `blob`'s image if it was read, noted as drawn now.
-    fn get(&mut self, blob: &BlobId) -> Option<Arc<Image>> {
-        self.clock += 1;
-        let cached = self.ready.get_mut(blob)?;
-        cached.used = self.clock;
-        Some(cached.image.clone())
-    }
-
-    /// Keeps `image`, read for `blob`, dropping the least recently drawn
-    /// others while over the budget. What it dropped.
-    fn insert(&mut self, blob: BlobId, image: Arc<Image>, cost: usize) -> Vec<Arc<Image>> {
-        self.clock += 1;
-        self.loading.remove(&blob);
-        let used = self.clock;
-        if let Some(old) = self
-            .ready
-            .insert(blob.clone(), Cached { image, cost, used })
-        {
-            self.cost -= old.cost;
-        }
-        self.cost += cost;
-        let mut dropped = Vec::new();
-        while self.cost > self.budget {
-            let Some(oldest) = (self.ready.iter())
-                .filter(|(b, _)| **b != blob)
-                .min_by_key(|(_, c)| c.used)
-                .map(|(b, _)| b.clone())
-            else {
-                break;
-            };
-            let gone = self.ready.remove(&oldest).expect("listed");
-            self.cost -= gone.cost;
-            dropped.push(gone.image);
-        }
-        dropped
-    }
-}
 
 /// Pasted texts read from the store, as shown, by blob.
 #[derive(Default)]
@@ -167,7 +77,7 @@ impl Pasted {
 
 pub fn init(paths: ChannelPaths, cx: &mut App) {
     cx.set_global(Store(paths));
-    cx.set_global(Images::default());
+    cx.set_global(images::Images::default());
 }
 
 /// The channel's paths, once [`init`] gave them.
@@ -221,7 +131,7 @@ pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
 
 /// What pasting `item` brings: its image, its files as a drop does, a
 /// large text as a chip, or `None` for text the editor pastes itself.
-pub fn pasted(item: &gpui::ClipboardItem) -> Option<Vec<Intake>> {
+pub fn pasted(item: &mut gpui::ClipboardItem) -> Option<Vec<Intake>> {
     use gpui::ClipboardEntry;
     let entries = item.entries();
     // Files copied in Finder come with their icons as images: the files
@@ -234,11 +144,12 @@ pub fn pasted(item: &gpui::ClipboardItem) -> Option<Vec<Intake>> {
     }
     // An image copied in an app may come with text, such as its name: the
     // image wins.
-    let images: Vec<_> = entries
-        .iter()
+    let images: Vec<_> = item
+        .entries
+        .iter_mut()
         .filter_map(|e| match e {
             ClipboardEntry::Image(image) => Some(Pending::Image {
-                bytes: image.bytes.clone(),
+                bytes: std::mem::take(&mut image.bytes),
                 name: None,
             }),
             _ => None,
@@ -277,18 +188,8 @@ fn escape_path(path: &str) -> String {
 /// Makes `pending`'s attachment, storing its bytes in the store.
 pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, String> {
     match pending {
-        Pending::Image { bytes, name } => import_image(paths, bytes, name),
-        Pending::ImageFile(path) => {
-            let len = std::fs::metadata(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
-                .len();
-            if len > MAX_FILE_BYTES {
-                return Err(format!("{} is too large", path.display()));
-            }
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-            import_image(paths, bytes, name)
-        }
+        Pending::Image { bytes, name } => import_image::bytes(paths, bytes, name),
+        Pending::ImageFile(path) => import_image::file(paths, &path),
         Pending::Text(text) => {
             let id = chasm_core::attachments::store(paths, text.as_bytes())
                 .map_err(|e| format!("cannot store the paste: {e}"))?;
@@ -299,77 +200,6 @@ pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, Stri
             })
         }
     }
-}
-
-/// An image as Claude takes it: PNG, JPEG, GIF or WebP, upright, at most
-/// [`MAX_EDGE`] on its longest edge and [`MAX_IMAGE_BYTES`] long, as it
-/// is if it already is, else turned upright, scaled down and encoded as
-/// PNG, or JPEG if a PNG is too long.
-fn import_image(
-    paths: &ChannelPaths,
-    bytes: Vec<u8>,
-    name: Option<String>,
-) -> Result<Attachment, String> {
-    let unreadable = |e: image::ImageError| format!("cannot read the image: {e}");
-    let format =
-        image::guess_format(&bytes).map_err(|_| "not an image Chasm can read".to_owned())?;
-    let mut decoder = ImageReader::with_format(Cursor::new(&bytes), format)
-        .into_decoder()
-        .map_err(unreadable)?;
-    let (width, height) = decoder.dimensions();
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let sendable = matches!(
-        format,
-        Format::Png | Format::Jpeg | Format::Gif | Format::WebP
-    );
-    let (bytes, format, width, height) = if sendable
-        && orientation == Orientation::NoTransforms
-        && bytes.len() <= MAX_IMAGE_BYTES
-        && width.max(height) <= MAX_EDGE
-    {
-        drop(decoder);
-        (bytes, format, width, height)
-    } else {
-        let mut image = image::DynamicImage::from_decoder(decoder).map_err(unreadable)?;
-        image.apply_orientation(orientation);
-        reencode(image)?
-    };
-    let media_type = format.to_mime_type().to_owned();
-    let id = chasm_core::attachments::store(paths, &bytes)
-        .map_err(|e| format!("cannot store the image: {e}"))?;
-    Ok(Attachment::Image {
-        blob: id.parse()?,
-        media_type,
-        width,
-        height,
-        bytes: bytes.len() as u64,
-        name,
-    })
-}
-
-fn reencode(mut image: image::DynamicImage) -> Result<(Vec<u8>, Format, u32, u32), String> {
-    if image.width().max(image.height()) > MAX_EDGE {
-        image = image.resize(MAX_EDGE, MAX_EDGE, image::imageops::FilterType::Triangle);
-    }
-    let (width, height) = image.dimensions();
-    let mut png = Vec::new();
-    image
-        .write_to(&mut Cursor::new(&mut png), Format::Png)
-        .map_err(|e| format!("cannot encode the image: {e}"))?;
-    if png.len() <= MAX_IMAGE_BYTES {
-        return Ok((png, Format::Png, width, height));
-    }
-    let rgb = image.to_rgb8();
-    for quality in [85, 70, 55] {
-        let mut jpeg = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality)
-            .encode_image(&rgb)
-            .map_err(|e| format!("cannot encode the image: {e}"))?;
-        if jpeg.len() <= MAX_IMAGE_BYTES {
-            return Ok((jpeg, Format::Jpeg, width, height));
-        }
-    }
-    Err("the image is too detailed to send".to_owned())
 }
 
 /// `attachments` in a few words, for a row that shows only text: "2
@@ -412,66 +242,17 @@ fn thousands(n: u32) -> String {
     out
 }
 
-/// Image attachment `a`'s picture, once read from the store. The first
-/// ask starts reading it, and the windows draw again when it is read; one
-/// not there yet is looked for again when next drawn.
-pub(super) fn image(a: &Attachment, cx: &mut App) -> Option<Arc<Image>> {
-    let Attachment::Image {
-        blob,
-        media_type,
-        width,
-        height,
-        ..
-    } = a
-    else {
-        return None;
-    };
-    let format = match media_type.as_str() {
-        "image/png" => ImageFormat::Png,
-        "image/jpeg" => ImageFormat::Jpeg,
-        "image/gif" => ImageFormat::Gif,
-        "image/webp" => ImageFormat::Webp,
-        _ => return None,
-    };
-    if let Some(image) = cx.default_global::<Images>().get(blob) {
-        return Some(image);
-    }
-    let paths = paths(cx)?;
-    if !cx.default_global::<Images>().loading.insert(blob.clone()) {
-        return None;
-    }
-    let decoded = (*width as usize)
-        .saturating_mul(*height as usize)
-        .saturating_mul(4);
-    let path = chasm_core::attachments::path(&paths, blob.as_str());
-    let read = cx.background_spawn(async move { std::fs::read(path).ok() });
-    let blob = blob.clone();
-    cx.spawn(async move |cx| {
-        let bytes = read.await;
-        cx.update(|cx| {
-            // One that can't be read stays marked, not read on every draw.
-            let Some(bytes) = bytes else { return };
-            let cost = bytes.len().saturating_add(decoded);
-            let image = Arc::new(Image::from_bytes(format, bytes));
-            let dropped = (cx.default_global::<Images>()).insert(blob, image, cost);
-            for image in dropped {
-                image.remove_asset(cx);
-            }
-            cx.refresh_windows();
-        });
-    })
-    .detach();
-    None
-}
-
 /// An image attachment's picture, `w`×`h` design pixels with corners of
 /// `radius`, or a placeholder for one whose file is gone.
-fn picture(a: &Attachment, w: f32, h: f32, radius: Pixels, cx: &mut App) -> AnyElement {
-    let source = match a {
-        Attachment::Image { .. } => image(a, cx),
-        Attachment::Text { .. } => None,
-    };
-    match source {
+fn picture(
+    a: &Attachment,
+    w: f32,
+    h: f32,
+    radius: Pixels,
+    window: &Window,
+    cx: &mut App,
+) -> AnyElement {
+    match images::thumbnail(a, window, cx) {
         // The box clips the picture: an image's own aspect ratio must not
         // size it, so it fills a box of the given size and is cropped to it.
         Some(source) => div()
@@ -772,6 +553,7 @@ fn sent_chip(id: ElementId, bytes: u64, lines: u32, open: bool) -> Stateful<Div>
 /// A composer chip (`.chip`) for `a`, its × removing it. A pasted text's
 /// opens its contents on a click, `open` if they show, and its pencil
 /// puts it into the message as text.
+#[allow(clippy::too_many_arguments)]
 pub fn chip(
     id: usize,
     a: &Attachment,
@@ -779,6 +561,7 @@ pub fn chip(
     on_open: impl Fn(&mut App) + 'static,
     on_edit: impl Fn(&mut gpui::Window, &mut App) + 'static,
     on_remove: impl Fn(&mut App) + 'static,
+    window: &Window,
     cx: &mut App,
 ) -> Stateful<Div> {
     let (lead, title, detail): (AnyElement, String, String) = match a {
@@ -791,7 +574,7 @@ pub fn chip(
         } => (
             div()
                 .flex_none()
-                .child(picture(a, 18., 18., style::radius::R3, cx))
+                .child(picture(a, 18., 18., style::radius::R3, window, cx))
                 .into_any_element(),
             name.clone().unwrap_or_else(|| "Image".to_owned()),
             format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
@@ -883,6 +666,12 @@ pub fn attaching() -> Div {
         .child("Attaching…")
 }
 
+fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
+    let (w, h) = (width.max(1) as f32, height.max(1) as f32);
+    let scale = (240. / w).min(160. / h).min(1.);
+    ((w * scale).max(24.), (h * scale).max(24.))
+}
+
 /// The images of a sent prompt, as thumbnails above its text, which
 /// `on_view` shows at full size by its index, and a chip for each pasted
 /// text, which `on_open` opens or closes by its index, open if `open` says
@@ -892,21 +681,18 @@ pub fn thumbnails(
     open: &dyn Fn(usize) -> bool,
     on_open: impl Fn(usize, &mut App) + Clone + 'static,
     on_view: impl Fn(usize, &mut gpui::Window, &mut App) + Clone + 'static,
+    window: &Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
     if attachments.is_empty() {
         return None;
     }
-    const MAX_W: f32 = 240.;
-    const MAX_H: f32 = 160.;
     let items: Vec<AnyElement> = attachments
         .iter()
         .enumerate()
         .map(|(i, a)| match a {
             Attachment::Image { width, height, .. } => {
-                let (w, h) = (*width.max(&1) as f32, *height.max(&1) as f32);
-                let scale = (MAX_W / w).min(MAX_H / h).min(1.);
-                let (w, h) = ((w * scale).max(24.), (h * scale).max(24.));
+                let (w, h) = thumbnail_size(*width, *height);
                 let on_view = on_view.clone();
                 div()
                     .id(("image", i))
@@ -917,7 +703,7 @@ pub fn thumbnails(
                     .cursor_pointer()
                     .hover(|s| s.border_color(style::edge()))
                     .on_click(move |_, window, cx| on_view(i, window, cx))
-                    .child(picture(a, w, h, style::radius::R7, cx))
+                    .child(picture(a, w, h, style::radius::R7, window, cx))
                     .into_any_element()
             }
             Attachment::Text { bytes, lines, .. } => {
@@ -943,6 +729,8 @@ pub fn thumbnails(
 mod tests {
     use super::*;
     use chasm_core::channel::Channel;
+    use image::ImageFormat as Format;
+    use std::io::Cursor;
 
     fn paths(home: &Path) -> ChannelPaths {
         ChannelPaths::new(Channel::parse("dev-attach").unwrap(), home, 501)
@@ -990,28 +778,6 @@ mod tests {
         assert_eq!((read.text.as_ref(), read.cut), ("short", false));
     }
 
-    fn blob(c: char) -> BlobId {
-        c.to_string().repeat(64).parse().unwrap()
-    }
-
-    #[test]
-    fn the_image_cache_drops_the_least_recently_drawn_past_its_budget() {
-        let image = || Arc::new(Image::empty());
-        let mut images = Images::new(10);
-        assert!(images.insert(blob('a'), image(), 4).is_empty());
-        assert!(images.insert(blob('b'), image(), 4).is_empty());
-        // `a` was drawn since `b` was read, so `b` goes.
-        assert!(images.get(&blob('a')).is_some());
-        assert_eq!(images.insert(blob('c'), image(), 4).len(), 1);
-        assert!(images.get(&blob('b')).is_none());
-        assert!(images.get(&blob('a')).is_some());
-        assert_eq!(images.cost, 8);
-        // One over the budget alone is kept.
-        assert_eq!(images.insert(blob('d'), image(), 20).len(), 2);
-        assert!(images.get(&blob('d')).is_some());
-        assert_eq!(images.cost, 20);
-    }
-
     #[gpui::test]
     fn previews_are_read_off_the_main_thread(cx: &mut gpui::TestAppContext) {
         let home = tempfile::tempdir().unwrap();
@@ -1033,13 +799,19 @@ mod tests {
             cx.update(|cx| shown_text(&text, cx)),
             Pasted::Loading
         ));
-        assert!(cx.update(|cx| super::image(&image, cx)).is_none());
+        assert!(
+            cx.update(|cx| images::for_bounds(&image, (480, 320), cx))
+                .is_none()
+        );
         cx.run_until_parked();
         let Pasted::Shown(shown) = cx.update(|cx| shown_text(&text, cx)) else {
             panic!("the text wasn't read");
         };
         assert_eq!((shown.text.as_ref(), shown.cut), ("hello", false));
-        assert!(cx.update(|cx| super::image(&image, cx)).is_some());
+        assert!(
+            cx.update(|cx| images::for_bounds(&image, (480, 320), cx))
+                .is_some()
+        );
 
         let gone: BlobId = "f".repeat(64).parse().unwrap();
         cx.update(|cx| shown_text(&gone, cx));
@@ -1048,6 +820,37 @@ mod tests {
             cx.update(|cx| shown_text(&gone, cx)),
             Pasted::Gone
         ));
+    }
+
+    #[gpui::test]
+    fn zoom_upgrades_the_thumbnail_and_evicts_its_old_atlas_entry(cx: &mut gpui::TestAppContext) {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let a = import_image::bytes(&paths, png(900, 600), None).unwrap();
+        cx.update(|cx| init(paths, cx));
+        let cx = cx.add_empty_window();
+        let preview = |cx: &mut gpui::VisualTestContext, scale: f32| {
+            cx.update(|window, cx| {
+                window.set_rem_size(chasm_ui::tokens::REM * (scale / window.scale_factor()));
+                images::thumbnail(&a, window, cx)
+            })
+        };
+        assert!(preview(cx, 1.).is_none());
+        cx.run_until_parked();
+        let first = preview(cx, 1.).unwrap();
+        assert_eq!(first.size(0), gpui::size(240.into(), 160.into()));
+        cx.draw(
+            gpui::Point::default(),
+            gpui::size(gpui::px(240.), gpui::px(160.)),
+            |_, _| img(first.clone()).size_full().into_any_element(),
+        );
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&first)));
+        assert_eq!(preview(cx, 2.).unwrap().id, first.id);
+        cx.run_until_parked();
+        let sharp = preview(cx, 2.).unwrap();
+        assert_eq!(sharp.size(0), gpui::size(480.into(), 320.into()));
+        assert_eq!(preview(cx, 1.).unwrap().id, sharp.id);
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&first)));
     }
 
     #[test]
@@ -1082,14 +885,9 @@ mod tests {
         let stored = std::fs::read(chasm_core::attachments::path(&paths, blob.as_str())).unwrap();
         assert_eq!(stored, small);
 
-        let big = import(
-            &paths,
-            Pending::Image {
-                bytes: png(3000, 1500),
-                name: Some("big.png".into()),
-            },
-        )
-        .unwrap();
+        let path = home.path().join("big.png");
+        std::fs::write(&path, png(3000, 1500)).unwrap();
+        let big = import(&paths, Pending::ImageFile(path)).unwrap();
         assert!(matches!(
             big,
             Attachment::Image {
@@ -1137,12 +935,12 @@ mod tests {
 
     #[test]
     fn only_a_large_paste_becomes_a_chip() {
-        let small = gpui::ClipboardItem::new_string("hi".into());
-        assert_eq!(pasted(&small), None);
+        let mut small = gpui::ClipboardItem::new_string("hi".into());
+        assert_eq!(pasted(&mut small), None);
         let large = "x\n".repeat(LARGE_PASTE);
-        let item = gpui::ClipboardItem::new_string(large.clone());
+        let mut item = gpui::ClipboardItem::new_string(large.clone());
         assert_eq!(
-            pasted(&item),
+            pasted(&mut item),
             Some(vec![Intake::Files(vec![Pending::Text(large)])])
         );
     }

@@ -290,7 +290,7 @@ impl ChatView {
             return;
         }
         // Not behind the image viewer.
-        self.viewer = None;
+        self.dismiss_viewer(window, cx);
         if self.find.is_none() {
             let mut find = Find::new(cx);
             find.restore = window.focused(cx);

@@ -4,11 +4,13 @@
 //! button shuts it and gives focus back to where it was, the transcript
 //! where it was left.
 
+use std::sync::Arc;
+
 use chasm_model::Attachment;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, KeyBinding, MouseButton, ObjectFit,
-    ScrollHandle, SharedString, Window, actions, div, img, prelude::*, px,
+    RenderImage, ScrollHandle, SharedString, Task, Window, actions, div, img, prelude::*, px,
 };
 
 use super::ChatView;
@@ -34,6 +36,10 @@ pub fn init(cx: &mut App) {
 /// The image shown, and how.
 pub(super) struct Viewer {
     image: Attachment,
+    /// Full-resolution bitmap loaded on demand for the viewer and dropped from
+    /// the GPU atlas on close.
+    full: Option<Arc<RenderImage>>,
+    _load: Option<Task<()>>,
     /// At its own pixels rather than fitted.
     actual: bool,
     focus: FocusHandle,
@@ -43,6 +49,28 @@ pub(super) struct Viewer {
 }
 
 impl ChatView {
+    /// Returns focus to the control below the viewer and frees its atlas entry.
+    pub(super) fn dismiss_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.viewer.take() {
+            if let Some(full) = viewer.full {
+                cx.drop_image(full, Some(window));
+            }
+            if let Some(restore) = viewer.restore {
+                window.focus(&restore, cx);
+            }
+        }
+    }
+
+    /// Drops any full-resolution lightbox bitmap from every window's GPU sprite
+    /// atlas when the chat view itself is released.
+    pub(super) fn release_viewer(&mut self, cx: &mut App) {
+        if let Some(full) = self.viewer.take().and_then(|v| v.full) {
+            // During a window update the current atlas becomes accessible again
+            // when the update returns.
+            cx.defer(move |cx| cx.drop_image(full, None));
+        }
+    }
+
     /// Shows image attachment `image` over the transcript, fitted.
     pub(super) fn open_image(
         &mut self,
@@ -53,14 +81,27 @@ impl ChatView {
         if !image.is_image() {
             return;
         }
-        let restore = match &self.viewer {
-            Some(open) => open.restore.clone(),
-            None => window.focused(cx),
-        };
+        self.dismiss_viewer(window, cx);
+        let restore = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // The viewer owns its foreground task. Replacing or closing it cancels
+        // delivery even if the background decoder has already started.
+        let load = super::attachments::images::load(&image, None, cx).map(|read| {
+            cx.spawn(async move |this, cx| {
+                let full = read.await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(viewer) = &mut this.viewer {
+                        viewer.full = full;
+                        cx.notify();
+                    }
+                });
+            })
+        });
         self.viewer = Some(Viewer {
             image,
+            full: None,
+            _load: load,
             actual: false,
             focus,
             restore,
@@ -70,12 +111,7 @@ impl ChatView {
     }
 
     fn close_image(&mut self, _: &CloseImage, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(viewer) = self.viewer.take() else {
-            return;
-        };
-        if let Some(restore) = viewer.restore {
-            window.focus(&restore, cx);
-        }
+        self.dismiss_viewer(window, cx);
         cx.notify();
     }
 
@@ -104,7 +140,10 @@ impl ChatView {
         else {
             return None;
         };
-        let source = super::attachments::image(&viewer.image, cx);
+        let source = viewer
+            .full
+            .clone()
+            .or_else(|| super::attachments::images::cached(viewer.image.blob(), cx));
         let (w, h) = (*width.max(&1) as f32, *height.max(&1) as f32);
         let picture = match source {
             None => div()
@@ -269,10 +308,37 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
+    use chasm_core::channel::{Channel, ChannelPaths};
     use chasm_model::Attachment;
     use gpui::TestAppContext;
 
+    use super::super::attachments;
+    use super::super::find::FindInChat;
     use super::super::tests::{live, mount_split, serve_live};
+
+    fn store_png(paths: &ChannelPaths, w: u32, h: u32, color: [u8; 3]) -> Attachment {
+        let mut bytes = Vec::new();
+        image::RgbImage::from_pixel(w, h, image::Rgb(color))
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        attachments::import(
+            paths,
+            attachments::Pending::Image {
+                bytes,
+                name: Some(format!("{w}x{h}.png")),
+            },
+        )
+        .unwrap()
+    }
+
+    fn init_store(cx: &mut gpui::VisualTestContext) -> (tempfile::TempDir, ChannelPaths) {
+        let home = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("dev-viewer").unwrap(), home.path(), 501);
+        cx.update(|_, cx| attachments::init(paths.clone(), cx));
+        (home, paths)
+    }
 
     #[gpui::test]
     fn esc_closes_the_image_and_gives_focus_back(cx: &mut TestAppContext) {
@@ -300,5 +366,78 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         assert!(cx.update(|window, _| composer.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn viewer_drops_full_res_atlas_entry_on_replacement_close_and_find(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, vec![(1, live(1, "hello"))], 0);
+        let (_home, paths) = init_store(cx);
+        let img_a = store_png(&paths, 900, 700, [200, 30, 40]);
+        let img_b = store_png(&paths, 1100, 600, [30, 180, 90]);
+        let chat = &chats[0];
+
+        chat.update_in(cx, |c, window, cx| c.open_image(img_a.clone(), window, cx));
+        cx.run_until_parked();
+        let full_a = chat
+            .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
+            .expect("full-res A loaded");
+        assert_eq!(full_a.size(0), gpui::size(900.into(), 700.into()));
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
+
+        // Replacing with B drops A's full-res entry from the atlas and loads B.
+        chat.update_in(cx, |c, window, cx| {
+            c.open_image(img_a.clone(), window, cx);
+            c.open_image(img_b, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
+        let full_b = chat
+            .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
+            .expect("full-res B loaded");
+        assert_eq!(full_b.size(0), gpui::size(1100.into(), 600.into()));
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&full_b)));
+
+        // Closing via Esc drops B's full-res entry from the atlas.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_b)));
+
+        // Opening find dismisses the viewer and drops its full-res atlas entry.
+        chat.update_in(cx, |c, window, cx| c.open_image(img_a, window, cx));
+        cx.run_until_parked();
+        let full_a2 = chat
+            .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
+            .expect("full-res A reloaded");
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&full_a2)));
+        chat.update_in(cx, |c, window, cx| c.open_find(&FindInChat, window, cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a2)));
+    }
+
+    #[gpui::test]
+    fn viewer_drops_full_res_atlas_entry_when_chat_view_is_released(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, vec![(1, live(1, "hello"))], 0);
+        let (_home, paths) = init_store(cx);
+        let img_a = store_png(&paths, 900, 700, [10, 90, 210]);
+        let chat = &chats[0];
+        cx.run_until_parked();
+
+        chat.update_in(cx, |c, window, cx| c.open_image(img_a, window, cx));
+        cx.run_until_parked();
+        let full_a = chat
+            .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
+            .expect("full-res A loaded");
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
+
+        cx.update(|window, cx| {
+            drop(chats);
+            window.replace_root(cx, |_, _| gpui::Empty);
+        });
+        cx.run_until_parked();
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
     }
 }

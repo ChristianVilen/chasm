@@ -367,8 +367,10 @@ impl ChatView {
         let scope = cx.entity_id();
         cx.on_release(move |_, cx| forget_spin_scope(scope, cx))
             .detach();
-        // A chat closed while typed into saves its draft now.
+        // A chat closed while typed into saves its draft now, and drops any
+        // open full-resolution lightbox bitmap from the GPU atlas.
         cx.on_release(|this, cx| {
+            this.release_viewer(cx);
             if this.mode == Mode::Active {
                 let session = this.session;
                 this.actions.update(cx, |a, cx| a.flush(session, cx));
