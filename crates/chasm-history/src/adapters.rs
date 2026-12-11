@@ -19,7 +19,7 @@ use serde_json::Value;
 
 use chasm_model::{ContextCommand, Notice, ResetCause};
 
-use crate::{Harness, Parsed, Resume, Role, SessionRef, Source, ToolKind, home};
+use crate::{Harness, Parsed, Role, SessionRef, Source, ToolKind, home};
 
 /// What an adapter carries from one line of a file to the next, kept with
 /// the file's cursor so an append is read on from where it was left.
@@ -96,7 +96,9 @@ pub trait Adapter: Send + Sync {
         !path.exists()
     }
 
-    fn resume(&self, session: &SessionRef<'_>) -> Resume;
+    /// The command that continues a session in a terminal, as its
+    /// arguments.
+    fn resume(&self, session: &SessionRef<'_>) -> Vec<String>;
 
     /// What deleting session `native_id`, indexed from `transcripts`,
     /// moves to the Trash: its transcripts, and what the harness keeps of
@@ -744,10 +746,12 @@ impl Adapter for Claude {
         }
     }
 
-    fn resume(&self, session: &SessionRef<'_>) -> Resume {
-        Resume::Claude {
-            native_id: session.native_id.to_owned(),
-        }
+    fn resume(&self, session: &SessionRef<'_>) -> Vec<String> {
+        vec![
+            "claude".to_owned(),
+            "--resume".to_owned(),
+            session.native_id.to_owned(),
+        ]
     }
 }
 
@@ -871,14 +875,12 @@ impl Adapter for Pi {
         true
     }
 
-    fn resume(&self, session: &SessionRef<'_>) -> Resume {
-        Resume::Command {
-            argv: vec![
-                "pi".to_owned(),
-                "--session".to_owned(),
-                session.path.to_string_lossy().into_owned(),
-            ],
-        }
+    fn resume(&self, session: &SessionRef<'_>) -> Vec<String> {
+        vec![
+            "pi".to_owned(),
+            "--session".to_owned(),
+            session.path.to_string_lossy().into_owned(),
+        ]
     }
 }
 
@@ -1061,14 +1063,12 @@ impl Adapter for Agy {
                 .is_some_and(|listed| !listed)
     }
 
-    fn resume(&self, session: &SessionRef<'_>) -> Resume {
-        Resume::Command {
-            argv: vec![
-                "agy".to_owned(),
-                "--conversation".to_owned(),
-                session.native_id.to_owned(),
-            ],
-        }
+    fn resume(&self, session: &SessionRef<'_>) -> Vec<String> {
+        vec![
+            "agy".to_owned(),
+            "--conversation".to_owned(),
+            session.native_id.to_owned(),
+        ]
     }
 }
 
@@ -1336,14 +1336,12 @@ impl Adapter for Codex {
         }
     }
 
-    fn resume(&self, session: &SessionRef<'_>) -> Resume {
-        Resume::Command {
-            argv: vec![
-                "codex".to_owned(),
-                "resume".to_owned(),
-                session.native_id.to_owned(),
-            ],
-        }
+    fn resume(&self, session: &SessionRef<'_>) -> Vec<String> {
+        vec![
+            "codex".to_owned(),
+            "resume".to_owned(),
+            session.native_id.to_owned(),
+        ]
     }
 }
 

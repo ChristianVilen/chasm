@@ -1066,8 +1066,12 @@ pub struct HistoryHit {
     /// The profile whose session it is, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// How it continues outside chasm's sessions.
-    pub resume: HistoryResume,
+    /// The command that continues it in a terminal, as one `sh -c`
+    /// argument, for copying. chasm continues it in a session of its own
+    /// ([`Action::NewSession`] with `resume`).
+    ///
+    /// [`Action::NewSession`]: crate::Action::NewSession
+    pub resume_command: String,
     /// Why it can't be forked into a chasm session ([`Action::NewSession`]
     /// with `fork`), such as its harness not being installed; `None` when
     /// it can.
@@ -1176,18 +1180,6 @@ pub struct HistorySnippet {
     /// Byte ranges of `text` the query matches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matches: Vec<(u32, u32)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HistoryResume {
-    /// A new chasm session whose agent resumes Claude's session
-    /// `native_id`: [`Action::NewSession`] with `resume`.
-    ///
-    /// [`Action::NewSession`]: crate::Action::NewSession
-    Claude { native_id: String },
-    /// A terminal running `command`, one `sh -c` argument, in the
-    /// session's directory.
-    Command { command: String },
 }
 
 /// A bounded, read-only glance at a session, for a hover: the latest user

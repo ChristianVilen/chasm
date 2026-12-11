@@ -29,11 +29,7 @@
               },
               "session": "01JEB6R2A1B2C3D4E5F6G7H8J9",
               "path": "/Users/me/.claude/projects/-code-acme/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl",
-              "resume": {
-                "Claude": {
-                  "native_id": "3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915"
-                }
-              },
+              "resume_command": "claude --resume 3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915",
               "profile": "work"
             },
             {
@@ -42,11 +38,7 @@
               "title": "Release notes",
               "last_ms": 1764892800000,
               "path": "/Users/me/sessions/3f6c2a8e-5b1d-4e7a-9c30-8d2f61b4a915.jsonl",
-              "resume": {
-                "Command": {
-                  "command": "pi --session /home/u/.pi/agent/sessions/x/s.jsonl"
-                }
-              }
+              "resume_command": "pi --session /home/u/.pi/agent/sessions/x/s.jsonl"
             },
             {
               "harness": "Agy",
@@ -54,11 +46,7 @@
               "title": "",
               "last_ms": 1764806400000,
               "path": "/Users/me/sessions/d40df78f-4cc3-4e25-8a29-4e9183b51949.jsonl",
-              "resume": {
-                "Command": {
-                  "command": "agy --conversation d40df78f-4cc3-4e25-8a29-4e9183b51949"
-                }
-              }
+              "resume_command": "agy --conversation d40df78f-4cc3-4e25-8a29-4e9183b51949"
             },
             {
               "harness": "Codex",
@@ -67,11 +55,7 @@
               "cwd": "/code/x",
               "last_ms": 1764720000000,
               "path": "/Users/me/.codex/sessions/2025/12/04/rollout-2025-12-04T00-00-00-01a24a21-5353-7e51-ab03-575e90ca5833.jsonl",
-              "resume": {
-                "Command": {
-                  "command": "codex resume 01a24a21-5353-7e51-ab03-575e90ca5833"
-                }
-              }
+              "resume_command": "codex resume 01a24a21-5353-7e51-ab03-575e90ca5833"
             }
           ],
           "indexing": true

@@ -953,9 +953,9 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
                     .is_some(),
                 None => false,
             };
-            let earlier = match (harness, resume, &fork_tip) {
-                (Harness::Claude, Some(native), None) if !owned => {
-                    crate::import::of_claude(shared, native, &profile)
+            let earlier = match (resume, &fork_tip) {
+                (Some(native), None) if !owned => {
+                    crate::import::of(shared, *harness, native, &profile)
                 }
                 _ => None,
             };

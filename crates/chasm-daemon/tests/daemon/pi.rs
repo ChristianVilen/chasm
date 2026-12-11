@@ -575,6 +575,97 @@ fn a_session_continues_from_pi_s_file_and_not_without_it() {
     assert_eq!(args(&live, 1)[2..4], ["--session", file.to_str().unwrap()]);
 }
 
+/// A Pi session kept outside chasm resumes from its file in a new session,
+/// which shows the session's earlier conversation above its own turns,
+/// once, however the file grows.
+#[test]
+fn a_session_kept_outside_chasm_resumes_with_its_conversation() {
+    let live = Live::pi(&[scripts("resume").remove(1)]);
+    let file = live
+        .pi_agent_dir()
+        .join("sessions/--w--")
+        .join(format!("2026-12-07T00-00-00-000Z_{PI_SESSION}.jsonl"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let entry = |id: &str, parent: Option<&str>, message: Value| {
+        serde_json::json!({"type": "message", "id": id, "parentId": parent,
+            "timestamp": "2026-12-07T00:00:00.000Z", "message": message})
+        .to_string()
+            + "\n"
+    };
+    let earlier = format!("{{\"type\":\"session\",\"id\":\"{PI_SESSION}\",\"cwd\":\"/w\"}}\n")
+        + &entry(
+            "u1",
+            None,
+            serde_json::json!({"role": "user",
+                "content": [{"type": "text", "text": "remember the word teal"}]}),
+        )
+        + &entry(
+            "a1",
+            Some("u1"),
+            serde_json::json!({"role": "assistant", "stopReason": "stop",
+                "content": [{"type": "text", "text": "Remembered."}]}),
+        );
+    fs::write(&file, &earlier).unwrap();
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Pi,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: Some(PI_SESSION.to_owned()),
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let session_id = session.to_string();
+    let shown = |live: &Live| -> Vec<String> {
+        live.timeline(&session_id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
+                ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
+                ItemBody::Notice {
+                    notice: chasm_model::Notice::Imported { harness, .. },
+                } => Some(format!("note: {harness:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    wait_until("the earlier conversation to show", || {
+        shown(&live)
+            == [
+                "user: remember the word teal",
+                "agent: Remembered.",
+                "note: Pi",
+            ]
+    });
+    send(&mut app, session, "What was the word?");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    assert_eq!(args(&live, 0)[2..4], ["--session", file.to_str().unwrap()]);
+    // Pi appends to the file, which isn't read again: the turn shows once.
+    fs::write(
+        &file,
+        earlier
+            + &entry(
+                "u2",
+                Some("a1"),
+                serde_json::json!({"role": "user",
+                    "content": [{"type": "text", "text": "appended"}]}),
+            ),
+    )
+    .unwrap();
+    let said = shown(&live);
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert_eq!(said[2], "note: Pi");
+    assert_eq!(said[3], "user: What was the word?");
+    assert!(said[4].starts_with("agent: "), "{said:?}");
+}
+
 /// Pi's session doesn't say which entry holds which of chasm's prompts,
 /// so a rewind opens a new session: the next prompt carries the
 /// conversation kept ahead of its own text, and the timeline shows the

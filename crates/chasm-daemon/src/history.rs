@@ -39,10 +39,10 @@ use std::time::{Duration, Instant};
 use chasm_config::HiddenSource;
 use chasm_core::channel::ChannelPaths;
 use chasm_history::index::{self, INDEX_FILE, Index, Searcher, SyncOptions, SyncStats};
-use chasm_history::{Adapter, Changes, Harness, Resume, Role, SessionRef, Stores};
+use chasm_history::{Adapter, Changes, Harness, Role, SessionRef, Stores};
 use chasm_protocol::{
-    FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistoryResume,
-    HistorySnippet, HistoryTool,
+    FetchBody, FetchError, FetchReq, HistoryCursor, HistoryHit, HistoryMessage, HistorySnippet,
+    HistoryTool,
 };
 use rusqlite::{Connection, OpenFlags};
 
@@ -859,26 +859,18 @@ impl SearchWorker {
             Some(_) => None,
             None => self.settled_session(hit.harness, &hit.native_id),
         };
-        let resume = self
+        let resume_command = self
             .adapters
             .iter()
             .find(|a| a.harness() == hit.harness)
             .map(|a| {
-                a.resume(&SessionRef {
+                chasm_history::shell_command(&a.resume(&SessionRef {
                     native_id: &hit.native_id,
                     cwd: cwd.as_deref(),
                     path: &hit.path,
-                })
-            });
-        let resume = match resume {
-            Some(Resume::Command { argv }) => HistoryResume::Command {
-                command: chasm_history::shell_command(&argv),
-            },
-            Some(Resume::Claude { native_id }) => HistoryResume::Claude { native_id },
-            None => HistoryResume::Claude {
-                native_id: hit.native_id.clone(),
-            },
-        };
+                }))
+            })
+            .unwrap_or_default();
         let ranges = |m: Vec<(usize, usize)>| -> Vec<(u32, u32)> {
             m.into_iter().map(|(s, e)| (s as u32, e as u32)).collect()
         };
@@ -898,7 +890,7 @@ impl SearchWorker {
             settled,
             path: hit.path.to_string_lossy().into_owned(),
             profile: hit.profile,
-            resume,
+            resume_command,
             no_fork: None,
         }
     }

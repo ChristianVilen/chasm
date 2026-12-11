@@ -1,27 +1,27 @@
 //! The earlier conversation of a session that resumes one its agent ran
 //! outside Chasm.
 //!
-//! A new session resuming Claude session `native` that no chasm session ran
-//! shows that conversation above its own timeline, as a fork shows the one
-//! it continues ([`crate::fork::seed`]): timeline items under IDs of their
-//! own, then a [`Notice::Imported`] where chasm's part begins.
+//! A new session resuming session `native` of an agent that no chasm session
+//! ran shows that conversation above its own timeline, as a fork shows the
+//! one it continues ([`crate::fork::seed`]): timeline items under IDs of
+//! their own, then a [`Notice::Imported`] where chasm's part begins.
 //!
-//! The items are made once, when the session is created, from Claude's own
-//! transcript, and kept in `session_imports`. The transcript isn't read
+//! The items are made once, when the session is created, from the agent's
+//! own transcript, and kept in `session_imports`. The transcript isn't read
 //! again: the resumed runs append to it, and chasm's own events already show
 //! what they say, so a later read would show it twice; and the file may be
 //! gone by then.
 //!
-//! The entries on the transcript's last branch (the chain of `parentUuid`
-//! from its last message, which leaves out what a rewind dropped) are
-//! rewritten as the stream-json frames a live run would have sent, and run
-//! through Claude's mapper and the reducer as a run of their own
-//! ([`Projector`]). Tool cards, thoughts, diffs and plans therefore look as
-//! a live run's do, and [`crate::fork::copied`] then keeps what a fork keeps
-//! of one.
+//! Each harness has a reader ([`claude`], [`codex`], [`pi`], [`agy`]) that
+//! rewrites the entries of its transcript's last branch as the lines a live
+//! run of the harness exchanges with chasm, and [`replay`] runs them through
+//! the harness's mapper and the reducer as a run of their own. Tool cards,
+//! thoughts, diffs and plans therefore look as a live run's do, and
+//! [`crate::fork::copied`] then keeps what a fork keeps of one.
 //!
-//! A subagent shows as its card with the result it returned; Claude keeps
-//! the subagent's own steps in separate files, which aren't read.
+//! A subagent shows as its card with the result it returned, where the
+//! transcript has one; Claude keeps the subagent's own steps in separate
+//! files, which aren't read.
 //!
 //! Only the last [`MAX_BYTES`] of the transcript are read and only its last
 //! [`MAX_ENTRIES`] messages shown, from a prompt on, so creating the session
@@ -30,7 +30,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chasm_model::{
     CanonicalEvent, Harness, Item, ItemBody, ItemId, ItemStatus, Notice, RunOutcome, RunSeq,
@@ -40,6 +40,10 @@ use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 
 use crate::projector::Projector;
+
+mod agy;
+mod codex;
+mod pi;
 
 /// The most of a transcript's end that is read.
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -51,28 +55,44 @@ const MAX_ENTRIES: usize = 2500;
 /// A line longer than this is skipped, as a live run's is.
 const MAX_LINE: usize = 1024 * 1024;
 
-/// The earlier conversation of Claude session `native`, as found for a
-/// session of `profile`; `None` if there is none to show, or it can't be
+/// The earlier conversation of `harness`'s session `native`, as found for
+/// a session of `profile`; `None` if there is none to show, or it can't be
 /// read, which leaves the session as a resume always was.
-pub(crate) fn of_claude(
+pub(crate) fn of(
     shared: &crate::Shared,
+    harness: Harness,
     native: &str,
     profile: &crate::profile::Profile,
 ) -> Option<Vec<Item>> {
-    let found =
-        crate::fork::claude_transcript(shared, native, profile).and_then(|path| match path {
-            Some(path) => claude(&path).map_err(|e| format!("cannot read {}: {e}", path.display())),
-            None => Ok(None),
-        });
+    let env = profile.harness_env();
+    let found = match harness {
+        Harness::Claude => crate::fork::claude_transcript(shared, native, profile)
+            .and_then(|path| read(path, claude)),
+        Harness::Codex => read(crate::harness::codex::rollout(&env, native), codex::read),
+        Harness::Pi => read(crate::harness::pi::session_file(&env, native), pi::read),
+        Harness::Agy => read(agy::transcript(&env, native), agy::read),
+    };
     found.unwrap_or_else(|e| {
         eprintln!("chasmd: cannot show the earlier conversation of {native}: {e}");
         None
     })
 }
 
-/// The items showing the conversation in Claude's transcript at `path`,
-/// ending with the note; `None` if it shows nothing.
-pub(crate) fn claude(path: &Path) -> io::Result<Option<Vec<Item>>> {
+type Read = io::Result<Option<Vec<Item>>>;
+
+/// What `from` makes of the transcript at `path`, if there is one.
+fn read(
+    path: Option<PathBuf>,
+    from: impl FnOnce(&Path) -> Read,
+) -> Result<Option<Vec<Item>>, String> {
+    match path {
+        Some(path) => from(&path).map_err(|e| format!("cannot read {}: {e}", path.display())),
+        None => Ok(None),
+    }
+}
+
+/// The end of the file at `path` that is read, from the start of a line.
+fn tail(path: &Path) -> io::Result<io::BufReader<std::fs::File>> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     let cut = len > MAX_BYTES;
@@ -84,7 +104,13 @@ pub(crate) fn claude(path: &Path) -> io::Result<Option<Vec<Item>>> {
     if cut {
         reader.read_until(b'\n', &mut Vec::new())?;
     }
-    Ok(claude_from(reader))
+    Ok(reader)
+}
+
+/// The items showing the conversation in Claude's transcript at `path`,
+/// ending with the note; `None` if it shows nothing.
+pub(crate) fn claude(path: &Path) -> Read {
+    Ok(claude_from(tail(path)?))
 }
 
 /// [`claude`] of the transcript `reader` reads.
@@ -106,22 +132,43 @@ pub(crate) fn claude_from(mut reader: impl BufRead) -> Option<Vec<Item>> {
         }
     }
     let shown = last_branch(&entries);
-    let mut messages: Vec<&Value> = entries
+    let messages: Vec<&Value> = entries
         .iter()
         .enumerate()
         .filter(|(i, e)| shown.contains(i) && is_message(e))
         .map(|(_, e)| e)
         .collect();
-    let mut omitted = 0u32;
-    if messages.len() > MAX_ENTRIES {
-        // From a prompt on, so no card starts without its call.
-        let from = messages.len() - MAX_ENTRIES;
-        let start = (from..messages.len()).find(|&i| is_prompt(messages[i]));
-        let start = start.unwrap_or(from);
-        omitted = messages[..start].iter().filter(|e| is_prompt(e)).count() as u32;
-        messages.drain(..start);
+    let (messages, omitted) = cap(messages, |e| is_prompt(e));
+    let frames = messages
+        .iter()
+        .filter_map(|message| {
+            let at_ms = message["timestamp"]
+                .as_str()
+                .and_then(chasm_history::adapters::parse_time);
+            Some((Wire::Out(frame(message)?), at_ms))
+        })
+        .collect();
+    finish(Harness::Claude, replay(Harness::Claude, frames), omitted)
+}
+
+/// The last [`MAX_ENTRIES`] of `messages`, from a prompt on so no card
+/// starts without its call, and the number of prompts left out.
+fn cap<T>(mut messages: Vec<T>, is_prompt: impl Fn(&T) -> bool) -> (Vec<T>, u32) {
+    if messages.len() <= MAX_ENTRIES {
+        return (messages, 0);
     }
-    let items = items_of(&messages);
+    let from = messages.len() - MAX_ENTRIES;
+    let start = (from..messages.len()).find(|&i| is_prompt(&messages[i]));
+    let start = start.unwrap_or(from);
+    let omitted = messages[..start].iter().filter(|e| is_prompt(e)).count() as u32;
+    messages.drain(..start);
+    (messages, omitted)
+}
+
+/// `items` as the earlier conversation of a session resuming one of
+/// `harness`, ending with the note saying `omitted` prompts are left out;
+/// `None` if there is nothing to show.
+fn finish(harness: Harness, items: Vec<Item>, omitted: u32) -> Option<Vec<Item>> {
     let mut items = crate::fork::copied(&items);
     if items.is_empty() {
         return None;
@@ -135,13 +182,63 @@ pub(crate) fn claude_from(mut reader: impl BufRead) -> Option<Vec<Item>> {
         status: ItemStatus::Complete,
         at_ms,
         body: ItemBody::Notice {
-            notice: Notice::Imported {
-                harness: Harness::Claude,
-                omitted,
-            },
+            notice: Notice::Imported { harness, omitted },
         },
     });
     Some(items)
+}
+
+/// A line a run's agent or chasm wrote, which its mapper reads.
+enum Wire {
+    /// The agent's stdout.
+    Out(Value),
+    /// What chasm wrote to the agent.
+    In(Value),
+}
+
+/// The items of a run of `harness` made of `frames`, each with the time it
+/// was written (or the last one's, if it says none), which ended as it was
+/// read.
+fn replay(harness: Harness, frames: Vec<(Wire, Option<i64>)>) -> Vec<Item> {
+    let mut projector = Projector::new(crate::harness::driver(harness));
+    projector.begin_run(RunSeq(1));
+    let mut items: std::collections::BTreeMap<u64, Item> = Default::default();
+    let mut keep = |changes: Vec<chasm_model::reducer::ItemChange>| {
+        for change in changes {
+            if let chasm_model::reducer::ItemChange::Upsert { seq, item } = change {
+                items.insert(seq.0, item);
+            }
+        }
+    };
+    let mut offset = 0;
+    let mut writes = 0;
+    let mut at_ms = 0;
+    for (wire, ms) in frames {
+        at_ms = ms.unwrap_or(at_ms);
+        let (Wire::Out(frame) | Wire::In(frame)) = &wire;
+        let mut bytes = serde_json::to_vec(frame).expect("a frame encodes");
+        bytes.push(b'\n');
+        let attribute = &mut |_: &mut CanonicalEvent, _| {};
+        match wire {
+            Wire::Out(_) => {
+                let len = bytes.len() as u64;
+                keep(projector.line(offset, &bytes, at_ms, None, attribute));
+                offset += len;
+            }
+            Wire::In(_) => {
+                writes += 1;
+                keep(projector.input(u128::from(writes), &bytes, at_ms, writes, attribute));
+            }
+        }
+    }
+    keep(projector.end(
+        RunOutcome::Exited {
+            status: None,
+            signal: None,
+        },
+        at_ms,
+    ));
+    items.into_values().collect()
 }
 
 fn has(line: &[u8], key: &[u8]) -> bool {
@@ -209,50 +306,6 @@ fn frame(entry: &Value) -> Option<Value> {
         }
     }
     Some(frame)
-}
-
-/// The items of a run made of `messages`, which ended as it was read.
-fn items_of(messages: &[&Value]) -> Vec<Item> {
-    let mut projector = Projector::new(crate::harness::driver(Harness::Claude));
-    projector.begin_run(RunSeq(1));
-    let mut items: std::collections::BTreeMap<u64, Item> = Default::default();
-    let mut keep = |changes: Vec<chasm_model::reducer::ItemChange>| {
-        for change in changes {
-            if let chasm_model::reducer::ItemChange::Upsert { seq, item } = change {
-                items.insert(seq.0, item);
-            }
-        }
-    };
-    let mut offset = 0;
-    let mut at_ms = 0;
-    for message in messages {
-        let Some(frame) = frame(message) else {
-            continue;
-        };
-        at_ms = message["timestamp"]
-            .as_str()
-            .and_then(chasm_history::adapters::parse_time)
-            .unwrap_or(at_ms);
-        let mut bytes = serde_json::to_vec(&frame).expect("a frame encodes");
-        bytes.push(b'\n');
-        let len = bytes.len() as u64;
-        keep(projector.line(
-            offset,
-            &bytes,
-            at_ms,
-            None,
-            &mut |_: &mut CanonicalEvent, _| {},
-        ));
-        offset += len;
-    }
-    keep(projector.end(
-        RunOutcome::Exited {
-            status: None,
-            signal: None,
-        },
-        at_ms,
-    ));
-    items.into_values().collect()
 }
 
 /// Records `items` as the earlier conversation of `session`, in `tx`.

@@ -27,7 +27,7 @@ use chasm_markup_view::SelectBody;
 use chasm_model::ItemStatus;
 use chasm_protocol::{
     FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, HistoryResume, WorktreeRef,
+    HistoryMessage, WorktreeRef,
 };
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
@@ -928,7 +928,7 @@ impl HistoryBrowser {
             }
             RowPick::CopyId => cx.write_to_clipboard(ClipboardItem::new_string(hit.native_id)),
             RowPick::CopyResume => {
-                cx.write_to_clipboard(ClipboardItem::new_string(resume_command(&hit)))
+                cx.write_to_clipboard(ClipboardItem::new_string(hit.resume_command.clone()))
             }
             RowPick::Reveal => cx.reveal_path(std::path::Path::new(&hit.path)),
             RowPick::Delete => cx.emit(HistoryEvent::Delete(Box::new(hit))),
@@ -2132,20 +2132,11 @@ impl Render for HistoryBrowser {
     }
 }
 
-/// The command that continues `hit` in a terminal. The index keeps only
-/// session IDs that pass to a command as one word.
-fn resume_command(hit: &HistoryHit) -> String {
-    match &hit.resume {
-        HistoryResume::Command { command } => command.clone(),
-        HistoryResume::Claude { native_id } => format!("claude --resume {native_id}"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
 
-    use chasm_protocol::{HistoryResume, HistorySnippet};
+    use chasm_protocol::HistorySnippet;
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -2192,9 +2183,7 @@ mod tests {
             }),
             session: None,
             path: String::new(),
-            resume: HistoryResume::Claude {
-                native_id: format!("s{n}"),
-            },
+            resume_command: format!("claude --resume s{n}"),
             no_fork: None,
             settled: None,
         }

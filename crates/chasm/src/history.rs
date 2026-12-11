@@ -7,7 +7,7 @@
 //! whose search matches prompts and replies but not tool calls.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
@@ -15,7 +15,7 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::Harness;
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
-    HistoryMessage, HistoryResume,
+    HistoryMessage,
 };
 use serde_json::json;
 
@@ -456,57 +456,31 @@ fn indent(out: &mut String, text: &str) {
 }
 
 /// `chasm agent resume <harness>:<id>`: continues a past session as ⌘K
-/// does: Claude's in a new chasm session that resumes it, any other in a
-/// terminal running the harness's own resume command.
+/// does: in a new chasm session that resumes it, which shows the
+/// conversation so far.
 pub fn resume(ctx: &mut Ctx<'_>, harness: Harness, native_id: &str) -> Result<()> {
     let hit = session(ctx, harness, native_id)?;
     let Some(cwd) = hit.cwd.as_deref() else {
         bail!("the history doesn't say where that session ran");
     };
-    match hit.resume {
-        HistoryResume::Claude { .. } if hit.harness != Harness::Claude => {
-            bail!("chasm can't resume {} sessions", hit.harness.as_str())
-        }
-        HistoryResume::Claude { native_id } => {
-            let created = match ctx.chasmd.act(Action::NewSession {
-                parent: None,
-                cwd: cwd.to_owned(),
-                harness: Harness::Claude,
-                resume: Some(native_id),
-                fork: false,
-                ask_approvals: false,
-            })? {
-                chasm_protocol::ActResult::Done { created, .. } => created,
-                chasm_protocol::ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
-            };
-            let Some(Created::Session { session }) = created else {
-                bail!(crate::unexpected("result", created));
-            };
-            ctx.refresh()?;
-            println!(
-                "resumed as {}; send it a prompt to continue",
-                ctx.agent(session)?.address
-            );
-        }
-        HistoryResume::Command { command } => {
-            let resolved = crate::terminal::resolve_in(
-                ctx.paths,
-                None,
-                PathBuf::from(cwd),
-                Some(PathBuf::from(cwd)),
-            )?;
-            let name = format!("{} session", harness.display_name());
-            match crate::terminal::place(ctx.paths, &resolved, &command, Some(&name), false)? {
-                Ok(placed) => println!(
-                    "resumed in terminal {} (tab {name:?} of {})",
-                    placed.terminal, resolved.worktree.path
-                ),
-                Err(reason) => bail!(
-                    "cannot open the terminal: {}",
-                    crate::terminal::reason_text(&reason)
-                ),
-            }
-        }
-    }
+    let created = match ctx.chasmd.act(Action::NewSession {
+        parent: None,
+        cwd: cwd.to_owned(),
+        harness: hit.harness,
+        resume: Some(hit.native_id),
+        fork: false,
+        ask_approvals: false,
+    })? {
+        chasm_protocol::ActResult::Done { created, .. } => created,
+        chasm_protocol::ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
+    };
+    let Some(Created::Session { session }) = created else {
+        bail!(crate::unexpected("result", created));
+    };
+    ctx.refresh()?;
+    println!(
+        "resumed as {}; send it a prompt to continue",
+        ctx.agent(session)?.address
+    );
     Ok(())
 }

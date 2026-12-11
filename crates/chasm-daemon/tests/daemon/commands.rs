@@ -16,8 +16,8 @@ use chasm_model::{
     Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, RunSeq, SessionId, TurnState,
 };
 use chasm_protocol::{
-    ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, HistoryResume,
-    QueuePlace, Rejection, SendMode, Topic,
+    ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, QueuePlace,
+    Rejection, SendMode, Topic,
 };
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use chasm_shim_protocol as shim;
@@ -693,9 +693,8 @@ fn a_new_session_resumes_a_claude_session_search_found() {
     let real = fs::canonicalize(&cwd).unwrap();
     assert_eq!(hits[0].cwd.as_deref(), real.to_str());
     assert_eq!(hits[0].session, None);
-    let HistoryResume::Claude { native_id } = hits[0].resume.clone() else {
-        panic!("{hits:?}");
-    };
+    assert_eq!(hits[0].resume_command, format!("claude --resume {SID}"));
+    let native_id = hits[0].native_id.clone();
     assert_eq!(native_id, SID);
 
     let ActResult::Done {

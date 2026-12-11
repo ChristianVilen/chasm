@@ -418,6 +418,103 @@ fn a_send_after_agy_exits_resumes_its_session() {
     }
 }
 
+/// A conversation agy kept outside chasm resumes with `session/resume` in a
+/// new session, which shows the conversation's earlier steps above its
+/// own turns, once, however the transcript grows.
+#[test]
+fn a_conversation_kept_outside_chasm_resumes_with_its_steps() {
+    const CONVERSATION: &str = "26a1623a-030f-44e1-8f96-32de87640c5b";
+    let live = Live::agy(&[scripts("resume").remove(1)]);
+    let logs = live
+        .env
+        .home
+        .path()
+        .join(chasm_history::agy::STORE)
+        .join("brain")
+        .join(CONVERSATION)
+        .join(".system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let transcript = logs.join("transcript_full.jsonl");
+    let step = |n: u32, step: Value| {
+        let mut step = step;
+        step["step_index"] = n.into();
+        step["created_at"] = "2026-12-07T00:00:00Z".into();
+        step.to_string() + "\n"
+    };
+    let earlier = [
+        step(
+            0,
+            serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "status": "DONE", "content": "remember the code word PELICAN"}),
+        ),
+        step(
+            1,
+            serde_json::json!({"source": "MODEL", "type": "PLANNER_RESPONSE",
+                "status": "DONE", "content": "Remembered."}),
+        ),
+    ]
+    .concat();
+    fs::write(&transcript, &earlier).unwrap();
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Agy,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: Some(CONVERSATION.to_owned()),
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let session_id = session.to_string();
+    let shown = |live: &Live| -> Vec<String> {
+        live.timeline(&session_id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
+                ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
+                ItemBody::Notice {
+                    notice: Notice::Imported { harness, .. },
+                } => Some(format!("note: {harness:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    wait_until("the earlier conversation to show", || {
+        shown(&live)
+            == [
+                "user: remember the code word PELICAN",
+                "agent: Remembered.",
+                "note: Agy",
+            ]
+    });
+    send(&mut app, session, "And now?");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    assert_eq!(methods(&writes)[..2], ["initialize", "session/resume"]);
+    assert_eq!(writes[1]["params"]["sessionId"], CONVERSATION);
+    fs::write(
+        &transcript,
+        earlier
+            + &step(
+                2,
+                serde_json::json!({"source": "USER_EXPLICIT", "type": "USER_INPUT",
+                    "status": "DONE", "content": "appended"}),
+            ),
+    )
+    .unwrap();
+    let said = shown(&live);
+    assert_eq!(said.len(), 5, "{said:?}");
+    assert_eq!(said[2], "note: Agy");
+    assert_eq!(said[3], "user: And now?");
+    assert!(said[4].starts_with("agent: "), "{said:?}");
+}
+
 /// Whether the `n`th agy process skipped approvals.
 /// The "resume" scenario with run 1's turn held open before its end until
 /// [`release`].

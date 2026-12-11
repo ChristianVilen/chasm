@@ -5,7 +5,7 @@
 //! ([`Adapter::discover`]), how to read one line of one into the common
 //! [`Parsed`] model of titles, user prompts, assistant replies and the
 //! tools the assistant called ([`Adapter::line`]), and how to continue a
-//! session in the harness ([`Adapter::resume`]). Tool output and
+//! session in a terminal ([`Adapter::resume`]). Tool output and
 //! reasoning are never read into it, and a call's input only in part.
 //!
 //! [`index::Index`] keeps that model in SQLite with FTS5. It remembers how
@@ -199,15 +199,6 @@ pub struct SessionRef<'a> {
     pub cwd: Option<&'a str>,
     /// The file it was indexed from.
     pub path: &'a Path,
-}
-
-/// How a session continues.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Resume {
-    /// In a chasm Claude session, `claude --resume <native_id>`.
-    Claude { native_id: String },
-    /// In a terminal: `argv` in the session's directory.
-    Command { argv: Vec<String> },
 }
 
 /// Whether `id` can be a harness's session ID: the characters of a UUID

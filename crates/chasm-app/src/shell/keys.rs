@@ -8,7 +8,7 @@ use chasm_client::View;
 use chasm_protocol::layout::{
     Binding, Direction, LayoutAction, Node, PlaceResource, Placement, Ratio, Side,
 };
-use chasm_protocol::{Action, Harness, HistoryHit, SessionStatus, WorktreeRef};
+use chasm_protocol::{Action, HistoryHit, SessionStatus, WorktreeRef};
 use gpui::{
     AnyView, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString, Subscription,
     Task, Window,
@@ -963,8 +963,8 @@ impl Shell {
     }
 
     /// Continues a past session the search found: shows the Chasm session
-    /// that runs it, or starts one resuming it, or opens a terminal running
-    /// its harness's resume command.
+    /// that runs it, restores the settled one that ran it, or starts one
+    /// resuming it, which shows the conversation so far.
     fn continue_hit(&mut self, hit: &HistoryHit, cx: &mut Context<Self>) {
         self.focus_selected = true;
         if !self.hub.read(cx).state().can_act() {
@@ -975,25 +975,22 @@ impl Shell {
         if gone {
             return self.hint("The directory this session ran in is gone.", cx);
         }
-        // The profile shown's worktree runs no other profile's session.
-        let elsewhere = self.all.multi()
-            && (hit.profile.as_ref()).is_some_and(|p| Some(p) != self.profile.as_ref());
-        let fallback = self.selected_worktree().filter(|_| !elsewhere).or_else(|| {
-            let target = self.sidebar_agent_target(None, cx).filter(|_| !elsewhere)?;
-            self.model.worktree_at(&target.cwd)
-        });
-        match search::continuation(&self.all, hit, fallback) {
+        match search::continuation(hit) {
             Err(why) => self.hint(why, cx),
             Ok(Continue::Show(session)) => self.show(Selection::Agent(session), cx),
             Ok(Continue::Restore(session)) => self.focus_act(session, FocusOp::Restore, cx),
-            Ok(Continue::Claude { native_id, cwd }) => {
+            Ok(Continue::Session {
+                harness,
+                native_id,
+                cwd,
+            }) => {
                 if self.new_agent.is_some() {
                     return;
                 }
                 let action = Action::NewSession {
                     parent: None,
                     cwd,
-                    harness: Harness::Claude,
+                    harness,
                     resume: Some(native_id),
                     fork: false,
                     ask_approvals: false,
@@ -1001,31 +998,6 @@ impl Shell {
                 self.notice = None;
                 self.start_agent(action, cx);
                 cx.notify();
-            }
-            Ok(Continue::Command { worktree: None, .. }) => {
-                self.hint("No worktree to open a terminal in.", cx)
-            }
-            Ok(Continue::Command {
-                worktree: Some(worktree),
-                command,
-                cwd,
-            }) => {
-                self.layout(
-                    LayoutAction::Place {
-                        target: workspace::target(&worktree),
-                        resource: PlaceResource::Command {
-                            command,
-                            cwd,
-                            remain_on_exit: false,
-                        },
-                        at: Placement::NewTab {
-                            name: Some(search::harness_name(hit.harness).to_lowercase()),
-                            activate: true,
-                        },
-                    },
-                    cx,
-                );
-                self.select_worktree(worktree, cx);
             }
         }
     }

@@ -447,26 +447,10 @@ fn resume_commands_name_the_session() {
     let codex = Codex::at(PathBuf::new());
     let pi = Pi::at(PathBuf::new());
     let claude = Claude::at(PathBuf::new());
-    assert_eq!(
-        codex.resume(&s),
-        Resume::Command {
-            argv: ["codex", "resume", "id1"].map(str::to_owned).to_vec()
-        }
-    );
-    assert_eq!(
-        pi.resume(&s),
-        Resume::Command {
-            argv: ["pi", "--session", "/p/f.jsonl"]
-                .map(str::to_owned)
-                .to_vec()
-        }
-    );
-    assert_eq!(
-        claude.resume(&s),
-        Resume::Claude {
-            native_id: "id1".into()
-        }
-    );
+    let argv = |a: &dyn Adapter| a.resume(&s).join(" ");
+    assert_eq!(argv(&codex), "codex resume id1");
+    assert_eq!(argv(&pi), "pi --session /p/f.jsonl");
+    assert_eq!(argv(&claude), "claude --resume id1");
 }
 
 #[test]

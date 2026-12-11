@@ -675,6 +675,111 @@ fn a_send_after_codex_exits_resumes_its_thread() {
     assert_eq!(said.iter().filter(|(who, _)| who == "agent").count(), 2);
 }
 
+/// A thread Codex kept outside chasm resumes in a new session, which shows
+/// the thread's earlier conversation above its own turns, once, however
+/// the rollout grows.
+#[test]
+fn a_thread_kept_outside_chasm_resumes_with_its_conversation() {
+    let live = Live::codex(&[scripts("resume").remove(1)]);
+    let file = rollout(&live);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let line = |kind: &str, payload: Value| {
+        let mut payload = payload;
+        payload["type"] = kind.into();
+        serde_json::json!({"timestamp": "2026-12-07T02:40:00.000Z", "type": "event_msg",
+            "payload": payload})
+        .to_string()
+            + "\n"
+    };
+    let item = |item: Value| {
+        line(
+            "item_completed",
+            serde_json::json!({"thread_id": THREAD, "turn_id": TURN, "item": item}),
+        )
+    };
+    let earlier = [
+        item(serde_json::json!({"type": "UserMessage", "id": "u1",
+            "content": [{"type": "text", "text": "untangle the zebra parser"}]})),
+        item(
+            serde_json::json!({"type": "CommandExecution", "id": "c1", "status": "completed",
+            "command": ["/bin/zsh", "-lc", "ls"], "cwd": "/w",
+            "aggregated_output": "parser.rs", "exit_code": 0}),
+        ),
+        item(serde_json::json!({"type": "AgentMessage", "id": "a1",
+            "content": [{"type": "Text", "text": "Untangled."}]})),
+    ]
+    .concat();
+    fs::write(&file, &earlier).unwrap();
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let ActResult::Done {
+        created: Some(Created::Session { session }),
+        ..
+    } = app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Codex,
+        cwd: cwd.to_str().unwrap().to_owned(),
+        resume: Some(THREAD.to_owned()),
+        fork: false,
+        ask_approvals: false,
+    })
+    else {
+        panic!("no session\n{}", live.log());
+    };
+    let session_id = session.to_string();
+    let shown = |live: &Live| -> Vec<String> {
+        live.timeline(&session_id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::UserMessage { text, .. } => Some(format!("user: {text}")),
+                ItemBody::AssistantText { text, .. } => Some(format!("agent: {text}")),
+                ItemBody::ToolCall {
+                    tool: ToolKind::Bash,
+                    ..
+                } => Some("bash".to_owned()),
+                ItemBody::Notice {
+                    notice: chasm_model::Notice::Imported { harness, .. },
+                } => Some(format!("note: {harness:?}")),
+                _ => None,
+            })
+            .collect()
+    };
+    wait_until("the earlier conversation to show", || {
+        shown(&live)
+            == [
+                "user: untangle the zebra parser",
+                "bash",
+                "agent: Untangled.",
+                "note: Codex",
+            ]
+    });
+    send(
+        &mut app,
+        session,
+        "What one word did you reply in your last turn?",
+    );
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let writes = written(&live, &session_id, "1");
+    assert_eq!(methods(&writes)[5], "thread/resume");
+    assert_eq!(writes[5]["params"]["threadId"], THREAD);
+    // The rollout the run appends to isn't read again: its turn shows once.
+    fs::write(
+        &file,
+        earlier
+            + &item(serde_json::json!({"type": "UserMessage", "id": "u2",
+                "content": [{"type": "text", "text": "appended"}]})),
+    )
+    .unwrap();
+    let said = shown(&live);
+    assert_eq!(said.len(), 6, "{said:?}");
+    assert_eq!(said[3], "note: Codex");
+    assert_eq!(
+        said[4],
+        "user: What one word did you reply in your last turn?"
+    );
+    assert!(said[5].starts_with("agent: "), "{said:?}");
+}
+
 /// The thread a fork of [`THREAD`] opens.
 const CHILD: &str = "01a24f00-0000-7000-8000-0000000000c1";
 

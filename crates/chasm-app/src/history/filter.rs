@@ -236,9 +236,7 @@ pub fn arrange(
 mod tests {
     use super::*;
 
-    use chasm_protocol::{
-        HistoryResume, PrState, ProjectRow, PullRequest, Row as IndexRow, WorktreeRow,
-    };
+    use chasm_protocol::{PrState, ProjectRow, PullRequest, Row as IndexRow, WorktreeRow};
 
     fn model() -> SidebarModel {
         let worktree = |project: &str, path: &str, branch: Option<&str>, main: bool, pr: bool| {
@@ -380,9 +378,7 @@ mod tests {
             snippet: None,
             session: None,
             path: String::new(),
-            resume: HistoryResume::Claude {
-                native_id: id.into(),
-            },
+            resume_command: format!("claude --resume {id}"),
             no_fork: None,
             settled: None,
         }

@@ -10,9 +10,7 @@
 use std::rc::Rc;
 
 use chasm_editor::{Editor, EditorEvent};
-use chasm_protocol::{
-    FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryHit, HistoryResume, WorktreeRef,
-};
+use chasm_protocol::{FetchBody, FetchError, FetchId, FetchReq, Harness, HistoryHit, WorktreeRef};
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, HighlightStyle,
     MouseButton, ScrollHandle, SharedString, StyledText, Subscription, Task, Window, div,
@@ -39,15 +37,12 @@ pub enum Continue {
     /// A settled chasm session ran it: restore that session, which shows
     /// its conversation, then show it.
     Restore(chasm_model::SessionId),
-    /// A new chasm session resuming Claude session `native_id` in `cwd`.
-    Claude { native_id: String, cwd: String },
-    /// A new tab of `worktree` running `command` in `cwd`, which is in it
-    /// unless `None`; then `command` changes to the session's directory
-    /// first.
-    Command {
-        worktree: Option<WorktreeRef>,
-        command: String,
-        cwd: Option<String>,
+    /// A new chasm session resuming `harness`'s session `native_id` in
+    /// `cwd`, which shows the conversation so far.
+    Session {
+        harness: Harness,
+        native_id: String,
+        cwd: String,
     },
 }
 
@@ -78,63 +73,25 @@ pub fn worktree_holding(model: &SidebarModel, path: &str) -> Option<(WorktreeRef
         })
 }
 
-/// How `hit` continues. `fallback` is the worktree a terminal opens in
-/// when no listed worktree holds the session's directory.
-pub fn continuation(
-    model: &SidebarModel,
-    hit: &HistoryHit,
-    fallback: Option<WorktreeRef>,
-) -> Result<Continue, &'static str> {
+/// How `hit` continues.
+pub fn continuation(hit: &HistoryHit) -> Result<Continue, String> {
     if let Some(session) = hit.session {
         return Ok(Continue::Show(session));
     }
     if let Some(session) = hit.settled {
         return Ok(Continue::Restore(session));
     }
-    let holder = hit.cwd.as_deref().and_then(|c| worktree_holding(model, c));
-    match &hit.resume {
-        HistoryResume::Claude { native_id } => {
-            let cwd = hit
-                .cwd
-                .clone()
-                .ok_or("Claude didn't record where this session ran.")?;
-            Ok(Continue::Claude {
-                native_id: native_id.clone(),
-                cwd,
-            })
-        }
-        HistoryResume::Command { command } => Ok(match holder {
-            Some((worktree, ..)) => Continue::Command {
-                worktree: Some(worktree),
-                command: command.clone(),
-                cwd: hit.cwd.clone(),
-            },
-            None => Continue::Command {
-                worktree: fallback,
-                // Only an absolute directory: `cd` takes `-` and the like
-                // as something else.
-                command: match &hit.cwd {
-                    Some(cwd) if cwd.starts_with('/') => {
-                        format!("cd {} && {command}", shell_quote(cwd))
-                    }
-                    _ => command.clone(),
-                },
-                cwd: None,
-            },
-        }),
-    }
-}
-
-/// `s` as one word to `sh`.
-fn shell_quote(s: &str) -> String {
-    let plain = !s.is_empty()
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_./:@%+=,".contains(&b));
-    if plain {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', r"'\''"))
-    }
+    let cwd = hit.cwd.clone().ok_or_else(|| {
+        format!(
+            "{} didn't record where this session ran.",
+            harness_name(hit.harness)
+        )
+    })?;
+    Ok(Continue::Session {
+        harness: hit.harness,
+        native_id: hit.native_id.clone(),
+        cwd,
+    })
 }
 
 pub fn harness_name(harness: Harness) -> &'static str {
@@ -471,12 +428,12 @@ impl SearchPalette {
                     .w(style::r(16.))
                     .flex()
                     .justify_center()
-                    .child(match hit.harness {
-                        Harness::Claude => {
-                            icon(Icon::Claude, style::icon::I13).text_color(style::claude())
-                        }
-                        _ => icon(Icon::Terminal, style::icon::I13).text_color(style::faint()),
-                    }),
+                    .child(crate::harness::mark(
+                        hit.harness,
+                        style::icon::I13,
+                        style::faint(),
+                        1.,
+                    )),
             )
             .child(
                 div()
@@ -797,17 +754,10 @@ mod tests {
         SidebarModel::build_placed(&rows)
     }
 
-    fn wt(path: &str) -> WorktreeRef {
-        WorktreeRef {
-            project: ProjectId("p".into()),
-            path: path.into(),
-        }
-    }
-
-    fn hit(cwd: Option<&str>, resume: HistoryResume) -> HistoryHit {
+    fn hit(cwd: Option<&str>, harness: Harness) -> HistoryHit {
         HistoryHit {
             profile: None,
-            harness: Harness::Pi,
+            harness,
             native_id: "n".into(),
             title: "t".into(),
             title_matches: Vec::new(),
@@ -820,7 +770,7 @@ mod tests {
             }),
             session: None,
             path: String::new(),
-            resume,
+            resume_command: String::new(),
             no_fork: None,
             settled: None,
         }
@@ -849,65 +799,37 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_continues_in_its_chasm_session_its_worktree_or_after_a_cd() {
-        let m = model();
-        let command = || HistoryResume::Command {
-            command: "pi --session /s.jsonl".into(),
-        };
-        let mut shown = hit(Some("/code/acme"), command());
+    fn a_hit_continues_in_its_chasm_session_or_a_new_one() {
+        let mut shown = hit(Some("/code/acme"), Harness::Pi);
         let session: chasm_model::SessionId = "01JEB6R2A1B2C3D4E5F6G7H8J9".parse().unwrap();
         shown.session = Some(session);
-        assert_eq!(continuation(&m, &shown, None), Ok(Continue::Show(session)));
+        assert_eq!(continuation(&shown), Ok(Continue::Show(session)));
         // A settled session of Chasm's restores, whatever else the hit says.
-        for resume in [
-            command(),
-            HistoryResume::Claude {
-                native_id: "c".into(),
-            },
-        ] {
-            let mut settled = hit(None, resume);
+        for harness in [Harness::Pi, Harness::Claude, Harness::Codex, Harness::Agy] {
+            let mut settled = hit(None, harness);
             settled.settled = Some(session);
-            assert_eq!(
-                continuation(&m, &settled, None),
-                Ok(Continue::Restore(session))
-            );
+            assert_eq!(continuation(&settled), Ok(Continue::Restore(session)));
         }
         // One shown wins over a settled one.
         shown.settled = Some(session);
-        assert_eq!(continuation(&m, &shown, None), Ok(Continue::Show(session)));
+        assert_eq!(continuation(&shown), Ok(Continue::Show(session)));
 
+        // Any harness's past session resumes in a new chasm session of its
+        // own, in the directory it ran in, even one outside every worktree.
+        for harness in [Harness::Pi, Harness::Claude, Harness::Codex, Harness::Agy] {
+            assert_eq!(
+                continuation(&hit(Some("/tmp/x"), harness)),
+                Ok(Continue::Session {
+                    harness,
+                    native_id: "n".into(),
+                    cwd: "/tmp/x".into(),
+                })
+            );
+        }
         assert_eq!(
-            continuation(&m, &hit(Some("/code/acme/src"), command()), None),
-            Ok(Continue::Command {
-                worktree: Some(wt("/code/acme")),
-                command: "pi --session /s.jsonl".into(),
-                cwd: Some("/code/acme/src".into()),
-            })
+            continuation(&hit(None, Harness::Pi)),
+            Err("Pi didn't record where this session ran.".to_owned())
         );
-        assert_eq!(
-            continuation(
-                &m,
-                &hit(Some("/tmp/it's"), command()),
-                Some(wt("/code/acme"))
-            ),
-            Ok(Continue::Command {
-                worktree: Some(wt("/code/acme")),
-                command: r"cd '/tmp/it'\''s' && pi --session /s.jsonl".into(),
-                cwd: None,
-            })
-        );
-
-        let claude = HistoryResume::Claude {
-            native_id: "c".into(),
-        };
-        assert_eq!(
-            continuation(&m, &hit(Some("/tmp/x"), claude.clone()), None),
-            Ok(Continue::Claude {
-                native_id: "c".into(),
-                cwd: "/tmp/x".into(),
-            })
-        );
-        assert!(continuation(&m, &hit(None, claude), None).is_err());
     }
 
     #[test]
