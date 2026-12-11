@@ -109,7 +109,7 @@ mod tests {
             ),
             (r#"{"command": "a\"#, Some(json!({"command": "a"}))),
             (r#"{"command": "a\u00"#, Some(json!({"command": "a"}))),
-            (r#"{"command": "aé"#, Some(json!({"command": "aé"}))),
+            (r#"{"command": "a\u0041"#, Some(json!({"command": "aA"}))),
             (r#"{"command": "ls", "desc"#, Some(json!({"command": "ls"}))),
             (
                 r#"{"command": "ls", "description": "#,
