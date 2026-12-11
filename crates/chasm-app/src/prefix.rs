@@ -375,6 +375,7 @@ const GROUPS: &[(&str, &[Row])] = &[
         "Project",
         &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
+            row(&["archive-session"], &["⌃A"], "archive session"),
             row(&["toggle-changes"], &["d"], "show changes"),
             row(&["maximise-changes"], &["⌃E"], "maximise changes"),
             row(&["open-in-editor"], &["e"], "open in editor"),
@@ -485,6 +486,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 "next / previous sidebar line",
             ),
             row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
+            row(&["archive-session"], &["⌃⌘A"], "archive session"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["open-in-editor"], &["⌘O"], "open in editor"),
@@ -1584,6 +1586,36 @@ mod tests {
     }
 
     #[test]
+    fn archive_keys_dispatch_and_follow_the_bindings_in_help() {
+        let map = Keymap::default();
+        let archive = Some(Cmd::ArchiveSession);
+        assert_eq!(map.direct_command(&ks("ctrl-cmd-a")), archive);
+        assert_eq!(
+            map.direct_command(&ks("shift-cmd-a")),
+            Some(Cmd::NextAttention)
+        );
+        assert_eq!(map.direct_command(&ks("alt-cmd-a")), Some(Cmd::ChooseAgent));
+        assert_eq!(map.direct_command(&ks("cmd-a")), None);
+        assert_eq!(map.shortcut(Cmd::ArchiveSession).as_deref(), Some("⌃⌘A"));
+        assert_eq!(
+            map.prefix_shortcut(Cmd::ArchiveSession).as_deref(),
+            Some("⌃F ⌃A")
+        );
+
+        let (map, popups) = configured(
+            "keys:\n  prefix:\n    ctrl-a: none\n    y: archive-session\n  direct:\n    ctrl-cmd-a: none\n    cmd-y: archive-session\n",
+        );
+        assert_eq!(map.direct_command(&ks("ctrl-cmd-a")), None);
+        assert_eq!(map.command(&ks("ctrl-a")), None);
+        assert_eq!(map.direct_command(&ks("cmd-y")), archive);
+        assert_eq!(map.command(&ks("y")), archive);
+        let direct = direct_groups(&map, &popups, &SPLIT);
+        let prefix = groups(&map, &popups, &SPLIT);
+        assert_eq!(keys(line(&direct, "archive session")), ["⌘Y"]);
+        assert_eq!(keys(line(&prefix, "archive session")), ["y"]);
+    }
+
+    #[test]
     fn a_rebound_row_shows_the_keys_now_bound() {
         let (keymap, popups) = configured(
             "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n  direct:\n    cmd-b: none\n    cmd-e: toggle-changes\n",
@@ -1784,6 +1816,7 @@ mod tests {
             (typed("p", none, Some("p")), TogglePopup),
             (typed("f", ctrl, None), SendPrefix),
             (typed("space", none, Some(" ")), NextAttention),
+            (typed("a", ctrl, None), ArchiveSession),
             (typed("d", none, Some("d")), ToggleChanges),
             (typed("e", none, Some("e")), OpenInEditor),
             (typed(":", none, Some(":")), CommandPalette),

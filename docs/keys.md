@@ -167,6 +167,10 @@ prefix tells `⌃I` apart from `⇥`, which runs `last-tab`.
 
 ### Project and sidebar
 
+⌃⌘A or ⌃F ⌃A archives the shown session. For the prefix shortcut, hold
+Control while pressing F then A. A plain `a` after the prefix still starts
+the agent commands.
+
 `switch-project` (⇧⌘J, or `⌃F ⌃J`) lists the sidebar's projects, the most
 recently visited first, and goes back to where you were in the one you pick:
 the worktree, and the agent or terminal it showed, with that worktree's tabs
@@ -213,6 +217,7 @@ you were in the project.
 | ⌥⇧⌘K | `move-project-up` |
 | ⌥⇧⌘J | `move-project-down` |
 | ⇧⌘A | `next-attention` |
+| ⌃⌘A | `archive-session` |
 | ⌘B | `toggle-changes` |
 | ⇧⌘B | `maximise-changes` |
 | ⌘O | `open-in-editor` |
