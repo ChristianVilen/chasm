@@ -40,6 +40,7 @@ struct Entry {
     rev: Option<ItemRev>,
     streaming: bool,
     shown: u64,
+    /// Blocks for incremental parsing while the item streams.
     chunks: Vec<Chunk>,
     parsed: Parsed,
     used: u64,
@@ -197,11 +198,11 @@ impl MarkdownCache {
             ranges.len()
         };
         let (old_chunks, old_settled) = match old {
-            Some(e) => {
+            Some(e) if e.streaming => {
                 let settled_len = e.chunks.len() - usize::from(e.parsed.tail.is_some());
                 (e.chunks, Some((settled_len, e.parsed.settled)))
             }
-            None => (Vec::new(), None),
+            _ => (Vec::new(), None),
         };
         let mut old_chunks = old_chunks.into_iter();
         let mut chunks = Vec::with_capacity(ranges.len());
@@ -220,20 +221,29 @@ impl MarkdownCache {
             };
             chunks.push(Chunk { hash: h, blocks });
         }
-        let settled = match old_settled {
-            Some((_, doc)) if same_settled => doc,
-            _ => Rc::new(Document {
-                blocks: chunks[..settled_len]
-                    .iter()
-                    .flat_map(|c| c.blocks.iter().cloned())
-                    .collect(),
-            }),
+        let (settled, tail) = if streaming {
+            let settled = match old_settled {
+                Some((_, doc)) if same_settled => doc,
+                _ => Rc::new(Document {
+                    blocks: chunks[..settled_len]
+                        .iter()
+                        .flat_map(|c| c.blocks.iter().cloned())
+                        .collect(),
+                }),
+            };
+            let tail = chunks.last().map(|c| {
+                Rc::new(Document {
+                    blocks: c.blocks.clone(),
+                })
+            });
+            (settled, tail)
+        } else {
+            let blocks = std::mem::take(&mut chunks)
+                .into_iter()
+                .flat_map(|c| c.blocks)
+                .collect();
+            (Rc::new(Document { blocks }), None)
         };
-        let tail = chunks[settled_len..].first().map(|c| {
-            Rc::new(Document {
-                blocks: c.blocks.clone(),
-            })
-        });
         let parsed = Parsed::new(settled, tail);
         self.items.insert(
             id.clone(),
@@ -587,6 +597,13 @@ mod tests {
         text.push_str("\n\n[x]: /url");
         let done = cache.get(&id, &text, false);
         assert_eq!(*done.settled, markup::github::parse(&text));
+        assert!(cache.items[&id].chunks.is_empty());
+        let resumed = cache.get(&id, "Revised", true);
+        assert!(resumed.settled.blocks.is_empty());
+        assert_eq!(
+            **resumed.tail.as_ref().unwrap(),
+            markup::github::parse("Revised")
+        );
     }
 
     #[test]
