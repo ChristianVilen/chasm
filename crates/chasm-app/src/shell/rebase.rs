@@ -50,7 +50,9 @@ impl Shell {
         if self.rebasing.values().any(|r| r.worktree == w) {
             return Some("It is being rebased.");
         }
-        if self.merging.values().any(|m| m.worktree == w) {
+        if self.merging.values().any(|m| m.worktree == w)
+            || self.model.merges.values().any(|m| m.worktree == w)
+        {
             return Some("It is being merged.");
         }
         let busy = |status: &SessionStatus| {

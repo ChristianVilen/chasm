@@ -9,6 +9,28 @@ use crate::style;
 use crate::style::Typed as _;
 use crate::style::modal_shadow;
 
+/// Worktree progress above the status bar, optionally followed by an action.
+pub(crate) fn progress_bar(text: String, color: gpui::Rgba) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .px(style::space::S12)
+        .py(style::space::S4)
+        .bg(style::panel())
+        .border_t_1()
+        .border_color(style::border())
+        .ty(style::ty::CAPTION)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(color)
+                .child(text),
+        )
+}
+
 pub(crate) fn checking(what: &str, cx: &gpui::App) -> gpui::AnyElement {
     div()
         .h(style::r(36.))

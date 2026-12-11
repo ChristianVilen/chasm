@@ -50,7 +50,7 @@ use chasm_protocol::{
     AppConfig, DaemonPhase, DaemonRow, DiffStat, HarnessRow, HarnessUsage, Key, Op, Preset,
     ProfileRow, ProjectId, ProjectKind, ProjectRow, PullRequest, Row, RunStop, ServerMsg,
     SessionStatus, SessionSummary, StartDefaults, SubId, TerminalRow, Topic, TopicSnapshot,
-    WorktreeOpRow, WorktreeRef, WorktreeRow,
+    WorktreeMergeRow, WorktreeOpRow, WorktreeRef, WorktreeRow,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -243,6 +243,8 @@ pub enum GlobalMsg {
         id: ActionId,
         row: Option<Box<WorktreeOpRow>>,
     },
+    MergeStarted(WorktreeMergeRow),
+    MergeFinished(ActionId),
 }
 
 /// An action's `Ack`, for the actors that publish what the action changed
@@ -339,6 +341,7 @@ struct Index {
     worktrees: BTreeMap<(ProjectId, String), WorktreeRow>,
     terminals: BTreeMap<TerminalId, TerminalRow>,
     worktree_ops: BTreeMap<ActionId, WorktreeOpRow>,
+    merges: BTreeMap<ActionId, WorktreeMergeRow>,
     usage: Vec<HarnessUsage>,
     /// Why the last agent started without chasm's plugin, as published.
     plugin_problem: Option<String>,
@@ -373,6 +376,9 @@ impl Index {
     /// them, are left out.
     fn shown(&self, row: Row) -> Result<Row, Key> {
         match row {
+            Row::WorktreeMerge(m) if !self.project_shown(&m.worktree.project) => {
+                Err(Key::WorktreeMerge { id: m.id })
+            }
             Row::Project(p) if !self.project_shown(&p.id) => Err(Key::Project { id: p.id }),
             Row::Worktree(w) if !self.project_shown(&w.project) => Err(Key::Worktree {
                 project: w.project,
@@ -427,6 +433,13 @@ impl Index {
                 .filter_map(shown),
         );
         rows.extend(self.terminals.values().cloned().map(Row::Terminal));
+        rows.extend(
+            self.merges
+                .values()
+                .cloned()
+                .map(Row::WorktreeMerge)
+                .filter_map(shown),
+        );
         rows.extend(
             self.worktree_ops
                 .values()
@@ -1240,6 +1253,14 @@ impl Actor {
                     self.broadcast(notice);
                 }
                 self.push_op(folded.op);
+            }
+            GlobalMsg::MergeStarted(row) => {
+                self.index.merges.insert(row.id, row.clone());
+                self.push(vec![Op::Upsert(Box::new(Row::WorktreeMerge(row)))]);
+            }
+            GlobalMsg::MergeFinished(id) => {
+                self.index.merges.remove(&id);
+                self.push(vec![Op::Remove(Key::WorktreeMerge { id })]);
             }
             GlobalMsg::WorktreeOp { id, row } => match row {
                 Some(row) => {

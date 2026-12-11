@@ -41,17 +41,40 @@ impl Shell {
             remove: false,
         };
         let id = self.hub.update(cx, |hub, _| hub.act(action));
-        self.merging.insert(
-            id,
-            Merging {
-                worktree,
-                label: label.clone(),
-            },
-        );
+        self.merging.insert(id, Merging { worktree, label });
         let this = cx.weak_entity();
         self.hub
             .update(cx, |hub, _| hub.on_acked(id, this, Self::worktree_merged));
-        self.hint(format!("Merging {label}…"), cx);
+        cx.notify();
+    }
+
+    fn merge_bar(text: String, id: ActionId) -> Div {
+        crate::sheet::progress_bar(text, style::text2())
+            .debug_selector(move || format!("merge-progress-{id}"))
+    }
+
+    pub(super) fn merge_bars(&self, cx: &App) -> Vec<Div> {
+        let mut bars = Vec::new();
+        for m in self.model.merges.values() {
+            if self
+                .background_removals
+                .get(&m.worktree)
+                .is_some_and(|(view, _)| view.read(cx).shows_merge(m.id))
+            {
+                continue;
+            }
+            bars.push(Self::merge_bar(
+                format!("Merging {} into {}…", m.branch, m.into),
+                m.id,
+            ));
+        }
+        // A merge sent by this window is visible while chasmd admits it.
+        for (&id, m) in &self.merging {
+            if !self.model.merges.contains_key(&id) && self.in_scope(&m.worktree.project) {
+                bars.push(Self::merge_bar(format!("Merging {}…", m.label), id));
+            }
+        }
+        bars
     }
 
     /// chasmd answered the merge `id`.
@@ -59,7 +82,6 @@ impl Shell {
         let Some(merging) = self.merging.remove(&id) else {
             return;
         };
-        self.hint = None;
         match &result {
             ActResult::Done {
                 created:
@@ -262,6 +284,70 @@ mod tests {
     }
 
     #[gpui::test]
+    fn workspace_shows_local_and_external_merges_until_they_end(cx: &mut TestAppContext) {
+        use chasm_protocol::layout::WorkspaceSelection;
+        use chasm_protocol::{Op, ServerMsg, SubId, WorktreeMergeRow};
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |h, _| h.handle(&Topic::Index {}).unwrap());
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/1".into(),
+        };
+        let selection = Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(1),
+            worktree: Some(worktree.clone()),
+        });
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![selection]);
+        hub.update(cx, |h, cx| {
+            h.apply_events(index_events(handle, true, 0, rows(2, 0)), cx);
+            h.apply_events(workspace, cx);
+        });
+        let delta = |seq, op, cx: &mut VisualTestContext| {
+            let msg = ServerMsg::Delta {
+                sub: SubId(1),
+                seq,
+                ops: vec![op],
+            };
+            hub.update(cx, |h, cx| {
+                h.apply_events(vec![chasm_client::Event::Topic { handle, msg }], cx)
+            });
+            cx.run_until_parked();
+        };
+        let start = |id| {
+            Op::Upsert(Box::new(Row::WorktreeMerge(WorktreeMergeRow {
+                id,
+                worktree: worktree.clone(),
+                branch: "branch-001".into(),
+                into: "release".into(),
+            })))
+        };
+        let selector =
+            |id| -> &'static str { Box::leak(format!("merge-progress-{id}").into_boxed_str()) };
+        let external = chasm_client::new_action_id();
+        delta(1, start(external), cx);
+        assert!(cx.debug_bounds(selector(external)).is_some());
+        shell.read_with(cx, |s, _| {
+            assert!(s.merging.is_empty());
+            assert!(!s.modal_open());
+            assert_eq!(s.merge_blocked(), Some("It is being merged."));
+        });
+        delta(2, Op::Remove(Key::WorktreeMerge { id: external }), cx);
+        assert!(cx.debug_bounds(selector(external)).is_none());
+        assert_eq!(shell.read_with(cx, |s, _| s.merge_blocked()), None);
+
+        shell.update(cx, |s, cx| s.merge_worktree(cx));
+        cx.run_until_parked();
+        let local = shell.read_with(cx, |s, _| *s.merging.keys().next().unwrap());
+        assert!(cx.debug_bounds(selector(local)).is_some());
+        delta(3, start(local), cx);
+        assert_eq!(shell.read_with(cx, |s, cx| s.merge_bars(cx).len()), 1);
+        delta(4, Op::Remove(Key::WorktreeMerge { id: local }), cx);
+        ack(&hub, local, done(), cx);
+        assert!(cx.debug_bounds(selector(local)).is_none());
+    }
+
+    #[gpui::test]
     fn a_failed_background_merge_keeps_the_worktree_and_can_be_retried(cx: &mut TestAppContext) {
         let (shell, hub, merge, cx) = start_merge(cx);
         open_details(cx);
@@ -304,6 +390,25 @@ mod tests {
     #[gpui::test]
     fn a_background_merge_finishes_without_closing_another_sheet(cx: &mut TestAppContext) {
         let (shell, hub, merge, cx) = start_merge(cx);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            let row = Row::WorktreeMerge(chasm_protocol::WorktreeMergeRow {
+                id: merge,
+                worktree: WorktreeRef {
+                    project: ProjectId("p".into()),
+                    path: "/w/1".into(),
+                },
+                branch: "branch-001".into(),
+                into: "main".into(),
+            });
+            hub.apply_events(index_events(handle, false, 1, vec![row]), cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("background-removal-details").is_some());
+        assert!(
+            shell.read_with(cx, |s, cx| s.merge_bars(cx).is_empty()),
+            "the removal already shows this merge"
+        );
         shell.update(cx, |s, cx| {
             s.pending_sheet = Some(PendingSheet::RecentlyRemoved(ProjectId("p".into())));
             cx.notify();

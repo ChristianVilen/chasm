@@ -3615,6 +3615,7 @@ impl Shell {
                     .child(pane)
                     .children(self.toast_stack(window, cx)),
             )
+            .children(self.merge_bars(cx))
             .children(
                 self.background_removals
                     .values()

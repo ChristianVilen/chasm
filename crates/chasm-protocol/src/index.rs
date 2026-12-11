@@ -464,6 +464,15 @@ pub struct WorktreeRow {
     pub pr: Option<PullRequest>,
 }
 
+/// A merge running in chasmd, including the time spent in pre-merge hooks.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeMergeRow {
+    pub id: ActionId,
+    pub worktree: WorktreeRef,
+    pub branch: String,
+    pub into: String,
+}
+
 /// A worktree operation: a create, restore or removal chasmd runs as a
 /// plan of steps, keyed by the action that started it. Published while it
 /// runs, and after it fails or is interrupted until it is retried,

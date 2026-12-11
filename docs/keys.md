@@ -180,7 +180,9 @@ line does; a click on either stat there opens its scope. The panel starts on
 Uncommitted, or on Branch when nothing is uncommitted.
 
 `merge-worktree` merges the selected worktree's branch into its base and keeps
-the worktree. `merge-and-remove-worktree` opens the Remove worktree sheet.
+the worktree. While a merge runs, its worktree and target branch appear
+above the status bar, including merges started by an agent or the CLI.
+`merge-and-remove-worktree` opens the Remove worktree sheet.
 Removal deletes the merged branch by default. Press `b` to keep it. Press
 `↵` to confirm and return to the workspace while the pre-merge hooks and
 merge run. Progress appears above the status bar. After a successful merge,

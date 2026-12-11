@@ -661,6 +661,10 @@ impl RemoveWorktree {
         cx.notify();
     }
 
+    pub(crate) fn shows_merge(&self, id: ActionId) -> bool {
+        matches!(self.stage, Stage::Merging(action) if action == id)
+    }
+
     pub(crate) fn in_progress(&self) -> bool {
         matches!(self.stage, Stage::Merging(_) | Stage::Removing(_))
             || matches!(self.stage, Stage::Checking(_))
@@ -1195,36 +1199,22 @@ impl RemoveWorktree {
             _ => format!("Couldn't remove {}.", self.name),
         };
         let running = self.in_progress();
-        div()
-            .flex()
-            .items_center()
-            .gap(style::space::S8)
-            .px(style::space::S12)
-            .py(style::space::S4)
-            .bg(style::panel())
-            .border_t_1()
-            .border_color(style::border())
-            .ty(style::ty::CAPTION)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(if running {
-                        style::text2()
-                    } else {
-                        style::wait()
-                    })
-                    .child(text),
+        crate::sheet::progress_bar(
+            text,
+            if running {
+                style::text2()
+            } else {
+                style::wait()
+            },
+        )
+        .child(
+            small_action(
+                ("remove-details", 0),
+                if running { "Details" } else { "Review" },
             )
-            .child(
-                small_action(
-                    ("remove-details", 0),
-                    if running { "Details" } else { "Review" },
-                )
-                .debug_selector(|| "background-removal-details".into())
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Review))),
-            )
+            .debug_selector(|| "background-removal-details".into())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(RemoveEvent::Review))),
+        )
     }
 }
 

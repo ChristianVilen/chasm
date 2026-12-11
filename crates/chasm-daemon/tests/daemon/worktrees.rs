@@ -2372,8 +2372,17 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     let id = chasm_client::new_action_id();
     app.client.act_with_id(id, merge.clone());
     wait_for_pid("the pre_merge hook to start", &fx.dir.join("merge.pid"));
+    let active = |app: &App, index| {
+        index_rows(app, index).iter().any(|row| matches!(row,
+        Row::WorktreeMerge(m) if m.id == id && m.worktree == fx.worktree("held") && m.branch == "held" && m.into == "main"))
+    };
+    app.wait("merge start on the existing subscription", |app| {
+        active(app, index)
+    });
 
     let mut again = App::with_kind(&fx.live, ClientKind::Ctl);
+    let fresh = again.subscribe(Topic::Index {});
+    again.wait("active merge in a fresh snapshot", |app| active(app, fresh));
     again.client.act_with_id(id, merge.clone());
     let mut other = App::with_kind(&fx.live, ClientKind::Ctl);
     let busy = ActResult::Rejected {
@@ -2410,9 +2419,44 @@ fn a_merge_runs_once_and_holds_both_checkouts() {
     });
     assert_eq!(main_row.and_then(|w| w.head), Some(head));
     assert_eq!(again.ack(id), result);
+    assert!(!active(&app, index));
+    assert!(!active(&again, fresh));
     assert_eq!(other.act_as(id, merge), result);
     let merges = fx.calls().iter().filter(|c| c[0] == "echo merging").count();
     assert_eq!(merges, 1);
+}
+
+#[test]
+fn an_agent_cli_merge_is_visible_until_its_hook_fails() {
+    let fx = Fixture::with_config(30_000, &format!("{GATED_MERGE}    exit 7\n"));
+    let mut observer = App::new(&fx.live);
+    let index = observer.subscribe(Topic::Index {});
+    let (_, session) = created(&observer.act(fx.create("agent-merge", true)));
+    let wt = fx.path("agent-merge");
+    git(&wt, &["commit", "--allow-empty", "-m", "to merge"]);
+    git(&fx.root, &["branch", "release-target"]);
+    let mut cli = App::with_kind(&fx.live, ClientKind::Ctl);
+    let id = chasm_client::new_action_id();
+    cli.client.act_with_id(
+        id,
+        Action::MergeWorktree {
+            worktree: fx.worktree("agent-merge"),
+            into: Some("release-target".into()),
+            rebase: Some(true),
+            from: Some(session.expect("agent")),
+            no_verify: false,
+            remove: true,
+        },
+    );
+    wait_for_pid("agent's hook", &fx.dir.join("merge.pid"));
+    let active = |app: &App| {
+        index_rows(app, index).iter().any(|row| matches!(row,
+        Row::WorktreeMerge(m) if m.id == id && m.branch == "agent-merge" && m.into == "release-target"))
+    };
+    observer.wait("CLI merge published to the app", active);
+    fs::write(fx.dir.join("release"), "").unwrap();
+    assert_eq!(failure(cli.ack(id)).exit_code, Some(7));
+    observer.wait("failed merge removed from the app", |app| !active(app));
 }
 
 /// A rebase onto the worktree's base, as the app asks for one.

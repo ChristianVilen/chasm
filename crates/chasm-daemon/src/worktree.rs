@@ -40,10 +40,11 @@
 //! interrupted at its step, for `RetryWorktreeOp`; a removal starts again
 //! with its check against the inspection the user saw.
 //!
-//! `UnlockWorktree`, `RebaseWorktree` and `MergeWorktree` keep no row:
+//! `UnlockWorktree`, `RebaseWorktree` and `MergeWorktree` keep no stored row:
 //! [`land`] runs them, with their receipts kept as any detached action's,
 //! and while one runs it holds the checkouts it works in, a merge its
 //! base's too, so no operation, rebase, merge or unlock starts there.
+//! A merge publishes its source and target on the Index until it ends.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -2840,6 +2841,7 @@ pub(crate) fn land(
     let mut hold = Hold {
         shared,
         action: action_id,
+        merge_published: false,
     };
     hold.add(Path::new(&worktree.path))?;
     let result = match action {
@@ -2888,6 +2890,7 @@ pub(crate) fn land(
 struct Hold<'a> {
     shared: &'a Shared,
     action: ActionId,
+    merge_published: bool,
 }
 
 impl Hold<'_> {
@@ -2919,6 +2922,9 @@ impl Hold<'_> {
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
+        if self.merge_published {
+            self.shared.publish(GlobalMsg::MergeFinished(self.action));
+        }
         let mut held = (self.shared.worktree_ops.held.lock()).unwrap_or_else(|e| e.into_inner());
         held.remove(&self.action);
         drop(held);
@@ -3138,6 +3144,15 @@ fn merge(
         on_line: &mut |line| tail.push(line),
         on_spawn: &mut |_| {},
     };
+    if let (Some(branch), Some(into)) = (found.branch_name(), base) {
+        shared.publish(GlobalMsg::MergeStarted(chasm_protocol::WorktreeMergeRow {
+            id: hold.action,
+            worktree: worktree.clone(),
+            branch: branch.to_owned(),
+            into,
+        }));
+        hold.merge_published = true;
+    }
     let merged = chasm_worktree::land::merge(&catalog.project, &found, options, &mut ctx);
     refresh(shared, &catalog.project.root);
     match merged {

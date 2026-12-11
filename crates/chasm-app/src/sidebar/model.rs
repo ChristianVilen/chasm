@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::path::Path;
 
-use chasm_model::{ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
+use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
     ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
@@ -21,6 +21,7 @@ use crate::workspace::Selection;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidebarModel {
     pub projects: Vec<ProjectGroup>,
+    pub merges: BTreeMap<ActionId, chasm_protocol::WorktreeMergeRow>,
     /// Agents outside every registered project.
     pub other: Vec<AgentRow>,
     /// Shells of projects no longer registered.
@@ -329,6 +330,7 @@ impl SidebarModel {
     /// Builds the model from `Index` rows.
     pub fn build<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Self {
         let mut projects = BTreeMap::new();
+        let mut merges = BTreeMap::new();
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();
         let mut sessions: Vec<&SessionSummary> = Vec::new();
         let mut terminals: Vec<&TerminalRow> = Vec::new();
@@ -356,6 +358,9 @@ impl SidebarModel {
                     );
                 }
                 Row::Worktree(w) => worktrees.push(w),
+                Row::WorktreeMerge(m) => {
+                    merges.insert(m.id, m.clone());
+                }
                 Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
@@ -471,6 +476,7 @@ impl SidebarModel {
             .sort_by(|a, b| (a.name.to_lowercase(), &a.id).cmp(&(b.name.to_lowercase(), &b.id)));
         Self {
             projects,
+            merges,
             other,
             other_shells,
             popups,
@@ -587,6 +593,12 @@ impl SidebarModel {
                 .collect()
         };
         Self {
+            merges: self
+                .merges
+                .iter()
+                .filter(|(_, m)| listed(&m.worktree))
+                .map(|(id, m)| (*id, m.clone()))
+                .collect(),
             popups: shells(&self.popups),
             command_popups: shells(&self.command_popups),
             other_shells: self.other_shells.clone(),

@@ -557,6 +557,7 @@ fn upsert_index(rows: &mut HashMap<Key, Row>, row: Row) -> Result<(Key, Option<R
             | Row::Project(_)
             | Row::Worktree(_)
             | Row::WorktreeOp(_)
+            | Row::WorktreeMerge(_)
             | Row::Daemon(_)
     ) {
         return Err(DesyncKind::WrongShape);
@@ -645,6 +646,7 @@ fn apply_op(
                     | Key::Project { .. }
                     | Key::Worktree { .. }
                     | Key::WorktreeOp { .. }
+                    | Key::WorktreeMerge { .. }
                     | Key::Daemon {}
             ) {
                 return Err(DesyncKind::WrongShape);

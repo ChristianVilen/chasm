@@ -191,6 +191,7 @@ pub enum Row {
     Daemon(DaemonRow),
     Terminal(TerminalRow),
     WorktreeOp(Box<WorktreeOpRow>),
+    WorktreeMerge(crate::WorktreeMergeRow),
     /// A `Live` topic's single row.
     Live(Box<LiveSnapshot>),
     Item(TimelineRow),
@@ -212,6 +213,7 @@ impl Row {
             Row::Daemon(_) => Key::Daemon {},
             Row::Terminal(t) => Key::Terminal { id: t.id },
             Row::WorktreeOp(o) => Key::WorktreeOp { id: o.id },
+            Row::WorktreeMerge(m) => Key::WorktreeMerge { id: m.id },
             Row::Live(_) => Key::Live {},
             Row::Item(i) => Key::Item {
                 id: i.item.id.clone(),
@@ -233,6 +235,7 @@ pub enum Key {
     Daemon {},
     Terminal { id: TerminalId },
     WorktreeOp { id: ActionId },
+    WorktreeMerge { id: ActionId },
     Live {},
     Item { id: ItemId },
     WorktreeLayout { worktree: WorktreeRef },
