@@ -688,6 +688,64 @@ fn a_context_split_late_for_its_turn_or_before_a_compaction_is_dropped() {
 }
 
 #[test]
+fn streaming_tool_call_has_its_name_and_input_so_far() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool(RunSeq(1), "toolu_1");
+    let first = f.ev(started(
+        &tool,
+        ItemKind::ToolCall {
+            tool: ToolKind::Bash,
+            name: "Bash".to_owned(),
+        },
+        main(),
+        None,
+    ));
+    let [ItemChange::Upsert { item, .. }] = first.as_slice() else {
+        panic!("{first:?}");
+    };
+    let ItemBody::ToolCall { name, input, .. } = &item.body else {
+        panic!("{item:?}");
+    };
+    assert_eq!((name.as_str(), input), ("Bash", &serde_json::Value::Null));
+    let mut input_after = |partial_json: &str| {
+        let changes = f.ev(CanonicalEvent::ItemDelta {
+            id: tool.clone(),
+            delta: Delta::ToolInput {
+                partial_json: partial_json.into(),
+            },
+        });
+        match changes.as_slice() {
+            [] => None,
+            [ItemChange::Upsert { item, .. }] => match &item.body {
+                ItemBody::ToolCall { input, .. } => {
+                    assert_eq!(item.status, ItemStatus::Streaming);
+                    Some(input.clone())
+                }
+                body => panic!("{body:?}"),
+            },
+            changes => panic!("{changes:?}"),
+        }
+    };
+    assert_eq!(input_after(r#"{"comm"#), Some(serde_json::json!({})));
+    assert_eq!(input_after(r#"and": "#), None);
+    assert_eq!(
+        input_after(r#""cat <<EOF\nab"#),
+        Some(serde_json::json!({"command": "cat <<EOF\nab"}))
+    );
+    assert_eq!(
+        input_after(r#"c\nEOF", "desc"#),
+        Some(serde_json::json!({"command": "cat <<EOF\nabc\nEOF"}))
+    );
+    let done = f.ev(completed(&tool, main(), None, bash("ls")));
+    let [ItemChange::Upsert { item, .. }] = done.as_slice() else {
+        panic!("{done:?}");
+    };
+    assert_eq!(item.body, bash("ls"));
+}
+
+#[test]
 fn tool_call_is_upserted_by_its_result() {
     let mut f = Fold::new();
     f.ev(run_started(1));
@@ -697,6 +755,7 @@ fn tool_call_is_upserted_by_its_result() {
         &tool,
         ItemKind::ToolCall {
             tool: ToolKind::Bash,
+            name: "Bash".to_owned(),
         },
         main(),
         None,

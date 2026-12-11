@@ -290,7 +290,8 @@ pub enum TodoOp {
 pub enum Delta {
     /// Extends the text of an assistant text or reasoning item.
     Text { text: String },
-    /// Extends a tool call's input JSON, not yet parseable.
+    /// Extends a tool call's input JSON, which the reducer reads as far
+    /// as it goes.
     ToolInput { partial_json: String },
 }
 

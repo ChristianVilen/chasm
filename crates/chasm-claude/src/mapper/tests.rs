@@ -895,6 +895,74 @@ fn a_result_before_its_calls_final_frame_is_kept() {
         CanonicalEvent::ItemResult { id, .. } if *id == ItemId::tool(RunSeq(1), "toolu_1"))));
 }
 
+/// A call whose input takes a while to stream, such as a long heredoc
+/// command, is named from its block's start and fills in as it streams.
+#[test]
+fn a_streaming_call_shows_its_name_and_input_so_far() {
+    use chasm_model::reducer::{Evidence, ItemChange, State};
+
+    let stream = |event: Value| {
+        json!({"type": "stream_event", "parent_tool_use_id": null,
+        "event": event})
+    };
+    let delta = |partial: &str| {
+        stream(json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "input_json_delta", "partial_json": partial}}))
+    };
+    let command = "cat <<'EOF' > a.txt\nhello\nEOF";
+    let frames = [
+        init("claude-haiku-5-5"),
+        prompt("u1", "go"),
+        stream(json!({"type": "message_start", "message": {"id": "m1"}})),
+        stream(json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}})),
+        delta(""),
+        delta(r#"{"command": "cat <<'EOF' > a"#),
+        delta(r#".txt\nhel"#),
+        delta(r#"lo\nEOF", "descr"#),
+        delta(r#"iption": "Write a file"}"#),
+        json!({"type": "assistant", "uuid": "a1", "parent_tool_use_id": null,
+            "message": {"id": "m1", "content": [{"type": "tool_use", "id": "toolu_1",
+                "name": "Bash", "input": {"command": command, "description": "Write a file"}}]}}),
+    ];
+    let mut state = State::default();
+    let mut cards = Vec::new();
+    for (i, event) in decode(&frames).into_iter().enumerate() {
+        let ev = Evidence {
+            pos: SpoolPos {
+                run: RunSeq(1),
+                file: SpoolFile::Out,
+                offset: i as u64,
+                len: 1,
+            },
+            at_ms: i as i64,
+        };
+        for change in state.apply(&ev, event) {
+            if let ItemChange::Upsert { item, .. } = change
+                && let ItemBody::ToolCall { name, input, .. } = item.body
+            {
+                cards.push((item.status, name, input));
+            }
+        }
+    }
+    let streaming = |input: Value| (ItemStatus::Streaming, "Bash".to_owned(), input);
+    assert_eq!(
+        cards,
+        [
+            streaming(Value::Null),
+            streaming(json!({"command": "cat <<'EOF' > a"})),
+            streaming(json!({"command": "cat <<'EOF' > a.txt\nhel"})),
+            streaming(json!({"command": command})),
+            streaming(json!({"command": command, "description": "Write a file"})),
+            (
+                ItemStatus::Complete,
+                "Bash".to_owned(),
+                json!({"command": command, "description": "Write a file"})
+            ),
+        ]
+    );
+}
+
 #[test]
 fn an_aborted_message_is_interrupted_and_echoes_are_shown_once() {
     let events = decode(&[

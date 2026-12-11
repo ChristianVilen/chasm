@@ -70,6 +70,7 @@ use crate::live::{
     LiveState, OpenRequest, PlanUsage, RateLimitEpisode, RateLimitInfo, RunState, TaskState,
     TaskStatus, TurnEnd, TurnState, WorkClock,
 };
+use crate::partial_json::partial_object;
 use crate::spool::{SpoolFile, SpoolPos};
 
 mod todos;
@@ -140,6 +141,9 @@ pub struct State {
 struct OpenItem {
     seq: ItemSeq,
     item: Item,
+    /// A streaming call's input JSON so far.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    partial_input: String,
 }
 
 impl OpenItem {
@@ -317,16 +321,30 @@ impl State {
                 self.open_item(item, &mut out);
             }
             CanonicalEvent::ItemDelta { id, delta } => {
-                let Delta::Text { text } = delta else {
-                    // Tool input arrives whole with its completion.
-                    return out;
-                };
                 let Some(open) = self.open.iter_mut().find(|o| o.item.id == id) else {
                     return out;
                 };
                 if !open.is_streaming() {
                     return out;
                 }
+                let text = match delta {
+                    Delta::Text { text } => text,
+                    Delta::ToolInput { partial_json } => {
+                        // The call's card fills in as its input streams;
+                        // its completion carries the whole input.
+                        let ItemBody::ToolCall { input, .. } = &mut open.item.body else {
+                            return out;
+                        };
+                        open.partial_input.push_str(&partial_json);
+                        if let Some(partial) = partial_object(&open.partial_input)
+                            && partial != *input
+                        {
+                            *input = partial;
+                            out.push(open.upsert());
+                        }
+                        return out;
+                    }
+                };
                 if let ItemBody::AssistantText { text: buf, .. }
                 | ItemBody::Reasoning { text: buf } = &mut open.item.body
                 {
@@ -635,6 +653,7 @@ impl State {
         let open = OpenItem {
             seq: self.next_seq(),
             item,
+            partial_input: String::new(),
         };
         out.push(open.upsert());
         self.open.push(open);
@@ -935,6 +954,7 @@ impl State {
                 item.at_ms = open.item.at_ms;
                 carry_attachments(&open.item.body, &mut item.body);
                 open.item = item;
+                open.partial_input = String::new();
                 let background = task_runs(&self.live, &self.open[ix].item);
                 let open = &mut self.open[ix];
                 if !awaiting_result(&open.item) && !background {
@@ -1235,9 +1255,9 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
         ItemKind::Reasoning {} => ItemBody::Reasoning {
             text: String::new(),
         },
-        ItemKind::ToolCall { tool } => ItemBody::ToolCall {
+        ItemKind::ToolCall { tool, name } => ItemBody::ToolCall {
             tool,
-            name: String::new(),
+            name,
             input: serde_json::Value::Null,
             result: None,
             ended_ms: None,

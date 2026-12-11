@@ -97,7 +97,13 @@ pub enum ItemKind {
     UserMessage {},
     AssistantText {},
     Reasoning {},
-    ToolCall { tool: ToolKind },
+    ToolCall {
+        tool: ToolKind,
+        /// The provider's tool name, which a call's card shows while its
+        /// input streams in.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        name: String,
+    },
     Subagent {},
     TodoList {},
     Plan {},
@@ -207,7 +213,10 @@ impl ItemBody {
             ItemBody::UserMessage { .. } => ItemKind::UserMessage {},
             ItemBody::AssistantText { .. } => ItemKind::AssistantText {},
             ItemBody::Reasoning { .. } => ItemKind::Reasoning {},
-            ItemBody::ToolCall { tool, .. } => ItemKind::ToolCall { tool: *tool },
+            ItemBody::ToolCall { tool, name, .. } => ItemKind::ToolCall {
+                tool: *tool,
+                name: name.clone(),
+            },
             ItemBody::Subagent { .. } => ItemKind::Subagent {},
             ItemBody::TodoList { .. } => ItemKind::TodoList {},
             ItemBody::Plan { .. } => ItemKind::Plan {},

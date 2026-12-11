@@ -6,7 +6,7 @@
 {"at":"out:5822","event":{"Mode":{"mode":"default"}}}
 {"at":"out:8066","event":{"ItemCompleted":{"item":{"at_ms":8066,"body":{"UserMessage":{"text":"Use the Bash tool to run exactly: sleep 30; echo done. Do not run it in the background. Then say done."}},"id":"user:3bfa07a0-d657-49a9-b67f-8b3567130a68","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:8402","event":{"Context":{"tokens":20350}}}
-{"at":"out:9346","event":{"ItemStarted":{"id":"tool:1:toolu_017sKqtSQTUCoVRq2bnJdDmS","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:9346","event":{"ItemStarted":{"id":"tool:1:toolu_017sKqtSQTUCoVRq2bnJdDmS","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:10016","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep 30;"}},"id":"tool:1:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
 {"at":"out:10340","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" echo done"}},"id":"tool:1:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}
 {"at":"out:10649","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"description\": \"S"}},"id":"tool:1:toolu_017sKqtSQTUCoVRq2bnJdDmS"}}}

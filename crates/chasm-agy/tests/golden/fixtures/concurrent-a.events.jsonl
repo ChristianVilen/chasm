@@ -14,7 +14,7 @@
 {"at":"out:11793","event":{"ItemDelta":{"delta":{"Text":{"text":"Execution of the long-running task requires backgrounding due to time limits. Configuring the process to detach and notify upon completion prevents execution timeouts.\n\n"}},"id":"reasoning:1:out:11793"}}}
 {"at":"out:12155","event":{"Context":{"tokens":10112,"window":1048576}}}
 {"at":"out:12331","event":{"ItemCompleted":{"item":{"at_ms":11793,"body":{"Reasoning":{"text":"Execution of the long-running task requires backgrounding due to time limits. Configuring the process to detach and notify upon completion prevents execution timeouts.\n\n"}},"id":"reasoning:1:out:11793","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:12331","event":{"ItemStarted":{"id":"tool:1:call_4301670857001706508","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:12331","event":{"ItemStarted":{"id":"tool:1:call_4301670857001706508","kind":{"ToolCall":{"name":"run_command","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:12331","event":{"ItemCompleted":{"item":{"at_ms":12331,"body":{"ToolCall":{"input":{"NotificationTimeoutSeconds":60,"WaitMsBeforeAsync":10000,"command":"sleep 20 && echo a-done","toolSummary":"Sleep and echo command"},"name":"run_command","tool":"Bash"}},"id":"tool:1:call_4301670857001706508","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:12907","event":{"ItemStarted":{"id":"reasoning:1:out:12907","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:12907","event":{"ItemDelta":{"delta":{"Text":{"text":"Asynchronous execution initiated successfully via the background worker. Pausing further actions to await the automated completion notification rather than polling.\n\n"}},"id":"reasoning:1:out:12907"}}}

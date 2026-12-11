@@ -19,7 +19,7 @@
 {"at":"in:8","event":{"ItemCompleted":{"item":{"at_ms":6019,"body":{"UserMessage":{"text":"Use the bash tool to run `echo chasm-guarded` once. If it is refused, reply with only the word REFUSED."}},"id":"user:1-chasm-p3","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:12207","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":12288,"context_window":272000,"cost_usd":0.0246992,"input_tokens":2338,"output_tokens":27}}}}
 {"at":"out:12207","event":{"Context":{"tokens":14653,"window":272000}}}
-{"at":"out:13007","event":{"ItemStarted":{"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:13007","event":{"ItemStarted":{"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","kind":{"ToolCall":{"name":"bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:13007","event":{"ItemCompleted":{"item":{"at_ms":13007,"body":{"ToolCall":{"input":{"command":"echo chasm-guarded","timeout":null},"name":"bash","tool":"Bash"}},"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:13218","event":{"RequestOpened":{"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Yes"},{"label":"No"}],"question":"Run this command?\n\necho chasm-guarded"}]}}}}}
 {"at":"in:9","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1}}}}

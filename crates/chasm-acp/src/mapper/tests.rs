@@ -384,7 +384,8 @@ fn tool_calls_are_items_revised_by_updates_and_ended_by_their_result() {
         &ev[0],
         CanonicalEvent::ItemStarted {
             kind: ItemKind::ToolCall {
-                tool: ToolKind::Bash
+                tool: ToolKind::Bash,
+                ..
             },
             ..
         }

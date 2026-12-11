@@ -8,7 +8,7 @@
 {"at":"out:8470","event":{"Context":{"tokens":20386}}}
 {"at":"out:9415","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNbf36G5JG92zhwf5Tg:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:12567","event":{"ItemCompleted":{"item":{"at_ms":9415,"body":{"Reasoning":{"text":""}},"id":"msg:1:msg_011ChhNbf36G5JG92zhwf5Tg:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:15121","event":{"ItemStarted":{"id":"tool:1:toolu_01Gbig9uCfzAFXtpMAEPGe93","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:15121","event":{"ItemStarted":{"id":"tool:1:toolu_01Gbig9uCfzAFXtpMAEPGe93","kind":{"ToolCall":{"name":"ToolSearch","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:15797","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"query\": \"select:T"}},"id":"tool:1:toolu_01Gbig9uCfzAFXtpMAEPGe93"}}}
 {"at":"out:16118","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"odoWrite,Ta"}},"id":"tool:1:toolu_01Gbig9uCfzAFXtpMAEPGe93"}}}
 {"at":"out:16428","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"skCreate,"}},"id":"tool:1:toolu_01Gbig9uCfzAFXtpMAEPGe93"}}}
@@ -21,14 +21,14 @@
 {"at":"out:21302","event":{"Context":{"tokens":23092}}}
 {"at":"out:22111","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNbnJeMkMds3rYarHnA:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:24967","event":{"ItemCompleted":{"item":{"at_ms":22111,"body":{"Reasoning":{"text":""}},"id":"msg:1:msg_011ChhNbnJeMkMds3rYarHnA:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:27104","event":{"ItemStarted":{"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:27104","event":{"ItemStarted":{"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq","kind":{"ToolCall":{"name":"TaskCreate","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:27780","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"subject\": \"write tests"}},"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq"}}}
 {"at":"out:28106","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"description\": \"Write"}},"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq"}}}
 {"at":"out:28433","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" tests"}},"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq"}}}
 {"at":"out:28738","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"activeForm\": \"Writing tests"}},"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq"}}}
 {"at":"out:29072","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\"}"}},"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq"}}}
 {"at":"out:29374","event":{"ItemCompleted":{"item":{"at_ms":27104,"body":{"ToolCall":{"input":{"activeForm":"Writing tests","description":"Write tests","subject":"write tests"},"name":"TaskCreate","tool":"Other"}},"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:30715","event":{"ItemStarted":{"id":"tool:1:toolu_01LvYmZomo3TsV5KiX6Z2qas","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:30715","event":{"ItemStarted":{"id":"tool:1:toolu_01LvYmZomo3TsV5KiX6Z2qas","kind":{"ToolCall":{"name":"TaskCreate","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:31391","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"subject\": \"ship it"}},"id":"tool:1:toolu_01LvYmZomo3TsV5KiX6Z2qas"}}}
 {"at":"out:31713","event":{"Todos":{"op":{"Create":{"id":"1","todo":{"active_form":"Writing tests","content":"write tests","status":"Pending"}}}}}}
 {"at":"out:31713","event":{"ItemResult":{"id":"tool:1:toolu_01EYdQorB1dpc6wqPBFSeTMq","result":{"outcome":"Success","preview":"Task #1 created successfully: write tests"}}}}
@@ -38,7 +38,7 @@
 {"at":"out:34165","event":{"Todos":{"op":{"Create":{"id":"2","todo":{"content":"ship it","status":"Pending"}}}}}}
 {"at":"out:34165","event":{"ItemResult":{"id":"tool:1:toolu_01LvYmZomo3TsV5KiX6Z2qas","result":{"outcome":"Success","preview":"Task #2 created successfully: ship it"}}}}
 {"at":"out:35899","event":{"Context":{"tokens":23440}}}
-{"at":"out:36707","event":{"ItemStarted":{"id":"tool:1:toolu_01JMZwrpshJ7eRfzKzUTgTMg","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:36707","event":{"ItemStarted":{"id":"tool:1:toolu_01JMZwrpshJ7eRfzKzUTgTMg","kind":{"ToolCall":{"name":"TaskUpdate","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:37383","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"taskId\": \"1"}},"id":"tool:1:toolu_01JMZwrpshJ7eRfzKzUTgTMg"}}}
 {"at":"out:37698","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"status\": \"in_"}},"id":"tool:1:toolu_01JMZwrpshJ7eRfzKzUTgTMg"}}}
 {"at":"out:38018","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"progress"}},"id":"tool:1:toolu_01JMZwrpshJ7eRfzKzUTgTMg"}}}

@@ -13,7 +13,7 @@
 {"at":"out:2004","event":{"Todos":{"op":{"Create":{"id":"2","todo":{"active_form":"Shipping it","content":"ship it","status":"Pending"}}}}}}
 {"at":"out:2004","event":{"ItemResult":{"id":"tool:1:toolu_t2","result":{"outcome":"Success","preview":"Task #2 created successfully: ship it"}}}}
 {"at":"out:2362","event":{"Context":{"tokens":24803}}}
-{"at":"out:2755","event":{"ItemStarted":{"id":"tool:1:toolu_t3","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:2755","event":{"ItemStarted":{"id":"tool:1:toolu_t3","kind":{"ToolCall":{"name":"TaskUpdate","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:3035","event":{"ItemResult":{"id":"tool:1:toolu_t3","result":{"outcome":"Success","preview":"Updated task #1 status"}}}}
 {"at":"out:3424","event":{"Todos":{"op":{"Update":{"id":"1","status":"InProgress"}}}}}
 {"at":"out:3424","event":{"ItemCompleted":{"item":{"at_ms":2755,"body":{"ToolCall":{"input":{"status":"in_progress","taskId":"1"},"name":"TaskUpdate","tool":"Other"}},"id":"tool:1:toolu_t3","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}

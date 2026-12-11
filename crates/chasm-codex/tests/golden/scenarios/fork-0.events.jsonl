@@ -12,7 +12,7 @@
 {"at":"out:5033","event":{"ItemStarted":{"id":"msg:1:msg_c1:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:5033","event":{"ItemDelta":{"delta":{"Text":{"text":"Checking the theme."}},"id":"msg:1:msg_c1:0"}}}
 {"at":"out:5265","event":{"ItemCompleted":{"item":{"at_ms":5033,"body":{"AssistantText":{"text":"Checking the theme."}},"id":"msg:1:msg_c1:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:5265","event":{"ItemStarted":{"id":"tool:1:call_1","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:5265","event":{"ItemStarted":{"id":"tool:1:call_1","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:5265","event":{"ItemCompleted":{"item":{"at_ms":5265,"body":{"ToolCall":{"input":{"command":"cat theme.css","cwd":"/w"},"name":"Bash","tool":"Bash"}},"id":"tool:1:call_1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:5528","event":{"ItemResult":{"id":"tool:1:call_1","result":{"exit_code":0,"outcome":"Success","preview":"border: teal;\n"}}}}
 {"at":"out:6055","event":{"ItemStarted":{"id":"msg:1:msg_c2:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}

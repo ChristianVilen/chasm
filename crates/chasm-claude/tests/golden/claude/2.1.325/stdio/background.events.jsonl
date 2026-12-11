@@ -6,7 +6,7 @@
 {"at":"out:5822","event":{"Mode":{"mode":"default"}}}
 {"at":"out:8066","event":{"ItemCompleted":{"item":{"at_ms":8066,"body":{"UserMessage":{"text":"Use the Bash tool with run_in_background set to true to run exactly: sleep 4; echo finished. Then reply with only the word started."}},"id":"user:2fb56186-6331-4a35-9c98-601700a41fc9","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:8431","event":{"Context":{"tokens":20356}}}
-{"at":"out:9376","event":{"ItemStarted":{"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:9376","event":{"ItemStarted":{"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:10046","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep 4;"}},"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH"}}}
 {"at":"out:10369","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" echo finished"}},"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH"}}}
 {"at":"out:10682","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"run_in_background\": true"}},"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH"}}}
@@ -40,7 +40,7 @@
 {"at":"out:33388","event":{"TurnStarted":{"cause":{"Prompt":{"message":"e567e4c9-49ec-46ee-9d2f-1adf4cba1346"}},"turn":{"n":3,"run":1}}}}
 {"at":"out:35831","event":{"ItemCompleted":{"item":{"at_ms":35831,"body":{"UserMessage":{"text":"Use the Bash tool with run_in_background set to true to run exactly: sleep 300. Then reply with only the word started."}},"id":"user:e567e4c9-49ec-46ee-9d2f-1adf4cba1346","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:36183","event":{"Context":{"tokens":21165}}}
-{"at":"out:37126","event":{"ItemStarted":{"id":"tool:1:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:37126","event":{"ItemStarted":{"id":"tool:1:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:37796","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep 300"}},"id":"tool:1:toolu_01Mv83Hba2zGa3E6Rw7MKzhv"}}}
 {"at":"out:38120","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"run_in_background\": true"}},"id":"tool:1:toolu_01Mv83Hba2zGa3E6Rw7MKzhv"}}}
 {"at":"out:38450","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":", \"description\": \"Sle"}},"id":"tool:1:toolu_01Mv83Hba2zGa3E6Rw7MKzhv"}}}

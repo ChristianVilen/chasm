@@ -24,7 +24,7 @@
 {"at":"out:11633","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:1:msg_069a2b65a3b7757e016b160018e8a087d2a1a3cde59563a18d:0"}}}
 {"at":"out:11886","event":{"ItemDelta":{"delta":{"Text":{"text":"`.\n"}},"id":"msg:1:msg_069a2b65a3b7757e016b160018e8a087d2a1a3cde59563a18d:0"}}}
 {"at":"out:13550","event":{"ItemCompleted":{"item":{"at_ms":8835,"body":{"AssistantText":{"text":"I’ll create `c.txt` with the line `hi`.\n"}},"id":"msg:1:msg_069a2b65a3b7757e016b160018e8a087d2a1a3cde59563a18d:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:13550","event":{"ItemStarted":{"id":"tool:1:exec-20b92125-83a4-422f-a41d-0095d381d3d6","kind":{"ToolCall":{"tool":"Write"}},"scope":{"Main":{}}}}}
+{"at":"out:13550","event":{"ItemStarted":{"id":"tool:1:exec-20b92125-83a4-422f-a41d-0095d381d3d6","kind":{"ToolCall":{"name":"Write","tool":"Write"}},"scope":{"Main":{}}}}}
 {"at":"out:13550","event":{"ItemCompleted":{"item":{"at_ms":13550,"body":{"ToolCall":{"input":{"content":"hi\n","file_path":"/w/c.txt"},"name":"Write","tool":"Write"}},"id":"tool:1:exec-20b92125-83a4-422f-a41d-0095d381d3d6","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:14145","event":{"RequestOpened":{"id":{"provider":"0","run":1},"req":{"Approval":{"always":{"Option":{"label":"Allow for this session","option_id":"acceptForSession"}},"input":{"content":"hi\n","file_path":"/w/c.txt"},"item":"tool:1:exec-20b92125-83a4-422f-a41d-0095d381d3d6","tool":"Write"}}}}}
 {"at":"in:8","event":{"RequestResolved":{"how":{"Approved":{}},"id":{"provider":"0","run":1}}}}

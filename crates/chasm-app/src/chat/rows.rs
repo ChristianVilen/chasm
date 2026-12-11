@@ -2036,6 +2036,8 @@ impl ChatView {
         }
         let dirs = self.dirs();
         let state = tool_state(item.status, result.as_ref());
+        // Its input still streams in, so it hasn't started running.
+        let pending = state == ToolState::Running && item.status == ItemStatus::Streaming;
         let still = !opens(*tool, state, result.as_ref());
         let open = self.model.is_open(key) && !still;
         // Opened under its own run's row, a command's header leaves its
@@ -2062,6 +2064,7 @@ impl ChatView {
             None => what,
         };
         let annotation = match state {
+            ToolState::Running if pending => text("Preparing".to_owned(), style::faint()),
             ToolState::Running => ticking(
                 ElementId::Name(format!("tool-time-{}", item.id).into()),
                 item.at_ms,
@@ -2196,7 +2199,7 @@ impl ChatView {
             .child(header);
         if open {
             let live = live_tail.as_deref().filter(|_| state == ToolState::Running);
-            card = card.children(self.tool_details(key, name, &edit, state, live, ix, cx));
+            card = card.children(self.tool_details(key, name, &edit, state, pending, live, ix, cx));
         } else if state == ToolState::Running
             && let Some(tail) = live_tail.as_deref().map(|t| last_printed(t, 2))
             && !tail.is_empty()
@@ -3058,17 +3061,15 @@ pub(crate) fn tool_arg(tool: ToolKind, input: &serde_json::Value, dirs: &[String
             .or_else(|| tool_search(input))
             .or_else(|| main_arg(input)),
     };
-    let arg = arg.unwrap_or_else(|| match input {
-        // A call whose input hasn't streamed in yet is null or `{}`.
-        serde_json::Value::Null => String::new(),
-        serde_json::Value::Object(map) if map.is_empty() => String::new(),
-        _ => {
-            let json = input.to_string();
-            if json.len() > 200 {
-                format!("{}…", &json[..json.floor_char_boundary(200)])
-            } else {
-                json
-            }
+    let arg = arg.unwrap_or_else(|| {
+        if no_input(input) {
+            return String::new();
+        }
+        let json = input.to_string();
+        if json.len() > 200 {
+            format!("{}…", &json[..json.floor_char_boundary(200)])
+        } else {
+            json
         }
     });
     // Only the first line fits the header.
@@ -3240,6 +3241,7 @@ impl ChatView {
         name: &str,
         edit: &Edit,
         state: ToolState,
+        pending: bool,
         live: Option<&str>,
         ix: usize,
         cx: &mut Context<Self>,
@@ -3303,7 +3305,7 @@ impl ChatView {
                 }
                 _ => None,
             },
-            _ if !input_well_shown(tool, name) => None,
+            _ if !input_well_shown(tool, name) || no_input(input) => None,
             _ => match tool_questions(input) {
                 Some(questions) => {
                     let list = questions_list(&questions, &self.select_at(ix, next));
@@ -3414,6 +3416,8 @@ impl ChatView {
                 "No result: the run ended or was stopped first. The tool may have finished outside Chasm's view.",
                 style::wait(),
             )),
+            // A call yet to run has no output to wait for.
+            ToolState::Running if pending => {}
             ToolState::Running => out.push(note("No output yet.", style::faint())),
             ToolState::Done | ToolState::Failed => {
                 out.push(note("No output.", style::faint()))
@@ -3729,6 +3733,16 @@ fn input_well_shown(tool: ToolKind, name: &str) -> bool {
     );
     // A tool search's header says what it looked for.
     !told && name != TOOL_SEARCH
+}
+
+/// Whether a call has no input to show: none has streamed in yet, or it
+/// takes none.
+fn no_input(input: &serde_json::Value) -> bool {
+    match input {
+        serde_json::Value::Null => true,
+        serde_json::Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
 }
 
 /// An MCP call's or another unknown tool's input as its card lists it:
@@ -5010,7 +5024,7 @@ mod tests {
     }
 
     /// A call whose input hasn't streamed in (null, `{}`, or missing its
-    /// field) never prints "null" in its header.
+    /// field) never prints "null" on its card.
     #[test]
     fn a_call_without_its_input_has_a_blank_summary() {
         for tool in [
@@ -5024,6 +5038,10 @@ mod tests {
         }
         let command = serde_json::json!({"command": "ls"});
         assert_eq!(tool_arg(ToolKind::Bash, &command, &[]), "ls");
+        // Nor in its body: such a call has no input well.
+        assert!(no_input(&serde_json::Value::Null));
+        assert!(no_input(&serde_json::json!({})));
+        assert!(!no_input(&command));
     }
 
     fn call(tool: ToolKind, name: &str, arg: &str) -> TimelineRow {

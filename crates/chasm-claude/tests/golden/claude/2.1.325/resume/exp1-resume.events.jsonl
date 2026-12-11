@@ -22,7 +22,7 @@
 {"at":"out:12242","event":{"ItemDelta":{"delta":{"Text":{"text":"ry it now"}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1"}}}
 {"at":"out:12536","event":{"ItemDelta":{"delta":{"Text":{"text":"."}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1"}}}
 {"at":"out:12822","event":{"ItemCompleted":{"item":{"at_ms":8681,"body":{"AssistantText":{"resume_at":"0c309d07-66dd-4aea-ac3a-0d053746b07b","text":"The session ended before the `sleep 60 && echo done` call returned, so I don't know whether it ran. It's harmless to run again, so I'll retry it now."}},"id":"msg:1:msg_011Chgz5eibwgubDuze8tmWQ:1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:14003","event":{"ItemStarted":{"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:14003","event":{"ItemStarted":{"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:14673","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep"}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd"}}}
 {"at":"out:14993","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" 60 && echo done"}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd"}}}
 {"at":"out:15308","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"description\": \"Sleep "}},"id":"tool:1:toolu_017GYQmQd99jBwrJRhpFUibd"}}}

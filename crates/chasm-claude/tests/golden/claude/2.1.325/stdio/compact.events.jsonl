@@ -8,7 +8,7 @@
 {"at":"out:8421","event":{"Context":{"tokens":20362}}}
 {"at":"out:9364","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNL1EpetckFqummuyLr:0","kind":{"Reasoning":{}},"scope":{"Main":{}}}}}
 {"at":"out:12528","event":{"ItemCompleted":{"item":{"at_ms":9364,"body":{"Reasoning":{"text":""}},"id":"msg:1:msg_011ChhNL1EpetckFqummuyLr:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:15092","event":{"ItemStarted":{"id":"tool:1:toolu_01Jrm3b538vyB2k2tHfC1imj","kind":{"ToolCall":{"tool":"Other"}},"scope":{"Main":{}}}}}
+{"at":"out:15092","event":{"ItemStarted":{"id":"tool:1:toolu_01Jrm3b538vyB2k2tHfC1imj","kind":{"ToolCall":{"name":"ToolSearch","tool":"Other"}},"scope":{"Main":{}}}}}
 {"at":"out:15768","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"query\": \"select:TodoWrite"}},"id":"tool:1:toolu_01Jrm3b538vyB2k2tHfC1imj"}}}
 {"at":"out:16097","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"max_results\": 1"}},"id":"tool:1:toolu_01Jrm3b538vyB2k2tHfC1imj"}}}
 {"at":"out:16418","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"}"}},"id":"tool:1:toolu_01Jrm3b538vyB2k2tHfC1imj"}}}

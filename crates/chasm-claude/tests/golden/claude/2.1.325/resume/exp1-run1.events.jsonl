@@ -5,7 +5,7 @@
 {"at":"out:1890","event":{"TurnStarted":{"cause":{"Prompt":{"message":"5457998f-9585-46a2-b84f-69c959d37b3f"}},"turn":{"n":1,"run":1}}}}
 {"at":"out:1890","event":{"ItemCompleted":{"item":{"at_ms":1890,"body":{"UserMessage":{"text":"Run the Bash command `sleep 60 && echo done` and report its output."}},"id":"user:5457998f-9585-46a2-b84f-69c959d37b3f","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:2191","event":{"Context":{"tokens":17616}}}
-{"at":"out:3000","event":{"ItemStarted":{"id":"tool:1:toolu_01FE9GogRBEUWBvXmrXQnsKW","kind":{"ToolCall":{"tool":"Bash"}},"scope":{"Main":{}}}}}
+{"at":"out:3000","event":{"ItemStarted":{"id":"tool:1:toolu_01FE9GogRBEUWBvXmrXQnsKW","kind":{"ToolCall":{"name":"Bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:3670","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"{\"command\": \"sleep 60"}},"id":"tool:1:toolu_01FE9GogRBEUWBvXmrXQnsKW"}}}
 {"at":"out:3993","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":" && echo done"}},"id":"tool:1:toolu_01FE9GogRBEUWBvXmrXQnsKW"}}}
 {"at":"out:4305","event":{"ItemDelta":{"delta":{"ToolInput":{"partial_json":"\", \"description\": \"S"}},"id":"tool:1:toolu_01FE9GogRBEUWBvXmrXQnsKW"}}}

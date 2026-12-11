@@ -47,6 +47,7 @@ pub fn kind(name: &str) -> ItemKind {
         "ExitPlanMode" => ItemKind::Plan {},
         _ => ItemKind::ToolCall {
             tool: tool_kind(name),
+            name: name.to_owned(),
         },
     }
 }
@@ -373,7 +374,8 @@ mod tests {
         assert_eq!(
             kind("mcp__github__search"),
             ItemKind::ToolCall {
-                tool: ToolKind::Mcp
+                tool: ToolKind::Mcp,
+                name: "mcp__github__search".to_owned(),
             }
         );
     }

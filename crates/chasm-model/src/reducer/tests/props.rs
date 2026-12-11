@@ -218,6 +218,7 @@ impl Interp {
                     1 => ItemKind::Reasoning {},
                     2 => ItemKind::ToolCall {
                         tool: ToolKind::Bash,
+                        name: "Bash".to_owned(),
                     },
                     _ => ItemKind::Subagent {},
                 };
