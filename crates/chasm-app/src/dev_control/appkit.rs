@@ -1,13 +1,14 @@
 //! The AppKit side of dev control: what orders, floats, places and
 //! redraws the window goes through its NSWindow and GPUI's NSView.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use gpui::{AnyWindowHandle, AsyncApp, Window};
+use objc2::Message as _;
 use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
-use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+use crate::macos::ns_view;
 
 /// Whether `window` is ordered in (shown, if perhaps covered), rather
 /// than hidden.
@@ -22,12 +23,7 @@ pub(super) fn ordered_in(window: &Window) -> Result<bool> {
 /// GPUI's view then runs a frame as a display link's tick would, its
 /// next-frame callbacks included.
 pub(super) fn request_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
-    let view = window.update(cx, |_, window, _| -> Result<Retained<AnyObject>> {
-        let view = ns_view(window)?;
-        // SAFETY: a live view; retained, it outlives the window's closing
-        // during the frame.
-        unsafe { Retained::retain(view as *const AnyObject as *mut AnyObject) }.context("no view")
-    })??;
+    let view = window.update(cx, |_, window, _| ns_view(window).map(|view| view.retain()))??;
     // SAFETY: on the main thread and outside any update of the window, as
     // AppKit calls it.
     unsafe {
@@ -166,16 +162,6 @@ pub(super) fn to_corner(window: &Window) -> Result<()> {
         let _: () = msg_send![ns_window, setFrameOrigin: origin];
     }
     Ok(())
-}
-
-/// GPUI's NSView of `window`.
-fn ns_view(window: &Window) -> Result<&AnyObject> {
-    let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e}"))?;
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        bail!("not an AppKit window");
-    };
-    // SAFETY: GPUI's view, alive as long as `window`, on the main thread.
-    Ok(unsafe { handle.ns_view.cast::<AnyObject>().as_ref() })
 }
 
 /// The NSWindow holding `window`'s view.

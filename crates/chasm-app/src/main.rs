@@ -13,6 +13,8 @@ mod history;
 mod history_hit;
 mod icons;
 mod keymap;
+#[cfg(target_os = "macos")]
+mod macos;
 mod markdown_demo;
 mod notifications;
 mod open_in;
@@ -155,6 +157,8 @@ fn run_shell() -> Result<()> {
         };
         let window = cx
             .open_window(options, |window, cx| {
+                #[cfg(target_os = "macos")]
+                macos::trim_occluded_drawables(window, cx);
                 // Drafts are saved before the window goes.
                 window.on_window_should_close(cx, actions::Actions::window_should_close);
                 cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
