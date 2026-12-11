@@ -65,6 +65,8 @@ pub fn init(cx: &mut App) {
 pub struct Prompt {
     pub id: ItemId,
     pub text: String,
+    /// How many attachments it carried.
+    pub attachments: usize,
     pub at_ms: i64,
 }
 
@@ -133,12 +135,13 @@ impl Rewind {
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let selected = selected.min(prompts.len().saturating_sub(1));
         let scroll = ScrollHandle::new();
         scroll.scroll_to_item(selected);
         let mut this = Self {
             hub,
             session,
-            selected: selected.min(prompts.len().saturating_sub(1)),
+            selected,
             prompts,
             files: false,
             previews: HashMap::new(),
@@ -211,6 +214,8 @@ impl Rewind {
             return;
         }
         self.selected = at;
+        // Restoring files is chosen for one prompt's files at a time.
+        self.files = false;
         self.error = None;
         self.scroll.scroll_to_item(at);
         self.check(cx);
@@ -242,7 +247,8 @@ impl Rewind {
     }
 
     /// Rewinds to before the chosen prompt, restoring the files too if
-    /// `files` and they differ.
+    /// `files` and they differ. Asked to restore files that can't be, it
+    /// doesn't rewind.
     fn confirm(&mut self, files: bool, cx: &mut Context<Self>) {
         if self.rewinding.is_some() {
             return;
@@ -250,6 +256,9 @@ impl Rewind {
         let Some(preview) = self.ready() else {
             return;
         };
+        if files && !matches!(preview.files, RewindFiles::Available { .. }) {
+            return;
+        }
         let files = files && restorable(preview);
         if !self.hub.read(cx).state().can_act() {
             self.error = Some("chasmd isn't connected.".into());
@@ -293,7 +302,10 @@ impl Rewind {
         let now = crate::sidebar::now_ms();
         let rows = self.prompts.iter().enumerate().map(|(at, prompt)| {
             let selected = at == self.selected;
-            let first = prompt.text.lines().find(|l| !l.trim().is_empty());
+            let label = match prompt.text.lines().find(|l| !l.trim().is_empty()) {
+                Some(line) => line.trim().to_owned(),
+                None => plural(prompt.attachments, "attachment", "attachments"),
+            };
             div()
                 .id(("rewind-prompt", at))
                 .flex_none()
@@ -332,9 +344,7 @@ impl Rewind {
                         } else {
                             style::text()
                         })
-                        .child(SharedString::from(
-                            first.unwrap_or_default().trim().to_owned(),
-                        )),
+                        .child(SharedString::from(label)),
                 )
                 .child(
                     div()
@@ -575,7 +585,11 @@ impl Render for Rewind {
                     .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
             );
         }
-        let after = self.prompts.len() - self.selected;
+        // chasmd's count, once it has said, takes prompts Chasm didn't send.
+        let after = match self.preview() {
+            Some(Preview::Ready(p)) => p.prompts as usize,
+            _ => self.prompts.len() - self.selected,
+        };
         let body = self.body(cx);
         sheet(
             KEY_CONTEXT,
@@ -647,6 +661,7 @@ mod tests {
         Prompt {
             id: ItemId::message_block(chasm_model::RunSeq(n as u32), "m", 0),
             text: format!("prompt {n}"),
+            attachments: 0,
             at_ms: 0,
         }
     }
@@ -814,6 +829,38 @@ mod tests {
             kept_toast(&["scene".into()]).unwrap(),
             "Kept branch scene: it has commits not on its base."
         );
+    }
+
+    /// Moving to another prompt doesn't carry the choice to restore files.
+    #[gpui::test]
+    fn moving_unchooses_restoring_files(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx, 2);
+        answer(&sheet, changed(2), cx);
+        cx.simulate_keystrokes("tab");
+        assert!(sheet.read_with(cx, |s, _| s.files));
+        cx.simulate_keystrokes("up");
+        answer(&sheet, changed(5), cx);
+        assert!(!sheet.read_with(cx, |s, _| s.files));
+    }
+
+    /// ⇧↵ asks to restore files: where they can't be, it doesn't rewind
+    /// at all. Where none changed, it rewinds (offline here, so it says
+    /// chasmd isn't connected).
+    #[gpui::test]
+    fn shift_enter_rewinds_only_if_files_can_be_restored(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx, 1);
+        let error = |cx: &mut VisualTestContext| sheet.read_with(cx, |s, _| s.error.clone());
+        let mut p = preview(None);
+        p.files = RewindFiles::Unavailable {
+            reason: "not in git".into(),
+        };
+        answer(&sheet, p, cx);
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(error(cx), None);
+
+        answer(&sheet, changed(0), cx);
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(error(cx).as_deref(), Some("chasmd isn't connected."));
     }
 
     #[test]

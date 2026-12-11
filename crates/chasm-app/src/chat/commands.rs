@@ -71,6 +71,9 @@ impl ChatView {
         if let Some(why) = self.inactive(cx) {
             return Err(why);
         }
+        if self.is_side_chat() {
+            return Err("A side chat can't be rewound.");
+        }
         if matches!(
             self.status,
             Some(model::Status::Working { .. } | model::Status::Waiting)
@@ -84,10 +87,12 @@ impl ChatView {
                 ItemBody::UserMessage {
                     text,
                     action: Some(_),
+                    attachments,
                     ..
                 } => Some(Prompt {
                     id: r.item.id.clone(),
                     text: text.clone(),
+                    attachments: attachments.len(),
                     at_ms: r.item.at_ms,
                 }),
                 _ => None,

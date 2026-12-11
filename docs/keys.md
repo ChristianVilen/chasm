@@ -69,7 +69,8 @@ defaults are:
 | ⇧⇥ | `cycle-agent` |
 
 Esc twice within half a second, while the agent is idle, lists the session's
-prompts to rewind to, with the latest chosen. It counts wherever focus is in
+prompts to rewind to, with the latest chosen: ↵ rewinds, ⇥ chooses to restore
+the files changed since too, and ⇧↵ rewinds restoring them. It counts wherever focus is in
 the chat, when nothing else took the first Esc: the stop of a running turn, or
 closing a menu. It can't be rebound; `edit-last-prompt` opens the same list.
 

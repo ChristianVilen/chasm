@@ -1,18 +1,36 @@
 //! Esc Esc opens the rewind sheet, as in Claude Code and pi: two presses
-//! of Esc that nothing else in the chat took, such as the composer's stop
-//! or closing a menu, wherever focus is in the chat, while the agent is
-//! idle.
+//! of Esc in a row that nothing else in the chat took, such as the
+//! composer's stop or closing a menu, wherever focus is in the chat, while
+//! the agent is idle. Any other keystroke between them, one an action
+//! took too, starts over.
 
 use std::time::{Duration, Instant};
 
-use gpui::{Context, KeyDownEvent, Window};
+use gpui::{Context, KeyDownEvent, KeystrokeEvent, Window};
 
 use super::{ChatView, Mode, RewindRequested};
 
 /// How soon after the first Esc the second one opens the sheet.
 pub(super) const DOUBLE_ESC: Duration = Duration::from_millis(500);
 
+/// The first Esc of a pair, waiting for the second.
+#[derive(Default)]
+pub(super) struct EscPair {
+    at: Option<Instant>,
+    /// Whether `at` was set by the keystroke being dispatched, which the
+    /// keystroke's observer then leaves.
+    fresh: bool,
+}
+
+impl EscPair {
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 impl ChatView {
+    /// An Esc that nothing before it took: the first of a pair, or the
+    /// second, which asks for the sheet.
     pub(super) fn rewind_key(
         &mut self,
         event: &KeyDownEvent,
@@ -20,15 +38,14 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if key.key != "escape" || key.modifiers.modified() {
-            self.esc_at = None;
+        if key.key != "escape" || key.modifiers.modified() || event.is_held {
             return;
         }
-        if event.is_held || self.mode != Mode::Active || self.is_side_chat() {
+        if self.mode != Mode::Active {
             return;
         }
         let now = Instant::now();
-        let second = (self.esc_at.take()).is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC);
+        let second = (self.esc.at.take()).is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC);
         let Ok(to) = self.rewind_point(cx) else {
             return;
         };
@@ -36,8 +53,25 @@ impl ChatView {
             cx.stop_propagation();
             cx.emit(RewindRequested { to });
         } else {
-            self.esc_at = Some(now);
+            self.esc = EscPair {
+                at: Some(now),
+                fresh: true,
+            };
         }
+    }
+
+    /// After every keystroke, whatever took it: only the Esc that just
+    /// started a pair keeps it.
+    pub(super) fn keystroke_seen(
+        &mut self,
+        _: &KeystrokeEvent,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) {
+        if std::mem::take(&mut self.esc.fresh) {
+            return;
+        }
+        self.esc.reset();
     }
 }
 
@@ -116,6 +150,28 @@ mod tests {
         assert!(asked.borrow().is_empty());
         cx.simulate_keystrokes("escape");
         assert_eq!(asked.borrow().len(), 1);
+    }
+
+    /// A key an action takes between the presses starts over too.
+    #[gpui::test]
+    fn an_action_between_the_presses_starts_over(cx: &mut TestAppContext) {
+        let (_chat, asked, cx) = two_prompts(cx);
+        cx.simulate_keystrokes("x escape backspace escape");
+        assert!(asked.borrow().is_empty());
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asked.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn leaving_the_chat_between_the_presses_starts_over(cx: &mut TestAppContext) {
+        let (chat, asked, cx) = two_prompts(cx);
+        cx.simulate_keystrokes("escape");
+        chat.update(cx, |chat, cx| {
+            chat.set_mode(Mode::ReadOnly, cx);
+            chat.set_mode(Mode::Active, cx);
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(asked.borrow().is_empty());
     }
 
     #[gpui::test]

@@ -165,9 +165,9 @@ pub struct ChatView {
     /// Where the composer, or its preview, starts, as last painted: its
     /// top edge, across the chat's width.
     composer_edge: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    /// When an Esc nothing else took was pressed, while the next one
-    /// would open the rewind sheet.
-    esc_at: Option<std::time::Instant>,
+    /// The first Esc of an Esc Esc, while the next one would open the
+    /// rewind sheet.
+    esc: rewind_keys::EscPair,
     live: Held,
     /// The `Index`, for what [`Facts`] says of the session.
     index: Held,
@@ -394,6 +394,7 @@ impl ChatView {
             .detach();
         cx.observe_window_visibility(window, |_, _, _, cx| cx.notify())
             .detach();
+        cx.observe_keystrokes(Self::keystroke_seen).detach();
         let lease = hub.update(cx, |hub, cx| hub.acquire(Topic::Live { session }, cx));
         let live = Held {
             _observe: cx.observe(lease.cell(), |this, _, cx| this.live_changed(cx)),
@@ -464,7 +465,7 @@ impl ChatView {
             stash_open: false,
             stash_tab_hovered: false,
             composer_edge: Rc::default(),
-            esc_at: None,
+            esc: rewind_keys::EscPair::default(),
             latest_reply: None,
             revealing: None,
             forking: None,
@@ -611,6 +612,7 @@ impl ChatView {
         if self.mode == mode {
             return;
         }
+        self.esc.reset();
         if self.mode.flushes_to(mode) {
             let session = self.session;
             self.actions.update(cx, |a, cx| a.flush(session, cx));
