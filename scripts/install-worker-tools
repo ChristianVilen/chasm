@@ -21,17 +21,29 @@ for tool in bash clang llvm-ar python3 jq rustup flock; do
     exit 1
   }
 done
-python3 -I -c 'import tomllib'
 mkdir -p "$tools"
 exec 9>>"$tools/install.lock"
 flock 9
 
-toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-rustup toolchain install "$toolchain" --profile minimal -c rustfmt -c clippy -t aarch64-apple-darwin
+toolchain_args=$(python3 -I - <<'PY'
+import tomllib
+
+with open("rust-toolchain.toml", "rb") as manifest:
+    toolchain = tomllib.load(manifest)["toolchain"]
+print(toolchain["channel"])
+print("--profile", toolchain["profile"], sep="\n")
+for component in toolchain["components"]:
+    print("--component", component, sep="\n")
+for target in toolchain["targets"]:
+    print("--target", target, sep="\n")
+PY
+)
+mapfile -t toolchain <<<"$toolchain_args"
+rustup toolchain install "${toolchain[@]}"
 ensure() {
   local name=$1 version=$2 output=$3
   if [[ $("$tools/bin/$name" --version 2>/dev/null || true) != "$output" ]]; then
-    rustup run "$toolchain" cargo install --locked --force --root "$tools" "$name" --version "$version"
+    rustup run "${toolchain[0]}" cargo install --locked --force --root "$tools" "$name" --version "$version"
   fi
 }
 ensure checkle 0.1.2 'checkle 0.1.2'
