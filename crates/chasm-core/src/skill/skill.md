@@ -11,6 +11,7 @@ object, or one per line for lists).
 ```sh
 chasm agent list                  # every live agent, needing you first
 chasm agent list --here           # only your worktree's
+chasm agent list --children       # the agents you started, wherever they work
 chasm agent read feature-x        # status, open requests, last prompt and reply
 chasm agent read feature-x --turns 3 --tools
 ```

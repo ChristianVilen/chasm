@@ -28,9 +28,10 @@ don't edit the source yourself. Every command takes `--help`.
    - Without `--harness` or `--agent`, an agent runs your harness, and your
      model and effort unless you pass them. `--harness` for another harness
      drops your model and effort for that harness's defaults.
-   - `--model` and `--effort` take values the harness lists, and are refused
-     otherwise. Pi and Codex don't take `--model` or `--effort`, and agy
-     doesn't take `--model`.
+   - Every harness takes `--model` and `--effort`, in its own terms, and
+     refuses a value it doesn't know. Claude takes its listed models or an
+     alias such as `opus`; Codex and agy take a model name their model list
+     then checks; Pi takes `<provider>/<model>`.
    - `agent new` returns the agent's address once the prompt is delivered,
      and fails with the reason if the agent can't start. `agent send` behaves
      the same. Use `--worktree` to start an agent in an existing worktree.
@@ -38,20 +39,25 @@ don't edit the source yourself. Every command takes `--help`.
    is working, waiting for review, merged or removed. Keep it up to date.
    Track each until it is merged or removed, also across interruptions by the
    user: after answering a request, check the whole set again and go back to
-   waiting.
+   waiting. Your list lives in your conversation, which a compaction can
+   lose: `chasm agent list --children` lists the agents you started, wherever
+   they work, and `--json` adds each one's model and effort. Check it after
+   an interruption and before your final report.
 
 ## Hearing back
 
 When the turn your prompt started ends, Chasm sends you the agent's last
 reply as a report, `[Agent phase-1 finished its turn, sent through chasm.]`.
-It also reports an agent that waits on the user or whose turn failed. A
+It also reports an agent that waits on the user or whose turn failed, and
+how an agent's `chasm worktree merge` went: `phase-1 merged into main at
+a05b2a0 (2 commits); worktree removed`, or why it wasn't merged. A
 report goes into your running turn, or starts one if you are idle. So once
 the agents are started, work on what doesn't need them or end your turn:
 each report wakes you. Don't poll with `read` or loop on `wait`.
 
 ```sh
 chasm agent read phase-1 --turns 2      # more than the report shows
-chasm agent list
+chasm agent list --children             # the agents you started
 chasm agent wait phase-1 phase-2        # only when nothing else can go on
 ```
 
@@ -106,10 +112,10 @@ chasm terminal create --wait --worktree <worktree-path> --name 'Check phase-1' -
 
   - Plain `chasm worktree merge` suits throwaway work: it merges, then chasmd
     removes the worktree (keeping a snapshot for 30 days and deleting the
-    branch) and stops the worker, which can't report afterwards. The agent
-    shows as archived, and `chasm agent read` or `wait` on its address then
-    fails with `no agent`. Confirm it with `git log <base> --stat -3` or
-    `git branch`.
+    branch) and stops the worker, which can't report afterwards. Chasm
+    reports the merge to you instead, with the commit it landed at and
+    whether the worktree went. The agent shows as archived, and
+    `chasm agent read` or `wait` on its address then fails with `no agent`.
   - `--keep` suits standing worktrees, such as one for small fixes: the
     worker merges and reports, and the worktree stays for its next task.
 
