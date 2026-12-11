@@ -302,14 +302,18 @@ impl Live {
         ctl::request(&self.env.paths, &request).unwrap()
     }
 
-    pub fn new_session(&self) -> (String, String) {
+    pub fn new_session_response(&self) -> Response {
         let cwd = self.env.home.path().join(format!("proj-{}", now_ns()));
         fs::create_dir(&cwd).unwrap();
-        match self.ctl(Ctl::SessionNew {
+        self.ctl(Ctl::SessionNew {
             cwd,
             harness: chasm_model::Harness::Claude,
             ask_approvals: false,
-        }) {
+        })
+    }
+
+    pub fn new_session(&self) -> (String, String) {
+        match self.new_session_response() {
             Response::SessionStarted {
                 session_id,
                 run_id,

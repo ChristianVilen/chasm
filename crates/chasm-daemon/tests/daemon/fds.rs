@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use chasm_client::ctl::{Response, RunState};
 use chasm_model::SessionId;
 use chasm_protocol::{FetchReq, Topic};
 
@@ -71,8 +72,20 @@ fn sqlite_connections_stay_bounded_as_sessions_grow() {
     let mut sessions = Vec::new();
     let mut peak = 0;
     for _ in 0..SESSIONS {
-        let (session, _) = live.new_session();
-        let id: SessionId = session.parse().unwrap();
+        // An exit script can finish before chasmd replies to SessionNew.
+        let id: SessionId = match live.new_session_response() {
+            Response::SessionStarted {
+                session_id,
+                state:
+                    RunState::Attached { .. }
+                    | RunState::Exited {
+                        status: Some(0),
+                        signal: None,
+                    },
+                ..
+            } => session_id.parse().unwrap(),
+            other => panic!("{other:?}\n{}", live.log()),
+        };
         let handle = app.subscribe(Topic::Live { session: id });
         sessions.push((id, handle));
         peak = peak.max(total(&sqlite_fds(pid)));
