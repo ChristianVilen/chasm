@@ -290,7 +290,7 @@ pub enum TodoOp {
 /// Text that extends a streaming item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delta {
-    /// Extends the text of an assistant text or reasoning item.
+    /// Extends assistant text, reasoning or plan Markdown.
     Text { text: String },
     /// Extends a tool call's input JSON, which the reducer reads as far
     /// as it goes.

@@ -7,8 +7,8 @@ use chasm_model::{
     AgentInfo, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item, ItemBody,
     ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question, QuestionOption,
     RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq,
-    RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus, ToolKind,
-    ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus, Todo, TodoOp,
+    TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -30,7 +30,7 @@ const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
 ///
 /// - a prompt is `user:<uuid>` of the chasm action it carries;
 /// - a tool call is `tool:` Codex's item ID;
-/// - assistant text and reasoning are block 0 of Codex's item ID;
+/// - assistant text, reasoning and plans are block 0 of Codex's item ID;
 /// - Codex's request of chasm is `req:` its run and JSON-RPC ID.
 ///
 /// A turn's last reply can be forked from: its `resume_at` is Codex's ID
@@ -70,7 +70,7 @@ pub struct CodexMapper {
     /// Codex is compacting the thread's context: it started a compaction
     /// item that hasn't completed.
     compacting: bool,
-    /// Assistant messages and reasoning being streamed, in the order
+    /// Assistant messages, reasoning and plans being streamed, in the order
     /// they started.
     texts: Vec<Text>,
     /// Codex's IDs of the texts it completed: what it streams of one
@@ -141,12 +141,29 @@ enum Call {
     Other,
 }
 
-/// Assistant text or reasoning being streamed: one Codex item. Its chasm
-/// item opens with its first text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    Reply,
+    Reasoning,
+    Plan,
+}
+
+impl TextKind {
+    fn of(item: &Value) -> Option<Self> {
+        match item["type"].as_str()? {
+            "agentMessage" => Some(Self::Reply),
+            "reasoning" => Some(Self::Reasoning),
+            "plan" => Some(Self::Plan),
+            _ => None,
+        }
+    }
+}
+
+/// One Codex item being streamed. Its chasm item opens with its first text.
 struct Text {
     native: String,
     open: bool,
-    reasoning: bool,
+    kind: TextKind,
     /// Reasoning that has a summary: its raw content then isn't shown.
     summarized: bool,
     text: String,
@@ -580,7 +597,10 @@ impl CodexMapper {
             }
             if method == "turn/diff/updated"
                 || method.starts_with("item/")
-                || matches!(method, "turn/started" | "turn/completed" | "error")
+                || matches!(
+                    method,
+                    "turn/started" | "turn/completed" | "turn/plan/updated" | "error"
+                )
             {
                 return true;
             }
@@ -613,11 +633,20 @@ impl CodexMapper {
                     self.turn_diff = Some((diff.to_owned(), at.at_ms()));
                 }
             }
+            "turn/plan/updated" => {
+                if let Some(steps) = params["plan"].as_array() {
+                    let todos = steps.iter().filter_map(plan_step).collect();
+                    out.push(CanonicalEvent::Todos {
+                        op: TodoOp::Replace { todos },
+                    });
+                }
+            }
             "item/started" => self.item_started(&params["item"], at, out),
             "item/completed" => self.item_completed(&params["item"], &Origin::MAIN, at, out),
-            "item/agentMessage/delta" => self.delta(params, false, at, out),
+            "item/agentMessage/delta" => self.delta(params, TextKind::Reply, at, out),
+            "item/plan/delta" => self.delta(params, TextKind::Plan, at, out),
             "item/reasoning/summaryTextDelta" => {
-                self.delta(params, true, at, out);
+                self.delta(params, TextKind::Reasoning, at, out);
                 let native = params["itemId"].as_str().unwrap_or_default();
                 if let Some(ix) = self.text_ix(native) {
                     self.texts[ix].summarized = true;
@@ -632,7 +661,7 @@ impl CodexMapper {
                     .text_ix(native)
                     .is_some_and(|ix| self.texts[ix].summarized)
                 {
-                    self.delta(params, true, at, out);
+                    self.delta(params, TextKind::Reasoning, at, out);
                 }
             }
             "item/reasoning/summaryPartAdded" => {
@@ -720,9 +749,7 @@ impl CodexMapper {
             | "thread/unarchived"
             | "thread/environment/connected"
             | "thread/environment/disconnected"
-            | "turn/plan/updated"
             | "turn/moderationMetadata"
-            | "item/plan/delta"
             | "item/commandExecution/terminalInteraction"
             | "item/autoApprovalReview/started"
             | "item/autoApprovalReview/completed"
@@ -841,16 +868,17 @@ impl CodexMapper {
         let Some(native) = item["id"].as_str() else {
             return;
         };
-        match item["type"].as_str().unwrap_or_default() {
-            kind @ ("agentMessage" | "reasoning") => {
-                if self.done_texts.contains(native) {
-                    return;
-                }
-                let ix = self.text(native, kind == "reasoning", at, out);
-                if let Some(text) = item["text"].as_str().filter(|t| !t.is_empty()) {
-                    self.push_text(ix, text, at, out);
-                }
+        if let Some(kind) = TextKind::of(item) {
+            if self.done_texts.contains(native) || self.text_ix(native).is_some() {
+                return;
             }
+            let ix = self.text(native, kind, at, out);
+            if let Some(text) = item["text"].as_str().filter(|t| !t.is_empty()) {
+                self.push_text(ix, text, at, out);
+            }
+            return;
+        }
+        match item["type"].as_str().unwrap_or_default() {
             "subAgentActivity" | "collabAgentToolCall" => {
                 self.agent_item(item, false, &Origin::MAIN, at, out);
             }
@@ -879,62 +907,64 @@ impl CodexMapper {
         let Some(native) = item["id"].as_str() else {
             return;
         };
-        match item["type"].as_str().unwrap_or_default() {
-            kind @ ("agentMessage" | "reasoning") => {
-                let reasoning = kind == "reasoning";
-                // A question is actionable as soon as its item completes,
-                // even if nothing else streams before the turn ends.
-                if !reasoning && let Some(body) = crate::async_questions::message(native, item) {
-                    if !self.done_texts.insert(native.to_owned()) {
-                        return;
-                    }
-                    if origin.ended_turn.is_none() {
-                        self.ensure_turn(out);
-                        self.settle_reply(None, out);
-                    }
-                    let at_ms = self
-                        .text_ix(native)
-                        .map_or_else(|| at.at_ms(), |ix| self.texts.remove(ix).at_ms);
-                    out.push(CanonicalEvent::ItemCompleted {
-                        item: Item {
-                            id: ItemId::message_block(self.run.seq, native, 0),
-                            scope: ScopeId::Main {},
-                            parent: None,
-                            turn: origin.ended_turn.or(self.turn),
-                            status: ItemStatus::Complete,
-                            at_ms,
-                            body,
-                        },
-                    });
+        if let Some(kind) = TextKind::of(item) {
+            // A question is actionable as soon as its item completes,
+            // even if nothing else streams before the turn ends.
+            if kind == TextKind::Reply
+                && let Some(body) = crate::async_questions::message(native, item)
+            {
+                if !self.done_texts.insert(native.to_owned()) {
                     return;
                 }
-                let text = if reasoning {
-                    reasoning_text(item)
-                } else {
-                    item["text"].as_str().unwrap_or_default().to_owned()
-                };
-                if let Some(turn) = origin.ended_turn {
-                    if !text.is_empty() && self.done_texts.insert(native.to_owned()) {
-                        complete_text(
-                            self.run.seq,
-                            Text {
-                                native: native.to_owned(),
-                                open: true,
-                                reasoning,
-                                summarized: false,
-                                text,
-                                at_ms: at.at_ms(),
-                                turn: Some(turn),
-                            },
-                            ItemStatus::Complete,
-                            None,
-                            out,
-                        );
-                    }
-                } else {
-                    self.complete_text(native, reasoning, &text, at, out);
+                if origin.ended_turn.is_none() {
+                    self.ensure_turn(out);
+                    self.settle_reply(None, out);
                 }
+                let at_ms = self
+                    .text_ix(native)
+                    .map_or_else(|| at.at_ms(), |ix| self.texts.remove(ix).at_ms);
+                out.push(CanonicalEvent::ItemCompleted {
+                    item: Item {
+                        id: ItemId::message_block(self.run.seq, native, 0),
+                        scope: ScopeId::Main {},
+                        parent: None,
+                        turn: origin.ended_turn.or(self.turn),
+                        status: ItemStatus::Complete,
+                        at_ms,
+                        body,
+                    },
+                });
+                return;
             }
+            let text = if kind == TextKind::Reasoning {
+                reasoning_text(item)
+            } else {
+                item["text"].as_str().unwrap_or_default().to_owned()
+            };
+            if let Some(turn) = origin.ended_turn {
+                if !text.is_empty() && self.done_texts.insert(native.to_owned()) {
+                    complete_text(
+                        self.run.seq,
+                        Text {
+                            native: native.to_owned(),
+                            open: true,
+                            kind,
+                            summarized: false,
+                            text,
+                            at_ms: at.at_ms(),
+                            turn: Some(turn),
+                        },
+                        ItemStatus::Complete,
+                        None,
+                        out,
+                    );
+                }
+            } else {
+                self.complete_text(native, kind, &text, at, out);
+            }
+            return;
+        }
+        match item["type"].as_str().unwrap_or_default() {
             "subAgentActivity" | "collabAgentToolCall" => {
                 self.agent_item(item, true, origin, at, out);
             }
@@ -962,7 +992,7 @@ impl CodexMapper {
     fn text(
         &mut self,
         native: &str,
-        reasoning: bool,
+        kind: TextKind,
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) -> usize {
@@ -973,7 +1003,7 @@ impl CodexMapper {
         self.texts.push(Text {
             native: native.to_owned(),
             open: false,
-            reasoning,
+            kind,
             summarized: false,
             text: String::new(),
             at_ms: at.at_ms(),
@@ -990,7 +1020,7 @@ impl CodexMapper {
     fn delta(
         &mut self,
         params: &Value,
-        reasoning: bool,
+        kind: TextKind,
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
@@ -1001,7 +1031,7 @@ impl CodexMapper {
         if delta.is_empty() || self.done_texts.contains(native) {
             return;
         }
-        let ix = self.text(native, reasoning, at, out);
+        let ix = self.text(native, kind, at, out);
         self.push_text(ix, delta, at, out);
     }
 
@@ -1041,10 +1071,10 @@ impl CodexMapper {
             text.at_ms = at.at_ms();
             out.push(CanonicalEvent::ItemStarted {
                 id: id.clone(),
-                kind: if text.reasoning {
-                    ItemKind::Reasoning {}
-                } else {
-                    ItemKind::AssistantText {}
+                kind: match text.kind {
+                    TextKind::Reply => ItemKind::AssistantText {},
+                    TextKind::Reasoning => ItemKind::Reasoning {},
+                    TextKind::Plan => ItemKind::Plan {},
                 },
                 scope: ScopeId::Main {},
                 parent: None,
@@ -1057,7 +1087,7 @@ impl CodexMapper {
     fn complete_text(
         &mut self,
         native: &str,
-        reasoning: bool,
+        kind: TextKind,
         text: &str,
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
@@ -1065,20 +1095,23 @@ impl CodexMapper {
         if !self.done_texts.insert(native.to_owned()) {
             return;
         }
-        let ix = self.text(native, reasoning, at, out);
+        let ix = self.text(native, kind, at, out);
         // Codex's text is final, so what wasn't streamed shows now.
         match text.strip_prefix(self.texts[ix].text.as_str()) {
             Some(rest) if !rest.is_empty() => self.push_text(ix, rest, at, out),
             Some(_) => {}
+            None if kind == TextKind::Plan && text.is_empty() => {}
             None => {
                 self.open_text(ix, at, out);
                 self.texts[ix].text = text.to_owned();
             }
         }
         let text = self.texts.remove(ix);
-        match reasoning {
-            true => complete_text(self.run.seq, text, ItemStatus::Complete, None, out),
-            false => self.last_reply = Some(text),
+        match text.kind {
+            TextKind::Reply => self.last_reply = Some(text),
+            TextKind::Reasoning | TextKind::Plan => {
+                complete_text(self.run.seq, text, ItemStatus::Complete, None, out)
+            }
         }
     }
 
@@ -1683,6 +1716,9 @@ impl CodexMapper {
             "reasoning" => ItemBody::Reasoning {
                 text: reasoning_text(item),
             },
+            "plan" => ItemBody::Plan {
+                markdown: item["text"].as_str().unwrap_or_default().to_owned(),
+            },
             "userMessage" => ItemBody::UserMessage {
                 text: (item["content"].as_array().into_iter().flatten())
                     .filter_map(|c| c["text"].as_str())
@@ -1702,6 +1738,7 @@ impl CodexMapper {
         let blank = match &body {
             ItemBody::AssistantText { text, .. }
             | ItemBody::Reasoning { text }
+            | ItemBody::Plan { markdown: text }
             | ItemBody::UserMessage { text, .. } => text.trim().is_empty(),
             _ => false,
         };
@@ -2086,6 +2123,18 @@ fn task_state(card: &Item, status: TaskStatus) -> TaskState {
     }
 }
 
+fn plan_step(step: &Value) -> Option<Todo> {
+    Some(Todo {
+        content: step["step"].as_str()?.to_owned(),
+        status: match step["status"].as_str() {
+            Some("completed") => TodoStatus::Completed,
+            Some("inProgress") => TodoStatus::InProgress,
+            _ => TodoStatus::Pending,
+        },
+        active_form: None,
+    })
+}
+
 /// A reasoning item's text: its summary, or its content without one.
 fn reasoning_text(item: &Value) -> String {
     let joined = |key: &str| {
@@ -2116,13 +2165,15 @@ fn complete_text(
     if !text.open {
         return;
     }
-    let body = if text.reasoning {
-        ItemBody::Reasoning { text: text.text }
-    } else {
-        ItemBody::AssistantText {
+    let body = match text.kind {
+        TextKind::Reasoning => ItemBody::Reasoning { text: text.text },
+        TextKind::Plan => ItemBody::Plan {
+            markdown: text.text,
+        },
+        TextKind::Reply => ItemBody::AssistantText {
             text: text.text,
             resume_at,
-        }
+        },
     };
     out.push(CanonicalEvent::ItemCompleted {
         item: Item {
@@ -2983,7 +3034,7 @@ mod tests {
         // An item chasm shows nothing of leaves the reply the turn's last.
         steps.extend([
             item("item/started", json!({"id": "p", "type": "plan", "text": ""})),
-            item("item/completed", json!({"id": "p", "type": "plan", "text": "x"})),
+            item("item/completed", json!({"id": "p", "type": "plan", "text": ""})),
             (
                 false,
                 json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "U", "status": "completed"}}}),
@@ -3003,6 +3054,153 @@ mod tests {
             })
             .collect();
         assert_eq!(replies, [("Hi.".to_owned(), Some("U".to_owned()))]);
+    }
+
+    #[test]
+    fn turn_plan_updates_replace_the_checklist_even_when_empty() {
+        let update = |plan: Value| {
+            (
+                false,
+                json!({"method": "turn/plan/updated", "params": {
+                    "threadId": "T", "turnId": "U", "plan": plan
+                }}),
+            )
+        };
+        let events = feed(&[
+            turn_start("a"),
+            (false, json!({"id": "a", "result": {"turn": {"id": "U"}}})),
+            update(json!([
+                {"step": "Read", "status": "completed"},
+                {"step": "Edit", "status": "inProgress"},
+                {"step": "Test", "status": "pending"}
+            ])),
+            update(json!([{"step": "Test", "status": "completed"}])),
+            update(json!([])),
+            (
+                false,
+                json!({"method": "turn/completed", "params": {
+                    "threadId": "T", "turn": {"id": "U", "status": "completed"}
+                }}),
+            ),
+            turn_start("b"),
+            update(json!([{"step": "Stale", "status": "pending"}])),
+        ]);
+        let snapshots: Vec<_> = events
+            .into_iter()
+            .filter_map(|event| match event {
+                CanonicalEvent::Todos { op } => Some(op),
+                _ => None,
+            })
+            .collect();
+        let step = |content: &str, status| Todo {
+            content: content.into(),
+            status,
+            active_form: None,
+        };
+        assert_eq!(
+            snapshots,
+            [
+                TodoOp::Replace {
+                    todos: vec![
+                        step("Read", TodoStatus::Completed),
+                        step("Edit", TodoStatus::InProgress),
+                        step("Test", TodoStatus::Pending),
+                    ]
+                },
+                TodoOp::Replace {
+                    todos: vec![step("Test", TodoStatus::Completed)]
+                },
+                TodoOp::Replace { todos: vec![] },
+            ]
+        );
+    }
+
+    fn plan_item(method: &str, text: &str) -> (bool, Value) {
+        (
+            false,
+            json!({"method": method, "params": {"threadId": "T", "turnId": "U",
+            "item": {"id": "p", "type": "plan", "text": text}}}),
+        )
+    }
+
+    fn plan_delta(delta: &str) -> (bool, Value) {
+        (
+            false,
+            json!({"method": "item/plan/delta", "params": {
+                "threadId": "T", "turnId": "U", "itemId": "p", "delta": delta
+            }}),
+        )
+    }
+
+    #[test]
+    fn a_plan_streams_once_and_completes_with_the_revised_markdown() {
+        let events = feed(&[
+            plan_item("item/started", "# "),
+            plan_item("item/started", "# "),
+            plan_delta("Draft"),
+            plan_item("item/completed", "# Revised"),
+            plan_item("item/completed", "# Revised"),
+            plan_delta(" late"),
+            plan_item("item/started", "# Duplicate"),
+        ]);
+        let [
+            CanonicalEvent::RunStarted { .. },
+            CanonicalEvent::TurnStarted { .. },
+            CanonicalEvent::ItemStarted {
+                id,
+                kind: ItemKind::Plan {},
+                ..
+            },
+            CanonicalEvent::ItemDelta {
+                id: first,
+                delta: Delta::Text { text: a },
+            },
+            CanonicalEvent::ItemDelta {
+                id: second,
+                delta: Delta::Text { text: b },
+            },
+            CanonicalEvent::ItemCompleted { item },
+        ] = events.as_slice()
+        else {
+            panic!("expected a single streamed plan, got {events:?}");
+        };
+        assert_eq!(id, &ItemId::message_block(RunSeq(1), "p", 0));
+        assert_eq!([first, second, &item.id], [id; 3]);
+        assert_eq!([a, b], ["# ", "Draft"]);
+        assert_eq!(item.status, ItemStatus::Complete);
+        assert_eq!(
+            item.body,
+            ItemBody::Plan {
+                markdown: "# Revised".into()
+            }
+        );
+    }
+
+    #[test]
+    fn a_plan_can_arrive_whole_or_in_deltas_without_a_start() {
+        for (mut steps, final_text) in [
+            (vec![], "One step"),
+            (vec![plan_delta("One ")], "One step"),
+            (vec![plan_delta("One step")], "One step"),
+            (vec![plan_delta("One step")], ""),
+        ] {
+            steps.push(plan_item("item/completed", final_text));
+            let events = feed(&steps);
+            let streamed: String = events
+                .iter()
+                .filter_map(|event| match event {
+                    CanonicalEvent::ItemDelta {
+                        delta: Delta::Text { text },
+                        ..
+                    } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(streamed, "One step");
+            assert!(matches!(events.last(), Some(CanonicalEvent::ItemCompleted {
+                item: Item { body: ItemBody::Plan { markdown }, .. }
+            }) if markdown == "One step"));
+        }
     }
 
     #[test]

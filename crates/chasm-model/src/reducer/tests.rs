@@ -319,6 +319,26 @@ fn deltas_stream_then_the_completed_item_replaces_them() {
 }
 
 #[test]
+fn plan_deltas_update_one_row_until_the_final_markdown_replaces_them() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let id = ItemId::message_block(RunSeq(1), "plan", 0);
+    let plan = |markdown: &str| ItemBody::Plan {
+        markdown: markdown.into(),
+    };
+    f.ev(started(&id, ItemKind::Plan {}, main(), None));
+    f.ev(text_delta(&id, "# Draft\n"));
+    f.ev(text_delta(&id, "- Inspect"));
+    assert_eq!(f.view.get(&id).body, plan("# Draft\n- Inspect"));
+    assert_eq!(f.view.get(&id).status, ItemStatus::Streaming);
+    f.ev(completed(&id, main(), None, plan("# Final")));
+    assert_eq!(f.view.get(&id).body, plan("# Final"));
+    assert_eq!(f.view.get(&id).status, ItemStatus::Complete);
+    assert!(f.ev(text_delta(&id, " late")).is_empty());
+}
+
+#[test]
 fn interrupt_ends_streaming_items_and_leaves_a_notice() {
     let mut f = Fold::new();
     f.ev(run_started(1));

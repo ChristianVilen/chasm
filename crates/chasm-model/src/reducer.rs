@@ -365,6 +365,10 @@ impl State {
                         base_len,
                         text,
                     });
+                } else if let ItemBody::Plan { markdown } = &mut open.item.body {
+                    // Timeline appends only target assistant text and reasoning.
+                    markdown.push_str(&text);
+                    out.push(open.upsert());
                 }
             }
             CanonicalEvent::ItemCompleted { item } => self.item_completed(ev, item, &mut out),
