@@ -688,3 +688,71 @@ fn a_command_fails_at_once_with_a_hint_when_chasmd_is_not_running() {
     assert!(stderr.contains("chasm ctl start"), "{stderr}");
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
+
+#[test]
+fn a_new_agent_takes_the_calling_session_s_start_unless_told_otherwise() {
+    let chasm = Chasm::start("inherit", 2);
+    let config = chasm.home.path().join("config.yaml");
+    std::fs::write(&config, "agents:\n  default_harness: pi\n").unwrap();
+    let run = |args: &[&str], caller: Option<&str>| {
+        let mut cmd = chasm.command(args);
+        cmd.env("CHASM_CONFIG", &config);
+        if let Some(caller) = caller {
+            cmd.env("CHASM_SESSION", caller);
+        }
+        cmd.output().unwrap()
+    };
+    let wait = ["--wait", "--timeout", "60s"];
+
+    // Outside an agent session the config's default harness is taken,
+    // and chasm says where it came from when it can't run it.
+    let out = run(&["agent", "new", "done x"], None);
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("pi is from agents.default_harness; pass --harness"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(chasm.sessions(), "");
+
+    let flags = ["--harness", "claude", "--model", "opus", "--effort", "low"];
+    let out = run(
+        &[&["agent", "new"][..], &flags, &wait, &["done first"]].concat(),
+        None,
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        text(&out).contains("\nas claude · opus · low (from flags)\n"),
+        "{}",
+        text(&out)
+    );
+    let parent = chasm.sessions().lines().next().unwrap().to_owned();
+
+    // Inside it, its harness, model and effort carry over.
+    let out = run(
+        &[&["agent", "new", "--json"][..], &wait, &["done second"]].concat(),
+        Some(&parent),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let start = &json["start"];
+    assert_eq!(start["harness"]["value"], "claude", "{json}");
+    assert_eq!(start["harness"]["source"], "caller", "{json}");
+    assert_eq!(start["model"]["value"], "opus", "{json}");
+    assert_eq!(start["effort"]["value"], "low", "{json}");
+    let id = chasm.sessions().lines().nth(1).unwrap().to_owned();
+    let info: serde_json::Value =
+        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &id, "--json"])).unwrap();
+    assert_eq!(info["model"], "claude-opus-5-5", "{info}");
+    assert_eq!(info["effort"], "low", "{info}");
+
+    // Another harness by flag takes neither: Pi would refuse Claude's
+    // model before chasmd is asked to run it.
+    let out = run(
+        &["agent", "new", "--harness", "pi", "done z"],
+        Some(&parent),
+    );
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("chasm can't run pi"), "{}", text(&out));
+    assert!(!text(&out).contains("pass --harness"), "{}", text(&out));
+}

@@ -1396,3 +1396,23 @@ fn the_keys_doc_matches_the_tables() {
     }
     assert_eq!(blocks, 2);
 }
+
+#[test]
+fn default_harness_names_a_harness_or_is_left_unset() {
+    assert_eq!(config("").agents.default_harness, None);
+    assert_eq!(
+        config("agents: { default_harness: codex }\n")
+            .agents
+            .default_harness,
+        Some(Harness::Codex)
+    );
+    let parsed = parse("agents: { default_harness: gpt }\n");
+    assert_eq!(parsed.config.unwrap().agents.default_harness, None);
+    assert!(
+        rendered(&parse("agents: { default_harness: gpt }\n"))
+            .iter()
+            .any(|d| d.contains("agents.default_harness") && d.contains("claude, agy, pi or codex")),
+        "{:?}",
+        rendered(&parse("agents: { default_harness: gpt }\n"))
+    );
+}

@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use clap::Subcommand;
 use chasm_config::{Parsed, Source};
 use chasm_core::channel::ChannelPaths;
+use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum ConfigCmd {
@@ -49,17 +49,8 @@ impl File {
 /// sets it. Says why when there is none: the problems of its entry, else
 /// the presets there are.
 pub fn agent_preset(paths: &ChannelPaths, name: &str) -> Result<chasm_config::AgentPreset> {
-    let file = File::locate()?;
-    let parsed = file.load(paths);
-    let shown = file.path.display().to_string();
-    let Some(config) = &parsed.config else {
-        let problems: Vec<_> = parsed
-            .diagnostics
-            .iter()
-            .map(|d| d.render(&shown))
-            .collect();
-        bail!("{shown} can't be read:\n{}", problems.join("\n"));
-    };
+    let (shown, parsed) = read(paths)?;
+    let config = parsed.config.as_ref().expect("read checks it");
     if let Some(preset) = config.agents.presets.get(name) {
         return Ok(preset.clone());
     }
@@ -82,6 +73,29 @@ pub fn agent_preset(paths: &ChannelPaths, name: &str) -> Result<chasm_config::Ag
         message += &format!("\npresets: {}", names.join(", "));
     }
     bail!("{message}")
+}
+
+/// `agents.default_harness`, as this channel's config file sets it.
+pub fn default_harness(paths: &ChannelPaths) -> Result<Option<chasm_model::Harness>> {
+    let (_, parsed) = read(paths)?;
+    Ok(parsed.config.and_then(|c| c.agents.default_harness))
+}
+
+/// The config file's path as shown, and the file as this channel reads
+/// it, which has a config; else an error listing its problems.
+fn read(paths: &ChannelPaths) -> Result<(String, Parsed)> {
+    let file = File::locate()?;
+    let parsed = file.load(paths);
+    let shown = file.path.display().to_string();
+    if parsed.config.is_none() {
+        let problems: Vec<_> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| d.render(&shown))
+            .collect();
+        bail!("{shown} can't be read:\n{}", problems.join("\n"));
+    }
+    Ok((shown, parsed))
 }
 
 /// Runs `cmd`; returns whether it succeeded.

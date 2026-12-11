@@ -27,6 +27,7 @@ mod heartbeat;
 mod list;
 mod remove;
 mod review;
+mod start;
 mod wait;
 
 pub use remove::RemoveOpts;
@@ -155,14 +156,18 @@ enum Command {
         /// a harness, model and effort the flags below override
         #[arg(short = 'a', long = "agent")]
         preset: Option<String>,
-        /// The agent: claude, agy, pi or codex; by default the preset's,
-        /// else claude
+        /// The agent: claude, agy, pi or codex. By default the preset's,
+        /// else that of the agent session running this command
+        /// (CHASM_SESSION), else `agents.default_harness`, else claude
         #[arg(long)]
         harness: Option<Harness>,
-        /// The model its first turn runs on, one the harness lists
+        /// The model its first turn runs on, one the harness lists. By
+        /// default the preset's, else the calling session's when it runs
+        /// the same harness, else the harness's own
         #[arg(long)]
         model: Option<String>,
-        /// The effort its first turn takes, one the harness lists
+        /// The effort its first turn takes, one the harness lists; by
+        /// default as for --model
         #[arg(long)]
         effort: Option<String>,
         #[command(flatten)]
@@ -368,27 +373,49 @@ impl<'a> Ctx<'a> {
         tools: bool,
         json: bool,
     ) -> Result<()> {
+        if json {
+            println!("{}", self.digest_json(agent, turns)?);
+            return Ok(());
+        }
         let live = self.live(agent.id()).ok();
         let tail = (turns.max(1) * 300).min(2000) as u32;
         let rows = self.rows(agent.id(), tail)?;
-        if json {
-            let digest = digest::json(agent, live.as_ref(), &rows, turns, now_ms());
-            println!("{digest}");
-        } else {
-            print!(
-                "{}",
-                digest::text(
-                    &self.agents,
-                    agent,
-                    live.as_ref(),
-                    &rows,
-                    turns,
-                    tools,
-                    now_ms()
-                )
-            );
-        }
+        let now = now_ms();
+        let text = digest::text(&self.agents, agent, live.as_ref(), &rows, turns, tools, now);
+        print!("{text}");
         Ok(())
+    }
+
+    /// The agent's digest as `--json` prints it.
+    fn digest_json(&mut self, agent: &Agent, turns: usize) -> Result<serde_json::Value> {
+        let live = self.live(agent.id()).ok();
+        let tail = (turns.max(1) * 300).min(2000) as u32;
+        let rows = self.rows(agent.id(), tail)?;
+        Ok(digest::json(agent, live.as_ref(), &rows, turns, now_ms()))
+    }
+
+    /// The agent session running this command (CHASM_SESSION) as it is set
+    /// now: its harness, and the model and effort its next turn takes,
+    /// chosen or else as its agent last reported them. `None` outside an
+    /// agent session.
+    fn caller(&mut self) -> Option<start::Caller> {
+        let summary = self.agent(me()?).ok()?.summary;
+        let harness = summary.harness;
+        let state = self.live(summary.id).ok().map(|l| l.state);
+        let reported = |v: Option<&String>, ok: &dyn Fn(&str) -> bool| v.filter(|v| ok(v)).cloned();
+        let model = summary.model.or_else(|| {
+            let state = state.as_ref()?;
+            reported(state.model.as_ref(), &|m| harness.check_model(m).is_ok())
+        });
+        let effort = summary.effort.or_else(|| {
+            let state = state.as_ref()?;
+            reported(state.effort.as_ref(), &|e| harness.check_effort(e).is_ok())
+        });
+        Some(start::Caller {
+            harness,
+            model,
+            effort,
+        })
     }
 
     /// The worktree the caller works in: CHASM_WORKTREE, else the one
@@ -526,16 +553,18 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
         } => {
             let text = prompt(text, file, false)?;
             let preset = preset
-                .map(|name| crate::config::agent_preset(paths, &name))
-                .transpose()?
-                .unwrap_or_default();
-            let start = Start {
-                base,
-                pr,
-                harness: harness.or(preset.harness).unwrap_or(Harness::Claude),
-                model: model.or(preset.model),
-                effort: effort.or(preset.effort),
+                .map(|name| anyhow::Ok((name.clone(), crate::config::agent_preset(paths, &name)?)))
+                .transpose()?;
+            let flags = start::Flags {
+                harness,
+                model,
+                effort,
             };
+            let caller = ctx.caller();
+            let chosen = start::resolve(flags, preset, caller, || {
+                crate::config::default_harness(paths)
+            })?;
+            let start = Start { base, pr, chosen };
             return new(
                 &mut ctx, &text, branch, worktree, project, start, &wait, json,
             );
@@ -735,6 +764,24 @@ fn send(
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
+    send_as(ctx, agent, text, mode, wait, json, None)
+}
+
+/// [`send`], whose `--json` output also has `started`, the start `new`
+/// chose, as `start`.
+fn send_as(
+    ctx: &mut Ctx<'_>,
+    agent: &Agent,
+    text: &str,
+    mode: SendMode,
+    wait: &Wait,
+    json: bool,
+    started: Option<serde_json::Value>,
+) -> Result<ExitCode> {
+    let json = match json {
+        true => Some(started.unwrap_or(serde_json::Value::Null)),
+        false => None,
+    };
     let from = me();
     if from == Some(agent.id()) {
         bail!("{} is you", agent.address);
@@ -811,6 +858,8 @@ fn confirm_start(
 
 /// Reports the prompt `id` sent to `agent`, after waiting for its turn
 /// with `watch`, if the command waits.
+/// `json` is `Some` for `--json`, holding the start `new` chose, or
+/// `null` for none, which it prints as `start`.
 fn report_sent(
     ctx: &mut Ctx<'_>,
     agent: &Agent,
@@ -818,37 +867,48 @@ fn report_sent(
     sent: &str,
     watch: Option<wait::Watch>,
     wait: &Wait,
-    json: bool,
+    json: Option<serde_json::Value>,
 ) -> Result<ExitCode> {
     let Some(mut watch) = watch else {
         match json {
-            true => println!(
-                "{}",
-                serde_json::json!({
+            Some(start) => {
+                let mut out = serde_json::json!({
                     "agent": agent.address,
                     "session": agent.id(),
                     "result": sent,
                     "action_id": id,
-                })
-            ),
-            false => println!("{sent}"),
+                });
+                if !start.is_null() {
+                    out["start"] = start;
+                }
+                println!("{out}");
+            }
+            None => println!("{sent}"),
         }
         return Ok(ExitCode::SUCCESS);
     };
-    if !json {
+    if json.is_none() {
         println!("{sent}");
     }
     watch.fence(id);
     let outcome = wait::until(ctx, &mut [watch], false, deadline(wait.timeout)?)?[0];
     ctx.refresh()?;
     let agent = ctx.agent(agent.id())?;
-    if !json && outcome == Outcome::Timeout {
-        println!(
-            "timed out waiting; still {}",
-            digest::State::of(&agent).as_str()
-        );
+    let Some(start) = json else {
+        if outcome == Outcome::Timeout {
+            println!(
+                "timed out waiting; still {}",
+                digest::State::of(&agent).as_str()
+            );
+        }
+        ctx.print_digest(&agent, 1, false, false)?;
+        return Ok(outcome.exit_code());
+    };
+    let mut digest = ctx.digest_json(&agent, 1)?;
+    if !start.is_null() {
+        digest["start"] = start;
     }
-    ctx.print_digest(&agent, 1, false, json)?;
+    println!("{digest}");
     Ok(outcome.exit_code())
 }
 
@@ -1057,9 +1117,21 @@ struct Start {
     base: Option<String>,
     /// A pull request to create the worktree for, instead of a branch.
     pr: Option<String>,
-    harness: Harness,
-    model: Option<String>,
-    effort: Option<String>,
+    chosen: start::Chosen,
+}
+
+impl Start {
+    fn harness(&self) -> Harness {
+        self.chosen.harness.value
+    }
+
+    fn model(&self) -> Option<String> {
+        self.chosen.model.as_ref().map(|c| c.value.clone())
+    }
+
+    fn effort(&self) -> Option<String> {
+        self.chosen.effort.as_ref().map(|c| c.value.clone())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1073,17 +1145,12 @@ fn new(
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
-    if let Some(model) = &start.model {
-        start
-            .harness
-            .check_model(model)
-            .map_err(anyhow::Error::msg)?;
+    let harness = start.harness();
+    if let Some(model) = &start.model() {
+        harness.check_model(model).map_err(anyhow::Error::msg)?;
     }
-    if let Some(effort) = &start.effort {
-        start
-            .harness
-            .check_effort(effort)
-            .map_err(anyhow::Error::msg)?;
+    if let Some(effort) = &start.effort() {
+        harness.check_effort(effort).map_err(anyhow::Error::msg)?;
     }
     let target: WorktreeRef = match (branch, worktree) {
         (name, _) if name.is_some() || start.pr.is_some() => {
@@ -1107,20 +1174,18 @@ fn new(
             .clone(),
         (_, None) => ctx.here()?,
     };
-    let Start {
-        harness,
-        model,
-        effort,
-        ..
-    } = start;
-    let created = ctx.act(Action::NewSession {
+    let (model, effort) = (start.model(), start.effort());
+    let created = match ctx.chasmd.act(Action::NewSession {
         cwd: target.path.clone(),
         parent: me(),
         harness,
         resume: None,
         fork: false,
         ask_approvals: false,
-    })?;
+    })? {
+        ActResult::Done { created, .. } => created,
+        ActResult::Rejected { reason } => bail!("{}", start_rejection(&start.chosen, &reason)),
+    };
     let Some(Created::Session { session }) = created else {
         bail!(crate::unexpected("result", created));
     };
@@ -1136,9 +1201,20 @@ fn new(
     // With --json the digest, or the sent result, is the only output.
     if !json {
         println!("started {}", agent.address);
+        println!("as {}", start.chosen.describe());
     }
-    let code = send(ctx, &agent, text, SendMode::Queue, wait, json)?;
+    let started = json.then(|| start.chosen.json());
+    let code = send_as(ctx, &agent, text, SendMode::Queue, wait, json, started)?;
     Ok(code)
+}
+
+/// Why chasmd refused to start the agent, saying where its harness came
+/// from when it can't run it.
+fn start_rejection(chosen: &start::Chosen, reason: &Rejection) -> String {
+    match reason {
+        Rejection::HarnessUnavailable { .. } => chosen.unavailable(rejection(reason)),
+        _ => rejection(reason),
+    }
 }
 
 /// Creates worktree `name` with an agent whose first prompt is `text`:
@@ -1153,12 +1229,9 @@ fn new_worktree(
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
+    let (harness, model, effort) = (start.harness(), start.model(), start.effort());
     let Start {
-        base,
-        pr,
-        harness,
-        model,
-        effort,
+        base, pr, chosen, ..
     } = start;
     let from = me();
     let text = match from {
@@ -1189,7 +1262,7 @@ fn new_worktree(
         } => session,
         ActResult::Done { created, .. } => bail!(crate::unexpected("result", created)),
         ActResult::Rejected { reason } => {
-            let mut message = rejection(&reason);
+            let mut message = start_rejection(&chosen, &reason);
             // The operation kept, unless another client retried it since.
             let kept = ctx.chasmd.index().ok().and_then(|rows| {
                 rows.into_iter().find_map(|row| match row {
@@ -1217,15 +1290,17 @@ fn new_worktree(
     // With --json the digest, or the sent result, is the only output.
     if !json {
         println!("started {}", agent.address);
+        println!("as {}", chosen.describe());
     }
+    let started = json.then(|| chosen.json());
     // The prompt may have been delivered, and its turn run, before the
     // watch starts: it reads the timeline from the start.
     let watch = wait::Watch::follow_new(&mut ctx.chasmd, session);
     if wait.wait {
-        return report_sent(ctx, &agent, id, "sent", Some(watch), wait, json);
+        return report_sent(ctx, &agent, id, "sent", Some(watch), wait, started);
     }
     confirm_start(ctx, &agent, id, watch)?;
-    report_sent(ctx, &agent, id, "sent", None, wait, json)
+    report_sent(ctx, &agent, id, "sent", None, wait, started)
 }
 
 /// Continues an ended agent, or a past session from history.

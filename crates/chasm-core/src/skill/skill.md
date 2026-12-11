@@ -60,8 +60,10 @@ chasm agent new --harness codex --wait "Review the diff on this branch."
 
 `--branch` creates a worktree on a new branch (running the project's setup
 hooks) and starts the agent there; `--worktree` starts it in an existing
-one; neither starts it in your worktree. It prints the new agent's address.
-Start agents only when the user asks for them.
+one; neither starts it in your worktree. Without `--harness` or `--agent` it
+runs your own harness, model and effort; it prints the new agent's address and
+what it runs, and where that came from. Start agents only when the user asks
+for them.
 
 ### Requests and lifecycle
 

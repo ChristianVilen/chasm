@@ -24,6 +24,9 @@ don't edit the source yourself. Every command takes `--help`.
 
    - `--base` branches from something other than the project's base branch,
      such as another worktree's branch.
+   - Without `--harness` or `--agent`, an agent runs your harness, and your
+     model and effort unless you pass them. `--harness` for another harness
+     drops your model and effort for that harness's defaults.
    - `--model` and `--effort` take values the harness lists, and are refused
      otherwise. Pi and Codex don't take `--model` or `--effort`, and agy
      doesn't take `--model`.

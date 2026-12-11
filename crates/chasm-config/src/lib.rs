@@ -364,10 +364,18 @@ pub struct Agents {
     /// the names, never the values, of the variables applied to a session's
     /// latest run. Default `true`.
     pub direnv: bool,
+    /// `agents.default_harness`: the agent `chasm agent new` starts when
+    /// nothing else chooses one: `claude`, `agy`, `pi` or `codex`. A new
+    /// agent's harness comes from `--harness`, else its `--agent` preset,
+    /// else the agent session running the command (with that session's
+    /// model and effort), else this. Default `claude`.
+    pub default_harness: Option<Harness>,
     /// `agents.presets.<name>`: a named way to start an agent, which
     /// `chasm agent new --agent <name>` applies. Each has the optional keys
-    /// `harness` (`claude`, `agy`, `pi` or `codex`; default `claude`),
-    /// `model` and `effort`, the last two ones its harness lists. A flag
+    /// `harness` (`claude`, `agy`, `pi` or `codex`; without it the harness
+    /// `new` would take anyway, see `agents.default_harness`), `model` and
+    /// `effort`, the last two ones its harness lists, Claude's where it
+    /// names none. A flag
     /// given beside `--agent` overrides the preset's key. A name is
     /// letters, digits, `-` and `_`; a preset with an error is left out.
     ///
@@ -382,7 +390,8 @@ pub struct Agents {
 /// One entry of `agents.presets`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AgentPreset {
-    /// `harness`; `None` leaves the choice to `claude`, the default.
+    /// `harness`; `None` leaves the choice to `chasm agent new`'s other
+    /// sources.
     pub harness: Option<Harness>,
     /// `model`, checked against the preset's harness.
     pub model: Option<String>,
@@ -397,6 +406,7 @@ impl Default for Agents {
             idle_stop: Some(Duration::from_secs(3600)),
             auto_continue: true,
             direnv: true,
+            default_harness: None,
             presets: BTreeMap::new(),
         }
     }
@@ -997,6 +1007,18 @@ const KEYS: &[Key] = &[
         },
         get: |c| Some(c.agents.direnv.to_string()),
         default: "",
+    },
+    Key {
+        path: "agents.default_harness",
+        set: |c, n, _| {
+            let text = scalar(n, "claude, agy, pi or codex")?;
+            let harness = (text.trim().parse::<Harness>())
+                .map_err(|_| format!("expected claude, agy, pi or codex, not {text:?}"))?;
+            c.agents.default_harness = Some(harness);
+            Ok(())
+        },
+        get: |c| c.agents.default_harness.map(|h| h.as_str().to_owned()),
+        default: "claude",
     },
     Key {
         path: "titles.generate",
