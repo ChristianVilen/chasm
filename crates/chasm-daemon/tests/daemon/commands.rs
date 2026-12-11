@@ -21,6 +21,7 @@ use chasm_protocol::{
 };
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use chasm_shim_protocol as shim;
+use rusqlite::OptionalExtension as _;
 use support::app::App;
 use support::live::{Live, link_script, now_ns};
 use support::wait_until;
@@ -3408,10 +3409,16 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
         )
     });
     live.kill9();
-    live.vars.push(("CHASM_SHIM_BIN", "/nonexistent/chasm-shim"));
+    // The restarted chasmd dies as it is about to resume for the prompt, so
+    // the mark the send leaves is what the next chasmd finds, however the
+    // two are scheduled.
+    live.vars.push(("CHASM_TEST_KILL_AT", "resume-for-prompt"));
     live.start();
-    let mut app = App::new(&live);
-    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    let app = App::new(&live);
+    app.client.act_with_id(
+        chasm_client::new_action_id(),
+        send(session, "again", SendMode::Queue),
+    );
     let marked = |live: &Live| -> Option<String> {
         live.env
             .db()
@@ -3420,9 +3427,13 @@ fn a_send_to_an_ended_session_resumes_it_after_a_crash() {
                 [&session_id],
                 |r| r.get(0),
             )
+            .optional()
             .unwrap()
+            .flatten()
     };
-    assert_eq!(marked(&live).as_deref(), Some("1"));
+    wait_until("the send to mark its prompt", || {
+        marked(&live).as_deref() == Some("1")
+    });
     drop(app);
     live.kill9();
     live.vars.pop();

@@ -1153,6 +1153,7 @@ fn resume_ended(
     thread::Builder::new()
         .name("chasmd-resume".into())
         .spawn(move || {
+            crate::kill_point("resume-for-prompt");
             let resumed = resume::resume_for_prompt(&shared, &session, &run, &permit);
             let tried = match &resumed {
                 Ok(resume::Resumed::Started { run_id, .. }) => {
