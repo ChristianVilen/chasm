@@ -106,6 +106,17 @@ impl ChatView {
                         .text_color(style::faint()),
                 )
                 .when(own_unavailable, |d| d.opacity(0.4))
+                .when(can_act && !self.agent_menu, |d| {
+                    let step = crate::keymap::composer_shortcut("cycle-agent", cx);
+                    d.tooltip_beside(move |_, cx| {
+                        let key = crate::keymap::shortcut(crate::prefix::Cmd::ChooseAgent, cx);
+                        let tip = match &step {
+                            Some(step) => format!("Choose the agent. {step} steps to the next."),
+                            None => "Choose the agent.".to_owned(),
+                        };
+                        crate::tooltip::keyed(tip, key, cx)
+                    })
+                })
                 .when(can_act, |d| {
                     d.cursor_pointer()
                         .hover(|s| s.bg(style::hover()))
@@ -196,7 +207,6 @@ impl ChatView {
                         .child(chip)
                         .children(menu.map(|m| div().absolute().bottom_0().left_0().child(m))),
                 )
-                .child(kbd("⇧⇥", Cap::Outline))
         } else {
             div()
                 .flex_none()
