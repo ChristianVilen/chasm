@@ -1963,6 +1963,7 @@ dependencies = [
  "serde_json",
  "shlex",
  "tempfile",
+ "url",
 ]
 
 [[package]]

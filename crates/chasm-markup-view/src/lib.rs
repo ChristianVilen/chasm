@@ -125,6 +125,9 @@ pub struct MarkupStyle {
     /// code and link targets (see [`markup::file_links`]). Called with the
     /// text and whether it is a word of plain text; `None` links no files.
     pub file_links: Option<FileLinks>,
+    /// Resolves explicit link destinations left over after web, mail and
+    /// source-file links.
+    pub explicit_link: Option<fn(&str) -> Option<Link>>,
 }
 
 /// The link to the file `text` cites, if it cites one that exists.
@@ -442,6 +445,7 @@ impl MarkupStyle {
                 caution: c(0xd1242fff, 0xf85149ff),
             },
             file_links: None,
+            explicit_link: None,
         }
     }
 }
@@ -1069,7 +1073,9 @@ impl<'a> Renderer<'a> {
         for span in spans {
             let link = match span.link.as_deref() {
                 Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
-                Some(url) => files.and_then(|files| files(url, false)),
+                Some(url) => files
+                    .and_then(|files| files(url, false))
+                    .or_else(|| style.explicit_link.and_then(|resolve| resolve(url))),
                 None if span.style.code => files.and_then(|files| files(&span.text, false)),
                 None => None,
             };
@@ -1272,10 +1278,8 @@ fn ordered_marker(number: u64, numbering: Numbering) -> String {
     }
 }
 
-/// Only web and mail links open in the system. Drafts are agent-written,
-/// so other schemes (`file:`, custom app URLs) and relative links open
-/// nothing there; one that cites a file opens it in the app, through
-/// [`MarkupStyle::file_links`].
+/// Web and mail links can go straight to the system opener. Other targets
+/// go through the renderer's optional link resolvers.
 fn is_openable(url: &str) -> bool {
     ["https://", "http://", "mailto:"].iter().any(|scheme| {
         url.get(..scheme.len())

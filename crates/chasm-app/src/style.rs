@@ -12,6 +12,7 @@ pub use chasm_ui::tokens::{border, column, design_px, height, icon, motion, r, r
 pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     let body = ty::BODY;
     let mut s = chasm_markup_view::MarkupStyle::github(true);
+    s.explicit_link = Some(crate::chat::local_html_link);
     s.text_size = design_px(body.size);
     s.background = bg().into();
     s.line_height = body.line.0 / body.size.0;
@@ -127,6 +128,7 @@ pub fn thought_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle
 /// code, as the text was typed rather than written as a document.
 pub fn prompt_markup(zoom: f32) -> chasm_markup_view::MarkupStyle {
     let mut s = chat_markup(true, 1.);
+    s.explicit_link = None;
     s.background = panel2().into();
     s.block_gap = design_px(space::S8);
     s.text_gap = design_px(space::S8);
