@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Exercise local check entry points with a PATH that contains no rroute.
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd -P)
+repo=$work/repo bin=$work/bin
+mkdir -p "$repo/scripts" "$repo/subdir" "$bin"
+cp "$here"/{route-check,check-command,prepare-check.py,changed-packages,nextest} "$repo/scripts/"
+for tool in bash git dirname python3 env awk cat grep sort rm; do
+  ln -s "$(command -v "$tool")" "$bin/"
+done
+if just_bin=$(command -v just); then
+  cp "$here/../justfile" "$repo/"
+  ln -s "$just_bin" "$bin/"
+fi
+cat >"$bin/uname" <<'FAKE'
+#!/usr/bin/env bash
+echo Darwin
+FAKE
+cat >"$bin/checkle" <<'FAKE'
+#!/usr/bin/env bash
+printf '%s\n' "$(pwd -P)" "${RROUTE_SIDE-unset}" "${RROUTE-unset}" "${CHASM_BLESS-unset}" \
+  "${CHASM_CHANGED_PACKAGES-unset}" "${ENV_MARKER-unset}" "$@"
+FAKE
+cat >"$repo/scripts/check-pkg" <<'FAKE'
+#!/usr/bin/env bash
+exec scripts/nextest "$@"
+FAKE
+cat >"$repo/scripts/nextest.py" <<'FAKE'
+import os
+import sys
+
+print(os.getcwd(), os.getenv("RROUTE_SIDE", "unset"),
+      os.getenv("CHASM_CHECK_ROOT", "unset"), os.environ["ENV_MARKER"],
+      *sys.argv[1:], sep="\n")
+FAKE
+chmod +x "$bin/uname" "$bin/checkle" "$repo/scripts/check-pkg"
+unset RROUTE RROUTE_SIDE RROUTE_HOST RROUTE_WAKE_RELAY CHASM_BLESS CHASM_CHANGED_PACKAGES
+unset CHASM_CHECK_BASE CHASM_CHECK_ROOT
+export PATH=$bin ENV_MARKER='caller value'
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+cd "$repo"
+repo=$(pwd -P)
+git init -q -b main
+git add .
+git -c commit.gpgsign=false -c user.email=fixture@example.com -c user.name=fixture commit -qm base
+
+expect() {
+  local want=$1 got
+  shift
+  got=$("$@")
+  if [[ $got != "$want" ]]; then
+    printf 'FAIL: %s\nexpected:\n%s\ngot:\n%s\n' "$*" "$want" "$got" >&2
+    exit 1
+  fi
+}
+
+reject() {
+  local status=0
+  "$@" >"$work/unexpected" 2>|"$work/error" || status=$?
+  if ((status == 0)) || [[ -s $work/unexpected ]]; then
+    printf 'FAIL: expected %s to fail before running a check\n' "$*" >&2
+    exit 1
+  fi
+}
+
+if [[ -n $just_bin ]]; then
+  expect "$repo"$'\nlocal\n0\nunset\nall\ncaller value\nrun\ncheck' env RROUTE=0 just check
+fi
+route=(scripts/route-check run)
+expect "$repo"$'\nlocal\n0\nunset\nall\ncaller value\nrun\ncheck' env RROUTE=0 "${route[@]}" check
+expect "$repo"$'\nlocal\nunset\nunset\nall\ncaller value\nrun\ncheck' "${route[@]}" check
+expect "$repo"$'\nlocal\nauto\n\n\ncaller value\nrun\ncheck' \
+  env RROUTE=auto RROUTE_HOST=configured CHASM_BLESS='' CHASM_CHANGED_PACKAGES='' "${route[@]}" check
+expect "$repo"$'\nlocal\nunset\nunset\nchasm-protocol\nchasm-worktree\ncaller value\nrun\ncheck' \
+  env CHASM_CHANGED_PACKAGES=$'chasm-protocol\nchasm-worktree\n' "${route[@]}" check
+expect "$repo"$'\nlocal\nunset\nunset\nunset\ncaller value\nrun\ncheck-all' "${route[@]}" check-all
+expect "$repo"$'\nlocal\nunset\nunset\nunset\ncaller value\nrun\napp' "${route[@]}" app
+expect "$repo"$'\nlocal\nunset\ncaller value\npkg one\npkg-two' "${route[@]}" check-pkg -- 'pkg one' pkg-two
+expect "$repo"$'\nlocal\n'"$repo"$'\ncaller value\n--\narg with spaces' \
+  scripts/nextest -- 'arg with spaces'
+(
+  cd subdir
+  expect "$repo/subdir"$'\nlocal\n'"$repo"$'\ncaller value\n-p\npkg' ../scripts/nextest -p pkg
+  expect "$repo"$'\nlocal\nunset\nunset\nall\ncaller value\nrun\ncheck' ../scripts/route-check run check
+  reject env RROUTE=1 ../scripts/nextest
+)
+expect "$repo"$'\nremote\nunset\ncaller value\n-p\npkg' env RROUTE_SIDE=remote scripts/nextest -p pkg
+expect "$repo"$'\nunset\nunset\ncaller value' env RROUTE=0 scripts/nextest
+reject env RROUTE=1 "${route[@]}" check
+reject env RROUTE=1 scripts/nextest
+reject env RROUTE_SIDE=local scripts/route-check run check
+reject env RROUTE=invalid scripts/route-check run check
+reject scripts/route-check run unknown
+reject scripts/route-check run check unseparated
+echo 'ok: local check entry points without rroute'

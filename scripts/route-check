@@ -2,6 +2,22 @@
 # Supply chasm's default SSH aliases. An explicitly empty value disables discovery.
 set -euo pipefail
 
+if [[ ${1-} == run ]] && ! command -v rroute >/dev/null; then
+  # Only client-side named checks have a local bootstrap path.
+  case ${RROUTE-} in
+    1) echo "route-check: RROUTE=1 requires the rroute client" >&2; exit 127 ;;
+    '' | 0 | auto) ;;
+    *) echo "route-check: RROUTE must be 0, 1, or auto" >&2; exit 2 ;;
+  esac
+  if [[ -n ${RROUTE_SIDE-} ]]; then
+    echo "route-check: named routes must be launched from the client" >&2
+    exit 2
+  fi
+  shift
+  while [[ ${1-} == --no-wake ]]; do shift; done
+  exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/prepare-check.py" --local "$@"
+fi
+
 has_alias() {
   local host
   host=$(ssh -G "$1" 2>/dev/null | awk '$1 == "hostname" { print $2 }') || return 1

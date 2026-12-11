@@ -3,6 +3,9 @@
 `just check`, `just check-all`, `just check-app` and `just check-pkg` use
 the installed `rroute` client. On macOS, `scripts/nextest` can also route
 direct calls from the checkout root. The routes live in `rroute.toml`.
+With no client installed, these checks run locally in automatic mode or
+with `RROUTE=0`. Forced remote runs and configured merge-gate probes
+require the client.
 
 The client uses `RROUTE_HOST` or discovers the `chasm-remote` SSH alias.
 It uses `RROUTE_WAKE_RELAY` or discovers `wake-relay`. Set either variable

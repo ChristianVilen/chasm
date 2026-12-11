@@ -42,6 +42,10 @@ command = ["scripts/clippy-darwin", "--message-format=json", "--all-targets", "-
 name = "prepare-check"
 command = ["scripts/test-prepare-check"]
 
+[[check]]
+name = "local-check-route"
+command = ["scripts/test-route-check"]
+
 # scripts/merge-gate against a fake SSH host and rroute.
 [[check]]
 name = "merge-gate"
@@ -80,7 +84,7 @@ command = ["scripts/clippy-darwin", "--message-format=json", "-p", "chasm-app", 
 # The cheap read-only checks every gate runs first.
 [[group]]
 name = "readonly"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "prepare-check", "merge-gate", "cargo-machete"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "file-picker", "prepare-check", "local-check-route", "merge-gate", "cargo-machete"]
 
 # `just check` runs the read-only checks beside clippy and the tests. The
 # first check to fail stops the others (checkle 0.1.2 or later), so a gpui
