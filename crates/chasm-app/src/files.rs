@@ -8,6 +8,7 @@
 //! come the files changed in the checkout, as `git status` tells.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -26,44 +27,59 @@ pub type Paths = Arc<Listing>;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Listing {
-    /// Its paths relative to it, `/`-separated, directories ending in `/`
-    /// and listed before what they hold.
-    pub paths: Vec<String>,
+    /// Worktree-relative paths packed end to end, sorted for citation lookups.
+    names: String,
+    ranges: Vec<Range<usize>>,
     /// Its files changed since the last commit, still there, the latest
     /// changed first.
     pub changed: Vec<Changed>,
-    /// Each path, and where in `changed` it is if it is.
-    known: HashMap<String, Option<usize>>,
+    /// Only listed paths with a change, by index in `ranges`.
+    changes: HashMap<usize, usize>,
 }
 
 impl Listing {
-    pub fn new(paths: Vec<String>, changed: Vec<Changed>) -> Self {
-        let mut known: HashMap<String, Option<usize>> =
-            paths.iter().map(|p| (p.clone(), None)).collect();
-        for (i, c) in changed.iter().enumerate() {
-            if let Some(at) = known.get_mut(&c.path) {
-                *at = Some(i);
+    pub fn new(mut paths: Vec<String>, changed: Vec<Changed>) -> Self {
+        paths.sort_unstable();
+        let mut names = String::with_capacity(paths.iter().map(String::len).sum());
+        let mut ranges = Vec::with_capacity(paths.len());
+        for path in paths {
+            let start = names.len();
+            names.push_str(&path);
+            ranges.push(start..names.len());
+        }
+        let mut listing = Self {
+            names,
+            ranges,
+            changed,
+            changes: HashMap::new(),
+        };
+        for (i, change) in listing.changed.iter().enumerate() {
+            if let Some(index) = listing.index(&change.path) {
+                listing.changes.insert(index, i);
             }
         }
-        Self {
-            paths,
-            changed,
-            known,
-        }
+        listing
+    }
+
+    fn index(&self, path: &str) -> Option<usize> {
+        self.ranges
+            .binary_search_by(|range| self.names[range.clone()].cmp(path))
+            .ok()
+    }
+
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.ranges.iter().map(|range| &self.names[range.clone()])
     }
 
     /// Whether `path`, relative to the worktree, is one of its paths.
     pub fn contains(&self, path: &str) -> bool {
-        self.known.contains_key(path)
+        self.index(path).is_some()
     }
 
     /// How `path` changed, if it did.
     pub fn change(&self, path: &str) -> Option<&Changed> {
-        self.known
-            .get(path)
-            .copied()
-            .flatten()
-            .map(|i| &self.changed[i])
+        let index = self.index(path)?;
+        self.changes.get(&index).map(|&i| &self.changed[i])
     }
 }
 
@@ -164,9 +180,8 @@ pub fn list(root: &Path) -> Vec<String> {
             dirs.insert(&file[..end]);
         }
     }
-    let mut out: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
-    out.extend(files.iter().cloned());
-    out.truncate(CAP);
+    let mut out: Vec<String> = dirs.into_iter().take(CAP).map(str::to_owned).collect();
+    out.extend(files.into_iter().take(CAP - out.len()));
     out
 }
 
@@ -314,6 +329,28 @@ fn walk(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_only_resolve_for_listed_paths_and_keep_status_order() {
+        let changed = |path: &str, added| Changed {
+            path: path.into(),
+            added,
+            modified: None,
+        };
+        let listing = Listing::new(
+            vec!["src/猫".into(), "src/".into()],
+            vec![
+                changed("missing", true),
+                changed("src/猫", true),
+                changed("src/猫", false),
+            ],
+        );
+        assert_eq!(listing.changed[0].path, "missing");
+        assert_eq!(listing.change("src/猫"), Some(&listing.changed[2]));
+        assert_eq!(listing.change("missing"), None);
+        assert_eq!(listing.change("src/"), None);
+        assert!(!listing.contains("src"));
+    }
 
     fn git(dir: &Path, args: &[&str]) {
         let status = std::process::Command::new("git")

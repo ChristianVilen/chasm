@@ -393,8 +393,7 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
     if query.ends_with('/') && listing.contains(query) {
         return children(listing, query, heading(query, true));
     }
-    let mut hits: Vec<(i32, &String)> = listing
-        .paths
+    let mut hits: Vec<(i32, &str)> = listing
         .iter()
         .filter(|p| mentionable(p))
         .filter_map(|p| Some((path_score(query, p)?, p)))
@@ -409,7 +408,7 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
     hits.into_iter()
         .take(LIMIT)
         .map(|(_, p)| Entry {
-            choice: Choice::File(p.clone()),
+            choice: Choice::File(p.to_owned()),
             heading: None,
             hits: path_hits(query, p),
         })
@@ -419,8 +418,7 @@ pub fn files(listing: &Listing, query: &str) -> Vec<Entry> {
 /// What directory `dir` (empty for the worktree) holds, directories first,
 /// under `heading`.
 fn children(listing: &Listing, dir: &str, heading: Option<Heading>) -> Vec<Entry> {
-    let mut kids: Vec<&String> = listing
-        .paths
+    let mut kids: Vec<&str> = listing
         .iter()
         .filter(|p| {
             p.len() > dir.len()
@@ -438,7 +436,7 @@ fn children(listing: &Listing, dir: &str, heading: Option<Heading>) -> Vec<Entry
     kids.into_iter()
         .take(LISTED)
         .map(|p| Entry {
-            choice: Choice::File(p.clone()),
+            choice: Choice::File(p.to_owned()),
             heading: heading.take(),
             hits: Vec::new(),
         })
@@ -771,6 +769,21 @@ mod tests {
             files(&listing, "chat/comp")[0].hits[..5],
             [15, 16, 17, 18, 19]
         );
+    }
+
+    #[test]
+    fn unicode_paths_keep_directory_boundaries_and_character_highlights() {
+        let paths = ["文庫/猫.txt", "a", "文庫/", "文庫/猫.txt.bak"].map(str::to_owned);
+        let listing = Listing::new(paths.into(), Vec::new());
+        assert!(listing.contains("文庫/猫.txt"));
+        assert!(!listing.contains("文庫/猫"));
+        assert_eq!(
+            chosen(files(&listing, "文庫/")),
+            ["文庫/猫.txt", "文庫/猫.txt.bak"]
+        );
+        let hits = files(&listing, "猫");
+        assert_eq!(hits[0].hits, [3]);
+        assert_eq!(chosen(hits)[0], "文庫/猫.txt");
     }
 
     #[test]

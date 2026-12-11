@@ -510,7 +510,6 @@ impl ChatView {
             && !exact.ends_with('/')
             && paths.contains(&exact)
             && !paths
-                .paths
                 .iter()
                 .any(|p| p.len() > exact.len() && p.starts_with(exact.as_str()))
         {
@@ -518,7 +517,7 @@ impl ChatView {
             return;
         }
         self.completing.listing = Some(paths.clone());
-        if paths.paths.len() <= SEARCH_INLINE {
+        if paths.iter().len() <= SEARCH_INLINE {
             self.show_choices(answers, completion::files(&paths, &resolved), cx);
             return;
         }
