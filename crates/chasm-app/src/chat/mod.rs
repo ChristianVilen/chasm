@@ -3204,6 +3204,86 @@ pub(crate) mod tests {
         }
     }
 
+    /// A turn's end changes what the status row shows, from what the turn
+    /// is doing to what its reply offers, in place: every row keeps its
+    /// bounds, so nothing moves.
+    #[gpui::test]
+    fn a_turns_end_moves_nothing(cx: &mut TestAppContext) {
+        use chasm_model::{TurnCause, TurnEnd, TurnId, TurnOutcome, TurnState, WorkClock};
+        let (chats, cx) = mount_split(cx);
+        let chat = chats[0].clone();
+        let turn = TurnId {
+            run: chasm_model::RunSeq(1),
+            n: 1,
+        };
+        let mut l = live(1, "");
+        l.state.turn = TurnState::Running {
+            turn,
+            cause: TurnCause::Prompt {
+                action: None,
+                message: None,
+            },
+            since_ms: 7,
+            work: WorkClock::start(7),
+        };
+        l.state.last_turn = Some(turn);
+        serve_live(
+            cx,
+            vec![(1, l.clone()), (2, live(1, "")), (3, live(1, ""))],
+            0,
+        );
+        // Taller than the viewport, so the list scrolls to its end.
+        let filler = (1..=120)
+            .map(|n| format!("line {n}\n\n"))
+            .collect::<String>();
+        let earlier = reply(0, &filler, ItemStatus::Complete);
+        let mut prompt = reply(1, "", ItemStatus::Complete);
+        prompt.item.body = ItemBody::UserMessage {
+            text: "change it".into(),
+            attachments: Vec::new(),
+            action: None,
+            source: None,
+        };
+        let mut answer = reply(2, "", ItemStatus::Complete);
+        answer.item.body = ItemBody::AssistantText {
+            text: "Done.".into(),
+            resume_at: Some("u2".into()),
+        };
+        for row in [&mut prompt, &mut answer] {
+            row.item.turn = Some(turn);
+        }
+        serve_timeline(cx, 1, vec![earlier, prompt, answer]);
+        // How tall the transcript is, and where its status row is.
+        let layout = |cx: &mut VisualTestContext| {
+            chat.update(cx, |_, cx| cx.notify());
+            cx.update(|window, _| window.refresh());
+            find::tests::frames(cx);
+            let height = chat.read_with(cx, |chat, _| chat.list.max_offset_for_scrollbar().y);
+            (height, cx.debug_bounds("status-row"))
+        };
+        let running = layout(cx);
+        assert!(running.0 > px(0.), "the transcript fits its viewport");
+        assert!(running.1.is_some(), "no status row");
+        assert!(cx.debug_bounds("copy-reply").is_none(), "offered mid-turn");
+
+        l.state.turn = TurnState::Idle {};
+        l.state.last_turn_end = Some(TurnEnd {
+            turn,
+            outcome: TurnOutcome::Completed {},
+            since_ms: 7,
+            at_ms: 4007,
+        });
+        l.state.last_worked_ms = Some(4000);
+        serve_live(cx, vec![(1, l)], 1);
+        assert_eq!(layout(cx), running);
+        let copy = cx.debug_bounds("copy-reply").expect("the reply's actions");
+        let status = running.1.unwrap();
+        assert!(
+            status.contains(&copy.center()),
+            "{copy:?} not in {status:?}"
+        );
+    }
+
     /// Enter on an idle session shows the prompt in the transcript at once,
     /// as the user message it becomes, and keeps that row at that place
     /// through chasmd's queue, the write, the turn's start and the echo,

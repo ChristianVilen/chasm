@@ -124,7 +124,10 @@ impl ChatView {
             // Drawn in its prompt's row.
             RowKey::Skill(..) => div().into_any_element(),
             RowKey::Status => match self.status {
-                Some(status) => status_line(status, cx),
+                Some(status) => div()
+                    .debug_selector(|| "status-row".to_owned())
+                    .child(self.foot(&row, status, &me, cx))
+                    .into_any_element(),
                 None => div().into_any_element(),
             },
             RowKey::Part(scope, id, n) => {
@@ -139,16 +142,7 @@ impl ChatView {
                             },
                         text_total,
                         ..
-                    }) => self.text_part(
-                        item,
-                        text,
-                        *text_total,
-                        *n,
-                        (row.ends_turn, row.worked),
-                        ix,
-                        &me,
-                        cx,
-                    ),
+                    }) => self.text_part(item, text, *text_total, *n, row.ends_turn, ix, &me, cx),
                     _ => div().into_any_element(),
                 }
             }
@@ -197,16 +191,7 @@ impl ChatView {
                 {
                     return frame(
                         &row,
-                        self.text_part(
-                            item,
-                            text,
-                            *text_total,
-                            0,
-                            (row.ends_turn, row.worked),
-                            ix,
-                            &me,
-                            cx,
-                        ),
+                        self.text_part(item, text, *text_total, 0, row.ends_turn, ix, &me, cx),
                     );
                 }
                 let members = || -> Vec<TimelineRow> {
@@ -307,7 +292,7 @@ impl ChatView {
             ),
             ItemBody::AssistantText { text, .. } => {
                 let me = cx.entity().downgrade();
-                self.text_part(item, text, row.text_total, 0, (false, None), ix, &me, cx)
+                self.text_part(item, text, row.text_total, 0, false, ix, &me, cx)
             }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
@@ -1733,8 +1718,7 @@ impl ChatView {
 
     /// Part `n` of reply `item`'s `text`, as row `ix`; the last has the
     /// caret, or the note on a reply cut off, under it, or, if the reply
-    /// ends its turn, its actions, with how long the turn `worked` if it
-    /// ran no tools and that is known. Where the row carries only the
+    /// `ends_turn`, its actions. Where the row carries only the
     /// start of the reply, `total` bytes long whole, the last part is
     /// followed by a button that reads the rest, and once read all of it
     /// is drawn.
@@ -1745,7 +1729,7 @@ impl ChatView {
         text: &str,
         total: Option<u64>,
         n: usize,
-        (ends_turn, worked): (bool, Option<i64>),
+        ends_turn: bool,
         ix: usize,
         me: &WeakEntity<ChatView>,
         cx: &App,
@@ -1829,7 +1813,7 @@ impl ChatView {
             let ends_turn = ends_turn || (latest && item.turn.is_none());
             if ends_turn
                 && status == ItemStatus::Complete
-                && let Some(actions) = self.reply_actions(item, total, worked, me)
+                && let Some(actions) = self.reply_actions(item, total, None, me)
             {
                 // Every turn's reply keeps its actions' room, shown or
                 // not, and in a chat that doesn't take input, so no reply
@@ -1852,6 +1836,47 @@ impl ChatView {
             }
         }
         body.into_any_element()
+    }
+
+    /// The status row, `row`, below everything else: what the running
+    /// turn is doing; once it is over, what the reply that ends it offers,
+    /// then how it ended, unless its fold says so. It keeps one height
+    /// from a prompt's send to the next, so a turn's end moves nothing.
+    fn foot(
+        &self,
+        row: &Row,
+        status: Status,
+        me: &WeakEntity<ChatView>,
+        cx: &gpui::App,
+    ) -> AnyElement {
+        let (outcome, ms) = match status {
+            Status::Working { since_ms, prior_ms } => {
+                return working_line(since_ms, prior_ms, cx).into_any_element();
+            }
+            Status::Waiting => return status_row().child("Waiting for you").into_any_element(),
+            Status::Ended { outcome, ms, .. } => (outcome, ms),
+        };
+        let ended = match outcome {
+            Outcome::Completed => row.worked.map(|ms| ended_text(outcome, Some(ms))),
+            _ => Some(ended_text(outcome, ms)),
+        };
+        // In a chat that doesn't take input, the reply offers nothing.
+        let active = self.mode == super::Mode::Active;
+        let hub = self.hub.read(cx);
+        let actions = (row.members.first())
+            .filter(|_| active)
+            .and_then(|id| self.view(hub, &ScopeId::Main {})?.get(id))
+            .and_then(|reply| self.reply_actions(&reply.item, reply.text_total, ended.clone(), me));
+        match actions {
+            Some(actions) => status_row()
+                .pl_0()
+                .child(actions.ml(style::r(-4.)))
+                .into_any_element(),
+            None => status_row()
+                .text_color(style::faint())
+                .children(ended)
+                .into_any_element(),
+        }
     }
 
     /// Whether an earlier reply's actions show: while the pointer is on
@@ -1891,12 +1916,12 @@ impl ChatView {
     /// [`REPLY_ACTIONS_H`] high, scaled with the text: copy its Markdown
     /// source, fork the session from it in the main conversation where the
     /// agent can continue from there, and quote it in the draft; then when
-    /// it came, and how long its turn `worked`, if given.
+    /// it came, and `after` it, if given.
     fn reply_actions(
         &self,
         item: &Item,
         total: Option<u64>,
-        worked: Option<i64>,
+        after: Option<String>,
         me: &WeakEntity<ChatView>,
     ) -> Option<Div> {
         let ItemBody::AssistantText { text, resume_at } = &item.body else {
@@ -1970,10 +1995,9 @@ impl ChatView {
             .children(fork)
             .child(quote)
             .child(action_time(item.at_ms))
-            .children(worked.map(|ms| {
-                let worked = format!("Worked for {}", super::dock::duration(ms / 1000));
+            .children(after.map(|after| {
                 // The row's gap and this make the dot's space before it.
-                dotted(worked, style::faint())
+                dotted(after, style::faint())
                     .flex_none()
                     .ml(style::r(2.))
                     .ty(style::ty::CAPTION)
@@ -2842,61 +2866,60 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// The status row: what the running turn is doing, with how long it has
-/// run, or how the latest turn ended. Every state is one height, so the
-/// rows above stay where they are as it changes.
-fn status_line(status: Status, cx: &gpui::App) -> AnyElement {
-    let row = div()
+/// The status row's line: one height whatever it shows, so the rows
+/// above stay where they are as it changes.
+fn status_row() -> Div {
+    div()
         .flex()
         .items_center()
         .gap_2()
         .h(style::height::H24)
         .pl(style::space::S2)
         .ty(style::ty::LABEL)
-        .text_color(style::muted());
-    match status {
-        Status::Working { since_ms, prior_ms } => {
-            let elapsed = div()
-                .flex_none()
-                .ty(style::ty::CAPTION)
-                .text_color(style::faint())
-                .with_animation(
-                    "working-for",
-                    gpui::Animation::new(std::time::Duration::from_secs(1))
-                        .repeat()
-                        .with_max_fps(1.),
-                    move |el, _| {
-                        let now = crate::sidebar::now_ms();
-                        el.child(format!(
-                            "Working for {}",
-                            super::dock::duration((prior_ms + (now - since_ms).max(0)) / 1000)
-                        ))
-                    },
-                );
-            let spinner = ui::spinner(style::icon::I11, style::run());
-            row.child(crate::icons::beside_text(spinner, style::ty::LABEL, cx))
-                .child(ui::shimmer("Working"))
-                .child(div().flex_1())
-                .child(elapsed)
+        .text_color(style::muted())
+}
+
+/// What the running turn is doing, with how long it has run.
+fn working_line(since_ms: i64, prior_ms: i64, cx: &gpui::App) -> Div {
+    let elapsed = div()
+        .flex_none()
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+        .with_animation(
+            "working-for",
+            gpui::Animation::new(std::time::Duration::from_secs(1))
+                .repeat()
+                .with_max_fps(1.),
+            move |el, _| {
+                let now = crate::sidebar::now_ms();
+                el.child(format!(
+                    "Working for {}",
+                    super::dock::duration((prior_ms + (now - since_ms).max(0)) / 1000)
+                ))
+            },
+        );
+    let spinner = ui::spinner(style::icon::I11, style::run());
+    status_row()
+        .child(crate::icons::beside_text(spinner, style::ty::LABEL, cx))
+        .child(ui::shimmer("Working"))
+        .child(div().flex_1())
+        .child(elapsed)
+}
+
+/// How a turn ended, after `ms` of work if known.
+fn ended_text(outcome: Outcome, ms: Option<i64>) -> String {
+    let what = match outcome {
+        Outcome::Completed => "Worked",
+        Outcome::Interrupted => "Stopped",
+        Outcome::Failed => "Failed",
+    };
+    match (ms, outcome) {
+        (None, _) => what.to_owned(),
+        (Some(ms), Outcome::Completed) => {
+            format!("{what} for {}", super::dock::duration(ms / 1000))
         }
-        Status::Waiting => row.child("Waiting for you"),
-        Status::Ended { outcome, ms, .. } => {
-            let what = match outcome {
-                Outcome::Completed => "Worked",
-                Outcome::Interrupted => "Stopped",
-                Outcome::Failed => "Failed",
-            };
-            let text = match (ms, outcome) {
-                (None, _) => what.to_owned(),
-                (Some(ms), Outcome::Completed) => {
-                    format!("{what} for {}", super::dock::duration(ms / 1000))
-                }
-                (Some(ms), _) => format!("{what} after {}", super::dock::duration(ms / 1000)),
-            };
-            row.text_color(style::faint()).child(text)
-        }
+        (Some(ms), _) => format!("{what} after {}", super::dock::duration(ms / 1000)),
     }
-    .into_any_element()
 }
 
 /// The id that scopes a row's element state, the same wherever it moves.
