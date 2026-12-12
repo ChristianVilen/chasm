@@ -25,6 +25,28 @@ gate requires the selected checks to pass on Linux.
 Checkle logs are written to `target/check-logs/` in the client checkout,
 including on remote check failures.
 
+## Temporary checkouts
+
+The worker mirrors a checkout at its absolute path. For a merge preview or
+other throwaway checkout, start in a checkout that already routes to Linux
+and create a sibling under the same parent.
+
+```sh
+root=$(git rev-parse --show-toplevel)
+scratch=$(mktemp -d "$(dirname "$root")/chasm-check.XXXXXXXX")
+git worktree add --detach "$scratch" HEAD
+```
+
+Apply the changes you want to test in that worktree. When the result must
+come from Linux, use `(cd "$scratch" && RROUTE=1 just check)` so a routing
+failure is visible. After saving any results and discarding any temporary
+edits, remove the worktree with `git worktree remove "$scratch"`.
+
+The same placement rule applies to a temporary clone. A plain `mktemp -d`
+usually puts it outside the worker's mirror root, where automatic routing
+falls back to the local machine. Ordinary test fixtures and logs can still
+use the system temporary directory.
+
 ## Linux worker setup
 
 Install client and worker builds from the same rroute revision, including
