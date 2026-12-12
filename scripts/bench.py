@@ -715,10 +715,18 @@ def pct(values: list[float], q: float) -> float | None:
 
 
 def frame_stats(frames: list[float], seconds: float) -> dict:
+    def over_budget_pct(hz: int) -> float | None:
+        """Share of draws exceeding the time budget, independent of presentation."""
+        if not frames:
+            return None
+        budget_ms = 1000 / hz
+        return round(100 * sum(ms > budget_ms for ms in frames) / len(frames), 2)
+
     return {
         "count": len(frames), "per_s": round(len(frames) / seconds, 2),
         "p50_ms": pct(frames, 0.5), "p95_ms": pct(frames, 0.95),
         "max_ms": round(max(frames), 3) if frames else None,
+        "over_60hz_pct": over_budget_pct(60), "over_120hz_pct": over_budget_pct(120),
         "seconds": round(seconds, 2),
     }
 
@@ -2022,7 +2030,12 @@ def cmd_report(args) -> None:
     def names(key: str) -> list[str]:
         """The names under KEY in any run, a run with --only having fewer."""
         return list(dict.fromkeys(name for r in runs for name in r.get(key, {})))
-    print("| frames: count, per s, p50 / p95 / max ms " + head[len("| scenario "):])
+
+    def percent(value: float | None) -> str:
+        return f"{value:g}%" if value is not None else "—"
+
+    print("| frames: count, per s, p50 / p95 / max ms, draws over 60 Hz / 120 Hz budgets "
+          + head[len("| scenario "):])
     print("|---" * (len(runs) + 1) + "|")
     for name in names("scenarios"):
         cells = []
@@ -2038,6 +2051,7 @@ def cmd_report(args) -> None:
             if sc.get("contaminated"):
                 note.append(f"contaminated: pointer over {sc['pointer_over_s']} s")
             cells.append(f"{f['count']}, {f['per_s']}/s, {f['p50_ms']} / {f['p95_ms']} / {f['max_ms']}"
+                         f", {percent(f.get('over_60hz_pct'))} / {percent(f.get('over_120hz_pct'))}"
                          + (f" ({', '.join(note)})" if note else ""))
         print(f"| {name} | " + " | ".join(cells) + " |")
     print()

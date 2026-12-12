@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Check draw statistics and saved reports without running a benchmark."""
+
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import bench
+
+
+class DrawStats(unittest.TestCase):
+    def test_stalls_hidden_by_p95(self):
+        stats = bench.frame_stats([5.0] * 96 + [20.0] * 4, 2)
+        self.assertEqual(stats["p95_ms"], 5)
+        self.assertEqual(stats["over_60hz_pct"], 4)
+        self.assertEqual(stats["over_120hz_pct"], 4)
+
+    def test_strict_budgets_before_rounding(self):
+        slow, fast = 1000 / 60, 1000 / 120
+        stats = bench.frame_stats([slow, slow + 0.00001, fast, fast + 0.00001], 1)
+        self.assertEqual(stats["over_60hz_pct"], 25)
+        self.assertEqual(stats["over_120hz_pct"], 75)
+
+    def test_no_draws(self):
+        stats = bench.frame_stats([], 1)
+        self.assertIsNone(stats["over_60hz_pct"])
+        self.assertIsNone(stats["over_120hz_pct"])
+
+    def test_saved_reports(self):
+        old = {"count": 100, "per_s": 50.0, "p50_ms": 5.0, "p95_ms": 5.0,
+               "max_ms": 20.0, "seconds": 2}
+        new = bench.frame_stats([5.0] * 96 + [20.0] * 4, 2)
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for name, stats in (("old", old), ("new", new)):
+                path = Path(directory) / f"{name}.json"
+                path.write_text(json.dumps({
+                    "format": bench.FORMAT, "fixture": {},
+                    "scenarios": {"scroll": {"frames": stats}},
+                }))
+                paths.append(path)
+            script = Path(__file__).with_name("bench")
+            report = subprocess.check_output([script, "report", *paths], text=True)
+            self.assertIn("60 Hz / 120 Hz", report)
+            self.assertIn("5.0 / 5.0 / 20.0, — / — |", report)
+            self.assertIn("5.0 / 5.0 / 20.0, 4% / 4% |", report)
+            comparison = subprocess.check_output([script, "compare", *paths], text=True)
+            self.assertIn("3/3 within tolerance", comparison)
+
+
+if __name__ == "__main__":
+    unittest.main()
