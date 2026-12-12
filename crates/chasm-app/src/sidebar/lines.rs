@@ -23,6 +23,12 @@ pub(super) fn line_frame(id: SharedString, selected: bool) -> Stateful<Div> {
         .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
 }
 
+/// A card's lines, two pixels apart so adjacent highlights stay distinct,
+/// as a lead's worker rows are.
+pub(super) fn line_stack() -> Div {
+    div().flex().flex_col().gap(px(2.))
+}
+
 pub(super) fn l1() -> Div {
     div()
         .relative()
@@ -691,12 +697,15 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
                 )))
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
         )
-        .children(card.lines.iter().map(|l| line(l, cx)))
-        .children(
-            card.removed
-                .iter()
-                .flat_map(|gone| cx.props.strays.of_removed(gone))
-                .map(|s| stray_line(s, cx)),
+        .child(
+            line_stack()
+                .children(card.lines.iter().map(|l| line(l, cx)))
+                .children(
+                    card.removed
+                        .iter()
+                        .flat_map(|gone| cx.props.strays.of_removed(gone))
+                        .map(|s| stray_line(s, cx)),
+                ),
         )
 }
 

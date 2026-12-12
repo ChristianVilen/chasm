@@ -1292,16 +1292,23 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                 .into_any_element(),
             None => header.into_any_element(),
         })
-        .children(
-            card.lines
-                .iter()
-                .enumerate()
-                .map(|(k, l)| match card.workers.as_ref() {
-                    Some(w) if k + 1 == card.lines.len() => lead_line(l, w, cx).into_any_element(),
-                    _ => line(l, cx),
-                }),
+        .child(
+            line_stack()
+                .children(
+                    card.lines
+                        .iter()
+                        .enumerate()
+                        .map(|(k, l)| match card.workers.as_ref() {
+                            Some(w) if k + 1 == card.lines.len() => {
+                                lead_line(l, w, cx).into_any_element()
+                            }
+                            _ => line(l, cx),
+                        }),
+                )
+                .children(
+                    (cx.props.strays.of_worktree(worktree).iter()).map(|s| stray_line(s, cx)),
+                ),
         )
-        .children((cx.props.strays.of_worktree(worktree).iter()).map(|s| stray_line(s, cx)))
 }
 
 /// The glyph a worktree's line leads with while `state`.
@@ -1371,7 +1378,7 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
                 .text_color(style::faint())
                 .child(SharedString::from(label.to_owned())),
         )
-        .children(lines.iter().map(|l| line(l, cx)))
+        .child(line_stack().children(lines.iter().map(|l| line(l, cx))))
 }
 
 /// The glyph and color of an agent's state: what it waits on, else what
