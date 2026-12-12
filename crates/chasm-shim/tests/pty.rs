@@ -811,7 +811,8 @@ fn backlog_script() {
     for i in 0..BACKLOG {
         write!(out, "\x1b]9;note {i}\x07").unwrap();
     }
-    out.write_all(b"LAST\r\n").unwrap();
+    // The final frame must include an unfinished synchronized update.
+    out.write_all(b"\x1b[?2026hLAST\r\n").unwrap();
     out.flush().unwrap();
     std::process::exit(0);
 }

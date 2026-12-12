@@ -137,6 +137,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let (master, slave) = open_pty(geometry).map_err(|e| format!("cannot open a PTY: {e}"))?;
     let clone = |fd: &OwnedFd| fd.try_clone().map(File::from).map_err(|e| e.to_string());
     let (reader, writer) = (clone(&master)?, clone(&master)?);
+    let (wake, stop) = UnixStream::pair().map_err(|e| format!("cannot create PTY wakeup: {e}"))?;
     let (mut child, info) = spawn(dir, &startup.intent, startup.boot_uuid.clone(), slave)?;
     let spawned = Instant::now();
     let child_pid = info.pid;
@@ -165,7 +166,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     thread::spawn({
         let shim = shim.clone();
         move || {
-            shim.read_pty(reader);
+            shim.read_pty(reader, wake);
             let _ = read_done_tx.send(());
         }
     });
@@ -187,10 +188,22 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let status = child
         .wait()
         .map_err(|e| format!("cannot reap the child: {e}"))?;
-    shim.finish(status, ran, read_done)?;
+    drain_reader(read_done, &shim.stop_reading, stop, DRAIN_GRACE);
+    shim.finish(status, ran)?;
     drop(startup.socket);
     drop(startup.lock);
     Ok(())
+}
+
+fn drain_reader(done: mpsc::Receiver<()>, stop: &AtomicBool, peer: UnixStream, grace: Duration) {
+    if done.recv_timeout(grace).is_err() {
+        log!("the PTY is still open after the child exited; closing it");
+        // A busy reader checks the flag between batches. Closing the peer
+        // wakes a reader blocked in poll, even if it is just entering poll.
+        stop.store(true, Ordering::Relaxed);
+        drop(peer);
+        let _ = done.recv();
+    }
 }
 
 /// Opens a PTY pair of the given size. Neither end is inherited by
@@ -302,7 +315,9 @@ fn write_all(pty: &mut File, mut bytes: &[u8]) -> io::Result<()> {
             Ok(n) => bytes = &bytes[n..],
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                wait_for(pty, libc::POLLOUT, -1);
+                let mut poll = poll_fd(pty, libc::POLLOUT);
+                // SAFETY: poll is one valid pollfd.
+                unsafe { libc::poll(&mut poll, 1, -1) };
             }
             Err(e) => return Err(e),
         }
@@ -310,16 +325,63 @@ fn write_all(pty: &mut File, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Waits up to `timeout_ms` (-1: without limit) for `events` on `fd`.
-/// Returns whether one came.
-fn wait_for(fd: &impl AsRawFd, events: libc::c_short, timeout_ms: libc::c_int) -> bool {
-    let mut poll = libc::pollfd {
+fn poll_fd(fd: &impl AsRawFd, events: libc::c_short) -> libc::pollfd {
+    libc::pollfd {
         fd: fd.as_raw_fd(),
         events,
         revents: 0,
-    };
-    // SAFETY: `poll` points to one valid pollfd.
-    unsafe { libc::poll(&mut poll, 1, timeout_ms) > 0 }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ReaderEvent {
+    Output,
+    Deadline,
+    Stop,
+}
+
+fn wait_reader(
+    stop: &AtomicBool,
+    more: bool,
+    meta: Instant,
+    sync: Option<Instant>,
+    mut now: impl FnMut() -> Instant,
+    mut poll: impl FnMut(libc::c_int) -> io::Result<ReaderEvent>,
+) -> io::Result<ReaderEvent> {
+    let deadline = sync.map_or(meta, |d| d.min(meta));
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(ReaderEvent::Stop);
+        }
+        if more {
+            return Ok(ReaderEvent::Output);
+        }
+        // Round up so a fractional millisecond doesn't cost a second poll.
+        let left = deadline.saturating_duration_since(now());
+        if left.is_zero() {
+            return Ok(ReaderEvent::Deadline);
+        }
+        match poll(left.as_nanos().div_ceil(1_000_000) as libc::c_int) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.raw_os_error(), Some(libc::ENOMEM | libc::EAGAIN)) => {
+                // Don't abandon a child that may be blocked writing output.
+                thread::sleep(left.min(Duration::from_millis(10)));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn poll_reader(pty: &File, wake: &UnixStream, timeout: libc::c_int) -> io::Result<ReaderEvent> {
+    let mut fds = [poll_fd(pty, libc::POLLIN), poll_fd(wake, libc::POLLIN)];
+    // SAFETY: fds contains two valid pollfds.
+    match unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) } {
+        -1 => Err(io::Error::last_os_error()),
+        0 => Ok(ReaderEvent::Deadline),
+        _ if fds[1].revents != 0 => Ok(ReaderEvent::Stop),
+        // A PTY hangup can still have trailing bytes to drain.
+        _ => Ok(ReaderEvent::Output),
+    }
 }
 
 /// A terminal size in cells, and of a cell in pixels (0 when unknown).
@@ -597,9 +659,11 @@ impl Shim {
     }
 
     /// Feeds PTY output to the terminal until the PTY ends, or until
-    /// `stop_reading` once the child is gone.
-    fn read_pty(&self, pty: File) {
-        self.read_until_end(pty);
+    /// the drain grace runs out once the child is gone.
+    fn read_pty(&self, pty: File, wake: UnixStream) {
+        if let Err(e) = self.read_until_end(pty, wake) {
+            log!("cannot poll the PTY: {e}");
+        }
         // A synchronized update the program never ended shows as it is.
         let mut term = self.term();
         let mut out = Vec::new();
@@ -607,7 +671,7 @@ impl Shim {
         self.publish(Some(&term), 0, out);
     }
 
-    fn read_until_end(&self, mut pty: File) {
+    fn read_until_end(&self, mut pty: File, wake: UnixStream) -> io::Result<()> {
         let mut buf = vec![0; MAX_LOCKED_READ];
         let mut next_meta = Instant::now() + META_INTERVAL;
         let mut reported = Reported::default();
@@ -615,22 +679,24 @@ impl Shim {
         // Whether the last batch stopped with output still waiting.
         let mut more = false;
         loop {
-            if self.stop_reading.load(Ordering::Relaxed) {
-                return;
-            }
-            let now = Instant::now();
-            let deadline = sync_deadline.map_or(next_meta, |d: Instant| d.min(next_meta));
-            // Wake at least every 100 ms to notice `stop_reading`.
-            let wait = deadline
-                .saturating_duration_since(now)
-                .min(Duration::from_millis(100));
-            if more || wait_for(&pty, libc::POLLIN, wait.as_millis().max(1) as libc::c_int) {
-                let batch = self.read_batch(&mut pty, &mut buf);
-                sync_deadline = batch.sync_deadline;
-                if batch.ended {
-                    return;
+            match wait_reader(
+                &self.stop_reading,
+                more,
+                next_meta,
+                sync_deadline,
+                Instant::now,
+                |ms| poll_reader(&pty, &wake, ms),
+            )? {
+                ReaderEvent::Stop => return Ok(()),
+                ReaderEvent::Deadline => {}
+                ReaderEvent::Output => {
+                    let batch = self.read_batch(&mut pty, &mut buf);
+                    sync_deadline = batch.sync_deadline;
+                    if batch.ended {
+                        return Ok(());
+                    }
+                    more = !batch.drained;
                 }
-                more = !batch.drained;
             }
             let now = Instant::now();
             if sync_deadline.is_some_and(|d| d <= now) {
@@ -1168,19 +1234,9 @@ impl Shim {
         self.publish(Some(term), 0, out);
     }
 
-    /// After the child is reaped: lets the reader finish the output, writes
-    /// `exit.json` and lets clients see the last frame and `Exited`.
-    fn finish(
-        &self,
-        status: ExitStatus,
-        ran: Duration,
-        read_done: mpsc::Receiver<()>,
-    ) -> Result<(), String> {
-        if read_done.recv_timeout(DRAIN_GRACE).is_err() {
-            log!("the PTY is still open after the child exited; closing it");
-            self.stop_reading.store(true, Ordering::Relaxed);
-            let _ = read_done.recv();
-        }
+    /// After the reader finishes, writes `exit.json` and lets clients see
+    /// the last frame and `Exited`.
+    fn finish(&self, status: ExitStatus, ran: Duration) -> Result<(), String> {
         let (final_offset, typed) = {
             let st = self.state();
             (st.out_end, st.typed)
@@ -1498,6 +1554,136 @@ fn proc_name(pid: i32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_reader_waits_until_metadata_or_sync_is_due() {
+        let now = Instant::now();
+        let meta = now + META_INTERVAL;
+        for (sync, expected) in [
+            (None, 1000),
+            (Some(meta + META_INTERVAL), 1000),
+            (Some(now + Duration::from_micros(250_001)), 251),
+        ] {
+            let mut waits = Vec::new();
+            wait_reader(
+                &AtomicBool::new(false),
+                false,
+                meta,
+                sync,
+                || now,
+                |ms| {
+                    waits.push(ms);
+                    Ok(ReaderEvent::Deadline)
+                },
+            )
+            .unwrap();
+            assert_eq!(waits, [expected]);
+        }
+    }
+
+    #[test]
+    fn polling_failures_yield_to_shutdown() {
+        let now = Instant::now();
+        let meta = now + META_INTERVAL;
+        let stop = AtomicBool::new(false);
+        let mut retried = false;
+        let event = wait_reader(
+            &stop,
+            false,
+            meta,
+            None,
+            || now,
+            |_| {
+                assert!(!retried);
+                retried = true;
+                stop.store(true, Ordering::Relaxed);
+                Err(io::Error::from_raw_os_error(libc::ENOMEM))
+            },
+        )
+        .unwrap();
+        assert_eq!(event, ReaderEvent::Stop);
+    }
+
+    #[test]
+    fn interrupted_reader_retries_against_the_original_deadline() {
+        let now = Instant::now();
+        let mut times = [now, now + Duration::from_millis(300), now + META_INTERVAL].into_iter();
+        let mut waits = Vec::new();
+        let event = wait_reader(
+            &AtomicBool::new(false),
+            false,
+            now + META_INTERVAL,
+            None,
+            || times.next().unwrap(),
+            |ms| {
+                waits.push(ms);
+                Err(io::ErrorKind::Interrupted.into())
+            },
+        )
+        .unwrap();
+        assert_eq!(waits, [1000, 700]);
+        assert_eq!(event, ReaderEvent::Deadline);
+    }
+
+    fn test_pty() -> (File, File) {
+        let (master, slave) = open_pty(Geometry {
+            cols: 80,
+            rows: 24,
+            cell_width: 0,
+            cell_height: 0,
+        })
+        .unwrap();
+        (master.into(), slave.into())
+    }
+
+    #[test]
+    fn drain_expiry_wakes_a_reader_with_the_slave_still_open() {
+        let (pty, _slave) = test_pty();
+        let (wake, peer) = UnixStream::pair().unwrap();
+        let stop = AtomicBool::new(false);
+        let (done_tx, done) = mpsc::channel();
+        let (ready_tx, ready) = mpsc::channel();
+        thread::scope(|scope| {
+            let stop = &stop;
+            let reader = scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let event = wait_reader(stop, false, deadline, None, Instant::now, |ms| {
+                    ready_tx.send(()).unwrap();
+                    poll_reader(&pty, &wake, ms)
+                });
+                done_tx.send(()).unwrap();
+                event.unwrap()
+            });
+            ready.recv().unwrap();
+            drain_reader(done, stop, peer, Duration::ZERO);
+            assert_eq!(reader.join().unwrap(), ReaderEvent::Stop);
+        });
+    }
+
+    #[test]
+    fn shutdown_wins_over_pending_output_and_full_batches() {
+        let (pty, mut slave) = test_pty();
+        let (wake, peer) = UnixStream::pair().unwrap();
+        let stop = AtomicBool::new(false);
+        let wait = |more| {
+            wait_reader(
+                &stop,
+                more,
+                Instant::now() + META_INTERVAL,
+                None,
+                Instant::now,
+                |ms| poll_reader(&pty, &wake, ms),
+            )
+            .unwrap()
+        };
+        slave.write_all(b"pending").unwrap();
+        assert_eq!(wait(false), ReaderEvent::Output);
+        drop(peer);
+        assert_eq!(wait(false), ReaderEvent::Stop);
+        assert_eq!(wait(true), ReaderEvent::Output);
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(wait(true), ReaderEvent::Stop);
+    }
 
     fn conn(frames: bool, seen_rev: Option<u64>) -> Conn {
         Conn {
