@@ -537,16 +537,12 @@ fn stop_button(id: String, tip: SharedString) -> Stateful<Div> {
         .child("Stop")
 }
 
-/// The frame of a hover card or the popover.
-pub fn frame(width: f32) -> Div {
+/// A floating surface's chrome: its edge, fill and shadow.
+fn shell(width: f32) -> Div {
     div()
         .w(style::r(width))
         .flex()
         .flex_col()
-        .gap(style::r(10.))
-        .px(style::r(12.))
-        .pt(style::r(10.))
-        .pb(style::r(11.))
         .rounded(style::radius::R8)
         .border_1()
         .border_color(style::edge())
@@ -556,6 +552,15 @@ pub fn frame(width: f32) -> Div {
             chasm_ui::shadow(style::alpha(style::shadow(), 0.55).into(), 16., 40., 0.),
         ])
         .ty(style::ty::LABEL)
+}
+
+/// The frame of a hover card or the popover.
+pub fn frame(width: f32) -> Div {
+    shell(width)
+        .gap(style::r(10.))
+        .px(style::r(12.))
+        .pt(style::r(10.))
+        .pb(style::r(11.))
 }
 
 mod tree;
@@ -574,18 +579,14 @@ pub fn card(table: &Table) -> Option<Div> {
     table.render().map(|d| frame(CARD_WIDTH).child(d))
 }
 
-fn amount(label: &str, value: String, sub: bool) -> Div {
+/// The popover's line for what Chasm and its work use in all.
+fn total(m: &super::MemorySummary) -> Div {
     row()
         .min_h(style::r(20.))
-        .when(sub, |d| d.pl(style::r(16.)).text_color(style::muted()))
-        .child(name(label.to_owned(), false).flex_1())
-        .child(div().ty(style::ty::CAPTION.mono()).child(value))
-}
-
-fn total(m: &super::MemorySummary) -> Div {
-    amount("Chasm + agents & terminals", m.total.clone(), false)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(style::strong())
+        .child(name("Chasm + agents & terminals", false).flex_1())
+        .child(div().ty(style::ty::CAPTION.mono()).child(m.total.clone()))
 }
 
 fn divider() -> Div {
@@ -597,44 +598,61 @@ fn divider() -> Div {
         .pt(style::r(7.))
 }
 
-pub fn host(s: &JobsSnapshot, meter: bool) -> Div {
-    use chasm_protocol::MemoryPressure::*;
-    let (state, color) = match s.host.pressure {
-        Some(Normal {}) => ("normal", style::muted()),
-        Some(Elevated {}) => ("elevated", style::wait()),
-        Some(Critical {}) => ("critical", style::fail()),
-        None => ("unknown", style::muted()),
-    };
-    let system = if cfg!(target_os = "macos") {
+/// How much of the machine's memory is in use, and how short of it macOS
+/// says it is.
+struct Host {
+    state: Option<&'static str>,
+    /// The colour of a shortage; `None` while there is none.
+    alarm: Option<Rgba>,
+    /// Bytes in use, where the capacity they are of is known.
+    used: Option<u64>,
+    capacity: u64,
+}
+
+impl Host {
+    const NAME: &str = if cfg!(target_os = "macos") {
         "This Mac"
     } else {
         "System"
     };
-    let capacity = s.host.memory;
-    let used = s.host.used.filter(|_| capacity > 0);
-    let mut d = div().flex().flex_col().gap(style::r(4.)).child(
-        row()
-            .ty(style::ty::CAPTION)
-            .text_color(color)
-            .child(name(format!("{system} · Pressure {state}"), false).flex_1())
-            .children(used.map(|n| format!("{:.1} of {:.0} GB", gib(n), gib(capacity)))),
-    );
-    if meter && let Some(n) = used {
-        d = d.child(
-            div()
-                .h(style::r(4.))
-                .rounded(style::radius::R4)
-                .bg(style::edge())
-                .child(
-                    div()
-                        .h_full()
-                        .rounded(style::radius::R4)
-                        .bg(color)
-                        .w(gpui::relative(n.min(capacity) as f32 / capacity as f32)),
-                ),
-        );
+
+    fn of(s: &JobsSnapshot) -> Self {
+        use chasm_protocol::MemoryPressure::*;
+        let (state, alarm) = match s.host.pressure {
+            Some(Normal {}) => (Some("normal"), None),
+            Some(Elevated {}) => (Some("elevated"), Some(style::wait())),
+            Some(Critical {}) => (Some("critical"), Some(style::fail())),
+            None => (None, None),
+        };
+        let capacity = s.host.memory;
+        Self {
+            state,
+            alarm,
+            used: s.host.used.filter(|_| capacity > 0),
+            capacity,
+        }
     }
-    d
+
+    /// The gigabytes in use and the gigabytes there are.
+    fn in_use(&self) -> Option<(String, String)> {
+        self.used.map(|n| {
+            (
+                format!("{:.1}", gib(n)),
+                format!("{:.0}", gib(self.capacity)),
+            )
+        })
+    }
+}
+
+/// The Processes popover's line for the machine.
+pub fn host(s: &JobsSnapshot) -> Div {
+    let host = Host::of(s);
+    let state = host.state.unwrap_or("unknown");
+    row()
+        .ty(style::ty::CAPTION)
+        .text_color(host.alarm.unwrap_or(style::muted()))
+        .child(name(format!("{} · Pressure {state}", Host::NAME), false).flex_1())
+        .children(host.in_use().map(|(n, of)| format!("{n} of {of} GB")))
 }
 
 fn includes(multi: bool) -> &'static str {
@@ -672,6 +690,130 @@ pub fn memory_summary(m: super::MemorySummary, multi: bool) -> Div {
         .child(note(includes(multi)))
 }
 
+/// The status bar tooltip's width.
+const TIP_WIDTH: f32 = 348.;
+/// How many worktrees the tooltip lists before it sums the rest.
+const TIP_WORKTREES: usize = 7;
+
+/// What Chasm's memory goes to, in the order the tooltip's bar and legend
+/// show it: the work Chasm runs, then Chasm itself.
+#[derive(Clone, Copy)]
+enum Part {
+    Agents,
+    Terminals,
+    App,
+    Daemon,
+}
+
+impl Part {
+    const ALL: [Self; 4] = [Self::Agents, Self::Terminals, Self::App, Self::Daemon];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Agents => "Agents",
+            Self::Terminals => "Terminals",
+            Self::App => "Desktop app",
+            Self::Daemon => "Background service",
+        }
+    }
+
+    /// Work takes the accent and a darker step of it, and Chasm itself two
+    /// neutrals, so the status colours keep their meanings and
+    /// neighbouring parts stay apart for a colour-blind reader.
+    fn color(self) -> Rgba {
+        match self {
+            Self::Agents => style::accent(),
+            Self::Terminals => style::mix(style::accent(), 0.68, style::well()),
+            Self::App => style::mix(style::text2(), 0.7, style::muted()),
+            Self::Daemon => style::faint(),
+        }
+    }
+
+    fn bytes(self, m: &super::Memory) -> Option<u64> {
+        match self {
+            Self::Agents => Some(m.agents),
+            Self::Terminals => Some(m.terminals),
+            Self::App => m.app,
+            Self::Daemon => m.daemon,
+        }
+    }
+}
+
+/// A bar of `parts` side by side, each as wide as its share of their sum,
+/// with the surface showing between them. A part at zero draws nothing.
+fn bar(parts: &[(u64, Rgba)], height: f32) -> Div {
+    let sum = parts.iter().map(|p| p.0).sum::<u64>().max(1) as f32;
+    let shown: Vec<_> = parts.iter().filter(|p| p.0 > 0).collect();
+    let last = shown.len().saturating_sub(1);
+    let end = style::r(height / 2.);
+    div()
+        .flex()
+        .gap(style::r(2.))
+        .h(style::r(height))
+        .children(shown.into_iter().enumerate().map(|(i, (n, color))| {
+            div()
+                .h_full()
+                .min_w(style::r(2.))
+                .w(gpui::relative(*n as f32 / sum))
+                .rounded(style::radius::R1)
+                .when(i == 0, |d| d.rounded_l(end))
+                .when(i == last, |d| d.rounded_r(end))
+                .bg(*color)
+        }))
+}
+
+/// The mark that names a bar's part in its legend.
+fn swatch(color: Rgba) -> Div {
+    div()
+        .flex_none()
+        .size(style::r(8.))
+        .rounded(style::radius::R3)
+        .bg(color)
+}
+
+/// A size in mono, its unit quieter than its number.
+fn size(text: &str, ty: style::ty::Type, color: Rgba) -> Div {
+    let (n, unit) = text.rsplit_once(' ').unwrap_or((text, ""));
+    div()
+        .flex_none()
+        .flex()
+        .items_baseline()
+        .gap(style::r(3.))
+        .ty(ty)
+        .text_color(color)
+        .child(SharedString::from(n.to_owned()))
+        .when(!unit.is_empty(), |d| {
+            d.child(
+                div()
+                    .ty(style::ty::MICRO.mono())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(style::faint())
+                    .child(SharedString::from(unit.to_owned())),
+            )
+        })
+}
+
+/// A share of the machine's memory: "<1%", "12%".
+fn share(part: u64, whole: u64) -> String {
+    let pct = part as f64 * 100. / whole as f64;
+    if pct < 1. {
+        "<1%".to_owned()
+    } else {
+        format!("{}%", pct.round())
+    }
+}
+
+fn counted(multi: bool) -> &'static str {
+    if multi {
+        "Agents and terminals count every profile and the commands they run."
+    } else {
+        "Agents and terminals include the commands they run."
+    }
+}
+
+/// The status bar's memory tooltip: what Chasm and its work use and what
+/// that goes to, the worktrees the work is in, and how full the machine
+/// is. Under memory pressure the machine comes first.
 pub struct StatusTip {
     pub snapshot: Rc<JobsSnapshot>,
     pub model: Rc<SidebarModel>,
@@ -679,76 +821,250 @@ pub struct StatusTip {
     pub shortcut: Option<String>,
 }
 
-impl Render for StatusTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let s = &self.snapshot;
-        let pressure = super::under_pressure(s);
-        let m = self.memory.summary();
-        let mut list = sections(&self.model, s, None);
-        let outside = list.pop_if(|t| t.group == Group::Outside);
-        let mut d = frame(347.)
-            .gap(style::r(9.))
-            .when(pressure, |d| d.child(host(s, true)))
-            .child(total(&m))
+impl StatusTip {
+    /// The total, the bar of its parts and their legend.
+    fn usage(&self) -> Div {
+        let m = &self.memory;
+        let parts = Part::ALL.map(|p| (p, p.bytes(m)));
+        div()
+            .flex()
+            .flex_col()
             .child(
                 div()
-                    .child(amount("App & service", m.overhead, false))
-                    .child(amount("Desktop app", m.app, true))
-                    .child(amount("Background service", m.daemon, true)),
+                    .flex()
+                    .items_baseline()
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::strong())
+                            .child("Memory"),
+                    )
+                    .child(
+                        size(
+                            &super::memory_text(m.total()),
+                            style::ty::TITLE.mono(),
+                            style::strong(),
+                        )
+                        .font_weight(FontWeight::SEMIBOLD),
+                    ),
             )
             .child(
                 div()
-                    .child(amount("Agents & terminals", m.work, false))
-                    .child(amount("Agents", m.agents, true))
-                    .child(amount("Terminals", m.terminals, true))
-                    .child(note(includes(self.model.multi()))),
-            );
-        if !list.is_empty() {
-            let mut rows = divider().child(note("AGENTS & TERMINALS BY WORKTREE"));
-            for g in list.iter().take(7) {
-                rows = rows.child(amount(
-                    &g.group.label(&self.model),
-                    super::memory_text(Some(g.bytes)),
-                    false,
-                ));
-            }
-            if list.len() > 7 {
-                rows = rows.child(amount(
-                    &format!("{} more", list.len() - 7),
-                    super::memory_text(Some(list[7..].iter().map(|g| g.bytes).sum())),
-                    false,
-                ));
-            }
-            d = d.child(rows);
+                    .pt(style::r(7.))
+                    .pb(style::r(8.))
+                    .child(bar(&parts.map(|(p, n)| (n.unwrap_or(0), p.color())), 8.)),
+            )
+            .children(parts.map(|(p, n)| {
+                row()
+                    .min_h(style::r(20.))
+                    .gap(style::r(8.))
+                    .child(swatch(p.color()))
+                    .child(name(p.label(), false).flex_1())
+                    .child(size(
+                        &super::memory_text(n),
+                        style::ty::CAPTION.mono(),
+                        style::text(),
+                    ))
+            }))
+            .child(note(counted(self.model.multi())).pt(style::r(5.)))
+    }
+
+    /// Agents' and terminals' memory by worktree, largest first, then what
+    /// runs in a worktree that Chasm didn't start.
+    fn worktrees(&self) -> Option<Div> {
+        let mut list = sections(&self.model, &self.snapshot, None);
+        let outside = list.pop_if(|t| t.group == Group::Outside);
+        if list.is_empty() && outside.is_none() {
+            return None;
         }
+        let mut rows: Vec<(String, u64)> = list
+            .iter()
+            .take(TIP_WORKTREES)
+            .map(|g| (g.group.label(&self.model), g.bytes))
+            .collect();
+        if let Some(rest) = list.get(TIP_WORKTREES..).filter(|r| !r.is_empty()) {
+            rows.push((
+                format!("{} more", rest.len()),
+                rest.iter().map(|g| g.bytes).sum(),
+            ));
+        }
+        let most = rows.iter().map(|r| r.1).max().unwrap_or(0).max(1);
+        let value = |bytes: u64, color: Rgba| {
+            div()
+                .flex_none()
+                .w(style::r(50.))
+                .flex()
+                .justify_end()
+                .child(size(
+                    &super::memory_text(Some(bytes)),
+                    style::ty::CAPTION.mono(),
+                    color,
+                ))
+        };
+        let mut d = div().flex().flex_col();
+        if !rows.is_empty() {
+            d = d.child(
+                row()
+                    .min_h(style::r(20.))
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(name("Agents and terminals by worktree", false).flex_1())
+                    .child(value(self.memory.work(), style::muted())),
+            );
+        }
+        d = d.children(rows.into_iter().map(|(label, bytes)| {
+            row()
+                .min_h(style::r(20.))
+                .gap(style::r(10.))
+                .child(name(label, false).flex_1())
+                .child(
+                    div()
+                        .flex_none()
+                        .w(style::r(72.))
+                        .h(style::r(4.))
+                        .rounded(style::radius::R3)
+                        .bg(style::wash())
+                        .child(
+                            div()
+                                .h_full()
+                                .min_w(style::r(2.))
+                                .w(gpui::relative(bytes as f32 / most as f32))
+                                .rounded(style::radius::R3)
+                                .bg(Part::Agents.color()),
+                        ),
+                )
+                .child(value(bytes, style::text()))
+        }));
         if let Some(g) = outside {
             d = d.child(
-                divider().child(
-                    amount(
-                        "Outside Chasm · excluded",
-                        super::memory_text(Some(g.bytes)),
-                        false,
-                    )
-                    .text_color(style::muted()),
-                ),
+                row()
+                    .min_h(style::r(20.))
+                    .text_color(style::muted())
+                    .child(name("Outside Chasm", false))
+                    .child(note("not counted").flex_1())
+                    .child(value(g.bytes, style::muted())),
             );
         }
-        if pressure {
-            let (idle, mem) = super::idle_agents(self.model.agents(), s);
-            if !idle.is_empty() {
-                d = d.child(note(idle_text(idle.len(), mem)));
-            }
-        } else {
-            d = d.child(divider().child(host(s, true)))
-        }
-        d.child(
+        Some(d)
+    }
+
+    /// How full the machine is, Chasm's share of it marked, and how short
+    /// of memory macOS says it is. A shortage takes the heading, and names
+    /// what stopping idle agents would free.
+    fn machine(&self) -> Div {
+        let s = &self.snapshot;
+        let host = Host::of(s);
+        let chasm = self.memory.total();
+        let heading = match (host.alarm, host.state) {
+            (Some(color), Some(state)) => row()
+                .gap(style::r(6.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .child(icon(Icon::Warn, style::icon::I12).text_color(color))
+                .child(name(format!("Memory pressure {state}"), false)),
+            _ => row().child(name(Host::NAME, false)),
+        };
+        let mut d = div().flex().flex_col().child(
             div()
                 .flex()
                 .items_center()
-                .gap(style::space::S8)
-                .child(note("Click for Processes"))
-                .children(self.shortcut.as_deref().map(chasm_ui::tip::key_caps)),
-        )
+                .child(heading.flex_1().min_h(style::r(20.)))
+                .children(host.in_use().map(|(n, of)| {
+                    let quiet = |text: &'static str| {
+                        div()
+                            .ty(style::ty::MICRO.mono())
+                            .text_color(style::faint())
+                            .child(text)
+                    };
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_baseline()
+                        .gap(style::r(4.))
+                        .ty(style::ty::CAPTION.mono())
+                        .text_color(style::muted())
+                        .child(div().text_color(style::text()).child(n))
+                        .child(quiet("of"))
+                        .child(of)
+                        .child(quiet("GB").ml(style::r(-1.)))
+                })),
+        );
+        if let Some(used) = host.used {
+            let used = used.min(host.capacity);
+            let mine = chasm.unwrap_or(0).min(used);
+            d = d.child(div().pt(style::r(5.)).pb(style::r(6.)).child(bar(
+                &[
+                    (mine, style::strong()),
+                    (used - mine, host.alarm.unwrap_or(style::muted())),
+                    (host.capacity - used, style::wash()),
+                ],
+                4.,
+            )));
+        }
+        let mine = chasm.filter(|_| host.used.is_some()).map(|n| {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::r(6.))
+                .child(swatch(style::strong()))
+                .child(format!("Chasm uses {}", share(n, host.capacity)))
+        });
+        let aside = if host.alarm.is_some() {
+            let (idle, mem) = super::idle_agents(self.model.agents(), s);
+            (!idle.is_empty()).then(|| idle_text(idle.len(), mem))
+        } else {
+            host.state.map(|state| format!("Memory pressure {state}"))
+        };
+        if mine.is_some() || aside.is_some() {
+            d = d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(style::space::S8)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .children(mine)
+                    .children(aside.map(|t| name(t, false))),
+            );
+        }
+        d
+    }
+}
+
+impl Render for StatusTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let mut blocks = vec![self.usage()];
+        blocks.extend(self.worktrees());
+        if super::under_pressure(&self.snapshot) {
+            blocks.insert(0, self.machine());
+        } else {
+            blocks.push(self.machine());
+        }
+        shell(TIP_WIDTH)
+            .children(blocks.into_iter().enumerate().map(|(i, block)| {
+                div()
+                    .px(style::space::S12)
+                    .pt(style::space::S9)
+                    .pb(style::space::S10)
+                    .when(i > 0, |d| d.border_t_1().border_color(style::border()))
+                    .child(block)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .px(style::space::S12)
+                    .py(style::space::S6)
+                    .rounded_b(style::radius::R7)
+                    .border_t_1()
+                    .border_color(style::border())
+                    .bg(style::panel_low())
+                    .child(note("Click to open Processes").flex_1())
+                    .children(self.shortcut.as_deref().map(chasm_ui::tip::key_caps)),
+            )
     }
 }
 

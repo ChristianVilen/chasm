@@ -712,7 +712,7 @@ impl Shell {
             );
         }
         if open.scope.is_none() || resources::under_pressure(s) {
-            body.push(res::host(s, false).into_any_element());
+            body.push(res::host(s).into_any_element());
         }
         if !idle.is_empty() {
             body.push(
