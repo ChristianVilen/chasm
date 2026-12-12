@@ -818,6 +818,7 @@ fn serve_conn(
     drop(ui_lock);
     // What was queued, such as a refusal, still goes out.
     conn.close_when_drained();
+    shared.worktree_ops.connection_closed();
     shared.publish(GlobalMsg::Closed(conn.id));
     shared.jobs(JobsMsg::Closed(conn.id));
     crate::merge_removal::closed(shared, conn.id);

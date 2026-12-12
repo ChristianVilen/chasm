@@ -157,6 +157,13 @@ pub enum ServerMsg {
         req: FetchId,
         body: Result<FetchBody, FetchError>,
     },
+    /// A merge has joined the queue for its target. Its Ack follows
+    /// once the merge runs or is refused.
+    MergeWaiting {
+        action_id: ActionId,
+        into: String,
+        ahead: usize,
+    },
     /// The outcome of an action, sent after the ops it caused.
     Ack {
         action_id: ActionId,

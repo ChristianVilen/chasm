@@ -152,6 +152,14 @@ impl<'a> Chasmd<'a> {
             &format!("result for action {id}"),
             |e| match e {
                 Event::Ack { action_id, result } if *action_id == id => Some(result.clone()),
+                Event::MergeWaiting {
+                    action_id,
+                    into,
+                    ahead,
+                } if *action_id == id => {
+                    eprintln!("chasm: waiting to merge into {into} ({ahead} ahead)");
+                    None
+                }
                 _ => None,
             },
         )

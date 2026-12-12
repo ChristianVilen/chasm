@@ -31,6 +31,7 @@ impl Shell {
         );
         self.notice = None;
         let action = Action::MergeWorktree {
+            wait: false,
             worktree: worktree.clone(),
             into: None,
             rebase: Some(true),

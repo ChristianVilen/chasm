@@ -2619,6 +2619,7 @@ fn an_agent_cli_merge_is_visible_until_its_hook_fails() {
         id,
         Action::MergeWorktree {
             worktree: fx.worktree("agent-merge"),
+            wait: false,
             into: Some("release-target".into()),
             rebase: Some(true),
             from: Some(session.expect("agent")),
@@ -2650,6 +2651,7 @@ fn rebase(worktree: WorktreeRef) -> Action {
 fn merge_into_base(worktree: WorktreeRef) -> Action {
     Action::MergeWorktree {
         worktree,
+        wait: false,
         into: None,
         rebase: Some(true),
         no_verify: false,

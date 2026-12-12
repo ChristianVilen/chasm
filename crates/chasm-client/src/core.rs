@@ -138,6 +138,11 @@ pub enum Event {
         handle: TopicHandle,
         msg: ServerMsg,
     },
+    MergeWaiting {
+        action_id: ActionId,
+        into: String,
+        ahead: usize,
+    },
     Ack {
         action_id: ActionId,
         result: ActResult,
@@ -391,6 +396,17 @@ impl ClientCore {
                 }
                 fx.events.push(Event::Topic { handle, msg });
                 self.check_synced(&mut fx);
+            }
+            ServerMsg::MergeWaiting {
+                action_id,
+                into,
+                ahead,
+            } => {
+                fx.events.push(Event::MergeWaiting {
+                    action_id,
+                    into,
+                    ahead,
+                });
             }
             ServerMsg::Ack { action_id, result } => {
                 let Some(ix) = self.pending.iter().position(|(id, _)| *id == action_id) else {

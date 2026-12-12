@@ -25,7 +25,9 @@ follow the requested cleanup and use `--keep` when it is unspecified.
    Add `--keep` if keeping the worktree and `--into <base>` if the
    request named a different base. Use `--keep-branch` if asked to
    remove the worktree but keep the branch.
-   The merge rebases onto the base when needed, runs the project's
+   If another merge is targeting the same branch, leave the command
+   running. It prints how many merges are ahead and waits its turn.
+   The merge rebases onto the current base when needed, runs the project's
    `pre_merge` hooks, and fast-forwards the base. If the base moves while
    it runs, it rebases and runs the hooks again on its own. If the user
    explicitly passed `--no-verify` or `-n`, use `--no-verify` only if the

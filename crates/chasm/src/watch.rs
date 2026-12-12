@@ -89,7 +89,10 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 eprintln!("chasm: cannot connect: {e}");
                 None
             }
-            Event::Resubscribed { .. } | Event::Ack { .. } | Event::Fetched { .. } => None,
+            Event::Resubscribed { .. }
+            | Event::Ack { .. }
+            | Event::MergeWaiting { .. }
+            | Event::Fetched { .. } => None,
         };
         if let Err(desync) = store.apply(event) {
             eprintln!("chasm: out of sync ({:?}); subscribing again", desync.kind);

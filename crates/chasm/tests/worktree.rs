@@ -2,7 +2,8 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 /// A chasmd on a channel of its own with a registered repository, `proj`,
 /// and an `xdg` config home to hold a global workmux config. Dropping it
@@ -175,6 +176,118 @@ fn merge_fast_forwards_and_removes_the_worktree_and_its_branch_by_default() {
     assert!(!chasm.branch_exists("feat"));
     let removed = chasm.ok(&["worktree", "removed"]);
     assert!(removed.contains("feat"), "{removed}");
+}
+
+/// Record each hook's branch and first parent outside the checkouts.
+/// Only the first merge stops at the barrier.
+const MERGE_BARRIER: &str = r#"pre_merge:
+  - |
+    dir="$WM_PROJECT_ROOT/.."
+    branch=$(git branch --show-current)
+    echo "$branch $(git rev-parse HEAD^)" >> "$dir/hooks"
+    if [ "$branch" = first ]; then
+      while [ ! -f "$dir/release" ]; do sleep 0.05; done
+      if [ -f "$dir/fail" ]; then echo "gate failed"; exit 7; fi
+    fi
+"#;
+
+fn start_merge(chasm: &Chasm, name: &str, ahead: usize) -> Child {
+    let log = chasm.home.path().join(format!("{name}.stderr"));
+    let mut child = chasm
+        .command(&chasm.repo, &["worktree", "merge", name, "--keep"])
+        .stdout(Stdio::piped())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let (path, expected) = if ahead == 0 {
+        (chasm.home.path().join("hooks"), "first ".to_owned())
+    } else {
+        (
+            log.clone(),
+            format!("waiting to merge into main ({ahead} ahead)"),
+        )
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    while !std::fs::read_to_string(&path)
+        .unwrap_or_default()
+        .contains(&expected)
+    {
+        assert!(
+            child.try_wait().unwrap().is_none() && Instant::now() < end,
+            "waiting for {expected}: {}",
+            std::fs::read_to_string(&log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    child
+}
+
+#[test]
+fn merges_gate_in_order_on_the_previous_merges_tip() {
+    let chasm = Chasm::start("queue");
+    for name in ["first", "second", "third", "other"] {
+        chasm.worktree(name);
+    }
+    chasm.git(&chasm.repo, &["branch", "release"]);
+    chasm.global_config(MERGE_BARRIER);
+    let initial = chasm.rev("main");
+    let hooks = || std::fs::read_to_string(chasm.home.path().join("hooks")).unwrap();
+    let first = start_merge(&chasm, "first", 0);
+    let second = start_merge(&chasm, "second", 1);
+    let third = start_merge(&chasm, "third", 2);
+    // A waiter leaves its checkout available until its turn.
+    chasm.ok(&["worktree", "rebase", "second"]);
+    let duplicate = chasm.run(&["worktree", "merge", "first", "--keep"]);
+    assert!(
+        !duplicate.status.success() && stderr(&duplicate).contains("another worktree operation"),
+        "{}",
+        text(&duplicate)
+    );
+    chasm.ok(&["worktree", "merge", "other", "--into", "release", "--keep"]);
+    assert_eq!(hooks(), format!("first {initial}\nother {initial}\n"));
+    std::fs::write(chasm.home.path().join("release"), "").unwrap();
+    for child in [first, second, third] {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+    }
+    assert_eq!(
+        hooks(),
+        format!(
+            "first {initial}\nother {initial}\nsecond {}\nthird {}\n",
+            chasm.rev("first"),
+            chasm.rev("second")
+        )
+    );
+    assert_eq!(chasm.rev("main"), chasm.rev("third"));
+}
+
+#[test]
+fn a_failed_merge_releases_the_next_live_waiter() {
+    let chasm = Chasm::start("cancel");
+    for name in ["first", "canceled", "next"] {
+        chasm.worktree(name);
+    }
+    chasm.global_config(MERGE_BARRIER);
+    let initial = chasm.rev("main");
+    let mut first = start_merge(&chasm, "first", 0);
+    let mut canceled = start_merge(&chasm, "canceled", 1);
+    let mut next = start_merge(&chasm, "next", 2);
+    canceled.kill().unwrap();
+    canceled.wait().unwrap();
+    std::fs::write(chasm.home.path().join("fail"), "").unwrap();
+    std::fs::write(chasm.home.path().join("release"), "").unwrap();
+    assert!(!first.wait().unwrap().success());
+    assert!(
+        std::fs::read_to_string(chasm.home.path().join("first.stderr"))
+            .unwrap()
+            .contains("gate failed")
+    );
+    assert!(next.wait().unwrap().success());
+    assert_eq!(chasm.rev("main"), chasm.rev("next"));
+    assert_eq!(
+        std::fs::read_to_string(chasm.home.path().join("hooks")).unwrap(),
+        format!("first {initial}\nnext {initial}\n")
+    );
 }
 
 #[test]

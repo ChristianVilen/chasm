@@ -1898,6 +1898,8 @@ type DetachedWork = fn(&Arc<Shared>, ActionId, &Action) -> Result<Option<Created
 
 /// How [`act`] carries out an action.
 enum Route<'a> {
+    /// Detached, with the connection for canceling a queued merge.
+    Land,
     /// [`crate::worktree::act`].
     Worktree,
     /// [`crate::history_delete::act`].
@@ -1928,7 +1930,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::DismissWorktreeOp { .. } => Route::Worktree,
         Action::UnlockWorktree { .. }
         | Action::RebaseWorktree { .. }
-        | Action::MergeWorktree { .. } => Route::Detached(crate::worktree::land),
+        | Action::MergeWorktree { .. } => Route::Land,
         Action::DeleteHistory { .. } => Route::DeleteHistory,
         Action::DeleteSideChat { .. } => Route::Detached(crate::side_chat::delete),
         Action::OpenProject { path } => Route::OpenProject(path),
@@ -2014,6 +2016,16 @@ fn route(action: &Action) -> Route<'_> {
 
 fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Action) {
     match route(action) {
+        Route::Land => {
+            let client = conn.clone();
+            return act_detached(
+                shared,
+                conn,
+                action_id,
+                action,
+                move |shared, id, action| crate::worktree::land(shared, id, action, &client),
+            );
+        }
         Route::Worktree => return crate::worktree::act(shared, conn, action_id, action),
         Route::DeleteHistory => {
             return crate::history_delete::act(shared, conn, action_id, action);
@@ -2234,7 +2246,9 @@ pub(crate) fn act_detached(
     conn: &Arc<Conn>,
     action_id: ActionId,
     action: &Action,
-    work: DetachedWork,
+    work: impl FnOnce(&Arc<Shared>, ActionId, &Action) -> Result<Option<Created>, Rejection>
+    + Send
+    + 'static,
 ) {
     let ack = move |conn: &Conn, result| {
         conn.push_global(ServerMsg::Ack { action_id, result });

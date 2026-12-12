@@ -44,7 +44,9 @@
 //! [`land`] runs them, with their receipts kept as any detached action's,
 //! and while one runs it holds the checkouts it works in, a merge its
 //! base's too, so no operation, rebase, merge or unlock starts there.
-//! A merge publishes its source and target on the Index until it ends.
+//! Merges into one branch take turns. A CLI waiter releases its source
+//! until its turn and leaves the queue if its connection closes. Only
+//! the running merge publishes its source and target on the Index.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -128,9 +130,25 @@ pub struct Running {
     runs: Mutex<HashMap<ActionId, Waiters>>,
     /// The checkouts each rebase, merge or unlock works in, by its action.
     held: Mutex<HashMap<ActionId, Vec<PathBuf>>>,
+    /// The front of each queue owns the target, even between releasing
+    /// the previous merge's checkouts and acquiring the next pair.
+    merges: Mutex<HashMap<MergeTarget, VecDeque<ActionId>>>,
+    merge_changed: Condvar,
     /// The stop flag of each create waiting for its name to be planned,
     /// by its action.
     naming: Mutex<HashMap<ActionId, Arc<AtomicBool>>>,
+}
+
+/// The repository and branch, including branches checked out nowhere.
+type MergeTarget = (PathBuf, String);
+
+impl Running {
+    pub(crate) fn connection_closed(&self) {
+        // Pair with the check of is_closed under this lock so a waiter
+        // can't miss its disconnect just before going to sleep.
+        let _queues = self.merges.lock().unwrap();
+        self.merge_changed.notify_all();
+    }
 }
 
 struct Waiters {
@@ -2803,6 +2821,7 @@ pub(crate) fn land(
     shared: &Arc<Shared>,
     action_id: ActionId,
     action: &Action,
+    conn: &Conn,
 ) -> Result<Option<Created>, Rejection> {
     let (Action::UnlockWorktree { worktree }
     | Action::RebaseWorktree { worktree, .. }
@@ -2814,6 +2833,8 @@ pub(crate) fn land(
         shared,
         action: action_id,
         merge_published: false,
+        target: None,
+        wait: matches!(action, Action::MergeWorktree { wait: true, .. }).then_some(conn),
     };
     hold.add(Path::new(&worktree.path))?;
     let result = match action {
@@ -2863,6 +2884,8 @@ struct Hold<'a> {
     shared: &'a Shared,
     action: ActionId,
     merge_published: bool,
+    target: Option<MergeTarget>,
+    wait: Option<&'a Conn>,
 }
 
 impl Hold<'_> {
@@ -2890,6 +2913,52 @@ impl Hold<'_> {
         held.entry(self.action).or_default().push(path);
         Ok(())
     }
+
+    /// Returns whether we waited and must inspect both checkouts again.
+    fn join(&mut self, project: &Project, into: &str) -> Result<bool, ActResult> {
+        let ops = &self.shared.worktree_ops;
+        let key = (project.git_dir.clone(), into.to_owned());
+        let mut queues = ops.merges.lock().unwrap();
+        let queue = queues.entry(key.clone()).or_default();
+        let ahead = queue.len();
+        if ahead > 0 && self.wait.is_none() {
+            return Err(rejected(Rejection::WorktreeBusy {}));
+        }
+        queue.push_back(self.action);
+        self.target = Some(key.clone());
+        drop(queues);
+        if ahead == 0 {
+            return Ok(false);
+        }
+
+        self.release();
+        let conn = self.wait.expect("only a waiting merge queues");
+        conn.push_global(ServerMsg::MergeWaiting {
+            action_id: self.action,
+            into: into.to_owned(),
+            ahead,
+        });
+        let mut queues = ops.merges.lock().unwrap();
+        loop {
+            if conn.is_closed() {
+                return Err(check_failed("merge canceled while waiting".into(), None));
+            }
+            if queues[&key].front() == Some(&self.action) {
+                return Ok(true);
+            }
+            queues = ops.merge_changed.wait(queues).unwrap();
+        }
+    }
+
+    fn release(&self) {
+        let mut held = (self.shared.worktree_ops.held.lock()).unwrap_or_else(|e| e.into_inner());
+        let released = held.remove(&self.action).is_some();
+        drop(held);
+        // The prompts the hold kept from starting a turn look again.
+        if released {
+            self.shared.engine().poke_all();
+        }
+    }
 }
 
 impl Drop for Hold<'_> {
@@ -2897,11 +2966,17 @@ impl Drop for Hold<'_> {
         if self.merge_published {
             self.shared.publish(GlobalMsg::MergeFinished(self.action));
         }
-        let mut held = (self.shared.worktree_ops.held.lock()).unwrap_or_else(|e| e.into_inner());
-        held.remove(&self.action);
-        drop(held);
-        // The prompts the hold kept from starting a turn look again.
-        self.shared.engine().poke_all();
+        self.release();
+        if let Some(key) = &self.target {
+            let ops = &self.shared.worktree_ops;
+            let mut queues = ops.merges.lock().unwrap_or_else(|e| e.into_inner());
+            let queue = queues.get_mut(key).unwrap();
+            queue.retain(|id| *id != self.action);
+            if queue.is_empty() {
+                queues.remove(key);
+            }
+            ops.merge_changed.notify_all();
+        }
     }
 }
 
@@ -3081,12 +3156,39 @@ fn merge(
     from: Option<SessionId>,
     head: &mut Option<String>,
 ) -> ActResult {
-    let (catalog, found, tools) = match rewritable(shared, worktree, from) {
+    let inspect = || -> Result<_, ActResult> {
+        let (catalog, found, tools) = rewritable(shared, worktree, from)?;
+        let base = chasm_worktree::land::target(&tools, &catalog.project, &found, options.into);
+        Ok((catalog, found, tools, base))
+    };
+    let prepare = (|| {
+        let (catalog, found, tools, base) = inspect()?;
+        if let Some(into) = &base
+            && hold.join(&catalog.project, into)?
+        {
+            if let Some(reason) = shared.state().rejection() {
+                return Err(rejected(reason));
+            }
+            hold.add(Path::new(&worktree.path)).map_err(rejected)?;
+            let (fresh, source, tools, target) = inspect()?;
+            if fresh.project.git_dir != catalog.project.git_dir
+                || source.branch != found.branch
+                || target != base
+            {
+                return Err(check_failed(
+                    "merge source or target changed while waiting".into(),
+                    None,
+                ));
+            }
+            return Ok((fresh, source, tools, target));
+        }
+        Ok((catalog, found, tools, base))
+    })();
+    let (catalog, found, tools, base) = match prepare {
         Ok(found) => found,
         Err(result) => return result,
     };
     // The fast-forward changes the target's checkout under its agents too.
-    let base = chasm_worktree::land::target(&tools, &catalog.project, &found, options.into);
     let base_dir = (catalog.worktrees.iter())
         .find(|w| base.is_some() && w.branch_name() == base.as_deref())
         .map(|w| w.path.clone());
@@ -3098,6 +3200,9 @@ fn merge(
         if let Err(result) = agents_busy(shared, &dir, from, CheckoutRole::MergeTarget) {
             return result;
         }
+    }
+    if hold.wait.is_some_and(Conn::is_closed) {
+        return check_failed("merge canceled before starting".into(), None);
     }
     let stop = AtomicBool::new(false);
     let mut tail = Tail::default();

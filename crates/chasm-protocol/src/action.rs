@@ -527,6 +527,10 @@ pub enum Action {
     /// removal to end (for a while), to say how it went too.
     MergeWorktree {
         worktree: WorktreeRef,
+        /// Queue behind merges into the same branch until this connection
+        /// closes or the merge can start. Other busy checks still refuse.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         into: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

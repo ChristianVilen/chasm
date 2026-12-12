@@ -619,6 +619,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             from: None,
         },
         Command::MergeWorktree(args) => Action::MergeWorktree {
+            wait: false,
             worktree: worktree(paths, args)?,
             into: None,
             rebase: Some(true),

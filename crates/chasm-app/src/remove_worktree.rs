@@ -314,6 +314,7 @@ impl RemoveWorktree {
         if let Some(merge) = self.merge.as_mut().filter(|m| m.done.is_none()) {
             merge.confirmed = Some(inspection.clone());
             let action = Action::MergeWorktree {
+                wait: false,
                 worktree: self.worktree.clone(),
                 into: None,
                 rebase: Some(true),

@@ -70,7 +70,8 @@ pub enum UserWorktree {
     /// Merge a worktree's branch into its base branch by fast-forward,
     /// after its `.workmux.yaml` `pre_merge` hooks pass, then remove the
     /// worktree, keeping a snapshot of it for 30 days, and delete its
-    /// branch; refuses uncommitted changes. Run from inside the worktree,
+    /// branch. Waits in order behind other merges into the same branch.
+    /// Refuses uncommitted changes. Run from inside the worktree,
     /// the removal stops the agent running it
     Merge {
         /// The worktree's directory name, branch or path; the worktree the
@@ -532,6 +533,7 @@ fn merge(paths: &ChannelPaths, args: MergeArgs, remove: Option<(bool, bool)>) ->
     let mut chasmd = Chasmd::connect(paths)?;
     let action = Action::MergeWorktree {
         worktree: worktree.clone(),
+        wait: true,
         into,
         rebase: args.rebase,
         no_verify: args.no_verify,
