@@ -1932,6 +1932,7 @@ dependencies = [
  "chasm-ui",
  "gpui",
  "gpui_platform",
+ "gpui_wgpu",
  "image",
  "libc",
  "objc2 0.6.5",
@@ -1943,6 +1944,7 @@ dependencies = [
  "self_cell",
  "serde_json",
  "shlex",
+ "signal-hook",
  "tempfile",
  "url",
 ]

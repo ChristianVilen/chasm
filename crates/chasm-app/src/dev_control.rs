@@ -2,11 +2,10 @@
 //! [`ENV`] is `1` (`scripts/demo-app --control`), in a debug build or one
 //! with the `dev-control` feature (`scripts/bench`). The app it controls
 //! stays off the user's screen: it has no Dock icon, never activates, and
-//! its window is never shown unless `front` asks. Input goes into the
-//! window through GPUI's own dispatch. No display link ticks a hidden
-//! window, so dev control ticks it as one would, asking AppKit's way
-//! (`displayLayer:`): it draws what changed, whatever changed it, and the
-//! requests waiting on a frame get one. `capture` saves what it draws.
+//! only macOS supports showing the window with `front`. Input goes into
+//! the window through GPUI's own dispatch. No display link ticks a hidden
+//! window, so dev control ticks it as one would, through AppKit on macOS
+//! or GPUI's headless frame callbacks on Linux. `capture` saves what it draws.
 //!
 //! A client connects to [`SOCKET`] in the channel's runtime directory,
 //! sends one line and reads one line back: `ok <fields>` or
@@ -86,11 +85,32 @@ use gpui::{
     point, px, size,
 };
 
-// The requests that order, float or place the window drive its NSWindow;
-// elsewhere they fail.
-#[cfg_attr(not(target_os = "macos"), path = "dev_control/other.rs")]
-mod appkit;
-use appkit::{float, hide, ignore_pointer, ordered_in, request_frame, to_corner};
+#[cfg_attr(target_os = "macos", path = "dev_control/appkit.rs")]
+#[cfg_attr(
+    all(target_os = "linux", feature = "demo-capture"),
+    path = "dev_control/headless.rs"
+)]
+#[cfg_attr(
+    not(any(
+        target_os = "macos",
+        all(target_os = "linux", feature = "demo-capture")
+    )),
+    path = "dev_control/other.rs"
+)]
+mod platform;
+#[cfg(all(target_os = "linux", feature = "demo-capture"))]
+pub(crate) use platform::run_headless;
+use platform::{float, hide, ignore_pointer, ordered_in, request_frame, to_corner};
+
+/// Native frame in screen points, or the offscreen viewport at (0, 0).
+struct ScreenFrame {
+    number: isize,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    visible: bool,
+}
 
 /// Starts the control socket when set to `1`.
 pub const ENV: &str = "CHASM_DEV_CONTROL";
@@ -241,8 +261,8 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some("size"), [dims]) => {
             let content = parse_size(dims)?;
-            window.update(cx, |_, window, _| {
-                window.resize(size(px(content.0), px(content.1)))
+            window.update(cx, |_, window, cx| {
+                platform::resize(window, size(px(content.0), px(content.1)), cx);
             })?;
             settled(window, Some(content), false, cx).await?;
             info(window, cx)
@@ -653,11 +673,18 @@ async fn poll_target(
     executor: gpui::BackgroundExecutor,
     mut lookup: impl FnMut() -> Result<Option<Bounds<Pixels>>>,
 ) -> Result<Bounds<Pixels>> {
+    // Headless GPUI time stands still during a synchronous draw.
     let deadline = executor.now() + FRAME_TIMEOUT;
-    while executor.now() < deadline {
+    let wall_deadline = Instant::now() + FRAME_TIMEOUT;
+    let time_left = || {
+        deadline
+            .saturating_duration_since(executor.now())
+            .min(wall_deadline.saturating_duration_since(Instant::now()))
+    };
+    while !time_left().is_zero() {
         let target = lookup()?;
         // A synchronous draw can finish after the deadline.
-        let remaining = deadline.saturating_duration_since(executor.now());
+        let remaining = time_left();
         if remaining.is_zero() {
             break;
         }
@@ -846,7 +873,7 @@ fn capture(window: AnyWindowHandle, path: &str, cx: &mut AsyncApp) -> Result<Str
 
 fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
     window.update(cx, |_, window, cx| {
-        let frame = appkit::screen_frame(window)?;
+        let frame = platform::screen_frame(window)?;
         let viewport = window.viewport_size();
         Ok(format!(
             "window={} x={} y={} frame={}x{} width={} height={} scale={} visible={} \
@@ -859,7 +886,7 @@ fn info(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<String> {
             f32::from(viewport.width),
             f32::from(viewport.height),
             window.scale_factor(),
-            window.is_visible(),
+            frame.visible,
             window.is_window_active(),
             crate::icons::visible_spinners(cx),
         ))
@@ -889,9 +916,6 @@ fn parse_keys(keys: &[&str]) -> Result<Vec<Keystroke>> {
         .collect()
 }
 
-/// Runs `send(i, count, ...)` for each i below `count`, at INTERVAL_MS
-/// steps from now, and answers how many went out and how late the latest
-/// was. Between events the app runs as it would between real ones.
 /// Releases `key` once what its press set off has run, as a key let go of
 /// after it went down: a view that heard the press and remembered the key
 /// as held (an event its subscribers handle later) sees it come up.
@@ -901,6 +925,9 @@ fn release(key: Keystroke, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Runs `send(i, count, ...)` for each i below `count`, at INTERVAL_MS
+/// steps from now, and answers how many went out and how late the latest
+/// was. Between events the app runs as it would between real ones.
 async fn paced(
     window: AnyWindowHandle,
     count: &str,
@@ -918,11 +945,13 @@ async fn paced(
     let mut max_late = Duration::ZERO;
     for i in 0..count {
         let due = start + interval * i as u32;
-        let now = Instant::now();
-        if due > now {
+        // Simulated timers can fire early while catching up after a draw.
+        let mut now = Instant::now();
+        while due > now {
             cx.background_executor().timer(due - now).await;
+            now = Instant::now();
         }
-        max_late = max_late.max(Instant::now().saturating_duration_since(due));
+        max_late = max_late.max(now.saturating_duration_since(due));
         window.update(cx, |_, window, cx| send(i, count, window, cx))?;
     }
     Ok(format!(

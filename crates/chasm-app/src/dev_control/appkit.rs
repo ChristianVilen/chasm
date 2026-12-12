@@ -2,12 +2,13 @@
 //! redraws the window goes through its NSWindow and GPUI's NSView.
 
 use anyhow::{Context, Result, bail};
-use gpui::{AnyWindowHandle, AsyncApp, Window};
+use gpui::{AnyWindowHandle, App, AsyncApp, Pixels, Size, Window};
 use objc2::Message as _;
 use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
 use objc2::runtime::{AnyObject, Bool};
 
+use super::ScreenFrame;
 use crate::macos::ns_view;
 
 /// Whether `window` is ordered in (shown, if perhaps covered), rather
@@ -38,6 +39,10 @@ pub(super) fn request_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Resul
 
 const NS_NORMAL_WINDOW_LEVEL: isize = 0;
 const NS_FLOATING_WINDOW_LEVEL: isize = 3;
+
+pub(super) fn resize(window: &mut Window, size: Size<Pixels>, _: &mut App) {
+    window.resize(size);
+}
 
 /// Floats `window` above normal windows and orders it to the front.
 pub(super) fn float(window: &Window) -> Result<()> {
@@ -112,18 +117,7 @@ unsafe impl Encode for CGRect {
     const ENCODING: Encoding = Encoding::Struct("CGRect", &[CGPoint::ENCODING, CGSize::ENCODING]);
 }
 
-/// The window's number and its frame, title bar included.
-pub(super) struct ScreenFrame {
-    pub number: isize,
-    /// From the main screen's left, in points.
-    pub x: f64,
-    /// From the main screen's top, in points, as CoreGraphics gives screen
-    /// positions.
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
+/// The window's frame, title bar included, from the main screen's top left.
 pub(super) fn screen_frame(window: &Window) -> Result<ScreenFrame> {
     let ns_window = ns_window(window)?;
     // SAFETY: a live NSWindow, on the main thread; NSRect is a CGRect.
@@ -141,6 +135,7 @@ pub(super) fn screen_frame(window: &Window) -> Result<ScreenFrame> {
             y: main.size.height - frame.origin.y - frame.size.height,
             width: frame.size.width,
             height: frame.size.height,
+            visible: window.is_visible(),
         })
     }
 }

@@ -1,0 +1,212 @@
+//! Linux capture uses GPUI's test platform with a real WGPU renderer.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use super::ScreenFrame;
+use anyhow::{Context, Result, bail};
+use gpui::{AnyWindowHandle, App, AsyncApp, HeadlessAppContext, Pixels, Size, Window};
+
+fn context() -> HeadlessAppContext {
+    HeadlessAppContext::with_platform(
+        Arc::new(gpui_wgpu::CosmicTextSystem::new("DejaVu Sans")),
+        Arc::new(crate::icons::Assets),
+        gpui_platform::current_headless_renderer,
+    )
+}
+
+pub(crate) fn run_headless(init: impl FnOnce(&mut App) -> Result<()>) -> Result<()> {
+    let mut app = context();
+    app.update(init).context("start headless demo")?;
+    // Installed once for the life of this process. A second signal can
+    // still terminate it if shutdown stalls.
+    static STOP: AtomicBool = AtomicBool::new(false);
+    for signal in [libc::SIGTERM, libc::SIGINT] {
+        signal_hook::flag::register_conditional_default(signal, &STOP)?;
+        signal_hook::flag::register(signal, &STOP)?;
+    }
+    drive(&mut app, &STOP);
+    Ok(())
+}
+
+fn drive(app: &mut HeadlessAppContext, stop: &AtomicBool) {
+    // TestPlatform::quit is a no-op. Leave the loop on the last close or
+    // demo teardown so dropping the context runs GPUI's shutdown handlers.
+    let mut last = Instant::now();
+    while !stop.load(Ordering::Relaxed) && app.update(|cx| !cx.windows().is_empty()) {
+        // advance_clock drains ready tasks and visits every intervening timer.
+        // Include time spent doing work, but bound catch-up after a stall.
+        let now = Instant::now();
+        app.advance_clock((now - last).min(Duration::from_millis(100)));
+        last = now;
+        // The scheduler unparks this thread for incoming work.
+        std::thread::park_timeout(Duration::from_millis(5));
+    }
+}
+
+pub(super) fn resize(window: &mut Window, size: Size<Pixels>, cx: &mut App) {
+    // TestWindow updates its bounds without a resize event. bounds_changed
+    // reads the platform pointer, which is always (0, 0) on TestWindow.
+    let pointer = window.mouse_position();
+    window.resize(size);
+    window.bounds_changed(cx);
+    if window.mouse_position() != pointer {
+        window.simulate_mouse_move(pointer, cx);
+    }
+}
+
+pub(super) fn request_frame(window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+    window.update(cx, |_, window, cx| {
+        // Test mode draws dirty windows when the update flushes. An idle
+        // tick only needs to deliver outstanding next-frame callbacks.
+        window.simulate_next_frame(cx);
+    })
+}
+
+pub(super) fn ordered_in(_: &Window) -> Result<bool> {
+    Ok(false)
+}
+
+pub(super) fn hide(_: &Window) -> Result<()> {
+    Ok(())
+}
+
+const HIDDEN_ONLY: &str = "the Linux demo is offscreen only";
+
+pub(super) fn float(_: &Window) -> Result<()> {
+    bail!(HIDDEN_ONLY)
+}
+
+pub(super) fn ignore_pointer(_: &Window, _: bool) -> Result<()> {
+    bail!(HIDDEN_ONLY)
+}
+
+pub(super) fn to_corner(_: &Window) -> Result<()> {
+    bail!(HIDDEN_ONLY)
+}
+
+pub(super) fn screen_frame(window: &Window) -> Result<ScreenFrame> {
+    let size = window.viewport_size();
+    Ok(ScreenFrame {
+        number: 0,
+        x: 0.,
+        y: 0.,
+        width: f32::from(size.width).into(),
+        height: f32::from(size.height).into(),
+        // GPUI's test window reports Visible even with show=false.
+        visible: false,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dev_control::run;
+    use gpui::{Context, Render, div, prelude::*, px, size};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct Label {
+        renders: Rc<Cell<usize>>,
+        pressed: bool,
+    }
+
+    impl Render for Label {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .size_full()
+                .bg(gpui::black())
+                .text_color(gpui::white())
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                    this.pressed = true;
+                    cx.notify();
+                }))
+                .when(self.pressed, |d| d.child("Chasm"))
+        }
+    }
+
+    #[test]
+    fn delivers_frames_and_captures_input_at_the_resized_bounds() {
+        let mut app = context();
+        let renders = Rc::new(Cell::new(0));
+        let window = app
+            .open_window(size(px(100.), px(50.)), |_, cx| {
+                cx.new(|_| Label {
+                    renders: renders.clone(),
+                    pressed: false,
+                })
+            })
+            .unwrap()
+            .into();
+        let mut cx = app.update(|cx| cx.to_async());
+        let idle = renders.get();
+        request_frame(window, &mut cx).unwrap();
+        assert_eq!(renders.get(), idle);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("frame.png");
+        let (done, result) = async_channel::bounded(1);
+        app.update(|cx| {
+            cx.spawn(async move |cx| {
+                assert!(run("front", window, cx).await.is_err());
+                run("back", window, cx).await.unwrap();
+                run("move 75 30", window, cx).await.unwrap();
+                let info = run("size 200x80", window, cx).await.unwrap();
+                let pointer = window
+                    .update(cx, |_, window, _| window.mouse_position())
+                    .unwrap();
+                assert_eq!(pointer, gpui::point(px(75.), px(30.)));
+                assert!(info.contains("window=0 x=0 y=0 frame=200x80 width=200 height=80"));
+                assert!(info.contains("scale=2 visible=false active=false"));
+                run("click 150 60", window, cx).await.unwrap();
+                let capture = format!("capture {}", path.display());
+                assert_eq!(
+                    run(&capture, window, cx).await.unwrap(),
+                    "width=400 height=160"
+                );
+                let image = image::open(path).unwrap().to_rgba8();
+                assert_eq!(image.dimensions(), (400, 160));
+                // Only the label revealed by the click has light pixels.
+                assert!(image.pixels().filter(|p| p[0] > 128).count() > 25);
+                done.try_send(()).unwrap();
+            })
+            .detach();
+        });
+        app.advance_clock(Duration::from_secs(1));
+        result.try_recv().unwrap();
+    }
+
+    #[test]
+    fn drives_paced_input_until_close_without_sending_early_during_catch_up() {
+        let mut app = HeadlessAppContext::new(Arc::new(gpui::NoopTextSystem::new()));
+        let window = app
+            .open_window(size(px(100.), px(50.)), |_, cx| cx.new(|_| gpui::Empty))
+            .unwrap();
+        let (done, result) = async_channel::bounded(1);
+        app.update(|cx| {
+            cx.spawn(async move |cx| {
+                let start = Instant::now();
+                run("moves 50 1 1 2 2", window.into(), cx).await.unwrap();
+                done.try_send(start.elapsed()).unwrap();
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .unwrap();
+            })
+            .detach();
+        });
+        drive(&mut app, &AtomicBool::new(true));
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
+        app.advance_clock(Duration::from_millis(100));
+        drive(&mut app, &AtomicBool::new(false));
+        assert!(app.update(|cx| cx.windows().is_empty()));
+        assert!(result.try_recv().unwrap() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn startup_errors_return_without_entering_the_loop() {
+        let err = run_headless(|_| bail!("bind failed")).unwrap_err();
+        assert_eq!(err.root_cause().to_string(), "bind failed");
+    }
+}
