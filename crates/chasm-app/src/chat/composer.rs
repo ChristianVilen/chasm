@@ -1763,6 +1763,7 @@ impl ChatView {
                 [
                     self.mode_pill(settable, squeeze, cx),
                     self.effort_pill(settable, squeeze, cx),
+                    self.speed_pill(settable, squeeze, cx),
                 ],
                 hint,
                 foot_action,
@@ -1973,6 +1974,7 @@ impl ChatView {
                     [
                         self.mode_pill(false, squeeze, cx),
                         self.effort_pill(false, squeeze, cx),
+                        self.speed_pill(false, squeeze, cx),
                     ],
                     status,
                     action.into_any_element(),
@@ -2343,7 +2345,7 @@ fn foot(
     harness: Harness,
     inert: bool,
     model: Option<AnyElement>,
-    settings: [Option<AnyElement>; 2],
+    settings: [Option<AnyElement>; 3],
     hint: Option<AnyElement>,
     action: AnyElement,
     room: impl IntoElement,
@@ -2860,6 +2862,7 @@ mod tests {
             efforts: Vec::new(),
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         }
     }
 

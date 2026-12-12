@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5426","event":{"RunStarted":{"provider_session":"db8ffcae-ac25-4d99-887e-a045c0835c21","run":1}}}
 {"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{"message":"789c55dd-629b-42ae-bb9f-21616c4b2994"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5823","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5823","event":{"Commands":{"commands":[]}}}
 {"at":"out:5823","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:5823","event":{"Mode":{"mode":"default"}}}
@@ -34,6 +35,7 @@
 {"at":"out:28839","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNcpoFcoAid3WAdPs2Y:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:29126","event":{"ItemDelta":{"delta":{"Text":{"text":"ok"}},"id":"msg:1:msg_011ChhNcpoFcoAid3WAdPs2Y:0"}}}
 {"at":"out:29413","event":{"ItemCompleted":{"item":{"at_ms":28839,"body":{"AssistantText":{"resume_at":"2c845709-8dba-43b1-a6e0-57521eef84b3","text":"ok"}},"id":"msg:1:msg_011ChhNcpoFcoAid3WAdPs2Y:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:31412","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:31412","event":{"Context":{"window":1000000}}}
 {"at":"out:31412","event":{"Usage":{"usage":{"cache_creation_tokens":8185,"cache_read_tokens":54204,"context_window":1000000,"cost_usd":0.00230314,"input_tokens":6,"output_tokens":247}}}}
 {"at":"out:31412","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

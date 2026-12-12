@@ -144,6 +144,7 @@ enum Call {
     Steer { turn: TurnId },
     SetModel { model: String },
     SetEffort { effort: String },
+    SetSpeed { tier: String },
     Goal,
     Terminals(Vec<String>),
     CheckTerminal { key: String, native: String },
@@ -254,6 +255,62 @@ impl RunMapper for CodexMapper {
     }
 }
 
+// The legacy speed "fast" and service tier "priority" name the same option.
+fn tier_id(id: &str) -> &str {
+    match id.trim() {
+        "" | "standard" => chasm_model::STANDARD,
+        "fast" => "priority",
+        other => other,
+    }
+}
+
+fn service_tiers(model: &Value) -> Vec<chasm_model::SpeedTier> {
+    let mut tiers = Vec::<chasm_model::SpeedTier>::new();
+    for row in ["serviceTiers", "additionalSpeedTiers"]
+        .into_iter()
+        .flat_map(|key| model[key].as_array().into_iter().flatten())
+    {
+        let Some(id) = row["id"].as_str().or_else(|| row.as_str()).map(tier_id) else {
+            continue;
+        };
+        if id == chasm_model::STANDARD || tiers.iter().any(|t| t.id == id) {
+            continue;
+        }
+        let name = row["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(match id {
+                "priority" => "Fast",
+                "ultrafast" => "Ultrafast",
+                "flex" => "Flex",
+                _ => id,
+            });
+        tiers.push(chasm_model::SpeedTier {
+            id: id.into(),
+            name: name.into(),
+            description: row["description"].as_str().unwrap_or_default().into(),
+        });
+    }
+    tiers
+}
+
+fn speed(tier: String) -> CanonicalEvent {
+    CanonicalEvent::Speed {
+        report: chasm_model::SpeedReport {
+            tier,
+            ..Default::default()
+        },
+    }
+}
+
+fn report_speed(settings: &Value, out: &mut Vec<CanonicalEvent>) {
+    if let Some(value) = settings.get("serviceTier") {
+        out.push(speed(
+            tier_id(value.as_str().unwrap_or(chasm_model::STANDARD)).into(),
+        ));
+    }
+}
+
 /// The models in `model/list`'s `data`, without the hidden ones.
 pub fn model_list(data: &Value) -> Vec<ModelOption> {
     data.as_array()
@@ -277,6 +334,7 @@ pub fn model_list(data: &Value) -> Vec<ModelOption> {
                     .filter_map(|e| e["reasoningEffort"].as_str())
                     .map(str::to_owned)
                     .collect(),
+                speeds: service_tiers(m),
                 default: m["isDefault"] == true,
                 default_effort: m["defaultReasoningEffort"]
                     .as_str()
@@ -381,6 +439,14 @@ impl CodexMapper {
                     },
                     (None, Some(effort)) => Call::SetEffort {
                         effort: effort.to_owned(),
+                    },
+                    _ if params.get("serviceTier").is_some() => Call::SetSpeed {
+                        tier: tier_id(
+                            params["serviceTier"]
+                                .as_str()
+                                .unwrap_or(chasm_model::STANDARD),
+                        )
+                        .into(),
                     },
                     _ => Call::Other,
                 }
@@ -569,6 +635,14 @@ impl CodexMapper {
                 self.notice(format!("Codex can't switch to {model}: {e}"), out);
                 out.push(CanonicalEvent::ChoiceAnswered {});
             }
+            (Call::SetSpeed { tier }, error) => {
+                if let Some(e) = error {
+                    self.notice(format!("Codex can't change service tier: {e}"), out);
+                } else {
+                    out.push(speed(tier));
+                }
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
             (Call::SetEffort { effort }, None) => {
                 self.set_effort(Some(&effort), out);
                 out.push(CanonicalEvent::ChoiceAnswered {});
@@ -604,6 +678,7 @@ impl CodexMapper {
         if let Some(model) = result["model"].as_str() {
             self.report_model(model, out);
         }
+        report_speed(result, out);
         if let Some(effort) = result["reasoningEffort"].as_str() {
             self.set_effort(Some(effort), out);
         }
@@ -772,6 +847,7 @@ impl CodexMapper {
             }
             "thread/settings/updated" => {
                 let settings = &params["threadSettings"];
+                report_speed(settings, out);
                 if let Some(model) = settings["model"].as_str()
                     && self.model.as_deref() != Some(model)
                 {
@@ -2427,6 +2503,64 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn standard_speed_reports_are_not_paid_tiers() {
+        for tier in [json!(""), json!("standard"), json!(null)] {
+            let mut out = vec![];
+            report_speed(&json!({"serviceTier":tier}), &mut out);
+            assert_eq!(out, [speed(chasm_model::STANDARD.into())]);
+        }
+    }
+
+    #[test]
+    fn speed_catalog_unifies_legacy_and_named_tiers_without_selecting_one() {
+        let models = model_list(&json!([{"model":"m","defaultServiceTier":"priority",
+            "serviceTiers":[{"id":"priority","name":"Fast","description":"2x usage"},{"id":"default"}],
+            "additionalSpeedTiers":["fast","ultrafast","", "ultrafast"]},
+            {"model":"legacy","additionalSpeedTiers":["fast"]}, {"model":"plain"}]));
+        assert_eq!(models[0].speeds.len(), 2);
+        assert_eq!(models[0].speeds[0].description, "2x usage");
+        assert_eq!(models[0].speeds[1].id, "ultrafast");
+        assert_eq!(models[1].speeds[0].id, "priority");
+        assert!(models[2].speeds.is_empty());
+    }
+
+    #[test]
+    fn a_tier_is_explicitly_cleared_and_a_refusal_is_answered() {
+        let [open, mut opened] = opened();
+        opened.1["result"]["serviceTier"] = json!("fast");
+        let standard = wire::set_speed("s", "T", chasm_model::STANDARD);
+        assert_eq!(standard["params"].get("serviceTier"), Some(&Value::Null));
+        assert!(
+            wire::set_effort("e", "T", "low")["params"]
+                .get("serviceTier")
+                .is_none()
+        );
+        let events = feed(&[
+            open,
+            opened,
+            (true, standard),
+            (false, json!({"id":"s","result":{}})),
+            (true, wire::set_speed("t", "T", "priority")),
+            (false, json!({"id":"t","error":{"message":"denied"}})),
+        ]);
+        let tiers: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Speed { report } => Some(report.tier.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tiers, ["priority", "default"]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CanonicalEvent::ChoiceAnswered {}))
+                .count(),
+            2
+        );
+    }
 
     #[test]
     fn a_listed_model_keeps_its_default_effort() {

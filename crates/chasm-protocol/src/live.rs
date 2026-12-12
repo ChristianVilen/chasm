@@ -5,11 +5,27 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{DraftRev, SendMode};
 
+/// What the user chose and explicitly confirmed for this session.
+/// Provider reports never grant consent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedSelection {
+    pub tier: Option<String>,
+    pub confirmed: Vec<String>,
+}
+
+impl SpeedSelection {
+    fn is_empty(&self) -> bool {
+        self.tier.is_none() && self.confirmed.is_empty()
+    }
+}
+
 /// [`LiveState`] from the evidence, plus chasmd's durable state for the
 /// session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveSnapshot {
     pub state: LiveState,
+    #[serde(default, skip_serializing_if = "SpeedSelection::is_empty")]
+    pub speed: SpeedSelection,
     pub draft: Draft,
     /// Prompts waiting for the turn to end, in the order they go out.
     #[serde(default)]

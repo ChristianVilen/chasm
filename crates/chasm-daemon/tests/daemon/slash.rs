@@ -63,6 +63,89 @@ fn names(live: &LiveSnapshot) -> Vec<(CommandKind, String)> {
 }
 
 #[test]
+fn speed_consent_is_per_session_and_tier_and_survives_a_restart() {
+    let mut live = Live::codex(&[]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let session = new_session(&live, &mut app, Harness::Codex, &cwd);
+    let choose = |session, tier: &str, confirmed| Action::SetSpeed {
+        session,
+        tier: tier.into(),
+        confirmed,
+    };
+    let rejected = ActResult::Rejected {
+        reason: chasm_protocol::Rejection::Unsupported {},
+    };
+    let done = |r| assert!(matches!(r, ActResult::Done { .. }), "{r:?}");
+    let first = listed(&mut app, session);
+    assert_eq!(first.speed, Default::default());
+    assert_eq!(app.act(choose(session, "priority", false)), rejected);
+    assert_eq!(app.act(choose(session, "unknown", true)), rejected);
+    done(app.act(choose(session, "priority", true)));
+    assert_eq!(app.act(choose(session, "ultrafast", false)), rejected);
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let after = listed(&mut app, session);
+    assert_eq!(after.speed.tier.as_deref(), Some("priority"));
+    assert_eq!(after.speed.confirmed, ["priority"]);
+    done(app.act(choose(session, "default", false)));
+    done(app.act(choose(session, "priority", false)));
+    let other = new_session(&live, &mut app, Harness::Codex, &cwd);
+    assert_eq!(listed(&mut app, other).speed, Default::default());
+    assert_eq!(app.act(choose(other, "priority", false)), rejected);
+    done(app.act(Action::SetModel {
+        session,
+        model: "gpt-6-astra".into(),
+    }));
+    assert_eq!(app.act(choose(session, "priority", true)), rejected);
+    let after = listed(&mut app, session);
+    assert_eq!(after.speed.tier.as_deref(), Some("default"));
+    assert_eq!(after.speed.confirmed, ["priority"]);
+}
+
+#[test]
+fn fast_validation_uses_the_same_reported_configuration_as_the_index() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let cwd = project(&live);
+    let previous = new_session(&live, &mut app, Harness::Claude, &cwd);
+    let dir = cwd.join("alternate");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
+    live.env
+        .db()
+        .execute(
+            "INSERT INTO claude_configs (session_id, run_id, config_dir, recorded_at) \
+         VALUES (?1,'1',?2,1)",
+            rusqlite::params![previous.to_string(), dir.to_str().unwrap()],
+        )
+        .unwrap();
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, Harness::Claude, &cwd);
+    listed(&mut app, session);
+    assert_eq!(
+        app.summary(index, session)
+            .unwrap()
+            .defaults
+            .unwrap()
+            .model
+            .unwrap()
+            .value(),
+        "opus"
+    );
+    assert!(matches!(
+        app.act(Action::SetSpeed {
+            session,
+            tier: "fast".into(),
+            confirmed: true
+        }),
+        ActResult::Done { .. }
+    ));
+}
+
+#[test]
 fn a_new_claude_session_lists_commands_before_its_agent_runs() {
     let live = Live::new(&[]);
     let mut app = App::new(&live);
@@ -82,6 +165,9 @@ fn a_new_claude_session_lists_commands_before_its_agent_runs() {
             .any(|c| c.name == "Explore" && c.kind == CommandKind::Agent)
     );
     assert!(snapshot.state.commands.is_empty());
+    assert_eq!(snapshot.model_option("opus").unwrap().speeds[0].id, "fast");
+    assert!(snapshot.model_option("haiku").unwrap().speeds.is_empty());
+    assert!(snapshot.state.speed.is_none());
 
     // Claude was started in the session's directory only to list them: no
     // session kept, no hooks or MCP servers, and no run of chasm's.
@@ -277,6 +363,19 @@ fn a_new_codex_session_shows_its_configured_effort_else_its_models() {
     let cwd = project(&live);
     let session = new_session(&live, &mut app, Harness::Codex, &cwd);
     let catalog = listed(&mut app, session);
+    let sol = catalog.model_option("gpt-6.2-sol").unwrap();
+    assert_eq!(
+        sol.speeds.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        ["priority", "ultrafast"]
+    );
+    assert!(
+        catalog
+            .model_option("gpt-6-astra")
+            .unwrap()
+            .speeds
+            .is_empty()
+    );
+    assert!(catalog.state.speed.is_none());
     // A second chat gets its model from the Index before subscribing to Live.
     let second = new_session(&live, &mut app, Harness::Codex, &cwd);
     let defaults = app.summary(index, second).unwrap().defaults.unwrap();

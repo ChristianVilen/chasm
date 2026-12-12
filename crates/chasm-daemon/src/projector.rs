@@ -461,6 +461,7 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         | ModelSwitched { .. }
         | Mode { .. }
         | Effort { .. }
+        | Speed { .. }
         | ChoiceAnswered {}
         | RulesAllowed { .. }
         | RunStarted { .. }

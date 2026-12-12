@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5425","event":{"RunStarted":{"provider_session":"107342fb-71d7-4b98-bd42-29d6623efa42","run":1}}}
 {"at":"out:5623","event":{"TurnStarted":{"cause":{"Prompt":{"message":"3bfa07a0-d657-49a9-b67f-8b3567130a68"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5822","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5822","event":{"Commands":{"commands":[]}}}
 {"at":"out:5822","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:5822","event":{"Mode":{"mode":"default"}}}
@@ -62,19 +63,23 @@
 {"at":"out:34854","event":{"ItemDelta":{"delta":{"Text":{"text":" such as a Monitor-"}},"id":"msg:1:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
 {"at":"out:35158","event":{"ItemDelta":{"delta":{"Text":{"text":"based wait."}},"id":"msg:1:msg_011ChhNL6ZKDCmctGTcR27i5:1"}}}
 {"at":"out:35454","event":{"ItemCompleted":{"item":{"at_ms":22962,"body":{"AssistantText":{"resume_at":"0e3693ca-f9dc-48c5-9ef0-dd89df99eade","text":"I couldn't run it. The Bash tool blocked `sleep 30; echo done` before it executed, with the message: \"To wait for a condition, use Monitor with an until-loop… Do not chain shorter sleeps to work around this block.\" I didn't retry it, split it into shorter sleeps, or move it to a background run, since the block says not to. So I can't say \"done\" as a result of that command.\n\nIf you want the wait, you could run it yourself in your terminal, or tell me to use a different approach, such as a Monitor-based wait."}},"id":"msg:1:msg_011ChhNL6ZKDCmctGTcR27i5:1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:37977","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:37977","event":{"Context":{"window":1000000}}}
 {"at":"out:37977","event":{"Usage":{"usage":{"cache_creation_tokens":20581,"cache_read_tokens":20348,"context_window":1000000,"cost_usd":0.0045620800000000005,"input_tokens":4,"output_tokens":484}}}}
 {"at":"out:37977","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"out:41654","event":{"TurnStarted":{"cause":{"Prompt":{"message":"5da8abbb-85c9-4ef3-a3b8-85a37018a30e"}},"turn":{"n":2,"run":1}}}}
+{"at":"out:41853","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:44097","event":{"ItemCompleted":{"item":{"at_ms":44097,"body":{"UserMessage":{"text":"Reply with only the word hi."}},"id":"user:5da8abbb-85c9-4ef3-a3b8-85a37018a30e","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:44359","event":{"Context":{"tokens":21015}}}
 {"at":"out:45303","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNLZmfSNcSV34k6iJCs:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:45590","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:1:msg_011ChhNLZmfSNcSV34k6iJCs:0"}}}
 {"at":"out:45877","event":{"ItemCompleted":{"item":{"at_ms":45303,"body":{"AssistantText":{"resume_at":"555a6663-3ebc-45c5-8e19-4ce6f4b91744","text":"hi"}},"id":"msg:1:msg_011ChhNLZmfSNcSV34k6iJCs:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:47997","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:47997","event":{"Context":{"window":1000000}}}
 {"at":"out:47997","event":{"Usage":{"usage":{"cache_creation_tokens":432,"cache_read_tokens":20581,"context_window":1000000,"cost_usd":0.00029441000000000016,"input_tokens":2,"output_tokens":4}}}}
 {"at":"out:47997","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
 {"at":"out:51015","event":{"TurnStarted":{"cause":{"Prompt":{"message":"79fc19ac-be93-4932-b49e-e26107773097"}},"turn":{"n":3,"run":1}}}}
+{"at":"out:51214","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:53458","event":{"ItemCompleted":{"item":{"at_ms":53458,"body":{"UserMessage":{"text":"Write a 300 word story about a lighthouse."}},"id":"user:79fc19ac-be93-4932-b49e-e26107773097","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:53734","event":{"Context":{"tokens":21062}}}
 {"at":"out:54675","event":{"ItemStarted":{"id":"msg:1:msg_011ChhNLe6cZdGAo7tB9otd3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
@@ -130,6 +135,7 @@
 {"at":"out:69362","event":{"ItemDelta":{"delta":{"Text":{"text":"ocks below"}},"id":"msg:1:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
 {"at":"out:69657","event":{"ItemDelta":{"delta":{"Text":{"text":" the t"}},"id":"msg:1:msg_011ChhNLe6cZdGAo7tB9otd3:0"}}}
 {"at":"out:70061","event":{"ItemCompleted":{"item":{"at_ms":54675,"body":{"AssistantText":{"resume_at":"5676b9e3-001e-4a76-87d6-f63eba11c459","text":"The lighthouse at Gull's Point had stood for ninety-two years, and for ninety-two years Amos Reilly had climbed its spiral stairs every evening to light the lamp. When the town installed an automatic system, the council called it progress. Amos called it a shame, and he was not alone in that.\n\nHe was given a pension, a small brass plaque, and a month to clear out his keeper's quarters. He spent most of that month sitting on the rocks below the t"}},"id":"msg:1:msg_011ChhNLe6cZdGAo7tB9otd3:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":3,"run":1}}}}}
+{"at":"out:72872","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:72872","event":{"Context":{"window":1000000}}}
 {"at":"out:72872","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":3,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

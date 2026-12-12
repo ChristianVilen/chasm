@@ -1,10 +1,11 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
-{"at":"out:251","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
+{"at":"out:251","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
 {"at":"out:4027","event":{"Handshake":{"stage":{"Configured":{}}}}}
 {"at":"out:4686","event":{"RunStarted":{"provider_session":"01a24df0-4e49-7532-a01e-c4730af5d480","run":1}}}
 {"at":"out:4686","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}}}
 {"at":"out:4686","event":{"Context":{"model":"gpt-6.2-sol"}}}
+{"at":"out:4686","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
 {"at":"out:4686","event":{"Effort":{"effort":"low"}}}
 {"at":"out:9325","event":{"Context":{"tokens":44729,"window":475000}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-308"}},"turn":{"n":1,"run":1}}}}

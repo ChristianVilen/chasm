@@ -154,6 +154,7 @@ pub struct ChatView {
     foot_room: foot::Room,
     /// The mode or effort menu that is open.
     setting_menu: Option<settings::Setting>,
+    confirm_speed: Option<String>,
     /// The composer's walk through earlier prompts.
     recall: recall::Recall,
     /// The composer's menu of commands or files.
@@ -561,6 +562,7 @@ impl ChatView {
             heartbeat_mark_hovered: false,
             foot_room: foot::Room::default(),
             setting_menu: None,
+            confirm_speed: None,
             recall: recall::Recall::default(),
             completing: composer::Completing::default(),
             stash_open: false,
@@ -2197,6 +2199,7 @@ pub(crate) mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            speed: Default::default(),
             catalog: None,
         }
     }

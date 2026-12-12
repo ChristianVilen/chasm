@@ -470,8 +470,9 @@ fn an_initialize_answer_lists_commands_and_agents() {
     let plugin = CommandSource::Plugin {
         name: "chasm".into(),
     };
+    assert!(matches!(&events[2], CanonicalEvent::Models { models } if models[0].default));
     assert_eq!(
-        &events[2..],
+        &events[3..],
         [CanonicalEvent::Commands {
             commands: vec![
                 AgentCommand {
@@ -652,6 +653,78 @@ fn a_model_switch_reports_the_model_claude_resolved() {
                 tokens: None,
                 window: None,
             },
+        ]
+    );
+}
+
+#[test]
+fn a_failed_speed_write_is_visible_and_only_the_readback_counts() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-set-speed-1","subtype":"error","error":"not allowed"}}),
+        json!({"type":"control_response","response":{"request_id":"chasm-speed-1","subtype":"success","response":{"fast_mode_state":"off"}}}),
+    ]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::AgentError { .. }))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, CanonicalEvent::ChoiceAnswered {}))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_empty_initialize_answer_does_not_replace_the_catalog() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success","response":{"models":[]}}}),
+    ]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::Models { .. }))
+    );
+}
+
+#[test]
+fn fast_requires_model_support_and_reports_opt_in_and_cooldown() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success",
+            "response":{"fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required",
+            "models":[{"value":"opus","resolvedModel":"claude-opus-5-5","supportsFastMode":true},
+                      {"value":"haiku"}]}}}),
+        json!({"type":"system","subtype":"init","model":"claude-opus-5-5","fast_mode_state":"on","session_id":"x"}),
+        json!({"type":"result","subtype":"success","fast_mode_state":"cooldown","session_id":"x"}),
+    ]);
+    let models = events
+        .iter()
+        .find_map(|e| match e {
+            CanonicalEvent::Models { models } => Some(models),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(models[0].speeds[0].id, "fast");
+    assert!(models[1].speeds.is_empty());
+    let reports: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::Speed { report } => Some((
+                report.tier.as_str(),
+                report.cooldown,
+                report.disabled_reason.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("default", false, Some("sdk_opt_in_required")),
+            ("fast", false, None),
+            ("fast", true, None)
         ]
     );
 }

@@ -506,6 +506,7 @@ impl State {
                 self.notice(ev, Notice::Error { message }, turn, &mut out);
             }
             CanonicalEvent::Mode { mode } => self.live.mode = Some(mode),
+            CanonicalEvent::Speed { report } => self.live.speed = Some(report),
             CanonicalEvent::Effort { effort } => self.live.effort = effort,
             CanonicalEvent::ModelSwitched { model } => {
                 // A switch before the session's first turn, or to the
@@ -826,6 +827,7 @@ impl State {
         // A new process starts in the agent's own mode and effort.
         self.live.mode = None;
         self.live.effort = None;
+        self.live.speed = None;
         self.live.choices_answered = 0;
         self.closed.clear();
         self.interrupted.clear();

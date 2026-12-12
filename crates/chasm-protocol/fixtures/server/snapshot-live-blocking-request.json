@@ -155,6 +155,10 @@
               "cost_usd": 0.0425
             }
           },
+          "speed": {
+            "tier": "fast",
+            "confirmed": ["fast"]
+          },
           "draft": {
             "rev": 12,
             "text": "",

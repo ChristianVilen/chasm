@@ -450,6 +450,7 @@ pub(crate) enum Choice<'a> {
     Mode(chasm_model::AgentMode),
     /// One of its [`efforts`](chasm_model::Harness::efforts).
     Effort(&'a str),
+    Speed(&'a str),
 }
 
 /// An answer to an agent's blocking request.

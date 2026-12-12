@@ -146,6 +146,7 @@ impl Publisher {
                 outbox: vec![],
                 resume_blocked: None,
                 heartbeats: Vec::new(),
+                speed: Default::default(),
                 catalog: None,
             },
             timeline: BTreeMap::new(),

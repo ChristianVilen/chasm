@@ -162,6 +162,7 @@ impl HarnessDriver for Claude {
         let project_skills = cwd.join(".claude/skills");
         let user_skills = config.join("skills");
         let mut listed: Option<Vec<chasm_model::AgentCommand>> = None;
+        let mut models = Vec::new();
         let mut started: Vec<Started> = Vec::new();
         let mut unasked: Vec<&str> = (chasm_model::Harness::Claude.models().iter().rev())
             .map(|m| m.id)
@@ -169,11 +170,12 @@ impl HarnessDriver for Claude {
         fn done(
             listed: &mut Option<Vec<chasm_model::AgentCommand>>,
             started: &mut Vec<Started>,
+            models: &mut Vec<chasm_model::ModelOption>,
         ) -> Read {
             Read::Done(Listing {
                 commands: listed.take().unwrap_or_default(),
                 started: std::mem::take(started),
-                ..Listing::default()
+                models: std::mem::take(models),
             })
         }
         Some(Probe {
@@ -196,7 +198,7 @@ impl HarnessDriver for Claude {
                 if frame["type"] != "control_response" {
                     // Its output ended before the last answer.
                     return match frame.is_null() && listed.is_some() {
-                        true => done(&mut listed, &mut started),
+                        true => done(&mut listed, &mut started, &mut models),
                         false => Read::More,
                     };
                 }
@@ -208,6 +210,9 @@ impl HarnessDriver for Claude {
                         "request": {"subtype": "get_settings"},
                     }))
                 };
+                if response["request_id"] == ID {
+                    models = chasm_claude::speed_models(answer);
+                }
                 // The next model the picker offers that no answer covers.
                 let mut next = |listed: &mut Option<_>, started: &mut Vec<Started>| {
                     while let Some(model) = unasked.pop() {
@@ -222,7 +227,7 @@ impl HarnessDriver for Claude {
                             })));
                         }
                     }
-                    done(listed, started)
+                    done(listed, started, &mut models)
                 };
                 if response["request_id"] == SETTINGS {
                     if let Some(model) = chasm_claude::applied_model(answer) {
@@ -234,7 +239,7 @@ impl HarnessDriver for Claude {
                     // Without the model it starts on, the others' answers
                     // would stand in for it.
                     if started.is_empty() {
-                        return done(&mut listed, &mut started);
+                        return done(&mut listed, &mut started, &mut models);
                     }
                     return next(&mut listed, &mut started);
                 }
@@ -288,14 +293,28 @@ impl HarnessDriver for Claude {
         let request = match choice {
             Choice::Model(model) => json!({"subtype": "set_model", "model": model}),
             Choice::Mode(mode) => json!({"subtype": "set_permission_mode", "mode": mode.as_str()}),
+            Choice::Speed(tier) => json!({
+                "subtype": "apply_flag_settings",
+                "settings": {"fastMode": tier == "fast"},
+            }),
             Choice::Effort(effort) => json!({
                 "subtype": "apply_flag_settings",
                 "settings": {"effortLevel": effort},
             }),
         };
-        let mut payload = control_request(intent, request);
+        let mut payload = if matches!(choice, Choice::Speed(_)) {
+            line(json!({
+                "type": "control_request",
+                "request_id": format!("chasm-set-speed-{}", outbox::req_id(intent)),
+                "request": request,
+            }))
+        } else {
+            control_request(intent, request)
+        };
         if matches!(choice, Choice::Model(_)) {
             payload.extend(get_settings(intent));
+        } else if matches!(choice, Choice::Speed(_)) {
+            payload.extend(read_speed(intent));
         }
         Some(payload)
     }
@@ -510,6 +529,23 @@ fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
         "type": "control_request",
         "request_id": request_id(intent_id),
         "request": request,
+    }))
+}
+
+pub(crate) fn check_speed(intent: &str) -> Vec<u8> {
+    let mut payload = line(json!({
+        "type":"control_request", "request_id":format!("chasm-check-model-{}",outbox::req_id(intent)),
+        "request":{"subtype":"get_settings"}
+    }));
+    payload.extend(read_speed(intent));
+    payload
+}
+
+fn read_speed(intent: &str) -> Vec<u8> {
+    line(json!({
+        "type": "control_request",
+        "request_id": format!("chasm-speed-{}", outbox::req_id(intent)),
+        "request": {"subtype":"initialize"},
     }))
 }
 
@@ -812,6 +848,23 @@ mod tests {
         assert_eq!(blocks[0], json!({"type": "text", "text": line}));
         assert_eq!(blocks[1]["type"], "image");
         assert_eq!(blocks[2]["text"], "what is it?");
+    }
+
+    #[test]
+    fn fast_is_an_explicit_flag_followed_by_a_state_read() {
+        for (tier, on) in [("fast", true), (chasm_model::STANDARD, false)] {
+            let bytes = Claude.choose("i", Choice::Speed(tier), None).unwrap();
+            let requests: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
+                .into_iter::<Value>()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(
+                requests[0]["request"],
+                json!({"subtype":"apply_flag_settings","settings":{"fastMode":on}})
+            );
+            assert_eq!(requests[1]["request"]["subtype"], "initialize");
+            assert_ne!(requests[0]["request_id"], requests[1]["request_id"]);
+        }
     }
 
     #[test]

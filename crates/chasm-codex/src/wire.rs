@@ -112,6 +112,9 @@ pub fn open(
         "cwd": cwd,
         "approvalPolicy": policy,
         "sandbox": sandbox,
+        // A session starts at Standard. Only its own confirmed choice
+        // can ask for a different tier after the thread opens.
+        "serviceTier": null,
         "developerInstructions": developer_instructions,
     });
     let method = match open {
@@ -236,6 +239,12 @@ pub(crate) fn terminate_terminal(id: &str, task: &TaskId) -> Option<Value> {
 /// Switches `thread`'s model for its next turns.
 pub fn set_model(id: &str, thread: &str, model: &str) -> Value {
     json!({"id": id, "method": "thread/settings/update", "params": {"threadId": thread, "model": model}})
+}
+
+/// An explicit null clears the tier. Omitting it leaves the thread unchanged.
+pub fn set_speed(id: &str, thread: &str, tier: &str) -> Value {
+    let tier = (tier != chasm_model::STANDARD).then_some(tier);
+    json!({"id": id, "method": "thread/settings/update", "params": {"threadId": thread, "serviceTier": tier}})
 }
 
 /// Sets `thread`'s reasoning effort for its next turns.
@@ -395,6 +404,7 @@ mod tests {
                 "excludeTurns": true,
                 "approvalPolicy": "never",
                 "sandbox": "danger-full-access",
+                "serviceTier": null,
                 "developerInstructions": "hint",
             })
         );

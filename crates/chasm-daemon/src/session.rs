@@ -443,6 +443,7 @@ impl Engine {
                     outbox: Vec::new(),
                     resume_blocked: None,
                     heartbeats: Vec::new(),
+                    speed: Default::default(),
                     catalog: None,
                 }),
             },
@@ -496,7 +497,12 @@ impl Engine {
 
     /// The commands `harness` lists in `cwd` for `session`, as
     /// [`crate::slash::Slash::get`] gives them.
-    fn catalog(&self, session: &str, harness: Harness, cwd: &Path) -> Option<CommandCatalog> {
+    pub(crate) fn catalog(
+        &self,
+        session: &str,
+        harness: Harness,
+        cwd: &Path,
+    ) -> Option<CommandCatalog> {
         self.slash.get(
             &self.this,
             &self.paths,
@@ -812,7 +818,7 @@ impl RunIo {
 }
 
 /// What the scheduler goes by: the run, its turn, the latest turn, its
-/// handshake, open requests, answered choices and pending control write.
+/// handshake, open requests, answered choices, pending control write and speed.
 type Sched = (
     RunState,
     TurnState,
@@ -820,6 +826,7 @@ type Sched = (
     Option<chasm_model::RunHandshake>,
     Vec<chasm_model::RequestId>,
     u32,
+    Option<String>,
     Option<String>,
 );
 
@@ -1122,6 +1129,7 @@ impl Actor {
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             live.choices_answered,
             self.projector().pending_control().map(|(key, _)| key),
+            live.speed.as_ref().map(|r| r.tier.clone()),
         );
         if self.sched.as_ref() != Some(&sched) {
             // A turn's end may let the next prompt go, a handshake's step

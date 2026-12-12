@@ -5564,6 +5564,44 @@ fn a_configured_default_mode_starts_claude_bypassing_permissions() {
     assert!(bypass.is_some_and(|i| i < prompt), "{writes:?}");
 }
 
+#[test]
+fn claude_speed_waits_for_explicit_opt_in_and_resets_on_an_unsupported_model() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let sid = session.to_string();
+    let model = |id: &str| Action::SetModel {
+        session,
+        model: id.into(),
+    };
+    assert_eq!(app.act(model("opus")), done(None));
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("Claude's Fast capability", |app| {
+        app.live(handle)
+            .is_some_and(|s| s.model_option("opus").is_some())
+    });
+    assert_eq!(
+        app.act(Action::SetSpeed {
+            session,
+            tier: "fast".into(),
+            confirmed: true
+        }),
+        done(None)
+    );
+    assert_eq!(app.act(send(session, "one", SendMode::Queue)), done(None));
+    wait_until("Claude took Fast and ran the prompt", || {
+        let state = live.live_state(&sid);
+        state.last_turn_end.is_some() && state.speed.is_some_and(|s| s.tier == "fast")
+    });
+    assert_eq!(app.act(model("haiku")), done(None));
+    assert_eq!(app.act(send(session, "two", SendMode::Queue)), done(None));
+    wait_until("Claude switched back to Standard", || {
+        let state = live.live_state(&sid);
+        state.last_turn_end.is_some_and(|t| t.turn.n == 2)
+            && state.speed.is_some_and(|s| s.tier == "default")
+    });
+}
+
 /// Claude tells the effort a run takes only when asked: as the run
 /// starts, and once its model changes, which may run at its own.
 #[test]

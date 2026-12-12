@@ -158,6 +158,26 @@ impl RunMapper for Mapper {
     }
 }
 
+fn report_speed(frame: &Value, out: &mut Vec<CanonicalEvent>) {
+    let Some(state) = frame["fast_mode_state"].as_str() else {
+        return;
+    };
+    let tier = match state {
+        "on" | "cooldown" => "fast",
+        "off" => chasm_model::STANDARD,
+        _ => return,
+    };
+    out.push(CanonicalEvent::Speed {
+        report: chasm_model::SpeedReport {
+            tier: tier.into(),
+            cooldown: state == "cooldown",
+            disabled_reason: frame["fast_mode_disabled_reason"]
+                .as_str()
+                .map(str::to_owned),
+        },
+    });
+}
+
 impl Mapper {
     /// Notes the effort of an `apply_flag_settings` chasm wrote.
     fn written(&mut self, bytes: &[u8]) {
@@ -363,6 +383,7 @@ impl Mapper {
     }
 
     fn system(&mut self, frame: &Value, subtype: &str, out: &mut Vec<CanonicalEvent>) -> bool {
+        report_speed(frame, out);
         if matches!(subtype, "init" | "commands_changed")
             && let Some(commands) = self.commands.frame(frame)
         {
@@ -928,6 +949,7 @@ impl Mapper {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {
+        report_speed(frame, out);
         // A turn's instructions come in the turn.
         self.skill_loaded.clear();
         let usage = &frame["usage"];
@@ -1055,8 +1077,37 @@ impl Mapper {
             // answered with the mode, or an `apply_flag_settings` giving
             // an effort, answered with nothing.
             let effort = self.efforts.remove(id);
+            if id.starts_with("chasm-set-speed-") && response["subtype"] == "error" {
+                let reason = response["error"].as_str().unwrap_or("request failed");
+                out.push(CanonicalEvent::AgentError {
+                    message: format!(
+                        "Claude couldn't change speed: {reason}. Choose a speed to retry."
+                    ),
+                });
+            }
+            if id.starts_with("chasm-speed-") {
+                out.push(CanonicalEvent::ChoiceAnswered {});
+                if response["subtype"] != "success" {
+                    out.push(CanonicalEvent::AgentError {
+                        message: "Claude couldn't verify the speed setting".into(),
+                    });
+                }
+            }
             if id.starts_with("chasm-") && response["subtype"] == "success" {
                 let answer = &response["response"];
+                if id.starts_with("chasm-check-model-")
+                    && let Some(model) = crate::applied_model(answer)
+                {
+                    out.push(CanonicalEvent::ModelSwitched {
+                        model: model.to_owned(),
+                    });
+                    self.set_model(model, out);
+                }
+                report_speed(answer, out);
+                let models = crate::speed_models(answer);
+                if !models.is_empty() {
+                    out.push(CanonicalEvent::Models { models });
+                }
                 if let Some(effort) = effort.or_else(|| crate::applied_effort(answer)) {
                     out.push(CanonicalEvent::Effort { effort });
                 } else if let Some(mode) = answer["mode"].as_str() {

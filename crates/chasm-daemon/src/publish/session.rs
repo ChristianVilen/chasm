@@ -536,6 +536,7 @@ impl SessionPub {
             outbox: self.outbox.clone()?,
             resume_blocked: control.resume_blocked.clone(),
             heartbeats,
+            speed: control.speed.clone(),
             catalog: self.catalog.clone(),
         })
     }
@@ -1804,6 +1805,7 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            speed: Default::default(),
             catalog: None,
         }));
         conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());

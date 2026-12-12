@@ -163,6 +163,9 @@ pub enum CanonicalEvent {
     Effort {
         effort: Option<String>,
     },
+    Speed {
+        report: crate::SpeedReport,
+    },
     /// The provider's breakdown of the main context, measured between
     /// turns.
     ContextSplit {

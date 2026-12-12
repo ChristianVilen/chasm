@@ -284,6 +284,7 @@ impl HarnessDriver for Pi {
         let id = rpc_id(intent);
         let msg = match choice {
             Choice::Model(model) => wire::set_model(&id, model)?,
+            Choice::Speed(_) => return None,
             Choice::Effort(level) => wire::set_thinking_level(&id, level),
             Choice::Mode(_) => return None,
         };
@@ -1007,6 +1008,7 @@ mod tests {
             efforts: Vec::new(),
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         };
         let all = || {
             vec![

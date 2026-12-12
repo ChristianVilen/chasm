@@ -386,6 +386,7 @@ impl HarnessDriver for Codex {
         let id = rpc_id(intent);
         let msg = match choice {
             Choice::Model(model) => wire::set_model(&id, thread, model),
+            Choice::Speed(tier) => wire::set_speed(&id, thread, tier),
             Choice::Effort(effort) => wire::set_effort(&id, thread, effort),
             Choice::Mode(_) => return None,
         };
@@ -1186,6 +1187,21 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(effort[0]["params"]["effort"], "low");
+        assert!(effort[0]["params"].get("serviceTier").is_none());
+        for (tier, expected) in [
+            ("priority", json!("priority")),
+            (chasm_model::STANDARD, Value::Null),
+        ] {
+            let change = parse(
+                &Codex
+                    .choose("i", Choice::Speed(tier), Some(THREAD))
+                    .unwrap(),
+            );
+            assert_eq!(
+                change[0]["params"],
+                json!({"threadId":THREAD,"serviceTier":expected})
+            );
+        }
         assert!(
             Codex
                 .choose("i", Choice::Mode(chasm_model::AgentMode::Plan), Some(THREAD))

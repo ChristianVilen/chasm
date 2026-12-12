@@ -784,6 +784,13 @@ pub enum Action {
     /// harness's [`efforts`](Harness::efforts), from its next turn on.
     /// Rejected as `Unsupported` for a harness without the effort.
     SetEffort { session: SessionId, effort: String },
+    /// Select a tier for this session. The first selection of each extra
+    /// tier requires explicit confirmation for that tier.
+    SetSpeed {
+        session: SessionId,
+        tier: String,
+        confirmed: bool,
+    },
     /// Allocates a session in `session`'s directory that continues its
     /// conversation through `at`, an assistant text of it with a
     /// `resume_at`; `session` is left as it is. The new session shows the

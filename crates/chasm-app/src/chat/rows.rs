@@ -5871,6 +5871,7 @@ mod tests {
             provider: None,
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         };
         let options = [neon];
         assert_eq!(

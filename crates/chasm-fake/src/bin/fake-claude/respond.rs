@@ -133,6 +133,7 @@ struct Agent<'a, W: Write> {
     mode: String,
     /// The effort `apply_flag_settings` gave it.
     effort: Option<String>,
+    fast: bool,
     /// The background tasks' ids and shells, each leading a session.
     background: Vec<(String, std::process::Child)>,
     /// The conversation has had a turn, so a compaction has something to
@@ -273,6 +274,7 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         model: start_model(),
         mode: "default".to_owned(),
         effort: None,
+        fast: false,
         context: 18_000,
         background: Vec::new(),
         talked: false,
@@ -820,7 +822,15 @@ impl<W: Write> Agent<'_, W> {
         let answer = if request["subtype"] == "get_context_usage" {
             self.context_usage()
         } else if request["subtype"] == "initialize" {
-            commands()
+            let mut answer = commands();
+            if self.fast {
+                answer["fast_mode_state"] = json!("on");
+                answer
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("fast_mode_disabled_reason");
+            }
+            answer
         } else if let Some(alias) = request["model"].as_str()
             && request["subtype"] == "set_model"
         {
@@ -834,6 +844,9 @@ impl<W: Write> Agent<'_, W> {
         } else if request["subtype"] == "get_settings" {
             settings_answer(&self.model, self.effort.as_deref())
         } else if request["subtype"] == "apply_flag_settings" {
+            if let Some(fast) = request["settings"]["fastMode"].as_bool() {
+                self.fast = fast;
+            }
             if let Some(effort) = request["settings"]["effortLevel"].as_str() {
                 self.effort = Some(effort.to_owned());
             }
@@ -1485,6 +1498,14 @@ pub(super) fn commands() -> Value {
     let command = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint});
     let builtin = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint, "builtin": true});
     json!({
+        "models": [
+            {"value":"opus","resolvedModel":resolve("opus"),"supportsFastMode":true},
+            {"value":"fable","resolvedModel":resolve("fable"),"supportsFastMode":true},
+            {"value":"haiku","resolvedModel":resolve("haiku")},
+            {"value":"sonnet","resolvedModel":resolve("sonnet")}
+        ],
+        "fast_mode_state":"off",
+        "fast_mode_disabled_reason":"sdk_opt_in_required",
         "commands": [
             command("release", "Bump the version, write the changelog and tag (project)", "<version>"),
             command("fix-ci", "Read the failing checks and fix what they point at (project)", "[pr]"),

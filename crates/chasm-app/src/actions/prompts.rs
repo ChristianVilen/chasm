@@ -290,6 +290,7 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            speed: Default::default(),
             catalog: None,
         }
     }

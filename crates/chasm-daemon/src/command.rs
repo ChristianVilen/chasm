@@ -95,6 +95,7 @@ const RENAMED_MAX: usize = 200;
 /// A session's durable state beside its evidence.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Control {
+    pub speed: chasm_protocol::SpeedSelection,
     pub draft: Option<Draft>,
     /// Prompts not yet written, in the order they go out.
     pub queued: Vec<QueuedPrompt>,
@@ -201,6 +202,26 @@ fn titles_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Titles> {
     })
 }
 
+fn speed_selection(
+    db: &Connection,
+    session: &str,
+) -> rusqlite::Result<chasm_protocol::SpeedSelection> {
+    Ok(db
+        .query_row(
+            "SELECT speed, confirmed_speeds FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| {
+                let json: String = r.get(1)?;
+                Ok(chasm_protocol::SpeedSelection {
+                    tier: r.get(0)?,
+                    confirmed: serde_json::from_str(&json).unwrap_or_default(),
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
 impl Control {
     pub fn draft(&self) -> Draft {
         self.draft.clone().unwrap_or(empty_draft())
@@ -218,6 +239,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         .filter_map(Result::transpose)
         .collect::<rusqlite::Result<_>>()?;
     Ok(Control {
+        speed: speed_selection(db, session)?,
         draft,
         queued,
         stash: stash(db, session)?,
@@ -459,6 +481,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::Archive { session, .. }
         | Action::StopAgent { session, .. }
         | Action::SetModel { session, .. }
+        | Action::SetSpeed { session, .. }
         | Action::SetEffort { session, .. }
         | Action::Rewind { session, .. }
         | Action::DeleteSideChat { session } => ActionTarget::SessionLive(*session),
@@ -1073,13 +1096,53 @@ fn execute_with(
             Err(e) => return (internal(e), fx),
         };
     }
-    let live = match (target, &session) {
+    let mut live = match (target, &session) {
         (ActionTarget::SessionLive(_), Some(s)) if known => match shared.engine().live(s) {
             Ok(live) => Some(live),
             Err(e) => return (internal(e), fx),
         },
         _ => None,
     };
+
+    // Before the first turn the app uses the directory's probe catalog.
+    // Validate against the same list, without holding the transaction.
+    if let (Some(state), Some(id), Action::SetSpeed { .. } | Action::SetModel { .. }) =
+        (&mut live, &session, action)
+        && (state.models.is_empty() || state.model.is_none())
+    {
+        let row = shared.db().query_row(
+            "SELECT harness, cwd, speed IS NOT NULL FROM sessions WHERE session_id = ?1",
+            [id],
+            |r| {
+                Ok((
+                    crate::harness::column(r, 0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            },
+        );
+        if let Ok((harness @ (Harness::Claude | Harness::Codex), cwd, has_speed)) = row
+            && (has_speed || matches!(action, Action::SetSpeed { .. }))
+        {
+            let cwd = std::path::Path::new(&cwd);
+            if state.models.is_empty()
+                && let Some(catalog) = shared.engine().catalog(id, harness, cwd)
+            {
+                state.models = catalog.models;
+            }
+            if state.model.is_none()
+                && let Ok(profile) = shared.engine().profile_of(id)
+            {
+                let config = (harness == Harness::Claude && !profile.is_configured())
+                    .then(|| shared.engine().claude_config_for(cwd))
+                    .flatten();
+                state.model =
+                    crate::harness::defaults::of_session(&profile, harness, cwd, None, config)
+                        .model
+                        .map(|m| m.value().to_owned());
+            }
+        }
+    }
 
     let mut db = shared.db();
     let mut tx = match db.transaction_with_behavior(TransactionBehavior::Immediate) {
@@ -1827,6 +1890,7 @@ fn decide(
         | Action::SetApprovals { .. }
         | Action::SetModel { .. }
         | Action::SetMode { .. }
+        | Action::SetSpeed { .. }
         | Action::SetEffort { .. } => session::decide(env, fx, prepared, action)?,
         Action::SetDraft { .. }
         | Action::StashDraft { .. }
@@ -1989,6 +2053,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::SetApprovals { .. }
         | Action::SetModel { .. }
         | Action::SetMode { .. }
+        | Action::SetSpeed { .. }
         | Action::SetEffort { .. }
         | Action::Rewind { .. }
         | Action::UndoRewind { .. }
@@ -2066,6 +2131,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     let discards = closes_panes(action, &result)
         || matches!(action, Action::Archive { .. } | Action::DiscardUntouched {});
     crate::discard::forget(shared, &fx.discarded, discards);
+    if let Action::SetSpeed { session, .. }
+    | Action::SetModel { session, .. }
+    | Action::SetHarness { session, .. } = action
+    {
+        shared.engine().control_changed(&session.to_string());
+    }
     if let Some((session, run)) = &fx.kick {
         shared.engine().control_changed(session);
         crate::live::kick(shared, &(session.clone(), run.clone()));
@@ -2125,6 +2196,7 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
         | Action::SetApprovals { session, .. }
         | Action::SetModel { session, .. }
         | Action::SetMode { session, .. }
+        | Action::SetSpeed { session, .. }
         | Action::SetEffort { session, .. }
         | Action::Approve { session, .. }
         | Action::ApproveAlways { session, .. },

@@ -1,0 +1,9 @@
+{
+  "Speed": {
+    "report": {
+      "tier": "default",
+      "cooldown": false,
+      "disabled_reason": "sdk_opt_in_required"
+    }
+  }
+}

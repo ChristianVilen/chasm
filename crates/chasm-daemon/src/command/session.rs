@@ -313,7 +313,8 @@ pub(super) fn decide(
             // included: it starts as its own default has it.
             tx.execute(
                 "UPDATE sessions SET model = NULL, model_action = NULL, mode = NULL, \
-                 mode_action = NULL, effort = NULL, effort_action = NULL, ask_approvals = 0 \
+                 mode_action = NULL, effort = NULL, effort_action = NULL, ask_approvals = 0, \
+                 speed = NULL, speed_action = NULL, confirmed_speeds = '[]' \
                  WHERE session_id = ?2 AND harness != ?1",
                 params![harness.as_str(), id],
             )?;
@@ -381,7 +382,66 @@ pub(super) fn decide(
                  WHERE session_id = ?3 AND model IS NOT ?1",
                 params![model, action_id.to_string(), id],
             )?;
+            if changed > 0 && matches!(harness, Harness::Claude | Harness::Codex) {
+                let choice = speed_selection(tx, &id)?;
+                if let Some(tier) = choice.tier
+                    && tier != chasm_model::STANDARD
+                    && !live
+                        .model_option(model)
+                        .is_some_and(|m| m.supports_speed(&tier))
+                {
+                    tx.execute(
+                        "UPDATE sessions SET speed = ?1, speed_action = ?2 WHERE session_id = ?3",
+                        params![chasm_model::STANDARD, action_id.to_string(), id],
+                    )?;
+                }
+            }
             fx.poke = changed > 0;
+            done()
+        }
+        Action::SetSpeed {
+            session,
+            tier,
+            confirmed,
+        } => {
+            let id = session.to_string();
+            if session_row(tx, &id)?.is_none() {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            let harness = crate::harness::session_harness(tx, &id)?;
+            if !matches!(harness, Harness::Claude | Harness::Codex) {
+                return Ok(rejected(Rejection::Unsupported {}));
+            }
+            let mut choice = speed_selection(tx, &id)?;
+            if tier != chasm_model::STANDARD {
+                let model: Option<String> = tx.query_row(
+                    "SELECT model FROM sessions WHERE session_id = ?1",
+                    [&id],
+                    |r| r.get(0),
+                )?;
+                let next = chasm_model::ModelOption::speed_model(
+                    &live.models,
+                    model.as_deref().or(live.model.as_deref()),
+                );
+                if !next.is_some_and(|m| m.supports_speed(tier))
+                    || live
+                        .speed
+                        .as_ref()
+                        .and_then(chasm_model::SpeedReport::blocked)
+                        .is_some()
+                {
+                    return Ok(rejected(Rejection::Unsupported {}));
+                }
+                if !choice.confirmed.contains(tier) {
+                    if !confirmed {
+                        return Ok(rejected(Rejection::Unsupported {}));
+                    }
+                    choice.confirmed.push(tier.clone());
+                }
+            }
+            tx.execute("UPDATE sessions SET speed = ?1, speed_action = ?2, confirmed_speeds = ?3 WHERE session_id = ?4",
+                params![tier, action_id.to_string(), serde_json::json!(choice.confirmed).to_string(), id])?;
+            fx.poke = true;
             done()
         }
         Action::SetMode { session, mode } => {

@@ -142,6 +142,11 @@ fn probe() {
             }
             Some("model/list") => json!({"data": [
                 {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
+                 "serviceTiers": [
+                    {"id":"priority", "name":"Fast", "description":"2x speed, increased usage"},
+                    {"id":"ultrafast", "name":"Ultrafast", "description":"The fastest available responses for latency-sensitive work."}
+                 ],
+                 "additionalSpeedTiers":["fast","ultrafast"],
                  "defaultReasoningEffort": "medium",
                  "supportedReasoningEfforts": [{"reasoningEffort": "low"},
                      {"reasoningEffort": "medium"}, {"reasoningEffort": "high"}]},

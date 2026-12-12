@@ -1139,6 +1139,7 @@ pub fn model_list(models: &Value) -> Vec<ModelOption> {
                 efforts: efforts(m),
                 default: false,
                 default_effort: None,
+                speeds: Vec::new(),
             })
         })
         .collect()

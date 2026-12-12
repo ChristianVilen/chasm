@@ -87,6 +87,9 @@ pub struct LiveState {
     /// itself ([`Harness::models`](crate::Harness::models)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelOption>,
+    /// Speed the provider reported, independent of any pending user choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedReport>,
     /// The model the agent last reported starting a turn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -275,6 +278,33 @@ pub enum GoalChange {
     Clear {},
 }
 
+/// An extra speed offered by a model. Standard is always implicit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedTier {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+pub const STANDARD: &str = "default";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedReport {
+    pub tier: String,
+    pub cooldown: bool,
+    pub disabled_reason: Option<String>,
+}
+
+impl SpeedReport {
+    /// Claude's SDK opt-in is the flag chasm sends when the user chooses
+    /// Fast. Other restrictions cannot be lifted by that choice.
+    pub fn blocked(&self) -> Option<&str> {
+        self.disabled_reason
+            .as_deref()
+            .filter(|reason| *reason != "sdk_opt_in_required")
+    }
+}
+
 /// A model the agent listed as one a session can switch to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
@@ -297,9 +327,26 @@ pub struct ModelOption {
     /// says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<SpeedTier>,
 }
 
 impl ModelOption {
+    pub fn supports_speed(&self, tier: &str) -> bool {
+        self.speeds.iter().any(|t| t.id == tier)
+    }
+
+    /// Claude lists several aliases for the same resolved model.
+    pub fn speed_model<'a>(models: &'a [Self], id: Option<&str>) -> Option<&'a Self> {
+        match id {
+            Some(id) => models
+                .iter()
+                .find(|m| m.id == id)
+                .or_else(|| models.iter().find(|m| m.name == id)),
+            None => models.iter().find(|m| m.default),
+        }
+    }
+
     /// The model of this ID among `models`; else the only one whose ID
     /// ends in `/` and `id`, a model named without its provider, as Pi's
     /// settings may; else the only one named `id`, as agy's settings name
@@ -760,6 +807,7 @@ mod model_option_tests {
             efforts: Vec::new(),
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         }
     }
 

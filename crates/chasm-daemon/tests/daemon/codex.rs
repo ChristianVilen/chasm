@@ -514,6 +514,121 @@ fn project_close_rechecks_second_approval(queued: bool) {
     ));
 }
 
+fn speed_handshake() -> String {
+    let capture = &scripts("choose")[0];
+    let (handshake, _) = capture.split_once("\"method\": \"turn/start\"").unwrap();
+    handshake.rsplit_once('\n').unwrap().0.to_owned()
+}
+
+#[test]
+fn an_unrequested_paid_speed_is_cleared_before_a_turn() {
+    let mut script = speed_handshake().replace(
+        "\"serviceTier\": \"default\"",
+        "\"serviceTier\": \"priority\"",
+    );
+    script.push_str(r#"
+{"dir":"in","msg":{"method":"thread/settings/update","id":"clear"},"match":{"params":{"serviceTier":null}}}
+{"dir":"out","msg":{"id":"clear","result":{}}}
+{"dir":"in","msg":{"method":"turn/start","id":"one"}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    send(&mut app, session, "first");
+    wait_until("Standard and prompt", || {
+        written(&live, &session.to_string(), "1").len() >= 8
+    });
+    let writes = written(&live, &session.to_string(), "1");
+    assert_eq!(writes[6]["params"].get("serviceTier"), Some(&Value::Null));
+}
+
+#[test]
+fn a_speed_missing_from_the_running_models_catalog_is_not_replayed() {
+    let mut script = speed_handshake();
+    script.push_str(
+        r#"
+{"dir":"in","msg":{"method":"turn/start","id":"one"}}
+"#,
+    );
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    app.wait("Codex catalog", |app| {
+        app.live(handle).is_some_and(|s| !s.models().is_empty())
+    });
+    done(app.act(Action::SetSpeed {
+        session,
+        tier: "ultrafast".into(),
+        confirmed: true,
+    }));
+    send(&mut app, session, "first");
+    wait_until("first choice or prompt", || {
+        written(&live, &session.to_string(), "1").len() >= 7
+    });
+    let writes = written(&live, &session.to_string(), "1");
+    assert_eq!(writes[6]["method"], "turn/start");
+}
+
+#[test]
+fn a_failed_speed_change_holds_the_prompt_until_a_successful_retry() {
+    let mut script = speed_handshake();
+    script.push_str(r#"
+{"dir":"in","msg":{"method":"thread/settings/update","id":"denied"}}
+{"dir":"out","msg":{"id":"denied","error":{"message":"fast refused"}}}
+{"dir":"in","msg":{"method":"thread/settings/update","id":"fast"},"match":{"params":{"serviceTier":"priority"}}}
+{"dir":"out","msg":{"id":"fast","result":{}}}
+{"dir":"in","msg":{"method":"turn/start","id":"one"}}
+{"dir":"out","msg":{"id":"one","error":{"message":"turn refused"}}}
+{"dir":"in","msg":{"method":"thread/settings/update","id":"slow"},"match":{"params":{"serviceTier":null}}}
+{"dir":"out","msg":{"id":"slow","error":{"message":"tier refused"}}}
+{"dir":"in","msg":{"method":"thread/settings/update","id":"retry"}}
+{"dir":"out","msg":{"id":"retry","result":{}}}
+{"dir":"in","msg":{"method":"turn/start","id":"two"}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let sid = session.to_string();
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    app.wait("Codex catalog", |app| {
+        app.live(handle).is_some_and(|s| !s.models().is_empty())
+    });
+    let speed = |id: &str| Action::SetSpeed {
+        session,
+        tier: id.into(),
+        confirmed: id == "priority",
+    };
+    done(app.act(speed("priority")));
+    send(&mut app, session, "first");
+    wait_until("Fast refused", || {
+        live.live_state(&sid).choices_answered == 1
+    });
+    done(app.act(speed("priority")));
+    wait_turn(&live, &sid, RunSeq(1), 1);
+    done(app.act(speed("default")));
+    send(&mut app, session, "second");
+    wait_until("tier refused", || {
+        live.live_state(&sid).choices_answered == 3
+    });
+    done(app.act(speed("default")));
+    wait_until("second turn", || written(&live, &sid, "1").len() >= 12);
+    let writes = written(&live, &sid, "1");
+    assert_eq!(
+        methods(&writes)[6..],
+        [
+            "thread/settings/update",
+            "thread/settings/update",
+            "turn/start",
+            "thread/settings/update",
+            "thread/settings/update",
+            "turn/start"
+        ]
+    );
+    assert_eq!(writes[6]["params"]["serviceTier"], "priority");
+    assert_eq!(writes[9]["params"].get("serviceTier"), Some(&Value::Null));
+}
+
 /// A model and an effort chosen while a turn runs, and a steer sent then,
 /// wait for the turn's end: Codex can't steer. The choices are written
 /// first, each once Codex answered the one before, and the prompt after

@@ -583,6 +583,7 @@ pub(super) mod tests {
                 efforts: Vec::new(),
                 default: false,
                 default_effort: None,
+                speeds: Vec::new(),
             },
             ModelOption {
                 id: "openai/gpt-6.2-astra".into(),
@@ -591,6 +592,7 @@ pub(super) mod tests {
                 efforts: Vec::new(),
                 default: false,
                 default_effort: None,
+                speeds: Vec::new(),
             },
             ModelOption {
                 id: "deepseek/deepseek-flash".into(),
@@ -599,6 +601,7 @@ pub(super) mod tests {
                 efforts: Vec::new(),
                 default: false,
                 default_effort: None,
+                speeds: Vec::new(),
             },
         ];
         let view = |reported, chosen| ModelView::of(Harness::Pi, &listed, reported, chosen, None);
