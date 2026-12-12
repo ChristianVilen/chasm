@@ -16,7 +16,7 @@
 //! re-renders, such as a reply streaming or a page arriving, until the
 //! count of prompts changes.
 
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::time::Instant;
 
 use chasm_client::TimelineView;
@@ -30,7 +30,7 @@ use gpui::{
 };
 
 use super::ChatView;
-use super::markdown::TextPart;
+use super::markdown::{Parsed, TextPart};
 use super::model::RowKey;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -187,8 +187,7 @@ pub(super) struct Minimap {
     count: usize,
     /// The tick under the pointer, of a chat short enough for previews.
     pub hovered: Option<usize>,
-    /// Flattening even the first Markdown part can copy a large code block.
-    /// Each new parse gets its own parts allocation, including reveal ticks.
+    /// Reuse the last line until the parse changes, including on reveal ticks.
     reply_preview: Option<(std::rc::Weak<[TextPart]>, SharedString)>,
     over_rail: bool,
     over_list: bool,
@@ -1011,17 +1010,7 @@ impl ChatView {
             {
                 return preview.clone();
             }
-            let mut plain = String::new();
-            for part in parsed.parts.iter() {
-                for t in chasm_markup_view::part_texts(parsed.block(part), part.part) {
-                    plain.push_str(&t);
-                    plain.push(' ');
-                }
-                if plain.len() > REPLY_CHARS * 4 {
-                    break;
-                }
-            }
-            let preview = SharedString::from(one_line(&plain, REPLY_CHARS));
+            let preview = SharedString::from(reply_line(&parsed));
             self.minimap.reply_preview = Some((parts, preview.clone()));
             preview
         });
@@ -1034,20 +1023,99 @@ fn popup_shadow() -> Vec<gpui::BoxShadow> {
     vec![chasm_ui::shadow(gpui::black().opacity(0.5), 12., 32., 0.)]
 }
 
-/// `text`'s words on one line, cut after `chars` characters.
+/// A prompt's words on one line, cut after `chars` characters.
 fn one_line(text: &str, chars: usize) -> String {
     let reply = chasm_codex::async_questions::display(text);
     let text = reply.as_deref().unwrap_or(text);
-    let mut out = String::new();
-    let mut letters = text
-        .split_whitespace()
-        .flat_map(|w| std::iter::once(' ').chain(w.chars()))
-        .skip(1);
-    out.extend(letters.by_ref().take(chars));
-    if letters.next().is_some() {
-        out.push('…');
+    let mut line = Line::new(chars);
+    let _ = line.leaf(text.chars());
+    line.text
+}
+
+/// Read directly from the parsed reply so even a single large leaf only
+/// contributes the characters that fit in the preview.
+fn reply_line(parsed: &Parsed) -> String {
+    let mut line = Line::new(REPLY_CHARS);
+    for doc in std::iter::once(&parsed.settled).chain(&parsed.tail) {
+        if line.blocks(&doc.blocks).is_break() {
+            return line.text;
+        }
     }
-    out
+    // Only a whole question reply can be decoded. Keep the decoder's
+    // input bounded even when a code block contains a large JSON example.
+    match chasm_codex::async_questions::display(&line.text) {
+        Some(reply) => one_line(&reply, REPLY_CHARS),
+        None => line.text,
+    }
+}
+
+struct Line {
+    text: String,
+    left: usize,
+}
+
+impl Line {
+    fn new(left: usize) -> Self {
+        Self {
+            text: String::new(),
+            left,
+        }
+    }
+
+    fn push(&mut self, c: char) -> ControlFlow<()> {
+        if self.left == 0 {
+            self.text.push('…');
+            return ControlFlow::Break(());
+        }
+        self.text.push(c);
+        self.left -= 1;
+        ControlFlow::Continue(())
+    }
+
+    /// Separate leaves and words with one space. Wait for the next word
+    /// so trailing whitespace alone never adds an ellipsis.
+    fn leaf(&mut self, chars: impl Iterator<Item = char>) -> ControlFlow<()> {
+        let mut space = !self.text.is_empty();
+        for c in chars {
+            if c.is_whitespace() {
+                space = !self.text.is_empty();
+                continue;
+            }
+            if space {
+                self.push(' ')?;
+                space = false;
+            }
+            self.push(c)?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    fn blocks(&mut self, blocks: &[markup::Block]) -> ControlFlow<()> {
+        use markup::Block;
+
+        fn spans(spans: &[markup::Span]) -> impl Iterator<Item = char> {
+            spans.iter().flat_map(|span| span.text.chars())
+        }
+        for block in blocks {
+            match block {
+                Block::Paragraph(s) | Block::Heading { spans: s, .. } => self.leaf(spans(s))?,
+                Block::Code { text, .. } | Block::Html(text) => self.leaf(text.chars())?,
+                Block::Quote(blocks) | Block::Alert { blocks, .. } => self.blocks(blocks)?,
+                Block::List(list) => {
+                    for item in &list.items {
+                        self.blocks(&item.blocks)?;
+                    }
+                }
+                Block::Table(table) => {
+                    for cell in std::iter::once(&table.header).chain(&table.rows).flatten() {
+                        self.leaf(spans(cell))?;
+                    }
+                }
+                Block::Rule => {}
+            }
+        }
+        ControlFlow::Continue(())
+    }
 }
 
 /// A prompt another agent sent without the header that names it.
@@ -1410,6 +1478,57 @@ mod tests {
         cx.simulate_keystrokes("escape");
         frames(cx);
         assert!(!open(&chat, cx), "Esc didn't close the list");
+    }
+
+    #[test]
+    fn a_preview_stops_reading_a_large_leaf_at_the_ellipsis() {
+        let mut cache = super::super::markdown::MarkdownCache::default();
+        let text = format!("```\n{}\n```", "🦀".repeat(1 << 18));
+        let parsed = cache.get(&ItemId::user("reply"), &text, false);
+        let markup::Block::Code { text: code, .. } = &parsed.settled.blocks[0] else {
+            panic!("expected a code block");
+        };
+        assert_eq!(
+            reply_line(&parsed),
+            format!("{}…", "🦀".repeat(REPLY_CHARS))
+        );
+        let mut chars = code.chars();
+        let mut line = Line::new(REPLY_CHARS);
+        assert!(line.leaf(&mut chars).is_break());
+        assert_eq!(chars.as_str().len(), code.len() - (REPLY_CHARS + 1) * 4);
+
+        let exact = "界".repeat(REPLY_CHARS);
+        assert_eq!(one_line(&format!("  {exact}\n\t"), REPLY_CHARS), exact);
+        assert_eq!(one_line("a\u{2003} b", 2), "a …");
+    }
+
+    #[test]
+    fn a_reply_line_formats_a_complete_question_reply() {
+        let mut cache = super::super::markdown::MarkdownCache::default();
+        let text = r#"```
+<send_user_message_question_reply>[{"questionItemId":"q","question":"Pick?","answer":"A"}]</send_user_message_question_reply>
+```"#;
+        let parsed = cache.get(&ItemId::user("reply"), text, false);
+        assert_eq!(reply_line(&parsed), "> Pick? A");
+    }
+
+    #[test]
+    fn a_reply_line_reads_across_spans_leaves_and_the_streaming_tail() {
+        let mut cache = super::super::markdown::MarkdownCache::default();
+        let text = "# A\n\n> pre**fix** [link](https://example.com)\n\n\
+                    - one\n- two\n\n| x | y |\n|---|---|\n| 1 | 2 |\n\n\
+                    ```\n  a\tb\n  c\n```\n\n---\n\n> [!NOTE]\n> nested\n\n<div>html</div>\n\nlast";
+        let parsed = cache.get(&ItemId::user("reply"), text, true);
+        assert!(parsed.tail.is_some());
+        let leaves = parsed
+            .parts
+            .iter()
+            .flat_map(|part| chasm_markup_view::part_texts(parsed.block(part), part.part))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            reply_line(&parsed),
+            one_line(&leaves.join(" "), REPLY_CHARS)
+        );
     }
 
     #[gpui::test]
