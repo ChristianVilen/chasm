@@ -4,6 +4,11 @@ use std::io::Write;
 use super::*;
 use crate::adapters::{Agy, Changes, Claude, Pi};
 
+// Sync writes on the calling thread, even with multiple readers.
+thread_local! {
+    pub(super) static TEXT_REFRESHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 struct Fixture {
     tmp: tempfile::TempDir,
     index: Index,
@@ -82,6 +87,28 @@ impl Fixture {
             .unwrap()
             .search(q, 20)
             .unwrap()
+    }
+
+    fn sync_text(&mut self, rel: &str, expected: usize) -> SyncStats {
+        TEXT_REFRESHES.set(0);
+        let stats = self.sync_changed(&[rel]).0;
+        assert_eq!(TEXT_REFRESHES.get(), expected, "{rel}");
+        stats
+    }
+
+    fn text_count(&self) -> i64 {
+        self.index
+            .conn
+            .query_row("SELECT COUNT(*) FROM sessions_text", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn browse(&self, query: &str) -> Vec<Hit> {
+        Searcher::open(&self.tmp.path().join(INDEX_FILE))
+            .unwrap()
+            .browse(query, &Filter::default(), None, 10)
+            .unwrap()
+            .hits
     }
 }
 
@@ -175,6 +202,135 @@ fn finds_sessions_by_message_title_and_place_newest_first() {
     );
     assert_eq!(messages[0].at_ms, Some(1_767_225_600_000));
     assert!(searcher.messages(Harness::Pi, "a1").unwrap().is_empty());
+}
+
+#[test]
+fn session_text_skips_unsearchable_appends() {
+    let mut f = Fixture::new();
+    let rel = "claude/projects/-a/a1.jsonl";
+    let path = f.path(rel);
+    let tool = r#"{"type":"assistant","cwd":"/code/proj/wt","sessionId":"a1","message":{"content":[{"type":"tool_use","id":"u1","name":"Bash","input":{"command":"zebrafish"}}]}}"#;
+    let notice = r#"{"type":"system","subtype":"compact_boundary"}"#;
+    let title = r#"{"type":"custom-title","customTitle":"Starfish"}"#;
+    append(&path, "{}\n");
+    assert_eq!(f.sync_text(rel, 1).replaced, 1);
+    assert_eq!(f.text_count(), 1);
+    append(&path, &format!("{title}\n"));
+    assert_eq!(f.sync_text(rel, 1).appended, 1);
+    assert_eq!(ids(&f.browse("starfish")), ["a1"]);
+
+    for (line, items, writes) in [
+        (r#"{"cwd":"/code/proj/wt"}"#, 0, 1),
+        (tool, 1, 0),
+        (notice, 1, 0),
+        ("{}", 0, 0),
+        (title, 0, 0),
+        (r#"{"cwd":"/other/proj/wt"}"#, 0, 0),
+    ] {
+        append(&path, &format!("{line}\n"));
+        let stats = f.sync_text(rel, writes);
+        assert_eq!((stats.appended, stats.items), (1, items), "{line}");
+        assert_eq!(ids(&f.browse("starfish proj")), ["a1"]);
+    }
+    assert_eq!(f.browse("proj")[0].cwd, "/other/proj/wt");
+    assert!(f.browse("zebrafish").is_empty());
+    assert!(f.browse("compacted").is_empty());
+
+    append(&path, &format!("{}\n", title.replace("Starfish", "Coral")));
+    assert_eq!(f.sync_text(rel, 1).appended, 1);
+    assert!(f.browse("starfish").is_empty());
+    for (kind, word) in [("user", "alpha"), ("assistant", "beta")] {
+        append(
+            &path,
+            &claude_line("a1", kind, "2026-01-01T00:00:00Z", word),
+        );
+        assert_eq!(f.sync_text(rel, 1).appended, 1);
+        assert_eq!(ids(&f.browse(word)), ["a1"]);
+    }
+    assert_eq!(ids(&f.browse("alpha beta coral")), ["a1"]);
+    fs::write(&path, format!("{tool}\n")).unwrap();
+    assert_eq!(f.sync_text(rel, 1).replaced, 1);
+    assert!(f.browse("alpha").is_empty());
+    assert!(f.browse("beta").is_empty());
+    assert_eq!(ids(&f.browse("proj")), ["a1"]);
+    fs::remove_file(path).unwrap();
+    assert_eq!(f.sync_text(rel, 1).removed, 1);
+    assert_eq!(f.text_count(), 0);
+    assert!(f.browse("proj").is_empty());
+}
+
+#[test]
+fn session_text_keeps_an_explicit_title_matching_the_first_prompt() {
+    let mut f = Fixture::new();
+    let old = "claude/projects/-a/old.jsonl";
+    let new = "claude/projects/-a/new.jsonl";
+    fs::write(
+        f.path(old),
+        claude_line("s1", "user", "2026-01-01T00:00:00Z", "alpha"),
+    )
+    .unwrap();
+    fs::write(
+        f.path(new),
+        claude_line("s1", "user", "2026-02-01T00:00:00Z", "beta"),
+    )
+    .unwrap();
+    f.sync();
+    append(
+        &f.path(new),
+        "{\"type\":\"custom-title\",\"customTitle\":\"alpha\"}\n",
+    );
+    assert_eq!(f.sync_text(new, 0).appended, 1);
+    fs::remove_file(f.path(old)).unwrap();
+    f.sync_text(old, 1);
+    assert_eq!(f.browse("beta")[0].title, "alpha");
+    assert_eq!(ids(&f.browse("alpha")), ["s1"]);
+}
+
+#[test]
+fn session_text_skips_detaching_a_notice_only_file() {
+    let mut f = Fixture::new();
+    claude_session(&f, "s1", "/proj/wt", 1, "alpha", "beta");
+    let rel = "claude/projects/-p/notices.jsonl";
+    fs::write(
+        f.path(rel),
+        r#"{"type":"system","subtype":"compact_boundary","sessionId":"s1"}
+"#,
+    )
+    .unwrap();
+    assert_eq!(f.sync().items, 3);
+    fs::remove_file(f.path(rel)).unwrap();
+    assert_eq!(f.sync_text(rel, 0).removed, 1);
+    assert_eq!(ids(&f.browse("beta")), ["s1"]);
+}
+
+#[test]
+fn session_text_retitles_after_a_file_changes_sessions() {
+    let mut f = Fixture::new();
+    let old = "claude/projects/-a/old.jsonl";
+    let new = "claude/projects/-a/new.jsonl";
+    let line = |sid, word| claude_line(sid, "user", "2026-01-01T00:00:00Z", word);
+    fs::write(f.path(old), line("s1", "alpha")).unwrap();
+    f.sync_text(old, 1);
+    fs::write(
+        f.path(new),
+        claude_line("s1", "user", "2026-02-01T00:00:00Z", "beta"),
+    )
+    .unwrap();
+    f.sync_text(new, 1);
+    assert_eq!(f.browse("beta")[0].title, "alpha");
+    fs::write(f.path(old), line("s2", "gammafish")).unwrap();
+    assert_eq!(f.sync_text(old, 2).replaced, 1);
+    assert!(f.browse("alpha").is_empty());
+    assert_eq!(f.browse("beta")[0].title, "beta");
+    assert_eq!(ids(&f.browse("gammafish")), ["s2"]);
+
+    fs::write(f.path(old), line("s1", "alpha")).unwrap();
+    assert_eq!(f.sync_text(old, 2).replaced, 1);
+    assert_eq!(f.browse("beta")[0].title, "alpha");
+    fs::remove_file(f.path(old)).unwrap();
+    assert_eq!(f.sync_text(old, 1).removed, 1);
+    assert!(f.browse("alpha").is_empty());
+    assert_eq!(f.browse("beta")[0].title, "beta");
 }
 
 #[test]
@@ -479,10 +635,7 @@ fn a_forgotten_session_is_gone_from_search_and_comes_back_only_with_its_file() {
     assert_eq!(ids(&f.search("tidied")), Vec::<&str>::new());
     assert!(searcher.files(Harness::Claude, "s1").unwrap().is_empty());
     assert!(searcher.messages(Harness::Claude, "s1").unwrap().is_empty());
-    let left: i64 = (f.index.conn)
-        .query_row("SELECT COUNT(*) FROM sessions_text", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(left, 1);
+    assert_eq!(f.text_count(), 1);
 
     // Not found again while its file is away; put back, it is.
     f.sync();

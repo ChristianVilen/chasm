@@ -762,17 +762,30 @@ fn save_cursor(tx: &Transaction, path: &Path, cursor: &Cursor) -> Result<()> {
 
 /// Forgets a file, and its session once it has no file left.
 fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
-    tx.execute("DELETE FROM items WHERE file_id = ?1", [file_id])?;
     tx.execute("DELETE FROM files WHERE id = ?1", [file_id])?;
+    after_file_detached(tx, file_id, session_id)
+}
+
+/// Drops the old items once a file is removed or belongs to another session.
+fn after_file_detached(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
     let left: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM files WHERE session_id = ?1)",
         [session_id],
         |r| r.get(0),
     )?;
+    let refresh = !left
+        || tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM items WHERE file_id = ?1 AND role IN (?2, ?3))",
+            params![file_id, Role::User.as_i64(), Role::Assistant.as_i64()],
+            |r| r.get::<_, bool>(0),
+        )?;
+    tx.execute("DELETE FROM items WHERE file_id = ?1", [file_id])?;
     if !left {
         tx.execute("DELETE FROM sessions WHERE id = ?1", [session_id])?;
     } else {
-        retitle(tx, session_id)?;
+        if refresh {
+            retitle(tx, session_id)?;
+        }
         // It continues from a file still there.
         tx.execute(
             "UPDATE sessions SET path = (SELECT path FROM files WHERE session_id = ?1 \
@@ -781,12 +794,17 @@ fn remove_file(tx: &Transaction, file_id: i64, session_id: i64) -> Result<()> {
             [session_id],
         )?;
     }
-    refresh_text(tx, session_id)
+    if refresh {
+        refresh_text(tx, session_id)?;
+    }
+    Ok(())
 }
 
 /// Writes session `session_id`'s document in `sessions_text` again from
 /// its title, place and messages, or drops it with the session.
 fn refresh_text(tx: &Transaction, session_id: i64) -> Result<()> {
+    #[cfg(test)]
+    tests::TEXT_REFRESHES.set(tests::TEXT_REFRESHES.get() + 1);
     tx.execute("DELETE FROM sessions_text WHERE rowid = ?1", [session_id])?;
     tx.execute(
         "INSERT INTO sessions_text (rowid, text) \
@@ -848,23 +866,14 @@ fn apply(
     let cursor_json = serde_json::to_string(cursor).expect("a cursor serializes");
     let file_id: i64 = match file {
         Some((f, old_session)) => {
-            if plan == Plan::Replace {
-                tx.execute("DELETE FROM items WHERE file_id = ?1", [f])?;
-            }
             tx.execute(
                 "UPDATE files SET session_id = ?2, cursor = ?3 WHERE id = ?1",
                 params![f, session_id, cursor_json],
             )?;
             if old_session != session_id {
-                let left: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM files WHERE session_id = ?1)",
-                    [old_session],
-                    |r| r.get(0),
-                )?;
-                if !left {
-                    tx.execute("DELETE FROM sessions WHERE id = ?1", [old_session])?;
-                    refresh_text(tx, old_session)?;
-                }
+                after_file_detached(tx, f, old_session)?;
+            } else if plan == Plan::Replace {
+                tx.execute("DELETE FROM items WHERE file_id = ?1", [f])?;
             }
             f
         }
@@ -885,15 +894,16 @@ fn apply(
         .first()
         .and_then(|i| i.at_ms)
         .unwrap_or(file_ms);
-    let mut first_prompt = None;
+    // A replacement may remove searchable messages even if it adds none.
+    let mut text_changed = plan == Plan::Replace || file.is_none();
+    let mut has_prompt = false;
     // The last ID taken: items of one time go on from it, not from the
     // first ID of their time.
     let mut last_id = -1;
     for item in &parsed.items {
         at = item.at_ms.unwrap_or(at).clamp(0, MAX_MS);
-        if first_prompt.is_none() && item.role == Role::User {
-            first_prompt = Some(item.text.as_str());
-        }
+        has_prompt |= item.role == Role::User;
+        text_changed |= matches!(item.role, Role::User | Role::Assistant);
         let mut id = at << TIME_SHIFT;
         if last_id >= id && last_id >> TIME_SHIFT == at {
             id = last_id + 1;
@@ -913,29 +923,29 @@ fn apply(
     drop(insert);
     let last = parsed.last_ms.unwrap_or(file_ms);
     tx.execute(
-        "UPDATE sessions SET last_ms = MAX(last_ms, ?2), \
+        "UPDATE sessions SET last_ms = MAX(last_ms, ?2), cwd = coalesce(?4, cwd), \
+         named = named OR ?5, \
          path = CASE WHEN ?2 >= last_ms THEN ?3 ELSE path END WHERE id = ?1",
-        params![session_id, last, path],
+        params![session_id, last, path, parsed.cwd, parsed.title.is_some()],
     )?;
     if let Some(cwd) = &parsed.cwd {
-        tx.execute(
-            "UPDATE sessions SET cwd = ?2, place = ?3 WHERE id = ?1 AND cwd IS NOT ?2",
-            params![session_id, cwd, place(cwd)],
-        )?;
+        text_changed |= tx.execute(
+            "UPDATE sessions SET place = ?2 WHERE id = ?1 AND place IS NOT ?2",
+            params![session_id, place(cwd)],
+        )? > 0;
     }
-    match (&parsed.title, first_prompt) {
-        (Some(title), _) => {
-            tx.execute(
-                "UPDATE sessions SET title = ?2, named = 1 WHERE id = ?1 AND title IS NOT ?2",
-                params![session_id, title],
-            )?;
-        }
-        // A file read whole may have lost the prompt the title came from.
-        (None, Some(_)) => retitle(tx, session_id)?,
-        (None, None) if plan == Plan::Replace => retitle(tx, session_id)?,
-        (None, None) => {}
+    if let Some(title) = &parsed.title {
+        text_changed |= tx.execute(
+            "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NOT ?2",
+            params![session_id, title],
+        )? > 0;
+    } else if has_prompt || plan == Plan::Replace {
+        retitle(tx, session_id)?;
     }
-    refresh_text(tx, session_id)
+    if text_changed {
+        refresh_text(tx, session_id)?;
+    }
+    Ok(())
 }
 
 /// Titles a session the harness didn't name by its earliest prompt still
