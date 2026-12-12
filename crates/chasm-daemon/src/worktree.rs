@@ -46,7 +46,7 @@
 //! base's too, so no operation, rebase, merge or unlock starts there.
 //! A merge publishes its source and target on the Index until it ends.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -2985,20 +2985,25 @@ fn check_failed(message: String, exit_code: Option<i32>) -> ActResult {
     )))
 }
 
-/// Only the caller is exempt from the open request check. Coordinators
-/// may keep working in the merge target while their worker lands a change.
+enum CheckoutRole {
+    Source,
+    MergeTarget,
+}
+
+/// A running turn only blocks rewriting its own branch. Open requests
+/// from other agents block changes to either checkout.
 fn agents_busy(
     shared: &Shared,
     path: &Path,
     from: Option<SessionId>,
-    spared_turns: &HashSet<SessionId>,
+    role: CheckoutRole,
 ) -> Result<(), ActResult> {
     let agents = crate::removal::chasm_in(shared, path)
         .map_err(|e| check_failed(e, None))?
         .agents;
     for agent in agents.into_iter().filter(|a| Some(a.session) != from) {
         let reason = match agent.state {
-            WorktreeAgentState::Working {} if spared_turns.contains(&agent.session) => continue,
+            WorktreeAgentState::Working {} if matches!(role, CheckoutRole::MergeTarget) => continue,
             WorktreeAgentState::Working {} => BusyReason::Turn {},
             WorktreeAgentState::Waiting {} => BusyReason::Request {},
             WorktreeAgentState::Idle {} => continue,
@@ -3006,26 +3011,6 @@ fn agents_busy(
         return Err(rejected(Rejection::Busy { reason }));
     }
     Ok(())
-}
-
-/// The caller and its recorded parents, across checkouts. A broken link
-/// or a repeated session ends the chain.
-fn coordinator_chain(db: &Connection, mut from: Option<SessionId>) -> HashSet<SessionId> {
-    let mut seen = HashSet::new();
-    while let Some(session) = from
-        && seen.insert(session)
-    {
-        let parent: Option<String> = db
-            .query_row(
-                "SELECT parent_session FROM sessions WHERE session_id = ?1",
-                [session.to_string()],
-                |row| row.get(0),
-            )
-            .ok()
-            .flatten();
-        from = parent.and_then(|id| id.parse().ok());
-    }
-    seen
 }
 
 /// The project of `worktree`, the worktree as git lists it, and the tools
@@ -3036,7 +3021,7 @@ fn rewritable(
     from: Option<SessionId>,
 ) -> Result<(Catalog, chasm_catalog::Worktree, Tools), ActResult> {
     let path = Path::new(&worktree.path);
-    agents_busy(shared, path, from, &HashSet::new())?;
+    agents_busy(shared, path, from, CheckoutRole::Source)?;
     let catalog = match catalog_of(shared, &worktree.project, None) {
         Ok(Some(catalog)) => catalog,
         Ok(None) => return Err(rejected(Rejection::NotFound {})),
@@ -3159,8 +3144,7 @@ fn merge(
         if let Err(reason) = hold.add(&dir) {
             return rejected(reason);
         }
-        let chain = shared.with_db(|db| coordinator_chain(db, from));
-        if let Err(result) = agents_busy(shared, &dir, from, &chain) {
+        if let Err(result) = agents_busy(shared, &dir, from, CheckoutRole::MergeTarget) {
             return result;
         }
     }
@@ -3412,34 +3396,6 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn coordinator_chain_stops_at_missing_invalid_or_cyclic_links() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute(
-            "CREATE TABLE sessions (session_id TEXT PRIMARY KEY, parent_session TEXT)",
-            [],
-        )
-        .unwrap();
-        let worker = SessionId(ulid::Ulid::generate());
-        let parent = SessionId(ulid::Ulid::generate());
-        db.execute(
-            "INSERT INTO sessions VALUES (?1, ?2)",
-            [worker.to_string(), parent.to_string()],
-        )
-        .unwrap();
-        let chain = || coordinator_chain(&db, Some(worker));
-        let expected = HashSet::from([worker, parent]);
-        assert_eq!(chain(), expected);
-        for link in ["invalid".to_owned(), worker.to_string()] {
-            db.execute(
-                "INSERT OR REPLACE INTO sessions VALUES (?1, ?2)",
-                [parent.to_string(), link],
-            )
-            .unwrap();
-            assert_eq!(chain(), expected);
-        }
-    }
 
     #[test]
     fn a_failed_plan_stores_no_receipt_for_an_action_whose_operation_runs() {

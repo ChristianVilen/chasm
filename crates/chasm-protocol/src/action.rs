@@ -511,8 +511,8 @@ pub enum Action {
     /// or without it when the config's `merge_strategy` is `rebase`, a
     /// branch the target has moved past is rebased onto it first in the
     /// worktree. The worktree stays; removing it is the caller's choice.
-    /// Rejected as `Busy` while an agent but `from` in it or in the
-    /// target's checkout runs a turn or waits on a request, `WorktreeBusy`
+    /// Rejected as `Busy` while another agent runs a turn in the source
+    /// or waits on a request in either checkout, `WorktreeBusy`
     /// under a worktree operation, and `WorktreeFailed` for the main
     /// worktree, a detached HEAD, uncommitted changes in either checkout, a
     /// base checked out nowhere (the main checkout on another branch)
