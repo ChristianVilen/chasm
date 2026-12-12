@@ -1,6 +1,6 @@
-//! The sheet that removes a worktree: it shows what exists only there and
-//! what runs there, chasmd's inspection, before the user confirms, and the
-//! sheet listing a project's removed worktrees to restore one.
+//! A clean worktree and its branch go straight to Recently removed when
+//! nothing needs review. Otherwise the sheet shows what exists only there
+//! and what runs there before the user confirms.
 //!
 //! Opened to merge first, it merges the worktree's branch into its base
 //! when confirmed, as `merge-worktree` does, then inspects it again and
@@ -131,6 +131,8 @@ pub struct RemoveWorktree {
     name: String,
     /// The titles of agents, which the inspection lists by ID.
     titles: HashMap<SessionId, String>,
+    /// Only the opening inspection can skip review or set the branch default.
+    first_check: bool,
     delete_branch: bool,
     /// `StopProcesses` actions not yet answered, with the processes each
     /// stops by pid and start time.
@@ -221,6 +223,7 @@ impl RemoveWorktree {
             worktree,
             name,
             titles,
+            first_check: true,
             // A merged branch has nothing left to keep.
             delete_branch: merge.is_some(),
             stopping: Vec::new(),
@@ -259,6 +262,7 @@ impl RemoveWorktree {
             return;
         }
         self.stopped.clear();
+        let first = std::mem::take(&mut self.first_check);
         self.stage = match &fetched.body {
             Ok(FetchBody::InspectWorktree { inspection }) => Stage::Review {
                 inspection: inspection.clone(),
@@ -268,7 +272,29 @@ impl RemoveWorktree {
             Ok(_) => Stage::Unavailable("chasmd answered something else.".into()),
             Err(e) => Stage::Unavailable(format!("It can't be inspected: {}", fetch_error(e))),
         };
-        self.after_merge(cx);
+        if self.merge.is_some() {
+            self.after_merge(cx);
+        } else if first && let Stage::Review { inspection, .. } = &self.stage {
+            // Keeping the branch can hide commits that deleting it would lose.
+            let impact = inspection.impact(true);
+            self.delete_branch = inspection.branch.is_some()
+                && removable(inspection)
+                && !impact.risky()
+                && impact.ignored.is_none();
+            if removable(inspection)
+                && !inspection.main
+                && !inspection.interrupted
+                && !impact.needs_confirmation()
+                && inspection.processes.is_empty()
+                && !inspection.processes_incomplete
+                && inspection
+                    .holds
+                    .iter()
+                    .all(|h| matches!(h, chasm_protocol::Hold::RecentActivity { .. }))
+            {
+                self.confirm(cx);
+            }
+        }
         cx.notify();
     }
 
@@ -1649,6 +1675,24 @@ mod tests {
     /// The sheet reviewing an inspection of a worktree with two processes
     /// Chasm didn't start, and chasmd ready for actions.
     fn mount(cx: &mut TestAppContext) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
+        mount_with(
+            cx,
+            inspection(serde_json::json!({
+                "path": "/w/a",
+                "branch": "a",
+                "token": "t1",
+                "processes": [
+                    {"pid": 11, "start_us": 1, "name": "sleep", "cwd": "/w/a"},
+                    {"pid": 12, "start_us": 2, "name": "vite", "cwd": "/w/a/web", "children": 3},
+                ],
+            })),
+        )
+    }
+
+    fn mount_with(
+        cx: &mut TestAppContext,
+        inspection: WorktreeInspection,
+    ) -> (Entity<RemoveWorktree>, &mut VisualTestContext) {
         use chasm_client::{ConnState, Event};
         use chasm_protocol::{DaemonPhase, ServerMsg, SubId, TopicSnapshot};
         cx.update(|cx| {
@@ -1661,26 +1705,6 @@ mod tests {
         };
         let (sheet, cx) = cx.add_window_view(|window, cx| {
             RemoveWorktree::new(worktree, "a".into(), HashMap::new(), None, window, cx)
-        });
-        let inspection: WorktreeInspection = serde_json::from_value(serde_json::json!({
-            "path": "/w/a",
-            "branch": "a",
-            "unpushed_count": 0,
-            "upstream": {"None": {}},
-            "token": "t1",
-            "processes": [
-                {"pid": 11, "start_us": 1, "name": "sleep", "cwd": "/w/a"},
-                {"pid": 12, "start_us": 2, "name": "vite", "cwd": "/w/a/web", "children": 3},
-            ],
-        }))
-        .unwrap();
-        sheet.update(cx, |sheet, cx| {
-            sheet.stage = Stage::Review {
-                inspection: Box::new(inspection),
-                changed: Vec::new(),
-                error: None,
-            };
-            cx.notify();
         });
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
@@ -1708,6 +1732,22 @@ mod tests {
             Event::State(ConnState::Ready),
         ];
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        hub.update(cx, |hub, cx| {
+            let req = hub
+                .asked()
+                .iter()
+                .find_map(|(id, req)| {
+                    matches!(req, FetchReq::InspectWorktree { .. }).then_some(*id)
+                })
+                .unwrap();
+            hub.answer(
+                req,
+                Ok(FetchBody::InspectWorktree {
+                    inspection: Box::new(inspection),
+                }),
+                cx,
+            );
+        });
         cx.run_until_parked();
         (sheet, cx)
     }
@@ -1852,6 +1892,32 @@ mod tests {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()
+    }
+
+    #[gpui::test]
+    fn clean_worktree_with_an_idle_agent_goes_with_its_branch(cx: &mut TestAppContext) {
+        let clean = inspection(serde_json::json!({
+            "agents": [{"session":"00000000000000000000000001", "state":{"Idle":{}}}],
+            "holds": [{"RecentActivity":{"at_ms": 1}}]
+        }));
+        let (_sheet, cx) = mount_with(cx, clean);
+        assert!(matches!(acted(cx).as_slice(), [(_, Action::RemoveWorktree {
+            token, delete_branch: true, policy: RemovalPolicy::Manual { allow_processes: false }, ..
+        })] if token == "t"));
+    }
+
+    #[gpui::test]
+    fn unique_commits_keep_the_branch_and_require_review(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_with(cx, inspection(serde_json::json!({"unpushed_count": 1})));
+        assert!(acted(cx).is_empty());
+        assert!(!sheet.read_with(cx, |s, _| s.delete_branch));
+    }
+
+    #[gpui::test]
+    fn outside_processes_require_review_with_branch_deletion_checked(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx);
+        assert!(acted(cx).is_empty());
+        assert!(sheet.read_with(cx, |s, _| s.delete_branch));
     }
 
     #[test]

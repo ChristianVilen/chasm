@@ -231,6 +231,12 @@ panel starts on Uncommitted, or on Branch when nothing is uncommitted.
 Page Up and Page Down scroll the focused diff by 90% of its visible height.
 While you write a comment, those keys move within the comment.
 
+`remove-worktree` skips confirmation and deletes the local branch when
+there's no work to lose and nothing needs review. Idle agents are archived
+and idle shells close. If a running process or an incomplete scan needs
+review, branch deletion is preselected for a clean worktree. Press `b` to
+toggle it. Local changes or commits only the branch keeps leave it unchecked.
+
 `merge-worktree` merges the selected worktree's branch into its base and keeps
 the worktree. While a merge runs, the worktree's line in the sidebar says
 "merging…", including for merges started by an agent or the CLI.

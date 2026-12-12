@@ -242,8 +242,7 @@ mod tests {
         start(true, cx)
     }
 
-    /// Confirms the Remove sheet of `/w/1`, opened to merge first or not:
-    /// the merge or the removal it sends.
+    /// Starts removal of clean `/w/1`, confirming only a requested merge.
     fn start(
         merge: bool,
         cx: &mut TestAppContext,
@@ -288,7 +287,9 @@ mod tests {
             cx,
         );
         answer_inspection(&hub, "before", &[], cx);
-        cx.simulate_keystrokes("enter");
+        if merge {
+            cx.simulate_keystrokes("enter");
+        }
         let id = hub.read_with(cx, |hub, _| {
             hub.acted()
                 .iter()
@@ -461,7 +462,6 @@ mod tests {
                 cx.run_until_parked();
                 assert_removal_sheet(&shell, &hub, &target, "branch-001", None, cx);
                 answer_inspection(&hub, "direct", &[], cx);
-                cx.simulate_keystrokes("enter");
                 let removal = hub.read_with(cx, |h, _| {
                     let (id, action) = h.acted().last().unwrap();
                     assert!(
