@@ -47,6 +47,7 @@ use crate::harness::HarnessDriver;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Saved {
     reducer: State,
+    report: crate::report::Turn,
     /// The run decoded last, if any.
     run: Option<RunSeq>,
     /// The next line of `run`'s stdout.
@@ -143,6 +144,10 @@ impl Projector {
 
     pub fn live(&self) -> &LiveState {
         self.saved.reducer.live()
+    }
+
+    pub(crate) fn report(&self) -> &crate::report::Turn {
+        &self.saved.report
     }
 
     pub(crate) fn last_activity_ms(&self) -> i64 {
@@ -360,7 +365,24 @@ impl Projector {
                 self.saved.last_activity_ms = self.saved.last_activity_ms.max(ev.at_ms);
             }
             attribute(&mut event, via);
-            changes.extend(self.saved.reducer.apply(ev, event));
+            let previous = self.live().last_turn;
+            let running = matches!(self.live().turn, TurnState::Running { .. });
+            let updates = self.saved.reducer.apply(ev, event);
+            let live = self.saved.reducer.live();
+            if live.last_turn != previous
+                && let TurnState::Running { turn, cause, .. } = &live.turn
+                && !(running && matches!(cause, chasm_model::TurnCause::Steer { .. }))
+            {
+                self.saved.report.start(*turn);
+            }
+            // Include items closed by the end itself, but not late updates
+            // that arrive once the turn has already been reported.
+            if running {
+                for change in &updates {
+                    self.saved.report.record(change);
+                }
+            }
+            changes.extend(updates);
         }
         changes
     }

@@ -14,7 +14,7 @@
 //! A turn's prompts are those its user messages carry: the one that
 //! started it and any steered into it, as the receiver's items show them.
 //! The session's actor works out what it owes ([`owed`]) whenever its
-//! latest ended turn or its open requests change, and a thread sends it
+//! latest ended turn, open requests or senders change. A thread sends it
 //! ([`spawn`]): in the transaction that queues a report, `reports` records
 //! each prompt and request reported on, so none is reported twice, however
 //! often the actor offers it again or chasmd restarts. Only a turn that
@@ -35,15 +35,15 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::Duration;
 
+use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
-    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, ScopeId, SessionId,
+    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, ScopeId, SessionId, TurnId,
     TurnOutcome, TurnState,
 };
 use chasm_protocol::{ActResult, Created, Rejection, RemovedBranch, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::Shared;
-use crate::publish::session::Items;
 
 /// How long after a turn ended it is still reported.
 pub const RECENT: Duration = Duration::from_secs(10 * 60);
@@ -52,9 +52,57 @@ pub const RECENT: Duration = Duration::from_secs(10 * 60);
 /// `chasm agent read`.
 pub const MAX_REPLY: usize = 4096;
 
-/// How many of a session's latest main-scope items the actor looks through
-/// for a turn's prompts.
-pub const ITEMS: usize = 500;
+/// The reportable parts of one logical turn, checkpointed with the
+/// projection. A steer advances the turn ID without starting a new group.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Turn {
+    first: Option<TurnId>,
+    prompts: Vec<(ActionId, SessionId)>,
+    reply: Option<(ItemSeq, String)>,
+}
+
+impl Turn {
+    pub fn start(&mut self, turn: TurnId) {
+        *self = Self {
+            first: Some(turn),
+            ..Self::default()
+        };
+    }
+
+    pub fn prompt_count(&self) -> usize {
+        self.prompts.len()
+    }
+
+    pub fn record(&mut self, change: &ItemChange) {
+        let ItemChange::Upsert { seq, item } = change else {
+            return;
+        };
+        let (Some(first), Some(turn)) = (self.first, item.turn) else {
+            return;
+        };
+        if turn.run != first.run || turn < first || item.scope != (ScopeId::Main {}) {
+            return;
+        }
+        match &item.body {
+            ItemBody::UserMessage {
+                action: Some(action),
+                source: Some(PromptSource::Agent { session }),
+                ..
+            } => self.prompts.push((*action, *session)),
+            ItemBody::AssistantText { text, .. }
+                if self.reply.as_ref().is_none_or(|(last, _)| seq >= last) =>
+            {
+                let text = text.trim();
+                if !text.is_empty() {
+                    // Keep enough for cut() to tell when to add the read command.
+                    let end = text.ceil_char_boundary(MAX_REPLY + 1);
+                    self.reply = Some((*seq, text[..end].to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// What the actor of the session `session` owes the agents that prompted
 /// it.
@@ -79,74 +127,34 @@ pub enum What {
     Waits { request: String, asks: String },
 }
 
-/// Reports of the latest ended turn and each request the session waits on.
-/// The scan keeps only prompt identities and the last qualifying reply.
-pub fn owed(
-    session: SessionId,
-    live: &LiveState,
-    items: &Items,
-    now_ms: i64,
-) -> Result<Vec<Owed>, String> {
-    let end = live
-        .last_turn_end
-        .as_ref()
-        .filter(|end| now_ms.saturating_sub(end.at_ms) < RECENT.as_millis() as i64);
-    let idle = live.last_turn_end.as_ref().map(|e| e.turn);
-    let mut ended = Vec::new();
-    let mut waiting = Vec::new();
-    let mut reply = None;
-    items.visit_latest(&ScopeId::Main {}, ITEMS, |item| {
-        let Some(turn) = item.turn else { return };
-        // The turn's own prompt, and those steered into it, whose turns
-        // came after it but before it ended.
-        let in_ended = end.is_some_and(|end| {
-            turn.run == end.turn.run && turn >= end.turn && item.at_ms <= end.at_ms
-        });
-        match &item.body {
-            ItemBody::UserMessage {
-                action: Some(action),
-                source: Some(PromptSource::Agent { session: from }),
-                ..
-            } if *from != session => {
-                if in_ended {
-                    ended.push((*action, *from));
-                }
-                // Every turn since the session was last idle is the running
-                // one's, or one a steer made of it.
-                if let TurnState::Running { turn: running, .. } = &live.turn
-                    && !live.open_requests.is_empty()
-                    && turn.run == running.run
-                    && idle.is_none_or(|idle| turn > idle)
-                {
-                    waiting.push((*action, *from));
-                }
-            }
-            ItemBody::AssistantText { text, .. } if in_ended && reply.is_none() => {
-                let text = text.trim();
-                if !text.is_empty() {
-                    reply = Some(text.to_owned());
-                }
-            }
-            _ => {}
-        }
-    })?;
-    // The scan runs newest first, but reports name prompts in send order.
-    let mut owed = Vec::new();
-    if let Some(end) = end
-        && !ended.is_empty()
+/// Reports of the latest ended turn or each request the session waits on.
+pub(crate) fn owed(session: SessionId, live: &LiveState, turn: &Turn, now_ms: i64) -> Vec<Owed> {
+    if live.last_turn_end.is_none() && live.open_requests.is_empty() {
+        return Vec::new();
+    }
+    let prompts: Vec<_> = turn
+        .prompts
+        .iter()
+        .copied()
+        .filter(|(_, from)| *from != session)
+        .collect();
+    if prompts.is_empty() {
+        return Vec::new();
+    }
+    if let Some(end) = &live.last_turn_end
+        && now_ms.saturating_sub(end.at_ms) < RECENT.as_millis() as i64
     {
-        ended.reverse();
-        owed.push(Owed {
+        return vec![Owed {
             session,
             what: What::Ended {
                 outcome: end.outcome.clone(),
-                reply,
+                reply: turn.reply.as_ref().map(|(_, text)| text.clone()),
             },
-            prompts: ended,
-        });
+            prompts,
+        }];
     }
-    if !waiting.is_empty() {
-        waiting.reverse();
+    let mut owed = Vec::new();
+    if matches!(live.turn, TurnState::Running { .. }) {
         for open in &live.open_requests {
             owed.push(Owed {
                 session,
@@ -154,11 +162,11 @@ pub fn owed(
                     request: format!("{}:{}", open.id.run.0, open.id.provider),
                     asks: asks(&open.req),
                 },
-                prompts: waiting.clone(),
+                prompts: prompts.clone(),
             });
         }
     }
-    Ok(owed)
+    owed
 }
 
 /// What a request asks of the user, in a few words.
@@ -567,7 +575,6 @@ fn send_one(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::reducer::ItemSeq;
     use chasm_model::{Item, ItemId, ItemStatus, OpenRequest, RequestId, RunSeq, TurnEnd, TurnId};
 
     use super::*;
@@ -639,51 +646,92 @@ mod tests {
         ME.parse().unwrap()
     }
 
-    fn reports(live: &LiveState, items: &[Item]) -> Vec<Owed> {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = crate::cache::open(&tmp.path().join(crate::cache::CACHE_FILE), "1").unwrap();
-        let items = Items {
-            cache: &cache,
-            session: ME,
-            newer: items
-                .iter()
-                .enumerate()
-                .map(|(n, item)| (ItemSeq(n as u64), item))
-                .collect(),
-        };
-        owed(me(), live, &items, NOW).unwrap()
+    fn reports(live: &LiveState, first: u32, items: &[Item]) -> Vec<Owed> {
+        let mut group = Turn::default();
+        group.start(turn(first));
+        for (n, item) in items.iter().enumerate() {
+            group.record(&ItemChange::Upsert {
+                seq: ItemSeq(n as u64),
+                item: item.clone(),
+            });
+        }
+        owed(me(), live, &group, NOW)
     }
 
-    /// The prompts of an agent that joined the ended turn are reported with
-    /// its last reply; earlier turns' and the user's are not.
     #[test]
-    fn an_ended_turn_reports_the_agent_prompts_it_took() {
-        let at = NOW - 1000;
-        let items = [
-            prompt(1, 1, at - 900, boss()),
-            reply(1, at - 800, "first"),
-            prompt(2, 2, at - 500, boss()),
-            prompt(3, 3, at - 300, None),
-            reply(2, at - 100, "the old turn's"),
-            // A steer into turn 2 from the boss, then the last words.
-            prompt(4, 4, at - 50, boss()),
-            reply(4, at - 10, "done: commit abc"),
-            // The next turn, started once turn 2 ended.
-            prompt(5, 5, at + 10, boss()),
-        ];
-        let owed = reports(&ended(2, at, TurnOutcome::Completed {}), &items);
-        let boss: SessionId = BOSS.parse().unwrap();
-        assert_eq!(
-            owed,
-            [Owed {
-                session: me(),
-                what: What::Ended {
-                    outcome: TurnOutcome::Completed {},
-                    reply: Some("done: commit abc".into()),
+    fn codex_steers_share_a_report_across_checkpoints_but_new_turns_do_not() {
+        use crate::projector::Projector;
+        use chasm_model::{CanonicalEvent, Harness, RunEvidence};
+
+        let driver = crate::harness::driver(Harness::Codex);
+        let mut p = Projector::new(driver);
+        p.begin_run(RunSeq(1));
+        let input = |n, method: &str| {
+            serde_json::json!({
+                "id": n, "method": method, "params": {"clientUserMessageId": action(n)}
+            })
+            .to_string()
+        };
+        let send = |p: &mut Projector, n: u8, method: &str, from: Option<PromptSource>| {
+            p.input(
+                n.into(),
+                input(n, method).as_bytes(),
+                NOW,
+                n.into(),
+                &mut |event, _| {
+                    if let CanonicalEvent::ItemCompleted { item } = event
+                        && let ItemBody::UserMessage { source, .. } = &mut item.body
+                    {
+                        *source = from.clone();
+                    }
                 },
-                prompts: vec![(action(2), boss), (action(4), boss)],
-            }]
+            );
+        };
+        let finish = |p: &mut Projector| {
+            let line = br#"{"method":"turn/completed","params":{"turn":{"status":"completed"}}}"#;
+            p.line(p.cursor().offset, line, NOW, None, &mut |_, _| {});
+            owed(me(), p.live(), p.report(), NOW)
+        };
+        send(&mut p, 1, "turn/start", boss());
+        send(&mut p, 2, "turn/steer", None);
+        p = Projector::restore(driver, &p.checkpoint()).unwrap();
+        for (n, method) in [(1, "turn/start"), (2, "turn/steer")] {
+            p.warm(RunEvidence::In {
+                req_id: n.into(),
+                bytes: input(n, method).as_bytes(),
+                at_ms: NOW,
+            });
+        }
+        let other = "01JF0000000000000000000000".parse().unwrap();
+        send(
+            &mut p,
+            3,
+            "turn/steer",
+            Some(PromptSource::Agent { session: other }),
         );
+        send(
+            &mut p,
+            4,
+            "turn/steer",
+            Some(PromptSource::Chasm {
+                reason: ChasmSource::Report { session: other },
+            }),
+        );
+        let reports = finish(&mut p);
+        assert_eq!(reports.len(), 1);
+        assert_eq!(
+            reports[0].prompts,
+            [(action(1), BOSS.parse().unwrap()), (action(3), other)]
+        );
+        let restored = Projector::restore(driver, &p.checkpoint()).unwrap();
+        assert_eq!(owed(me(), restored.live(), restored.report(), NOW), reports);
+
+        send(&mut p, 5, "turn/start", None);
+        assert!(finish(&mut p).is_empty());
+        send(&mut p, 6, "turn/start", boss());
+        p.begin_run(RunSeq(2));
+        send(&mut p, 7, "turn/start", None);
+        assert!(finish(&mut p).is_empty());
     }
 
     /// A turn only the user prompted, or one long since ended, owes
@@ -693,30 +741,38 @@ mod tests {
         let at = NOW - 1000;
         let items = [prompt(1, 1, at - 10, None), reply(1, at - 5, "hi")];
         let live = ended(1, at, TurnOutcome::Completed {});
-        assert!(reports(&live, &items).is_empty());
+        assert!(reports(&live, 1, &items).is_empty());
         let items = [prompt(1, 1, 5, boss())];
         let live = ended(1, 10, TurnOutcome::Completed {});
-        assert!(reports(&live, &items).is_empty());
+        assert!(reports(&live, 1, &items).is_empty());
     }
 
     #[test]
-    fn only_the_last_500_main_scope_items_contribute_to_a_report() {
-        let live = ended(1, NOW, TurnOutcome::Completed {});
+    fn a_long_turn_keeps_its_agent_prompts_and_last_main_reply() {
+        let live = ended(3, NOW, TurnOutcome::Completed {});
         let mut items = vec![
             prompt(1, 1, NOW - 10, boss()),
-            prompt(2, 1, NOW - 9, boss()),
+            prompt(2, 2, NOW - 9, boss()),
+            reply(2, NOW - 8, "  done  "),
+            prompt(
+                3,
+                3,
+                NOW - 7,
+                Some(PromptSource::Chasm {
+                    reason: ChasmSource::Report { session: me() },
+                }),
+            ),
         ];
-        items.resize_with(499, || reply(1, NOW - 8, "earlier"));
-        items.push(reply(1, NOW - 3, "  done  "));
-        items.push(reply(1, NOW - 2, "   "));
-        let mut child = reply(1, NOW - 1, "child");
+        items.extend((0..600).map(|i| reply(3, NOW - 600 + i, "   ")));
+        let mut child = reply(3, NOW - 1, "child");
         child.scope = ScopeId::Agent {
             task: chasm_model::TaskId("other".into()),
         };
         items.push(child);
-        let owed = reports(&live, &items);
+        let owed = reports(&live, 1, &items);
         assert_eq!(owed.len(), 1);
-        assert_eq!(owed[0].prompts, [(action(2), BOSS.parse().unwrap())]);
+        let from = BOSS.parse().unwrap();
+        assert_eq!(owed[0].prompts, [(action(1), from), (action(2), from)]);
         assert_eq!(
             owed[0].what,
             What::Ended {
@@ -729,14 +785,16 @@ mod tests {
     /// A turn that waits on the user owes a report of the request.
     #[test]
     fn a_turn_waiting_on_the_user_owes_a_report_of_each_request() {
-        // The turn before ended long ago: only the running one is owed.
-        let long_ago = NOW - RECENT.as_millis() as i64 - 1000;
-        let mut live = ended(1, long_ago, TurnOutcome::Completed {});
-        live.turn = TurnState::Running {
-            turn: turn(2),
-            cause: chasm_model::TurnCause::Resume {},
-            since_ms: NOW - 2000,
-            work: chasm_model::WorkClock::start(0),
+        let mut live = LiveState {
+            turn: TurnState::Running {
+                turn: turn(3),
+                cause: chasm_model::TurnCause::Steer {
+                    action: Some(action(3)),
+                },
+                since_ms: NOW - 2000,
+                work: chasm_model::WorkClock::start(0),
+            },
+            ..LiveState::default()
         };
         live.open_requests.push(OpenRequest {
             id: RequestId {
@@ -752,12 +810,13 @@ mod tests {
             },
             opened_ms: NOW,
         });
-        let items = [
-            prompt(1, 1, long_ago - 10, boss()),
+        let mut items = vec![
+            prompt(1, 1, NOW - 3000, boss()),
             prompt(2, 2, NOW - 2000, boss()),
-            prompt(3, 3, NOW - 1000, boss()),
         ];
-        let owed = reports(&live, &items);
+        items.extend((0..600).map(|i| reply(2, NOW - 1900 + i, "working")));
+        items.push(prompt(3, 3, NOW - 1000, boss()));
+        let owed = reports(&live, 2, &items);
         assert_eq!(owed.len(), 1, "{owed:?}");
         let boss: SessionId = BOSS.parse().unwrap();
         assert_eq!(owed[0].prompts, [(action(2), boss), (action(3), boss)]);

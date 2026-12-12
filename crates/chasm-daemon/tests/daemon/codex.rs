@@ -1016,20 +1016,14 @@ fn a_steer_joins_the_turn_codex_runs() {
 
 /// An agent prompted by another reports to it when its turn ends: the
 /// report, with its reply, is steered into the running Codex turn of the
-/// agent that sent the prompt, and shows as chasm's report on it.
+/// agent that sent the prompt. That agent still owes its own caller a report.
 #[test]
 fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
     let pi = chasm_fake::pi::scripts("simple-turn").unwrap();
-    let live = Live::pi_and_codex(&pi, &scripts("steer"));
+    let live = Live::pi_and_codex(&[pi.clone(), pi].concat(), &scripts("steer"));
     let mut app = App::new(&live);
-    let boss = new_session(&live, &mut app, false);
-    let boss_id = boss.to_string();
-    send(&mut app, boss, "Pick a colour.");
-    wait_until("Codex to name its turn", || {
-        live.live_state(&boss_id).native_turn.is_some()
-    });
-    let worker = match app.act(Action::NewSession {
-        parent: Some(boss),
+    let new_pi = |app: &mut App, parent| match app.act(Action::NewSession {
+        parent,
         harness: Harness::Pi,
         cwd: project(&live).to_str().unwrap().to_owned(),
         resume: None,
@@ -1042,14 +1036,25 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
         } => session,
         other => panic!("{other:?}\n{}", live.log()),
     };
-    done(app.act(Action::Send {
-        attachments: Vec::new(),
-        session: worker,
-        text: "Say hello.".into(),
-        mode: SendMode::Queue,
-        consumes_draft_rev: None,
-        from: Some(boss),
-    }));
+    let prompt = |app: &mut App, from, session, text: &str| {
+        done(app.act(Action::Send {
+            attachments: Vec::new(),
+            session,
+            text: text.into(),
+            mode: SendMode::Queue,
+            consumes_draft_rev: None,
+            from: Some(from),
+        }));
+    };
+    let coordinator = new_pi(&mut app, None);
+    let boss = new_session(&live, &mut app, false);
+    let boss_id = boss.to_string();
+    prompt(&mut app, coordinator, boss, "Pick a colour.");
+    wait_until("Codex to name its turn", || {
+        live.live_state(&boss_id).native_turn.is_some()
+    });
+    let worker = new_pi(&mut app, Some(boss));
+    prompt(&mut app, boss, worker, "Say hello.");
     // The worker's turn ends, and its report lands in the boss's turn.
     wait_turn(&live, &boss_id, RunSeq(1), 2);
     let writes = written(&live, &boss_id, "1");
@@ -1067,7 +1072,7 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
         .into_iter()
         .find_map(|(_, i)| match i.body {
             ItemBody::UserMessage {
-                source: Some(source),
+                source: Some(source @ chasm_model::PromptSource::Chasm { .. }),
                 ..
             } => Some(source),
             _ => None,
@@ -1078,6 +1083,17 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
             reason: chasm_model::ChasmSource::Report { session: worker },
         })
     );
+    let id = coordinator.to_string();
+    wait_turn(&live, &id, RunSeq(1), 1);
+    assert!(live.timeline(&id).into_iter().any(|(_, item)| matches!(
+        item.body,
+        ItemBody::UserMessage {
+            source: Some(chasm_model::PromptSource::Chasm {
+                reason: chasm_model::ChasmSource::Report { session },
+            }),
+            text, ..
+        } if session == boss && text.ends_with("Teal it is.")
+    )));
 }
 
 #[test]

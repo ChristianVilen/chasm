@@ -874,8 +874,12 @@ struct Actor {
     /// The activity already recorded for a project close.
     last_close_evidence: RefCell<Option<CloseEvidence>>,
     /// What reports were last worked out by ([`crate::report`]): the
-    /// latest ended turn and the open requests.
-    reported: Option<(Option<chasm_model::TurnId>, Vec<chasm_model::RequestId>)>,
+    /// latest ended turn, open requests and number of agent prompts.
+    reported: Option<(
+        Option<chasm_model::TurnId>,
+        Vec<chasm_model::RequestId>,
+        usize,
+    )>,
 }
 
 impl Drop for Actor {
@@ -1118,14 +1122,20 @@ impl Actor {
             self.title_offered = true;
             self.engine.offer_title(&self.session);
         }
+        let turn = self.projector().report();
         let reported = (
             live.last_turn_end.as_ref().map(|e| e.turn),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
+            turn.prompt_count(),
         );
-        let report = (self.reported.as_ref() != Some(&reported)).then(|| {
+        if self.reported.as_ref() != Some(&reported) {
+            if let Ok(session) = self.session.parse() {
+                for owed in crate::report::owed(session, live, turn, crate::now_ms()) {
+                    let _ = self.engine.out.reports.send(owed);
+                }
+            }
             self.reported = Some(reported);
-            live.clone()
-        });
+        }
         let at_ms = self.projector().last_activity_ms();
         if let Some(facts) = self.publish.facts(live, at_ms, db, Instant::now())
             && let Ok(session) = self.session.parse()
@@ -1135,41 +1145,7 @@ impl Actor {
                 facts: Box::new(facts),
             });
         }
-        if let Some(live) = report {
-            self.offer_reports(&live);
-        }
         self.publish.reported()
-    }
-
-    /// Sends what the session owes the agents that prompted it, with its
-    /// live state `live` ([`crate::report`]).
-    fn offer_reports(&mut self, live: &LiveState) {
-        let Ok(session) = self.session.parse() else {
-            return;
-        };
-        let now = crate::now_ms();
-        let recent = live.last_turn_end.as_ref().is_some_and(|end| {
-            now.saturating_sub(end.at_ms) < crate::report::RECENT.as_millis() as i64
-        });
-        if !recent && live.open_requests.is_empty() {
-            return;
-        }
-        let Some((_, items)) = self.split() else {
-            return;
-        };
-        let reports = match crate::report::owed(session, live, &items, now) {
-            Ok(reports) => reports,
-            Err(e) => {
-                eprintln!(
-                    "chasmd: session {}: cannot read its items: {e}",
-                    self.session
-                );
-                return;
-            }
-        };
-        for owed in reports {
-            let _ = self.engine.out.reports.send(owed);
-        }
     }
 
     fn handle(&mut self, msg: Msg) {

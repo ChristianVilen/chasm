@@ -105,17 +105,6 @@ impl Items<'_> {
         Ok(cached.map(|(_, item)| Cow::Owned(item)))
     }
 
-    /// Visits the latest items as published, newest first, one at a time.
-    pub(crate) fn visit_latest(
-        &self,
-        scope: &ScopeId,
-        limit: usize,
-        mut visit: impl FnMut(&Item),
-    ) -> Result<(), String> {
-        self.visit_window(scope, None, limit, usize::MAX, |(_, item, _)| visit(&item))?;
-        Ok(())
-    }
-
     /// The newest `limit` items of `scope` before `before`, oldest first, as
     /// published (see [`clip`]), at most `max_bytes` of their encoded rows
     /// (but at least one), and whether older ones exist.
@@ -127,33 +116,18 @@ impl Items<'_> {
         max_bytes: usize,
     ) -> Result<(Vec<Clipped>, bool), String> {
         let mut rows = Vec::new();
-        let more = self.visit_window(scope, before, limit, max_bytes, |row| rows.push(row))?;
-        rows.reverse();
-        Ok((rows, more))
-    }
-
-    /// Visits a window newest first. Returns whether older rows remain.
-    fn visit_window(
-        &self,
-        scope: &ScopeId,
-        before: Option<ItemSeq>,
-        limit: usize,
-        max_bytes: usize,
-        mut visit: impl FnMut(Clipped),
-    ) -> Result<bool, String> {
         let mut newer = BTreeMap::new();
         for &(seq, item) in &self.newer {
             if item.scope == *scope && before.is_none_or(|b| seq < b) {
                 newer.insert(seq, item);
             }
         }
-        cache::scope_items(
+        let more = cache::scope_items(
             self.cache(),
             self.session,
             scope,
             before,
             |mut committed| {
-                let mut count = 0;
                 let mut remaining = max_bytes;
                 let mut cached = committed.next_row()?;
                 loop {
@@ -163,7 +137,7 @@ impl Items<'_> {
                         return Ok(false);
                     };
                     // At either limit the position alone proves there's another page.
-                    if count == limit || (count > 0 && remaining < ROW_ENVELOPE) {
+                    if rows.len() == limit || (!rows.is_empty() && remaining < ROW_ENVELOPE) {
                         return Ok(true);
                     }
                     // On a tie take the newer item and advance both sources.
@@ -172,21 +146,20 @@ impl Items<'_> {
                         None => cached.as_ref().unwrap().decode()?,
                     };
                     let (item, text_total) = clip(item);
-                    if max_bytes != usize::MAX {
-                        let bytes = ROW_ENVELOPE + json_len(&item).unwrap_or(0);
-                        if bytes > remaining && count > 0 {
-                            return Ok(true);
-                        }
-                        remaining = remaining.saturating_sub(bytes);
+                    let bytes = ROW_ENVELOPE + json_len(&item).unwrap_or(0);
+                    if bytes > remaining && !rows.is_empty() {
+                        return Ok(true);
                     }
-                    visit((seq, item, text_total));
-                    count += 1;
+                    remaining = remaining.saturating_sub(bytes);
+                    rows.push((seq, item, text_total));
                     if cached_seq == Some(seq) {
                         cached = committed.next_row()?;
                     }
                 }
             },
-        )
+        )?;
+        rows.reverse();
+        Ok((rows, more))
     }
 }
 
@@ -1321,11 +1294,6 @@ mod tests {
             ],
         };
         let page = |before| items.window(&MAIN, before, 2, PAGE_BYTES).unwrap();
-        let mut visited = Vec::new();
-        items
-            .visit_latest(&MAIN, 3, |item| visited.push(item.clone()))
-            .unwrap();
-        assert_eq!(visited, [last.clone(), fresh.clone(), middle.clone()]);
         let (rows, more) = page(None);
         assert!(more);
         assert_eq!(
