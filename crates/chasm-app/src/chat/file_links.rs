@@ -35,6 +35,7 @@ impl gpui::EventEmitter<OpenFile> for ChatView {}
 #[derive(PartialEq)]
 pub(super) struct LinkContext {
     workspace: (PathBuf, String),
+    cwd: PathBuf,
     /// Address of the file listing held by the citation resolver.
     listing: Option<usize>,
 }
@@ -98,11 +99,15 @@ impl ChatView {
         let paths = worktree.and_then(|(w, _)| {
             FileIndex::global(cx).update(cx, |index, cx| index.paths(Path::new(&w.path), cx))
         });
-        let key = self.files_root().map(|workspace| LinkContext {
-            workspace,
-            listing: paths.as_ref().map(|p| Arc::as_ptr(p) as usize),
-        });
-        if !restyle && key == self.links_for {
+        let key = self
+            .files_root()
+            .zip(self.facts.as_ref())
+            .map(|(workspace, facts)| LinkContext {
+                cwd: PathBuf::from(&facts.cwd),
+                workspace,
+                listing: paths.as_ref().map(|p| Arc::as_ptr(p) as usize),
+            });
+        if !restyle && key == self.links_for && self.markup.image.is_some() {
             return false;
         }
         self.links_for = key;
@@ -113,17 +118,24 @@ impl ChatView {
             }
             _ => None,
         };
+        let images = super::attachments::images::local::previews(
+            self.links_for.as_ref().map(|k| k.cwd.clone()),
+            cx.weak_entity(),
+        );
         let documents = local_document_links(workspace);
         let styled = |mut markup: MarkupStyle| {
             markup.file_links = links.clone();
             markup.explicit_link = Some(documents.clone());
+            markup.image = Some(images.clone());
             Rc::new(markup)
         };
         self.markup = styled(style::chat_markup(true, self.zoom));
         self.markup_plain = styled(style::chat_markup(false, self.zoom));
         self.markup_thought = styled(style::thought_markup(true, self.zoom));
         self.markup_thought_plain = styled(style::thought_markup(false, self.zoom));
-        self.markup_prompt = Rc::new(style::prompt_markup(self.zoom));
+        let mut prompt = style::prompt_markup(self.zoom);
+        prompt.image = Some(images);
+        self.markup_prompt = Rc::new(prompt);
         true
     }
 

@@ -2796,6 +2796,80 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
+    #[gpui::test]
+    fn image_styles_follow_the_session(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = None;
+            chat.style_links(false, cx);
+            assert!(chat.markup.image.is_some());
+            let mut f = facts(chasm_model::Harness::Codex, "/tmp/a".into());
+            f.worktree = Some((
+                chasm_protocol::WorktreeRef {
+                    project: chasm_protocol::ProjectId("p".into()),
+                    path: "/repo".into(),
+                },
+                None,
+            ));
+            chat.facts = Some(f);
+            chat.style_links(false, cx);
+            chat.facts.as_mut().unwrap().cwd = "/tmp/b".into();
+            assert!(chat.style_links(false, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn markdown_images_in_a_reply(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("sub");
+        std::fs::create_dir(&cwd).unwrap();
+        let outside = dir.path().join("screen.png");
+        image::RgbaImage::new(120, 60).save(&outside).unwrap();
+        image::RgbaImage::new(100, 50)
+            .save(cwd.join("diagram.png"))
+            .unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd.display().to_string()));
+            chat.style_links(false, cx);
+        });
+        find::tests::frames(cx);
+        let before = all_renders(&chats);
+        for (i, (src, width)) in [
+            ("diagram.png", Some(100.)),
+            (outside.to_str().unwrap(), Some(120.)),
+            ("diagram.png", Some(80.)),
+            ("diagram.png", None),
+            ("missing.png", None),
+            ("https://example.org/a.png", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 2 {
+                image::RgbaImage::new(80, 40)
+                    .save(cwd.join("diagram.png"))
+                    .unwrap();
+            }
+            if i == 3 {
+                std::fs::remove_file(cwd.join("diagram.png")).unwrap();
+            }
+            let mut row = reply(1, &format!("![figure {i}]({src})"), ItemStatus::Complete);
+            row.rev.n += i as u64;
+            if i == 0 {
+                serve_timeline(cx, 1, vec![row]);
+            } else {
+                timeline_delta(cx, i as u64, upsert(row));
+            }
+            find::tests::frames(cx);
+            let size = cx.debug_bounds("markdown-image").map(|b| b.size);
+            assert_eq!(size, width.map(|w| gpui::size(px(w), px(w / 2.))), "{src}");
+        }
+        assert_eq!(&all_renders(&chats)[1..], &before[1..]);
+    }
+
     /// The latest reply's Copy shows in room kept for it, which the
     /// pointer coming doesn't move, and says it copied for a moment after
     /// the pointer leaves.

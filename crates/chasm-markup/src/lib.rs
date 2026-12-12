@@ -106,6 +106,8 @@ pub struct Span {
     pub text: String,
     pub style: SpanStyle,
     pub link: Option<String>,
+    /// Image source, independent of the link around its alt text.
+    pub image: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -123,6 +125,7 @@ fn push_span(out: &mut Vec<Span>, text: &str, style: SpanStyle, link: Option<&st
         return;
     }
     if let Some(last) = out.last_mut()
+        && last.image.is_none()
         && last.style == style
         && last.link.as_deref() == link
     {
@@ -133,5 +136,6 @@ fn push_span(out: &mut Vec<Span>, text: &str, style: SpanStyle, link: Option<&st
         text: text.to_owned(),
         style,
         link: link.map(str::to_owned),
+        image: None,
     });
 }

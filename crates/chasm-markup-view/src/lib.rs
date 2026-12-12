@@ -128,10 +128,13 @@ pub struct MarkupStyle {
     /// Resolves explicit link destinations left over after web, mail and
     /// source-file links.
     pub explicit_link: Option<ExplicitLink>,
+    /// A preview and fallback link for an image in a text leaf.
+    pub image: Option<ImagePreview>,
 }
 
 /// The link to the file `text` cites, if it cites one that exists.
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
+pub type ImagePreview = Rc<dyn Fn(&str, Option<usize>) -> Option<(AnyElement, Link)>>;
 
 /// A fallback for explicit destinations in the context of the rendered document.
 pub type ExplicitLink = Rc<dyn Fn(&str) -> Option<Link>>;
@@ -449,6 +452,7 @@ impl MarkupStyle {
             },
             file_links: None,
             explicit_link: None,
+            image: None,
         }
     }
 }
@@ -1056,24 +1060,42 @@ impl<'a> Renderer<'a> {
     /// Inline content as one wrapped paragraph; web and mail links, and
     /// what cites a file, open on click.
     fn text(&mut self, spans: &[Span]) -> AnyElement {
-        let segments = self.segments(spans);
+        let (segments, images) = self.segments(spans);
         let trailing = self.leaf();
-        InlineText::new(segments)
+        let text = InlineText::new(segments)
             .selectable(self.select())
             .trailing(trailing)
             .fade(self.fade())
+            .into_any_element();
+        if images.is_empty() {
+            return text;
+        }
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(text)
+            .children(images)
             .into_any_element()
     }
 
     /// How `spans` show.
-    fn segments(&self, spans: &[Span]) -> Vec<Segment> {
+    fn segments(&self, spans: &[Span]) -> (Vec<Segment>, Vec<AnyElement>) {
         let style = self.style;
         let files = style.file_links.as_ref();
         let explicit = style.explicit_link.as_ref();
         let mut segments = Vec::new();
+        let mut images = Vec::new();
         for span in spans {
+            let fallback = span.image.as_deref().and_then(|src| {
+                let (preview, link) =
+                    style.image.as_ref()?(src, self.select.as_ref().map(|s| s.body))?;
+                images.push(preview);
+                (span.link.as_deref() == Some(src)).then_some(link)
+            });
             let link = match span.link.as_deref() {
                 Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
+                Some(_) if fallback.is_some() => fallback,
                 Some(url) => files
                     .and_then(|files| files(url, false))
                     .or_else(|| explicit.and_then(|resolve| resolve(url))),
@@ -1165,7 +1187,7 @@ impl<'a> Renderer<'a> {
                 plain(&mut segments, &span.text[at..]);
             }
         }
-        segments
+        (segments, images)
     }
 }
 
@@ -1663,7 +1685,7 @@ mod tests {
         let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
             panic!("a paragraph");
         };
-        let segments = super::Renderer::new(&style, None).segments(spans);
+        let (segments, _) = super::Renderer::new(&style, None).segments(spans);
         let missing = segments.iter().find(|s| s.text == "missing").unwrap();
         assert!(missing.color.is_none() && !missing.underline);
         let plan = segments.iter().find(|s| s.text == "Plan").unwrap();
@@ -1690,7 +1712,8 @@ mod tests {
             ]
         );
         let joined: String = segments.iter().map(|s| s.text.as_ref()).collect();
-        let plain = super::Renderer::new(&super::MarkupStyle::github(true), None).segments(spans);
+        let (plain, _) =
+            super::Renderer::new(&super::MarkupStyle::github(true), None).segments(spans);
         assert_eq!(
             joined,
             plain.iter().map(|s| s.text.as_ref()).collect::<String>()
