@@ -1,0 +1,412 @@
+use chasm_protocol::layout::{Placed, WorkspaceSelection, WorktreeLayout};
+use chasm_protocol::{DaemonRow, SessionStatus};
+use gpui::{TestAppContext, VisualTestContext};
+
+use super::sidebar_view::tests::{index_events, mount};
+use super::tests::{ack, id, last_acted, serve_chats, workspace_events_for_profile};
+use super::*;
+use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Start {
+    Placed,
+    Loose,
+}
+
+fn agent(n: u8, status: SessionStatus) -> Row {
+    of("work", session(n, "/repo", Some("p"), status))
+}
+
+fn repo() -> WorktreeRef {
+    WorktreeRef {
+        project: ProjectId("p".into()),
+        path: "/repo".into(),
+    }
+}
+
+fn shown(cx: &mut TestAppContext, start: Start) -> (Entity<Shell>, &mut VisualTestContext) {
+    let (shell, cx) = mount(cx);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let rows = vec![
+        Row::Daemon(DaemonRow {
+            profiles: vec![profile_row("work", "Work"), profile_row("home", "Home")],
+            phase: DaemonPhase::Ready {},
+            harnesses: vec![],
+            usage: vec![],
+            plugin_problem: None,
+        }),
+        of("work", project("p", "Repo", "/repo")),
+        worktree("p", "/repo", Some("main"), true),
+        agent(0, SessionStatus::Idle {}),
+        agent(1, SessionStatus::New {}),
+    ];
+    let selected = Row::WorkspaceSelection(WorkspaceSelection {
+        rev: LayoutRev(1),
+        worktree: Some(repo()),
+    });
+    let workspace = workspace_events_for_profile(cx, 0, vec![selected], Some("work".into()));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, true, 0, rows), cx);
+        hub.apply_events(workspace, cx);
+    });
+    cx.run_until_parked();
+    if start == Start::Loose {
+        navigate(&shell, cx, 0);
+    }
+    (shell, cx)
+}
+
+fn navigate(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8) {
+    shell.update(cx, |shell, cx| {
+        shell.show_loose(Selection::Agent(id(n)), cx)
+    });
+    cx.run_until_parked();
+    serve_chats(cx);
+}
+
+fn return_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, start: Start, n: u8) {
+    match start {
+        Start::Placed => {
+            shell.update(cx, |shell, cx| shell.leave_loose(cx));
+            cx.run_until_parked();
+            serve_chats(cx);
+        }
+        Start::Loose => navigate(shell, cx, n),
+    }
+}
+
+fn sent(cx: &mut VisualTestContext, start: Start) -> ActionId {
+    last_acted(cx, |action| match start {
+        Start::Placed => matches!(
+            action,
+            Action::Layout(LayoutAction::Place {
+                resource: PlaceResource::Agent { .. },
+                ..
+            })
+        ),
+        Start::Loose => matches!(action, Action::NewSession { .. }),
+    })
+    .expect("requested agent")
+    .0
+}
+
+fn request(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| shell.start_worktree(window, cx));
+    cx.run_until_parked();
+}
+
+fn begin(
+    cx: &mut TestAppContext,
+    start: Start,
+) -> (Entity<Shell>, &mut VisualTestContext, ActionId) {
+    let (shell, cx) = shown(cx, start);
+    request(&shell, cx);
+    let launch = sent(cx, start);
+    (shell, cx, launch)
+}
+
+fn check_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, open: bool) {
+    shell.read_with(cx, |shell, cx| {
+        let chat = shell.selected_chat().unwrap().read(cx);
+        assert_eq!(chat.session(), id::<SessionId>(n));
+        assert_eq!(chat.starts_worktree(), open);
+    });
+}
+
+fn done(created: Option<Created>) -> ActResult {
+    ActResult::Done {
+        created,
+        draft_rev: None,
+    }
+}
+
+fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
+    let rev = layout.rev;
+    let selected = WorkspaceSelection {
+        rev,
+        worktree: Some(repo()),
+    };
+    let rows = vec![
+        Row::WorktreeLayout(layout),
+        Row::WorkspaceSelection(selected),
+    ];
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let seq = hub.read_with(cx, |hub, _| {
+        hub.state()
+            .snapshots(hub.handle(&Topic::Workspace {}).unwrap())
+    });
+    let events = workspace_events_for_profile(cx, seq, rows, Some("work".into()));
+    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+    cx.run_until_parked();
+}
+
+fn placement(cx: &mut VisualTestContext) -> Created {
+    let (window, pane, session) = (id(10), id(11), id(2));
+    let mut layout = WorktreeLayout::new(repo(), LayoutRev(2));
+    layout
+        .open_window(window, pane, Binding::Agent { session }, None, true)
+        .unwrap();
+    workspace(cx, layout);
+    Created::Placed {
+        window,
+        pane,
+        resource: Placed::Agent { session },
+    }
+}
+
+fn created(cx: &mut VisualTestContext, start: Start, action: ActionId) {
+    let result = match start {
+        Start::Placed => placement(cx),
+        Start::Loose => Created::Session { session: id(2) },
+    };
+    ack(cx, action, done(Some(result)));
+}
+
+fn index(cx: &mut VisualTestContext, snapshot: bool, rows: Vec<Row>) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, snapshot, 1, rows), cx);
+    });
+    cx.run_until_parked();
+    serve_chats(cx);
+}
+
+fn facts(cx: &mut VisualTestContext) {
+    index(cx, false, vec![agent(2, SessionStatus::New {})]);
+}
+
+fn ask_profile(
+    shell: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    action: ActionId,
+    key: &str,
+) -> Option<ActionId> {
+    let reason = Rejection::ProfileRequired {
+        path: "/repo".into(),
+    };
+    ack(cx, action, ActResult::Rejected { reason });
+    shell.read_with(cx, |shell, _| assert!(shell.switcher.is_some()));
+    cx.simulate_keystrokes(key);
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| assert!(shell.switcher.is_none()));
+    last_acted(cx, |a| matches!(a, Action::AssignPlaceProfile { .. })).map(|(id, _)| id)
+}
+
+fn retry(cx: &mut TestAppContext, start: Start) {
+    let (shell, cx, first) = begin(cx, start);
+    navigate(&shell, cx, 1);
+    check_form(&shell, cx, 1, false);
+    let assign = ask_profile(&shell, cx, first, "enter").unwrap();
+    ack(cx, assign, done(None));
+    let mut launch = sent(cx, start);
+    assert_ne!(launch, first);
+    if start == Start::Placed {
+        workspace(cx, WorktreeLayout::new(repo(), LayoutRev(1)));
+        let reason = Rejection::LayoutConflict {
+            current: Some(LayoutRev(1)),
+        };
+        ack(cx, launch, ActResult::Rejected { reason });
+        let retry = sent(cx, start);
+        assert_ne!(retry, launch);
+        let rebased = last_acted(cx, |a| {
+            matches!(a,
+                Action::Layout(LayoutAction::Place { target, .. }) if target.base_rev == Some(LayoutRev(1))
+            )
+        });
+        assert_eq!(rebased.map(|(id, _)| id), Some(retry));
+        launch = retry;
+    }
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    check_form(&shell, cx, 1, false);
+    created(cx, start, launch);
+    check_form(&shell, cx, 2, false);
+    // Its Index row arrives while a different blank Git chat is active.
+    navigate(&shell, cx, 1);
+    facts(cx);
+    check_form(&shell, cx, 1, false);
+    return_to(&shell, cx, start, 2);
+    check_form(&shell, cx, 2, true);
+    // The request is spent. The same command now toggles the form.
+    request(&shell, cx);
+    check_form(&shell, cx, 2, false);
+    navigate(&shell, cx, 1);
+    return_to(&shell, cx, start, 2);
+    check_form(&shell, cx, 2, false);
+    request(&shell, cx);
+    check_form(&shell, cx, 2, true);
+    assert_eq!(sent(cx, start), launch);
+}
+
+#[gpui::test]
+fn placed_agent_waits_for_its_own_chat_through_profile_and_layout_retries(cx: &mut TestAppContext) {
+    retry(cx, Start::Placed);
+}
+
+#[gpui::test]
+fn loose_agent_waits_for_its_own_chat_through_profile_retry(cx: &mut TestAppContext) {
+    retry(cx, Start::Loose);
+}
+
+fn cancel_and_reject(cx: &mut TestAppContext, start: Start) {
+    let (shell, cx, first) = begin(cx, start);
+    assert!(ask_profile(&shell, cx, first, "escape").is_none());
+    navigate(&shell, cx, 1);
+    check_form(&shell, cx, 1, false);
+    return_to(&shell, cx, start, 0);
+    request(&shell, cx);
+    let second = sent(cx, start);
+    assert_ne!(first, second);
+    let reason = Rejection::NotFound {};
+    ack(cx, second, ActResult::Rejected { reason });
+    shell.update(cx, |shell, cx| shell.new_agent(AgentIntent::Chat, cx));
+    let plain = sent(cx, start);
+    assert_ne!(plain, second);
+    navigate(&shell, cx, 1);
+    check_form(&shell, cx, 1, false);
+    created(cx, start, plain);
+    facts(cx);
+    check_form(&shell, cx, 2, false);
+}
+
+#[gpui::test]
+fn cancelled_or_rejected_placement_leaves_the_next_chat_alone(cx: &mut TestAppContext) {
+    cancel_and_reject(cx, Start::Placed);
+}
+
+#[gpui::test]
+fn cancelled_or_rejected_loose_start_leaves_the_next_chat_alone(cx: &mut TestAppContext) {
+    cancel_and_reject(cx, Start::Loose);
+}
+
+fn late_placement(cx: &mut TestAppContext, keep_open: bool) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    let placed = placement(cx);
+    facts(cx);
+    check_form(&shell, cx, 2, false);
+    request(&shell, cx);
+    check_form(&shell, cx, 2, true);
+    if !keep_open {
+        request(&shell, cx);
+    }
+    ack(cx, launch, done(Some(placed)));
+    check_form(&shell, cx, 2, keep_open);
+}
+
+#[gpui::test]
+fn a_late_result_respects_a_form_the_user_opened(cx: &mut TestAppContext) {
+    late_placement(cx, true);
+}
+
+#[gpui::test]
+fn a_late_result_respects_a_form_the_user_closed(cx: &mut TestAppContext) {
+    late_placement(cx, false);
+}
+
+#[gpui::test]
+fn history_keeps_a_covered_chat_from_spending_the_request(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    created(cx, Start::Placed, launch);
+    shell.update_in(cx, |shell, window, cx| shell.open_history(window, cx));
+    cx.run_until_parked();
+    facts(cx);
+    check_form(&shell, cx, 2, false);
+    shell.update(cx, |shell, cx| shell.close_history(cx));
+    cx.run_until_parked();
+    check_form(&shell, cx, 2, true);
+}
+
+fn busy_retry(cx: &mut TestAppContext, intent: AgentIntent) {
+    let (shell, cx) = shown(cx, Start::Loose);
+    shell.update(cx, |shell, cx| shell.new_agent(intent, cx));
+    let launch = sent(cx, Start::Loose);
+    let assign = ask_profile(&shell, cx, launch, "enter").unwrap();
+    shell.update(cx, |shell, cx| shell.new_agent(AgentIntent::Chat, cx));
+    let other = sent(cx, Start::Loose);
+    assert_ne!(other, launch);
+    ack(cx, assign, done(None));
+    assert_eq!(sent(cx, Start::Loose), other);
+    if intent == AgentIntent::Chat {
+        shell.read_with(cx, |shell, _| {
+            let (hint, _) = shell.hint.as_ref().unwrap();
+            assert!(hint.contains("start the agent again"));
+        });
+    }
+    ack(cx, other, done(Some(Created::Session { session: id(1) })));
+    let retry = sent(cx, Start::Loose);
+    if intent == AgentIntent::Chat {
+        assert_eq!(retry, other);
+        return;
+    }
+    assert_ne!(retry, other);
+    created(cx, Start::Loose, retry);
+    facts(cx);
+    check_form(&shell, cx, 2, true);
+}
+
+#[gpui::test]
+fn a_worktree_retry_waits_for_an_in_flight_chat(cx: &mut TestAppContext) {
+    busy_retry(cx, AgentIntent::NewWorktree);
+}
+
+#[gpui::test]
+fn an_ordinary_retry_yields_to_an_in_flight_chat(cx: &mut TestAppContext) {
+    busy_retry(cx, AgentIntent::Chat);
+}
+
+#[gpui::test]
+fn a_profile_change_during_assignment_cancels_the_start(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Loose);
+    let assign = ask_profile(&shell, cx, launch, "enter").unwrap();
+    let events = workspace_events_for_profile(cx, 1, vec![], Some("home".into()));
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+    ack(cx, assign, done(None));
+    assert_eq!(sent(cx, Start::Loose), launch);
+}
+
+#[gpui::test]
+fn an_unseen_session_missing_from_a_fresh_snapshot_is_forgotten(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Loose);
+    created(cx, Start::Loose, launch);
+    index(cx, true, vec![]);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.pending_worktree_forms.is_empty())
+    });
+}
+
+#[gpui::test]
+fn a_session_outside_a_project_does_not_wait_for_a_form(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Loose);
+    created(cx, Start::Loose, launch);
+    let row = of("work", session(2, "/outside", None, SessionStatus::New {}));
+    index(cx, false, vec![row]);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.pending_worktree_forms.is_empty())
+    });
+}
+
+#[gpui::test]
+fn an_unselected_worktree_uses_a_listed_git_project(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, Start::Placed);
+    let events = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+    let mut folder = project("f", "AAA", "/folder");
+    if let Row::Project(f) = &mut folder {
+        f.kind = ProjectKind::Folder;
+    }
+    let rows = vec![
+        of("work", folder),
+        worktree("f", "/folder", None, true),
+        of(
+            "work",
+            session(3, "/folder", Some("f"), SessionStatus::Idle {}),
+        ),
+    ];
+    index(cx, false, rows);
+    request(&shell, cx);
+    shell.read_with(cx, |shell, _| assert!(shell.ops.creating_in(&repo())));
+}

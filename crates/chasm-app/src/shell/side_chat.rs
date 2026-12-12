@@ -265,21 +265,13 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use chasm_client::Event;
     use chasm_protocol::layout::{Node, Ratio, WorkspaceSelection, WorktreeLayout};
     use chasm_protocol::{Disposition, Row, SessionStatus};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount, rows};
-    use super::super::tests::workspace_events;
+    use super::super::tests::{ack, id, last_acted, serve_chats, workspace_events};
     use super::*;
-
-    fn id<T: std::str::FromStr>(n: u8) -> T
-    where
-        T::Err: std::fmt::Debug,
-    {
-        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
-    }
 
     /// The parent, and its side chats: the one in a pane, and one closed.
     const PARENT: u8 = 0;
@@ -377,27 +369,7 @@ mod tests {
             hub.apply_events(workspace, cx);
         });
         cx.run_until_parked();
-        super::super::tests::serve_chats(cx);
-    }
-
-    fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
-        cx.update(|_, cx| SyncHub::global(cx).read(cx).acted().to_vec())
-    }
-
-    /// The last action sent that `kind` takes.
-    fn last_acted(
-        cx: &mut VisualTestContext,
-        kind: impl Fn(&Action) -> bool,
-    ) -> Option<(ActionId, Action)> {
-        acted(cx).into_iter().rev().find(|(_, a)| kind(a))
-    }
-
-    fn ack(cx: &mut VisualTestContext, action_id: ActionId, result: ActResult) {
-        let hub = cx.update(|_, cx| SyncHub::global(cx));
-        hub.update(cx, |hub, cx| {
-            hub.apply_events(vec![Event::Ack { action_id, result }], cx)
-        });
-        cx.run_until_parked();
+        serve_chats(cx);
     }
 
     fn draft(cx: &mut VisualTestContext, session: SessionId) -> String {

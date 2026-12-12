@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use chasm_client::WorkspaceView;
 use chasm_model::{ActionId, PaneId, SessionId, TerminalId, WindowId};
 use chasm_protocol::layout::{
-    Binding, LayoutAction, LayoutRev, LayoutTarget, Window, WorktreeLayout,
+    Binding, LayoutAction, LayoutRev, LayoutTarget, Placed, Window, WorktreeLayout,
 };
 use chasm_protocol::{ActResult, Action, AttentionRank, Created, Rejection, WorktreeRef};
 
@@ -395,8 +395,16 @@ pub fn target(worktree: &WorktreeRef) -> LayoutTarget {
     }
 }
 
+/// What to show in a newly created agent's composer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentIntent {
+    Chat,
+    NewWorktree,
+}
+
 struct Queued {
     action: LayoutAction,
+    intent: AgentIntent,
     /// It was rejected once for a revision that moved on.
     retried: bool,
     /// The panes its tab had when the user asked: it goes only while the
@@ -414,6 +422,7 @@ impl Queued {
     fn new(action: LayoutAction, panes: Option<Vec<PaneId>>) -> Self {
         Self {
             action,
+            intent: AgentIntent::Chat,
             retried: false,
             panes,
             pinned: None,
@@ -465,7 +474,8 @@ pub struct LayoutOps {
 /// What became of a layout action.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
-    Done(Option<Created>),
+    Done,
+    OpenWorktreeForm(SessionId),
     /// Rejected. A `quiet` one only moved a selection, or a divider as it
     /// was when the user saw it: its target going away or moving on since
     /// isn't news.
@@ -476,13 +486,21 @@ pub enum Outcome {
         shows: Option<Selection>,
         /// The action, when chasmd rejected it for its place having no
         /// profile: it can go again once one is chosen.
-        unplaced: Option<Box<LayoutAction>>,
+        unplaced: Option<(Box<LayoutAction>, AgentIntent)>,
     },
 }
 
 impl LayoutOps {
-    pub fn push(&mut self, action: LayoutAction) {
-        self.enqueue(Queued::new(action, None));
+    #[cfg(test)]
+    fn push(&mut self, action: LayoutAction) {
+        self.push_with_intent(action, AgentIntent::Chat);
+    }
+
+    pub fn push_with_intent(&mut self, action: LayoutAction, intent: AgentIntent) {
+        self.enqueue(Queued {
+            intent,
+            ..Queued::new(action, None)
+        });
     }
 
     /// Asks for an edit that brings `shows` into view; if chasmd refuses
@@ -653,7 +671,17 @@ impl LayoutOps {
     pub fn acked(&mut self, id: ActionId, result: &ActResult) -> Option<Outcome> {
         let (record, sent) = self.sent.remove(&id)?;
         match result {
-            ActResult::Done { created, .. } => Some(Outcome::Done(created.clone())),
+            ActResult::Done {
+                created:
+                    Some(Created::Placed {
+                        resource: Placed::Agent { session },
+                        ..
+                    }),
+                ..
+            } if sent.intent == AgentIntent::NewWorktree => {
+                Some(Outcome::OpenWorktreeForm(*session))
+            }
+            ActResult::Done { .. } => Some(Outcome::Done),
             ActResult::Rejected {
                 reason: Rejection::LayoutConflict { .. },
             } if !sent.retried && sent.pinned.is_none() && !self.superseded(&record, &sent) => {
@@ -668,7 +696,7 @@ impl LayoutOps {
                 quiet: selects(&sent.action) || sent.pinned.is_some(),
                 shows: sent.shows,
                 unplaced: matches!(reason, Rejection::ProfileRequired { .. })
-                    .then(|| Box::new(sent.action.clone())),
+                    .then(|| (Box::new(sent.action), sent.intent)),
             }),
         }
     }
@@ -1101,7 +1129,7 @@ mod tests {
             created: None,
             draft_rev: None,
         };
-        assert_eq!(ops.acked(tab.0, &done), Some(Outcome::Done(None)));
+        assert_eq!(ops.acked(tab.0, &done), Some(Outcome::Done));
         v.layouts.get_mut(&wt("/a")).unwrap().rev = LayoutRev(8);
         let next = ops.ready(&v, |_| Readiness::Ready);
         assert_eq!(next.len(), 1);

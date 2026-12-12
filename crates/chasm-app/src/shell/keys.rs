@@ -29,7 +29,7 @@ use crate::sidebar::menu::OpenIn;
 use crate::sidebar::model::AgentRow;
 use crate::sidebar::traversal::{self, Step};
 use crate::tabs::TabEvent;
-use crate::workspace::{self, Selection};
+use crate::workspace::{self, AgentIntent, Selection};
 
 /// How long a hint shows in the bar's place.
 const HINT: Duration = Duration::from_millis(1800);
@@ -242,7 +242,7 @@ impl Shell {
                     self.new_shell(worktree, cx);
                 }
             }
-            Cmd::NewAgentTab => self.new_agent(cx),
+            Cmd::NewAgentTab => self.new_agent(AgentIntent::Chat, cx),
             Cmd::ReopenSideChat => self.reopen_last_side_chat(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
             Cmd::ArchiveSession
@@ -970,7 +970,7 @@ impl Shell {
             ask_approvals: false,
         };
         self.notice = None;
-        self.start_agent(action, cx);
+        self.start_agent(action, AgentIntent::Chat, cx);
         cx.notify();
     }
 
@@ -1008,7 +1008,7 @@ impl Shell {
                     ask_approvals: false,
                 };
                 self.notice = None;
-                self.start_agent(action, cx);
+                self.start_agent(action, AgentIntent::Chat, cx);
                 cx.notify();
             }
         }

@@ -99,6 +99,8 @@ impl EventEmitter<WorktreeChosen> for ChatView {}
 #[derive(Default)]
 pub(super) struct Launch {
     new: Option<NewWorktree>,
+    /// A delayed creation result must respect a form already opened or dismissed.
+    opened: bool,
 }
 
 /// A one-shot answer from chasmd.
@@ -303,6 +305,19 @@ enum Problem {
 }
 
 impl ChatView {
+    /// Whether the creation request is spent, even if the session turned
+    /// out to be ineligible. A missing place or a held prompt can change.
+    pub fn open_worktree_form(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(facts) = &self.facts else {
+            return false;
+        };
+        self.launch.opened
+            || !facts.blank
+            || facts.project.is_none()
+            || matches!(facts.place, Some(Place::Home | Place::Folder))
+            || self.toggle_new_worktree(cx)
+    }
+
     /// Turns starting in a new worktree on or off. `false` when the
     /// session isn't a blank one in a git project, where the host opens a
     /// blank session first.
@@ -352,6 +367,7 @@ impl ChatView {
                     }
                 })
                 .detach();
+                self.launch.opened = true;
                 self.launch.new = Some(NewWorktree {
                     branch,
                     base,
@@ -384,7 +400,7 @@ impl ChatView {
     }
 
     /// Whether the composer's send starts a new worktree.
-    pub(super) fn starts_worktree(&self) -> bool {
+    pub(crate) fn starts_worktree(&self) -> bool {
         self.launch.new.is_some()
     }
 
@@ -1694,6 +1710,35 @@ impl ChatView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_pending_form_waits_while_a_prompt_is_in_the_outbox(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, facts, live, serve_live};
+        let mut sending = live(1, "");
+        sending.outbox.push(chasm_protocol::OutboxRow {
+            intent_id: "dispatch".into(),
+            kind: "user".into(),
+            status: chasm_protocol::OutboxStatus::Pending,
+            created_ms: 0,
+            text: Some("hello".into()),
+            attachments: vec![],
+            action: None,
+        });
+        let (chat, cx) = asked(cx, sending);
+        chat.update(cx, |chat, cx| {
+            let mut session = facts(chasm_model::Harness::Claude, "/repo".into());
+            session.blank = true;
+            session.project = Some(ProjectId("p".into()));
+            session.place = Some(Place::Main);
+            chat.facts = Some(session);
+            assert!(!chat.open_worktree_form(cx));
+        });
+        serve_live(cx, vec![(1, live(1, ""))], 1);
+        chat.update(cx, |chat, cx| {
+            assert!(chat.open_worktree_form(cx));
+            assert!(chat.starts_worktree());
+        });
+    }
 
     /// Attachments go with the prompt, and the branch is still named on
     /// send from the prompt's text.

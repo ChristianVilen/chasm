@@ -30,6 +30,8 @@ mod side_chat;
 mod sidebar_view;
 mod split;
 mod toasts;
+#[cfg(test)]
+mod worktree_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -87,7 +89,7 @@ use crate::tabs::{self, CancelRename, CommitRename, TabEvent};
 use crate::text_size::{self, TerminalSize, TextSize};
 use crate::titlebar;
 use crate::visits::{self, Resume, Visits};
-use crate::workspace::{self, LayoutOps, Outcome, Overlay, Place, Selection};
+use crate::workspace::{self, AgentIntent, LayoutOps, Outcome, Overlay, Place, Selection};
 use marks::Seen;
 use rename::{RenameTarget, Renaming};
 use sidebar_view::{ActionsShown, Peekable, SidebarView};
@@ -256,9 +258,6 @@ pub struct Shell {
     /// The place last given a profile here, whose start went again: a
     /// rejection of it there isn't asked of again, once.
     assigned: Option<String>,
-    /// The `NewSession` of `new_agent`, to start again once its place has
-    /// a profile.
-    new_agent_action: Option<Action>,
     /// The `Index` view arrived at least once.
     loaded: bool,
     /// The `Workspace` view arrived at least once.
@@ -310,12 +309,12 @@ pub struct Shell {
     /// The selection takes focus once its view exists.
     focus_selected: bool,
     focus: FocusHandle,
-    /// A `NewSession` whose session is shown once created.
-    new_agent: Option<ActionId>,
-    /// ⌘N started a blank agent whose composer should start in a new
-    /// worktree once its chat is up: the session shown then, which isn't
-    /// it, and when it was asked.
-    flip_worktree: Option<(Option<SessionId>, std::time::Instant)>,
+    /// A `NewSession` on its way, kept for a possible profile retry.
+    new_agent: Option<(ActionId, Action, AgentIntent)>,
+    /// A worktree start given a profile while another loose start is in flight.
+    worktree_retry: Option<Box<Action>>,
+    /// Created sessions waiting for their blank Git composer to be active.
+    pending_worktree_forms: HashSet<SessionId>,
     /// A `ForkSession` waiting for its session, to show it, and the chat
     /// whose reply it forks from.
     forking: Option<(ActionId, WeakEntity<ChatView>)>,
@@ -638,7 +637,6 @@ impl Shell {
             unplaced: None,
             assigning: None,
             assigned: None,
-            new_agent_action: None,
             loaded: false,
             workspace_loaded: false,
             worktree: None,
@@ -665,7 +663,8 @@ impl Shell {
             focus_selected: false,
             focus,
             new_agent: None,
-            flip_worktree: None,
+            worktree_retry: None,
+            pending_worktree_forms: HashSet::new(),
             forking: None,
             handing_over: None,
             closed_side_chats: Default::default(),
@@ -776,11 +775,24 @@ impl Shell {
             self.refresh_status(cx);
             return;
         }
+        let fresh_snapshot = snapshot != self.index_seen.1;
         self.index_seen = seen;
         // A keep can be refused by work that was closed before it arrived.
         // Changes to the Index can give a project new work worth keeping.
         self.keeping.clear();
         self.sidebar_rev += 1;
+        if current {
+            // A session can disappear before its chat is shown. A result
+            // can also arrive before the first Index row for its session.
+            self.pending_worktree_forms
+                .retain(|&id| match model.agent(id) {
+                    Some(agent) => {
+                        !agent.archived()
+                            && matches!(agent.status, chasm_protocol::SessionStatus::New {})
+                    }
+                    None => !fresh_snapshot && self.all.agent(id).is_none(),
+                });
+        }
         self.all = Rc::new(model);
         self.model = self.scoped();
         self.jobs_model_changed(cx);
@@ -1267,8 +1279,17 @@ impl Shell {
     /// Asks for a layout edit; it goes once its record's earlier ones are
     /// done.
     fn layout(&mut self, action: LayoutAction, cx: &mut Context<Self>) {
+        self.layout_with_intent(action, AgentIntent::Chat, cx);
+    }
+
+    fn layout_with_intent(
+        &mut self,
+        action: LayoutAction,
+        intent: AgentIntent,
+        cx: &mut Context<Self>,
+    ) {
         self.notice = None;
-        self.ops.push(action);
+        self.ops.push_with_intent(action, intent);
         self.send_layout(cx);
     }
 
@@ -1639,7 +1660,7 @@ impl Shell {
             }
             SidebarEvent::ToggleFocus => self.toggle_focus(cx),
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
-            SidebarEvent::NewAgent => self.new_agent(cx),
+            SidebarEvent::NewAgent => self.new_agent(AgentIntent::Chat, cx),
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject
             | SidebarEvent::SelectProject(_)
@@ -1960,12 +1981,21 @@ impl Shell {
 
     /// Starts an agent in a new tab of `worktree`, and shows it.
     pub(super) fn place_agent(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
+        self.place_agent_with_intent(worktree, AgentIntent::Chat, cx);
+    }
+
+    fn place_agent_with_intent(
+        &mut self,
+        worktree: WorktreeRef,
+        intent: AgentIntent,
+        cx: &mut Context<Self>,
+    ) {
         if !self.hub.read(cx).state().can_act() {
             return;
         }
         // History or a loose session can cover even the selected worktree.
         let select = self.history.is_some() || self.shown_worktree() != Some(&worktree);
-        self.layout(
+        self.layout_with_intent(
             LayoutAction::Place {
                 target: workspace::target(&worktree),
                 resource: PlaceResource::Agent {
@@ -1978,6 +2008,7 @@ impl Shell {
                     activate: true,
                 },
             },
+            intent,
             cx,
         );
         if select {
@@ -1988,7 +2019,7 @@ impl Shell {
     /// Starts an agent in a new tab of the selected worktree, or of the
     /// default one when none is. Outside every worktree, it starts where
     /// the shown agent works.
-    fn new_agent(&mut self, cx: &mut Context<Self>) {
+    fn new_agent(&mut self, intent: AgentIntent, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         if !self.hub.read(cx).state().can_act() || self.new_agent.is_some() || self.modal_open() {
             return;
@@ -2000,7 +2031,7 @@ impl Shell {
                 .clone()
                 .filter(|w| self.listed_in_sidebar(w, cx))
                 .or_else(|| {
-                    let target = self.sidebar_agent_target(None, cx)?;
+                    let target = self.sidebar_agent_target(None, intent, cx)?;
                     let worktree = WorktreeRef {
                         project: target.project?,
                         path: target.cwd,
@@ -2009,10 +2040,10 @@ impl Shell {
                 }),
         };
         if let Some(worktree) = worktree {
-            self.place_agent(worktree, cx);
+            self.place_agent_with_intent(worktree, intent, cx);
             return;
         }
-        let Some(target) = self.sidebar_agent_target(self.selected(), cx) else {
+        let Some(target) = self.sidebar_agent_target(self.selected(), intent, cx) else {
             self.notice = Some(Notice::Failed("No project to start an agent in.".into()));
             cx.notify();
             return;
@@ -2026,21 +2057,37 @@ impl Shell {
             ask_approvals: false,
         };
         self.notice = None;
-        self.start_agent(action, cx);
+        self.start_agent(action, intent, cx);
         cx.notify();
     }
 
-    /// Where a new agent goes, never in a project the sidebar doesn't
-    /// list: Home when it lists none.
+    /// A worktree needs a listed Git project even when the ordinary
+    /// new-chat fallback would be a folder or Home.
     fn sidebar_agent_target(
         &self,
         selected: Option<Selection>,
+        intent: AgentIntent,
         cx: &App,
     ) -> Option<sidebar::model::Target> {
         let focus = self.all_projects(cx);
         let listed =
             |p: &sidebar::model::ProjectGroup| focus.projects.iter().any(|f| f.group.id == p.id);
-        self.model.new_agent_target_in(selected, listed)
+        if intent == AgentIntent::Chat {
+            return self.model.new_agent_target_in(selected, listed);
+        }
+        let git = self
+            .model
+            .new_worktree_project(selected)
+            .filter(|p| listed(p))
+            .or_else(|| {
+                focus
+                    .projects
+                    .iter()
+                    .map(|p| p.group)
+                    .find(|p| p.kind.is_git())
+            })?;
+        let selected = selected.filter(|&s| self.model.project_of(s) == Some(&git.id));
+        self.model.new_agent_target_in(selected, |p| p.id == git.id)
     }
 
     /// What a new agent in `project` runs: what it last ran, if that can
@@ -2050,26 +2097,18 @@ impl Shell {
         crate::harness::default_for(&self.model, project)
     }
 
-    /// Turns a new worktree on in the blank chat ⌘N started, once it is
-    /// up and shows its place.
-    fn apply_flip_worktree(&mut self, cx: &mut Context<Self>) {
-        let Some((before, at)) = self.flip_worktree else {
-            return;
-        };
-        if at.elapsed() > std::time::Duration::from_secs(4) {
-            self.flip_worktree = None;
+    fn open_pending_worktree_form(&mut self, cx: &mut Context<Self>) {
+        if self.pending_worktree_forms.is_empty() || self.panes_covered() {
             return;
         }
-        let Some(chat) = self.selected_chat().cloned() else {
+        let Some(chat) = self.selected_chat() else {
             return;
         };
-        if Some(chat.read(cx).session()) == before {
-            return;
-        }
-        if chat.update(cx, |chat, cx| chat.toggle_new_worktree(cx)) {
-            self.flip_worktree = None;
-        } else {
-            cx.notify();
+        let session = chat.read(cx).session();
+        if self.pending_worktree_forms.contains(&session)
+            && chat.update(cx, |chat, cx| chat.open_worktree_form(cx))
+        {
+            self.pending_worktree_forms.remove(&session);
         }
     }
 
@@ -2101,9 +2140,7 @@ impl Shell {
         {
             return;
         }
-        let shown = self.selected_chat().map(|c| c.read(cx).session());
-        self.flip_worktree = Some((shown, std::time::Instant::now()));
-        self.new_agent(cx);
+        self.new_agent(AgentIntent::NewWorktree, cx);
     }
 
     fn cleanup_event(
@@ -2387,7 +2424,10 @@ impl Shell {
                 self.preview = None;
             }
             match outcome {
-                Outcome::Done(_) => {}
+                Outcome::Done => {}
+                Outcome::OpenWorktreeForm(session) => {
+                    self.pending_worktree_forms.insert(session);
+                }
                 // A selection or a divider of something gone since, or
                 // moved on, isn't news.
                 // Its worktree is gone from chasmd's view, though the
@@ -2407,13 +2447,13 @@ impl Shell {
                 } => traversal::refused(&mut self.traversal),
                 Outcome::Rejected {
                     reason: Rejection::ProfileRequired { path },
-                    unplaced: Some(action),
+                    unplaced: Some((action, intent)),
                     ..
                 } if self.asks_place(&path) => {
                     traversal::refused(&mut self.traversal);
                     self.unplaced = Some(profiles::Unplaced::new(
                         path,
-                        profiles::Retry::Layout(action),
+                        profiles::Retry::Layout(action, intent),
                     ));
                 }
                 Outcome::Rejected { reason, .. } => {
@@ -2570,23 +2610,24 @@ impl Shell {
         result: ActResult,
         cx: &mut Context<Self>,
     ) {
-        if self.new_agent != Some(id) {
+        let Some((_, action, intent)) = self.new_agent.take_if(|(sent, ..)| *sent == id) else {
             return;
-        }
-        self.new_agent = None;
-        let action = self.new_agent_action.take();
+        };
         match &result {
             ActResult::Done {
                 created: Some(Created::Session { session }),
                 ..
-            } => self.show(Selection::Agent(*session), cx),
+            } => {
+                if intent == AgentIntent::NewWorktree {
+                    self.pending_worktree_forms.insert(*session);
+                }
+                self.show(Selection::Agent(*session), cx);
+            }
             ActResult::Done { .. } => {}
             ActResult::Rejected {
                 reason: Rejection::ProfileRequired { path },
-            } if let Some(action) = action
-                && self.asks_place(path) =>
-            {
-                let retry = profiles::Retry::Act(Box::new(action));
+            } if self.asks_place(path) => {
+                let retry = profiles::Retry::Act(Box::new(action), intent);
                 self.unplaced = Some(profiles::Unplaced::new(path.clone(), retry));
             }
             ActResult::Rejected { reason } => {
@@ -2595,6 +2636,9 @@ impl Shell {
                     describe(reason)
                 )));
             }
+        }
+        if let Some(retry) = self.worktree_retry.take() {
+            self.start_agent(*retry, AgentIntent::NewWorktree, cx);
         }
         cx.notify();
     }
@@ -3212,7 +3256,9 @@ impl Shell {
                         }))
                     }))
                     .child(button("empty-new-agent", "New Agent").when(can_act, |b| {
-                        b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_agent(cx)))
+                        b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.new_agent(AgentIntent::Chat, cx)
+                        }))
                     })),
             )
             .children(self.recent_sessions(&worktree.project, cx))
@@ -3435,6 +3481,7 @@ impl Shell {
         self.reconcile_popup(window, cx);
         self.settle_preview(cx.has_active_drag());
         self.reconcile_panes(window, cx);
+        self.open_pending_worktree_form(cx);
         self.flush_insert(window, cx);
         self.park_hidden(cx);
         // What shows now is seen, once the overlays and panes settled.
@@ -3680,7 +3727,6 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
         tests::PANES.with(|n| n.set(n.get() + 1));
-        self.apply_flip_worktree(cx);
         self.want_recent(cx);
         self.pane_drawn = Some(self.pane_stamp(window, cx));
         self.pane_replay.rendered();
@@ -3705,6 +3751,7 @@ fn live_scope(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::{ActResult, Action, ActionId};
     use crate::sync::SyncHub;
     use chasm_client::Event;
     use chasm_protocol::{Row, ServerMsg, SubId, Topic, TopicSnapshot};
@@ -3748,9 +3795,11 @@ pub(crate) mod tests {
         };
         shell.update(cx, |shell, cx| {
             shell.model = Rc::new(SidebarModel::build(&rows));
-            let candidate = shell.sidebar_agent_target(None, cx).unwrap();
+            let candidate = shell
+                .sidebar_agent_target(None, super::AgentIntent::Chat, cx)
+                .unwrap();
             assert_eq!(candidate.project.as_ref(), Some(&target.project));
-            shell.new_agent(cx);
+            shell.new_agent(super::AgentIntent::Chat, cx);
         });
         hub.read_with(cx, |hub, _| {
             assert!(hub.acted().iter().any(|(_, action)| matches!(
@@ -3931,6 +3980,13 @@ pub(crate) mod tests {
         });
     }
 
+    pub(super) fn id<T: std::str::FromStr>(n: u8) -> T
+    where
+        T::Err: std::fmt::Debug,
+    {
+        format!("01JEB6Q8Z3M4N5P6Q7R8S9T{n:03}").parse().unwrap()
+    }
+
     /// Serve newly opened chats so the shell can send its next action.
     pub(super) fn serve_chats(cx: &mut VisualTestContext) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -3958,6 +4014,26 @@ pub(crate) mod tests {
         });
         let events = events.collect();
         hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+    }
+
+    fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
+        cx.update(|_, cx| SyncHub::global(cx).read(cx).acted().to_vec())
+    }
+
+    /// The last action sent that `kind` takes.
+    pub(super) fn last_acted(
+        cx: &mut VisualTestContext,
+        kind: impl Fn(&Action) -> bool,
+    ) -> Option<(ActionId, Action)> {
+        acted(cx).into_iter().rev().find(|(_, a)| kind(a))
+    }
+
+    pub(super) fn ack(cx: &mut VisualTestContext, action_id: ActionId, result: ActResult) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(vec![Event::Ack { action_id, result }], cx)
+        });
         cx.run_until_parked();
     }
 

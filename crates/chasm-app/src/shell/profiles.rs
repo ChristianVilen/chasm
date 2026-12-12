@@ -17,7 +17,7 @@ use crate::sidebar::traversal;
 use crate::switcher::{self, ButtonState, Switcher, SwitcherEvent};
 use crate::sync::Acked;
 use crate::titlebar;
-use crate::workspace::Selection;
+use crate::workspace::{AgentIntent, Selection};
 
 /// The profile switcher, open over the window.
 pub(super) struct OpenSwitcher {
@@ -51,8 +51,8 @@ impl Unplaced {
 
 /// What starts again once the place has a profile.
 pub(super) enum Retry {
-    Act(Box<Action>),
-    Layout(Box<LayoutAction>),
+    Act(Box<Action>, AgentIntent),
+    Layout(Box<LayoutAction>, AgentIntent),
 }
 
 /// An agent, shell or worktree of another profile, shown once the
@@ -399,9 +399,14 @@ impl Shell {
 
     /// Starts the agent of `action`, a `NewSession`, the new one shown
     /// once chasmd has it.
-    pub(super) fn start_agent(&mut self, action: Action, cx: &mut Context<Self>) {
-        self.new_agent_action = Some(action.clone());
-        self.new_agent = Some(self.act_then(action, cx, Self::agent_started));
+    pub(super) fn start_agent(
+        &mut self,
+        action: Action,
+        intent: AgentIntent,
+        cx: &mut Context<Self>,
+    ) {
+        let id = self.act_then(action.clone(), cx, Self::agent_started);
+        self.new_agent = Some((id, action, intent));
     }
 
     /// Gives the place of `unplaced` to `profile`, to start it again.
@@ -442,15 +447,20 @@ impl Shell {
         }
         self.assigned = Some(unplaced.path);
         match unplaced.retry {
-            Retry::Act(action) if self.new_agent.is_none() => self.start_agent(*action, cx),
-            Retry::Act(_) => self.hint("The profile is chosen; start the agent again.", cx),
-            Retry::Layout(action) => {
+            Retry::Act(action, intent) if self.new_agent.is_none() => {
+                self.start_agent(*action, intent, cx)
+            }
+            Retry::Act(action, AgentIntent::NewWorktree) => self.worktree_retry = Some(action),
+            Retry::Act(_, AgentIntent::Chat) => {
+                self.hint("The profile is chosen; start the agent again.", cx)
+            }
+            Retry::Layout(action, intent) => {
                 // In another profile's project now, shown once that shows.
                 let worktree = match &*action {
                     LayoutAction::Place { target, .. } => Some(target.worktree.clone()),
                     _ => None,
                 };
-                self.layout(*action, cx);
+                self.layout_with_intent(*action, intent, cx);
                 if let (Some(worktree), Some(chosen)) = (worktree, unplaced.chosen) {
                     self.jump_to(chosen, Jump::Worktree(worktree), cx);
                 }
@@ -475,6 +485,7 @@ impl Shell {
         // What waits on a place's profile was the last profile's to start.
         self.unplaced = None;
         self.assigning = None;
+        self.worktree_retry = None;
         // chasmd's switch, from elsewhere too: the last profile's
         // selections on their way aren't this one's.
         self.ops.supersede_selections();
