@@ -222,6 +222,13 @@ pub struct Table<'a> {
     pub listed: OutsideProcesses,
 }
 
+struct HoverRows<'a> {
+    rows: Vec<AnyElement>,
+    tracked: Vec<&'a Job>,
+    has_processes: bool,
+    stopped: usize,
+}
+
 impl Table<'_> {
     fn worktree(&self) -> WorktreeRef {
         WorktreeRef {
@@ -230,8 +237,17 @@ impl Table<'_> {
         }
     }
 
-    fn head(&self) -> [Div; 2] {
+    fn head(&self) -> (Div, Option<Div>) {
         let g = self.group;
+        if g.folder {
+            let title = format!("{} · {}", self.project.name, g.label);
+            return (
+                name(title, false)
+                    .text_ellipsis_middle()
+                    .text_color(style::text()),
+                None,
+            );
+        }
         let diff = sidebar::stats::describe(g, sidebar::WIDTH);
         let top = div()
             .flex()
@@ -252,17 +268,27 @@ impl Table<'_> {
             .ty(style::ty::MICRO.mono())
             .text_color(style::faint())
             .child(SharedString::from(crate::paths::tilde(&g.path)));
-        [top, path]
+        (top, Some(path))
     }
 
     /// Summarize the same owners as Processes, including their commands.
-    fn rows(&self) -> (Vec<AnyElement>, Vec<&Job>, usize) {
+    fn rows(&self) -> HoverRows<'_> {
         let s = self.snapshot;
         let here = self.worktree();
-        let (strays, jobs): (Vec<_>, Vec<_>) =
+        let (strays, mut jobs): (Vec<_>, Vec<_>) =
             super::in_worktree(s, &here).partition(|j| matches!(j.owner, JobOwner::Stray {}));
+        if self.group.folder {
+            // chasmd assigns agent jobs by directory only for Git. A folder
+            // owns its sessions' jobs, not everything running under its path.
+            jobs.extend(s.jobs.iter().filter(|j| {
+                j.worktree.is_none()
+                    && matches!(j.owner, JobOwner::Agent { session }
+                        if self.group.agents.iter().any(|a| a.id == session))
+            }));
+        }
         let mut rows = Vec::new();
-        let mut off = 0;
+        let has_processes = !jobs.is_empty() || !strays.is_empty();
+        let mut stopped = 0;
         let mut hidden = Vec::new();
         for group in tree::owners(&jobs) {
             let first = group[0];
@@ -320,14 +346,24 @@ impl Table<'_> {
             }
             let running = sidebar::has_process(a);
             if !running && a.status != (SessionStatus::New {}) {
-                off += 1;
+                stopped += 1;
+                if self.group.folder {
+                    continue;
+                }
             }
+            let status = if running {
+                "starting"
+            } else if self.group.folder {
+                "new"
+            } else {
+                "not running"
+            };
             let (glyph, color) = sidebar::agent_glyph(Some(a));
             rows.push(
                 row()
                     .child(lead(status_icon(glyph, style::icon::I12, color)))
                     .child(name(sidebar::model::agent_name(Some(a)), false).flex_1())
-                    .child(note(if running { "starting" } else { "not running" }))
+                    .child(note(status))
                     .into_any_element(),
             );
         }
@@ -372,17 +408,46 @@ impl Table<'_> {
                     .into_any_element(),
             );
         }
-        (rows, jobs, off)
+        HoverRows {
+            rows,
+            tracked: jobs,
+            has_processes,
+            stopped,
+        }
     }
 
     fn render(&self) -> Option<Div> {
-        let (rows, jobs, off) = self.rows();
-        let [top, path] = self.head();
-        if rows.is_empty() {
+        let content = self.rows();
+        let stopped = content.stopped;
+        if content.rows.is_empty() && stopped == 0 {
             return None;
         }
+        let (top, path) = self.head();
+        let card = div()
+            .flex()
+            .flex_col()
+            .gap(style::r(8.))
+            .child(top)
+            .children(path);
+        let off = (stopped > 0).then(|| {
+            if self.group.folder {
+                let noun = if stopped == 1 { "session" } else { "sessions" };
+                return note(format!("{stopped} stopped {noun} · Send a message to resume."))
+                    .text_color(style::muted());
+            }
+            note(if stopped == 1 {
+                "One agent is not running; it starts again when you send it a message.".to_owned()
+            } else {
+                format!(
+                    "{stopped} agents are not running; each starts again when you send it a message."
+                )
+            })
+        });
+        if self.group.folder && !content.has_processes {
+            return Some(card.children(content.rows).children(off));
+        }
         let body = {
-            let (share, footprint) = tree::usage(&jobs);
+            let (share, footprint) = tree::usage(&content.tracked);
             let th = |text: &'static str, width: f32| {
                 div()
                     .flex_none()
@@ -407,7 +472,7 @@ impl Table<'_> {
                         .child(th("CPU", 40.))
                         .child(th("MEMORY", 54.)),
                 )
-                .children(rows)
+                .children(content.rows)
                 .child(
                     row()
                         .mt(style::r(4.))
@@ -420,25 +485,7 @@ impl Table<'_> {
                         .child(cell(super::memory_text(Some(footprint)), 54., None)),
                 )
         };
-        let off = (off > 0).then(|| {
-            note(if off == 1 {
-                "One agent is not running; it starts again when you send it a message.".to_owned()
-            } else {
-                format!(
-                    "{off} agents are not running; each starts again when you send it a message."
-                )
-            })
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(style::r(8.))
-                .child(top)
-                .child(path)
-                .child(body)
-                .children(off),
-        )
+        Some(card.child(body).children(off))
     }
 }
 
@@ -522,7 +569,7 @@ fn outside_count(n: usize) -> String {
     }
 }
 
-/// A worktree's hover card: its table, if anything runs there.
+/// The sidebar hover card for a worktree or folder with sessions or jobs.
 pub fn card(table: &Table) -> Option<Div> {
     table.render().map(|d| frame(CARD_WIDTH).child(d))
 }
@@ -797,4 +844,125 @@ pub fn idle_line(
         )
         .when(can_act, |b| b.on_click(on_stop)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::tests::{job, snapshot};
+    use crate::sidebar::model::{
+        ended_status,
+        tests::{project, session, worktree},
+    };
+    use chasm_protocol::{ProjectKind, Row};
+
+    fn model(kind: ProjectKind, statuses: &[SessionStatus]) -> SidebarModel {
+        let mut p = project("p", "Notes", "/notes");
+        let Row::Project(ref mut project) = p else {
+            unreachable!()
+        };
+        project.kind = kind;
+        let mut rows = vec![p, worktree("p", "/notes", None, true)];
+        rows.extend(
+            statuses
+                .iter()
+                .enumerate()
+                .map(|(i, s)| session(i as u8, "/notes", Some("p"), s.clone())),
+        );
+        SidebarModel::build_placed(&rows)
+    }
+
+    fn table<'a>(model: &'a SidebarModel, snapshot: &'a JobsSnapshot) -> Table<'a> {
+        let project = &model.projects[0];
+        Table {
+            model,
+            snapshot,
+            project,
+            group: &project.worktrees[0],
+            listed: OutsideProcesses::None,
+        }
+    }
+
+    #[test]
+    fn only_folders_collapse_stopped_sessions_and_omit_the_second_path() {
+        let s = snapshot(vec![], None);
+        for kind in [ProjectKind::Home, ProjectKind::Folder, ProjectKind::Git] {
+            let m = model(kind, &[ended_status(), ended_status()]);
+            let t = table(&m, &s);
+            let r = t.rows();
+            assert!(!r.has_processes);
+            assert_eq!(r.stopped, 2);
+            assert_eq!(r.rows.len(), if kind.is_folder() { 0 } else { 2 });
+            assert_eq!(t.head().1.is_none(), kind.is_folder());
+            assert!(card(&t).is_some());
+        }
+    }
+
+    #[test]
+    fn new_and_restarting_sessions_are_not_stopped() {
+        let mut restarting = ended_status();
+        let SessionStatus::Ended {
+            ref mut starting, ..
+        } = restarting
+        else {
+            unreachable!()
+        };
+        *starting = true;
+        let m = model(
+            ProjectKind::Home,
+            &[SessionStatus::New {}, restarting, ended_status()],
+        );
+        let s = snapshot(vec![], None);
+        let t = table(&m, &s);
+        let r = t.rows();
+        assert_eq!(r.stopped, 1);
+        assert_eq!(r.rows.len(), 2);
+    }
+
+    #[test]
+    fn home_matches_unassigned_jobs_only_by_its_own_sessions() {
+        let m = model(ProjectKind::Home, &[SessionStatus::Idle {}, ended_status()]);
+        let owner = |n| JobOwner::Agent {
+            session: sidebar::model::tests::id(n),
+        };
+        let s = snapshot(
+            vec![
+                job(owner(0), JobRole::Runtime {}, 1, 100),
+                job(owner(0), JobRole::Command {}, 2, 50),
+                job(owner(9), JobRole::Runtime {}, 3, 400),
+                job(JobOwner::Stray {}, JobRole::Stray {}, 4, 800),
+            ],
+            None,
+        );
+        let t = table(&m, &s);
+        let r = t.rows();
+        assert!(r.has_processes);
+        assert_eq!(r.stopped, 1);
+        assert_eq!(r.rows.len(), 2);
+        assert_eq!(tree::usage(&r.tracked).1, 150);
+    }
+
+    #[test]
+    fn outside_jobs_keep_the_table_but_only_tracked_jobs_count() {
+        let m = model(ProjectKind::Folder, &[ended_status()]);
+        let mut s = snapshot(vec![], None);
+        let here = table(&m, &s).worktree();
+        let mut outside = job(JobOwner::Stray {}, JobRole::Stray {}, 1, 200);
+        outside.worktree = Some(here.clone());
+        s.jobs.push(outside);
+        let t = table(&m, &s);
+        let r = t.rows();
+        assert!(r.has_processes);
+        assert!(r.tracked.is_empty());
+        assert_eq!(r.rows.len(), 1);
+        let session = t.group.agents[0].id;
+        let mut runtime = job(JobOwner::Agent { session }, JobRole::Runtime {}, 2, 100);
+        runtime.worktree = Some(here);
+        s.jobs.push(runtime);
+        let t = table(&m, &s);
+        let r = t.rows();
+        assert_eq!(r.stopped, 0);
+        assert_eq!(r.rows.len(), 2);
+        assert_eq!(tree::usage(&r.tracked).1, 100);
+    }
 }
