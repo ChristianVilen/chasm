@@ -4,6 +4,7 @@
 //! the shell's inputs when they change; the bar draws only when it does.
 
 use chasm_client::ConnState;
+use chasm_config::UsageMeters;
 use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
@@ -29,6 +30,8 @@ pub struct BarState {
     pub live: Option<usize>,
     pub pr: Option<PullRequest>,
     pub meters: Vec<Meter>,
+    /// How the meters are drawn.
+    pub usage_meters: UsageMeters,
     /// Why agents start without Chasm's Claude plugin.
     pub plugin_problem: Option<String>,
     /// What Chasm's processes use, once sampled.
@@ -128,28 +131,6 @@ pub struct Level {
     pub tone: Pace,
 }
 
-/// How a meter draws its levels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Bars {
-    /// Level bars one over another, and the fullest window's figure once
-    /// it is off its pace.
-    Stacked,
-    /// Upright bars side by side that fill from the bottom, without a
-    /// figure.
-    Columns,
-}
-
-impl Bars {
-    /// What `CHASM_USAGE_METERS` asks for: `stacked`, else columns.
-    fn mode() -> Self {
-        static MODE: std::sync::OnceLock<Bars> = std::sync::OnceLock::new();
-        *MODE.get_or_init(|| match std::env::var("CHASM_USAGE_METERS").as_deref() {
-            Ok("stacked") => Self::Stacked,
-            _ => Self::Columns,
-        })
-    }
-}
-
 /// How a window's use compares with the time gone of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pace {
@@ -207,6 +188,8 @@ pub struct Inputs<'a> {
     pub plugin_problem: Option<&'a str>,
     pub resources: Option<crate::resources::StatusItem>,
     pub processes_open: bool,
+    /// `ui.usage_meters`.
+    pub usage_meters: UsageMeters,
     pub now_ms: i64,
 }
 
@@ -222,6 +205,7 @@ pub fn derive(i: &Inputs) -> BarState {
         live: i.model.map(|m| m.agents().count()),
         pr,
         meters: meters(i.usage, i.now_ms),
+        usage_meters: i.usage_meters,
         plugin_problem: i.plugin_problem.map(str::to_owned),
         resources: i.resources.clone(),
         processes_open: i.processes_open,
@@ -390,7 +374,7 @@ impl Render for StatusBar {
             );
         }
         if !s.meters.is_empty() {
-            let bars = Bars::mode();
+            let bars = s.usage_meters;
             bar = bar.child(div().flex_1()).child(
                 div()
                     .flex_none()
@@ -465,7 +449,7 @@ fn sep() -> Div {
 
 /// A provider's mark and a bar for each span it reports, the shorter
 /// first: so a provider with one window has one bar.
-fn meter_view(m: &Meter, bars: Bars) -> impl IntoElement {
+fn meter_view(m: &Meter, bars: UsageMeters) -> impl IntoElement {
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
     div()
@@ -490,7 +474,7 @@ fn meter_view(m: &Meter, bars: Bars) -> impl IntoElement {
             0.8,
         ))
         .child(match bars {
-            Bars::Stacked => div()
+            UsageMeters::Stacked => div()
                 .w(style::r(34.))
                 .flex()
                 .flex_col()
@@ -513,47 +497,52 @@ fn meter_view(m: &Meter, bars: Bars) -> impl IntoElement {
                                 .bg(l.tone.fill()),
                         )
                 })),
-            Bars::Columns => div()
-                .flex()
-                .gap(style::space::S2)
-                .children(m.levels.iter().map(|l| {
-                    div()
-                        .relative()
-                        .w(style::r(4.))
-                        .h(style::r(13.))
-                        .rounded(style::radius::R1_5)
-                        .bg(style::wash())
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .bottom_0()
-                                .left_0()
-                                .right_0()
-                                .h(relative(share(l)))
-                                .min_h(px(1.))
-                                .rounded(style::radius::R1_5)
-                                .bg(l.tone.fill()),
-                        )
-                })),
-        })
-        // The figure takes its window's colour, which its bar has too.
-        .when(bars == Bars::Stacked && m.tone != Pace::Within, |d| {
-            d.child(
+            UsageMeters::Columns => {
                 div()
                     .flex()
-                    .items_baseline()
-                    .text_color(m.tone.color())
-                    .child(m.used_pct.to_string())
-                    .child(
+                    .gap(style::space::S2)
+                    .children(m.levels.iter().map(|l| {
                         div()
-                            // A unit, smaller than its figure.
-                            .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
-                            .opacity(0.7)
-                            .child("%"),
-                    ),
-            )
+                            .relative()
+                            .w(style::r(4.))
+                            .h(style::r(13.))
+                            .rounded(style::radius::R1_5)
+                            .bg(style::wash())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(relative(share(l)))
+                                    .min_h(px(1.))
+                                    .rounded(style::radius::R1_5)
+                                    .bg(l.tone.fill()),
+                            )
+                    }))
+            }
         })
+        // The figure takes its window's colour, which its bar has too.
+        .when(
+            bars == UsageMeters::Stacked && m.tone != Pace::Within,
+            |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .text_color(m.tone.color())
+                        .child(m.used_pct.to_string())
+                        .child(
+                            div()
+                                // A unit, smaller than its figure.
+                                .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
+                                .opacity(0.7)
+                                .child("%"),
+                        ),
+                )
+            },
+        )
 }
 
 /// The share of its bar that `level` fills.
@@ -849,6 +838,7 @@ pub(crate) mod tests {
                 plugin_problem: None,
                 resources: None,
                 processes_open: false,
+                usage_meters: Default::default(),
                 now_ms: 0,
             })
         };
@@ -903,6 +893,7 @@ pub(crate) mod tests {
                 plugin_problem: None,
                 resources: None,
                 processes_open: false,
+                usage_meters: Default::default(),
                 now_ms: 0,
             })
         };

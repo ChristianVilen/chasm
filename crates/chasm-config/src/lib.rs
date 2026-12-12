@@ -288,6 +288,35 @@ pub struct Ui {
     /// size from this unless a terminal has focus, and ⌘0 goes back to
     /// it. Default 14.
     pub text_size: u8,
+    /// `ui.usage_meters`: how the status bar draws each provider's plan
+    /// usage. Default columns.
+    pub usage_meters: UsageMeters,
+}
+
+/// The values of `ui.usage_meters`. Either way a provider has one bar for
+/// each window it reports, the five-hour one before the weekly one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UsageMeters {
+    /// `columns`: upright bars side by side that fill from the bottom,
+    /// without a figure.
+    #[default]
+    Columns,
+    /// `stacked`: thin bars one over another, and the fullest window's
+    /// percentage once that window is ahead of its pace or nearly spent.
+    Stacked,
+}
+
+impl UsageMeters {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Stacked => "stacked",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `sidebar`: what the app's sidebar lists.
@@ -554,6 +583,7 @@ impl Default for Config {
             },
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
+                usage_meters: UsageMeters::default(),
             },
             sidebar: Sidebar::default(),
             agents: Agents::default(),
@@ -1020,6 +1050,20 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.text_size.to_string()),
+        default: "",
+    },
+    Key {
+        path: "ui.usage_meters",
+        set: |c, n, _| {
+            let text = scalar(n, "columns or stacked")?;
+            c.ui.usage_meters = match text.trim() {
+                "columns" => UsageMeters::Columns,
+                "stacked" => UsageMeters::Stacked,
+                _ => return Err(format!("expected columns or stacked, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.ui.usage_meters.as_str().to_owned()),
         default: "",
     },
     Key {

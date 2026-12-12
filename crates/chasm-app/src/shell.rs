@@ -413,6 +413,8 @@ pub struct Shell {
     /// The text size: `ui.text_size` from chasmd's config, and the offset
     /// ⌘= and ⌘- keep in the display state, the same for every profile.
     text_size: TextSize,
+    /// `ui.usage_meters` from chasmd's config.
+    usage_meters: chasm_config::UsageMeters,
     /// The terminals' size: `terminal.font_size`, and the offset ⌘= and ⌘-
     /// keep in the display state when a terminal has focus.
     terminal_size: TerminalSize,
@@ -720,6 +722,7 @@ impl Shell {
             pending_insert: None,
             folds: Folds::default(),
             text_size: TextSize::default(),
+            usage_meters: Default::default(),
             terminal_size: TerminalSize::default(),
             visits: Visits::default(),
             visiting: None,
@@ -930,6 +933,7 @@ impl Shell {
                 .as_deref()
                 .map(|s| crate::resources::Latest::memory(cx).status(s.host.pressure)),
             processes_open: self.processes.is_some(),
+            usage_meters: self.usage_meters,
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
@@ -1131,6 +1135,9 @@ impl Shell {
                 .unwrap_or_default(),
         );
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
+        self.usage_meters = (view.config.as_ref())
+            .map(|c| c.usage_meters)
+            .unwrap_or_default();
         let outside_processes = (view.config.as_ref())
             .map(|c| c.outside_processes)
             .unwrap_or_default();

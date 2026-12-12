@@ -133,6 +133,9 @@ pub struct AppConfig {
     /// terminal's grid.
     #[serde(default, skip_serializing_if = "chasm_config::PaddingColor::is_default")]
     pub padding_color: chasm_config::PaddingColor,
+    /// `ui.usage_meters`, how the status bar draws plan usage.
+    #[serde(default, skip_serializing_if = "chasm_config::UsageMeters::is_default")]
+    pub usage_meters: chasm_config::UsageMeters,
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_config::TerminalFont,
