@@ -158,6 +158,9 @@ pub struct ChatView {
     reply_hovered: Option<chasm_model::ItemId>,
     /// Tool outputs read in full where their previews were cut short.
     outputs: output::Outputs,
+    /// Running calls that have printed something. The timer is gone once
+    /// the collapsed card may show its tail.
+    live_tails: HashMap<ItemId, Option<gpui::Task<()>>>,
     /// The last copy a tool card's button made, while it says how it went.
     copy: Option<(output::CopyOf, output::Copying)>,
     copy_timer: Option<gpui::Task<()>>,
@@ -480,6 +483,7 @@ impl ChatView {
             forking: None,
             reply_hovered: None,
             outputs: output::Outputs::default(),
+            live_tails: HashMap::new(),
             copy: None,
             copy_timer: None,
             pick_timer: None,
@@ -893,6 +897,7 @@ impl ChatView {
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rows = self.project_holding(cx);
         self.sync_async_questions(&mut rows, cx);
+        self.sync_live_tails(cx);
 
         // A reader at the main scope's "earlier messages" row keeps the
         // content below it where it is once the page arrives above it.

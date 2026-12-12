@@ -226,6 +226,9 @@ pub struct ChatModel {
     seams: HashMap<ScopeId, (TimelinePos, BTreeSet<TimelinePos>)>,
     /// The turn running, whose files aren't listed yet.
     running: Option<TurnId>,
+    /// Calls with live output in the projected scopes, including those
+    /// tucked into a run while another call has its live row.
+    pub(super) streaming_calls: HashMap<ItemId, ScopeId>,
     /// The files opened in a files row, by turn and path.
     open_files: HashSet<(TurnId, String)>,
     /// The skills a prompt can start, as typed (`/grill`).
@@ -292,6 +295,7 @@ impl ChatModel {
     ) -> Vec<Row> {
         let mut out = Vec::new();
         let mut shown = HashSet::new();
+        self.streaming_calls.clear();
         self.scope(&ScopeId::Main {}, 0, &views, &mut shown, &mut out);
         self.reveal = None;
         let main = views(&ScopeId::Main {});
@@ -467,6 +471,16 @@ impl ChatModel {
         }
         let mut items = view.rows.values().enumerate().peekable();
         while let Some((at, item)) = items.next() {
+            if let ItemBody::ToolCall {
+                live_tail: Some(_),
+                result: None,
+                ..
+            } = item.item.body
+                && item.item.status != ItemStatus::Interrupted
+            {
+                self.streaming_calls
+                    .insert(item.item.id.clone(), scope.clone());
+            }
             if main && item.item.turn != turn.0 {
                 self.flush_run(scope, depth, &mut run, false, views, shown, out);
                 match turn.0 {

@@ -16,6 +16,7 @@ use gpui::{
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::ChatView;
 use super::diff::Edit;
@@ -31,6 +32,9 @@ use chasm_ui::selectable::Select;
 
 /// The tallest a tool's well grows before it scrolls (`.tool pre`).
 const WELL_MAX: f32 = 280.;
+
+/// Avoid flashing a well for output that arrives just before completion.
+const LIVE_TAIL_DELAY: Duration = Duration::from_millis(300);
 
 /// The most of a subagent's task its card shows, in bytes.
 const PROMPT_SHOWN: usize = 320;
@@ -2209,6 +2213,53 @@ impl ChatView {
         Some(Hover::appearing(row, &shown))
     }
 
+    /// Time from the first printable output, even if the card is open or
+    /// offscreen. Dropping a finished call's entry cancels its timer.
+    pub(super) fn sync_live_tails(&mut self, cx: &Context<Self>) {
+        self.live_tails
+            .retain(|id, _| self.model.streaming_calls.contains_key(id));
+        for (id, scope) in &self.model.streaming_calls {
+            if self.live_tails.contains_key(id) {
+                continue;
+            }
+            let Some(row) = self.view(self.hub.read(cx), scope).and_then(|v| v.get(id)) else {
+                continue;
+            };
+            if let ItemBody::ToolCall {
+                live_tail: Some(tail),
+                ..
+            } = &row.item.body
+                && !markup::terminal::plain_output(tail).trim().is_empty()
+            {
+                let wait = cx.background_executor().timer(LIVE_TAIL_DELAY);
+                let call = id.clone();
+                let task = cx.spawn(async move |this, cx| {
+                    wait.await;
+                    this.update(cx, |this, cx| this.reveal_live_tail(call, cx))
+                        .ok();
+                });
+                self.live_tails.insert(id.clone(), Some(task));
+            }
+        }
+    }
+
+    fn reveal_live_tail(&mut self, call: chasm_model::ItemId, cx: &mut Context<Self>) {
+        let Some(timer) = self.live_tails.get_mut(&call) else {
+            return;
+        };
+        *timer = None;
+        // The item revision hasn't changed. Find the card anew: a live
+        // row keeps its key as its first member changes.
+        if let Some(ix) = self.rows.iter().position(|row| match &row.key {
+            RowKey::Live(..) => row.members.first() == Some(&call),
+            RowKey::Item(_, id) => *id == call,
+            _ => false,
+        }) {
+            self.list.remeasure_items(ix..ix + 1);
+            cx.notify();
+        }
+    }
+
     /// A tool call's card; open, its header's argument and its wells are
     /// paragraphs of row `ix`'s selection.
     fn tool(
@@ -2402,6 +2453,7 @@ impl ChatView {
             let live = live_tail.as_deref().filter(|_| state == ToolState::Running);
             card = card.children(self.tool_details(key, name, &edit, state, pending, live, ix, cx));
         } else if state == ToolState::Running
+            && matches!(self.live_tails.get(&item.id), Some(None))
             && let Some(tail) = live_tail.as_deref().map(|t| last_printed(t, 2))
             && !tail.is_empty()
         {
@@ -2861,6 +2913,7 @@ fn last_printed(output: &str, n: usize) -> Vec<String> {
 fn live_tail_well(lines: Vec<String>) -> Div {
     let line = style::ty::CAPTION.code().line;
     div()
+        .debug_selector(|| "live-tail".to_owned())
         .flex()
         .flex_col()
         .h(gpui::Rems(line.0 * 2. + style::r(9.).0))

@@ -1,13 +1,13 @@
 //! Rows that change or arrive leave the row at the top of the viewport
 //! where it was, unless the reader is at the bottom.
 
-use chasm_model::{ItemId, ItemStatus, ScopeId};
+use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use chasm_protocol::TimelineRow;
 use gpui::{Entity, ListOffset, Pixels, TestAppContext, VisualTestContext, px};
 
 use super::find::tests::{frames, prompt, serve};
 use super::model::RowKey;
-use super::tests::{live, mount_split, reply, serve_live, session};
+use super::tests::{live, mount_split, reply, running_live, serve_live, session};
 use super::{ChatView, timeline};
 use crate::sync::SyncHub;
 
@@ -120,4 +120,114 @@ fn rows_added_below_move_only_a_reader_at_the_bottom(cx: &mut TestAppContext) {
         assert!(c.list.is_following_tail());
         assert_eq!(c.rows_in_view().unwrap().1, c.rows.len() - 1);
     });
+}
+
+fn mount_running(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
+    let (chats, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, running_live())], 0);
+    (chats[0].clone(), cx)
+}
+
+fn bash(pos: u64, rev: u64, tail: Option<&str>) -> TimelineRow {
+    let mut row = reply(pos, "", ItemStatus::Complete);
+    row.rev.n = rev;
+    row.item.turn = Some(chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 1,
+    });
+    row.item.body = ItemBody::ToolCall {
+        tool: chasm_model::ToolKind::Bash,
+        name: "Bash".into(),
+        input: serde_json::json!({"command": "ls"}),
+        result: None,
+        live_tail: tail.map(str::to_owned),
+        ended_ms: None,
+    };
+    row
+}
+
+fn advance(cx: &mut VisualTestContext, ms: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(ms));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn live_tail_does_not_flash_when_output_arrives_just_before_completion(cx: &mut TestAppContext) {
+    let (chat, cx) = mount_running(cx);
+    serve(cx, vec![bash(0, 1, None)], None);
+    advance(cx, 871);
+    let bounds = cx.debug_bounds("tool-head").unwrap();
+    let text = "one\ntwo\nthree\n";
+    upsert(cx, vec![bash(0, 2, Some(text))], 1, 1);
+    advance(cx, 19);
+    assert_eq!(cx.debug_bounds("tool-head").unwrap(), bounds);
+    assert!(cx.debug_bounds("live-tail").is_none());
+
+    let mut done = bash(0, 3, None);
+    if let ItemBody::ToolCall { result, .. } = &mut done.item.body {
+        *result = Some(chasm_model::ToolResult {
+            outcome: chasm_model::ToolOutcome::Success,
+            preview: text.into(),
+            full: None,
+            patch: Vec::new(),
+            exit_code: Some(0),
+        });
+    }
+    upsert(cx, vec![done], 1, 2);
+    assert!(chat.read_with(cx, |chat, _| chat.live_tails.is_empty()));
+    advance(cx, 300);
+    assert_eq!(cx.debug_bounds("tool-head").unwrap(), bounds);
+    assert!(cx.debug_bounds("live-tail").is_none());
+}
+
+#[gpui::test]
+fn live_tail_remeasures_a_quiet_card_after_its_first_printed_line(cx: &mut TestAppContext) {
+    let (_chat, cx) = mount_running(cx);
+    serve(cx, vec![bash(0, 1, Some("\x1b[0m\n"))], None);
+    advance(cx, 500);
+    let bounds = cx.debug_bounds("tool-head").unwrap();
+    upsert(cx, vec![bash(0, 2, Some("one\n"))], 1, 1);
+    advance(cx, 299);
+    assert_eq!(cx.debug_bounds("tool-head").unwrap(), bounds);
+    assert!(cx.debug_bounds("live-tail").is_none());
+    advance(cx, 1);
+    let well = cx.debug_bounds("live-tail").unwrap();
+    assert_eq!(
+        cx.debug_bounds("tool-head").unwrap().top(),
+        bounds.top() - well.size.height
+    );
+}
+
+#[gpui::test]
+fn live_tail_updates_keep_the_deadline_and_opening_is_immediate(cx: &mut TestAppContext) {
+    let (chat, cx) = mount_running(cx);
+    let call = bash(0, 1, Some("one\n"));
+    let key = RowKey::Item(ScopeId::Main {}, call.item.id.clone());
+    serve(cx, vec![call], None);
+    advance(cx, 100);
+    chat.update(cx, |chat, cx| chat.toggle(key.clone(), cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("tool-output").is_some());
+    chat.update(cx, |chat, cx| chat.toggle(key, cx));
+    upsert(cx, vec![bash(0, 2, Some("one\ntwo\n"))], 1, 1);
+    advance(cx, 199);
+    assert!(cx.debug_bounds("live-tail").is_none());
+    advance(cx, 1);
+    let bounds = cx.debug_bounds("live-tail").unwrap();
+    upsert(cx, vec![bash(0, 3, Some("one\ntwo\nthree\n"))], 1, 2);
+    assert_eq!(cx.debug_bounds("live-tail"), Some(bounds));
+}
+
+#[gpui::test]
+fn live_tail_deadlines_follow_calls_even_when_the_live_row_is_reused(cx: &mut TestAppContext) {
+    let (_chat, cx) = mount_running(cx);
+    let first = bash(0, 1, Some("first\n"));
+    serve(cx, vec![first], None);
+    advance(cx, 200);
+    upsert(cx, vec![bash(1, 1, Some("second\n"))], 2, 1);
+    advance(cx, 100);
+    assert!(cx.debug_bounds("live-tail").is_none());
+    advance(cx, 200);
+    assert!(cx.debug_bounds("live-tail").is_some());
 }
