@@ -9,6 +9,7 @@
 //! gives the terminal back the keyboard, the view staying where it is.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use chasm_client::terminal::{FindMatch, FindQuery, Found, MAX_FIND_QUERY, SendError, Viewer};
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
@@ -157,6 +158,9 @@ enum Settle {
 /// Query IDs, unique across every bar, so an answer to a closed bar's
 /// query is never taken for a later one.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+const EDIT_DELAY: Duration = Duration::from_millis(75);
+/// Limit key repeat while waiting for a disconnected viewer.
+const MAX_PENDING_STEPS: usize = 1024;
 
 /// The bar's queries and the answer it is at.
 #[derive(Debug, Default)]
@@ -180,6 +184,7 @@ pub(crate) struct FindBar {
     regex: bool,
     case_sensitive: bool,
     search: Search,
+    delayed: Option<gpui::Task<()>>,
     _edits: Subscription,
 }
 
@@ -244,7 +249,11 @@ impl Search {
             return Settle::Show(hits, shown);
         }
         match &self.hits {
-            Some(hits) if now_gen.is_some() && Some(hits.history_gen) != now_gen => {
+            Some(hits)
+                if self.error.is_none()
+                    && now_gen.is_some()
+                    && Some(hits.history_gen) != now_gen =>
+            {
                 Settle::Ask(Goal::Keep { from: self.from() }, Vec::new())
             }
             _ => Settle::Wait,
@@ -283,6 +292,7 @@ impl FindBar {
             regex: false,
             case_sensitive: false,
             search: Search::default(),
+            delayed: None,
             _edits: edits,
         }
     }
@@ -297,7 +307,7 @@ impl FindBar {
         viewer: &Viewer,
         cx: &App,
     ) -> Option<Hits> {
-        let query = self.editor.read(cx).text().to_owned();
+        let query = self.editor.read(cx).text();
         self.error = None;
         self.pending = None;
         if query.is_empty() || query.len() > MAX_FIND_QUERY {
@@ -311,7 +321,7 @@ impl FindBar {
         self.asked = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let query = FindQuery {
             id: self.asked,
-            query,
+            query: query.to_owned(),
             regex: self.regex,
             case_sensitive: self.case_sensitive,
         };
@@ -365,16 +375,44 @@ impl TerminalPane {
     }
 
     fn close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_find();
         self.find = None;
         self.view.update(cx, |view, cx| view.set_hits(None, cx));
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
-    /// The query changed: asks for its matches from the view's bottom.
+    /// An empty query supersedes a sent request even if no edit follows.
+    fn cancel_find(&self) {
+        if self.find.as_ref().is_some_and(|bar| bar.pending.is_some()) {
+            let _ = self.viewer.find(FindQuery {
+                id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+                ..FindQuery::default()
+            });
+        }
+    }
+
     fn find_edited(&mut self, cx: &mut Context<Self>) {
+        self.cancel_find();
+        let Some(bar) = &mut self.find else { return };
+        bar.search = Search::default();
+        bar.delayed = None;
+        let len = bar.editor.read(cx).text().len();
+        if len == 0 || len > MAX_FIND_QUERY {
+            return self.start_find(Vec::new(), cx);
+        }
+        self.view.update(cx, |view, cx| view.set_hits(None, cx));
+        bar.delayed = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(EDIT_DELAY).await;
+            this.update(cx, |pane, cx| pane.start_find(Vec::new(), cx))
+                .ok();
+        }));
+        cx.notify();
+    }
+
+    fn start_find(&mut self, then: Vec<bool>, cx: &mut Context<Self>) {
         let bottom = self.view.read(cx).bottom_line();
-        self.ask_find(Goal::Start { bottom }, Vec::new(), cx);
+        self.ask_find(Goal::Start { bottom }, then, cx);
     }
 
     fn ask_find(&mut self, goal: Goal, then: Vec<bool>, cx: &mut Context<Self>) {
@@ -382,6 +420,7 @@ impl TerminalPane {
         let Some(bar) = &mut self.find else {
             return;
         };
+        bar.delayed = None;
         let hits = bar.ask(goal, then, seen, &self.viewer, cx);
         self.view.update(cx, |view, cx| view.set_hits(hits, cx));
         cx.notify();
@@ -392,13 +431,18 @@ impl TerminalPane {
         let Some(bar) = &mut self.find else {
             return;
         };
+        if bar.delayed.is_some() {
+            return self.start_find(vec![older], cx);
+        }
         // Steps while an answer is on its way go from where it lands.
         if let Some(pending) = &mut bar.pending {
-            pending.then.push(older);
+            if pending.then.len() < MAX_PENDING_STEPS {
+                pending.then.push(older);
+            }
             return;
         }
         let from = bar.from();
-        let current = bar.answered_at.is_some() && bar.answered_at == now;
+        let current = bar.error.is_none() && bar.answered_at.is_some() && bar.answered_at == now;
         match &mut bar.hits {
             Some(hits) if current => {
                 let (active, _) = pick(&hits.matches, Goal::Step { older, from });
@@ -646,6 +690,59 @@ fn query_style() -> EditorStyle {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn edits_coalesce_and_navigation_flushes_once(cx: &mut gpui::TestAppContext) {
+        use chasm_core::channel::{Channel, ChannelPaths};
+        cx.update(chasm_ui::theme::init);
+        let paths = ChannelPaths::new(
+            Channel::parse("test-find").unwrap(),
+            std::path::Path::new("/nonexistent"),
+            u32::MAX,
+        );
+        let (pane, cx) = cx.add_window_view(|window, cx| {
+            let mut pane = TerminalPane::open(
+                paths,
+                format!("{:026}", 1).parse().unwrap(),
+                chasm_model::RunSeq(1),
+                window,
+                cx,
+            );
+            pane.find = Some(FindBar::new(cx));
+            pane
+        });
+        let editor = pane.read_with(cx, |pane, _| pane.find.as_ref().unwrap().editor.clone());
+        let asked = |cx: &mut gpui::VisualTestContext| {
+            pane.read_with(cx, |pane, _| pane.find.as_ref().unwrap().asked)
+        };
+        for text in ["n", "ne", "nee"] {
+            editor.update(cx, |editor, cx| editor.set_text(text, cx));
+            cx.run_until_parked();
+            cx.executor().advance_clock(EDIT_DELAY / 2);
+            assert_eq!(asked(cx), 0);
+        }
+        cx.executor().advance_clock(EDIT_DELAY);
+        cx.run_until_parked();
+        let first = asked(cx);
+        assert_ne!(first, 0);
+        editor.update(cx, |editor, cx| editor.set_text("needle", cx));
+        pane.update(cx, |pane, cx| {
+            assert!(pane.find.as_ref().unwrap().pending.is_none());
+            pane.step(true, cx);
+            let bar = pane.find.as_ref().unwrap();
+            assert_eq!(bar.pending.as_ref().unwrap().then, [true]);
+        });
+        let flushed = asked(cx);
+        assert!(flushed > first);
+        cx.executor().advance_clock(EDIT_DELAY * 2);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), flushed);
+        editor.update(cx, |editor, cx| editor.set_text("x", cx));
+        editor.update(cx, |editor, cx| editor.set_text("", cx));
+        cx.executor().advance_clock(EDIT_DELAY * 2);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), 0);
+    }
+
     fn m(line: u64, col: u16) -> FindMatch {
         FindMatch {
             start_line: line,
@@ -803,5 +900,6 @@ mod tests {
         });
         assert!(matches!(search.settle(error, seen(1, 1)), Settle::Show(..)));
         assert_eq!(search.error.as_deref(), Some("bad"));
+        assert_eq!(search.settle(None, seen(2, 1)), Settle::Wait);
     }
 }

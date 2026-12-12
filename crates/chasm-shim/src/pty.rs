@@ -10,6 +10,7 @@
 //!
 //! - main: startup, then waits for the child and shuts down;
 //! - reader: feeds PTY output to the terminal and fans out its effects;
+//! - search: scans one query at a time for all viewers;
 //! - writer: the only writer to the PTY, for query replies and input,
 //!   from a [`WriteQueue`] bounded in bytes;
 //! - acceptor, plus a reader and a writer per connection.
@@ -70,6 +71,7 @@ use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
 use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
+use chasm_shim_protocol::FindQuery;
 
 /// Shortest time between two frames to one client.
 const FRAME_INTERVAL: Duration = Duration::from_millis(4);
@@ -143,26 +145,13 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let child_pid = info.pid;
 
     let core = Core::with_history(cols, rows, history);
-    let mode = AtomicU32::new(core.mode().bits());
-    let shim = Arc::new(Shim {
-        dir: dir.to_owned(),
-        intent: startup.intent,
-        info,
-        master,
-        term: Mutex::new(Terminal {
-            core,
-            snapshot: None,
-        }),
-        state: Mutex::new(State::default()),
-        changed: Condvar::new(),
-        writes: WriteQueue::new(WRITE_BUDGET, REPLY_RESERVE),
-        dropping_replies: AtomicBool::new(false),
-        next_gen: AtomicU64::new(0),
-        stop_reading: AtomicBool::new(false),
-        mode,
-    });
+    let shim = Arc::new(Shim::new(dir, startup.intent, info, master, core));
 
     let (read_done_tx, read_done) = mpsc::channel();
+    thread::spawn({
+        let shim = shim.clone();
+        move || while shim.search_next(|batch| shim.read_search(batch)) {}
+    });
     thread::spawn({
         let shim = shim.clone();
         move || {
@@ -436,6 +425,7 @@ struct Shim {
     master: OwnedFd,
     term: Mutex<Terminal>,
     state: Mutex<State>,
+    search_ready: Condvar,
     /// Signaled on every change to `state` a connection writer or `finish`
     /// may wait on.
     changed: Condvar,
@@ -456,10 +446,19 @@ struct Terminal {
     snapshot: Option<Arc<Snapshot>>,
 }
 
+struct SearchRequest {
+    viewer: u64,
+    query: FindQuery,
+    ready: Instant,
+}
+
 #[derive(Default)]
 struct State {
     roles: Roles,
     conns: HashMap<u64, Conn>,
+    /// One waiting query per viewer, in order of first submission.
+    searches: VecDeque<SearchRequest>,
+    searching: Option<(u64, Arc<AtomicBool>)>,
     /// The viewer that owns size and theme, and whether by focus.
     owner: Option<Owner>,
     /// The terminal's revision as of the last change published to writers.
@@ -631,17 +630,104 @@ fn latest_only(event: &Event) -> Option<u8> {
         Event::Effect(Effect::Bell) => Some(5),
         Event::Effect(Effect::Clipboard(_)) => Some(6),
         Event::Ownership { .. } => Some(7),
+        Event::Found(_) => Some(9),
         _ => None,
     }
 }
 
 impl Shim {
+    fn new(dir: &Path, intent: Intent, info: ChildInfo, master: OwnedFd, core: Core) -> Self {
+        let mode = AtomicU32::new(core.mode().bits());
+        Self {
+            dir: dir.to_owned(),
+            intent,
+            info,
+            master,
+            term: Mutex::new(Terminal {
+                core,
+                snapshot: None,
+            }),
+            state: Mutex::new(State::default()),
+            search_ready: Condvar::new(),
+            changed: Condvar::new(),
+            writes: WriteQueue::new(WRITE_BUDGET, REPLY_RESERVE),
+            dropping_replies: AtomicBool::new(false),
+            next_gen: AtomicU64::new(0),
+            stop_reading: AtomicBool::new(false),
+            mode,
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
 
     fn term(&self) -> MutexGuard<'_, Terminal> {
         self.term.lock().unwrap()
+    }
+
+    fn submit_find(&self, id: u64, query: FindQuery) {
+        let immediate = find::immediate(&query, || self.term().core.history_gen());
+        let mut st = self.state();
+        if !st.conns.get(&id).is_some_and(|c| !c.closing) || st.exit.is_some() {
+            return;
+        }
+        st.cancel_running(id);
+        if let Some(found) = immediate {
+            st.searches.retain(|s| s.viewer != id);
+            queue(&mut st, id, Event::Found(found));
+            self.changed.notify_all();
+            return;
+        }
+        let request = SearchRequest {
+            viewer: id,
+            query,
+            ready: Instant::now(),
+        };
+        if let Some(waiting) = st.searches.iter_mut().find(|s| s.viewer == id) {
+            *waiting = request;
+        } else {
+            st.searches.push_back(request);
+        }
+        self.search_ready.notify_one();
+    }
+
+    fn read_search(&self, batch: &mut find::Batch) -> bool {
+        batch.read(&self.term().core)
+    }
+
+    fn search_next(&self, read: impl FnMut(&mut find::Batch) -> bool) -> bool {
+        let mut st = self.state();
+        while st.exit.is_none() {
+            let now = Instant::now();
+            let Some(index) = st.searches.iter().position(|s| s.ready <= now) else {
+                st = match st.searches.iter().map(|s| s.ready).min() {
+                    Some(ready) => self.search_ready.wait_timeout(st, ready - now).unwrap().0,
+                    None => self.search_ready.wait(st).unwrap(),
+                };
+                continue;
+            };
+            let mut request = st.searches.remove(index).unwrap();
+            let id = request.viewer;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            st.searching = Some((id, cancelled.clone()));
+            drop(st);
+            let answer = find::find(&request.query, read, || cancelled.load(Ordering::Relaxed));
+            st = self.state();
+            st.searching = None;
+            if !cancelled.load(Ordering::Relaxed) && st.exit.is_none() {
+                if let Some(found) = answer {
+                    queue(&mut st, id, Event::Found(found));
+                    self.changed.notify_all();
+                } else {
+                    // Coalesce resize bursts without delaying fresh queries.
+                    request.ready = Instant::now() + Duration::from_millis(75);
+                    st.searches.push_back(request);
+                }
+            }
+            return true;
+        }
+        false
     }
 
     /// Queues an answer to the program's query. One that doesn't fit even
@@ -1253,6 +1339,10 @@ impl Shim {
             .map_err(|e| format!("cannot write {EXIT}: {e}"))?;
         let mut st = self.state();
         st.exit = Some(exit);
+        if let Some((_, cancelled)) = &st.searching {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+        self.search_ready.notify_one();
         self.changed.notify_all();
         let deadline = Instant::now() + CLIENT_GRACE;
         while st.conns.values().any(|c| !c.exit_sent && !c.closing) {
@@ -1267,6 +1357,14 @@ impl Shim {
 }
 
 impl State {
+    fn cancel_running(&self, id: u64) {
+        if let Some((viewer, cancelled)) = &self.searching
+            && *viewer == id
+        {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// Takes the terminal's revision `rev` as published: the first output
     /// after input makes the next frame of every connection taking frames
     /// now due at once, as it may be the input's echo. Returns whether a
@@ -1290,6 +1388,8 @@ impl State {
 
     /// Forgets `id` as the controller and the owner.
     fn release(&mut self, id: u64) {
+        self.cancel_running(id);
+        self.searches.retain(|s| s.viewer != id);
         self.roles.release(id);
         if self.owner.is_some_and(|owner| owner.id() == id) {
             self.owner = None;
@@ -1502,12 +1602,7 @@ impl Service for Shim {
                 }
                 self.changed.notify_all();
             }
-            Request::Find(query) => {
-                // Compiled before taking the terminal, which output waits on.
-                let compiled = find::compile(&query);
-                let found = find::find(&self.term().core, &query, &compiled);
-                self.reply(id, found);
-            }
+            Request::Find(query) => self.submit_find(id, query),
         }
     }
 
@@ -1701,6 +1796,131 @@ mod tests {
             closing: false,
             exit_sent: false,
         }
+    }
+
+    fn search_shim(pty: &File) -> Shim {
+        let intent = serde_json::from_value(serde_json::json!({
+            "session_id":"test", "run_id":"test", "channel":"test", "argv":[]
+        }))
+        .unwrap();
+        let info = serde_json::from_value(serde_json::json!({
+            "pid":1, "pgid":1, "boot_uuid":"test"
+        }))
+        .unwrap();
+        let shim = Shim::new(
+            Path::new(""),
+            intent,
+            info,
+            pty.try_clone().unwrap().into(),
+            Core::new(80, 24),
+        );
+        for id in [1, 2] {
+            let mut viewer = conn(true, Some(0));
+            viewer.features = Features::FIND;
+            shim.state().conns.insert(id, viewer);
+        }
+        shim
+    }
+
+    #[test]
+    fn find_retries_resize_behind_other_viewers_and_empty_cancels() {
+        let (pty, _slave) = test_pty();
+        let shim = search_shim(&pty);
+        let query = FindQuery {
+            id: 8,
+            query: "m".into(),
+            ..FindQuery::default()
+        };
+        shim.submit_find(1, query.clone());
+        shim.submit_find(2, query.clone());
+        for cols in 81..85 {
+            let mut reads = 0;
+            assert!(shim.search_next(|batch| {
+                reads += 1;
+                if reads == 2 {
+                    shim.term().core.resize(cols, 24, &mut Vec::new());
+                }
+                shim.read_search(batch)
+            }));
+            assert_eq!(shim.state().searches.len(), 2);
+            assert_eq!(shim.state().searches[0].viewer, 1 + u64::from(cols % 2));
+            shim.state().searches[1].ready = Instant::now();
+        }
+        assert!(shim.search_next(|batch| shim.read_search(batch)));
+        let st = shim.state();
+        let Event::Found(answer) = &st.conns[&1].events[0] else {
+            panic!()
+        };
+        assert_eq!(answer.history_gen, 5);
+        assert!(answer.error.is_none());
+        drop(st);
+        assert!(shim.search_next(|batch| {
+            let ok = shim.read_search(batch);
+            shim.submit_find(2, FindQuery::default());
+            ok
+        }));
+        let st = shim.state();
+        assert!(st.searches.is_empty());
+        let Event::Found(answer) = &st.conns[&2].events[0] else {
+            panic!()
+        };
+        assert_eq!(answer.id, 0);
+    }
+
+    #[test]
+    fn find_allows_pty_progress_and_only_the_latest_query_finishes() {
+        let (mut pty, mut slave) = test_pty();
+        let shim = search_shim(&pty);
+        let ask = |id| {
+            shim.handle(
+                1,
+                Role::Viewer {},
+                Request::Find(FindQuery {
+                    id,
+                    query: format!("needle{id}"),
+                    ..FindQuery::default()
+                }),
+            )
+        };
+        ask(1);
+        let (copied_tx, copied) = mpsc::channel();
+        let (resume_tx, resume) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        thread::scope(|scope| {
+            let shim = &shim;
+            scope.spawn(move || {
+                assert!(shim.search_next(|batch| {
+                    let ok = shim.read_search(batch);
+                    copied_tx.send(()).unwrap();
+                    resume.recv_timeout(timeout).unwrap();
+                    ok
+                }));
+            });
+            copied.recv_timeout(timeout).unwrap();
+            let (wake, _peer) = UnixStream::pair().unwrap();
+            slave.write_all(b"needle101").unwrap();
+            assert_eq!(poll_reader(&pty, &wake, 5000).unwrap(), ReaderEvent::Output);
+            shim.read_batch(&mut pty, &mut [0; 1024]);
+            assert_eq!(shim.state().out_end, 9);
+            assert!(shim.state().rev > 0);
+            for id in 2..=101 {
+                ask(id);
+            }
+            assert_eq!(shim.state().searches.len(), 1);
+            resume_tx.send(()).unwrap();
+        });
+        assert!(shim.state().conns[&1].events.is_empty());
+        assert!(shim.search_next(|batch| shim.read_search(batch)));
+        let st = shim.state();
+        let Event::Found(answer) = &st.conns[&1].events[0] else {
+            panic!()
+        };
+        assert_eq!((answer.id, answer.matches.len()), (101, 1));
+        assert!(st.searches.is_empty());
+        drop(st);
+        ask(102);
+        shim.leave(1, true);
+        assert!(shim.state().searches.is_empty());
     }
 
     #[test]
