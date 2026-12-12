@@ -16,6 +16,8 @@
 use std::path::Path;
 use std::time::Instant;
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::diff::{Live, commit, git, git_capped, trim_newline};
 use crate::{Catalog, Tools};
 
@@ -27,7 +29,8 @@ const LIST_CAP: usize = 8 * 1024 * 1024;
 pub const PATCH_CAP: usize = 2 * 1024 * 1024;
 /// Lines of a patch kept; the rest are cut off.
 pub const PATCH_LINES: usize = 20_000;
-/// Characters of a line kept; a longer one ends in "…".
+/// Maximum Unicode scalars kept after the diff marker. A longer line
+/// ends at a grapheme boundary followed by "…".
 pub const LINE_CHARS: usize = 1000;
 
 /// Where a comparison ends.
@@ -566,11 +569,7 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
         kept += 1;
         let line = if line.is_empty() { " " } else { line };
         let hunk = hunks.last_mut().expect("a hunk was started");
-        hunk.lines
-            .push(match line.char_indices().nth(LINE_CHARS + 1) {
-                Some((at, _)) => format!("{}…", &line[..at]),
-                None => line.to_owned(),
-            });
+        hunk.lines.push(patch_line(line));
     }
     if hunks.is_empty() {
         return Patch::Unchanged;
@@ -579,6 +578,18 @@ fn parse_patch(bytes: &[u8], sections: &[String]) -> Patch {
         hunks,
         truncated: false,
     }
+}
+
+fn patch_line(line: &str) -> String {
+    let (marker, text) = line.split_at(1);
+    let Some((at, next)) = text.char_indices().nth(LINE_CHARS) else {
+        return line.to_owned();
+    };
+    // Include the first omitted scalar and walk back to its grapheme's
+    // start. The rest of that grapheme could span the entire file.
+    let sample = &text[..at + next.len_utf8()];
+    let (end, _) = sample.grapheme_indices(true).next_back().unwrap();
+    format!("{marker}{}…", &text[..end])
 }
 
 /// The old start and count and the new start and count of
@@ -723,6 +734,42 @@ diff --git a/config/bin b/config/bin\nBinary files /dev/null and b/config/bin di
         let mode = b"diff --git a/m b/m\nold mode 100644\nnew mode 100755\n";
         assert_eq!(parse_patch(mode, &sections("m", None)), Patch::Unchanged);
         assert_eq!(parse_patch(b"", &[]), Patch::Unchanged);
+    }
+
+    #[test]
+    fn patch_lines_keep_whole_graphemes_within_the_limit() {
+        for (room, tail, expected) in [
+            (1, "a", "a"),
+            (1, "ab", "a…"),
+            (1, "éa", "é…"),
+            (2, "e\u{301}", "e\u{301}"),
+            (2, "e\u{301}a", "e\u{301}…"),
+            (1, "e\u{301}", "…"),
+            (1, "👩‍💻", "…"),
+            (2, "👩‍💻", "…"),
+            (3, "👩‍💻a", "👩‍💻…"),
+            (1, "👍🏽", "…"),
+            (3, "🇫🇮🇸🇪", "🇫🇮…"),
+        ] {
+            let prefix = "x".repeat(LINE_CHARS - room);
+            let out = format!("@@ -1 +1 @@\n {prefix}{tail}\n");
+            let Patch::Hunks { hunks, truncated } = parse_patch(out.as_bytes(), &[]) else {
+                panic!("hunks expected");
+            };
+            assert!(!truncated);
+            assert_eq!(hunks[0].lines, [format!(" {prefix}{expected}")], "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn a_grapheme_longer_than_the_limit_leaves_the_marker_intact() {
+        let marks = "\u{301}".repeat(500_000);
+        let prefix = "x".repeat(LINE_CHARS - 1);
+        let out = format!("@@ -1 +1 @@\n-{marks}\n+{prefix}e{marks}\n");
+        let Patch::Hunks { hunks, .. } = parse_patch(out.as_bytes(), &[]) else {
+            panic!("hunks expected");
+        };
+        assert_eq!(hunks[0].lines, ["-…".to_owned(), format!("+{prefix}…")]);
     }
 
     #[test]
