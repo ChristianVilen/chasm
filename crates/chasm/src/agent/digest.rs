@@ -7,7 +7,10 @@ use chasm_model::{
     AlwaysOffer, Item, ItemBody, LiveState, OpenRequest, PromptSource, Request, RunState,
     ToolOutcome, TurnState,
 };
-use chasm_protocol::{AttentionRank, AttentionReason, LiveSnapshot, SessionStatus, TimelineRow};
+use chasm_protocol::{
+    AttentionRank, AttentionReason, Disposition, LiveSnapshot, SessionStatus, SessionSummary,
+    TimelineRow,
+};
 use serde_json::{Value, json};
 
 use super::address::{Agent, Agents};
@@ -26,8 +29,11 @@ pub enum State {
 
 impl State {
     pub fn of(agent: &Agent) -> Self {
-        let s = &agent.summary;
-        if agent.archived() {
+        Self::of_summary(&agent.summary)
+    }
+
+    pub fn of_summary(s: &SessionSummary) -> Self {
+        if matches!(s.disposition, Some(Disposition::Archived { .. })) {
             return Self::Archived;
         }
         // A cause left from an earlier turn doesn't stop a running one.

@@ -6,6 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
+use chasm_protocol::{ClientMsg, Topic};
 use support::{Chasm, text};
 
 /// The address `new` printed.
@@ -984,22 +985,25 @@ fn a_worker_s_merge_is_reported_to_its_parent() {
     );
 }
 
-/// Routes the waiter's first connection through the test so chasmd stops
-/// only after the waiter subscribed. Its next connection goes straight to chasmd.
-fn stop_after_wait_subscribes(chasm: &Chasm) -> std::process::Child {
-    use chasm_protocol::{ClientMsg, Topic, wire};
+/// Records the command's first connection, stopping chasmd if requested.
+/// A reconnect goes straight to chasmd.
+fn trace_command(
+    chasm: &Chasm,
+    command: &mut Command,
+    mut stop_after: impl FnMut(&ClientMsg) -> bool,
+) -> (std::process::Child, Vec<ClientMsg>) {
+    use chasm_protocol::wire;
     use std::io;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::{Duration, Instant};
 
-    let timeout = Duration::from_secs(10);
+    let timeout = Duration::from_secs(30);
     let mut daemon = UnixStream::connect(&chasm.socket).unwrap();
     let original = chasm.socket.with_file_name("original.sock");
     std::fs::rename(&chasm.socket, &original).unwrap();
     let listener = UnixListener::bind(&chasm.socket).unwrap();
     listener.set_nonblocking(true).unwrap();
-    let waiting = chasm
-        .command(&["agent", "wait", "proj", "--timeout", "15s"])
+    let waiting = command
         .stderr(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -1021,13 +1025,176 @@ fn stop_after_wait_subscribes(chasm: &Chasm) -> std::process::Child {
         socket.set_read_timeout(Some(timeout)).unwrap();
         socket.set_write_timeout(Some(timeout)).unwrap();
     }
+    let mut messages = Vec::new();
     std::thread::scope(|scope| {
         let mut replies = daemon.try_clone().unwrap();
         let mut client = waiter.try_clone().unwrap();
-        scope.spawn(move || io::copy(&mut replies, &mut client).unwrap());
-        loop {
-            let msg = wire::read::<ClientMsg>(&mut waiter).unwrap().unwrap();
+        scope.spawn(move || {
+            // The CLI can exit while chasmd still sends updates.
+            if let Err(e) = io::copy(&mut replies, &mut client) {
+                assert!(
+                    matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                    ),
+                    "{e}"
+                );
+            }
+        });
+        while let Some(msg) = wire::read::<ClientMsg>(&mut waiter).unwrap() {
             wire::write(&mut daemon, &msg).unwrap();
+            let stop = stop_after(&msg);
+            messages.push(msg);
+            if stop {
+                chasm.ok(&["ctl", "stop"]);
+                return;
+            }
+        }
+        daemon.shutdown(std::net::Shutdown::Write).unwrap();
+    });
+    (waiting, messages)
+}
+
+/// The subscriptions still active just before a request.
+fn followed_before(messages: &[ClientMsg], request: impl Fn(&ClientMsg) -> bool) -> Vec<Topic> {
+    let end = messages.iter().rposition(request).unwrap();
+    let mut topics = std::collections::HashMap::new();
+    for msg in &messages[..end] {
+        match msg {
+            ClientMsg::Subscribe { sub, topic } => {
+                topics.insert(sub, topic.clone());
+            }
+            ClientMsg::Unsubscribe { sub } => {
+                // Resolving names and checking the target before sending
+                // need snapshots, but neither needs a timeline.
+                let topic = topics.remove(sub).unwrap();
+                assert!(!matches!(topic, Topic::Timeline { .. }), "{topic:?}");
+            }
+            _ => {}
+        }
+    }
+    topics.into_values().collect()
+}
+
+#[test]
+fn wait_shares_the_index_and_follows_only_the_callers_timeline() {
+    let chasm = Chasm::start("wait-first", 3);
+    chasm.ok(&["agent", "new", "work"]);
+    chasm.ok(&["agent", "new", "--wait", "done second"]);
+    chasm.ok(&["agent", "new", "--wait", "done caller"]);
+    let ids = ids(&chasm);
+    let (waiting, messages) = trace_command(
+        &chasm,
+        chasm.command(&[
+            "agent",
+            "wait",
+            "proj/1",
+            "proj/2",
+            "--timeout",
+            "15s",
+            "--json",
+        ])
+        .env("CHASM_SESSION", &ids[2]),
+        |_| false,
+    );
+    let out = waiting.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["agent"], "proj/2");
+    assert_eq!(json["outcome"], "done");
+
+    // The final Index snapshot refreshes addresses for printing.
+    let topics = followed_before(&messages, |msg| {
+        matches!(
+            msg,
+            ClientMsg::Subscribe {
+                topic: Topic::Index {},
+                ..
+            }
+        )
+    });
+    assert_eq!(topics.len(), 4, "{topics:?}");
+    assert!(topics.contains(&Topic::Index {}));
+    for id in &ids[..2] {
+        assert!(topics.contains(&Topic::Live {
+            session: id.parse().unwrap()
+        }));
+    }
+    assert!(topics.contains(&Topic::Timeline {
+        session: ids[2].parse().unwrap(),
+        scope: chasm_model::ScopeId::Main {},
+        tail: 1,
+    }));
+
+    // The first target stays busy. With --all its timeout wins.
+    let all = chasm.run(&[
+        "agent",
+        "wait",
+        "proj/1",
+        "proj/2",
+        "--all",
+        "--timeout",
+        "1s",
+    ]);
+    assert_eq!(all.status.code(), Some(5), "{}", text(&all));
+    let stdout = String::from_utf8_lossy(&all.stdout);
+    assert!(stdout.contains("timed out waiting on proj/1"), "{stdout}");
+    assert!(stdout.contains("done second"), "{stdout}");
+}
+
+#[test]
+fn send_follows_the_prompt_before_sending_it() {
+    let chasm = Chasm::start("wait-fence", 1);
+    chasm.ok(&["agent", "new", "--wait", "done first"]);
+    let session = ids(&chasm)[0].parse().unwrap();
+    for (flags, tail) in [(&["--wait"][..], 1), (&[][..], 64)] {
+        let mut command = chasm.command(&["agent", "send", "proj", "done again"]);
+        let (sending, messages) = trace_command(&chasm, command.args(flags), |_| false);
+        let out = sending.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        let topics = followed_before(&messages, |msg| {
+            matches!(
+                msg,
+                ClientMsg::Act {
+                    action: chasm_protocol::Action::Send { .. },
+                    ..
+                }
+            )
+        });
+        assert_eq!(topics.len(), 3, "{topics:?}");
+        assert!(topics.contains(&Topic::Index {}));
+        assert!(topics.contains(&Topic::Live { session }));
+        assert!(topics.contains(&Topic::Timeline {
+            session,
+            scope: chasm_model::ScopeId::Main {},
+            tail,
+        }));
+    }
+}
+
+/// A CLI waiting on all turns reads both replies after chasmd restarts.
+#[test]
+fn wait_rides_out_a_chasmd_restart_quietly() {
+    let chasm = Chasm::start("wait-restart", 2);
+    chasm.ok(&["agent", "new", "--wait", "done first"]);
+    chasm.ok(&[
+        "agent",
+        "new",
+        "run while test ! -f finish && test -d .git; do sleep 0.02; done",
+    ]);
+    let mut live = 0;
+    let (waiting, _) = trace_command(
+        &chasm,
+        &mut chasm.command(&[
+            "agent",
+            "wait",
+            "proj/1",
+            "proj/2",
+            "--all",
+            "--timeout",
+            "15s",
+        ]),
+        |msg| {
             if matches!(
                 msg,
                 ClientMsg::Subscribe {
@@ -1035,33 +1202,20 @@ fn stop_after_wait_subscribes(chasm: &Chasm) -> std::process::Child {
                     ..
                 }
             ) {
-                break;
+                live += 1;
             }
-        }
-        chasm.ok(&["ctl", "stop"]);
-    });
-    waiting
-}
-
-/// A CLI waiting on a turn reads its reply after chasmd restarts.
-#[test]
-fn wait_rides_out_a_chasmd_restart_quietly() {
-    let chasm = Chasm::start("wait-restart", 1);
-    chasm.ok(&[
-        "agent",
-        "new",
-        "run while test ! -f finish && test -d .git; do sleep 0.02; done",
-    ]);
-    let waiting = stop_after_wait_subscribes(&chasm);
+            live == 2
+        },
+    );
+    assert_eq!(live, 2);
     chasm.ok(&["ctl", "start"]);
     std::fs::write(chasm.repo.join("finish"), "").unwrap();
     let out = waiting.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", text(&out));
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("Done."),
-        "{}",
-        text(&out)
-    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (first, second) = stdout.split_once("proj/2:").unwrap();
+    assert!(first.contains("done first"), "{stdout}");
+    assert!(second.contains("Done."), "{stdout}");
     assert!(out.stderr.is_empty(), "{}", text(&out));
 }
 

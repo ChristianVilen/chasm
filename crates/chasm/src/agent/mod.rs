@@ -808,21 +808,21 @@ fn send_as(
     let live = ctx.live(agent.id())?;
     let running = matches!(live.state.turn, TurnState::Running { .. });
     let ahead = live.queued.len();
+    let id = chasm_client::new_action_id();
     // Followed before sending, so the turn the prompt starts can't be
     // missed.
     let watch = wait
         .wait
-        .then(|| wait::Watch::follow(&mut ctx.chasmd, agent.id()));
+        .then(|| wait::Watch::follow_send(&mut ctx.chasmd, agent.id(), id));
     // A prompt that waits behind a running turn can't start its own for a
     // while; otherwise it is confirmed started.
     let start = (!wait.wait && !running).then(|| {
-        let watch = wait::Watch::follow_start(&mut ctx.chasmd, agent.id());
+        let watch = wait::Watch::follow_start(&mut ctx.chasmd, agent.id(), id);
         match digest::State::of(agent) {
             digest::State::Failed => watch.after_failure(&live),
             _ => watch,
         }
     });
-    let id = chasm_client::new_action_id();
     let action = Action::Send {
         session: agent.id(),
         text,
@@ -836,7 +836,7 @@ fn send_as(
         ActResult::Rejected { reason } => bail!("{}", rejection(&reason)),
     }
     if let Some(watch) = start {
-        confirm_start(ctx, agent, id, watch)?;
+        confirm_start(ctx, agent, watch)?;
     }
     let (result, line) = sent(&agent.address, mode, running, ahead);
     report_sent(ctx, agent, id, (result, &line), watch, wait, json)
@@ -863,15 +863,9 @@ fn sent(address: &str, mode: SendMode, running: bool, ahead: usize) -> (&'static
 /// give up on it.
 const START_WAIT: Duration = Duration::from_secs(60);
 
-/// Returns once the prompt `id` sent to `agent` has started its turn; an
+/// Returns once the prompt sent to `agent` has started its turn; an
 /// error says why it can't.
-fn confirm_start(
-    ctx: &mut Ctx<'_>,
-    agent: &Agent,
-    id: ActionId,
-    mut watch: wait::Watch,
-) -> Result<()> {
-    watch.fence(id);
+fn confirm_start(ctx: &mut Ctx<'_>, agent: &Agent, watch: wait::Watch) -> Result<()> {
     let reason = match wait::started(ctx, &watch, deadline(START_WAIT)?)? {
         Some(Ok(())) => return Ok(()),
         Some(Err(reason)) => reason,
@@ -898,7 +892,7 @@ fn report_sent(
     wait: &Wait,
     json: Option<serde_json::Value>,
 ) -> Result<ExitCode> {
-    let Some(mut watch) = watch else {
+    let Some(watch) = watch else {
         match json {
             Some(start) => {
                 let mut out = serde_json::json!({
@@ -919,11 +913,10 @@ fn report_sent(
     if json.is_none() {
         println!("{sent}");
     }
-    watch.fence(id);
     let mut inbox = me().map(|me| wait::Inbox::follow(&mut ctx.chasmd, me));
     let (outcomes, arrived) = wait::until(
         ctx,
-        &mut [watch],
+        &[watch],
         false,
         inbox.as_mut(),
         deadline(wait.timeout)?,
@@ -1344,7 +1337,7 @@ fn new_worktree(
     let started = json.then(|| chosen.json());
     // The prompt may have been delivered, and its turn run, before the
     // watch starts: it reads the timeline from the start.
-    let watch = wait::Watch::follow_new(&mut ctx.chasmd, session);
+    let watch = wait::Watch::follow_new(&mut ctx.chasmd, session, id);
     if wait.wait {
         return report_sent(
             ctx,
@@ -1356,7 +1349,7 @@ fn new_worktree(
             started,
         );
     }
-    confirm_start(ctx, &agent, id, watch)?;
+    confirm_start(ctx, &agent, watch)?;
     report_sent(ctx, &agent, id, ("sent", "sent"), None, wait, started)
 }
 

@@ -22,7 +22,8 @@ use chasm_model::{
     TurnId, TurnState,
 };
 use chasm_protocol::{
-    AttentionReason, LiveSnapshot, OutboxStatus, Row, SessionStatus, TimelinePos, Topic,
+    AttentionReason, Key, LiveSnapshot, OutboxStatus, Row, SessionStatus, SessionSummary,
+    TimelinePos, Topic,
 };
 
 use super::Ctx;
@@ -68,7 +69,7 @@ impl Inbox {
     /// The first message or report that reached the session since its
     /// first snapshot, but for reports on the agents of `waited`, whose
     /// wait tells their end itself.
-    fn arrived(&mut self, chasmd: &Chasmd<'_>, waited: &[SessionId]) -> Option<Arrived> {
+    fn arrived(&mut self, chasmd: &Chasmd<'_>, waited: &[Watch]) -> Option<Arrived> {
         let Some(View::Timeline(timeline)) = chasmd.view(self.timeline) else {
             return None;
         };
@@ -80,25 +81,24 @@ impl Inbox {
             .rows
             .iter()
             .filter(|(pos, _)| seen.is_none_or(|seen| **pos > seen))
-            .filter_map(|(_, row)| match &row.item.body {
+            .find_map(|(_, row)| match &row.item.body {
                 ItemBody::UserMessage {
                     source: Some(source),
                     ..
-                } => arrival(source),
+                } => arrival(source, waited),
                 _ => None,
             })
-            .find(|arrived| !matches!(arrived, Arrived::Report(on) if waited.contains(on)))
     }
 }
 
-/// What a prompt from `source` is to the agent it reached, if it is from
-/// another agent or about one.
-fn arrival(source: &PromptSource) -> Option<Arrived> {
+/// Messages always interrupt a wait. Reports only interrupt it for
+/// agents whose outcomes the wait itself won't report.
+fn arrival(source: &PromptSource, waited: &[Watch]) -> Option<Arrived> {
     match source {
         PromptSource::Agent { session } => Some(Arrived::Message(*session)),
         PromptSource::Chasm {
             reason: ChasmSource::Report { session },
-        } => Some(Arrived::Report(*session)),
+        } if !waited.iter().any(|w| w.session == *session) => Some(Arrived::Report(*session)),
         PromptSource::Chasm { .. } => None,
     }
 }
@@ -149,52 +149,57 @@ impl Outcome {
 pub struct Watch {
     session: SessionId,
     live: TopicHandle,
-    /// The main scope's new rows, for a fenced wait.
-    timeline: TopicHandle,
     index: TopicHandle,
-    /// The `Send` whose turn the wait is for.
-    fence: Option<ActionId>,
+    fence: Option<Fence>,
     /// The run whose failure the agent was in before the prompt went,
     /// which says nothing of the prompt; a later run's failure does.
     failed_run: Option<RunSeq>,
 }
 
+/// The prompt whose user message identifies the turn to wait for.
+struct Fence {
+    action: ActionId,
+    timeline: TopicHandle,
+}
+
 impl Watch {
-    /// Starts following what the wait looks at.
-    pub fn follow(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
-        Self::follow_tail(chasmd, session, 1)
+    /// Follows a prompt before sending it, to wait for its turn to end.
+    pub fn follow_send(chasmd: &mut Chasmd<'_>, session: SessionId, action: ActionId) -> Self {
+        Self::follow_prompt(chasmd, session, action, 1)
     }
 
-    /// [`Self::follow`] for a prompt's start, which a fast turn's rows
-    /// may bury before the first snapshot arrives.
-    pub fn follow_start(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
-        Self::follow_tail(chasmd, session, 64)
+    /// Follows a prompt's start, which a fast turn's rows may bury
+    /// before the first snapshot arrives.
+    pub fn follow_start(chasmd: &mut Chasmd<'_>, session: SessionId, action: ActionId) -> Self {
+        Self::follow_prompt(chasmd, session, action, 64)
     }
 
-    /// [`Self::follow`] for a new session whose fenced prompt may have
-    /// been delivered already: its timeline as far back as chasmd sends.
-    pub fn follow_new(chasmd: &mut Chasmd<'_>, session: SessionId) -> Self {
-        Self::follow_tail(chasmd, session, u32::MAX)
+    /// A new session's prompt may have been delivered already: read its
+    /// timeline as far back as chasmd sends.
+    pub fn follow_new(chasmd: &mut Chasmd<'_>, session: SessionId, action: ActionId) -> Self {
+        Self::follow_prompt(chasmd, session, action, u32::MAX)
     }
 
-    fn follow_tail(chasmd: &mut Chasmd<'_>, session: SessionId, tail: u32) -> Self {
+    fn follow_prompt(
+        chasmd: &mut Chasmd<'_>,
+        session: SessionId,
+        action: ActionId,
+        tail: u32,
+    ) -> Self {
         Self {
             session,
             live: chasmd.follow(Topic::Live { session }),
-            timeline: chasmd.follow(Topic::Timeline {
-                session,
-                scope: ScopeId::Main {},
-                tail,
+            fence: Some(Fence {
+                action,
+                timeline: chasmd.follow(Topic::Timeline {
+                    session,
+                    scope: ScopeId::Main {},
+                    tail,
+                }),
             }),
             index: chasmd.follow(Topic::Index {}),
-            fence: None,
             failed_run: None,
         }
-    }
-
-    /// Waits for the turn of the prompt `action` sends.
-    pub fn fence(&mut self, action: ActionId) {
-        self.fence = Some(action);
     }
 
     /// Ignores the failure the agent is in already, in [`Self::started`].
@@ -203,65 +208,70 @@ impl Watch {
         self
     }
 
+    fn snapshots<'a>(
+        &self,
+        chasmd: &'a Chasmd<'_>,
+    ) -> Option<(&'a SessionSummary, &'a LiveSnapshot)> {
+        let View::Live(Some(live)) = chasmd.view(self.live)? else {
+            return None;
+        };
+        let summary = session_summary(chasmd.view(self.index)?, self.session)?;
+        Some((summary, live))
+    }
+
     /// Whether the fenced prompt's turn has started: `Ok` once its user
     /// message is in the timeline, `Err` with why when it can't.
     fn started(&self, chasmd: &Chasmd<'_>) -> Option<Result<(), String>> {
-        let action = self.fence?;
-        let Some(View::Live(Some(live))) = chasmd.view(self.live) else {
+        let fence = self.fence.as_ref()?;
+        let (summary, live) = self.snapshots(chasmd)?;
+        let View::Timeline(timeline) = chasmd.view(fence.timeline)? else {
             return None;
         };
-        let Some(View::Index(rows)) = chasmd.view(self.index) else {
-            return None;
-        };
-        let Some(View::Timeline(timeline)) = chasmd.view(self.timeline) else {
-            return None;
-        };
-        let rows: Vec<Row> = rows.values().cloned().collect();
-        let agents = Agents::of(&rows);
-        let agent = agents.agents.iter().find(|a| a.id() == self.session)?;
-        let delivered = timeline.rows.values().any(|r| {
-            matches!(&r.item.body, ItemBody::UserMessage { action: Some(a), .. } if *a == action)
-        });
-        start_outcome(agent, live, action, delivered, self.failed_run)
+        let delivered = fence.turn(timeline).is_some();
+        start_outcome(summary, live, fence.action, delivered, self.failed_run)
     }
 
     /// How the wait ended, if it has.
     fn outcome(&self, chasmd: &Chasmd<'_>) -> Option<Outcome> {
-        let Some(View::Live(Some(live))) = chasmd.view(self.live) else {
+        let (summary, live) = self.snapshots(chasmd)?;
+        let Some(fence) = &self.fence else {
+            return idle_outcome(summary, live);
+        };
+        let View::Timeline(timeline) = chasmd.view(fence.timeline)? else {
             return None;
         };
-        let Some(View::Index(rows)) = chasmd.view(self.index) else {
-            return None;
-        };
-        let rows: Vec<Row> = rows.values().cloned().collect();
-        let agents = Agents::of(&rows);
-        let agent = agents.agents.iter().find(|a| a.id() == self.session)?;
-        match self.fence {
-            None => idle_outcome(agent, live),
-            Some(action) => {
-                let Some(View::Timeline(timeline)) = chasmd.view(self.timeline) else {
-                    return None;
-                };
-                let turn = timeline.rows.values().find_map(|r| match &r.item.body {
-                    ItemBody::UserMessage {
-                        action: Some(a), ..
-                    } if *a == action => Some(r.item.turn),
-                    _ => None,
-                });
-                fenced_outcome(agent, live, action, turn)
-            }
-        }
+        fenced_outcome(summary, live, fence.action, fence.turn(timeline))
+    }
+}
+
+impl Fence {
+    fn turn(&self, timeline: &chasm_client::TimelineView) -> Option<Option<TurnId>> {
+        timeline.rows.values().find_map(|r| match &r.item.body {
+            ItemBody::UserMessage {
+                action: Some(a), ..
+            } if *a == self.action => Some(r.item.turn),
+            _ => None,
+        })
+    }
+}
+
+fn session_summary(index: &View, id: SessionId) -> Option<&SessionSummary> {
+    let View::Index(rows) = index else {
+        return None;
+    };
+    match rows.get(&Key::Session { id })? {
+        Row::Session(summary) => Some(summary),
+        _ => None,
     }
 }
 
 /// The agent's state, by `live` where the index may lag it: a request
 /// `live` no longer holds doesn't need the user.
-fn state(agent: &Agent, live: &LiveSnapshot) -> State {
-    let state = State::of(agent);
+fn state(summary: &SessionSummary, live: &LiveSnapshot) -> State {
+    let state = State::of_summary(summary);
     if state != State::NeedsYou || !live.state.open_requests.is_empty() {
         return state;
     }
-    let summary = &agent.summary;
     let for_request = matches!(summary.status, SessionStatus::Blocked {})
         || summary.effective_attention.as_ref().is_some_and(|a| {
             matches!(
@@ -278,7 +288,7 @@ fn state(agent: &Agent, live: &LiveSnapshot) -> State {
 
 /// An unfenced wait's outcome: idle with nothing queued or on its way,
 /// waiting on the user, or failed.
-fn idle_outcome(agent: &Agent, live: &LiveSnapshot) -> Option<Outcome> {
+fn idle_outcome(summary: &SessionSummary, live: &LiveSnapshot) -> Option<Outcome> {
     if !live.state.open_requests.is_empty() {
         return Some(Outcome::NeedsYou);
     }
@@ -287,7 +297,7 @@ fn idle_outcome(agent: &Agent, live: &LiveSnapshot) -> Option<Outcome> {
         .iter()
         .any(|o| o.text.is_some() && o.status == OutboxStatus::Pending);
     let running = matches!(live.state.turn, TurnState::Running { .. });
-    match state(agent, live) {
+    match state(summary, live) {
         State::Failed => Some(Outcome::Failed),
         State::NeedsYou => Some(Outcome::NeedsYou),
         State::Working => None,
@@ -296,43 +306,46 @@ fn idle_outcome(agent: &Agent, live: &LiveSnapshot) -> Option<Outcome> {
     }
 }
 
-/// A fenced wait's outcome: the prompt `action` sent has run its turn,
-/// failed to go, or the agent waits on the user. `turn` is the turn of
-/// the prompt's user message, once it is seen: `Some(None)` if it has
-/// none.
-fn fenced_outcome(
-    agent: &Agent,
-    live: &LiveSnapshot,
-    action: ActionId,
-    turn: Option<Option<TurnId>>,
-) -> Option<Outcome> {
-    let undelivered = live.outbox.iter().any(|o| {
+fn delivery_failed(live: &LiveSnapshot, action: ActionId) -> bool {
+    live.outbox.iter().any(|o| {
         o.action == Some(action)
             && matches!(
                 o.status,
                 OutboxStatus::Failed | OutboxStatus::Unsent | OutboxStatus::Uncertain
             )
-    });
-    if undelivered {
+    })
+}
+
+/// A fenced wait's outcome: the prompt `action` sent has run its turn,
+/// failed to go, or the agent waits on the user. `turn` is the turn of
+/// the prompt's user message, once it is seen: `Some(None)` if it has
+/// none.
+fn fenced_outcome(
+    summary: &SessionSummary,
+    live: &LiveSnapshot,
+    action: ActionId,
+    turn: Option<Option<TurnId>>,
+) -> Option<Outcome> {
+    if delivery_failed(live, action) {
         return Some(Outcome::Failed);
     }
     if !live.state.open_requests.is_empty() {
         return Some(Outcome::NeedsYou);
     }
-    if state(agent, live) == State::Failed {
+    if state(summary, live) == State::Failed {
         return Some(Outcome::Failed);
     }
     match turn {
         // Not delivered yet, and not going to be if it can't be resumed.
         None if live.resume_blocked.is_some() => Some(Outcome::Failed),
         None => None,
-        Some(None) => idle_outcome(agent, live),
+        Some(None) => idle_outcome(summary, live),
         Some(Some(turn)) => match live.state.turn {
             TurnState::Running { turn: now, .. } if now <= turn => None,
             // A later turn runs: the prompt's has ended.
             TurnState::Running { .. } => Some(Outcome::Done),
             TurnState::Idle {} if live.state.last_turn.is_none_or(|last| last < turn) => None,
-            TurnState::Idle {} => match state(agent, live) {
+            TurnState::Idle {} => match state(summary, live) {
                 State::NeedsYou => Some(Outcome::NeedsYou),
                 _ => Some(Outcome::Done),
             },
@@ -344,7 +357,7 @@ fn fenced_outcome(
 /// being its user message in the timeline: `Err` with the reason when it
 /// can't, such as a run that never started.
 fn start_outcome(
-    agent: &Agent,
+    summary: &SessionSummary,
     live: &LiveSnapshot,
     action: ActionId,
     delivered: bool,
@@ -353,14 +366,8 @@ fn start_outcome(
     if delivered {
         return Some(Ok(()));
     }
-    if live.outbox.iter().any(|o| {
-        o.action == Some(action)
-            && matches!(
-                o.status,
-                OutboxStatus::Failed | OutboxStatus::Unsent | OutboxStatus::Uncertain
-            )
-    }) {
-        return Some(Err(failure(agent).unwrap_or_else(|| {
+    if delivery_failed(live, action) {
+        return Some(Err(failure(summary).unwrap_or_else(|| {
             "the prompt could not be delivered to the agent".to_owned()
         })));
     }
@@ -378,9 +385,9 @@ fn start_outcome(
         return Some(Err(message.clone()));
     }
     // Without a failure from before, the index's says it too.
-    if failed_run.is_none() && state(agent, live) == State::Failed {
+    if failed_run.is_none() && state(summary, live) == State::Failed {
         return Some(Err(
-            failure(agent).unwrap_or_else(|| "its run failed".to_owned())
+            failure(summary).unwrap_or_else(|| "its run failed".to_owned())
         ));
     }
     None
@@ -395,12 +402,11 @@ fn ended_run(live: &LiveSnapshot) -> Option<RunSeq> {
 }
 
 /// Why the agent's run failed, in full, if it says.
-fn failure(agent: &Agent) -> Option<String> {
-    let s = &agent.summary;
-    if let SessionStatus::Failed { message } = &s.status {
+fn failure(summary: &SessionSummary) -> Option<String> {
+    if let SessionStatus::Failed { message } = &summary.status {
         return Some(message.clone());
     }
-    match &s.effective_attention.as_ref()?.reason {
+    match &summary.effective_attention.as_ref()?.reason {
         AttentionReason::SpawnFailed { message } => Some(format!("it did not start: {message}")),
         AttentionReason::RunLost { .. } => Some("its run was lost".to_owned()),
         _ => None,
@@ -430,7 +436,7 @@ pub fn started(
 /// the agent if anything did.
 pub fn until(
     ctx: &mut Ctx<'_>,
-    watches: &mut [Watch],
+    watches: &[Watch],
     all: bool,
     mut inbox: Option<&mut Inbox>,
     deadline: Option<Instant>,
@@ -448,8 +454,7 @@ pub fn until(
             break;
         }
         if let Some(inbox) = inbox.as_deref_mut() {
-            let waited: Vec<SessionId> = watches.iter().map(|w| w.session).collect();
-            arrived = inbox.arrived(&ctx.chasmd, &waited);
+            arrived = inbox.arrived(&ctx.chasmd, watches);
             if arrived.is_some() {
                 break;
             }
@@ -474,12 +479,19 @@ pub fn many(
     deadline: Option<Instant>,
     json: bool,
 ) -> Result<ExitCode> {
-    let mut watches: Vec<Watch> = agents
+    let index = ctx.chasmd.follow(Topic::Index {});
+    let watches: Vec<Watch> = agents
         .iter()
-        .map(|a| Watch::follow(&mut ctx.chasmd, a.id()))
+        .map(|a| Watch {
+            session: a.id(),
+            live: ctx.chasmd.follow(Topic::Live { session: a.id() }),
+            index,
+            fence: None,
+            failed_run: None,
+        })
         .collect();
     let mut inbox = super::me().map(|me| Inbox::follow(&mut ctx.chasmd, me));
-    let (outcomes, arrived) = until(ctx, &mut watches, all, inbox.as_mut(), deadline)?;
+    let (outcomes, arrived) = until(ctx, &watches, all, inbox.as_mut(), deadline)?;
     ctx.refresh()?;
     if let Some(arrived) = arrived {
         // The agents waited on are still going; what reached the agent
@@ -544,45 +556,43 @@ pub fn many(
 #[cfg(test)]
 mod tests {
     use chasm_model::{LiveState, RunSeq, TurnCause};
-    use chasm_protocol::{Draft, DraftRev, OutboxRow, SessionSummary};
+    use chasm_protocol::{
+        Disposition, Draft, DraftRev, EffectiveAttention, OutboxRow, QueuedPrompt, SendMode,
+    };
 
     use super::*;
 
-    fn agent(status: SessionStatus) -> Agent {
-        Agent {
-            summary: SessionSummary {
-                parent: None,
-                side_chat_of: None,
-                id: "01JEB6R2A1B2C3D4E5F6G7H8J0".parse().unwrap(),
-                harness: chasm_model::Harness::Claude,
-                approvals: Default::default(),
-                model: None,
-                mode: None,
-                effort: None,
-                defaults: None,
-                run_approvals: None,
-                cwd: "/w".into(),
-                project: None,
-                worktree: None,
-                profile: String::new(),
-                title: None,
-                status,
-                clock: None,
-                effective_attention: None,
-                unseen: false,
-                completed: false,
-                disposition: None,
-                stop: None,
-                draft_preview: None,
-                queued: 0,
-                background: None,
-                open_request: None,
-                open_request_ids: Vec::new(),
-                created_ms: 0,
-                last_activity_ms: 0,
-            },
+    fn summary(status: SessionStatus) -> SessionSummary {
+        SessionSummary {
+            parent: None,
+            side_chat_of: None,
+            id: "01JEB6R2A1B2C3D4E5F6G7H8J0".parse().unwrap(),
+            harness: chasm_model::Harness::Claude,
+            approvals: Default::default(),
+            model: None,
+            mode: None,
+            effort: None,
+            defaults: None,
+            run_approvals: None,
+            cwd: "/w".into(),
             project: None,
-            address: "w".into(),
+            worktree: None,
+            profile: String::new(),
+            title: None,
+            status,
+            clock: None,
+            effective_attention: None,
+            unseen: false,
+            completed: false,
+            disposition: None,
+            stop: None,
+            draft_preview: None,
+            queued: 0,
+            background: None,
+            open_request: None,
+            open_request_ids: Vec::new(),
+            created_ms: 0,
+            last_activity_ms: 0,
         }
     }
 
@@ -623,10 +633,64 @@ mod tests {
     const ACTION: &str = "01JF0000000000000000000000";
 
     #[test]
+    fn a_waited_agents_message_interrupts_the_wait_but_its_report_does_not() {
+        let session = summary(SessionStatus::Idle {}).id;
+        let waited = [Watch {
+            session,
+            live: TopicHandle(0),
+            index: TopicHandle(1),
+            fence: None,
+            failed_run: None,
+        }];
+        let message = PromptSource::Agent { session };
+        let report = PromptSource::Chasm {
+            reason: ChasmSource::Report { session },
+        };
+        assert_eq!(arrival(&message, &waited), Some(Arrived::Message(session)));
+        assert_eq!(arrival(&report, &waited), None);
+        assert_eq!(arrival(&report, &[]), Some(Arrived::Report(session)));
+    }
+
+    #[test]
+    fn only_the_requested_session_in_the_index_can_end_a_wait() {
+        let session = summary(SessionStatus::Idle {});
+        let id = session.id;
+        let row = Row::Session(session);
+        let index = View::Index([(row.key(), row)].into());
+        let absent = "01JEB6R2A1B2C3D4E5F6G7H8J1".parse().unwrap();
+        assert!(session_summary(&index, absent).is_none());
+        assert!(session_summary(&View::Empty, id).is_none());
+        assert_eq!(session_summary(&index, id).unwrap().id, id);
+    }
+
+    #[test]
+    fn stale_request_attention_and_archived_failures_do_not_stop_live_work() {
+        let mut stale = summary(SessionStatus::Idle {});
+        let reason = AttentionReason::Question {};
+        stale.effective_attention = Some(EffectiveAttention {
+            rank: reason.rank(),
+            reason,
+            cause_id: "request".into(),
+            cause_ms: 0,
+        });
+        let mut archived = summary(SessionStatus::Failed {
+            message: "lost".into(),
+        });
+        archived.disposition = Some(Disposition::Archived { since_ms: 0 });
+        for s in [stale, summary(SessionStatus::Blocked {}), archived] {
+            assert_eq!(idle_outcome(&s, &live(running(1), None)), None);
+            assert_eq!(
+                idle_outcome(&s, &live(TurnState::Idle {}, None)),
+                Some(Outcome::Done)
+            );
+        }
+    }
+
+    #[test]
     fn a_fenced_wait_waits_for_its_own_turn() {
         let action: ActionId = ACTION.parse().unwrap();
-        let working = agent(SessionStatus::Working {});
-        let idle = agent(SessionStatus::Idle {});
+        let working = summary(SessionStatus::Working {});
+        let idle = summary(SessionStatus::Idle {});
         // Not seen yet: an earlier turn ending doesn't end it.
         assert_eq!(
             fenced_outcome(
@@ -666,37 +730,78 @@ mod tests {
             ),
             Some(Outcome::Done)
         );
-        // A prompt that never reached the agent.
-        let mut lost = live(TurnState::Idle {}, None);
-        lost.outbox.push(OutboxRow {
+    }
+
+    #[test]
+    fn queued_and_pending_prompts_keep_an_idle_wait_open() {
+        let idle = summary(SessionStatus::Idle {});
+        let mut quiet = live(TurnState::Idle {}, None);
+        quiet.queued.push(QueuedPrompt {
+            action: ACTION.parse().unwrap(),
+            text: "hi".into(),
+            attachments: Vec::new(),
+            mode: SendMode::Queue,
+            queued_ms: 0,
+        });
+        assert_eq!(idle_outcome(&idle, &quiet), None);
+        quiet.queued.clear();
+        quiet.outbox.push(prompt(OutboxStatus::Pending));
+        assert_eq!(idle_outcome(&idle, &quiet), None);
+        quiet.outbox[0].status = OutboxStatus::Written;
+        assert_eq!(idle_outcome(&idle, &quiet), Some(Outcome::Done));
+    }
+
+    fn prompt(status: OutboxStatus) -> OutboxRow {
+        OutboxRow {
             intent_id: "i".into(),
             kind: "user".into(),
-            status: OutboxStatus::Failed,
+            status,
             created_ms: 0,
             text: Some("hi".into()),
             attachments: Vec::new(),
-            action: Some(action),
-        });
-        assert_eq!(
-            fenced_outcome(&idle, &lost, action, None),
-            Some(Outcome::Failed)
-        );
+            action: Some(ACTION.parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn failed_delivery_ends_only_the_matching_prompts_wait() {
+        let idle = summary(SessionStatus::Idle {});
+        let action = ACTION.parse().unwrap();
+        let other = chasm_client::new_action_id();
+        let mut lost = live(TurnState::Idle {}, None);
+        for status in [
+            OutboxStatus::Failed,
+            OutboxStatus::Unsent,
+            OutboxStatus::Uncertain,
+        ] {
+            lost.outbox = vec![prompt(status)];
+            assert_eq!(
+                fenced_outcome(&idle, &lost, action, None),
+                Some(Outcome::Failed)
+            );
+            assert!(matches!(
+                start_outcome(&idle, &lost, action, false, None),
+                Some(Err(_))
+            ));
+            assert_eq!(fenced_outcome(&idle, &lost, other, None), None);
+            assert_eq!(start_outcome(&idle, &lost, other, false, None), None);
+        }
     }
 
     #[test]
     fn an_unfenced_wait_ends_once_nothing_is_left() {
-        let idle = agent(SessionStatus::Idle {});
+        let idle = summary(SessionStatus::Idle {});
         assert_eq!(
             idle_outcome(&idle, &live(TurnState::Idle {}, None)),
             Some(Outcome::Done)
         );
         assert_eq!(
-            idle_outcome(&agent(SessionStatus::Working {}), &live(running(1), None)),
+            idle_outcome(&summary(SessionStatus::Working {}), &live(running(1), None)),
             None
         );
         assert_eq!(
             idle_outcome(
-                &agent(SessionStatus::Failed {
+                &summary(SessionStatus::Failed {
                     message: "x".into()
                 }),
                 &live(TurnState::Idle {}, None)
@@ -708,7 +813,7 @@ mod tests {
     #[test]
     fn a_start_wait_ends_when_the_prompt_is_delivered_or_cannot_be() {
         let action: ActionId = ACTION.parse().unwrap();
-        let idle = agent(SessionStatus::Idle {});
+        let idle = summary(SessionStatus::Idle {});
         let quiet = live(TurnState::Idle {}, None);
         assert_eq!(start_outcome(&idle, &quiet, action, false, None), None);
         assert_eq!(
@@ -716,7 +821,7 @@ mod tests {
             Some(Ok(()))
         );
         // The run failed to start, with its reason in full.
-        let failed = agent(SessionStatus::Failed {
+        let failed = summary(SessionStatus::Failed {
             message: "no such model".into(),
         });
         assert_eq!(
