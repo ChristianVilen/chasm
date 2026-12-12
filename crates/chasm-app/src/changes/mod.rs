@@ -93,13 +93,26 @@ const NARROW: f32 = 400.;
 /// asking failed.
 const WATCH_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
-actions!(changes, [Close, AddComment, CancelComment, ToggleScope]);
+actions!(
+    changes,
+    [
+        Close,
+        AddComment,
+        CancelComment,
+        ToggleScope,
+        PageUp,
+        PageDown
+    ]
+);
 
 pub fn init(cx: &mut App) {
     let comment = format!("{COMMENT_CONTEXT} > Editor");
+    let panel = Some("Changes && !Editor");
     cx.bind_keys([
         KeyBinding::new("escape", Close, Some(KEY_CONTEXT)),
-        KeyBinding::new("tab", ToggleScope, Some("Changes && !Editor")),
+        KeyBinding::new("tab", ToggleScope, panel),
+        KeyBinding::new("pageup", PageUp, panel),
+        KeyBinding::new("pagedown", PageDown, panel),
         KeyBinding::new("enter", AddComment, Some(comment.as_str())),
         KeyBinding::new("escape", CancelComment, Some(comment.as_str())),
     ]);
@@ -343,6 +356,8 @@ pub struct ChangesView {
     /// The diff's items, as `list` has them.
     items: Vec<Item>,
     list: ListState,
+    /// Applied during layout so Page Up can measure rows above the viewport.
+    pending_pages: i32,
     /// Over the diff's code, a line's at the line's key.
     selection: Entity<TextSelection>,
     /// How far long lines are scrolled to the left.
@@ -454,6 +469,7 @@ impl ChangesView {
             items: Vec::new(),
             selection: code_selection(&list, cx),
             list,
+            pending_pages: 0,
             scroll_x: px(0.),
             watching: false,
             moved: None,
@@ -1887,11 +1903,20 @@ impl Render for ChangesView {
             window.focus(&self.focus, cx);
         }
         self.settle_layout(window);
+        self.apply_paging(window, cx);
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(ChangesEvent::Close)))
             .on_action(cx.listener(|this, _: &ToggleScope, _, cx| this.toggle_scope(cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| {
+                this.pending_pages -= 1;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                this.pending_pages += 1;
+                cx.notify();
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1946,16 +1971,22 @@ mod tests {
     }
 
     fn listed(view: &Entity<ChangesView>, cx: &mut VisualTestContext) {
+        listed_files(view, &["a.txt"], cx);
+    }
+
+    fn listed_files(view: &Entity<ChangesView>, paths: &[&str], cx: &mut VisualTestContext) {
         let req = listing(view, cx).expect("the list asked for");
-        let file = ChangedFile {
-            path: "a.txt".into(),
-            old_path: None,
-            status: 'M',
-            lines: Some((1, 1)),
-            whitespace_only: false,
-        };
         let changes = Changes {
-            files: vec![file],
+            files: paths
+                .iter()
+                .map(|path| ChangedFile {
+                    path: (*path).into(),
+                    old_path: None,
+                    status: 'M',
+                    lines: Some((1, 1)),
+                    whitespace_only: false,
+                })
+                .collect(),
             live: true,
             ..Changes::default()
         };
@@ -2277,6 +2308,134 @@ mod tests {
         view.update(cx, |view, cx| {
             view.editor.update(cx, |e, cx| e.set_text(text, cx))
         });
+    }
+
+    fn paging_diff(
+        cx: &mut TestAppContext,
+    ) -> (Entity<ChangesView>, ListState, &mut VisualTestContext) {
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            Actions::init(cx);
+            chasm_editor::init(cx);
+            init(cx);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| ChangesView::new(Actions::global(cx), cx));
+        view.update_in(cx, |view, window, cx| {
+            view.wrap = Some(true);
+            view.set_target(Some(worktree()), Some(recipient(false)), cx);
+            window.focus(&view.focus, cx);
+        });
+        listed_files(&view, &["a.txt", "b.txt"], cx);
+        patched(&view, cx);
+        let long = format!("+{}", "wrapped code ".repeat(30));
+        let lines: Vec<_> = ["+short", &long].into_iter().cycle().take(500).collect();
+        patched_with(&view, &lines, cx);
+        view.update(cx, |view, cx| view.select(1, cx));
+        cx.run_until_parked();
+
+        let list = view.read_with(cx, |view, _| view.list.clone());
+        (view, list, cx)
+    }
+
+    #[gpui::test]
+    fn paging_leaves_a_tenth_of_the_wrapped_diff_in_view(cx: &mut TestAppContext) {
+        let (view, list, cx) = paging_diff(cx);
+        assert!(
+            list.bounds_for_item(2).unwrap().size.height
+                > list.bounds_for_item(1).unwrap().size.height
+        );
+        let page = list.viewport_bounds().size.height * 0.9;
+        let offset = || -list.scroll_px_offset_for_scrollbar().y;
+        for (key, pages) in [("pagedown", 1.), ("pagedown", 2.), ("pageup", 1.)] {
+            cx.simulate_keystrokes(key);
+            assert!(
+                (offset() - page * pages).abs() < px(1.),
+                "{key}: {:?}",
+                offset()
+            );
+        }
+
+        // Clicking code gives the selection the keys.
+        view.update_in(cx, |view, window, cx| {
+            window.focus(&view.selection.focus_handle(cx), cx)
+        });
+        cx.simulate_keystrokes("pageup pageup");
+        assert_eq!(list.logical_scroll_top(), ListOffset::default());
+
+        view.update(cx, |view, cx| {
+            view.pending_pages = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!((offset() - page * 2.).abs() < px(1.));
+    }
+
+    #[gpui::test]
+    fn paging_in_a_comment_or_another_pane_leaves_the_diff_still(cx: &mut TestAppContext) {
+        let (view, list, cx) = paging_diff(cx);
+        cx.simulate_keystrokes("pagedown");
+        let top = list.logical_scroll_top();
+        view.update_in(cx, |view, window, cx| {
+            let Item::Row(1, row) = view.items[top.item_ix + 1] else {
+                panic!("expected a line in the second file")
+            };
+            view.press(1, row, None, false, window, cx);
+            view.open_draft(false, window, cx);
+        });
+        typed(&view, "first\nsecond\nthird", cx);
+        cx.run_until_parked();
+        for (key, at_start) in [("pagedown", false), ("pageup", true)] {
+            cx.simulate_keystrokes(key);
+            let caret = view.read_with(cx, |view, cx| view.editor.read(cx).selected_range().start);
+            assert_eq!(caret == 0, at_start);
+            assert_eq!(list.logical_scroll_top(), top);
+        }
+        cx.simulate_keystrokes("escape");
+        let _other = cx.update(|window, cx| {
+            let other = cx.focus_handle();
+            window.focus(&other, cx);
+            other
+        });
+        for key in ["pagedown", "pageup"] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(list.logical_scroll_top(), top);
+        }
+    }
+
+    #[gpui::test]
+    fn paging_across_files_accounts_for_the_pinned_header(cx: &mut TestAppContext) {
+        let (view, list, cx) = paging_diff(cx);
+        // Paging past the short file moves the tree highlight with the diff.
+        view.update(cx, |view, cx| {
+            view.set_all_files(true, cx);
+            view.select(0, cx);
+        });
+        cx.run_until_parked();
+        let header = list.bounds_for_item(0).unwrap().size.height;
+        let page = (list.viewport_bounds().size.height - header) * 0.9;
+        cx.simulate_keystrokes("pagedown");
+        assert!((-list.scroll_px_offset_for_scrollbar().y - page).abs() < px(1.));
+        assert_eq!(view.read_with(cx, |view, _| view.current()), Some(1));
+        view.update(cx, |_, cx| {
+            list.scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let end = list.logical_scroll_top();
+        assert!(
+            list.bounds_for_item(list.item_count() - 1)
+                .unwrap()
+                .bottom()
+                <= list.viewport_bounds().bottom()
+        );
+        cx.simulate_keystrokes("pagedown");
+        assert_eq!(list.logical_scroll_top(), end);
+
+        // The jump to the end left most of the preceding rows unmeasured.
+        cx.simulate_keystrokes("pageup");
+        let previous = list.bounds_for_item(end.item_ix).unwrap().top() + end.offset_in_item;
+        let moved = previous - list.viewport_bounds().top();
+        assert!((moved - page).abs() < px(1.));
     }
 
     /// Comments sit on ranges of lines in their hunk, stay put while one
@@ -2683,6 +2842,7 @@ mod tests {
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             crate::actions::Actions::init(cx);
+            init(cx);
         });
         let (view, cx) =
             cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
@@ -2713,6 +2873,17 @@ mod tests {
             let row = review::nearest_row(prepared, 20).unwrap();
             assert_eq!(prepared.text(row), Some("line 20"));
         });
+        let (whole, hidden) = view.update_in(cx, |view, window, cx| {
+            window.focus(&view.focus, cx);
+            (
+                view.viewing.as_ref().unwrap().list.clone(),
+                view.list.clone(),
+            )
+        });
+        let before = hidden.logical_scroll_top();
+        cx.simulate_keystrokes("pagedown");
+        assert!(whole.logical_scroll_top().item_ix > 16);
+        assert_eq!(hidden.logical_scroll_top(), before);
         view.update(cx, |view, cx| view.open_file("out.txt".into(), None, cx));
         cx.run_until_parked();
         view.read_with(cx, |view, _| {

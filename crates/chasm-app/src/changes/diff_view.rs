@@ -4,14 +4,78 @@
 use super::*;
 
 impl ChangesView {
+    fn shown_list(&self) -> &ListState {
+        self.viewing.as_ref().map_or(&self.list, |v| &v.list)
+    }
+
+    pub(super) fn apply_paging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pages = std::mem::take(&mut self.pending_pages);
+        if pages == 0 {
+            return;
+        }
+        let selection = self
+            .viewing
+            .as_ref()
+            .map_or(&self.selection, |v| &v.selection);
+        if !self.focus.is_focused(window) && !selection.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let list = self.shown_list().clone();
+        let viewport = list.viewport_bounds().size;
+        let mut height = viewport.height;
+        if self.viewing.is_none() && self.all_files {
+            // The pinned file header covers the top of the list.
+            height -= style::height::H30.to_pixels(window.rem_size());
+            self.went_to = None;
+        }
+        let distance = height.max(px(0.)) * 0.9 * pages as f32;
+        if distance >= px(0.) && distance <= viewport.height {
+            return list.scroll_by(distance);
+        }
+
+        // After a jump or several keystrokes in one frame, scroll_by can
+        // cross unmeasured rows, counting them as zero height. Measure
+        // only the missing rows on the way to the new top.
+        let mut top = list.logical_scroll_top();
+        // bounds_for_item only reports rows at or below the logical top.
+        list.scroll_to(ListOffset::default());
+        let path = self.viewing.as_ref().map(|v| v.path.clone());
+        let mut row_height = |ix| {
+            use gpui::AvailableSpace::{Definite, MinContent};
+            if let Some(bounds) = list.bounds_for_item(ix) {
+                return bounds.size.height;
+            }
+            let mut row = match &path {
+                Some(path) => self.code_row(None, path, ix, None, cx),
+                None => self.item(ix, cx),
+            };
+            row.layout_as_root(gpui::size(Definite(viewport.width), MinContent), window, cx)
+                .height
+        };
+        top.offset_in_item += distance;
+        while top.offset_in_item < px(0.) && top.item_ix > 0 {
+            top.item_ix -= 1;
+            top.offset_in_item += row_height(top.item_ix);
+        }
+        while distance > px(0.) && top.item_ix < list.item_count() {
+            let height = row_height(top.item_ix);
+            if top.offset_in_item < height {
+                break;
+            }
+            top.offset_in_item -= height;
+            top.item_ix += 1;
+        }
+        top.offset_in_item = top.offset_in_item.max(px(0.));
+        list.scroll_to(top);
+    }
+
     /// Settles side by side and wrapping for the frame, from the width
     /// the diff had at the last one, before anything is drawn by them.
     pub(super) fn settle_layout(&mut self, window: &mut Window) {
         let ch = ch_width(window);
         self.ch = ch;
         self.scale = window.scale_factor();
-        let shown = self.viewing.as_ref().map_or(&self.list, |v| &v.list);
-        let width = shown.viewport_bounds().size.width;
+        let width = self.shown_list().viewport_bounds().size.width;
         if width != self.width {
             // The list learns its new width as it is drawn: the next
             // frame lays out by it.

@@ -203,6 +203,9 @@ Branch scope counts uncommitted work too, as the dimmed stat on a worktree's
 line does; a click on either stat there opens its scope. The panel starts on
 Uncommitted, or on Branch when nothing is uncommitted.
 
+Page Up and Page Down scroll the focused diff by 90% of its visible height.
+While you write a comment, those keys move within the comment.
+
 `merge-worktree` merges the selected worktree's branch into its base and keeps
 the worktree. While a merge runs, the worktree's line in the sidebar says
 "merging…", including for merges started by an agent or the CLI.
