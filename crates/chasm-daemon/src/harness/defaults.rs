@@ -209,6 +209,7 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
     StartDefaults {
         model: model.as_deref().and_then(set),
         mode: mode.as_deref().and_then(set),
+        listed_model: None,
         effort: effort.as_deref().and_then(set),
     }
 }
@@ -229,6 +230,7 @@ fn codex(src: &Sources<'_>) -> StartDefaults {
     };
     StartDefaults {
         model: key("model"),
+        listed_model: None,
         mode: None,
         effort: key("model_reasoning_effort"),
     }
@@ -260,6 +262,7 @@ fn pi(src: &Sources<'_>) -> StartDefaults {
     StartDefaults {
         model: model.as_deref().and_then(set),
         mode: None,
+        listed_model: None,
         effort: Some(
             last_str(&layers, &["defaultThinkingLevel"])
                 .and_then(set)
@@ -290,6 +293,7 @@ fn agy(src: &Sources<'_>) -> StartDefaults {
     };
     StartDefaults {
         model: model.and_then(set),
+        listed_model: None,
         mode: None,
         effort: effort.as_deref().and_then(set),
     }

@@ -306,29 +306,30 @@ impl Slash {
         }
     }
 
-    /// The effort a session of `harness` in `cwd` in `profile` starts on
-    /// `model`, or where `None` on the agent's default model, as the
-    /// harness's last listing says: what the agent answered for that
-    /// model, else the listed model's own default. Nothing is read.
-    pub(crate) fn start_effort(
+    /// The cached model and starting effort for this directory and profile.
+    /// The agent's answer takes precedence over the model's default effort.
+    pub(crate) fn start_model(
         &self,
         harness: Harness,
         cwd: &Path,
         profile: &Profile,
         model: Option<&str>,
-    ) -> Option<String> {
+    ) -> (Option<Box<ModelOption>>, Option<String>) {
         let entries = self.entries.lock().unwrap();
-        let entry = entries.get(&(harness, cwd.to_owned(), profile.clone()))?;
-        if let Some(started) = &entry.started
-            && model.is_none_or(|m| same_model(m, &started.model))
-        {
-            return started.effort.clone();
-        }
+        let Some(entry) = entries.get(&(harness, cwd.to_owned(), profile.clone())) else {
+            return (None, None);
+        };
         let listed = match model {
             Some(m) => ModelOption::find(&entry.models, m),
             None => entry.models.iter().find(|m| m.default),
         };
-        listed?.default_effort.clone()
+        let effort = match &entry.started {
+            Some(started) if model.is_none_or(|m| same_model(m, &started.model)) => {
+                started.effort.clone()
+            }
+            _ => listed.and_then(|m| m.default_effort.clone()),
+        };
+        (listed.cloned().map(Box::new), effort)
     }
 
     /// A worker gave up on `key`'s list: it is asked for again after

@@ -193,6 +193,30 @@ impl ChatView {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn waiting_for_a_snapshot_keeps_the_empty_composers_width(cx: &mut gpui::TestAppContext) {
+        use super::super::tests::{asked, live, session};
+        use chasm_protocol::Topic;
+
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (hub, room) = chat.read_with(cx, |chat, _| (chat.hub.clone(), chat.foot_room.clone()));
+        let width = room.0.get().expect("composer laid out");
+        let _lease = hub.update(cx, |hub, cx| {
+            assert!(hub.state().can_act());
+            let lease = hub.acquire(
+                Topic::Live {
+                    session: session(4),
+                },
+                cx,
+            );
+            assert!(hub.state().connected());
+            assert!(!hub.state().can_act());
+            lease
+        });
+        cx.run_until_parked();
+        assert_eq!(room.0.get(), Some(width));
+    }
+
     #[test]
     fn pills_give_up_text_in_order_until_they_fit() {
         // Notes 40, effort 30, mode 20; hiding the effort pill 60 more,

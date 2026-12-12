@@ -1743,10 +1743,17 @@ impl Actor {
             claude_config,
         );
         let model = (entry.chosen.model.as_deref()).or(defaults.model.as_ref().map(Preset::value));
-        let asked = self.setup.shared.upgrade().and_then(|shared| {
-            let slash = shared.engine().slash();
-            slash.start_effort(entry.harness, cwd, &profile, model)
-        });
+        let (listed, asked) = self
+            .setup
+            .shared
+            .upgrade()
+            .map_or_else(Default::default, |shared| {
+                shared
+                    .engine()
+                    .slash()
+                    .start_model(entry.harness, cwd, &profile, model)
+            });
+        defaults.listed_model = listed;
         defaults.effort = start_effort(entry.harness, defaults.effort, asked);
         Some(defaults)
     }

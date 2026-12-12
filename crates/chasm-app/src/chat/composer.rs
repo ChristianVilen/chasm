@@ -1530,7 +1530,8 @@ impl ChatView {
     pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let chips = self.chips(window, cx);
         let turn = Turn::of(self.live_ref(cx));
-        let can_act = self.hub.read(cx).state().can_act();
+        let sync = self.hub.read(cx).state();
+        let can_act = sync.can_act();
         let actions = self.actions.read(cx);
         let draft = actions.draft(self.session);
         let empty = self.blank_follow_up(cx);
@@ -1604,13 +1605,13 @@ impl ChatView {
                     .into_any_element()
             }
         } else {
-            let blocked = !can_act
+            let blocked = !sync.connected()
                 || sending
                 || conflict
                 || turn.unsupported
                 || idle_goal
                 || compact_hint.is_some();
-            let enabled = !empty && !blocked;
+            let enabled = can_act && !empty && !blocked;
             let label = own.unwrap_or(match (turn.running, mode) {
                 (None, _) => "Send",
                 (Some(_), SendMode::Steer) => "Steer",
@@ -1644,9 +1645,9 @@ impl ChatView {
                 "Deny the request or interrupt to go on",
                 style::wait(),
             ))
-        } else if !can_act && self.hub.read(cx).state().superseded() {
+        } else if sync.superseded() {
             Some(hint_text("Restart Chasm to send", style::accent()))
-        } else if !can_act {
+        } else if !sync.connected() {
             Some(hint_text(
                 "Offline: the draft is saved once chasmd is back",
                 style::wait(),
@@ -2027,6 +2028,19 @@ impl ChatView {
             .is_some_and(|l| matches!(l.state.turn, chasm_model::TurnState::Running { .. }))
     }
 
+    /// Before Live arrives, the Index can already name the starting model
+    /// and show its effort scale. The picker always uses Live's full list.
+    pub(super) fn display_models<'a>(&'a self, cx: &'a App) -> &'a [chasm_model::ModelOption] {
+        match self.live_ref(cx) {
+            Some(live) => live.models(),
+            None => self
+                .facts
+                .as_ref()
+                .and_then(|f| f.defaults.listed_model.as_deref())
+                .map_or(&[], std::slice::from_ref),
+        }
+    }
+
     /// What the model pill shows, and whether it opens a menu; nothing
     /// while there is no model to show nor a choice to make.
     pub(super) fn model_view(&self, cx: &App) -> Option<(meta::ModelView, bool)> {
@@ -2035,7 +2049,7 @@ impl ChatView {
         let state = self.live_ref(cx).map(|l| &l.state);
         let reported = state.and_then(|s| s.model.clone());
         let chosen = self.facts.as_ref().and_then(|f| f.model.clone());
-        let listed = self.live_ref(cx).map_or(&[][..], |l| l.models());
+        let listed = self.display_models(cx);
         let default = self.facts.as_ref().and_then(|f| f.defaults.model.as_ref());
         let view = meta::ModelView::of(
             harness,

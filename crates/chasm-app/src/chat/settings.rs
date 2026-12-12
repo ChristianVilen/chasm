@@ -606,20 +606,23 @@ impl ChatView {
     }
 
     /// The listed model for the next turn, chosen, reported or default.
-    pub(super) fn next_model<'a>(&self, cx: &'a gpui::App) -> Option<&'a chasm_model::ModelOption> {
+    pub(super) fn next_model<'a>(
+        &'a self,
+        cx: &'a gpui::App,
+    ) -> Option<&'a chasm_model::ModelOption> {
         let facts = self.facts.as_ref()?;
         if !facts.caps().reported_models {
             return None;
         }
-        let live = self.live_ref(cx)?;
+        let listed = self.display_models(cx);
         let model = facts
             .model
             .as_deref()
-            .or(live.state.model.as_deref())
+            .or_else(|| self.live_ref(cx)?.state.model.as_deref())
             .or(facts.defaults.model.as_ref().map(Preset::value));
         match model {
-            Some(id) => live.model_option(id),
-            None => live.models().iter().find(|m| m.default),
+            Some(id) => chasm_model::ModelOption::find(listed, id),
+            None => listed.iter().find(|m| m.default),
         }
     }
 
@@ -1065,6 +1068,44 @@ mod tests {
                 })
                 .collect()
         })
+    }
+
+    #[gpui::test]
+    fn a_new_chat_shows_the_indexed_model_until_live_arrives(cx: &mut TestAppContext) {
+        use super::super::tests::{mount_split, serve_live};
+
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        let mut model = chasm_model::ModelOption {
+            id: "custom".into(),
+            name: "Custom".into(),
+            provider: None,
+            default: false,
+            efforts: ["low", "medium", "high"].map(String::from).into(),
+            default_effort: Some("medium".into()),
+        };
+        let mut session = facts(Harness::Codex, "/".into());
+        session.blank = true;
+        session.model = Some(model.id.clone());
+        session.defaults.listed_model = Some(Box::new(model.clone()));
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(session.clone());
+            assert!(chat.live_ref(cx).is_none());
+            let (view, menu) = chat.model_view(cx).unwrap();
+            assert!(menu);
+            assert_eq!(view.now.as_deref(), Some("Custom"));
+            assert_eq!(chat.efforts(cx).unwrap(), model.efforts);
+            assert_eq!(chat.effort_text(cx).unwrap().label, "Medium effort");
+        });
+        model.name = "Updated".into();
+        let mut snapshot = live(1, "");
+        snapshot.state.models.push(model);
+        serve_live(cx, vec![(1, snapshot)], 0);
+        chat.update(cx, |chat, cx| {
+            // serve_live also supplies an empty Index.
+            chat.facts = Some(session);
+            assert_eq!(chat.model_name(cx).as_deref(), Some("Updated"));
+        });
     }
 
     #[gpui::test]

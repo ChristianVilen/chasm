@@ -260,7 +260,14 @@ fn a_new_codex_session_shows_its_configured_effort_else_its_models() {
     let index = app.subscribe(Topic::Index {});
     let cwd = project(&live);
     let session = new_session(&live, &mut app, Harness::Codex, &cwd);
-    listed(&mut app, session);
+    let catalog = listed(&mut app, session);
+    // A second chat gets its model from the Index before subscribing to Live.
+    let second = new_session(&live, &mut app, Harness::Codex, &cwd);
+    let defaults = app.summary(index, second).unwrap().defaults.unwrap();
+    assert_eq!(
+        defaults.listed_model.as_deref().unwrap(),
+        catalog.models().iter().find(|m| m.default).unwrap()
+    );
     let effort = |app: &App| app.summary(index, session)?.defaults?.effort;
     let fallback = |v: &str| {
         Some(Preset::Fallback {
@@ -281,6 +288,11 @@ fn a_new_codex_session_shows_its_configured_effort_else_its_models() {
     app.wait("the chosen model's effort", |app| {
         effort(app) == fallback("high")
     });
+    let defaults = app.summary(index, session).unwrap().defaults.unwrap();
+    assert_eq!(
+        defaults.listed_model.as_deref().unwrap(),
+        catalog.model_option("gpt-6-astra").unwrap()
+    );
     fs::create_dir_all(live.codex_home()).unwrap();
     fs::write(
         live.codex_home().join("config.toml"),

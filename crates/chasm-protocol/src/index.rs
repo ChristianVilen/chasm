@@ -679,6 +679,10 @@ pub struct HarnessRow {
 /// known before it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartDefaults {
+    /// The catalog entry for the chosen or default model, so a new chat
+    /// can draw its name and effort scale before its Live snapshot arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listed_model: Option<Box<chasm_model::ModelOption>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<Preset>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
