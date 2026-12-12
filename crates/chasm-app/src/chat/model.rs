@@ -23,7 +23,7 @@ use std::ops::Range;
 
 use chasm_client::TimelineView;
 use chasm_model::{
-    ItemBody, ItemId, ItemStatus, LiveState, Resolution, ScopeId, ToolKind, ToolOutcome,
+    ItemBody, ItemId, ItemStatus, LiveState, Notice, Resolution, ScopeId, ToolKind, ToolOutcome,
     ToolResult, TurnId, TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::{TimelinePos, TimelineRow};
@@ -81,8 +81,8 @@ pub struct Row {
     /// of an explored row; the call
     /// and thought of a live row; the edits of a files row; the thoughts
     /// that follow a thought's item row in an open run, which it shows as
-    /// one; the skill instructions of an item row; or the reply whose
-    /// actions the status row offers.
+    /// one; a skill's instructions or a rewind's restart with kept rules;
+    /// or the reply whose actions the status row offers.
     pub members: Vec<ItemId>,
     /// A run row with a live row below it: its header sums up its members
     /// even when there is only one.
@@ -571,8 +571,30 @@ impl ChatModel {
                 continue;
             }
             self.flush_run(scope, depth, &mut run, false, views, shown, out);
+            // Cutting a run at its first prompt leaves its restart just
+            // before the rewind. The run continuing it starts just after.
+            // Group only immediate neighbors in the timeline.
+            let (item, before) = if main
+                && restart_rules(item).is_some()
+                && let Some((_, rewind)) = items.next_if(|(_, next)| is_rewind(next))
+            {
+                (rewind, Some(item))
+            } else {
+                (item, None)
+            };
             let at = out.len();
             self.push_item(scope, depth, item, views, shown, out);
+            if main && is_rewind(item) {
+                // Rules accumulate across runs. Show the latest set once.
+                let continued = items.next_if(|(_, next)| restart_rules(next).is_some());
+                if let Some(start) = continued.map(|(_, next)| next).or(before)
+                    && restart_rules(start).is_some_and(|rules| !rules.is_empty())
+                {
+                    let row = &mut out[at].0;
+                    row.members.push(start.item.id.clone());
+                    row.ver = rehash(row.ver, (&start.item.id, start.rev));
+                }
+            }
             if ends_turn {
                 // It gains room for its actions.
                 let row = &mut out[at].0;
@@ -809,6 +831,24 @@ fn explores(row: &&TimelineRow) -> bool {
             ..
         }
     )
+}
+
+fn is_rewind(row: &TimelineRow) -> bool {
+    matches!(
+        row.item.body,
+        ItemBody::Notice {
+            notice: Notice::Rewound { .. }
+        }
+    )
+}
+
+pub(super) fn restart_rules(row: &TimelineRow) -> Option<&[chasm_model::PermissionRule]> {
+    match &row.item.body {
+        ItemBody::Notice {
+            notice: Notice::Restarted { rules },
+        } => Some(rules),
+        _ => None,
+    }
 }
 
 fn is_call(row: &&TimelineRow) -> bool {
@@ -1213,6 +1253,70 @@ mod tests {
         for r in &patch.remeasure {
             list.remeasure_items(r.clone());
         }
+    }
+
+    fn rewind(pos: u64) -> TimelineRow {
+        let notice = Notice::Rewound {
+            rewind: chasm_client::new_action_id(),
+            prompt: "edit this".into(),
+            files: chasm_model::RewoundFiles::Kept {},
+            context: false,
+        };
+        item(pos, ItemBody::Notice { notice })
+    }
+
+    fn restart(pos: u64, rules: Vec<chasm_model::PermissionRule>) -> TimelineRow {
+        let notice = Notice::Restarted { rules };
+        item(pos, ItemBody::Notice { notice })
+    }
+
+    #[test]
+    fn a_rewind_groups_only_its_neighboring_restarts_live_and_on_replay() {
+        let start = |pos| restart(pos, vec![]);
+        let key = |pos| RowKey::Item(ScopeId::Main {}, ItemId::user(&format!("i{pos}")));
+        // A restart with a kept prompt stands. Cutting the next run
+        // before its first prompt leaves just its restart and rewind.
+        let mut timeline = vec![start(1), prompt(2), start(3), rewind(4)];
+        let mut feed = Feed::new(timeline.clone(), 4, None);
+        let mut model = ChatModel::default();
+        assert_eq!(keys(&feed.project(&mut model)), [key(1), key(2), key(4)]);
+
+        // Sending the edit starts another run. A subsequent restart
+        // separated by a prompt still gets its own divider.
+        let more = [start(5), prompt(6), start(7)];
+        feed.delta(
+            more.iter()
+                .cloned()
+                .map(upsert)
+                .chain([Op::Len { len: 7 }])
+                .collect(),
+        );
+        let sent = feed.project(&mut model);
+        assert_eq!(keys(&sent), [key(1), key(2), key(4), key(6), key(7)]);
+        timeline.extend(more);
+        let replayed = Feed::new(timeline, 7, None);
+        assert_eq!(replayed.project(&mut ChatModel::default()), sent);
+    }
+
+    #[test]
+    fn a_rewind_keeps_the_restart_rules_across_a_page_boundary() {
+        let rule = chasm_model::PermissionRule {
+            tool: "Read".into(),
+            content: None,
+        };
+        let start = restart(1, vec![rule]);
+        let rewind = rewind(2);
+        let mut model = ChatModel::default();
+        let mut feed = Feed::new(vec![rewind.clone()], 2, Some(2));
+        let before = feed.project(&mut model);
+        feed.page(vec![start.clone()], None);
+        let rows = feed.project(&mut model);
+        assert_eq!(
+            keys(&rows),
+            [RowKey::Item(ScopeId::Main {}, rewind.item.id)]
+        );
+        assert_eq!(rows[0].members, [start.item.id]);
+        assert_ne!(before.last().unwrap().ver, rows[0].ver);
     }
 
     #[test]

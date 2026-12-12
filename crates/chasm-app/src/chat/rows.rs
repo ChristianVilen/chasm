@@ -1,8 +1,8 @@
 //! How each kind of row draws, after the HTML prototype's chat column.
 
 use chasm_model::{
-    InterruptReason, Item, ItemBody, ItemStatus, Notice, Request, ResetCause, Resolution,
-    RunOutcome, ScopeId, TodoStatus, ToolKind, ToolOutcome, ToolResult,
+    InterruptReason, Item, ItemBody, ItemStatus, Notice, PermissionRule, Request, ResetCause,
+    Resolution, RunOutcome, ScopeId, TodoStatus, ToolKind, ToolOutcome, ToolResult,
 };
 use chasm_protocol::TimelineRow;
 use chasm_ui::fade::Hover;
@@ -269,9 +269,8 @@ impl ChatView {
                         self.run(&row.key, &refs, row.worked, cx)
                     }
                     (_, [one, ..]) => {
-                        // An item row's members are its skill's instructions.
-                        let instructions = row.members.first().and_then(|m| view.get(m)).cloned();
-                        self.item(&row.key, one, instructions.as_ref(), ix, window, cx)
+                        let member = row.members.first().and_then(|m| view.get(m)).cloned();
+                        self.item(&row.key, one, member.as_ref(), ix, window, cx)
                     }
                 }
             }
@@ -280,12 +279,12 @@ impl ChatView {
     }
 
     /// Item `item` of row `ix`, its text selectable as that row's, with
-    /// the instructions of the skill it loaded, if any.
+    /// its skill instructions or the restart a rewind includes, if any.
     fn item(
         &mut self,
         key: &RowKey,
         row: &TimelineRow,
-        instructions: Option<&TimelineRow>,
+        member: Option<&TimelineRow>,
         ix: usize,
         window: &Window,
         cx: &mut Context<Self>,
@@ -306,7 +305,7 @@ impl ChatView {
                 text,
                 attachments,
                 open,
-                instructions,
+                member,
                 ix,
                 window,
                 cx,
@@ -334,7 +333,7 @@ impl ChatView {
             ItemBody::ToolCall {
                 tool: ToolKind::Skill,
                 ..
-            } => match super::skill::Skill::of_call(row, instructions) {
+            } => match super::skill::Skill::of_call(row, member) {
                 Some(skill) => {
                     let select = self.select_at(ix, 0);
                     self.skill_line(&skill, key, key, select, cx)
@@ -365,7 +364,12 @@ impl ChatView {
             } => self.signed_out(&item.id, cx),
             ItemBody::Notice {
                 notice: notice @ Notice::Rewound { rewind, .. },
-            } => self.render_rewound(item, notice, *rewind, ix, cx),
+            } => {
+                let rules = member
+                    .and_then(super::model::restart_rules)
+                    .unwrap_or_default();
+                self.render_rewound(item, notice, *rewind, rules, ix, cx)
+            }
             ItemBody::Notice {
                 notice: notice @ Notice::HandedOver { from, .. },
             } => self.render_handed_over(notice, *from, ix, cx),
@@ -1017,6 +1021,7 @@ impl ChatView {
         item: &Item,
         notice: &Notice,
         rewind: chasm_model::ActionId,
+        rules: &[PermissionRule],
         ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1042,7 +1047,7 @@ impl ChatView {
                 }))
                 .into_any_element()
         });
-        notice_row(notice, undo, self.select_at(ix, 0))
+        notice_with_rules(notice, undo, self.select_at(ix, 0), rules)
     }
 
     /// The notice that a conversation was handed over, linking the one it came from.
@@ -5159,14 +5164,27 @@ impl SubagentStatus {
 
 /// A notice across the transcript, its text selectable as `select`.
 fn notice_row(notice: &Notice, action: Option<AnyElement>, select: Select) -> AnyElement {
+    let rules = match notice {
+        Notice::Restarted { rules } => rules.as_slice(),
+        _ => &[],
+    };
+    notice_with_rules(notice, action, select, rules)
+}
+
+fn notice_with_rules(
+    notice: &Notice,
+    action: Option<AnyElement>,
+    select: Select,
+    rules: &[PermissionRule],
+) -> AnyElement {
     let (text, color) = notice_text(notice);
     divider(
-        text,
+        with_kept_rules(text, rules),
         color,
         notice_glyph(notice),
         action,
         select,
-        kept_rules_tip(notice),
+        kept_rules_tip(rules),
     )
 }
 
@@ -5246,7 +5264,7 @@ fn notice_text(notice: &Notice) -> (String, Rgba) {
         ),
         Notice::Goal { objective, status } => super::goal::notice_text(objective, *status),
         Notice::RunEnded { outcome } => (run_ended(outcome), style::faint()),
-        Notice::Restarted { rules } => (restarted(rules), style::faint()),
+        Notice::Restarted { .. } => ("Started the agent again".to_owned(), style::faint()),
         Notice::Error { message } => (format!("Error · {message}"), style::fail()),
         Notice::SignedOut {} => ("Signed out".to_owned(), style::fail()),
         Notice::Forked { title, .. } => (
@@ -5447,39 +5465,29 @@ fn run_ended(outcome: &RunOutcome) -> String {
 
 /// The name a kept rule goes by: what it allows of its tool, else the
 /// tool.
-fn rule_name(rule: &chasm_model::PermissionRule) -> &str {
+fn rule_name(rule: &PermissionRule) -> &str {
     rule.content.as_deref().unwrap_or(&rule.tool)
 }
 
-/// The notice of a new run after one ended: it names the one rule it kept,
-/// or counts several, which [`kept_rules_tip`] lists.
-fn restarted(rules: &[chasm_model::PermissionRule]) -> String {
+/// Name the one rule kept, or count several, which [`kept_rules_tip`] lists.
+fn with_kept_rules(text: String, rules: &[PermissionRule]) -> String {
     match rules {
-        [] => "Started the agent again".to_owned(),
-        [rule] => format!(
-            "Started the agent again · kept your “always allow {}” rule",
-            rule_name(rule)
-        ),
-        rules => format!(
-            "Started the agent again · kept your {} always-allow rules",
-            rules.len()
-        ),
+        [] => text,
+        [rule] => format!("{text} · kept your “always allow {}” rule", rule_name(rule)),
+        rules => format!("{text} · kept your {} always-allow rules", rules.len()),
     }
 }
 
-/// The rules a restart's notice counts, one per line, for its tooltip.
-fn kept_rules_tip(notice: &Notice) -> Option<SharedString> {
-    match notice {
-        Notice::Restarted { rules } if rules.len() > 1 => Some(
-            rules
-                .iter()
-                .map(|r| format!("Always allow {}", rule_name(r)))
-                .collect::<Vec<_>>()
-                .join("\n")
-                .into(),
-        ),
-        _ => None,
-    }
+/// The rules the divider counts, one per line, for its tooltip.
+fn kept_rules_tip(rules: &[PermissionRule]) -> Option<SharedString> {
+    (rules.len() > 1).then(|| {
+        rules
+            .iter()
+            .map(|r| format!("Always allow {}", rule_name(r)))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into()
+    })
 }
 
 /// A rewind's notice: where it went back to, what became of the files, and
@@ -5506,6 +5514,31 @@ mod tests {
     use chasm_protocol::{ItemRev, TimelinePos};
 
     use super::*;
+
+    #[test]
+    fn a_rewind_lists_kept_rules_alongside_the_file_and_context_outcomes() {
+        let rules = ["Read", "Write"].map(|tool| PermissionRule {
+            tool: tool.into(),
+            content: None,
+        });
+        let restored = chasm_model::RewoundFiles::Restored { paths: 1 };
+        assert_eq!(
+            with_kept_rules(rewound("edit", &restored, false), &rules[..1]),
+            "Rewound to before “edit” · 1 file restored · kept your “always allow Read” rule"
+        );
+        let failed = chasm_model::RewoundFiles::Failed {
+            message: "busy".into(),
+        };
+        assert_eq!(
+            with_kept_rules(rewound("edit", &failed, true), &rules),
+            "Rewound to before “edit” · files not restored: busy · the agent gets the earlier \
+             conversation with the next prompt · kept your 2 always-allow rules"
+        );
+        assert_eq!(
+            kept_rules_tip(&rules).as_deref(),
+            Some("Always allow Read\nAlways allow Write")
+        );
+    }
 
     #[test]
     fn a_tail_shows_the_last_lines_a_terminal_would() {
