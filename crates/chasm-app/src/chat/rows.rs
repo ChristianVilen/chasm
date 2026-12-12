@@ -2054,7 +2054,7 @@ impl ChatView {
     ) -> AnyElement {
         let (outcome, ms) = match status {
             Status::Working { since_ms, prior_ms } => {
-                return working_line(since_ms, prior_ms, cx).into_any_element();
+                return working_line(since_ms, prior_ms).into_any_element();
             }
             Status::Waiting => return status_row().child("Waiting for you").into_any_element(),
             Status::Ended { outcome, ms, .. } => (outcome, ms),
@@ -3197,7 +3197,7 @@ fn status_row() -> Div {
 }
 
 /// What the running turn is doing, with how long it has run.
-fn working_line(since_ms: i64, prior_ms: i64, cx: &gpui::App) -> Div {
+fn working_line(since_ms: i64, prior_ms: i64) -> Div {
     let elapsed = div()
         .flex_none()
         .ty(style::ty::CAPTION)
@@ -3215,9 +3215,8 @@ fn working_line(since_ms: i64, prior_ms: i64, cx: &gpui::App) -> Div {
                 ))
             },
         );
-    let spinner = ui::spinner(style::icon::I11, style::run());
     status_row()
-        .child(crate::icons::beside_text(spinner, style::ty::LABEL, cx))
+        .child(ui::spinner(style::icon::I11, style::run()))
         .child(ui::shimmer("Working"))
         .child(div().flex_1())
         .child(elapsed)
