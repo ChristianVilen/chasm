@@ -366,6 +366,7 @@ pub struct Shell {
     /// A session to rename once its pane's header renders, which holds
     /// the editor: focus given to an editor not yet drawn is lost.
     pending_rename: Option<SessionId>,
+    submitted_titles: HashMap<SessionId, (ActionId, String)>,
     chooser: Option<keys::Open>,
     /// History, shown in the main area over what's selected.
     history: Option<keys::OpenHistory>,
@@ -697,6 +698,7 @@ impl Shell {
             pending_sheet: None,
             cleanup: None,
             pending_rename: None,
+            submitted_titles: HashMap::new(),
             chooser: None,
             history: None,
             changes: None,
