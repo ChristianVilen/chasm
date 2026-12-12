@@ -1,0 +1,13 @@
+{
+  "TaskUpdated": {
+    "task": {
+      "id": "bash_3",
+      "kind": "Bash",
+      "description": "cargo test",
+      "status": "Running",
+      "item": "tool:1:toolu_09",
+      "backgrounded": true,
+      "parent": "a7f3"
+    }
+  }
+}

@@ -324,6 +324,56 @@ fn ports_of_an_agent_s_command_and_a_stray_are_listed_and_probed() {
 }
 
 #[test]
+fn a_subagent_at_work_is_listed_in_its_sessions_row_until_it_ends() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let (_, session) = project_and_agent(&live, &mut app);
+    let index = app.subscribe(Topic::Index {});
+    let sent = app.act(Action::Send {
+        attachments: Vec::new(),
+        session,
+        text: "subagent 2".into(),
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    });
+    assert!(matches!(sent, ActResult::Done { .. }), "{sent:?}");
+    app.wait("the subagent in its session's row", |app| {
+        app.summary(index, session).is_some_and(|row| {
+            // A subagent is no background command.
+            row.background.is_none()
+                && matches!(
+                    &row.subagents[..],
+                    [sub] if sub.title == "Survey the callers"
+                        && sub.phase() == chasm_model::SubagentPhase::Working
+                        && sub.started_ms.is_some()
+                )
+        })
+    });
+    app.wait("the row without it once it ended", |app| {
+        app.summary(index, session).is_some_and(|row| {
+            row.subagents.is_empty() && row.status == (chasm_protocol::SessionStatus::Idle {})
+        })
+    });
+    // In the foreground it reported in its call's result, so it has no
+    // report item.
+    let items = live.timeline(&session.to_string());
+    let bodies: Vec<_> = items.iter().map(|(_, item)| &item.body).collect();
+    assert!(
+        bodies.iter().any(|body| matches!(
+            body,
+            chasm_model::ItemBody::Subagent { result: Some(r), ended_ms: Some(_), agent, .. }
+                if r.preview.contains("Three callers") && agent.report.is_none()
+        )),
+        "{bodies:#?}"
+    );
+    assert!(
+        !(bodies.iter()).any(|body| matches!(body, chasm_model::ItemBody::SubagentReport { .. })),
+        "{bodies:#?}"
+    );
+}
+
+#[test]
 fn a_claude_background_task_is_stopped_by_claude_and_not_noted() {
     let live = Live::new(&["### respond"]);
     let mut app = App::new(&live);

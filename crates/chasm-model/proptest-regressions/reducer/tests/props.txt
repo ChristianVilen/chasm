@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 90e8e0e11688a3edb07816c92c9786059c7a90e02304649c2b28fe296cedf23b # shrinks to ops = [StartRun, StartItem(235, None), Result(0, false), StartItem(0, None), StartItem(0, None), StartItem(0, None), StartItem(0, None), Task(0, 170, Some(65)), StartRun]
+cc 06a04434c5fd64f9fd398fc7120e458ca87b4dc4eec65fe971038a571b7e61de # shrinks to ops = [StartRun, StartItem(123, None), Result(0, false), Task(0, 22, Some(0))]
+cc dc3da82caa82ad410873c50b8cff6fa3628d66bb293a73e9b021a939dfadd66a # shrinks to ops = [StartRun, Task(79, 246, None), Complete(0, false, 0), StartItem(0, None), StartItem(43, None), Task(118, 0, Some(29))]

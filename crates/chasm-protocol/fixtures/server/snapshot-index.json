@@ -164,6 +164,20 @@
               "status": {
                 "Working": {}
               },
+              "subagents": [
+                {
+                  "task": "a7f3",
+                  "title": "explore the dock",
+                  "model": "claude-haiku-5-5",
+                  "started_ms": 1764850050000,
+                  "item": "tool:3:toolu_a1"
+                },
+                {
+                  "task": "b2c9",
+                  "title": "review the diff",
+                  "needs_approval": true
+                }
+              ],
               "unseen": false,
               "completed": false,
               "queued": 0,

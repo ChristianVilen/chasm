@@ -10,6 +10,7 @@ use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskState};
 use crate::spool::SpoolFile;
 
 mod props;
+mod subagents;
 
 /// What a consumer holds: the latest form of every item it was handed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -258,6 +259,7 @@ fn approval() -> Request {
         item: None,
         always: None,
         options: None,
+        subagent: None,
     }
 }
 
@@ -1098,6 +1100,11 @@ fn subagent_items_are_scoped_under_it() {
             description: "explore".into(),
             status: TaskStatus::Running,
             item: Some(sub.clone()),
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         },
     });
     assert!(matches!(
@@ -1139,6 +1146,11 @@ fn subagent_items_are_scoped_under_it() {
             description: "explore".into(),
             status: TaskStatus::Completed,
             item: Some(sub.clone()),
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         },
     });
     assert_eq!(f.view.get(&child_text).status, ItemStatus::Interrupted);
@@ -1176,6 +1188,11 @@ fn background_task_outlives_its_turn() {
         description: "long job".into(),
         status: TaskStatus::Running,
         item: Some(sub.clone()),
+        parent: None,
+        model: None,
+        agent_type: None,
+        progress: Default::default(),
+        tape: Default::default(),
     };
     f.ev(CanonicalEvent::TaskUpdated {
         task: running.clone(),
@@ -1253,6 +1270,11 @@ fn run_end_expires_requests_and_interrupts_what_is_open() {
             description: "server".into(),
             status: TaskStatus::Running,
             item: None,
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         },
     });
     let outcome = RunOutcome::Exited {
@@ -1437,6 +1459,11 @@ fn events_outside_a_run_are_ignored_except_late_raw() {
             description: "explore".into(),
             status: TaskStatus::Running,
             item: Some(sub.clone()),
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         },
     });
     f.ev(run_ended());
@@ -1493,6 +1520,11 @@ fn completion_keeps_what_the_reducer_already_knows() {
             description: "explore".into(),
             status: TaskStatus::Running,
             item: Some(sub.clone()),
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         },
     });
     f.ev(CanonicalEvent::ItemResult {
@@ -1539,6 +1571,11 @@ fn completion_keeps_what_the_reducer_already_knows() {
             description: "explore".into(),
             status: TaskStatus::Completed,
             item: None,
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         },
     });
     assert_eq!(f.live().tasks[0].item, Some(sub.clone()));
@@ -1600,6 +1637,11 @@ fn a_subagent_ends_when_its_work_does() {
                 description: "look".into(),
                 status,
                 item: Some(item.clone()),
+                parent: None,
+                model: None,
+                agent_type: None,
+                progress: Default::default(),
+                tape: Default::default(),
             },
         }
     }
@@ -1691,6 +1733,11 @@ fn a_subagent_ends_as_its_task_or_turn_does() {
                 description: "look".into(),
                 status,
                 item: Some(item.clone()),
+                parent: None,
+                model: None,
+                agent_type: None,
+                progress: Default::default(),
+                tape: Default::default(),
             },
         }
     }

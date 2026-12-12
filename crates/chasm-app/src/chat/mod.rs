@@ -3365,6 +3365,7 @@ pub(crate) mod tests {
                     }],
                 }),
                 options: None,
+                subagent: None,
             },
             opened_ms: 0,
         }

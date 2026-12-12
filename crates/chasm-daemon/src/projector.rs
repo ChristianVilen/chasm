@@ -424,6 +424,10 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         | RequestOpened { .. }
         | RequestResolved { .. }
         | TaskUpdated { .. }
+        | TaskProgress { .. }
+        | TaskStep { .. }
+        | SubagentInfo { .. }
+        | SubagentReported { .. }
         | Todos { .. }
         | Compacting {}
         | Compacted { .. }

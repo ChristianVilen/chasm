@@ -200,6 +200,11 @@ pub(super) fn apply(work: &[ChildWork], roles: &BTreeMap<String, String>, live: 
             item: None,
             started_ms: w.started_ms,
             backgrounded: true,
+            parent: None,
+            model: w.model.clone(),
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         });
     }
 }

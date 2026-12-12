@@ -1412,6 +1412,7 @@ impl CodexMapper {
                     item: item.map(|i| ItemId::tool(self.run.seq, i)),
                     always: offered.then(always),
                     options: None,
+                    subagent: None,
                 }
             }
             "item/fileChange/requestApproval" => {
@@ -1429,6 +1430,7 @@ impl CodexMapper {
                     item: item.map(|i| ItemId::tool(self.run.seq, i)),
                     always: Some(always()),
                     options: None,
+                    subagent: None,
                 }
             }
             "item/tool/requestUserInput" => match questions(&params["questions"]) {
@@ -2150,6 +2152,11 @@ fn task_state(card: &Item, status: TaskStatus) -> TaskState {
         item: Some(card.id.clone()),
         started_ms: None,
         backgrounded: true,
+        parent: None,
+        model: None,
+        agent_type: None,
+        progress: Default::default(),
+        tape: Default::default(),
     }
 }
 

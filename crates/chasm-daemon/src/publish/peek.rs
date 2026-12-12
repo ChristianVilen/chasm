@@ -381,6 +381,7 @@ pub(in crate::publish) mod tests {
                 item: None,
                 always: None,
                 options: None,
+                subagent: None,
             },
             resolution: None,
         };
@@ -579,6 +580,7 @@ pub(in crate::publish) mod tests {
                 item: None,
                 always: None,
                 options: None,
+                subagent: None,
             },
             opened_ms: 0,
         };

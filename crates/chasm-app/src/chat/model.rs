@@ -1994,6 +1994,7 @@ mod tests {
                         item: None,
                         always: None,
                         options: None,
+                        subagent: None,
                     },
                     resolution,
                 },

@@ -42,13 +42,13 @@ use std::time::{Duration, Instant};
 
 use chasm_model::{
     InstanceId, InterruptReason, LiveState, PlanUsage, RunOutcome, RunState, SessionId, TaskKind,
-    TaskStatus, TurnOutcome, TurnState, WorkClock,
+    TurnOutcome, TurnState, WorkClock,
 };
 use chasm_protocol::queue::Limits;
 use chasm_protocol::{
     ActResult, AttentionReason, ClientKind, ClientMsg, EffectiveAttention, FetchBody, FetchError,
-    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId, Topic,
-    TurnClock, wire,
+    FetchId, FetchReq, PROTOCOL, Refusal, Rejection, ServerMsg, SessionStatus, SubId,
+    SubagentSummary, Topic, TurnClock, wire,
 };
 
 use self::global::GlobalMsg;
@@ -98,6 +98,8 @@ pub struct SessionFacts {
     /// What its first background command still running runs, while its
     /// run is up and no turn runs.
     pub background: Option<String>,
+    /// The subagents at work in it ([`SubagentSummary::all`]).
+    pub subagents: Vec<SubagentSummary>,
     /// The session's name as its agent keeps it ([`LiveState::title`]).
     pub title: Option<String>,
     /// Its first prompt, shortened ([`LiveState::first_prompt`]).
@@ -180,6 +182,7 @@ impl SessionFacts {
             draft_preview: None,
             queued: 0,
             background: background(live),
+            subagents: SubagentSummary::all(live),
             title: live.title.clone(),
             first_prompt: live.first_prompt.clone(),
             renamed: None,
@@ -325,6 +328,7 @@ impl SessionFacts {
             && self.draft_preview == other.draft_preview
             && self.queued == other.queued
             && self.background == other.background
+            && self.subagents == other.subagents
             && self.title == other.title
             && self.first_prompt == other.first_prompt
             && self.renamed == other.renamed
@@ -351,7 +355,13 @@ pub(crate) fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
         TurnState::Running { since_ms, work, .. } if *since_ms > 0 => Some(work),
         _ => None,
     };
-    match (&live.turn, live.open_requests.first()) {
+    // A turn at work waits only for what keeps the agent itself from
+    // working; with none, whatever is asked is waited for.
+    let waited = match work {
+        Some(_) => (live.open_requests.iter()).find(|r| live.blocks_agent(&r.req)),
+        None => live.open_requests.first(),
+    };
+    match (&live.turn, waited) {
         (_, Some(request)) => Some(TurnClock::Waiting {
             since_ms: request.opened_ms,
             worked_ms: work.map(|w| w.worked_ms(request.opened_ms)),
@@ -371,15 +381,14 @@ pub(crate) fn clock(live: &LiveState, at_ms: i64) -> Option<TurnClock> {
 }
 
 /// The background task that keeps the process of `live`'s running run up
-/// while no turn runs, as idle stops spare it: a command first, else any.
+/// while no turn runs, as idle stops spare it: a command first, else any
+/// of the agent's own. Not a subagent, which [`SubagentSummary::all`]
+/// tells of, nor a subagent's own task.
 fn background(live: &LiveState) -> Option<String> {
     if !matches!(live.run, RunState::Running { .. }) || !matches!(live.turn, TurnState::Idle {}) {
         return None;
     }
-    let mut running = live
-        .tasks
-        .iter()
-        .filter(|t| t.status == TaskStatus::Running);
+    let mut running = live.own_background_tasks();
     let first = running.clone().next()?;
     let task = running.find(|t| t.kind == TaskKind::Bash).unwrap_or(first);
     Some(task.description.clone())
@@ -1349,6 +1358,7 @@ mod tests {
                 item: None,
                 always: None,
                 options: None,
+                subagent: None,
             },
             opened_ms,
         }
@@ -1370,6 +1380,109 @@ mod tests {
             .with_control(&session(), live, &control(seen))
             .effective_at(now_ms)
             .cloned()
+    }
+
+    #[test]
+    fn subagents_at_work_are_listed_apart_from_the_background_command() {
+        use chasm_model::{SubagentPhase, TaskId, TaskState, TaskStatus};
+        let facts = |live: &LiveState| SessionFacts::from_live(&session(), live, 0);
+        let task = |id: &str, kind, description: &str| TaskState {
+            backgrounded: true,
+            started_ms: Some(40),
+            ..TaskState::started(TaskId(id.into()), kind, description)
+        };
+        let mut live = ended(TurnOutcome::Completed {});
+        live.tasks = vec![TaskState {
+            model: Some("haiku".into()),
+            ..task("a1", TaskKind::Subagent, "explore")
+        }];
+        let alone = facts(&live);
+        // A subagent is no background command.
+        assert_eq!(alone.background, None);
+        assert_eq!(
+            alone.subagents,
+            [SubagentSummary {
+                task: TaskId("a1".into()),
+                title: "explore".into(),
+                model: Some("haiku".into()),
+                needs_approval: false,
+                started_ms: Some(40),
+                item: None,
+            }]
+        );
+
+        // Nor is a command the subagent itself left running.
+        live.tasks.push(TaskState {
+            parent: Some(TaskId("a1".into())),
+            ..task("sh1", TaskKind::Bash, "cargo test")
+        });
+        assert!(alone.same_state(&facts(&live)));
+        live.tasks.pop();
+
+        // A command beside it is the background, as it is without one.
+        live.tasks.push(task("sh", TaskKind::Bash, "pnpm dev"));
+        live.tasks.push(task("b1", TaskKind::Subagent, "review"));
+        let both = facts(&live);
+        assert_eq!(both.background.as_deref(), Some("pnpm dev"));
+        let titles: Vec<_> = both.subagents.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["explore", "review"]);
+        assert!(!alone.same_state(&both));
+
+        // One whose own tool call waits for approval says so, and the row
+        // changes with it.
+        live.open_requests = vec![OpenRequest {
+            id: RequestId {
+                run: RunSeq(1),
+                provider: "r1".into(),
+            },
+            req: Request::Approval {
+                tool: "Bash".into(),
+                input: serde_json::json!({}),
+                item: None,
+                always: None,
+                options: None,
+                subagent: Some(TaskId("b1".into())),
+            },
+            opened_ms: 50,
+        }];
+        let waiting = facts(&live);
+        let phases: Vec<_> = waiting.subagents.iter().map(|s| s.phase()).collect();
+        assert_eq!(
+            phases,
+            [SubagentPhase::Working, SubagentPhase::NeedsApproval]
+        );
+        let mut same_but_phase = waiting.clone();
+        same_but_phase.subagents[1].needs_approval = false;
+        assert!(!waiting.same_state(&same_but_phase));
+        live.open_requests.clear();
+
+        // They are listed while a turn runs, when no background is.
+        live.turn = TurnState::Running {
+            turn: turn(2),
+            cause: chasm_model::TurnCause::Resume {},
+            since_ms: 60,
+            work: WorkClock::start(60),
+        };
+        let working = facts(&live);
+        assert_eq!(working.background, None);
+        assert_eq!(working.subagents.len(), 2);
+        live.turn = TurnState::Idle {};
+
+        // One that ended isn't, nor any once the run is down.
+        live.tasks[0].status = TaskStatus::Completed;
+        assert_eq!(facts(&live).subagents.len(), 1);
+        live.run = RunState::Ended {
+            run: RunSeq(1),
+            outcome: RunOutcome::Exited {
+                status: Some(0),
+                signal: None,
+            },
+            at_ms: 70,
+            cut_turn: None,
+            cut_tasks: false,
+        };
+        assert_eq!(facts(&live).subagents, []);
+        assert_eq!(facts(&live).background, None);
     }
 
     #[test]
@@ -1632,6 +1745,36 @@ mod tests {
         assert_eq!(clock(&idle), None);
         idle.last_worked_ms = Some(260_000);
         assert_eq!(clock(&idle), Some(TurnClock::Ended { worked_ms: 260_000 }));
+
+        // What a subagent in the background asks leaves the turn at work,
+        // and is waited for once no turn runs.
+        let asking = |mut live: LiveState| {
+            let task = chasm_model::TaskId("a1".into());
+            live.tasks.push(chasm_model::TaskState {
+                backgrounded: true,
+                ..chasm_model::TaskState::started(task.clone(), TaskKind::Subagent, "explore")
+            });
+            let mut asked = request("perm-2", 700);
+            if let Request::Approval { subagent, .. } = &mut asked.req {
+                *subagent = Some(task);
+            }
+            live.open_requests.push(asked);
+            live
+        };
+        assert_eq!(
+            clock(&asking(running(resumed))),
+            Some(TurnClock::Working {
+                since_ms: 600,
+                prior_ms: 200
+            })
+        );
+        assert_eq!(
+            clock(&asking(ended(TurnOutcome::Completed {}))),
+            Some(TurnClock::Waiting {
+                since_ms: 700,
+                worked_ms: None
+            })
+        );
     }
 
     #[test]

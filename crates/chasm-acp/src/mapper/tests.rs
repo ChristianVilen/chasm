@@ -674,6 +674,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
                         allow: Some("yes".into()),
                         reject: Some("no".into()),
                     }),
+                    subagent: None,
                 },
             }
         );

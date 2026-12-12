@@ -200,6 +200,20 @@ fn entry(item: &Item, paste: Paste) -> Option<String> {
             push_excerpt(&mut out, &result.preview, RESULT_BYTES);
             out
         }
+        ItemBody::SubagentReport {
+            title,
+            outcome,
+            text: Some(text),
+            ..
+        } => {
+            let mut out = format!(
+                "Subagent report: {} ({})",
+                one_line(title, 120),
+                self::outcome(outcome.tool_outcome())
+            );
+            push_excerpt(&mut out, text, RESULT_BYTES);
+            out
+        }
         ItemBody::Plan { markdown } if !markdown.trim().is_empty() => {
             format!("Plan:\n{}", clip(markdown.trim(), PLAN_BYTES))
         }

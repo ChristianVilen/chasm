@@ -1,0 +1,11 @@
+{
+  "TaskProgress": {
+    "task": "a7f3",
+    "progress": {
+      "activity": "Reading dock.rs",
+      "tool": "Read",
+      "steps": 3,
+      "tokens": 9100
+    }
+  }
+}

@@ -527,6 +527,7 @@ impl Publisher {
             draft_preview: None,
             queued: u32::from(n),
             background: None,
+            subagents: Vec::new(),
             open_request: None,
             open_request_ids: Vec::new(),
             created_ms: 0,

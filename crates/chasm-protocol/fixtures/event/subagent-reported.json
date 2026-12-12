@@ -1,0 +1,18 @@
+{
+  "SubagentReported": {
+    "task": "a7f3",
+    "text": "The dock is built in `dock.rs`.",
+    "stats": {
+      "duration_ms": 42000,
+      "steps": 7,
+      "tokens": 18250,
+      "files": [
+        {
+          "path": "src/dock.rs",
+          "added": 12,
+          "removed": 3
+        }
+      ]
+    }
+  }
+}

@@ -4,14 +4,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::id::{ActionId, ItemId, RequestId, RunSeq, ScopeId, TaskId, TurnId};
-use crate::item::{Item, ItemKind, Todo, TodoStatus, ToolResult};
-use crate::live::{RateLimitInfo, TaskState, UsageSnapshot};
+use crate::item::{AgentInfo, Item, ItemKind, SubagentStats, Todo, TodoStatus, ToolResult};
+use crate::live::{RateLimitInfo, StepKind, StepState, TaskProgress, TaskState, UsageSnapshot};
 use crate::spool::SpoolPos;
 
 /// One fact about a session, in evidence order. The caller supplies each
 /// event's evidence position and time alongside it; the reducer keys items
 /// it creates itself, such as notices, by that position.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "events are folded one at a time, never held in bulk, and a completed \
+              item, the largest, is among the commonest"
+)]
 pub enum CanonicalEvent {
     RunStarted {
         run: RunSeq,
@@ -77,8 +82,66 @@ pub enum CanonicalEvent {
         id: RequestId,
         how: Resolution,
     },
+    /// A task as the harness now reports it, whole: its start, a change of
+    /// its status or of what else it tells. The reducer keeps what an
+    /// update leaves out where [`TaskState`] says so.
     TaskUpdated {
         task: TaskState,
+    },
+    /// What running task `task` reports of its work; a field left out
+    /// keeps its value. Dropped unless the task is running, so a late one
+    /// changes nothing of a task that ended.
+    TaskProgress {
+        task: TaskId,
+        progress: TaskProgress,
+    },
+    /// A step running task `task` takes, or what became of one: a
+    /// subagent's tool call. `step` is the call's item, which tells the
+    /// task's steps apart and is what an approval of the call names
+    /// ([`Request::Approval`]'s `item`): while such an approval is
+    /// open, the step is [`StepState::Waiting`], and one denied is
+    /// [`StepState::Denied`] whatever its end tells. A step is told as
+    /// it starts ([`StepState::Running`]) and again as it ends, or only
+    /// once it has ended; one not told before is the task's next.
+    /// `kind` left out keeps what was told before, and is
+    /// [`StepKind::Other`] for a step first told. Dropped unless the
+    /// task is running.
+    TaskStep {
+        task: TaskId,
+        step: ItemId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<StepKind>,
+        state: StepState,
+    },
+    /// What the harness learned of subagent item `id` since its launch:
+    /// the model it resolved to, its agent ID or output file, a
+    /// background launch's acknowledgement, its stats. A field left out
+    /// keeps its value ([`AgentInfo::merge`]). Once the item has ended,
+    /// only what its report item carries too is kept, there: the model,
+    /// the agent type and the output file.
+    ///
+    /// A subagent launched into the background gets its call's immediate
+    /// result here, as [`AgentInfo::launch_ack`], and no
+    /// [`Self::ItemResult`]: with no result of its own, its task's end
+    /// ends it and makes its report item.
+    SubagentInfo {
+        id: ItemId,
+        agent: AgentInfo,
+    },
+    /// What subagent `task` reported back, and what its work came to, as
+    /// far as this evidence tells: it fills the subagent's report item
+    /// in place, before or after the task's end made it, and what it
+    /// leaves out stays. For a subagent that reports in its launch
+    /// item's result instead, the stats go to that item while it is
+    /// open, so before its result, and are held for one still to come;
+    /// `text` is dropped. A tape among the stats is taken only where it
+    /// counts more steps than the one [`Self::TaskStep`] made.
+    SubagentReported {
+        task: TaskId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "SubagentStats::is_empty")]
+        stats: SubagentStats,
     },
     Usage {
         usage: UsageSnapshot,
@@ -308,6 +371,12 @@ pub enum Delta {
 
 /// What a blocking request asks for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "an approval outgrows the lint's limit only where serde_json's \
+              preserve_order feature is on, as in the GPUI graph; requests are few, \
+              and most are approvals"
+)]
 pub enum Request {
     /// Permission to run a tool.
     Approval {
@@ -316,6 +385,10 @@ pub enum Request {
         /// The tool call item it gates, when known.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item: Option<ItemId>,
+        /// The subagent whose tool call asks, by its task; `None` when
+        /// the agent itself asks, or the harness doesn't say who does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<TaskId>,
         /// What the provider offers to stop asking for calls like this
         /// one, if anything.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +407,16 @@ pub enum Request {
         subtype: String,
         raw: RawJson,
     },
+}
+
+impl Request {
+    /// The subagent an approval is attributed to.
+    pub fn subagent(&self) -> Option<&TaskId> {
+        match self {
+            Self::Approval { subagent, .. } => subagent.as_ref(),
+            Self::Question { .. } | Self::Unsupported { .. } => None,
+        }
+    }
 }
 
 /// The options of a permission request that allow or reject the call

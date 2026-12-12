@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::attachment::Attachment;
 use crate::event::{Request, Resolution};
 use crate::id::{ActionId, ItemId, RequestId, ScopeId, SessionId, TaskId, TurnId};
+use crate::live::{ChildStatus, LiveState, StepTape, TaskStatus};
 use crate::spool::SpoolPos;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +74,245 @@ impl Item {
                 if agent.detached && r.outcome == ToolOutcome::Success
         ) && self.status != ItemStatus::Interrupted
     }
+
+    /// Where a subagent item's subagent is, as the item and `live` tell;
+    /// `None` for any other item. What the item records of its end comes
+    /// first, so a subagent of an earlier run, whose task `live` no longer
+    /// has, still tells how it ended.
+    pub fn subagent_phase(&self, live: &LiveState) -> Option<SubagentPhase> {
+        let ItemBody::Subagent {
+            task,
+            result,
+            agent,
+            ..
+        } = &self.body
+        else {
+            return None;
+        };
+        let ended = |outcome: ToolOutcome| match outcome {
+            ToolOutcome::Success => SubagentPhase::Finished,
+            ToolOutcome::Error => SubagentPhase::Failed,
+            ToolOutcome::Interrupted => SubagentPhase::Stopped,
+        };
+        Some(match result {
+            Some(_) if agent.closed => SubagentPhase::Stopped,
+            _ if self.status == ItemStatus::Interrupted => SubagentPhase::Stopped,
+            Some(r) if r.outcome != ToolOutcome::Success => ended(r.outcome),
+            // Its work is told beside the evidence, if at all.
+            Some(_) if agent.detached => {
+                let child = (agent.call.as_ref())
+                    .and_then(|call| live.children.iter().find(|c| &c.call == call));
+                match child.map(|c| &c.status) {
+                    None | Some(ChildStatus::Working) => SubagentPhase::Working,
+                    Some(ChildStatus::Idle) => SubagentPhase::Finished,
+                    Some(ChildStatus::Failed { .. }) => SubagentPhase::Failed,
+                    Some(ChildStatus::Stopped) => SubagentPhase::Stopped,
+                }
+            }
+            _ if !self.subagent_runs() => SubagentPhase::Finished,
+            _ => match task.as_ref().and_then(|id| live.task(id)) {
+                Some(task) => task.phase(live),
+                None if self.status == ItemStatus::Streaming => SubagentPhase::Starting,
+                // A harness that reports no tasks says no more of it.
+                None => SubagentPhase::Working,
+            },
+        })
+    }
+}
+
+/// Where a subagent is, for every surface that shows one. Read from an
+/// item, a task or a summary where it is shown, never stored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SubagentPhase {
+    /// Being launched: its launch is still being written, and no task is
+    /// reported for it.
+    Starting,
+    Working,
+    /// A tool call of its own waits for the user's approval.
+    NeedsApproval,
+    Finished,
+    Failed,
+    /// Stopped before it finished: by the user, by the agent that started
+    /// it, or with its turn or run.
+    Stopped,
+}
+
+impl SubagentPhase {
+    /// Whether it hasn't ended.
+    pub fn is_live(self) -> bool {
+        matches!(self, Self::Starting | Self::Working | Self::NeedsApproval)
+    }
+}
+
+impl From<SubagentOutcome> for SubagentPhase {
+    fn from(outcome: SubagentOutcome) -> Self {
+        match outcome {
+            SubagentOutcome::Finished => Self::Finished,
+            SubagentOutcome::Failed => Self::Failed,
+            SubagentOutcome::Stopped => Self::Stopped,
+        }
+    }
+}
+
+/// How a subagent's work ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SubagentOutcome {
+    Finished,
+    Failed,
+    /// Stopped before it finished, by the user or the agent that started
+    /// it.
+    Stopped,
+}
+
+impl SubagentOutcome {
+    /// The outcome a subagent's task ending as `status` gives it; `None`
+    /// while the task runs.
+    pub fn of(status: TaskStatus) -> Option<Self> {
+        match status {
+            TaskStatus::Running => None,
+            TaskStatus::Completed => Some(Self::Finished),
+            TaskStatus::Failed => Some(Self::Failed),
+            TaskStatus::Stopped => Some(Self::Stopped),
+        }
+    }
+
+    /// The outcome of a call that ended the same way.
+    pub fn tool_outcome(self) -> ToolOutcome {
+        match self {
+            Self::Finished => ToolOutcome::Success,
+            Self::Failed => ToolOutcome::Error,
+            Self::Stopped => ToolOutcome::Interrupted,
+        }
+    }
+}
+
+/// What a subagent's work came to, as far as the harness tells: a figure
+/// it doesn't give is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentStats {
+    /// How long it worked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<i64>,
+    /// The tool calls it made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// The tokens it used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    /// The files its own applied edits changed, in the order first
+    /// changed; empty when the harness doesn't tell them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileStat>,
+    /// The files it changed that [`Self::files`] leaves out, counted
+    /// together: a list too long to carry whole is cut, never the
+    /// figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_files: Option<MoreFiles>,
+    /// The steps it took, as its task's tape had them when it ended
+    /// ([`TaskState::tape`](crate::TaskState::tape)); empty when none
+    /// were told.
+    #[serde(default, skip_serializing_if = "StepTape::is_empty")]
+    pub tape: StepTape,
+}
+
+/// Files a [`SubagentStats`] doesn't list: how many, and the lines
+/// added to and removed from them together.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoreFiles {
+    pub files: u32,
+    #[serde(default)]
+    pub added: u32,
+    #[serde(default)]
+    pub removed: u32,
+}
+
+impl SubagentStats {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Takes what `newer` tells; what it leaves out stays. Its files
+    /// are told whole, the listed and the left out together, and its
+    /// tape only where it counts more steps than the one kept.
+    pub fn merge(&mut self, newer: Self) {
+        self.duration_ms = newer.duration_ms.or(self.duration_ms);
+        self.steps = newer.steps.or(self.steps);
+        self.tokens = newer.tokens.or(self.tokens);
+        if !newer.files.is_empty() || newer.more_files.is_some() {
+            self.files = newer.files;
+            self.more_files = newer.more_files;
+        }
+        if newer.tape.total() > self.tape.total() {
+            self.tape = newer.tape;
+        }
+    }
+
+    /// The files it changed, listed or not; `None` when none is known.
+    pub fn file_count(&self) -> Option<u32> {
+        let listed = u32::try_from(self.files.len()).unwrap_or(u32::MAX);
+        let more = self.more_files.map_or(0, |m| m.files);
+        Some(listed.saturating_add(more)).filter(|n| *n > 0)
+    }
+
+    /// The lines its edits added and removed over every file it
+    /// changed, listed or not; `None` when no file is known.
+    pub fn lines(&self) -> Option<(u32, u32)> {
+        self.file_count()?;
+        let more = self.more_files.unwrap_or_default();
+        Some(
+            (self.files.iter()).fold((more.added, more.removed), |(added, removed), f| {
+                (
+                    added.saturating_add(f.added),
+                    removed.saturating_add(f.removed),
+                )
+            }),
+        )
+    }
+
+    /// Keeps the first of [`Self::files`] whose paths fit `bytes`
+    /// together and counts the rest in [`Self::more_files`], so the
+    /// figures stay whole.
+    pub fn cut_files(&mut self, bytes: usize) {
+        let mut left = bytes;
+        let keep = (self.files.iter())
+            .position(|f| match left.checked_sub(f.path.len().max(1)) {
+                Some(rest) => {
+                    left = rest;
+                    false
+                }
+                None => true,
+            })
+            .unwrap_or(self.files.len());
+        if keep == self.files.len() {
+            return;
+        }
+        let mut more = self.more_files.unwrap_or_default();
+        for file in self.files.drain(keep..) {
+            more.files = more.files.saturating_add(1);
+            more.added = more.added.saturating_add(file.added);
+            more.removed = more.removed.saturating_add(file.removed);
+        }
+        self.more_files = Some(more);
+    }
+
+    /// The steps it took: the most its tape or the harness's count
+    /// tells, `None` where neither tells any.
+    pub fn step_count(&self) -> Option<u32> {
+        match self.tape.total() {
+            0 => self.steps,
+            n => Some(n.max(self.steps.unwrap_or(0))),
+        }
+    }
+}
+
+/// The lines a subagent's edits added to and removed from one file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileStat {
+    pub path: String,
+    #[serde(default)]
+    pub added: u32,
+    #[serde(default)]
+    pub removed: u32,
 }
 
 /// Who sent a prompt the user didn't.
@@ -128,6 +368,7 @@ pub enum ItemKind {
         name: String,
     },
     Subagent {},
+    SubagentReport {},
     TodoList {},
     Plan {},
     Request {},
@@ -196,16 +437,59 @@ pub enum ItemBody {
         task: Option<TaskId>,
         description: String,
         prompt: String,
+        /// What its call returned: its report, for one that reports
+        /// there. One that ended in the background with no result of its
+        /// own has its report in a report item ([`AgentInfo::report`]),
+        /// and the reducer gives it a result with no text that tells only
+        /// how it ended.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         result: Option<ToolResult>,
         /// When it finished, in evidence time: its result came, or the
-        /// background task it ran as ended after its result, or its turn
-        /// or run ended first. The reducer sets it; `None` while it runs.
+        /// background task it ran as ended, or its turn or run ended
+        /// first. The reducer sets it; `None` while it runs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ended_ms: Option<i64>,
         /// What the harness says of the agent beyond its task.
         #[serde(default, skip_serializing_if = "AgentInfo::is_empty")]
         agent: AgentInfo,
+    },
+    /// What a background subagent came to, where it ended: the reducer
+    /// makes one, in the main scope and in no turn, when the task of a
+    /// subagent that got no result of its own ends, and fills it in place
+    /// as more is told ([`CanonicalEvent::SubagentReported`]). It says
+    /// who reported without its launch item, which may be far above.
+    ///
+    /// [`CanonicalEvent::SubagentReported`]: crate::CanonicalEvent::SubagentReported
+    SubagentReport {
+        /// The subagent: its task, and so its scope.
+        task: TaskId,
+        /// Its launch item, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<ItemId>,
+        /// What it was asked to do, in a few words: its task's
+        /// description when it ended.
+        title: String,
+        /// The model it ran, or was asked to run, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// The kind of agent it was ([`AgentInfo::agent_type`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_type: Option<String>,
+        /// How it ended: as its task did.
+        outcome: SubagentOutcome,
+        /// Its report, whole, when it gave one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Its duration is the harness's, else the time from its task's
+        /// start to its end; its steps and tokens the harness's, else
+        /// its last progress's; its tape its task's.
+        #[serde(default, skip_serializing_if = "SubagentStats::is_empty")]
+        stats: SubagentStats,
+        /// The file its transcript is written to
+        /// ([`AgentInfo::output_file`]), when known: its launch item's,
+        /// or what was told of it since.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output_file: Option<String>,
     },
     TodoList {
         todos: Vec<Todo>,
@@ -255,6 +539,7 @@ impl ItemBody {
                 name: name.clone(),
             },
             ItemBody::Subagent { .. } => ItemKind::Subagent {},
+            ItemBody::SubagentReport { .. } => ItemKind::SubagentReport {},
             ItemBody::TodoList { .. } => ItemKind::TodoList {},
             ItemBody::Plan { .. } => ItemKind::Plan {},
             ItemBody::Request { .. } => ItemKind::Request {},
@@ -274,6 +559,37 @@ pub struct AgentInfo {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
+    /// The model its launch asked for, in the launch's own words, such
+    /// as `sonnet`; [`Self::model`] is what that came to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_model: Option<String>,
+    /// The kind of agent it is, as the harness names it, such as
+    /// `Explore`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// It runs in the background, past the call that started it: that
+    /// call's result, if it gets one, isn't its report.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    /// The provider's own ID of the agent, where it has one beside the
+    /// task's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// The file the provider writes its transcript or output to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_file: Option<String>,
+    /// What its call returned on launching it in the background, cut
+    /// short: an acknowledgement, never its report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_ack: Option<String>,
+    /// What its work came to, for one that reports in its result; one
+    /// with a report item has them there.
+    #[serde(default, skip_serializing_if = "SubagentStats::is_empty")]
+    pub stats: Box<SubagentStats>,
+    /// Its report item, once it ended in the background with no result
+    /// of its own. The reducer's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ItemId>,
     /// The agent that started it closed it before it finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
@@ -293,6 +609,33 @@ pub struct AgentInfo {
 impl AgentInfo {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// The model to name it by: the one it runs, else the one asked for.
+    pub fn display_model(&self) -> Option<&str> {
+        self.model.as_deref().or(self.requested_model.as_deref())
+    }
+
+    /// Takes what `newer` tells; what it leaves out stays, and a flag
+    /// once set stays set. [`Self::report`] isn't `newer`'s to tell.
+    pub fn merge(&mut self, newer: Self) {
+        fn take<T>(slot: &mut Option<T>, newer: Option<T>) {
+            if newer.is_some() {
+                *slot = newer;
+            }
+        }
+        take(&mut self.model, newer.model);
+        take(&mut self.effort, newer.effort);
+        take(&mut self.requested_model, newer.requested_model);
+        take(&mut self.agent_type, newer.agent_type);
+        self.background |= newer.background;
+        take(&mut self.agent_id, newer.agent_id);
+        take(&mut self.output_file, newer.output_file);
+        take(&mut self.launch_ack, newer.launch_ack);
+        self.stats.merge(*newer.stats);
+        self.closed |= newer.closed;
+        take(&mut self.call, newer.call);
+        self.detached |= newer.detached;
     }
 }
 
@@ -539,4 +882,252 @@ pub enum Notice {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         context: bool,
     },
+}
+
+#[cfg(test)]
+mod subagent_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::event::Request;
+    use crate::id::{RequestId, RunSeq};
+    use crate::live::{ChildWork, OpenRequest, TaskKind, TaskState};
+
+    fn subagent(status: ItemStatus, task: Option<&str>, result: Option<ToolOutcome>) -> Item {
+        Item {
+            id: ItemId::tool(RunSeq(1), "toolu_a"),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status,
+            at_ms: 0,
+            body: ItemBody::Subagent {
+                task: task.map(|t| TaskId(t.into())),
+                description: "explore".into(),
+                prompt: "go".into(),
+                result: result.map(|outcome| ToolResult {
+                    outcome,
+                    preview: String::new(),
+                    full: None,
+                    exit_code: None,
+                    patch: Vec::new(),
+                }),
+                ended_ms: None,
+                agent: AgentInfo::default(),
+            },
+        }
+    }
+
+    fn agent_mut(item: &mut Item) -> &mut AgentInfo {
+        match &mut item.body {
+            ItemBody::Subagent { agent, .. } => agent,
+            _ => unreachable!(),
+        }
+    }
+
+    fn task(id: &str, status: TaskStatus) -> TaskState {
+        TaskState {
+            status,
+            ..TaskState::started(TaskId(id.into()), TaskKind::Subagent, "explore")
+        }
+    }
+
+    #[test]
+    fn a_subagent_item_is_in_one_phase() {
+        use ItemStatus::{Complete, Interrupted, Streaming};
+        use SubagentPhase::*;
+        let mut live = LiveState::default();
+        let phase = |item: &Item, live: &LiveState| item.subagent_phase(live).unwrap();
+
+        // No task told of it: starting while its launch is written, then
+        // working for all a harness without tasks says.
+        assert_eq!(phase(&subagent(Streaming, None, None), &live), Starting);
+        assert_eq!(phase(&subagent(Complete, None, None), &live), Working);
+        assert_eq!(phase(&subagent(Complete, Some("a1"), None), &live), Working);
+
+        // With a task, it is where its task is.
+        live.tasks = vec![task("a1", TaskStatus::Running)];
+        let item = subagent(Complete, Some("a1"), None);
+        assert_eq!(
+            phase(&subagent(Streaming, Some("a1"), None), &live),
+            Working
+        );
+        assert_eq!(phase(&item, &live), Working);
+        live.open_requests = vec![OpenRequest {
+            id: RequestId {
+                run: RunSeq(1),
+                provider: "r1".into(),
+            },
+            req: Request::Approval {
+                tool: "Bash".into(),
+                input: json!({}),
+                item: None,
+                always: None,
+                options: None,
+                subagent: Some(TaskId("a1".into())),
+            },
+            opened_ms: 0,
+        }];
+        assert_eq!(phase(&item, &live), NeedsApproval);
+        // An approval of the lead's own, or of another subagent, isn't its.
+        assert_eq!(phase(&subagent(Complete, Some("b1"), None), &live), Working);
+        for (status, ended) in [
+            (TaskStatus::Completed, Finished),
+            (TaskStatus::Failed, Failed),
+            (TaskStatus::Stopped, Stopped),
+        ] {
+            live.tasks = vec![task("a1", status)];
+            assert_eq!(phase(&item, &live), ended, "{status:?}");
+            assert!(!ended.is_live());
+        }
+
+        // What the item records of its end comes before any task.
+        live.tasks = vec![task("a1", TaskStatus::Running)];
+        live.open_requests.clear();
+        let cut = subagent(Interrupted, Some("a1"), None);
+        assert_eq!(phase(&cut, &live), Stopped);
+        for (outcome, ended) in [
+            (ToolOutcome::Error, Failed),
+            (ToolOutcome::Interrupted, Stopped),
+        ] {
+            let item = subagent(Complete, Some("a1"), Some(outcome));
+            assert_eq!(phase(&item, &live), ended);
+        }
+        // A result while its task runs only says it started.
+        let held = subagent(Complete, Some("a1"), Some(ToolOutcome::Success));
+        assert_eq!(phase(&held, &live), Working);
+        let mut done = held.clone();
+        if let ItemBody::Subagent { ended_ms, .. } = &mut done.body {
+            *ended_ms = Some(5);
+        }
+        assert_eq!(phase(&done, &live), Finished);
+        let mut closed = held.clone();
+        agent_mut(&mut closed).closed = true;
+        assert_eq!(phase(&closed, &live), Stopped);
+
+        // Not a subagent: no phase.
+        let mut other = held;
+        other.body = ItemBody::Reasoning {
+            text: String::new(),
+        };
+        assert_eq!(other.subagent_phase(&live), None);
+        assert!(
+            [Starting, Working, NeedsApproval]
+                .iter()
+                .all(|p| p.is_live())
+        );
+    }
+
+    #[test]
+    fn a_detached_subagent_is_where_its_work_beside_the_evidence_is() {
+        let mut item = subagent(ItemStatus::Complete, None, Some(ToolOutcome::Success));
+        *agent_mut(&mut item) = AgentInfo {
+            call: Some("call_8".into()),
+            detached: true,
+            ..AgentInfo::default()
+        };
+        let mut live = LiveState::default();
+        assert_eq!(item.subagent_phase(&live), Some(SubagentPhase::Working));
+        for (status, phase) in [
+            (json!("Working"), SubagentPhase::Working),
+            (json!("Idle"), SubagentPhase::Finished),
+            (json!({"Failed": {}}), SubagentPhase::Failed),
+            (json!("Stopped"), SubagentPhase::Stopped),
+        ] {
+            let child: ChildWork =
+                serde_json::from_value(json!({"call": "call_8", "status": status})).unwrap();
+            live.children = vec![child];
+            assert_eq!(item.subagent_phase(&live), Some(phase));
+        }
+    }
+
+    #[test]
+    fn agent_info_takes_what_is_new_and_keeps_the_rest() {
+        let mut info = AgentInfo {
+            model: Some("claude-haiku-5".into()),
+            requested_model: Some("haiku".into()),
+            background: true,
+            report: Some(ItemId::tool(RunSeq(1), "r")),
+            stats: Box::new(SubagentStats {
+                steps: Some(2),
+                files: vec![FileStat {
+                    path: "a.rs".into(),
+                    added: 1,
+                    removed: 0,
+                }],
+                ..SubagentStats::default()
+            }),
+            ..AgentInfo::default()
+        };
+        assert_eq!(info.display_model(), Some("claude-haiku-5"));
+        let before = info.clone();
+        info.merge(AgentInfo::default());
+        assert_eq!(info, before);
+
+        info.merge(AgentInfo {
+            agent_type: Some("Explore".into()),
+            launch_ack: Some("launched".into()),
+            stats: Box::new(SubagentStats {
+                duration_ms: Some(900),
+                steps: Some(5),
+                ..SubagentStats::default()
+            }),
+            // Not the newer's to tell.
+            report: Some(ItemId::tool(RunSeq(1), "forged")),
+            ..AgentInfo::default()
+        });
+        assert_eq!(
+            info,
+            AgentInfo {
+                agent_type: Some("Explore".into()),
+                launch_ack: Some("launched".into()),
+                stats: Box::new(SubagentStats {
+                    duration_ms: Some(900),
+                    steps: Some(5),
+                    ..*before.stats.clone()
+                }),
+                ..before
+            }
+        );
+        assert_eq!(info.stats.lines(), Some((1, 0)));
+        assert_eq!(SubagentStats::default().lines(), None);
+        let asked = AgentInfo {
+            requested_model: Some("opus".into()),
+            ..AgentInfo::default()
+        };
+        assert_eq!(asked.display_model(), Some("opus"));
+    }
+
+    #[test]
+    fn what_a_harness_leaves_out_is_left_out_of_the_wire() {
+        assert_eq!(
+            serde_json::to_value(AgentInfo::default()).unwrap(),
+            json!({})
+        );
+        let task = task("a1", TaskStatus::Running);
+        let wire = serde_json::to_value(&task).unwrap();
+        for field in ["model", "agent_type", "progress"] {
+            assert!(wire.get(field).is_none(), "{field} in {wire}");
+        }
+        let report = ItemBody::SubagentReport {
+            task: TaskId("a1".into()),
+            launch: None,
+            title: "explore".into(),
+            model: None,
+            agent_type: None,
+            outcome: SubagentOutcome::Stopped,
+            text: None,
+            stats: SubagentStats::default(),
+            output_file: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            json!({"SubagentReport": {"task": "a1", "title": "explore", "outcome": "Stopped"}})
+        );
+        assert_eq!(report.kind(), ItemKind::SubagentReport {});
+        // An approval that names no subagent reads as it always did.
+        let old = json!({"Approval": {"tool": "Bash", "input": {}}});
+        let req: Request = serde_json::from_value(old).unwrap();
+        assert_eq!(req.subagent(), None);
+    }
 }

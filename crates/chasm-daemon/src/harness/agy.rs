@@ -502,6 +502,7 @@ mod tests {
             item: None,
             always: None,
             options,
+            subagent: None,
         }
     }
 

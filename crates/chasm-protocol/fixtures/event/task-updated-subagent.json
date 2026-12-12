@@ -1,0 +1,43 @@
+{
+  "TaskUpdated": {
+    "task": {
+      "id": "a7f3",
+      "kind": "Subagent",
+      "description": "explore the dock",
+      "status": "Running",
+      "item": "tool:1:toolu_02",
+      "started_ms": 1764850050000,
+      "backgrounded": true,
+      "model": "claude-haiku-5-5",
+      "agent_type": "Explore",
+      "progress": {
+        "activity": "Reading dock.rs",
+        "steps": 3
+      },
+      "tape": {
+        "steps": [
+          {
+            "kind": "Read"
+          },
+          {
+            "kind": "Search"
+          },
+          {
+            "kind": "Command",
+            "state": "Failed"
+          },
+          {
+            "kind": "Edit",
+            "state": "Running"
+          }
+        ],
+        "counts": {
+          "read": 9,
+          "search": 2,
+          "command": 1,
+          "edit": 1
+        }
+      }
+    }
+  }
+}

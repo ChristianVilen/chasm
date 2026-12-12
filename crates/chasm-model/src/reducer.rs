@@ -38,15 +38,69 @@
 //! short keeps that tail as its result's preview when the result has none.
 //!
 //! A subagent's `ended_ms` is the evidence time of what finished it: its
-//! result, or, for one whose task still runs when its result comes (a
-//! background subagent, whose result only says it started), the task's
-//! end, until which it stays open. A turn or run ending first ends it then;
+//! result, or, for one whose task still runs when its result comes or
+//! that runs in the background with no result, the task's end, until
+//! which it stays open. A turn or run ending first ends it then;
 //! a run closed by a later run's start, with no end of its own recorded,
 //! leaves no time. A detached subagent ([`AgentInfo::detached`]) whose
 //! launch succeeded closes with its result and no end: what it does next
 //! isn't in the evidence.
 //!
 //! [`AgentInfo::detached`]: crate::AgentInfo::detached
+//!
+//! # Subagents
+//!
+//! A subagent is its task: the [`TaskId`] names its
+//! [`TaskState`], its launch item's `task`, its scope and its report, and
+//! the task's status is its only lifecycle. Its launch item and its
+//! report record how that ended, once, when it does.
+//!
+//! A subagent reports in one of two places. One whose call returns its
+//! report has it as its launch item's `result`: a foreground subagent,
+//! and any whose harness gives the launch item a result before its task
+//! ends. One that runs in the background ([`TaskState::backgrounded`])
+//! and has no result when its task ends gets a report item
+//! ([`ItemBody::SubagentReport`]) there instead: a new item, last in the
+//! timeline as it stands and in no turn, whatever turn runs. Its launch
+//! item ends with it, with a result that has no text and tells how the
+//! task ended, and names the report ([`AgentInfo::report`]). A subagent
+//! gets one report in a run, and with it its task has ended for good: an
+//! update of the task after it changes neither the report nor the task's
+//! status.
+//!
+//! [`CanonicalEvent::SubagentReported`] fills the report in place, at its
+//! position, whether it comes before the task's end or after. A run's end
+//! stops its subagents and makes no report: their launch items end
+//! interrupted, as every open call does.
+//!
+//! A task's model and agent type follow its launch item's
+//! ([`TaskState::model`]), and [`CanonicalEvent::SubagentInfo`] and a
+//! launch item's later completions add to what its [`AgentInfo`] tells
+//! without dropping what they leave out. A report follows its launch
+//! item the same way, whichever comes first, and is told what is learned
+//! of a launch item that has ended.
+//!
+//! A task's end ends what it left open: the items streaming in its
+//! scope, and the requests attributed to it, which expire. One opened
+//! for it after that stays open, as any the agent is asked does.
+//!
+//! A task's steps ([`TaskState::tape`]) are told one by one
+//! ([`CanonicalEvent::TaskStep`]), each by its tool call's item. A step
+//! an open approval names waits ([`StepState::Waiting`]) until the
+//! approval is answered, whichever of the two comes first, and is
+//! [`StepState::Denied`] once that is. The steps go with the task's
+//! stats to what tells how it ended: its report, or its launch item
+//! while that is open, for one that reports in its result or that its
+//! run's end stops. Stats told of such a subagent before its launch
+//! item is there are held for it. The ended task keeps its latest steps
+//! only ([`STEP_TAPE_ENDED_MAX`]).
+//!
+//! A call awaiting its result in the scope of a subagent that has ended
+//! stays open as one of the agent's own does past its turn: its
+//! subagent's end, not the call, tells that nothing runs there.
+//!
+//! [`AgentInfo`]: crate::AgentInfo
+//! [`AgentInfo::report`]: crate::AgentInfo::report
 //!
 //! # Run fencing
 //!
@@ -69,12 +123,17 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{CanonicalEvent, Delta, Resolution, RunOutcome, TurnOutcome};
+use crate::event::{CanonicalEvent, Delta, Request, Resolution, RunOutcome, TurnOutcome};
+use crate::id::TaskId;
 use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
-use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
+use crate::item::{
+    AgentInfo, Item, ItemBody, ItemKind, ItemStatus, Notice, SubagentOutcome, SubagentStats,
+    ToolOutcome, ToolResult,
+};
 use crate::live::{
-    LiveState, OpenRequest, PlanUsage, RateLimitEpisode, RateLimitInfo, RunState, TaskState,
-    TaskStatus, TurnEnd, TurnState, WorkClock,
+    LiveState, OpenRequest, PlanUsage, RateLimitEpisode, RateLimitInfo, RunState,
+    STEP_TAPE_ENDED_MAX, STEP_TAPE_MAX, Step, StepKind, StepState, StepTape, TaskKind,
+    TaskProgress, TaskState, TaskStatus, TurnEnd, TurnState, WorkClock,
 };
 use crate::partial_json::partial_object;
 use crate::spool::{SpoolFile, SpoolPos};
@@ -144,6 +203,36 @@ pub struct State {
     /// turn, and the turn it superseded runs on.
     #[serde(default)]
     replaced: Vec<(TurnState, Option<String>)>,
+    /// The current run's subagent reports, by task, each kept with its
+    /// position for evidence that fills it later.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reports: BTreeMap<TaskId, OpenItem>,
+    /// What subagents of the current run reported before their task's end
+    /// made their report item.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    reported: BTreeMap<TaskId, Reported>,
+    /// The steps of running tasks still under way, by task and by the
+    /// step's item.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    steps: BTreeMap<TaskId, BTreeMap<ItemId, UnderWay>>,
+}
+
+/// A step under way on its task's tape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct UnderWay {
+    /// Which step of all the task took it is ([`StepTape::push`]).
+    nth: u32,
+    /// The kind it is counted as.
+    kind: StepKind,
+}
+
+/// Report evidence held for a subagent whose report item isn't made yet.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Reported {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "SubagentStats::is_empty")]
+    stats: SubagentStats,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -246,9 +335,11 @@ impl State {
         }
         let running = matches!(self.live.turn, TurnState::Running { .. });
         todos::clock(&mut self.live.todos, running, ev.at_ms);
-        // A turn's clock runs while no request waits on the user.
+        // A turn's clock runs while no request waits on the user in the
+        // agent's way.
+        let blocked = (self.live.open_requests.iter()).any(|r| self.live.blocks_agent(&r.req));
         if let TurnState::Running { work, .. } = &mut self.live.turn {
-            if self.live.open_requests.is_empty() {
+            if !blocked {
                 work.resume(ev.at_ms);
             } else {
                 work.pause(ev.at_ms);
@@ -338,7 +429,7 @@ impl State {
                 let Some(body) = empty_body(kind) else {
                     return out;
                 };
-                let item = Item {
+                let mut item = Item {
                     id,
                     scope,
                     parent,
@@ -347,6 +438,7 @@ impl State {
                     at_ms: ev.at_ms,
                     body,
                 };
+                self.link_task(&mut item);
                 self.open_item(item, &mut out);
             }
             CanonicalEvent::ItemDelta { id, delta } => {
@@ -407,8 +499,10 @@ impl State {
                 set_result(&mut open.item, result);
                 let background = task_runs(&self.live, &open.item);
                 if !background {
-                    finish(&mut open.item, ev.at_ms);
+                    self.keep_stats(ix);
+                    finish(&mut self.open[ix].item, ev.at_ms);
                 }
+                let open = &self.open[ix];
                 if open.is_streaming() || background {
                     // Kept for its completion, which carries it over, or
                     // its task's end.
@@ -448,6 +542,7 @@ impl State {
                     req: req.clone(),
                     opened_ms: ev.at_ms,
                 });
+                self.step_asked(&req, StepState::Running, StepState::Waiting);
                 let item = Item {
                     id: item_id,
                     scope: ScopeId::Main {},
@@ -468,13 +563,40 @@ impl State {
                 let Some(ix) = self.open.iter().position(|o| o.item.id == item_id) else {
                     return out;
                 };
-                if let ItemBody::Request { resolution, .. } = &mut self.open[ix].item.body {
+                let mut asked = None;
+                if let ItemBody::Request {
+                    req, resolution, ..
+                } = &mut self.open[ix].item.body
+                {
+                    let to = match how {
+                        Resolution::Denied { .. } => StepState::Denied,
+                        _ => StepState::Running,
+                    };
+                    asked = Some((req.clone(), to));
                     *resolution = Some(how);
                 }
                 self.live.open_requests.retain(|r| r.id != id);
+                if let Some((req, to)) = asked {
+                    self.step_asked(&req, StepState::Waiting, to);
+                }
                 self.close(ix, &mut out);
             }
             CanonicalEvent::TaskUpdated { task } => self.task_updated(ev, task, &mut out),
+            CanonicalEvent::TaskProgress { task, progress } => {
+                self.task_progress(&task, progress);
+            }
+            CanonicalEvent::TaskStep {
+                task,
+                step,
+                kind,
+                state,
+            } => self.task_step(&task, step, kind, state),
+            CanonicalEvent::SubagentInfo { id, agent } => {
+                self.subagent_info(&id, agent, &mut out);
+            }
+            CanonicalEvent::SubagentReported { task, text, stats } => {
+                self.subagent_reported(&task, Reported { text, stats }, &mut out);
+            }
             CanonicalEvent::Usage { usage } => self.live.usage = Some(usage),
             CanonicalEvent::Todos { op } => todos::apply(&mut self.live.todos, op, ev.at_ms),
             CanonicalEvent::Context {
@@ -770,6 +892,9 @@ impl State {
         self.live.choices_answered = 0;
         self.closed.clear();
         self.interrupted.clear();
+        self.reports.clear();
+        self.reported.clear();
+        self.steps.clear();
         if provider_session.is_some() {
             self.live.provider_session = provider_session;
         }
@@ -827,14 +952,16 @@ impl State {
         // Main-scope items of the turn that never completed won't, nor will
         // a subagent of it still waiting for its result with no task
         // running. Subagent items may outlive the turn; their task's end
-        // closes them.
+        // closes them, and one acknowledged as launched into the
+        // background works on though its task isn't reported yet.
         let mut ix = 0;
         while !resumed_older && ix < self.open.len() {
             let open = &self.open[ix];
             let unfinished = open.is_streaming()
                 || (matches!(open.item.body, ItemBody::Subagent { .. })
                     && awaiting_result(&open.item)
-                    && !task_runs(&self.live, &open.item));
+                    && !task_runs(&self.live, &open.item)
+                    && !launched_in_background(&open.item));
             if unfinished
                 && open.item.scope == (ScopeId::Main {})
                 && open.item.turn.is_none_or(|t| t <= turn)
@@ -938,10 +1065,17 @@ impl State {
         // Requests, notices and raw items come only from their own events.
         let reducer_owned = matches!(
             item.body,
-            ItemBody::Request { .. } | ItemBody::Notice { .. } | ItemBody::Raw { .. }
+            ItemBody::Request { .. }
+                | ItemBody::Notice { .. }
+                | ItemBody::Raw { .. }
+                | ItemBody::SubagentReport { .. }
         );
         if reducer_owned {
             return;
+        }
+        if let ItemBody::Subagent { agent, .. } = &mut item.body {
+            // The reducer's alone.
+            agent.report = None;
         }
         let explicit_turn = item
             .turn
@@ -997,17 +1131,25 @@ impl State {
                                 agent: new_agent,
                                 ..
                             },
-                        ) if *description != new_description
-                            || *prompt != new_prompt
-                            || *agent != new_agent =>
-                        {
+                        ) => {
+                            // What the completion leaves out of the agent
+                            // stays as it was told before.
+                            let mut merged = agent.clone();
+                            merged.merge(new_agent);
+                            if *description == new_description
+                                && *prompt == new_prompt
+                                && *agent == merged
+                            {
+                                return;
+                            }
                             *description = new_description;
                             *prompt = new_prompt;
-                            *agent = new_agent;
+                            *agent = merged;
                         }
                         _ => return,
                     }
                     out.push(open.upsert());
+                    self.name_task(&item.id, out);
                     return;
                 }
                 // The completed body replaces the streamed one; where the item
@@ -1019,16 +1161,7 @@ impl State {
                 carry_attachments(&open.item.body, &mut item.body);
                 open.item = item;
                 open.partial_input = String::new();
-                let background = task_runs(&self.live, &self.open[ix].item);
-                let open = &mut self.open[ix];
-                if !awaiting_result(&open.item) && !background {
-                    finish(&mut open.item, ev.at_ms);
-                }
-                if awaiting_result(&open.item) || background {
-                    out.push(open.upsert());
-                } else {
-                    self.close(ix, out);
-                }
+                self.completed(ix, ev.at_ms, out);
             }
             None => {
                 item.turn = explicit_turn.or_else(|| self.current_turn());
@@ -1042,16 +1175,46 @@ impl State {
                     *live_tail = None;
                     *ended_ms = None;
                 }
-                let background = task_runs(&self.live, &item);
-                if !awaiting_result(&item) && !background {
-                    finish(&mut item, ev.at_ms);
-                }
-                if awaiting_result(&item) || background {
-                    self.open_item(item, out);
-                } else {
-                    self.final_item(item, out);
-                }
+                // Its place in the timeline first, then what is already
+                // known of its end.
+                let seq = self.next_seq();
+                self.open.push(OpenItem {
+                    seq,
+                    item,
+                    partial_input: String::new(),
+                });
+                self.completed(self.open.len() - 1, ev.at_ms, out);
             }
+        }
+    }
+
+    /// Settles open item `ix`, which has just taken its completed form:
+    /// what is already known of its end ends it, and it stays open only
+    /// for a result or a task still to come.
+    fn completed(&mut self, ix: usize, at_ms: i64, out: &mut Vec<ItemChange>) {
+        let id = self.open[ix].item.id.clone();
+        self.name_task(&id, out);
+        if !self.end_reported(ix) {
+            // Its task ended before it came, with no report to make.
+            let ended = match &self.open[ix].item.body {
+                ItemBody::Subagent {
+                    task: Some(task), ..
+                } => (self.live.task(task)).is_some_and(|t| t.status != TaskStatus::Running),
+                _ => false,
+            };
+            if ended {
+                self.keep_stats(ix);
+            }
+        }
+        let background = task_runs(&self.live, &self.open[ix].item);
+        let open = &mut self.open[ix];
+        if !awaiting_result(&open.item) && !background {
+            finish(&mut open.item, at_ms);
+        }
+        if awaiting_result(&open.item) || background {
+            out.push(open.upsert());
+        } else {
+            self.close(ix, out);
         }
     }
 
@@ -1105,34 +1268,65 @@ impl State {
             *slot = Some(task.id.clone());
             out.push(open.upsert());
         }
-        if task.status != TaskStatus::Running {
-            // A finished subagent streams nothing more.
-            let scope = ScopeId::Agent {
-                task: task.id.clone(),
-            };
-            self.interrupt_streaming(ev.at_ms, |item| item.scope == scope, out);
-            // A background subagent, held since its result, ends with its
-            // task, and as its task did: its result only said it started.
-            if let Some(ix) = self.open.iter().position(|o| {
-                matches!(
-                    &o.item.body,
-                    ItemBody::Subagent { task: Some(t), result: Some(_), ended_ms: None, .. }
-                        if *t == task.id
-                )
-            }) {
-                if let ItemBody::Subagent {
-                    result: Some(result),
-                    ..
-                } = &mut self.open[ix].item.body
-                {
-                    match task.status {
-                        TaskStatus::Failed => result.outcome = ToolOutcome::Error,
-                        TaskStatus::Stopped => result.outcome = ToolOutcome::Interrupted,
-                        TaskStatus::Running | TaskStatus::Completed => {}
-                    }
+        let id = task.id.clone();
+        // A report tells how its subagent ended, once: its task stays
+        // ended as it says.
+        let settled = self.reports.contains_key(&id);
+        match self.live.tasks.iter_mut().find(|t| t.id == task.id) {
+            Some(slot) => {
+                let status = if settled { slot.status } else { task.status };
+                let description = if task.description.is_empty() {
+                    std::mem::take(&mut slot.description)
+                } else {
+                    task.description.clone()
+                };
+                let item = task.item.clone().or_else(|| slot.item.take());
+                let started_ms = slot.started_ms.or(task.started_ms);
+                let parent = task.parent.clone().or_else(|| slot.parent.take());
+                let model = task.model.clone().or_else(|| slot.model.take());
+                let agent_type = task.agent_type.clone().or_else(|| slot.agent_type.take());
+                let mut progress = std::mem::take(&mut slot.progress);
+                // An ended task's progress is its last.
+                if slot.status == TaskStatus::Running || status == TaskStatus::Running {
+                    progress.merge(task.progress.clone());
                 }
-                finish(&mut self.open[ix].item, ev.at_ms);
-                // One still streaming closes on its completion.
+                let tape = std::mem::take(&mut slot.tape);
+                // What made its report stays what it was.
+                let (kind, backgrounded) = match settled {
+                    true => (slot.kind, slot.backgrounded),
+                    false => (task.kind, task.backgrounded),
+                };
+                *slot = TaskState {
+                    kind,
+                    backgrounded,
+                    description,
+                    status,
+                    item,
+                    started_ms,
+                    parent,
+                    model,
+                    agent_type,
+                    progress,
+                    tape,
+                    ..task
+                };
+            }
+            None => {
+                let mut progress = TaskProgress::default();
+                progress.merge(task.progress.clone());
+                self.live.tasks.push(TaskState {
+                    started_ms: task.started_ms.or(Some(ev.at_ms)),
+                    progress,
+                    tape: StepTape::default(),
+                    ..task
+                });
+            }
+        }
+        if let Some(ix) = self.launch_of(&id) {
+            let launch = self.open[ix].item.id.clone();
+            self.name_task(&launch, out);
+            // A launch item its task names only now, its report made.
+            if self.end_reported(ix) {
                 if self.open[ix].is_streaming() {
                     out.push(self.open[ix].upsert());
                 } else {
@@ -1140,21 +1334,474 @@ impl State {
                 }
             }
         }
-        match self.live.tasks.iter_mut().find(|t| t.id == task.id) {
-            Some(slot) => {
-                let item = task.item.clone().or_else(|| slot.item.take());
-                let started_ms = slot.started_ms.or(task.started_ms);
-                *slot = TaskState {
-                    item,
-                    started_ms,
-                    ..task
-                };
-            }
-            None => self.live.tasks.push(TaskState {
-                started_ms: task.started_ms.or(Some(ev.at_ms)),
-                ..task
-            }),
+        let task = self.live.task(&id).expect("just kept").clone();
+        if settled || task.status == TaskStatus::Running {
+            return;
         }
+        self.task_ended(ev, &task, out);
+        // What tells how it ended has its tape whole by now.
+        if let Some(slot) = self.live.tasks.iter_mut().find(|t| t.id == id) {
+            slot.tape.keep_last(STEP_TAPE_ENDED_MAX);
+        }
+    }
+
+    /// Ends what task `task`, which has ended and has no report item,
+    /// leaves open, and tells how it ended where that is told: on its
+    /// launch item, or on the report item made here.
+    fn task_ended(&mut self, ev: &Evidence, task: &TaskState, out: &mut Vec<ItemChange>) {
+        let id = task.id.clone();
+        self.steps.remove(&id);
+        // A finished subagent streams nothing more, and nothing it asked
+        // can be answered.
+        let scope = ScopeId::Agent { task: id.clone() };
+        self.interrupt_streaming(ev.at_ms, |item| item.scope == scope, out);
+        self.expire_requests_of(&id, out);
+        let launch = self.launch_of(&id);
+        // Whether its launch item has a result, and has ended with it.
+        let reported = launch.and_then(|ix| match &self.open[ix].item.body {
+            ItemBody::Subagent {
+                result: Some(_),
+                ended_ms,
+                ..
+            } => Some(ended_ms.is_some()),
+            _ => None,
+        });
+        if let (Some(ix), Some(ended)) = (launch, reported) {
+            if ended {
+                self.reported.remove(&id);
+                return;
+            }
+            // Held since its result, it ends with its task, and as its
+            // task did: its result only said it started.
+            if let ItemBody::Subagent {
+                result: Some(result),
+                ..
+            } = &mut self.open[ix].item.body
+            {
+                match task.status {
+                    TaskStatus::Failed => result.outcome = ToolOutcome::Error,
+                    TaskStatus::Stopped => result.outcome = ToolOutcome::Interrupted,
+                    TaskStatus::Running | TaskStatus::Completed => {}
+                }
+            }
+            self.keep_stats(ix);
+            finish(&mut self.open[ix].item, ev.at_ms);
+            // One still streaming closes on its completion.
+            if self.open[ix].is_streaming() {
+                out.push(self.open[ix].upsert());
+            } else {
+                self.close(ix, out);
+            }
+            return;
+        }
+        if task.kind != TaskKind::Subagent {
+            return;
+        }
+        // In the foreground its result is still to come, and one whose
+        // launch item ended by itself has reported there.
+        let ended_alone =
+            launch.is_none() && (task.item.as_ref()).is_some_and(|item| self.closed.contains(item));
+        if !task.backgrounded || ended_alone {
+            match launch {
+                Some(ix) if self.keep_stats(ix) => out.push(self.open[ix].upsert()),
+                Some(_) => {}
+                // Held for a launch item still to come.
+                None if !ended_alone => {}
+                None => {
+                    self.reported.remove(&id);
+                }
+            }
+            return;
+        }
+        let Some(outcome) = SubagentOutcome::of(task.status) else {
+            return;
+        };
+        let report = ItemId::subagent_report(ev.pos.run, &id);
+        let mut title = task.description.clone();
+        let mut launch_id = task.item.clone();
+        let mut output_file = None;
+        if let Some(ix) = launch {
+            let open = &mut self.open[ix];
+            if let ItemBody::Subagent {
+                description, agent, ..
+            } = &open.item.body
+            {
+                if title.is_empty() {
+                    title.clone_from(description);
+                }
+                output_file.clone_from(&agent.output_file);
+            }
+            launch_id = Some(open.item.id.clone());
+            end_as(&mut open.item, outcome, &report, ev.at_ms);
+            // One still streaming closes on its completion.
+            if open.is_streaming() {
+                out.push(open.upsert());
+            } else {
+                self.close(ix, out);
+            }
+        }
+        let mut stats = SubagentStats {
+            duration_ms: task.started_ms.map(|start| (ev.at_ms - start).max(0)),
+            steps: task.progress.steps,
+            tokens: task.progress.tokens,
+            tape: task.tape.clone(),
+            ..SubagentStats::default()
+        };
+        let reported = self.reported.remove(&id).unwrap_or_default();
+        stats.merge(reported.stats);
+        let item = Item {
+            id: report.clone(),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: ev.at_ms,
+            body: ItemBody::SubagentReport {
+                task: id.clone(),
+                launch: launch_id,
+                title,
+                model: task.model.clone(),
+                agent_type: task.agent_type.clone(),
+                outcome,
+                text: reported.text,
+                stats,
+                output_file,
+            },
+        };
+        let open = OpenItem {
+            seq: self.next_seq(),
+            item,
+            partial_input: String::new(),
+        };
+        self.closed.insert(report);
+        out.push(open.upsert());
+        self.reports.insert(id, open);
+    }
+
+    /// Where the open launch item of subagent `task` is.
+    fn launch_of(&self, task: &TaskId) -> Option<usize> {
+        self.open.iter().position(
+            |o| matches!(&o.item.body, ItemBody::Subagent { task: Some(t), .. } if t == task),
+        )
+    }
+
+    /// Gives open launch item `ix` what its subagent's work came to where
+    /// no report item will: the stats held for it, under what the item
+    /// was told itself, and its task's tape. Whether that changed the
+    /// item.
+    fn keep_stats(&mut self, ix: usize) -> bool {
+        let ItemBody::Subagent {
+            task: Some(task),
+            agent,
+            ..
+        } = &mut self.open[ix].item.body
+        else {
+            return false;
+        };
+        let mut stats = self.reported.remove(task).unwrap_or_default().stats;
+        stats.merge((*agent.stats).clone());
+        if let Some(task) = self.live.tasks.iter().find(|t| &t.id == task) {
+            stats.merge(SubagentStats {
+                tape: task.tape.clone(),
+                ..SubagentStats::default()
+            });
+        }
+        let changed = *agent.stats != stats;
+        *agent.stats = stats;
+        changed
+    }
+
+    /// Expires the open requests attributed to subagent `task`.
+    fn expire_requests_of(&mut self, task: &TaskId, out: &mut Vec<ItemChange>) {
+        let mut ix = 0;
+        while ix < self.open.len() {
+            match &mut self.open[ix].item.body {
+                ItemBody::Request {
+                    req, resolution, ..
+                } if req.subagent() == Some(task) => {
+                    *resolution = Some(Resolution::Expired {});
+                    self.close(ix, out);
+                }
+                _ => ix += 1,
+            }
+        }
+        (self.live.open_requests).retain(|r| r.req.subagent() != Some(task));
+    }
+
+    /// Keeps the task and the report of open subagent item `id` telling
+    /// what the item does: its model and agent type, its output file,
+    /// and its description where they have none.
+    fn name_task(&mut self, id: &ItemId, out: &mut Vec<ItemChange>) {
+        let Some(open) = self.open.iter().find(|o| &o.item.id == id) else {
+            return;
+        };
+        let ItemBody::Subagent {
+            task: Some(task),
+            description,
+            agent,
+            ..
+        } = &open.item.body
+        else {
+            return;
+        };
+        if let Some(slot) = self.live.tasks.iter_mut().find(|t| &t.id == task) {
+            name_model(&mut slot.model, agent);
+            if agent.agent_type.is_some() {
+                slot.agent_type.clone_from(&agent.agent_type);
+            }
+            if slot.description.is_empty() {
+                slot.description.clone_from(description);
+            }
+        }
+        let Some(report) = self.reports.get_mut(task) else {
+            return;
+        };
+        let ItemBody::SubagentReport {
+            launch,
+            title,
+            model: report_model,
+            agent_type,
+            output_file,
+            ..
+        } = &mut report.item.body
+        else {
+            return;
+        };
+        let mut changed = false;
+        if launch.is_none() {
+            *launch = Some(id.clone());
+            changed = true;
+        }
+        if title.is_empty() && !description.is_empty() {
+            title.clone_from(description);
+            changed = true;
+        }
+        changed |= name_model(report_model, agent);
+        changed |= fill(agent_type, &agent.agent_type);
+        changed |= fill(output_file, &agent.output_file);
+        if changed {
+            out.push(report.upsert());
+        }
+    }
+
+    /// Ends open subagent item `ix` as its report says and when it
+    /// does, if its task has one already: a launch item that comes
+    /// after its task's end. Whether it did.
+    fn end_reported(&mut self, ix: usize) -> bool {
+        let item = &mut self.open[ix].item;
+        let ItemBody::Subagent {
+            task: Some(task),
+            result: None,
+            ..
+        } = &item.body
+        else {
+            return false;
+        };
+        let Some(report) = self.reports.get(task) else {
+            return false;
+        };
+        let ItemBody::SubagentReport { outcome, .. } = &report.item.body else {
+            return false;
+        };
+        end_as(item, *outcome, &report.item.id, report.item.at_ms);
+        true
+    }
+
+    fn task_progress(&mut self, task: &TaskId, progress: TaskProgress) {
+        let running =
+            (self.live.tasks.iter_mut()).find(|t| &t.id == task && t.status == TaskStatus::Running);
+        if let Some(slot) = running {
+            slot.progress.merge(progress);
+        }
+    }
+
+    /// Counts a step of running task `task`, or settles one counted
+    /// before.
+    fn task_step(&mut self, task: &TaskId, step: ItemId, kind: Option<StepKind>, state: StepState) {
+        // An approval that names the step holds it.
+        let asked = (self.live.open_requests.iter()).any(|r| {
+            matches!(&r.req, Request::Approval { item: Some(i), subagent: Some(t), .. }
+                if *i == step && t == task)
+        });
+        let state = match state {
+            StepState::Running if asked => StepState::Waiting,
+            state => state,
+        };
+        let running =
+            (self.live.tasks.iter_mut()).find(|t| &t.id == task && t.status == TaskStatus::Running);
+        let Some(slot) = running else {
+            return;
+        };
+        let under_way = self.steps.entry(task.clone()).or_default();
+        match under_way.get_mut(&step) {
+            Some(at) => {
+                let was = slot.tape.get(at.nth).map(|s| s.state);
+                let state = match (was, state) {
+                    // Its result tells no more than that it didn't run.
+                    (Some(StepState::Denied), StepState::Failed) => StepState::Denied,
+                    _ => state,
+                };
+                let kind = kind.unwrap_or(at.kind);
+                slot.tape.set(at.nth, at.kind, Step { kind, state });
+                at.kind = kind;
+                if !state.is_under_way() {
+                    under_way.remove(&step);
+                }
+            }
+            None => {
+                let kind = kind.unwrap_or(StepKind::Other);
+                let nth = slot.tape.push(Step { kind, state });
+                if state.is_under_way() {
+                    under_way.insert(step, UnderWay { nth, kind });
+                    // Steps never told to end aren't kept for ever: the
+                    // tape has long dropped the oldest of so many, and
+                    // one of those told to end after all counts anew.
+                    if under_way.len() > STEP_TAPE_MAX {
+                        let dropped = slot.tape.dropped();
+                        under_way.retain(|_, at| at.nth >= dropped);
+                    }
+                }
+            }
+        }
+        if under_way.is_empty() {
+            self.steps.remove(task);
+        }
+    }
+
+    /// Makes the step under way that approval `req` of a subagent names
+    /// `to`, where it is `from`.
+    fn step_asked(&mut self, req: &Request, from: StepState, to: StepState) {
+        let Request::Approval {
+            item: Some(item),
+            subagent: Some(task),
+            ..
+        } = req
+        else {
+            return;
+        };
+        let Some(at) = self.steps.get(task).and_then(|steps| steps.get(item)) else {
+            return;
+        };
+        let running =
+            (self.live.tasks.iter_mut()).find(|t| &t.id == task && t.status == TaskStatus::Running);
+        if let Some(slot) = running
+            && slot.tape.get(at.nth).is_some_and(|s| s.state == from)
+        {
+            let step = Step {
+                kind: at.kind,
+                state: to,
+            };
+            slot.tape.set(at.nth, at.kind, step);
+        }
+    }
+
+    fn subagent_info(&mut self, id: &ItemId, newer: AgentInfo, out: &mut Vec<ItemChange>) {
+        if let Some(open) = self.open.iter_mut().find(|o| &o.item.id == id)
+            && let ItemBody::Subagent {
+                agent,
+                ended_ms: None,
+                ..
+            } = &mut open.item.body
+        {
+            let mut merged = agent.clone();
+            merged.merge(newer);
+            if *agent != merged {
+                *agent = merged;
+                out.push(open.upsert());
+                self.name_task(id, out);
+            }
+            return;
+        }
+        // Ended, its report tells what is learned of it since.
+        let report = self.reports.values_mut().find(
+            |r| matches!(&r.item.body, ItemBody::SubagentReport { launch: Some(l), .. } if l == id),
+        );
+        let Some(report) = report else {
+            return;
+        };
+        let ItemBody::SubagentReport {
+            task,
+            model,
+            agent_type,
+            output_file,
+            ..
+        } = &mut report.item.body
+        else {
+            return;
+        };
+        let mut changed = name_model(model, &newer);
+        changed |= fill(agent_type, &newer.agent_type);
+        changed |= fill(output_file, &newer.output_file);
+        if !changed {
+            return;
+        }
+        if let Some(slot) = self.live.tasks.iter_mut().find(|t| &t.id == task) {
+            slot.model.clone_from(model);
+            slot.agent_type.clone_from(agent_type);
+        }
+        out.push(report.upsert());
+    }
+
+    fn subagent_reported(&mut self, task: &TaskId, new: Reported, out: &mut Vec<ItemChange>) {
+        if let Some(report) = self.reports.get_mut(task) {
+            let ItemBody::SubagentReport { text, stats, .. } = &mut report.item.body else {
+                return;
+            };
+            let mut changed = fill(text, &new.text);
+            let before = stats.clone();
+            stats.merge(new.stats);
+            changed |= *stats != before;
+            if changed {
+                out.push(report.upsert());
+            }
+            return;
+        }
+        let launch = self.launch_of(task);
+        let in_result = launch.is_some_and(|ix| {
+            matches!(
+                self.open[ix].item.body,
+                ItemBody::Subagent {
+                    result: Some(_),
+                    ..
+                }
+            )
+        });
+        // One not yet heard of may still run in the background.
+        let apart = !in_result
+            && (self.live.task(task))
+                .is_none_or(|t| t.backgrounded && t.status == TaskStatus::Running);
+        if !apart {
+            // It reports in its launch item's result: its stats go there.
+            let Some(ix) = launch else {
+                // Held for a launch item still to come.
+                let gone = (self.live.task(task))
+                    .and_then(|t| t.item.as_ref())
+                    .is_some_and(|item| self.closed.contains(item));
+                if !gone {
+                    let held = self.reported.entry(task.clone()).or_default();
+                    held.stats.merge(new.stats);
+                }
+                return;
+            };
+            if let ItemBody::Subagent {
+                agent,
+                ended_ms: None,
+                ..
+            } = &mut self.open[ix].item.body
+            {
+                let before = agent.stats.clone();
+                agent.stats.merge(new.stats);
+                if agent.stats != before {
+                    out.push(self.open[ix].upsert());
+                }
+            }
+            return;
+        }
+        let held = self.reported.entry(task.clone()).or_default();
+        if new.text.is_some() {
+            held.text = new.text;
+        }
+        held.stats.merge(new.stats);
     }
 
     /// Fills in a subagent item's task from a task already linked to it.
@@ -1189,6 +1836,19 @@ impl State {
     /// `at_ms`, the run's end, if known.
     fn close_run(&mut self, at_ms: Option<i64>, out: &mut Vec<ItemChange>) {
         for mut open in std::mem::take(&mut self.open) {
+            // No report item will tell of its steps.
+            if let ItemBody::Subagent {
+                task: Some(task),
+                agent,
+                ..
+            } = &mut open.item.body
+                && let Some(task) = self.live.tasks.iter().find(|t| &t.id == task)
+            {
+                agent.stats.merge(SubagentStats {
+                    tape: task.tape.clone(),
+                    ..SubagentStats::default()
+                });
+            }
             if open.is_streaming() {
                 open.item.status = ItemStatus::Interrupted;
             } else if awaiting_result(&open.item) {
@@ -1224,10 +1884,15 @@ impl State {
         }
         self.live.open_requests.clear();
         self.live.rate_limit_rejection = None;
+        // Nothing of a run fills its reports once it has ended.
+        self.reports.clear();
+        self.reported.clear();
+        self.steps.clear();
         for task in &mut self.live.tasks {
             if task.status == TaskStatus::Running {
                 task.status = TaskStatus::Stopped;
             }
+            task.tape.keep_last(STEP_TAPE_ENDED_MAX);
         }
         self.live.turn = TurnState::Idle {};
         self.live.native_turn = None;
@@ -1383,7 +2048,11 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
         ItemKind::SkillInstructions {} => ItemBody::SkillInstructions {
             text: String::new(),
         },
-        ItemKind::Request {} | ItemKind::Notice {} | ItemKind::TurnDiff {} | ItemKind::Raw {} => {
+        ItemKind::Request {}
+        | ItemKind::Notice {}
+        | ItemKind::TurnDiff {}
+        | ItemKind::Raw {}
+        | ItemKind::SubagentReport {} => {
             return None;
         }
     })
@@ -1432,12 +2101,14 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
                 task: from_task,
                 result: from_result,
                 ended_ms: from_ended,
+                agent: from_agent,
                 ..
             },
             ItemBody::Subagent {
                 task,
                 result,
                 ended_ms,
+                agent,
                 ..
             },
         ) => {
@@ -1447,6 +2118,9 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
             if result.is_none() {
                 result.clone_from(from_result);
             }
+            let mut merged = from_agent.clone();
+            merged.merge(std::mem::take(agent));
+            *agent = merged;
             // The reducer's alone.
             *ended_ms = *from_ended;
         }
@@ -1475,6 +2149,60 @@ fn task_runs(live: &LiveState, item: &Item) -> bool {
     live.tasks
         .iter()
         .any(|t| &t.id == id && t.status == TaskStatus::Running)
+}
+
+/// Whether `item` is a subagent acknowledged as launched into the
+/// background ([`AgentInfo::launch_ack`]).
+/// Makes `slot` what `new` tells, if it tells anything else. Whether it
+/// did.
+/// Names in `slot` the model `agent` tells of: the one it ran, else the
+/// one it was asked to run where none is named, which tells less.
+/// Whether that changed it.
+fn name_model(slot: &mut Option<String>, agent: &AgentInfo) -> bool {
+    let named = match (&agent.model, &slot) {
+        (Some(model), _) => model,
+        (None, None) => match &agent.requested_model {
+            Some(model) => model,
+            None => return false,
+        },
+        (None, Some(_)) => return false,
+    };
+    if slot.as_ref() == Some(named) {
+        return false;
+    }
+    *slot = Some(named.clone());
+    true
+}
+
+fn fill(slot: &mut Option<String>, new: &Option<String>) -> bool {
+    if new.is_none() || slot == new {
+        return false;
+    }
+    slot.clone_from(new);
+    true
+}
+
+fn launched_in_background(item: &Item) -> bool {
+    matches!(
+        &item.body,
+        ItemBody::Subagent { agent, .. } if agent.background && agent.launch_ack.is_some()
+    )
+}
+
+/// Ends subagent `item`, which got no result of its own, at `at_ms` and as
+/// `outcome` says: with a result that has no text, naming its report.
+fn end_as(item: &mut Item, outcome: SubagentOutcome, report: &ItemId, at_ms: i64) {
+    if let ItemBody::Subagent { result, agent, .. } = &mut item.body {
+        *result = Some(ToolResult {
+            outcome: outcome.tool_outcome(),
+            preview: String::new(),
+            full: None,
+            exit_code: None,
+            patch: Vec::new(),
+        });
+        agent.report = Some(report.clone());
+    }
+    finish(item, at_ms);
 }
 
 /// Records that tool call or subagent `item` finished at `at_ms`, unless it

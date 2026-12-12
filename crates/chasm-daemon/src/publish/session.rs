@@ -233,13 +233,34 @@ pub(super) fn clip(mut item: Item) -> (Item, Option<u64>) {
         ItemBody::Subagent {
             description,
             prompt,
+            agent,
             result,
             ..
         } => {
             cut(description, ROW_FIELD_BYTES);
             cut(prompt, ROW_FIELD_BYTES);
+            for told in [&mut agent.launch_ack, &mut agent.output_file]
+                .into_iter()
+                .flatten()
+            {
+                cut(told, ROW_FIELD_BYTES);
+            }
+            agent.stats.cut_files(ROW_FIELD_BYTES);
             bound_result(result);
             return (item, None);
+        }
+        // Its text is cut below, as any item's.
+        ItemBody::SubagentReport {
+            title,
+            stats,
+            output_file,
+            ..
+        } => {
+            cut(title, ROW_FIELD_BYTES);
+            if let Some(file) = output_file {
+                cut(file, ROW_FIELD_BYTES);
+            }
+            stats.cut_files(ROW_FIELD_BYTES);
         }
         _ => {}
     }
@@ -262,6 +283,7 @@ fn text_mut(body: &mut ItemBody) -> Option<&mut String> {
         | ItemBody::UserMessage { text, .. }
         | ItemBody::SkillInstructions { text } => Some(text),
         ItemBody::Plan { markdown } => Some(markdown),
+        ItemBody::SubagentReport { text, .. } => text.as_mut(),
         _ => None,
     }
 }
@@ -1157,6 +1179,9 @@ fn item_content(
         | ItemBody::UserMessage { text, .. }
         | ItemBody::SkillInstructions { text } => text,
         ItemBody::Plan { markdown } => markdown,
+        ItemBody::SubagentReport {
+            text: Some(text), ..
+        } => text,
         _ => return Err(FetchError::NotFound {}),
     };
     Ok(chunk(text, offset, max))
@@ -1669,6 +1694,64 @@ mod tests {
         assert_eq!(content.len(), ROW_FIELD_BYTES);
         assert!(content.capacity() <= ROW_FIELD_BYTES);
         assert_eq!(result.patch.capacity(), 0);
+    }
+
+    #[test]
+    fn a_subagent_report_is_published_with_its_text_cut_like_any() {
+        use chasm_model::{FileStat, SubagentOutcome, SubagentStats, TaskId};
+        let report = |text: Option<String>| {
+            let mut item = reply("t", String::new(), chasm_model::ItemStatus::Complete);
+            item.body = ItemBody::SubagentReport {
+                task: TaskId("a1".into()),
+                launch: None,
+                title: "é".repeat(ROW_FIELD_BYTES),
+                model: None,
+                agent_type: None,
+                outcome: SubagentOutcome::Finished,
+                text,
+                stats: SubagentStats {
+                    files: (0..3)
+                        .map(|n| FileStat {
+                            path: format!("{n}{}", "p".repeat(ROW_FIELD_BYTES / 2)),
+                            added: 1,
+                            removed: 0,
+                        })
+                        .collect(),
+                    ..SubagentStats::default()
+                },
+                output_file: None,
+            };
+            item
+        };
+        let whole = "é".repeat(ROW_TEXT_BYTES);
+        let (item, total) = clip(report(Some(whole.clone())));
+        assert_eq!(total, Some(whole.len() as u64));
+        assert!(serde_json::to_vec(&item).unwrap().len() < 4 * ROW_FIELD_BYTES + ROW_TEXT_BYTES);
+        let ItemBody::SubagentReport {
+            title, text, stats, ..
+        } = &item.body
+        else {
+            unreachable!()
+        };
+        assert_eq!(title.len(), ROW_FIELD_BYTES);
+        assert_eq!(text.as_ref().unwrap().len(), ROW_TEXT_BYTES);
+        // Only the files that fit, the first ones, and the rest counted.
+        assert_eq!(stats.files.len(), 1);
+        assert!(stats.files[0].path.starts_with('0'));
+        assert_eq!(stats.file_count(), Some(3));
+        assert_eq!(stats.lines(), Some((3, 0)));
+
+        // A reader with no fetch is told what is left out.
+        let ItemBody::SubagentReport {
+            text: Some(marked), ..
+        } = clip_marked(report(Some(whole))).body
+        else {
+            unreachable!()
+        };
+        assert!(marked.ends_with("more bytes of this text not shown]"));
+        // One with a short text, or none, goes whole.
+        assert_eq!(clip(report(Some("done".into()))).1, None);
+        assert_eq!(clip(report(None)).1, None);
     }
 
     #[test]

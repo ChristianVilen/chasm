@@ -2,7 +2,8 @@
 
 use chasm_model::{
     InterruptReason, Item, ItemBody, ItemStatus, Notice, PermissionRule, Request, ResetCause,
-    Resolution, RunOutcome, ScopeId, TodoStatus, ToolKind, ToolOutcome, ToolResult,
+    Resolution, RunOutcome, ScopeId, SubagentOutcome, TodoStatus, ToolKind, ToolOutcome,
+    ToolResult,
 };
 use chasm_protocol::TimelineRow;
 use chasm_ui::fade::Hover;
@@ -402,6 +403,9 @@ impl ChatView {
             }
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
+            ItemBody::SubagentReport { title, outcome, .. } => {
+                subagent_report_row(title, *outcome, self.select_at(ix, 0))
+            }
             // Drawn with the call, prompt or files card it belongs to.
             ItemBody::SkillInstructions { .. } | ItemBody::TurnDiff { .. } => {
                 div().into_any_element()
@@ -5367,6 +5371,31 @@ fn notice_glyph(notice: &Notice) -> Option<AnyElement> {
     }
 }
 
+/// A subagent's report, as one line: who reported and how it ended.
+fn subagent_report_row(title: &str, outcome: SubagentOutcome, select: Select) -> AnyElement {
+    divider(
+        subagent_report_text(title, outcome),
+        style::muted(),
+        None,
+        None,
+        select,
+        None,
+    )
+}
+
+/// The line a subagent's report shows as.
+pub(crate) fn subagent_report_text(title: &str, outcome: SubagentOutcome) -> String {
+    let ended = match outcome {
+        SubagentOutcome::Finished => "finished",
+        SubagentOutcome::Failed => "failed",
+        SubagentOutcome::Stopped => "stopped",
+    };
+    match title.trim() {
+        "" => format!("Subagent {ended}"),
+        title => format!("Subagent {ended} · {title}"),
+    }
+}
+
 /// A hairline across the transcript with `text` in `color` at its middle,
 /// after `glyph` and before `action`; hovering the text shows `tip`.
 fn divider(
@@ -5538,6 +5567,22 @@ mod tests {
     use chasm_protocol::{ItemRev, TimelinePos};
 
     use super::*;
+
+    #[test]
+    fn a_subagents_report_reads_as_how_it_ended_and_what_it_was_for() {
+        assert_eq!(
+            subagent_report_text("Audit the auth module", SubagentOutcome::Finished),
+            "Subagent finished · Audit the auth module"
+        );
+        assert_eq!(
+            subagent_report_text("  ", SubagentOutcome::Failed),
+            "Subagent failed"
+        );
+        assert_eq!(
+            subagent_report_text("Run the suite", SubagentOutcome::Stopped),
+            "Subagent stopped · Run the suite"
+        );
+    }
 
     #[test]
     fn a_rewind_lists_kept_rules_alongside_the_file_and_context_outcomes() {

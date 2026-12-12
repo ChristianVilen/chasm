@@ -586,6 +586,7 @@ impl<D: Dialect> AcpMapper<D> {
                         item,
                         always,
                         options: Some(choices),
+                        subagent: None,
                     },
                 )
             }

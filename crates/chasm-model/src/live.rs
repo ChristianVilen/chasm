@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
-use crate::item::TodoStatus;
+use crate::item::{SubagentOutcome, SubagentPhase, TodoStatus};
 
 /// A steer awaiting its harness's user message echo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -551,11 +551,22 @@ pub struct OpenRequest {
     pub opened_ms: i64,
 }
 
+/// A background task or a subagent. Its [`TaskId`] is the provider's, the
+/// one a stop names, and for a subagent the identity of everything of it:
+/// its launch item's `task`, its scope ([`ScopeId::Agent`]), its report
+/// item and the approvals attributed to it.
+///
+/// [`ScopeId::Agent`]: crate::ScopeId::Agent
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskState {
     pub id: TaskId,
     pub kind: TaskKind,
+    /// What it is for, in a few words. An update that leaves it empty
+    /// keeps it, and a subagent's that has none takes its launch
+    /// item's.
     pub description: String,
+    /// The task's whole lifecycle. An update tells it anew, but for a
+    /// subagent whose report item is made: that one has ended for good.
     pub status: TaskStatus,
     /// The item that started it: a subagent's item, a background command's
     /// tool call.
@@ -568,6 +579,413 @@ pub struct TaskState {
     /// It runs in the background, past the tool call that started it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub backgrounded: bool,
+    /// The subagent whose task it is, by that subagent's task: a command
+    /// a subagent left running, say. `None` for the agent's own, and
+    /// where the harness doesn't say; an update that leaves it out
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<TaskId>,
+    /// The model a subagent runs, or was asked to run, when known. Where
+    /// its launch item names one
+    /// ([`AgentInfo::display_model`](crate::AgentInfo::display_model)),
+    /// the reducer keeps this the same; an update that leaves it out
+    /// keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The kind of agent a subagent is
+    /// ([`AgentInfo::agent_type`](crate::AgentInfo::agent_type)), kept
+    /// as [`Self::model`] is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// What it last reported of its work, while it runs; an update that
+    /// leaves a field out keeps it. Once it has ended, its last.
+    #[serde(default, skip_serializing_if = "TaskProgress::is_empty")]
+    pub progress: TaskProgress,
+    /// The steps it has taken, as told one by one
+    /// ([`CanonicalEvent::TaskStep`]). The reducer's alone: an update's
+    /// own is left out. Once the task has ended, its latest
+    /// [`STEP_TAPE_ENDED_MAX`] at most, every one still counted.
+    ///
+    /// [`CanonicalEvent::TaskStep`]: crate::CanonicalEvent::TaskStep
+    #[serde(default, skip_serializing_if = "StepTape::is_empty")]
+    pub tape: StepTape,
+}
+
+/// Bytes of [`TaskProgress::activity`] the reducer keeps at most.
+pub const TASK_ACTIVITY_MAX: usize = 200;
+
+/// What a running task reports of its work so far. A field the harness
+/// doesn't report is `None`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskProgress {
+    /// What it is doing now, in a few words, such as `Reading dock.rs`;
+    /// at most [`TASK_ACTIVITY_MAX`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
+    /// The provider's name of the tool it used last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    /// The tool calls it has made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<u32>,
+    /// The tokens it has used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+}
+
+impl TaskProgress {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Takes what `newer` tells, its activity cut to
+    /// [`TASK_ACTIVITY_MAX`]; what it leaves out stays.
+    pub fn merge(&mut self, newer: Self) {
+        if let Some(mut activity) = newer.activity {
+            let mut end = activity.len().min(TASK_ACTIVITY_MAX);
+            while !activity.is_char_boundary(end) {
+                end -= 1;
+            }
+            activity.truncate(end);
+            self.activity = Some(activity);
+        }
+        self.tool = newer.tool.or(self.tool.take());
+        self.steps = newer.steps.or(self.steps);
+        self.tokens = newer.tokens.or(self.tokens);
+    }
+}
+
+/// Steps a [`StepTape`] keeps at most: its latest.
+pub const STEP_TAPE_MAX: usize = 300;
+
+/// Steps the tape of a task that has ended keeps at most in
+/// [`LiveState`]: its latest, enough for a row to show. The item that
+/// tells how the task ended keeps them up to [`STEP_TAPE_MAX`].
+pub const STEP_TAPE_ENDED_MAX: usize = 32;
+
+/// What a step did, as far as its tool tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StepKind {
+    /// Read a file or a page.
+    Read,
+    /// Searched files, their contents or the web.
+    Search,
+    /// Ran a command.
+    Command,
+    /// Changed a file.
+    Edit,
+    /// Anything else.
+    Other,
+}
+
+/// How far a step has come.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StepState {
+    /// Under way: its result is still to come.
+    Running,
+    /// Under way and held until an approval of its own is answered. The
+    /// reducer tells it of the step an open approval names
+    /// ([`Request::Approval`](crate::Request::Approval)'s `item`).
+    Waiting,
+    /// Went through.
+    #[default]
+    Done,
+    /// Ended in an error.
+    Failed,
+    /// Was refused: the user, or a rule, denied its approval.
+    Denied,
+}
+
+impl StepState {
+    fn is_done(&self) -> bool {
+        *self == Self::Done
+    }
+
+    /// Whether its result is still to come.
+    pub fn is_under_way(&self) -> bool {
+        matches!(self, Self::Running | Self::Waiting)
+    }
+}
+
+/// One step a task took: one tool call of a subagent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Step {
+    pub kind: StepKind,
+    #[serde(default, skip_serializing_if = "StepState::is_done")]
+    pub state: StepState,
+}
+
+/// How many steps a task took of each [`StepKind`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepCounts {
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub read: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub search: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub command: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub edit: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub other: u32,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+impl StepCounts {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The steps of every kind together.
+    pub fn total(&self) -> u32 {
+        [self.read, self.search, self.command, self.edit, self.other]
+            .into_iter()
+            .fold(0, u32::saturating_add)
+    }
+
+    pub fn of(&self, kind: StepKind) -> u32 {
+        match kind {
+            StepKind::Read => self.read,
+            StepKind::Search => self.search,
+            StepKind::Command => self.command,
+            StepKind::Edit => self.edit,
+            StepKind::Other => self.other,
+        }
+    }
+
+    fn of_mut(&mut self, kind: StepKind) -> &mut u32 {
+        match kind {
+            StepKind::Read => &mut self.read,
+            StepKind::Search => &mut self.search,
+            StepKind::Command => &mut self.command,
+            StepKind::Edit => &mut self.edit,
+            StepKind::Other => &mut self.other,
+        }
+    }
+}
+
+/// The steps a task has taken, in the order it took them: its latest
+/// one by one, and all of them counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepTape {
+    /// Its latest steps, oldest first: at most [`STEP_TAPE_MAX`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
+    /// Every step it took by kind, those [`Self::steps`] no longer
+    /// keeps too.
+    #[serde(default, skip_serializing_if = "StepCounts::is_empty")]
+    pub counts: StepCounts,
+}
+
+/// How a step of a [`StepTape`] is to be shown ([`StepTape::marks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StepMark {
+    /// Went through, or was under way when its task ended.
+    Done,
+    /// Failed or was denied.
+    Failed,
+    /// Under way now: more than one is, of a task that takes steps side
+    /// by side.
+    Current,
+    /// Under way and waiting on an approval.
+    Waiting,
+}
+
+impl StepTape {
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty() && self.counts.is_empty()
+    }
+
+    /// Every step taken, those no longer kept too.
+    pub fn total(&self) -> u32 {
+        self.counts.total()
+    }
+
+    /// The steps taken before the oldest one kept.
+    pub fn dropped(&self) -> u32 {
+        (self.total()).saturating_sub(u32::try_from(self.steps.len()).unwrap_or(u32::MAX))
+    }
+
+    /// Adds a step as the latest, dropping the oldest past
+    /// [`STEP_TAPE_MAX`], and returns which step of all it is, from 0.
+    pub fn push(&mut self, step: Step) -> u32 {
+        let nth = self.total();
+        *self.counts.of_mut(step.kind) = self.counts.of(step.kind).saturating_add(1);
+        self.steps.push(step);
+        if self.steps.len() > STEP_TAPE_MAX {
+            let over = self.steps.len() - STEP_TAPE_MAX;
+            self.steps.drain(..over);
+        }
+        nth
+    }
+
+    /// The `nth` step of all, if still kept.
+    pub fn get(&self, nth: u32) -> Option<Step> {
+        let ix = usize::try_from(nth.checked_sub(self.dropped())?).ok()?;
+        self.steps.get(ix).copied()
+    }
+
+    /// Makes the `nth` step of all, counted as a `was` so far, `step`:
+    /// counted as its kind now, and changed among [`Self::steps`] if
+    /// still kept. Whether there is such a step.
+    pub fn set(&mut self, nth: u32, was: StepKind, step: Step) -> bool {
+        if nth >= self.total() {
+            return false;
+        }
+        let dropped = self.dropped();
+        if step.kind != was && self.counts.of(was) > 0 {
+            *self.counts.of_mut(was) -= 1;
+            *self.counts.of_mut(step.kind) = self.counts.of(step.kind).saturating_add(1);
+        }
+        let kept =
+            (nth.checked_sub(dropped)).and_then(|ix| self.steps.get_mut(usize::try_from(ix).ok()?));
+        if let Some(slot) = kept {
+            *slot = step;
+        }
+        true
+    }
+
+    /// Keeps its latest `n` steps at most; every step stays counted.
+    pub fn keep_last(&mut self, n: usize) {
+        let over = self.steps.len().saturating_sub(n);
+        self.steps.drain(..over);
+    }
+
+    /// Where among [`Self::steps`] the current step is: the latest one
+    /// under way.
+    pub fn current(&self) -> Option<usize> {
+        self.steps.iter().rposition(|s| s.state.is_under_way())
+    }
+
+    /// Its latest `n` steps at most, oldest first.
+    pub fn last(&self, n: usize) -> &[Step] {
+        &self.steps[self.steps.len().saturating_sub(n)..]
+    }
+
+    /// How each of [`Self::steps`] is to be shown, oldest first; take
+    /// the latest few from its end. Of a task no longer `at_work` none
+    /// is under way. Of one whose subagent `waits` on an approval that
+    /// no step is known to be held for ([`StepState::Waiting`]), the
+    /// current step is the one waiting.
+    pub fn marks(
+        &self,
+        at_work: bool,
+        waits: bool,
+    ) -> impl DoubleEndedIterator<Item = (StepKind, StepMark)> + ExactSizeIterator + '_ {
+        let held = self.steps.iter().any(|s| s.state == StepState::Waiting);
+        let guessed = (waits && !held).then(|| self.current()).flatten();
+        self.steps.iter().enumerate().map(move |(ix, step)| {
+            let mark = match step.state {
+                StepState::Failed | StepState::Denied => StepMark::Failed,
+                StepState::Done => StepMark::Done,
+                StepState::Running | StepState::Waiting if !at_work => StepMark::Done,
+                StepState::Waiting => StepMark::Waiting,
+                StepState::Running if guessed == Some(ix) => StepMark::Waiting,
+                StepState::Running => StepMark::Current,
+            };
+            (step.kind, mark)
+        })
+    }
+}
+
+impl TaskState {
+    /// A task as its start reports it: running, in the foreground, with
+    /// nothing else known of it.
+    pub fn started(id: TaskId, kind: TaskKind, description: impl Into<String>) -> Self {
+        Self {
+            id,
+            kind,
+            description: description.into(),
+            status: TaskStatus::Running,
+            item: None,
+            started_ms: None,
+            backgrounded: false,
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: TaskProgress::default(),
+            tape: StepTape::default(),
+        }
+    }
+
+    /// The steps it has taken as its tape is to be shown
+    /// ([`StepTape::marks`]): of one at work in `live`, the current
+    /// step, waiting where an approval of its own is open.
+    pub fn step_marks(
+        &self,
+        live: &LiveState,
+    ) -> impl DoubleEndedIterator<Item = (StepKind, StepMark)> + ExactSizeIterator + '_ {
+        let at_work =
+            self.status == TaskStatus::Running && matches!(live.run, RunState::Running { .. });
+        self.tape.marks(at_work, live.subagent_waits(&self.id))
+    }
+
+    /// The steps it has taken: the most its tape or its own report
+    /// ([`TaskProgress::steps`]) tells, `None` where neither tells any.
+    pub fn step_count(&self) -> Option<u32> {
+        match self.tape.total() {
+            0 => self.progress.steps,
+            n => Some(n.max(self.progress.steps.unwrap_or(0))),
+        }
+    }
+
+    /// Where a subagent's task is: at work, waiting on an approval of
+    /// its own in `live`, or ended as its status says. Never
+    /// [`SubagentPhase::Starting`], which is a launch without a task.
+    pub fn phase(&self, live: &LiveState) -> SubagentPhase {
+        match SubagentOutcome::of(self.status) {
+            Some(outcome) => outcome.into(),
+            None if live.subagent_waits(&self.id) => SubagentPhase::NeedsApproval,
+            None => SubagentPhase::Working,
+        }
+    }
+}
+
+impl LiveState {
+    /// The task with this ID, running or ended, if the latest run has
+    /// reported one.
+    pub fn task(&self, id: &TaskId) -> Option<&TaskState> {
+        self.tasks.iter().find(|t| &t.id == id)
+    }
+
+    /// The subagents at work, in start order: none once the run ended.
+    pub fn live_subagents(&self) -> impl Iterator<Item = &TaskState> {
+        let up = matches!(self.run, RunState::Running { .. });
+        (self.tasks.iter())
+            .filter(move |t| up && t.kind == TaskKind::Subagent && t.status == TaskStatus::Running)
+    }
+
+    /// The tasks still running that are the agent's own, none of a
+    /// subagent's ([`TaskState::parent`]) and no subagent: what it left
+    /// running in the background itself.
+    pub fn own_background_tasks(&self) -> impl Iterator<Item = &TaskState> + Clone {
+        (self.tasks.iter()).filter(|t| {
+            t.status == TaskStatus::Running && t.kind != TaskKind::Subagent && t.parent.is_none()
+        })
+    }
+
+    /// The tasks of subagent `task`'s own, running or ended.
+    pub fn tasks_of<'a>(&'a self, task: &'a TaskId) -> impl Iterator<Item = &'a TaskState> {
+        (self.tasks.iter()).filter(move |t| t.parent.as_ref() == Some(task))
+    }
+
+    /// Whether open request `req` keeps the agent itself from working:
+    /// any does, but one a subagent in the background asks
+    /// ([`Request::subagent`]), which waits alone.
+    pub fn blocks_agent(&self, req: &Request) -> bool {
+        (req.subagent())
+            .and_then(|task| self.task(task))
+            .is_none_or(|task| !task.backgrounded)
+    }
+
+    /// Whether an open approval is attributed to subagent `task`
+    /// ([`Request::subagent`]).
+    pub fn subagent_waits(&self, task: &TaskId) -> bool {
+        (self.open_requests.iter()).any(|r| r.req.subagent() == Some(task))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

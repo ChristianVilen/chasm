@@ -1,0 +1,65 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "report:1:a7f3",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Complete",
+      "at_ms": 1764850090000,
+      "body": {
+        "SubagentReport": {
+          "task": "a7f3",
+          "title": "explore the dock",
+          "outcome": "Finished",
+          "launch": "tool:1:toolu_02",
+          "model": "claude-haiku-5-5",
+          "agent_type": "Explore",
+          "text": "The dock is built in `dock.rs`.\n\nNothing else reads it.",
+          "stats": {
+            "duration_ms": 42000,
+            "steps": 7,
+            "tokens": 18250,
+            "files": [
+              {
+                "path": "src/dock.rs",
+                "added": 12,
+                "removed": 3
+              },
+              {
+                "path": "src/rows.rs",
+                "added": 0,
+                "removed": 4
+              }
+            ],
+            "more_files": {
+              "files": 3,
+              "added": 40,
+              "removed": 2
+            },
+            "tape": {
+              "steps": [
+                {
+                  "kind": "Read"
+                },
+                {
+                  "kind": "Edit"
+                },
+                {
+                  "kind": "Command",
+                  "state": "Denied"
+                }
+              ],
+              "counts": {
+                "read": 5,
+                "edit": 1,
+                "command": 1
+              }
+            }
+          },
+          "output_file": "/tmp/claude/tasks/a7f3.output"
+        }
+      }
+    }
+  }
+}

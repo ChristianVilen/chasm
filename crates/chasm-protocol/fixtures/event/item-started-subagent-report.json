@@ -1,0 +1,11 @@
+{
+  "ItemStarted": {
+    "id": "report:1:a7f3",
+    "kind": {
+      "SubagentReport": {}
+    },
+    "scope": {
+      "Main": {}
+    }
+  }
+}

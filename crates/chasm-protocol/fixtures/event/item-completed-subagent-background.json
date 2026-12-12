@@ -1,0 +1,43 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "tool:1:toolu_02",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 1
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "Subagent": {
+          "task": "a7f3",
+          "description": "explore the dock",
+          "prompt": "Find where the dock is built.",
+          "result": {
+            "outcome": "Success",
+            "preview": ""
+          },
+          "ended_ms": 1764850090000,
+          "agent": {
+            "model": "claude-haiku-5-5",
+            "requested_model": "haiku",
+            "agent_type": "Explore",
+            "background": true,
+            "agent_id": "a7f3",
+            "output_file": "/tmp/claude/tasks/a7f3.output",
+            "launch_ack": "Async agent launched successfully.",
+            "stats": {
+              "duration_ms": 42000,
+              "steps": 7,
+              "tokens": 18250
+            },
+            "report": "report:1:a7f3"
+          }
+        }
+      }
+    }
+  }
+}

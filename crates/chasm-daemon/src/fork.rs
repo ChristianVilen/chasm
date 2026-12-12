@@ -191,6 +191,20 @@ pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
         }
         out.push(item);
     }
+    // A subagent and its report name each other where the fork shows
+    // both, whichever comes first.
+    let copy = |id: &mut Option<ItemId>| {
+        *id = (id.take())
+            .filter(|id| kept.contains(id))
+            .map(|id| id.forked());
+    };
+    for item in &mut out {
+        match &mut item.body {
+            ItemBody::Subagent { agent, .. } => copy(&mut agent.report),
+            ItemBody::SubagentReport { launch, .. } => copy(launch),
+            _ => {}
+        }
+    }
     out
 }
 
@@ -479,6 +493,97 @@ pub(crate) fn seed(db: &Connection, session: &str) -> Result<Option<Vec<Item>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fork's copy of a subagent and its report name each other's
+    /// copies; a report whose launch item isn't copied names none.
+    #[test]
+    fn a_copied_subagent_and_its_report_name_each_other() {
+        use chasm_model::{
+            AgentInfo, RunSeq, ScopeId, SubagentOutcome, SubagentStats, TaskId, ToolOutcome,
+            ToolResult,
+        };
+        let item = |id: ItemId, body| Item {
+            id,
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: 0,
+            body,
+        };
+        let launch = ItemId::tool(RunSeq(1), "toolu_a");
+        let report = |task: &str, launch: Option<&ItemId>| {
+            let task = TaskId(task.into());
+            item(
+                ItemId::subagent_report(RunSeq(1), &task),
+                ItemBody::SubagentReport {
+                    task,
+                    launch: launch.cloned(),
+                    title: "explore".into(),
+                    model: None,
+                    agent_type: None,
+                    outcome: SubagentOutcome::Finished,
+                    text: Some("done".into()),
+                    stats: SubagentStats::default(),
+                    output_file: None,
+                },
+            )
+        };
+        let first = report("a1", Some(&launch));
+        let orphan = report("b1", Some(&ItemId::tool(RunSeq(1), "toolu_gone")));
+        let subagent = item(
+            launch.clone(),
+            ItemBody::Subagent {
+                task: Some(TaskId("a1".into())),
+                description: "explore".into(),
+                prompt: "go".into(),
+                result: Some(ToolResult {
+                    outcome: ToolOutcome::Success,
+                    preview: String::new(),
+                    full: None,
+                    exit_code: None,
+                    patch: Vec::new(),
+                }),
+                ended_ms: Some(9),
+                agent: AgentInfo {
+                    report: Some(first.id.clone()),
+                    ..AgentInfo::default()
+                },
+            },
+        );
+        // A fork that ends before the report shows the subagent
+        // without it.
+        let copies = copied(std::slice::from_ref(&subagent));
+        assert!(matches!(
+            &copies[..],
+            [Item { body: ItemBody::Subagent { agent, .. }, .. }] if agent.report.is_none()
+        ));
+        // A report that came before its launch item names it too.
+        let copies = copied(&[first.clone(), subagent.clone()]);
+        assert!(matches!(
+            &copies[..],
+            [Item { body: ItemBody::SubagentReport { launch: Some(l), .. }, .. }, sub]
+                if *l == sub.id
+        ));
+
+        let copies = copied(&[subagent, first.clone(), orphan]);
+        let [subagent, report, orphan] = &copies[..] else {
+            panic!("{copies:#?}");
+        };
+        assert_eq!(report.id, first.id.forked());
+        assert!(matches!(
+            &subagent.body,
+            ItemBody::Subagent { agent, .. } if agent.report.as_ref() == Some(&report.id)
+        ));
+        assert!(matches!(
+            &report.body,
+            ItemBody::SubagentReport { launch: Some(l), .. } if *l == subagent.id
+        ));
+        assert!(matches!(
+            orphan.body,
+            ItemBody::SubagentReport { launch: None, .. }
+        ));
+    }
 
     /// The tip is the last reply of the main chain that calls no tool,
     /// with the model and permission mode last named before it.

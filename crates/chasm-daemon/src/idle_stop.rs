@@ -301,6 +301,11 @@ mod tests {
             description: String::new(),
             status,
             item: None,
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         };
         live.tasks = vec![task(TaskStatus::Completed), task(TaskStatus::Running)];
         assert_eq!(veto(&live, run, 0, false), Some("a background task runs"));

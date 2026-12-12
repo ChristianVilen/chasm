@@ -166,6 +166,7 @@ fn requests_open_and_resolve() {
                     item: Some(ItemId::tool(RunSeq(1), "toolu_1")),
                     always: None,
                     options: None,
+                    subagent: None,
                 },
             },
             CanonicalEvent::RequestOpened {
@@ -176,6 +177,7 @@ fn requests_open_and_resolve() {
                     item: None,
                     always: None,
                     options: None,
+                    subagent: None,
                 },
             },
             CanonicalEvent::RequestResolved {

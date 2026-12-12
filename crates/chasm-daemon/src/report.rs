@@ -807,6 +807,7 @@ mod tests {
                 item: None,
                 always: None,
                 options: None,
+                subagent: None,
             },
             opened_ms: NOW,
         });

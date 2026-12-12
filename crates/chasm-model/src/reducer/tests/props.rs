@@ -8,8 +8,8 @@ use proptest::test_runner::TestRunner;
 use super::*;
 use crate::event::RawJson;
 use crate::event::TodoOp;
-use crate::item::{Todo, TodoStatus};
-use crate::live::{RateLimitInfo, UsageSnapshot};
+use crate::item::{FileStat, Todo, TodoStatus};
+use crate::live::{RateLimitInfo, StepKind, StepState, UsageSnapshot};
 
 /// One step of a script. The interpreter turns it into events that mostly
 /// make sense for the script so far, and sometimes don't: stale turns,
@@ -28,6 +28,10 @@ enum Op {
     OpenRequest(bool),
     ResolveRequest(u8, u8),
     Task(u8, u8, Option<u8>),
+    TaskProgress(u8, u8),
+    TaskStep(u8, u8),
+    SubagentInfo(u8, u8),
+    SubagentReported(u8, u8),
     Usage,
     Todos(u8, u8),
     Context(u8),
@@ -55,7 +59,11 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (b(), b()).prop_map(|(a, c)| Op::Progress(a, c)),
         2 => proptest::bool::weighted(0.2).prop_map(Op::OpenRequest),
         2 => (b(), b()).prop_map(|(a, c)| Op::ResolveRequest(a, c)),
-        2 => (b(), b(), proptest::option::of(b())).prop_map(|(a, c, d)| Op::Task(a, c, d)),
+        3 => (b(), b(), proptest::option::of(b())).prop_map(|(a, c, d)| Op::Task(a, c, d)),
+        1 => (b(), b()).prop_map(|(a, c)| Op::TaskProgress(a, c)),
+        2 => (b(), b()).prop_map(|(a, c)| Op::TaskStep(a, c)),
+        1 => (b(), b()).prop_map(|(a, c)| Op::SubagentInfo(a, c)),
+        2 => (b(), b()).prop_map(|(a, c)| Op::SubagentReported(a, c)),
         1 => Just(Op::Usage),
         2 => (b(), b()).prop_map(|(a, c)| Op::Todos(a, c)),
         1 => b().prop_map(Op::Context),
@@ -99,6 +107,30 @@ fn pick<T>(list: &[T], i: u8) -> Option<&T> {
 
 fn task_id(i: u8) -> TaskId {
     TaskId(format!("t{}", i % 3))
+}
+
+fn step_id(i: u8) -> ItemId {
+    ItemId::tool(RunSeq(1), &format!("s{}", i % 4))
+}
+
+fn progress(n: u8) -> TaskProgress {
+    TaskProgress {
+        activity: n.is_multiple_of(2).then(|| format!("step {}", n % 5)),
+        tool: n.is_multiple_of(3).then(|| "Read".to_owned()),
+        steps: (!n.is_multiple_of(4)).then_some(u32::from(n)),
+        tokens: n.is_multiple_of(5).then_some(u64::from(n) * 100),
+    }
+}
+
+fn agent_info(n: u8) -> AgentInfo {
+    AgentInfo {
+        model: n.is_multiple_of(3).then(|| "claude-haiku".to_owned()),
+        agent_type: n.is_multiple_of(4).then(|| "Explore".to_owned()),
+        background: n.is_multiple_of(2),
+        launch_ack: (n % 4 == 2).then(|| "launched".to_owned()),
+        output_file: n.is_multiple_of(5).then(|| "/tmp/out".to_owned()),
+        ..AgentInfo::default()
+    }
 }
 
 impl Interp {
@@ -276,7 +308,7 @@ impl Interp {
                         prompt: "p".into(),
                         result: None,
                         ended_ms: None,
-                        agent: Default::default(),
+                        agent: agent_info(t),
                     },
                 };
                 self.push(CanonicalEvent::ItemCompleted {
@@ -340,9 +372,14 @@ impl Interp {
                     req: Request::Approval {
                         tool: "Bash".into(),
                         input: serde_json::json!({}),
-                        item: None,
+                        // Some name a step, taken or not.
+                        item: (self.events.len().is_multiple_of(2))
+                            .then(|| step_id(self.events.len() as u8)),
                         always: None,
                         options: None,
+                        // Some a subagent asks, known or not.
+                        subagent: (self.events.len().is_multiple_of(3))
+                            .then(|| task_id(self.events.len() as u8)),
                     },
                 });
             }
@@ -379,7 +416,7 @@ impl Interp {
                 self.push(CanonicalEvent::TaskUpdated {
                     task: TaskState {
                         started_ms: None,
-                        backgrounded: false,
+                        backgrounded: status / 4 % 2 == 1,
                         id: task_id(t),
                         kind: TaskKind::Subagent,
                         description: "task".into(),
@@ -389,9 +426,61 @@ impl Interp {
                             _ => TaskStatus::Failed,
                         },
                         item,
+                        parent: (status / 32 % 4 == 3).then(|| task_id(t.wrapping_add(1))),
+                        model: (status / 8 % 3 == 0).then(|| "sonnet".to_owned()),
+                        agent_type: None,
+                        progress: progress(status / 8),
+                        tape: Default::default(),
                     },
                 });
             }
+            Op::TaskProgress(t, n) => self.push(CanonicalEvent::TaskProgress {
+                task: task_id(t),
+                progress: progress(n),
+            }),
+            Op::TaskStep(t, n) => self.push(CanonicalEvent::TaskStep {
+                task: task_id(t),
+                step: step_id(n),
+                kind: match n / 4 % 6 {
+                    0 => None,
+                    1 => Some(StepKind::Read),
+                    2 => Some(StepKind::Search),
+                    3 => Some(StepKind::Command),
+                    4 => Some(StepKind::Edit),
+                    _ => Some(StepKind::Other),
+                },
+                state: match n / 24 % 4 {
+                    0 | 1 => StepState::Running,
+                    2 => StepState::Done,
+                    _ => StepState::Failed,
+                },
+            }),
+            Op::SubagentInfo(i, n) => {
+                let Some(k) = pick(&self.items, i) else {
+                    return;
+                };
+                self.push(CanonicalEvent::SubagentInfo {
+                    id: k.id.clone(),
+                    agent: agent_info(n),
+                });
+            }
+            Op::SubagentReported(t, n) => self.push(CanonicalEvent::SubagentReported {
+                task: task_id(t),
+                text: (n % 2 == 0).then(|| format!("report {}", n % 3)),
+                stats: SubagentStats {
+                    duration_ms: (n % 3 == 0).then_some(i64::from(n)),
+                    steps: (n % 4 == 0).then_some(u32::from(n)),
+                    tokens: None,
+                    files: (0..n % 3)
+                        .map(|f| FileStat {
+                            path: format!("src/{f}.rs"),
+                            added: u32::from(n),
+                            removed: 1,
+                        })
+                        .collect(),
+                    ..SubagentStats::default()
+                },
+            }),
             Op::Usage => self.push(CanonicalEvent::Usage {
                 usage: UsageSnapshot {
                     input_tokens: self.events.len() as u64,
@@ -562,6 +651,48 @@ fn assert_invariants(state: &State, committed: &Rows) {
         assert_eq!(live.last_turn_end, None);
     }
     assert!(state.open.windows(2).all(|w| w[0].seq < w[1].seq));
+    // A subagent's report is in the main timeline, in no turn, and names
+    // the task its ID does; its launch item, if open, has ended.
+    for (_, item) in committed.0.values() {
+        if let ItemBody::SubagentReport { task, launch, .. } = &item.body {
+            assert_eq!(item.scope, ScopeId::Main {});
+            assert_eq!(item.turn, None);
+            assert!(item.id.to_string().ends_with(&format!(":{}", task.0)));
+            for open in state
+                .open
+                .iter()
+                .filter(|o| Some(&o.item.id) == launch.as_ref())
+            {
+                assert!(
+                    matches!(
+                        &open.item.body,
+                        ItemBody::Subagent { ended_ms: Some(_), agent, .. }
+                            if agent.report.as_ref() == Some(&item.id)
+                    ) || !matches!(&open.item.body, ItemBody::Subagent { task: Some(t), .. } if t == task),
+                    "{} outlives its report",
+                    open.item.id
+                );
+            }
+        }
+    }
+    // A tape counts every step it keeps, and only a running task has
+    // steps under way.
+    for task in &live.tasks {
+        assert!(task.tape.total() as usize >= task.tape.steps.len());
+        let under_way = state.steps.get(&task.id);
+        if task.status == TaskStatus::Running {
+            assert!(task.tape.steps.len() <= crate::live::STEP_TAPE_MAX);
+            // Each step under way is one of its tape, as its kind.
+            for at in under_way.into_iter().flat_map(|steps| steps.values()) {
+                let step = task.tape.get(at.nth).expect("kept");
+                assert!(step.state.is_under_way() || step.state == StepState::Denied);
+                assert_eq!(step.kind, at.kind);
+            }
+        } else {
+            assert!(task.tape.steps.len() <= crate::live::STEP_TAPE_ENDED_MAX);
+            assert!(under_way.is_none());
+        }
+    }
     // A request never goes from resolved back to open.
     for (_, item) in committed.0.values() {
         if let ItemBody::Request {

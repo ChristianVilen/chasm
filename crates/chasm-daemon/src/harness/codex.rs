@@ -1094,6 +1094,7 @@ mod tests {
             item: None,
             always: None,
             options: None,
+            subagent: None,
         };
         let reply = |provider, req: &Request, reply| {
             Codex

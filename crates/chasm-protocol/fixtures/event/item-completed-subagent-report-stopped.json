@@ -1,0 +1,19 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "report:1:a7f3",
+      "scope": {
+        "Main": {}
+      },
+      "status": "Complete",
+      "at_ms": 1764850090000,
+      "body": {
+        "SubagentReport": {
+          "task": "a7f3",
+          "title": "explore the dock",
+          "outcome": "Stopped"
+        }
+      }
+    }
+  }
+}

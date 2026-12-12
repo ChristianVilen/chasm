@@ -1820,6 +1820,7 @@ impl Actor {
             draft_preview: entry.facts.draft_preview.clone(),
             queued: entry.facts.queued,
             background: entry.facts.background.clone(),
+            subagents: entry.facts.subagents.clone(),
             open_request: entry.facts.open_request.clone(),
             open_request_ids: entry.facts.open_request_ids.clone(),
             created_ms: entry.created_ms,

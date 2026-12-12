@@ -205,6 +205,12 @@ impl ItemId {
         rest.split_once(':').map(|(_, id)| id)
     }
 
+    /// The report of subagent `task` of run `run`
+    /// ([`ItemBody::SubagentReport`](crate::ItemBody::SubagentReport)).
+    pub fn subagent_report(run: RunSeq, task: &TaskId) -> Self {
+        Self(format!("report:{run}:{}", task.0))
+    }
+
     /// A blocking request.
     pub fn request(id: &RequestId) -> Self {
         Self(format!("req:{}:{}", id.run, id.provider))
@@ -337,6 +343,10 @@ mod tests {
         assert_eq!(tool.as_str(), "tool:2:toolu_9:x");
         assert_eq!(tool.tool_use_id(), Some("toolu_9:x"));
         assert_eq!(ItemId::request(&req).as_str(), "req:2:perm-1");
+        assert_eq!(
+            ItemId::subagent_report(RunSeq(2), &TaskId("a1".into())).as_str(),
+            "report:2:a1"
+        );
         assert_eq!(ItemId::at(AtKind::Raw, &pos).as_str(), "raw:2:out:512");
         let side = SpoolPos {
             file: SpoolFile::Sidecar {

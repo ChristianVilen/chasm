@@ -1011,6 +1011,7 @@ impl Mapper {
                         .filter(|rules| !rules.is_empty())
                         .map(|rules| AlwaysOffer::Rules { rules }),
                     options: None,
+                    subagent: None,
                 },
             ),
             _ => (
@@ -1317,6 +1318,11 @@ impl Mapper {
             item: tool_id.map(|id| ItemId::tool(self.run.seq, id)),
             started_ms: None,
             backgrounded: frame["is_backgrounded"] == true,
+            parent: None,
+            model: None,
+            agent_type: None,
+            progress: Default::default(),
+            tape: Default::default(),
         };
         self.tasks.insert(
             id.clone(),

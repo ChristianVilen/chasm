@@ -1,10 +1,63 @@
 //! `Index` topic rows: the sidebar.
 
 use chasm_model::{
-    ActionId, ApprovalMode, Harness, InterruptReason, PlanUsage, RequestId, RunSeq, SessionId,
-    TerminalId,
+    ActionId, ApprovalMode, Harness, InterruptReason, ItemId, LiveState, PlanUsage, RequestId,
+    RunSeq, SessionId, SubagentPhase, TaskId, TaskState, TerminalId,
 };
 use serde::{Deserialize, Serialize};
+
+/// A subagent at work in a session, as the sidebar shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentSummary {
+    /// The subagent: its task, and so its scope in the session.
+    pub task: TaskId,
+    /// What it was asked to do, in a few words.
+    pub title: String,
+    /// The model it runs, or was asked to run, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// A tool call of its own waits for the user's approval; else it
+    /// works. One that ended isn't listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_approval: bool,
+    /// When its task started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<i64>,
+    /// Its launch item, when its task names one. One without has no
+    /// transcript of its own to open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemId>,
+}
+
+impl SubagentSummary {
+    /// Subagent `task` as `live`, which holds it, tells.
+    pub fn of(task: &TaskState, live: &LiveState) -> Self {
+        Self {
+            task: task.id.clone(),
+            title: task.description.clone(),
+            model: task.model.clone(),
+            needs_approval: live.subagent_waits(&task.id),
+            started_ms: task.started_ms,
+            item: task.item.clone(),
+        }
+    }
+
+    /// Where it is: [`SubagentPhase::Working`] or
+    /// [`SubagentPhase::NeedsApproval`].
+    pub fn phase(&self) -> SubagentPhase {
+        match self.needs_approval {
+            true => SubagentPhase::NeedsApproval,
+            false => SubagentPhase::Working,
+        }
+    }
+
+    /// Every subagent at work in `live` ([`LiveState::live_subagents`]).
+    pub fn all(live: &LiveState) -> Vec<Self> {
+        (live.live_subagents())
+            .map(|task| Self::of(task, live))
+            .collect()
+    }
+}
 
 /// A registered project: chasmd's `projects` table key.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -103,9 +156,14 @@ pub struct SessionSummary {
     #[serde(default)]
     pub queued: u32,
     /// What the first background command its agent left running runs,
-    /// while its process is up and no turn runs.
+    /// while its process is up and no turn runs. Never a subagent:
+    /// those are [`Self::subagents`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// The subagents at work in it, in start order, whether or not a
+    /// turn runs; none once its process is down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subagents: Vec<SubagentSummary>,
     /// One line describing the oldest open request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_request: Option<String>,
