@@ -103,6 +103,8 @@ const CATCH_UP_LINES: usize = 1000;
 /// How long a line's `out.idx` record may lag the line in `out.bin`: the
 /// shim writes the record just after the bytes.
 const IDX_LAG: Duration = Duration::from_millis(500);
+
+const IDX_BATCH: usize = 1024;
 /// How often an actor whose line waits (see [`crate::merge`]) looks again,
 /// besides when a line or a write's outcome arrives.
 const WAIT_RETRY: Duration = Duration::from_millis(100);
@@ -701,8 +703,12 @@ struct RunIo {
     /// `out.idx` read so far, and its records not yet matched to a line:
     /// (offset just past the line, wall time, `obs_seq`).
     idx_pos: u64,
+    /// The last batch stopped at its limit with bytes still in the snapshot.
+    idx_more: bool,
     idx_log: Follower,
     idx: VecDeque<(u64, i64, u64)>,
+    #[cfg(test)]
+    idx_peak: usize,
     /// Time of the latest `out.idx` record matched to a line or passed.
     last_ms: i64,
     in_pos: u64,
@@ -721,8 +727,11 @@ impl RunIo {
         Self {
             run,
             idx_pos: 0,
+            idx_more: false,
             idx_log: Follower::default(),
             idx: VecDeque::new(),
+            #[cfg(test)]
+            idx_peak: 0,
             last_ms: 0,
             in_pos: 0,
             in_log: Follower::default(),
@@ -730,6 +739,55 @@ impl RunIo {
             answers: HashMap::new(),
             actions: HashMap::new(),
             merge: Merge::default(),
+        }
+    }
+
+    fn refill(&mut self, source: &RunSource, session: &str) -> Result<(), String> {
+        debug_assert!(self.idx.is_empty());
+        let end = source
+            .visit_idx(
+                session,
+                self.run,
+                &mut self.idx_log,
+                self.idx_pos,
+                IDX_BATCH,
+                &mut |r| {
+                    self.idx
+                        .push_back((r.out_offset, r.wall_ms as i64, r.obs_seq));
+                },
+            )
+            .map_err(|e| {
+                // Retry from idx_pos without exposing a partial batch.
+                self.idx.clear();
+                format!("cannot read out.idx of run {}: {e}", self.run)
+            })?;
+        self.idx_pos = end.valid_len;
+        self.idx_more = self.idx.len() == IDX_BATCH && end.valid_len < end.file_len;
+        #[cfg(test)]
+        {
+            self.idx_peak = self.idx_peak.max(self.idx.len());
+        }
+        Ok(())
+    }
+
+    /// A rewind or a short out.bin can leave whole batches beyond the
+    /// last decoded line. Their final timestamp still dates the run.
+    fn drain_idx(
+        &mut self,
+        source: &RunSource,
+        session: &str,
+        mut refresh: bool,
+    ) -> Result<(), String> {
+        loop {
+            if let Some((_, ms, _)) = self.idx.back() {
+                self.last_ms = *ms;
+                self.idx.clear();
+            }
+            if !refresh && !self.idx_more {
+                return Ok(());
+            }
+            self.refill(source, session)?;
+            refresh = false;
         }
     }
 
@@ -1702,6 +1760,10 @@ impl Actor {
 
     fn finish_recorded(&mut self, run: RunSeq, end: End) -> Result<(), String> {
         let (tail, _) = self.read(run, None, true)?;
+        let source = self.engine.source.clone();
+        let session = self.session.clone();
+        self.io_mut(run)
+            .drain_idx(&source, &session, tail.is_some())?;
         // A line without its `\n` has no number: it comes after every
         // write. A rewind's cut comes before it.
         self.writes(Mode::Final)?;
@@ -1719,8 +1781,6 @@ impl Actor {
         if self.observer.is_some() {
             self.settle_until = Some(Instant::now() + SETTLE);
         }
-        let source = self.engine.source.clone();
-        let session = self.session.clone();
         let config = self.engine.settings.config();
         self.projector().driver().capture(
             self.db()?,
@@ -1732,9 +1792,6 @@ impl Actor {
         )?;
         let last_ms = {
             let io = self.io_mut(run);
-            while let Some((_, ms, _)) = io.idx.pop_front() {
-                io.last_ms = ms;
-            }
             // The ended run's logs aren't followed; a later attribution
             // reopens in.log.
             io.idx_log = Follower::default();
@@ -1821,12 +1878,7 @@ impl Actor {
         let time = if record.terminated() {
             self.time(&mut io, end, ended)
         } else {
-            self.read_idx(&mut io).map(|()| {
-                while let Some((_, ms, _)) = io.idx.pop_front() {
-                    io.last_ms = ms;
-                }
-                (io.last_ms, None)
-            })
+            Ok((io.last_ms, None))
         };
         let (at_ms, obs_seq) = match time {
             Ok(time) => time,
@@ -1971,7 +2023,7 @@ impl Actor {
                 None => {}
             }
             let before = io.idx_pos;
-            self.read_idx(io)?;
+            io.refill(&self.engine.source, &self.session)?;
             if io.idx_pos == before {
                 if ended || Instant::now() >= deadline {
                     return Ok((io.last_ms, None));
@@ -1979,26 +2031,6 @@ impl Actor {
                 thread::sleep(Duration::from_millis(5));
             }
         }
-    }
-
-    fn read_idx(&self, io: &mut RunIo) -> Result<(), String> {
-        let (records, merge) = (&mut io.idx, &mut io.merge);
-        let end = self
-            .engine
-            .source
-            .visit_idx(
-                &self.session,
-                io.run,
-                &mut io.idx_log,
-                io.idx_pos,
-                &mut |r| {
-                    merge.line(r.obs_seq);
-                    records.push_back((r.out_offset, r.wall_ms as i64, r.obs_seq));
-                },
-            )
-            .map_err(|e| format!("cannot read out.idx of run {}: {e}", io.run))?;
-        io.idx_pos = end.valid_len;
-        Ok(())
     }
 
     /// Takes the changes the projector made: final items wait for the
@@ -2407,6 +2439,197 @@ mod tests {
         )
     }
 
+    fn index_frame(out_offset: u64, obs_seq: u64) -> Vec<u8> {
+        chasm_shim_protocol::encode_msg(&chasm_run::session_dir::IdxRecord {
+            out_offset,
+            obs_seq,
+            wall_ms: obs_seq,
+            mono_ns: obs_seq,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn replay_index_peaks() {
+        use chasm_run::session_dir::{OUT, OUT_IDX};
+        for n in [2048, 16384, 100_000] {
+            let home = tempfile::tempdir().unwrap();
+            let engine = engine(home.path());
+            let mut reader = actor(&engine);
+            let dir = engine.source.dir(SESSION, RunSeq(1));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(OUT), "{}\n".repeat(n)).unwrap();
+            let idx: Vec<_> = (1..=n as u64).flat_map(|i| index_frame(i * 3, i)).collect();
+            std::fs::write(dir.join(OUT_IDX), idx).unwrap();
+            record_end(&mut reader, 1);
+            let start = Instant::now();
+            reader.catch_up().unwrap();
+            engine.writer.flush();
+            let io = reader.io.as_ref().unwrap();
+            eprintln!(
+                "{n} lines in {:?}, queue {}, merge {}",
+                start.elapsed(),
+                io.idx_peak,
+                io.merge.peak
+            );
+            assert_eq!(io.last_ms, n as i64);
+            assert!(io.idx_peak <= IDX_BATCH);
+            assert_eq!(io.merge.peak, 0);
+            assert_eq!(reader.projector().cursor().offset, n as u64 * 3);
+        }
+    }
+
+    #[test]
+    fn warm_checkpoint_between_write_and_outcome_across_batches() {
+        for batches in [3, 16] {
+            replay_across_write(batches * IDX_BATCH as u64);
+        }
+    }
+
+    fn replay_across_write(n: u64) {
+        use chasm_run::session_dir::{IN_LOG, OUT, OUT_IDX};
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let run = RunSeq(1);
+        let dir = engine.source.dir(SESSION, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let boundary = IDX_BATCH as u64;
+        std::fs::write(dir.join(OUT), "{}\n".repeat(n as usize)).unwrap();
+        let idx: Vec<_> = (1..=n)
+            .flat_map(|i| index_frame(i * 3, i + u64::from(i > boundary)))
+            .collect();
+        std::fs::write(dir.join(OUT_IDX), idx).unwrap();
+        let mut log = chasm_shim_protocol::encode_msg(&InRecord::Accepted {
+            req_id: 7,
+            epoch: 1,
+            out_offset: boundary * 3,
+            obs_seq: boundary + 1,
+            wall_ms: 10,
+            payload: b"{}".to_vec(),
+        })
+        .unwrap();
+        std::fs::write(dir.join(IN_LOG), &log).unwrap();
+        let mut live = actor(&engine);
+        live.written(run).unwrap();
+        assert_eq!(live.projector().cursor().obs_seq, boundary);
+        assert!(live.waiting);
+        log.extend(
+            chasm_shim_protocol::encode_msg(&InRecord::Written {
+                req_id: 7,
+                obs_seq: n + 2,
+            })
+            .unwrap(),
+        );
+        std::fs::write(dir.join(IN_LOG), log).unwrap();
+        live.read(run, Some((boundary + 1) * 3), false).unwrap();
+        assert_eq!(live.projector().cursor().obs_seq, boundary + 2);
+        live.commit();
+        let mut restored = actor(&engine);
+        restored.load().unwrap();
+        assert_eq!(restored.projector().cursor(), live.projector().cursor());
+        let io = restored.io.as_ref().unwrap();
+        assert!(io.idx_peak <= IDX_BATCH);
+        assert_eq!(io.merge.peak, 2);
+        restored.written(run).unwrap();
+        let io = restored.io.as_ref().unwrap();
+        assert!(io.idx_peak <= IDX_BATCH);
+        assert_eq!(io.merge.peak, 2);
+        assert_eq!(restored.projector().cursor().obs_seq, n + 1);
+        record_end(&mut restored, 1);
+        restored.catch_up().unwrap();
+        engine.writer.clear(SESSION).unwrap();
+        let mut rebuilt = actor(&engine);
+        rebuilt.catch_up().unwrap();
+        assert_eq!(
+            rebuilt.projector().checkpoint(),
+            restored.projector().checkpoint()
+        );
+    }
+
+    #[test]
+    fn live_torn_index_at_batch_boundary_blocks_later_writes_until_retry_or_end() {
+        use chasm_run::session_dir::{IN_LOG, OUT, OUT_IDX};
+        for complete in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let engine = engine(home.path());
+            let run = RunSeq(1);
+            let dir = engine.source.dir(SESSION, run);
+            std::fs::create_dir_all(&dir).unwrap();
+            let n = IDX_BATCH as u64 + 1;
+            let line =
+                r#"{"type":"user","isReplay":true,"uuid":"last","message":{"content":"last"}}"#;
+            let ping = "{\"type\":\"keep_alive\"}\n";
+            let out = format!("{}{line}\n", ping.repeat(IDX_BATCH));
+            let end = out.len() as u64;
+            std::fs::write(dir.join(OUT), out).unwrap();
+            let mut idx: Vec<_> = (1..n)
+                .flat_map(|i| index_frame(i * ping.len() as u64, i))
+                .collect();
+            idx.extend(index_frame(end, n));
+            std::fs::write(dir.join(OUT_IDX), &idx[..idx.len() - 1]).unwrap();
+            let log: Vec<_> = [
+                InRecord::Accepted {
+                    req_id: 7,
+                    epoch: 1,
+                    out_offset: end,
+                    obs_seq: n + 1,
+                    wall_ms: 10,
+                    payload: b"{}".to_vec(),
+                },
+                InRecord::Written {
+                    req_id: 7,
+                    obs_seq: n + 2,
+                },
+            ]
+            .iter()
+            .flat_map(|r| chasm_shim_protocol::encode_msg(r).unwrap())
+            .collect();
+            std::fs::write(dir.join(IN_LOG), log).unwrap();
+            let mut live = actor(&engine);
+            live.written(run).unwrap();
+            assert!(live.waiting);
+            assert_eq!(live.projector().cursor().obs_seq, n - 1);
+            if complete {
+                std::fs::write(dir.join(OUT_IDX), idx).unwrap();
+                live.written(run).unwrap();
+                assert_eq!(live.projector().cursor().obs_seq, n + 1);
+            }
+            record_end(&mut live, 1);
+            let items = live.timeline(None, 100).unwrap();
+            assert_eq!(live.projector().cursor().offset, end);
+            assert_eq!(live.projector().cursor().obs_seq, n + 1);
+            let times: Vec<_> = items.iter()
+                .filter(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "last"))
+                .map(|(_, i)| i.at_ms)
+                .collect();
+            assert_eq!(times, [if complete { n } else { n - 1 } as i64]);
+        }
+    }
+
+    #[test]
+    fn final_tail_uses_last_intact_index_time_beyond_stdout() {
+        use chasm_run::session_dir::{OUT, OUT_IDX};
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let dir = engine.source.dir(SESSION, RunSeq(1));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tail = r#"{"type":"user","isReplay":true,"uuid":"tail","message":{"content":"tail"}}"#;
+        std::fs::write(dir.join(OUT), format!("{{}}\n{tail}")).unwrap();
+        let n = IDX_BATCH as u64 * 3;
+        let mut idx: Vec<_> = (1..=n + 1).flat_map(|i| index_frame(i * 100, i)).collect();
+        idx.pop();
+        std::fs::write(dir.join(OUT_IDX), idx).unwrap();
+        let mut reader = actor(&engine);
+        record_end(&mut reader, 1);
+        let items = reader.timeline(None, 100).unwrap();
+        let item = items
+            .iter()
+            .find(|(_, i)| matches!(&i.body,ItemBody::UserMessage{text,..} if text=="tail"))
+            .unwrap();
+        assert_eq!(item.1.at_ms, n as i64);
+        assert_eq!(reader.io.as_ref().unwrap().merge.peak, 0);
+    }
+
     fn checkpoint() -> Checkpoint {
         Checkpoint {
             run: RunSeq(1),
@@ -2517,7 +2740,9 @@ mod tests {
             };
             line(&format!("line {run}"), 1);
             if run == 1 {
-                line("cut here", 2);
+                for seq in 2..=2 * IDX_BATCH as u64 {
+                    line("cut here", seq);
+                }
             }
             out.push_str(&prompt(&format!("tail {run}")));
             std::fs::write(dir.join(OUT_IDX), idx).unwrap();

@@ -55,7 +55,6 @@ impl Write {
 
 #[derive(Debug)]
 enum Seen {
-    Line,
     Write {
         write: Write,
         written: Option<bool>,
@@ -76,8 +75,11 @@ impl Seen {
 pub(crate) struct Merge {
     /// Every number up to this one is passed.
     at: u64,
-    /// Records after `at`, by number.
+    /// Input records after `at`, by number. Each stdout line leaves a gap
+    /// that stops live writes until `before` passes that line.
     seen: BTreeMap<u64, Seen>,
+    #[cfg(test)]
+    pub peak: usize,
     /// The number of each write after `at`, by `req_id`.
     writes: HashMap<u128, u64>,
 }
@@ -86,13 +88,6 @@ impl Merge {
     #[cfg(test)]
     pub fn at(&self) -> u64 {
         self.at
-    }
-
-    /// Takes the `out.idx` record of a line.
-    pub fn line(&mut self, obs_seq: u64) {
-        if obs_seq > self.at {
-            self.seen.insert(obs_seq, Seen::Line);
-        }
     }
 
     /// Takes an `in.log` record.
@@ -135,6 +130,10 @@ impl Merge {
                 }
             }
         }
+        #[cfg(test)]
+        {
+            self.peak = self.peak.max(self.seen.len());
+        }
     }
 
     /// The writes that come before the line numbered `obs_seq`, which is
@@ -167,8 +166,7 @@ impl Merge {
             return Vec::new();
         }
         for (&n, seen) in self.seen.range(self.at + 1..=limit) {
-            if mode == Mode::Live && (n != to + 1 || matches!(seen, Seen::Line) || seen.undecided())
-            {
+            if mode == Mode::Live && (n != to + 1 || seen.undecided()) {
                 break;
             }
             to = n;
@@ -182,11 +180,10 @@ impl Merge {
     /// Passes every number up to `to`, returning the writes that reached
     /// the agent, in order.
     fn pass(&mut self, to: u64) -> Vec<Write> {
-        let rest = self.seen.split_off(&(to + 1));
-        let passed = std::mem::replace(&mut self.seen, rest);
         self.at = to;
         let mut writes = Vec::new();
-        for seen in passed.into_values() {
+        while self.seen.first_key_value().is_some_and(|(&n, _)| n <= to) {
+            let (_, seen) = self.seen.pop_first().unwrap();
             if let Seen::Write { write, written } = seen {
                 self.writes.remove(&write.req_id);
                 if written == Some(true) {
@@ -225,7 +222,6 @@ mod tests {
     fn a_reply_before_its_written_record_waits_for_it() {
         let mut m = Merge::default();
         m.record(accepted(7, 1));
-        m.line(2);
         assert_eq!(m.before(Some(2), Mode::Live), None);
         m.record(InRecord::Written {
             req_id: 7,
@@ -239,7 +235,6 @@ mod tests {
     #[test]
     fn a_line_waits_for_a_number_not_seen_yet() {
         let mut m = Merge::default();
-        m.line(2);
         assert_eq!(m.before(Some(2), Mode::Live), None);
         assert_eq!(m.before(Some(2), Mode::Final), Some(vec![]));
     }
@@ -420,10 +415,7 @@ mod tests {
             let mut lines = std::collections::VecDeque::new();
             let (mut seen_idx, mut seen_log) = (0, 0);
             for k in 0..idx_cuts.len() {
-                for &obs in &idx[seen_idx..idx_cuts[k]] {
-                    m.line(obs);
-                    lines.push_back(obs);
-                }
+                lines.extend(&idx[seen_idx..idx_cuts[k]]);
                 for r in &log[seen_log..log_cuts[k]] {
                     m.record(r.clone());
                 }
@@ -453,9 +445,6 @@ mod tests {
                     let mut warm_fed = Vec::new();
                     for r in &log[..seen_log] {
                         warm.record(r.clone());
-                    }
-                    for &obs in &idx[..seen_idx] {
-                        warm.line(obs);
                     }
                     for &obs in idx[..seen_idx].iter().filter(|&&obs| obs <= at) {
                         let writes = warm.before(Some(obs), Mode::Final).unwrap();

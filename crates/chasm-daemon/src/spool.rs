@@ -26,7 +26,7 @@ pub struct LogEnd {
     /// Length of the intact records: where the next one starts.
     pub valid_len: u64,
     /// Length of the file when it was read. More than `valid_len` if the
-    /// final record is torn.
+    /// final record is torn or a batch stopped early.
     pub file_len: u64,
 }
 
@@ -83,7 +83,14 @@ pub fn visit_log_from<T: DeserializeOwned>(
         rest.seek(SeekFrom::Start(pos))?;
         zeros(&mut rest.take(file_len - pos))
     };
-    let (pos, torn) = frames(&mut reader, from, file_len, zeros_from, &mut visit)?;
+    let (pos, torn) = frames(
+        &mut reader,
+        from,
+        file_len,
+        zeros_from,
+        usize::MAX,
+        &mut visit,
+    )?;
     if torn && lock.is_some() {
         file.set_len(pos)?;
         file.sync_all()?;
@@ -96,45 +103,46 @@ pub fn visit_log_from<T: DeserializeOwned>(
 
 /// Decodes the frames `reader` yields from offset `from` of a log
 /// `file_len` long, calling `visit` with each record. Returns where the
-/// intact records end and whether a torn one follows them. `zeros_from`
+/// batch ends and whether a torn record was encountered. `zeros_from`
 /// reads whether nothing but zeros follows an offset.
 fn frames<T: DeserializeOwned>(
     reader: &mut impl Read,
     from: u64,
     file_len: u64,
     zeros_from: impl Fn(u64) -> io::Result<bool>,
+    limit: usize,
     visit: &mut impl FnMut(T),
 ) -> io::Result<(u64, bool)> {
     let mut pos = from;
-    let torn = loop {
+    for _ in 0..limit {
         match framing::read_frame(reader) {
-            Ok(None) => break false,
+            Ok(None) => break,
             Ok(Some(payload)) => {
                 let record = decode_msg(&payload)
                     .map_err(|e| invalid(format!("record at offset {pos}: {e}")))?;
                 visit(record);
                 pos += (HEADER_LEN + payload.len()) as u64;
             }
-            Err(Error::Truncated) => break true,
+            Err(Error::Truncated) => return Ok((pos, true)),
             // A complete frame failing its checksum is torn only if nothing
             // but zeros (unwritten blocks after a power loss) follows it.
             Err(Error::Checksum { .. }) => {
                 if zeros(reader)? {
-                    break true;
+                    return Ok((pos, true));
                 }
                 return Err(damaged(pos, file_len));
             }
             Err(Error::BadLength(_)) => {
                 if zeros_from(pos)? {
-                    break true;
+                    return Ok((pos, true));
                 }
                 return Err(damaged(pos, file_len));
             }
             Err(Error::Io(e)) => return Err(e),
             Err(e) => return Err(invalid(format!("record at offset {pos}: {e}"))),
         }
-    };
-    Ok((pos, torn))
+    }
+    Ok((pos, false))
 }
 
 /// A framed log a writer appends to, followed with
@@ -153,6 +161,18 @@ impl Follower {
         &mut self,
         path: impl FnOnce() -> PathBuf,
         from: u64,
+        visit: impl FnMut(T),
+    ) -> io::Result<LogEnd> {
+        self.visit_batch(path, from, usize::MAX, visit)
+    }
+
+    /// Visits at most `limit` complete records. Resume at `valid_len`,
+    /// including when a partial frame needs to be retried.
+    pub fn visit_batch<T: DeserializeOwned>(
+        &mut self,
+        path: impl FnOnce() -> PathBuf,
+        from: u64,
+        limit: usize,
         mut visit: impl FnMut(T),
     ) -> io::Result<LogEnd> {
         let file = match self.file.take() {
@@ -191,8 +211,11 @@ impl Follower {
                 pos: from,
                 end: file_len,
             };
-            let mut reader = BufReader::with_capacity(CHUNK, at);
-            let (valid_len, _) = frames(&mut reader, from, file_len, zeros_from, &mut visit)?;
+            // Unconsumed bytes are read again on the next batch.
+            let capacity = if limit == usize::MAX { CHUNK } else { 8192 };
+            let mut reader = BufReader::with_capacity(capacity, at);
+            let (valid_len, _) =
+                frames(&mut reader, from, file_len, zeros_from, limit, &mut visit)?;
             return Ok(LogEnd {
                 valid_len,
                 file_len,
@@ -210,7 +233,7 @@ impl Follower {
         // what's left of it ends the read.
         let read = io::copy(&mut at, &mut &mut buf[..])? as usize;
         buf.truncate(read);
-        let (valid_len, _) = frames(&mut &buf[..], from, file_len, zeros_from, &mut visit)?;
+        let (valid_len, _) = frames(&mut &buf[..], from, file_len, zeros_from, limit, &mut visit)?;
         Ok(LogEnd {
             valid_len,
             file_len: from + read as u64,
@@ -345,7 +368,20 @@ mod tests {
         let end = visit_log::<InRecord>(&path, None, |r| got.push(r));
         let mut followed = Vec::new();
         let follower_end = Follower::default().visit_from(|| path.clone(), 0, |r| followed.push(r));
-        for (got, end) in [(got, end), (followed, follower_end)] {
+        let mut batched = Vec::new();
+        let mut follower = Follower::default();
+        let mut pos = 0;
+        let batch_end = loop {
+            let before = batched.len();
+            match follower.visit_batch(|| path.clone(), pos, 1, |r| batched.push(r)) {
+                Ok(end) if end.valid_len > pos => {
+                    assert_eq!(batched.len(), before + 1);
+                    pos = end.valid_len;
+                }
+                result => break result,
+            }
+        };
+        for (got, end) in [(got, end), (followed, follower_end), (batched, batch_end)] {
             match (&expected, end) {
                 (Ok(scan), Ok(end)) => {
                     assert_eq!(got, scan.records);

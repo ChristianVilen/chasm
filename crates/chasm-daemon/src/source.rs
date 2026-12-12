@@ -90,7 +90,7 @@ impl RunSource {
         spool::read_out(&self.dir(session, run).join(OUT), from, to, chunk)
     }
 
-    /// The run's `out.idx` records from position `from`, a `valid_len` an
+    /// Up to `limit` records of `out.idx` from position `from`, a `valid_len` an
     /// earlier call returned. `log` keeps what one read leaves for the next
     /// of the same run.
     pub fn visit_idx(
@@ -99,9 +99,10 @@ impl RunSource {
         run: RunSeq,
         log: &mut Follower,
         from: u64,
+        limit: usize,
         visit: &mut dyn FnMut(IdxRecord),
     ) -> io::Result<LogEnd> {
-        log.visit_from(|| self.dir(session, run).join(OUT_IDX), from, visit)
+        log.visit_batch(|| self.dir(session, run).join(OUT_IDX), from, limit, visit)
     }
 
     /// The run's `in.log` records from position `from`, as
