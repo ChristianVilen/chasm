@@ -1608,6 +1608,11 @@ impl Shell {
             SidebarEvent::Select(selection) => self.show(selection, cx),
             SidebarEvent::SelectWorktree(worktree) => self.select_worktree(worktree, cx),
             SidebarEvent::OpenQuiet(worktree) => self.open_quiet(worktree, cx),
+            SidebarEvent::NewAgentIn(worktree) => {
+                if self.model.worktree(&worktree).is_some() {
+                    self.open_in(worktree, Opens::Agent, cx);
+                }
+            }
             SidebarEvent::NewShell(worktree) => self.new_shell(worktree, cx),
             SidebarEvent::CloseShell(id) => self.close_shell(id, cx),
             SidebarEvent::ToggleFold(project) => {
@@ -1984,7 +1989,8 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() {
             return;
         }
-        let select = self.worktree.as_ref() != Some(&worktree);
+        // History or a loose session can cover even the selected worktree.
+        let select = self.history.is_some() || self.shown_worktree() != Some(&worktree);
         self.layout(
             LayoutAction::Place {
                 target: workspace::target(&worktree),

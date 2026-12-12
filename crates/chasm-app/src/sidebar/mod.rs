@@ -71,6 +71,7 @@ pub enum SidebarEvent {
     OpenChanges(WorktreeRef, chasm_protocol::ChangeScope),
     /// A quiet worktree's line: a shell in it, as it has no tab.
     OpenQuiet(WorktreeRef),
+    NewAgentIn(WorktreeRef),
     NewShell(WorktreeRef),
     CloseShell(TerminalId),
     ToggleFold(ProjectId),
@@ -1121,29 +1122,26 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();
-    let on_new = cx.on_event.clone();
     let on_more = cx.on_event.clone();
     let on_menu = cx.on_event.clone();
     let select = worktree.clone();
-    let new_shell = worktree.clone();
     let more_target = menu::MenuTarget::Worktree(worktree.clone());
     let menu_target = more_target.clone();
-    let add = can_act.then(|| {
-        row_button(
-            SharedString::from(format!("new-shell-{}", group.path)),
-            Icon::Plus,
-            "New shell here",
-        )
-        .on_click(move |_: &ClickEvent, window, cx| {
-            cx.stop_propagation();
-            on_new(SidebarEvent::NewShell(new_shell.clone()), window, cx)
-        })
-    });
+    let launch = |id: &str, glyph, tip, event: SidebarEvent| {
+        let on_event = cx.on_event.clone();
+        let id = SharedString::from(format!("{id}-{}", group.path));
+        row_button(id.clone(), glyph, tip)
+            .debug_selector(move || id.to_string())
+            .on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_event(event.clone(), window, cx)
+            })
+    };
     // Opening it elsewhere is the app's own: it doesn't wait for chasmd.
     let more = row_button(
         SharedString::from(format!("worktree-menu-{}", group.path)),
         Icon::More,
-        "Open in…",
+        "Worktree actions",
     )
     .on_click(move |event: &ClickEvent, window, cx| {
         cx.stop_propagation();
@@ -1156,21 +1154,36 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     // While hovered, the row makes room for the strip: its inset and
     // buttons, then the row's own gap, so the name truncates sooner and
     // the diff stats stay clear of it.
-    let strip_room = 4. + if can_act { 20. + 1. + 20. } else { 20. } + 7.;
+    let strip_room = 4. + 20. + if can_act { 2. * (1. + 20.) } else { 0. } + 7.;
     let strip = Hover::revealed(
         div()
             .absolute()
             .top(style::r(3.))
             .right(style::r(4.))
             .flex()
-            .gap(px(1.)),
+            .gap(style::r(1.)),
         &group_name,
     )
-    .children(add)
+    .when(can_act, |strip| {
+        strip
+            .child(launch(
+                "new-agent",
+                Icon::Plus,
+                "New agent here",
+                SidebarEvent::NewAgentIn(worktree.clone()),
+            ))
+            .child(launch(
+                "new-shell",
+                Icon::Terminal,
+                "New shell here",
+                SidebarEvent::NewShell(worktree.clone()),
+            ))
+    })
     .child(more);
     let strip = worktree_hover::controls(strip, &cx.props.peek.worktree);
     let header = div()
-        .id(header_id)
+        .id(header_id.clone())
+        .debug_selector(move || header_id.to_string())
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
         .relative()

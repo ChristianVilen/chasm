@@ -52,6 +52,8 @@ pub enum Pick {
     SetUpGit(ProjectId),
     /// Starts an agent in the project's main worktree.
     NewAgent(ProjectId),
+    /// Starts an agent in this worktree.
+    NewAgentIn(WorktreeRef),
     /// Opens a shell in the project's main worktree.
     NewShell(ProjectId),
     /// Archives and closes what the project has live; see
@@ -529,29 +531,35 @@ pub enum WorktreeKind {
     Folder,
 }
 
-/// A worktree's menu: open it in the editor or reveal it in Finder, both
-/// the app's own, so they don't wait for chasmd; copy its branch's name,
-/// `branch`, which a detached HEAD lacks; its processes; merge it into its
-/// `base` and remove it; remove it. A folder project's folder has only the
-/// first three.
+/// A worktree's menu. A folder has no branch to copy, merge or remove.
+/// Opening it elsewhere doesn't depend on chasmd.
 pub fn worktree_menu(
     worktree: &WorktreeRef,
     kind: WorktreeKind,
     branch: Option<&str>,
     base: Option<&str>,
+    can_start: bool,
 ) -> Vec<MenuItem<Pick>> {
+    let agent = Pick::NewAgentIn(worktree.clone());
+    let mut items = vec![
+        heading(crate::paths::tilde(&worktree.path)),
+        if can_start {
+            item("New agent", None, Some(agent))
+        } else {
+            disabled("New agent", None, agent)
+        },
+        separator(),
+        item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
+        item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+    ];
     let processes = item(
         "Processes…",
         None,
         Some(Pick::Processes(Some(worktree.clone()))),
     );
     if kind == WorktreeKind::Folder {
-        return vec![
-            heading(crate::paths::tilde(&worktree.path)),
-            item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
-            item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
-            processes,
-        ];
+        items.push(processes);
+        return items;
     }
     let copy = match branch {
         Some(branch) => item(
@@ -565,10 +573,7 @@ pub fn worktree_menu(
             Pick::Copy(String::new()),
         ),
     };
-    vec![
-        heading(crate::paths::tilde(&worktree.path)),
-        item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
-        item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+    items.extend([
         copy,
         processes,
         separator(),
@@ -582,7 +587,8 @@ pub fn worktree_menu(
         } else {
             item("Remove worktree…", None, Some(Pick::RemoveWorktree))
         },
-    ]
+    ]);
+    items
 }
 
 /// "Merge into `base` and remove…", which the main worktree and a
@@ -1337,8 +1343,19 @@ pub(crate) mod tests {
             path: notes.to_string_lossy().into_owned(),
         };
         assert_eq!(
-            shown(&worktree_menu(&folder, WorktreeKind::Folder, None, None)),
-            ["Open in editor", "Reveal in Finder", "Processes…"]
+            shown(&worktree_menu(
+                &folder,
+                WorktreeKind::Folder,
+                None,
+                None,
+                true
+            )),
+            [
+                "New agent",
+                "Open in editor",
+                "Reveal in Finder",
+                "Processes…"
+            ]
         );
     }
 
@@ -1401,8 +1418,10 @@ pub(crate) mod tests {
                 WorktreeKind::Linked,
                 Some("fix/x"),
                 Some("main"),
+                true,
             )),
             [
+                "New agent",
                 "Open in editor",
                 "Reveal in Finder",
                 "Copy branch name",
@@ -1417,7 +1436,7 @@ pub(crate) mod tests {
             path: "/src/acme__worktrees/fix".into(),
         };
         let copy = |branch| {
-            worktree_menu(&fix, WorktreeKind::Linked, branch, None)
+            worktree_menu(&fix, WorktreeKind::Linked, branch, None, true)
                 .into_iter()
                 .find(|i| i.label == "Copy branch name")
                 .unwrap()
@@ -1428,7 +1447,7 @@ pub(crate) mod tests {
         assert_eq!(detached.detail.as_deref(), Some("detached"));
         // Nor a branch to merge.
         let merge = |kind, branch| {
-            worktree_menu(&fix, kind, branch, None)
+            worktree_menu(&fix, kind, branch, None, true)
                 .into_iter()
                 .find(|i| i.label == "Merge into its base and remove…")
                 .unwrap()

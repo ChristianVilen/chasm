@@ -132,7 +132,13 @@ impl Shell {
                 };
                 let branch = group.filter(|w| !w.detached).map(|w| w.label.as_str());
                 let base = group.and_then(|w| w.base.as_deref());
-                Some(menu::worktree_menu(worktree, kind, branch, base))
+                Some(menu::worktree_menu(
+                    worktree,
+                    kind,
+                    branch,
+                    base,
+                    can_act && group.is_some(),
+                ))
             }
         }
     }
@@ -197,6 +203,9 @@ impl Shell {
                             if let Some(worktree) = this.main_worktree(&project) {
                                 this.place_agent(worktree, cx);
                             }
+                        }
+                        menu::Pick::NewAgentIn(worktree) => {
+                            this.sidebar_event(SidebarEvent::NewAgentIn(worktree), cx);
                         }
                         menu::Pick::NewShell(project) => {
                             if let Some(worktree) = this.main_worktree(&project) {
@@ -275,6 +284,94 @@ mod tests {
     use crate::shell::sidebar_view::tests::mount;
     use crate::sidebar::model::tests::{project, worktree};
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn worktree_plus_starts_an_agent_in_the_quiet_worktree(cx: &mut TestAppContext) {
+        launch_from_row(cx, Some("new-agent-/topic"), Opens::Agent);
+    }
+
+    #[gpui::test]
+    fn worktree_menu_starts_an_agent_in_the_quiet_worktree(cx: &mut TestAppContext) {
+        launch_from_row(cx, None, Opens::Agent);
+    }
+
+    #[gpui::test]
+    fn worktree_terminal_starts_a_shell_in_the_quiet_worktree(cx: &mut TestAppContext) {
+        launch_from_row(cx, Some("new-shell-/topic"), Opens::Shell);
+    }
+
+    fn launch_from_row(cx: &mut TestAppContext, button: Option<&'static str>, expected: Opens) {
+        use crate::shell::sidebar_view::tests::{index_events, rows};
+        use chasm_protocol::layout::WorkspaceSelection;
+
+        let (_shell, cx) = mount(cx);
+        cx.update(|_, cx| chasm_ui::menu::init(cx));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let mut listed = rows(1, 0);
+        listed.extend([
+            worktree("p", "/topic", Some("topic"), false),
+            project("other", "Other", "/other"),
+            worktree("other", "/other", Some("main"), true),
+        ]);
+        let selection = Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(1),
+            worktree: Some(WorktreeRef {
+                project: ProjectId("other".into()),
+                path: "/other".into(),
+            }),
+        });
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![selection]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, listed), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        let at = cx
+            .debug_bounds("worktree-/topic")
+            .expect("quiet row")
+            .center();
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        cx.run_until_parked();
+        if let Some(button) = button {
+            let at = cx.debug_bounds(button).expect("worktree button").center();
+            cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
+            cx.simulate_click(at, gpui::Modifiers::none());
+        } else {
+            cx.simulate_mouse_down(at, MouseButton::Right, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_keystrokes("down enter");
+        }
+        cx.run_until_parked();
+        hub.read_with(cx, |hub, _| {
+            let edits: Vec<_> = hub
+                .acted()
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    Action::Layout(edit) => Some(edit),
+                    _ => None,
+                })
+                .collect();
+            let [
+                LayoutAction::Place {
+                    target,
+                    resource,
+                    at: Placement::NewTab { activate: true, .. },
+                },
+                LayoutAction::SelectWorktree { worktree, .. },
+            ] = edits.as_slice()
+            else {
+                panic!("expected one new tab and selection, got {edits:?}")
+            };
+            assert_eq!(target.worktree.project.0, "p");
+            assert_eq!(target.worktree.path, "/topic");
+            assert_eq!(worktree, &target.worktree);
+            match expected {
+                Opens::Shell => assert!(matches!(resource, PlaceResource::Shell { cwd: None })),
+                Opens::Agent => assert!(matches!(resource, PlaceResource::Agent { cwd: None, .. })),
+            }
+        });
+    }
 
     #[gpui::test]
     fn project_menu_closes_the_terminal_beside_a_snoozed_agent(cx: &mut TestAppContext) {
@@ -443,6 +540,9 @@ mod tests {
             assert!(!folder.iter().any(|item| item.label == "Copy branch name"));
 
             let linked = shell.menu_items(&menu("git"), cx).unwrap();
+            assert!(linked.iter().any(|item| {
+                !item.enabled && item.action == Some(menu::Pick::NewAgentIn(worktree("git")))
+            }));
             assert!(linked.iter().any(|item| {
                 item.enabled && item.action == Some(menu::Pick::Copy("topic".into()))
             }));

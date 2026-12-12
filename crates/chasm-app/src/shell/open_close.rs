@@ -263,9 +263,7 @@ impl Shell {
             Opens::Shell => self.new_shell(worktree, cx),
             Opens::Agent => {
                 self.commit_rename(cx);
-                self.place_agent(worktree.clone(), cx);
-                // Shown even when already selected: History may cover it.
-                self.select_worktree(worktree, cx);
+                self.place_agent(worktree, cx);
             }
         }
     }
