@@ -897,6 +897,86 @@ fn a_worker_merges_while_its_parent_works_in_the_base() {
     assert!(out.status.success(), "{}", text(&out));
 }
 
+#[test]
+fn a_worker_merges_while_its_grandparent_works_in_the_base() {
+    let chasm = Chasm::start("merge-nested", 4);
+    chasm.ok(&["agent", "new", "work"]);
+    let boss = ids(&chasm)[0].clone();
+    let start = |parent: &str, flag: &str| {
+        let out = chasm
+            .command(&[
+                "agent",
+                "new",
+                flag,
+                "kid",
+                "--wait",
+                "--timeout",
+                "60s",
+                "done",
+            ])
+            .env("CHASM_SESSION", parent)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", text(&out));
+        ids(&chasm).pop().unwrap()
+    };
+    let middle = start(&boss, "--branch");
+    let worker = start(&middle, "--worktree");
+    chasm.ok(&["agent", "send", &worker, "work"]);
+    let path = chasm.ok(&["worktree", "path", "kid"]);
+    let path = Path::new(path.trim());
+    std::fs::write(path.join("result"), "merged").unwrap();
+    for args in [&["add", "result"][..], &["commit", "-q", "-m", "kid"]] {
+        let status = Command::new("git")
+            .current_dir(path)
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    let merge = || {
+        chasm.command(&["worktree", "merge", "kid", "--keep"])
+            .current_dir(path)
+            .env("CHASM_SESSION", &worker)
+            .output()
+            .unwrap()
+    };
+    let busy = || {
+        let out = merge();
+        assert!(!out.status.success(), "{}", text(&out));
+        assert!(
+            text(&out).contains("an agent there is working"),
+            "{}",
+            text(&out)
+        );
+    };
+    // Even the worker's parent blocks a rewrite of the source.
+    chasm.ok(&["agent", "send", &middle, "work"]);
+    busy();
+    chasm.ok(&["agent", "send", &middle, "--interrupt", "--wait", "done"]);
+    // An unrelated agent in the base still blocks the fast-forward.
+    let other = started(&chasm.ok(&["agent", "new", "work"]));
+    busy();
+    chasm.ok(&["agent", "send", &other, "--interrupt", "--wait", "done"]);
+
+    // A coordinator's open request still blocks the merge.
+    let out = chasm.run(&["agent", "send", &boss, "--interrupt", "--wait", "approval"]);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let out = merge();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("waits on a request"), "{}", text(&out));
+    chasm.ok(&["agent", "send", &boss, "--interrupt", "work"]);
+
+    let out = merge();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(
+        std::fs::read_to_string(chasm.repo.join("result")).unwrap(),
+        "merged"
+    );
+}
+
 /// What `agent read` prints for `address` once it contains `wanted`,
 /// within 30 seconds.
 fn read_until(chasm: &Chasm, address: &str, wanted: &str) -> String {
