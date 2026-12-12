@@ -629,6 +629,7 @@ pub struct StatusTip {
     pub snapshot: Rc<JobsSnapshot>,
     pub model: Rc<SidebarModel>,
     pub memory: super::Memory,
+    pub shortcut: Option<String>,
 }
 
 impl Render for StatusTip {
@@ -693,7 +694,14 @@ impl Render for StatusTip {
         } else {
             d = d.child(divider().child(host(s, true)))
         }
-        d.child(note("Click for Processes"))
+        d.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .child(note("Click for Processes"))
+                .children(self.shortcut.as_deref().map(chasm_ui::tip::key_caps)),
+        )
     }
 }
 

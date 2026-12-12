@@ -812,11 +812,14 @@ impl ChangesView {
 
     /// Switches between the uncommitted changes and the branch's.
     fn toggle_scope(&mut self, cx: &mut Context<Self>) {
-        let next = match self.scope {
+        self.set_scope(self.next_scope(), cx);
+    }
+
+    fn next_scope(&self) -> ChangeScope {
+        match self.scope {
             ChangeScope::Uncommitted {} => ChangeScope::Branch {},
             _ => ChangeScope::Uncommitted {},
-        };
-        self.set_scope(next, cx);
+        }
     }
 
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {

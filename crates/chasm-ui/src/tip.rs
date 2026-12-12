@@ -318,9 +318,7 @@ impl Tip {
 
     /// The steps of its key, a cap each.
     pub fn steps(&self) -> impl Iterator<Item = SharedString> + '_ {
-        (self.key.iter())
-            .flat_map(|k| k.split(' '))
-            .map(|s| SharedString::from(s.to_owned()))
+        self.key.iter().flat_map(|key| key_steps(key))
     }
 }
 
@@ -340,17 +338,23 @@ impl Render for Tip {
             .ty(ty::CAPTION)
             .text_color(color::text2())
             .child(self.label.clone())
-            .when(self.key.is_some(), |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(r(3.))
-                        .children(self.steps().map(cap)),
-                )
-            })
+            .children(self.key.as_ref().map(|key| key_caps(key)))
     }
+}
+
+fn key_steps(key: &str) -> impl Iterator<Item = SharedString> + '_ {
+    key.split(' ')
+        .map(|step| SharedString::from(step.to_owned()))
+}
+
+/// Show each step of a formatted shortcut as a separate cap in a tooltip.
+pub fn key_caps(key: &str) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(r(3.))
+        .children(key_steps(key).map(cap))
 }
 
 /// A key cap in a tooltip: outlined, in the UI family, as the palette's

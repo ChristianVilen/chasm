@@ -21,19 +21,28 @@ impl ChangesView {
                 .child(label)
         };
         let scope = &self.scope;
+        let next_scope = self.next_scope();
+        let scope_tip = |label, target| {
+            let focus = self.focus.clone();
+            let editor_focus = self.editor_focus.clone();
+            let matches_target = next_scope == target;
+            move |window: &mut Window, cx: &mut App| {
+                let tab_works = matches_target
+                    && focus.contains_focused(window, cx)
+                    && !editor_focus.is_focused(window);
+                crate::tooltip::keyed(label, tab_works.then_some("⇥"), cx)
+            }
+        };
         let turns = !self.turns.is_empty();
         let tabs = div()
             .flex()
             .gap(style::space::S2)
             .child(
                 tab("changes-branch", "Branch", *scope == ChangeScope::Branch {})
-                    .tooltip_beside(|_, cx| {
-                        crate::tooltip::keyed(
-                            "Everything since the base, uncommitted included",
-                            Some("⇥"),
-                            cx,
-                        )
-                    })
+                    .tooltip_beside(scope_tip(
+                        "Everything since the base, uncommitted included",
+                        ChangeScope::Branch {},
+                    ))
                     .on_click(
                         cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Branch {}, cx)),
                     ),
@@ -44,9 +53,10 @@ impl ChangesView {
                     "Uncommitted",
                     *scope == ChangeScope::Uncommitted {},
                 )
-                .tooltip_beside(|_, cx| {
-                    crate::tooltip::keyed("Edits not committed yet", Some("⇥"), cx)
-                })
+                .tooltip_beside(scope_tip(
+                    "Edits not committed yet",
+                    ChangeScope::Uncommitted {},
+                ))
                 .on_click(
                     cx.listener(|this, _, _, cx| this.set_scope(ChangeScope::Uncommitted {}, cx)),
                 ),
@@ -65,6 +75,8 @@ impl ChangesView {
                 })),
             );
         let icon_button = |id: &'static str, glyph, tip: SharedString, cmd: Option<Cmd>| {
+            let focus = self.focus.clone();
+            let editor_focus = self.editor_focus.clone();
             div()
                 .id(id)
                 .flex_none()
@@ -75,8 +87,15 @@ impl ChangesView {
                 .rounded(style::radius::R6)
                 .cursor_pointer()
                 .hover(|d| d.bg(style::hover()))
-                .tooltip_beside(move |_, cx| {
-                    let key = cmd.and_then(|cmd| crate::keymap::shortcut(cmd, cx));
+                .tooltip_beside(move |window, cx| {
+                    let key = cmd
+                        .and_then(|cmd| crate::keymap::shortcut(cmd, cx))
+                        .or_else(|| {
+                            (cmd == Some(Cmd::ToggleChanges)
+                                && focus.contains_focused(window, cx)
+                                && !editor_focus.is_focused(window))
+                            .then(|| "esc".to_owned())
+                        });
                     crate::tooltip::keyed(tip.clone(), key, cx)
                 })
                 .child(crate::icons::icon(glyph, style::icon::I13).text_color(style::muted()))

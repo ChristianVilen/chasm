@@ -1562,7 +1562,7 @@ impl ChatView {
                         96.,
                         default.into(),
                         "The branch the new worktree starts from.",
-                        Some("⌥B"),
+                        None,
                         {
                             let text = new.base.read(cx).text().trim().to_owned();
                             !text.is_empty() && invalid_name(&text)

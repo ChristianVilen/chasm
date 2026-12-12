@@ -367,6 +367,7 @@ fn resources_item(
         .text_color(style::text2())
         .when(!open, |d| {
             d.tooltip_beside(|_, cx| {
+                let shortcut = crate::keymap::shortcut(crate::prefix::Cmd::ShowProcesses, cx);
                 let model = crate::resources::Latest::model(cx);
                 match crate::resources::Latest::get(cx) {
                     Some(snapshot) => cx
@@ -374,9 +375,10 @@ fn resources_item(
                             snapshot,
                             model,
                             memory: crate::resources::Latest::memory(cx),
+                            shortcut,
                         })
                         .into(),
-                    None => crate::tooltip::text("Not sampled yet", cx),
+                    None => crate::tooltip::keyed("Not sampled yet", shortcut, cx),
                 }
             })
         })

@@ -473,7 +473,9 @@ pub fn button(
             d.border_color(style::border())
                 .hover(|s| s.bg(style::hover()).border_color(style::edge()))
         })
-        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .tooltip_beside(move |_, cx| {
+            crate::tooltip::command(tip.clone(), crate::prefix::Cmd::SwitchProfile, cx)
+        })
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
         .child(dot(color(&state.color), 7.))

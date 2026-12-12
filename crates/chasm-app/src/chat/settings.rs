@@ -816,16 +816,17 @@ impl ChatView {
                                 }
                             }
                         }
-                        // Where the composer's key steps the modes, it is
-                        // the key that changes this one.
-                        let key = match setting {
-                            Setting::Mode if steps => {
-                                crate::keymap::composer_shortcut("cycle-agent", cx)
-                            }
-                            Setting::Mode => crate::keymap::shortcut(Cmd::ChooseMode, cx),
-                            Setting::Effort => crate::keymap::shortcut(Cmd::ChooseEffort, cx),
+                        if setting == Setting::Mode
+                            && steps
+                            && let Some(key) = crate::keymap::composer_shortcut("cycle-agent", cx)
+                        {
+                            tip.push_str(&format!(" · {key} cycles modes"));
+                        }
+                        let cmd = match setting {
+                            Setting::Mode => Cmd::ChooseMode,
+                            Setting::Effort => Cmd::ChooseEffort,
                         };
-                        crate::tooltip::keyed(tip, key, cx)
+                        crate::tooltip::command(tip, cmd, cx)
                     })
                     .on_menu_click(
                         (cx.entity_id(), menu_id),

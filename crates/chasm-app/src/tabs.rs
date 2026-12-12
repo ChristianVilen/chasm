@@ -266,6 +266,7 @@ fn tab_element(
     let on_close = on_event.clone();
     let shown = tab.panes.clone();
     let close_group = SharedString::from(format!("tab-close-{id}"));
+    let closes_active = tab.active && can_act;
     let close = div()
         .id(close_group.clone())
         .group(close_group.clone())
@@ -276,7 +277,13 @@ fn tab_element(
         .size(style::r(16.))
         .rounded(style::radius::R3)
         .when(!tab.active, |d| Hover::revealed(d, &tab_group))
-        .tooltip_beside(|_, cx| crate::tooltip::command("Close tab", Cmd::CloseTab, cx))
+        .tooltip_beside(move |_, cx| {
+            if closes_active {
+                crate::tooltip::command("Close tab", Cmd::CloseTab, cx)
+            } else {
+                crate::tooltip::text("Close tab", cx)
+            }
+        })
         // Disabled, it still isn't a click on the tab.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .when(can_act, |d| {
