@@ -22,6 +22,7 @@ use super::ChatView;
 use super::diff::Edit;
 use super::model::{Gap, Outcome, Row, RowKey, Status};
 use super::output::{CopyOf, Copying};
+use super::patch::Patch;
 use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -236,6 +237,12 @@ impl ChatView {
                     {
                         let refs: Vec<&TimelineRow> = thoughts.iter().collect();
                         self.thoughts(&row.key, &refs, ix, cx)
+                    }
+                    // A patch card already has the run's summary and status.
+                    (RowKey::Run(..), [one])
+                        if row.inline_card() && Patch::of(&one.item.body).is_some() =>
+                    {
+                        self.tool(&row.key, one, ix, false, cx)
                     }
                     // A lone call reads as a run of one; open, its card
                     // follows, open.
@@ -2287,6 +2294,8 @@ impl ChatView {
         }
         let dirs = self.dirs();
         let state = tool_state(item.status, result.as_ref());
+        let patch = Patch::of(&item.body);
+        let summary = patch.as_ref().map(|p| p.summary(state));
         // Its input still streams in, so it hasn't started running.
         let pending = state == ToolState::Running && item.status == ItemStatus::Streaming;
         let still = !opens(*tool, state, result.as_ref());
@@ -2341,6 +2350,7 @@ impl ChatView {
                 .when(removed > 0, |d| {
                     d.child(text(format!("−{removed}"), style::fail()))
                 }),
+            ToolState::Done if patch.is_some() => div(),
             ToolState::Done if still => text(took("No output".to_owned()), style::faint()),
             // A tool search says what it found.
             ToolState::Done if name == TOOL_SEARCH => {
@@ -2424,15 +2434,15 @@ impl ChatView {
             // A card that doesn't open has nothing below its header to
             // open for, so its header is selectable as an open one's.
             .when(!hides_name, |d| {
+                let name = summary.as_deref().unwrap_or(name);
                 d.child(if open || still {
                     selectable_tool_name(*tool, name, self.select_at(ix, 0))
                 } else {
                     tool_name(*tool, name)
                 })
             })
-            .child(if hides_command {
-                // The run's own row names the call, and the well below has
-                // the whole command.
+            .child(if hides_command || patch.is_some() {
+                // The header already names the work. Its details are below.
                 div().flex_1()
             } else if open || still {
                 selectable_tool_summary(*tool, input, &dirs, self.select_at(ix, 1))
@@ -2451,7 +2461,17 @@ impl ChatView {
             .child(header);
         if open {
             let live = live_tail.as_deref().filter(|_| state == ToolState::Running);
-            card = card.children(self.tool_details(key, name, &edit, state, pending, live, ix, cx));
+            card = card.children(self.tool_details(
+                key,
+                name,
+                &edit,
+                patch.as_ref(),
+                state,
+                pending,
+                live,
+                ix,
+                cx,
+            ));
         } else if state == ToolState::Running
             && matches!(self.live_tails.get(&item.id), Some(None))
             && let Some(tail) = live_tail.as_deref().map(|t| last_printed(t, 2))
@@ -2650,7 +2670,9 @@ impl ChatView {
                 else {
                     unreachable!("a run holds tool calls");
                 };
-                if *tool == ToolKind::Agents {
+                if let Some(patch) = Patch::of(&one.body) {
+                    div().child(patch.summary(ToolState::Running))
+                } else if *tool == ToolKind::Agents {
                     div()
                         .min_w_0()
                         .child(ellipsis(agents_call(name, input, true)))
@@ -2723,6 +2745,9 @@ impl ChatView {
             many => many
                 .iter()
                 .filter_map(|i| match &i.body {
+                    body if let Some(patch) = Patch::of(body) => {
+                        Some(patch.summary(ToolState::Running))
+                    }
                     ItemBody::ToolCall {
                         tool: ToolKind::Bash,
                         input,
@@ -2828,6 +2853,9 @@ fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
         return div()
             .min_w_0()
             .child(ellipsis(agents_call(name, input, false)));
+    }
+    if let Some(patch) = Patch::of(&row.item.body) {
+        return div().child(patch.summary(tool_state(row.item.status, result.as_ref())));
     }
     step_line(
         done_verb(*tool, name, failed),
@@ -3565,6 +3593,7 @@ impl ChatView {
         key: &RowKey,
         name: &str,
         edit: &Edit,
+        patch: Option<&Patch>,
         state: ToolState,
         pending: bool,
         live: Option<&str>,
@@ -3598,6 +3627,11 @@ impl ChatView {
         // as numbered here (`Self::tool_paragraphs`).
         let mut next = 2;
         let input_well = match tool {
+            _ if let Some(patch) = patch => {
+                let select = self.select_at(ix, next);
+                next += 1;
+                Some(well().child(pre(patch.text(&dirs), select).text_color(style::soft())))
+            }
             _ if diffed => {
                 let rows = self.diff_rows(edit, Some(&self.select_at(ix, next)), cx);
                 next += rows.len();
@@ -3655,7 +3689,7 @@ impl ChatView {
         if let Some(input_well) = input_well {
             let capped = self.capped(key, Well::Input, input_well, false, cx);
             // A list of the arguments copies as the JSON the tool got.
-            if input_fields(input).is_some() {
+            if input.as_object().is_some_and(|fields| !fields.is_empty()) {
                 let (id, json) = (edit.id.clone(), input_json(input));
                 let input_group = group_name("tool-input", key);
                 let copy = self.copy_button(
@@ -3690,7 +3724,7 @@ impl ChatView {
         let read = full.and_then(|pos| self.outputs.get(edit.id, pos));
         let loading = matches!(read, Some(super::output::Output::Loading));
         let failed = matches!(read, Some(super::output::Output::Failed));
-        let OutputText { text, partial } = self.output_text(edit, live);
+        let OutputText { text, partial } = self.output_text(edit, live, patch);
         let note = |text: &'static str, color| {
             well()
                 .ty(style::ty::CAPTION)
@@ -3741,6 +3775,7 @@ impl ChatView {
                 "No result: the run ended or was stopped first. The tool may have finished outside Chasm's view.",
                 style::wait(),
             )),
+            _ if patch.is_some() => {}
             // A call yet to run has no output to wait for.
             ToolState::Running if pending => {}
             ToolState::Running => out.push(note("No output yet.", style::faint())),
@@ -3803,20 +3838,28 @@ impl ChatView {
         let (tool, input) = (edit.tool, edit.input);
         let dirs = self.dirs();
         let mut paras = Vec::new();
-        // Under its own run's row, an MCP call's header leaves its name to
-        // that row.
-        if !(under_run && tool == ToolKind::Mcp) {
-            paras.push((0, None, tool_call_title(tool, name)));
-        }
-        // Opened under its own run's row, a command's header leaves its
-        // text to that row and the well.
-        if !(under_run && tool == ToolKind::Bash && opens(tool, state, edit.result)) {
-            paras.push((1, None, tool_arg(tool, input, &dirs)));
+        let patch = match tool {
+            ToolKind::Other => Patch::parse(name, input),
+            _ => None,
+        };
+        if let Some(patch) = &patch {
+            paras.push((0, None, patch.summary(state)));
+        } else {
+            // A run's own row already names the MCP tool or command.
+            if !(under_run && tool == ToolKind::Mcp) {
+                paras.push((0, None, tool_call_title(tool, name)));
+            }
+            if !(under_run && tool == ToolKind::Bash && opens(tool, state, edit.result)) {
+                paras.push((1, None, tool_arg(tool, input, &dirs)));
+            }
         }
         let diffed =
             matches!(tool, ToolKind::Edit | ToolKind::Write) && self.diffs.counts(edit).is_some();
         let mut next = 2;
-        if diffed {
+        if let Some(patch) = &patch {
+            paras.push((next, Some(Well::Input), patch.text(&dirs)));
+            next += 1;
+        } else if diffed {
             next += self.diffs.row_count(edit);
             // A successful edit's diff is its result.
             if state == ToolState::Done {
@@ -3858,7 +3901,7 @@ impl ChatView {
             }
         }
         let live = live.filter(|_| state == ToolState::Running);
-        let output = self.output_text(edit, live);
+        let output = self.output_text(edit, live, patch.as_ref());
         paras.push((next, Some(Well::Output), output.text));
         paras.retain(|(_, _, text)| !text.is_empty());
         (paras, output.partial)
@@ -3866,7 +3909,7 @@ impl ChatView {
 
     /// What a tool card's output well shows: the whole output once read,
     /// else its preview, or what a running call printed so far.
-    pub(super) fn output_text(&self, edit: &Edit, live: Option<&str>) -> OutputText {
+    fn output_text(&self, edit: &Edit, live: Option<&str>, patch: Option<&Patch>) -> OutputText {
         let result = edit.result;
         let full = result.and_then(|r| r.full.as_ref());
         let whole = match full.and_then(|pos| self.outputs.get(edit.id, pos)) {
@@ -3877,9 +3920,15 @@ impl ChatView {
             .or_else(|| result.map(|r| r.preview.as_str()))
             .or(live)
             .unwrap_or_default();
+        let partial = full.is_some() && whole.is_none();
+        let echo = !partial && patch.is_some_and(|p| p.echoes_paths(shown));
         OutputText {
-            text: shown.trim_end_matches('\n').to_owned(),
-            partial: full.is_some() && whole.is_none(),
+            text: if echo {
+                String::new()
+            } else {
+                shown.trim_end_matches('\n').to_owned()
+            },
+            partial,
         }
     }
 

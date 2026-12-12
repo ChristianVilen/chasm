@@ -425,7 +425,7 @@ impl ChatView {
                 always,
                 ..
             } => {
-                let (verb, body) = approval_text(tool, input);
+                let (verb, body) = approval_text(tool, input, &self.dirs());
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let request = open.id.clone();
                     let on = enabled && !unsupported;
@@ -1958,7 +1958,11 @@ fn dock_row() -> Div {
 /// What the approval asks, after the tool name, and all of the input it
 /// would allow.
 /// A shell command's text comes without its `$`, which the well adds.
-fn approval_text(tool: &str, input: &serde_json::Value) -> (String, Option<(bool, String)>) {
+fn approval_text(
+    tool: &str,
+    input: &serde_json::Value,
+    dirs: &[String],
+) -> (String, Option<(bool, String)>) {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let json = || match input {
         serde_json::Value::Object(m) if m.is_empty() => None,
@@ -1985,6 +1989,9 @@ fn approval_text(tool: &str, input: &serde_json::Value) -> (String, Option<(bool
             },
         ),
         "WebFetch" => ("to fetch this page?".into(), field("url")),
+        _ if let Some(patch) = super::patch::Patch::parse(tool, input) => {
+            ("to edit these files?".into(), Some(patch.text(dirs)))
+        }
         _ => ("to run?".into(), json()),
     };
     (verb, text.map(|t| (tool == "Bash", t)))

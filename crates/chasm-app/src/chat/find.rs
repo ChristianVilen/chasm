@@ -1402,6 +1402,63 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_patch_searches_its_visible_files_once_and_keeps_errors(cx: &mut TestAppContext) {
+        use chasm_model::{ToolOutcome, ToolResult};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = &chats[0];
+        let patch = |pos, path, output: &str, outcome| {
+            let mut row = prompt(pos, "");
+            let call = chasm_codex::tools::call(&serde_json::json!({"type":"fileChange","changes":[
+                {"path":"src/a.rs","kind":{"type":"update"}},
+                {"path":path,"kind":{"type":"add"}}
+            ]}))
+            .unwrap();
+            row.item.body = ItemBody::ToolCall {
+                tool: call.kind,
+                name: call.name,
+                input: call.input,
+                result: Some(ToolResult {
+                    outcome,
+                    preview: output.into(),
+                    full: None,
+                    patch: Vec::new(),
+                    exit_code: None,
+                }),
+                ended_ms: None,
+                live_tail: None,
+            };
+            row
+        };
+        serve(
+            cx,
+            vec![
+                patch(
+                    0,
+                    "tests/a.rs",
+                    "src/a.rs\ntests/a.rs",
+                    ToolOutcome::Success,
+                ),
+                patch(1, "other.rs", "permission denied", ToolOutcome::Error),
+            ],
+            None,
+        );
+        find(chat, "tests/a.rs", cx);
+        assert_eq!(found(chat, cx).0.len(), 1);
+        assert_eq!(
+            current(chat, cx).2.as_deref(),
+            Some("Update  src/a.rs\nAdd     tests/a.rs")
+        );
+        find(chat, "Edited 2 files", cx);
+        assert_eq!(current(chat, cx).2.as_deref(), Some("Edited 2 files"));
+        find(chat, "file_path", cx);
+        assert!(found(chat, cx).0.is_empty());
+
+        find(chat, "denied", cx);
+        assert_eq!(current(chat, cx).2.as_deref(), Some("permission denied"));
+    }
+
+    #[gpui::test]
     fn page_reuses_tool_ranges_and_moves_the_current_highlight(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);

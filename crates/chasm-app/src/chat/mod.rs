@@ -38,6 +38,7 @@ mod meta;
 pub mod minimap;
 pub mod model;
 mod output;
+mod patch;
 mod quote;
 mod recall;
 mod reveal;
