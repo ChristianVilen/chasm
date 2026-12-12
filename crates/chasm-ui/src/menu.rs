@@ -1146,6 +1146,13 @@ mod tests {
         (view, cx)
     }
 
+    fn assert_visible(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let panel = cx.debug_bounds("menu-panel").unwrap();
+        let row = cx.debug_bounds(selector).unwrap();
+        assert!(row.top() >= panel.top() + gpui::px(ROW_HEIGHT));
+        assert!(row.bottom() <= panel.bottom());
+    }
+
     #[gpui::test]
     fn filtering_reveals_the_best_match_and_enter_picks_it(cx: &mut gpui::TestAppContext) {
         let (view, cx) = five_rows(cx);
@@ -1160,8 +1167,7 @@ mod tests {
         let exact = cx.debug_bounds("menu-item-33").unwrap();
         assert_eq!(partial.bottom(), disabled.top());
         assert_eq!(disabled.bottom(), exact.top());
-        assert!(exact.top() >= panel.top() + gpui::px(ROW_HEIGHT));
-        assert!(exact.bottom() <= panel.bottom());
+        assert_visible(cx, "menu-item-33");
         cx.simulate_keystrokes("enter");
         assert_eq!(view.read_with(cx, |view, _| view.0), Some(33));
     }
@@ -1172,10 +1178,27 @@ mod tests {
         cx.simulate_keystrokes("i t e m 3");
         assert!(cx.debug_bounds("menu-item-33").is_none());
         cx.simulate_keystrokes("backspace");
-        let panel = cx.debug_bounds("menu-panel").unwrap();
-        assert!(cx.debug_bounds("menu-item-33").unwrap().bottom() <= panel.bottom());
+        assert_visible(cx, "menu-item-33");
         cx.simulate_keystrokes("up enter");
         assert_eq!(view.read_with(cx, |view, _| view.0), Some(31));
+    }
+
+    #[gpui::test]
+    fn no_matches_ignore_enter_and_backspace_restores_navigation(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = five_rows(cx);
+        cx.simulate_keystrokes("i t e m x enter down enter up enter");
+        assert!(cx.debug_bounds("menu-item-2").is_none());
+        assert!(cx.debug_bounds("menu-item-33").is_none());
+        assert_eq!(view.read_with(cx, |view, _| view.0), None);
+
+        cx.simulate_keystrokes("backspace");
+        assert_visible(cx, "menu-item-33");
+
+        // Down wraps from the exact match to the first partial match.
+        cx.simulate_keystrokes("down");
+        assert_visible(cx, "menu-item-2");
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.read_with(cx, |view, _| view.0), Some(2));
     }
 
     #[gpui::test]
