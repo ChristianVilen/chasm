@@ -59,6 +59,7 @@ const BATCH_CELLS: usize = 16_384;
 pub(crate) struct Batch {
     rows: Vec<Cell>,
     viewport: Vec<Cell>,
+    viewport_rev: u64,
     cols: usize,
     generation: u64,
     alt: bool,
@@ -71,6 +72,16 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    fn copy_viewport(&mut self, core: &Core) {
+        let grid = core.primary_grid();
+        self.viewport_rev = core.rev();
+        self.viewport.clear();
+        for line in 0..grid.screen_lines() {
+            self.viewport
+                .extend_from_slice(&grid[Line(line as i32)][..]);
+        }
+    }
+
     /// Freeze the viewport before reading immutable history. An output
     /// burst can extend the last logical line beyond the original bottom.
     pub(crate) fn read(&mut self, core: &Core) -> bool {
@@ -90,10 +101,7 @@ impl Batch {
             self.end = top;
             if !alt {
                 self.end += grid.screen_lines() as u64;
-                for line in 0..grid.screen_lines() {
-                    self.viewport
-                        .extend_from_slice(&grid[Line(line as i32)][..]);
-                }
+                self.copy_viewport(core);
             }
         } else if self.generation != core.history_gen() || self.alt != alt {
             return false;
@@ -101,6 +109,11 @@ impl Batch {
         self.first = self.next.max(self.oldest);
         if self.first >= self.top {
             if self.next < self.end {
+                // Pick up in-place edits once, without restarting history.
+                // After a scroll the original bottom could split a wrap.
+                if top == self.top && core.rev() != self.viewport_rev {
+                    self.copy_viewport(core);
+                }
                 self.first = self.top;
                 self.next = self.end;
                 std::mem::swap(&mut self.rows, &mut self.viewport);
@@ -435,6 +448,47 @@ mod tests {
     }
 
     #[test]
+    fn in_place_edits_during_history_scan_update_viewport_matches() {
+        let mut core = Core::with_history(64, 3, 600);
+        feed(&mut core, "filler\r\n".repeat(498).as_bytes());
+        // "nee" ends history and "old" starts the viewport.
+        feed(
+            &mut core,
+            ("x".repeat(61) + "neeold\r\nneedle\r\nblank").as_bytes(),
+        );
+        let query = FindQuery {
+            query: "needle".into(),
+            ..FindQuery::default()
+        };
+        let before = run(&core, "needle", false, false);
+        assert_eq!(before.matches[0].start_line, 500);
+        let mut reads = 0;
+        let found = find(
+            &query,
+            |batch| {
+                reads += 1;
+                if reads == 2 {
+                    feed(&mut core, b"\x1b[Hdle\x1b[B\rabsent");
+                }
+                batch.read(&core)
+            },
+            || false,
+        )
+        .unwrap();
+        assert_eq!(reads, 498usize.div_ceil(BATCH_CELLS / 64) + 2);
+        assert_eq!(found.history_gen, before.history_gen);
+        assert_eq!(
+            found.matches,
+            [FindMatch {
+                start_line: 498,
+                start_col: 61,
+                end_line: 499,
+                end_col: 3,
+            }]
+        );
+    }
+
+    #[test]
     fn output_cannot_create_an_artificial_end_of_line() {
         let mut core = Core::new(8, 2);
         feed(&mut core, b"old\r\nmid\r\nxx");
@@ -526,6 +580,19 @@ mod tests {
         }
         assert!(peak <= 2 << 20, "{peak} bytes in search buffers");
         assert_eq!(line.layout.capacity(), 0);
+    }
+
+    #[test]
+    fn cancellation_on_regex_exhaustion() {
+        let line = LogicalLine {
+            text: "é".repeat(64),
+            ..LogicalLine::default()
+        };
+        let regex = Regex::new(r"\b[éa]{32}\b").unwrap();
+        let cancelled = std::cell::Cell::new(false);
+        let mut out = VecDeque::new();
+        assert!(!line.matches(&regex, &|| cancelled.replace(true), &mut out, &mut None));
+        assert!(out.is_empty());
     }
 
     #[test]
