@@ -45,7 +45,7 @@ pub const INDEX_FILE: &str = "history.sqlite";
 
 /// Bumped whenever the schema or what adapters read changes; an index of
 /// another version is deleted and built again.
-const VERSION: i64 = 14;
+const VERSION: i64 = 15;
 
 /// `PRAGMA application_id` of an index: only a database carrying it is
 /// ever deleted to be built again.

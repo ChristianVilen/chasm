@@ -174,7 +174,7 @@ pub fn tool_name(name: &str) -> Option<&'static str> {
 }
 
 /// agy tool `name`'s input as chasm's renderers read it: its keys renamed
-/// ([`normalise_input`]), a search's `Query` as its `pattern`, and a
+/// to the shared field names, a search's `Query` as its `pattern`, and a
 /// read's `StartLine` and `EndLine`, inclusive and from 1, as Claude's
 /// `offset` and `limit`.
 pub fn tool_input(name: &str, raw: &Value) -> Value {
@@ -214,7 +214,7 @@ pub fn tool_input(name: &str, raw: &Value) -> Value {
 /// (`CommandLine` to `command`, `Path` to `file_path`, …). Other keys stay
 /// as they are, and a key already present wins over a renamed one. Each
 /// of `edit_file`'s `Edits` is renamed the same way.
-pub fn normalise_input(raw: &Value) -> Value {
+fn normalise_input(raw: &Value) -> Value {
     let Some(obj) = raw.as_object() else {
         return raw.clone();
     };

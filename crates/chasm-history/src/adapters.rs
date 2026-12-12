@@ -1013,7 +1013,7 @@ impl Adapter for Agy {
         match step.tool_calls(Transcript::of(&source.path)) {
             Some(ToolCalls::Calls(calls)) => {
                 for call in calls {
-                    let input = chasm_agy::normalise_input(&Value::Object(call.args));
+                    let input = chasm_agy::tool_input(&call.name, &Value::Object(call.args));
                     out.push_tool(
                         at,
                         chasm_agy::tool_kind(&call.name, None),

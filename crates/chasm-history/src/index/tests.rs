@@ -761,6 +761,58 @@ fn a_sessions_messages_page_back_from_the_newest() {
 }
 
 #[test]
+fn agy_tool_rows_keep_native_names_and_bounded_display_inputs() {
+    let mut f = Fixture::new();
+    fs::write(f.path("agy/conversations/c1.db"), "").unwrap();
+    let calls = serde_json::json!({
+        "step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+        "tool_calls": [
+            {"name":"grep_search","args":{"Query":"fn main","SearchPath":"/w/src"}},
+            {"name":"read_file","args":{"Path":"/w/src/main.rs","StartLine":801,"EndLine":1200}},
+            {"name":"grep_search","args":{"Query":"x".repeat(1000)}}
+        ]
+    });
+    let prompt = include_str!("../../fixtures/agy/transcript_full.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let legacy = r#"{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":"[{'name': 'grep_search'}]"}"#;
+    fs::write(
+        f.path("agy/brain/c1/.system_generated/logs/transcript_full.jsonl"),
+        format!("{prompt}\n{calls}\n{legacy}\n"),
+    )
+    .unwrap();
+    f.sync();
+    let page = Searcher::open(&f.tmp.path().join(INDEX_FILE))
+        .unwrap()
+        .messages_page(Harness::Agy, "c1", None, 10)
+        .unwrap()
+        .unwrap();
+    let calls: Vec<crate::ToolCall> = page
+        .messages
+        .iter()
+        .filter(|m| m.role == Role::Tool)
+        .map(|m| serde_json::from_str(&m.text).unwrap())
+        .collect();
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].tool, crate::ToolKind::Grep);
+    assert_eq!(calls[0].name, "grep_search");
+    assert_eq!(
+        calls[0].input,
+        serde_json::json!({"pattern":"fn main","path":"/w/src"})
+    );
+    assert_eq!(calls[1].tool, crate::ToolKind::Read);
+    assert_eq!(calls[1].name, "read_file");
+    assert_eq!(
+        calls[1].input,
+        serde_json::json!({"file_path":"/w/src/main.rs","offset":801,"limit":400})
+    );
+    assert_eq!(calls[2].input["pattern"], "x".repeat(300) + "…");
+    assert_eq!(calls[3].name, "grep_search");
+    assert_eq!(calls[3].input, serde_json::json!({}));
+}
+
+#[test]
 fn tool_calls_page_with_the_messages_but_are_never_searched() {
     let mut f = Fixture::new();
     let call = r#"{"type":"assistant","sessionId":"t","cwd":"/code/proj/wt","timestamp":"2026-01-01T00:00:02Z","message":{"id":"m2","content":[{"type":"tool_use","id":"u1","name":"Bash","input":{"command":"zebrafish --count"}}]}}"#;
