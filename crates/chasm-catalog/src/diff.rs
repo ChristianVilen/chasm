@@ -1,7 +1,8 @@
 //! Local diff stats of worktrees: changes against a base commit.
 //!
 //! The base of the main checkout is its HEAD. The base of a linked worktree
-//! is its merge base with the main checkout's HEAD. Untracked files that
+//! is its merge base with its target branch, falling back to the main
+//! checkout's HEAD when no target is known. Untracked files that
 //! aren't ignored are added as intent-to-add to a private copy of the
 //! worktree's index, and one `git diff <base>` compares that commit with the
 //! worktree. Commits since the base, staged and unstaged edits, and
@@ -62,8 +63,13 @@ impl Catalog {
     ///
     /// Four worktrees at most are read at once; each one's
     /// `timeout` starts when its reading does.
-    pub fn diff_stats(&self, tools: &Tools, timeout: Duration) -> Vec<Option<WorktreeStat>> {
-        let main = self.worktrees.first();
+    /// `targets` gives each worktree's local merge target by catalog index.
+    pub fn diff_stats(
+        &self,
+        tools: &Tools,
+        timeout: Duration,
+        targets: &[Option<String>],
+    ) -> Vec<Option<WorktreeStat>> {
         let next = AtomicUsize::new(0);
         let stats: Vec<_> = self.worktrees.iter().map(|_| OnceLock::new()).collect();
         let workers = self.worktrees.len().min(DIFF_WORKERS);
@@ -74,7 +80,9 @@ impl Catalog {
                     return;
                 };
                 let stat = Instant::now().checked_add(timeout).and_then(|deadline| {
-                    diff_stat(tools, worktree, main.filter(|_| i > 0), deadline).ok()
+                    let target = targets.get(i).and_then(Option::as_deref);
+                    let base = self.diff_base(tools, i, target, deadline).ok()?;
+                    diff_stat(tools, worktree, &base, deadline).ok()
                 });
                 let _ = stats[i].set(stat);
             }
@@ -93,14 +101,12 @@ impl Catalog {
     }
 }
 
-/// `main` is the main checkout when `worktree` is a linked worktree.
 fn diff_stat(
     tools: &Tools,
     worktree: &Worktree,
-    main: Option<&Worktree>,
+    base: &str,
     deadline: Instant,
 ) -> Result<WorktreeStat, String> {
-    let base = base(tools, worktree, main, deadline)?;
     let live = Live::new(tools, &worktree.path, &[], deadline)?;
     // A checkout that never finished, or was made with `--no-checkout`,
     // lacks every file of its HEAD; that is no change the branch made. An
@@ -136,7 +142,7 @@ fn diff_stat(
         )?;
         parse_numstat(&out)
     };
-    let branch = numstat(&base)?;
+    let branch = numstat(base)?;
     let head = commit(worktree).ok_or("unborn HEAD")?;
     let (uncommitted, commits) = if base == head {
         (branch, 0)
@@ -160,37 +166,46 @@ fn diff_stat(
     })
 }
 
-/// The commit `worktree`'s changes are counted from: HEAD for the main
-/// checkout, the merge base with `main`'s HEAD for a linked worktree.
-pub(crate) fn base(
-    tools: &Tools,
-    worktree: &Worktree,
-    main: Option<&Worktree>,
-    deadline: Instant,
-) -> Result<String, String> {
-    if worktree.bare || worktree.prunable.is_some() {
-        return Err("no checkout".into());
+impl Catalog {
+    /// The commit the worktree's branch changes are counted from.
+    pub(crate) fn diff_base(
+        &self,
+        tools: &Tools,
+        at: usize,
+        target: Option<&str>,
+        deadline: Instant,
+    ) -> Result<String, String> {
+        let worktree = &self.worktrees[at];
+        if worktree.bare || worktree.prunable.is_some() {
+            return Err("no checkout".into());
+        }
+        let head = commit(worktree).ok_or("unborn HEAD")?;
+        if at == 0 {
+            return Ok(head.to_owned());
+        }
+        // A target branch need not be checked out anywhere. Keep the
+        // fast path for branches at the main checkout's HEAD.
+        let main = &self.worktrees[0];
+        let target_head = match target {
+            Some(name) if main.branch_name() != Some(name) => format!("refs/heads/{name}"),
+            _ => commit(main).ok_or("unborn main HEAD")?.to_owned(),
+        };
+        if target_head == head {
+            return Ok(head.to_owned());
+        }
+        let out = git(
+            tools,
+            &worktree.path,
+            &["merge-base", &target_head, head],
+            &[],
+            deadline,
+        )?;
+        let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
+        if !is_oid(&base) {
+            return Err(format!("merge-base printed {base:?}"));
+        }
+        Ok(base)
     }
-    let head = commit(worktree).ok_or("unborn HEAD")?;
-    let Some(main) = main else {
-        return Ok(head.to_owned());
-    };
-    let main_head = commit(main).ok_or("unborn main HEAD")?;
-    if main_head == head {
-        return Ok(head.to_owned());
-    }
-    let out = git(
-        tools,
-        &worktree.path,
-        &["merge-base", main_head, head],
-        &[],
-        deadline,
-    )?;
-    let base = String::from_utf8_lossy(trim_newline(&out)).into_owned();
-    if !is_oid(&base) {
-        return Err(format!("merge-base printed {base:?}"));
-    }
-    Ok(base)
 }
 
 /// A private copy of a worktree's index with its untracked files that

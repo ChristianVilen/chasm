@@ -213,10 +213,13 @@ After the prefix, `⌃X` runs `remove-worktree`, `⌃M` runs
 `merge-and-remove-worktree`, `⌃W` runs `clean-up-worktrees` and `⌃E` runs
 `maximise-changes`.
 
-In the changes panel, `⇥` switches between the Uncommitted and Branch scopes. The
-Branch scope counts uncommitted work too, as the dimmed stat on a worktree's
-line does; a click on either stat there opens its scope. The panel starts on
-Uncommitted, or on Branch when nothing is uncommitted.
+In the changes panel, `⇥` switches between the Uncommitted and Branch scopes.
+Branch includes all changes since the worktree diverged from its base branch,
+including uncommitted edits. The chat header shows the base between the project
+and the current branch. In the sidebar, bright counts show uncommitted edits
+and dimmed counts show the branch total when it differs. A dot replaces the
+uncommitted counts when space is tight. Click either to open its scope. The
+panel starts on Uncommitted, or on Branch when nothing is uncommitted.
 
 Page Up and Page Down scroll the focused diff by 90% of its visible height.
 While you write a comment, those keys move within the comment.

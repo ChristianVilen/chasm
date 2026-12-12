@@ -593,8 +593,20 @@ fn ends_in(
     match scope {
         ChangeScope::Branch {} | ChangeScope::Uncommitted {} => {
             let uncommitted = matches!(scope, ChangeScope::Uncommitted {});
+            let target = if uncommitted {
+                None
+            } else {
+                chasm_worktree::land::target_by(
+                    tools,
+                    &catalog.project,
+                    &catalog.worktrees[at],
+                    None,
+                    Some(deadline),
+                )
+            };
             let from =
-                changes::base_in(tools, catalog, at, uncommitted, deadline).map_err(internal)?;
+                changes::base_in(tools, catalog, at, uncommitted, target.as_deref(), deadline)
+                    .map_err(internal)?;
             Ok(Ok((from, End::Live)))
         }
         ChangeScope::Turn { session, prompt } => {

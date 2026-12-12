@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::time::Instant;
 
 use chasm_catalog::{Project, Tools, Worktree};
 
@@ -367,21 +368,36 @@ pub(crate) fn target_branch(
     branch: &str,
     into: Option<&str>,
 ) -> Result<String, String> {
+    target_branch_by(tools, project, config, branch, into, None)
+}
+
+fn target_branch_by(
+    tools: &Tools,
+    project: &Project,
+    config: &crate::config::Config,
+    branch: &str,
+    into: Option<&str>,
+    deadline: Option<Instant>,
+) -> Result<String, String> {
     let root = &project.root;
     if let Some(into) = into {
-        return match git::branch_exists(tools, root, into)? {
+        return match git::branch_exists_by(tools, root, into, deadline)? {
             true => Ok(into.to_owned()),
             false => Err(format!("no local branch {into}")),
         };
     }
     let key = format!("branch.{branch}.workmux-base");
-    if let Some(base) = git::maybe(tools, root, ["config", "--local", "--get", key.as_str()])?
-        && let Some(name) = base_branch(tools, root, &base)?
+    if let Some(base) = git::maybe_by(
+        tools,
+        root,
+        ["config", "--local", "--get", key.as_str()],
+        deadline,
+    )? && let Some(name) = base_branch_by(tools, root, &base, deadline)?
     {
         return Ok(name);
     }
-    let main = create::main_branch(tools, root, config)?;
-    match git::branch_exists(tools, root, &main)? {
+    let main = create::main_branch_by(tools, root, config, deadline)?;
+    match git::branch_exists_by(tools, root, &main, deadline)? {
         true => Ok(main),
         false => Err(format!(
             "the main branch {main} isn't a local branch; give --into"
@@ -392,13 +408,24 @@ pub(crate) fn target_branch(
 /// The local branch a recorded base `base` stands for: itself if it is one,
 /// or `x` for a remote-tracking `origin/x` when `x` is local.
 pub fn base_branch(tools: &Tools, root: &Path, base: &str) -> Result<Option<String>, String> {
-    if git::branch_exists(tools, root, base)? {
+    base_branch_by(tools, root, base, None)
+}
+
+fn base_branch_by(
+    tools: &Tools,
+    root: &Path,
+    base: &str,
+    deadline: Option<Instant>,
+) -> Result<Option<String>, String> {
+    if git::branch_exists_by(tools, root, base, deadline)? {
         return Ok(Some(base.to_owned()));
     }
-    let remote_branch = git::commit(tools, root, &format!("refs/remotes/{base}"))?
+    let remote_branch = git::commit_by(tools, root, &format!("refs/remotes/{base}"), deadline)?
         .and(base.split_once('/').map(|(_, b)| b));
     match remote_branch {
-        Some(name) if git::branch_exists(tools, root, name)? => Ok(Some(name.to_owned())),
+        Some(name) if git::branch_exists_by(tools, root, name, deadline)? => {
+            Ok(Some(name.to_owned()))
+        }
         _ => Ok(None),
     }
 }
@@ -512,6 +539,17 @@ pub fn target(
     worktree: &Worktree,
     into: Option<&str>,
 ) -> Option<String> {
+    target_by(tools, project, worktree, into, None)
+}
+
+/// Like [`target`], bounding Git lookups by the caller's deadline.
+pub fn target_by(
+    tools: &Tools,
+    project: &Project,
+    worktree: &Worktree,
+    into: Option<&str>,
+    deadline: Option<Instant>,
+) -> Option<String> {
     let branch = worktree.branch_name()?;
     if worktree.path == project.root {
         return None;
@@ -522,8 +560,14 @@ pub fn target(
     } else {
         &project.root
     };
-    let config = create::config(tools, project, dir).ok()?;
-    target_branch(tools, project, &config, branch, into).ok()
+    let config = crate::config::load(&crate::config::Lookup {
+        start: dir,
+        worktree_root: dir,
+        main_root: &project.root,
+        env: &tools.env,
+    })
+    .ok()?;
+    target_branch_by(tools, project, &config, branch, into, deadline).ok()
 }
 
 /// The files in conflict in `dir` if a rebase stopped there, else none.

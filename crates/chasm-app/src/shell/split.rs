@@ -1181,9 +1181,26 @@ impl Shell {
         let (row, branch) = (style::ty::LABEL, style::ty::CAPTION.mono());
         let branch_drop = branch.drop_beside(row, cx);
         let chevron_drop = row.x_middle(cx);
+        let chevron = || {
+            div()
+                .flex_none()
+                .mx(-style::space::S2)
+                .relative()
+                .top(chevron_drop)
+                .child(icon(Icon::ChevronRight, style::icon::I10).text_color(style::faint()))
+        };
+        let name = |text: String| {
+            div()
+                .min_w_0()
+                .truncate()
+                .relative()
+                .top(branch_drop)
+                .ty(branch)
+                .child(SharedString::from(text))
+        };
         let place = agent
             .and_then(|a| self.model.place(a))
-            .map(|(project, at)| {
+            .map(|(project, base, at)| {
                 div()
                     .id(SharedString::from(format!("header-place-{id}")))
                     .min_w_0()
@@ -1196,28 +1213,29 @@ impl Shell {
                             .flex_none()
                             .child(SharedString::from(project.to_owned())),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .mx(-style::space::S2)
-                            .relative()
-                            .top(chevron_drop)
-                            .child(
-                                icon(Icon::ChevronRight, style::icon::I10)
-                                    .text_color(style::faint()),
-                            ),
-                    )
-                    .child(
-                        div()
+                    .child(chevron())
+                    .when_some(base, |place, base| {
+                        let tip = SharedString::from(format!("{at} is based on {base}"));
+                        // Collapse the base and its separator together before
+                        // giving up space for the current branch.
+                        let prefix = div()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S6)
                             .min_w_0()
+                            .flex_shrink(6.)
                             .overflow_hidden()
-                            .text_ellipsis()
-                            .relative()
-                            .top(branch_drop)
-                            .ty(branch)
-                            .text_color(style::soft())
-                            .child(SharedString::from(at)),
-                    )
+                            .child(
+                                name(base.to_owned())
+                                    .min_w(style::space::S12)
+                                    .text_color(style::muted()),
+                            )
+                            .child(chevron());
+                        place
+                            .child(prefix)
+                            .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                    })
+                    .child(name(at).text_color(style::soft()))
                     .when_some(worktree, |place, worktree| {
                         place
                             .px(style::space::S4)

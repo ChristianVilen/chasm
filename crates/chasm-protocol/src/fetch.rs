@@ -273,7 +273,7 @@ pub enum FetchBody {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ChangeScope {
     /// Everything since the worktree's base: the commits since it (the
-    /// merge base with the main checkout for a linked worktree) and every
+    /// merge base with its target branch for a linked worktree) and every
     /// uncommitted change, untracked files git doesn't ignore included.
     Branch {},
     /// Every change since HEAD.

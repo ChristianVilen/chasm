@@ -1,7 +1,6 @@
-//! A worktree line's diff stats: what is not committed yet, in full
-//! colour behind a mark, then everything on the branch since its base,
-//! dimmed. They are the Uncommitted and Branch scopes of the changes
-//! panel, and a click on either opens its scope.
+//! Uncommitted changes appear in full colour, or as a dot when numbers
+//! won't fit. The dimmed counts include everything since the branch's
+//! base. Clicking either opens its scope in the changes panel.
 
 use chasm_protocol::{ChangeScope, DiffStat};
 use gpui::{AnyElement, ClickEvent, Div, MouseButton, SharedString, Stateful, div, prelude::*};
@@ -68,12 +67,11 @@ pub(super) fn plan(group: &WorktreeGroup, width: f32) -> Option<Plan> {
     let name = group.label.chars().count().min(NAME_KEPT) as f32 * CHAR;
     let pr = if group.pr.is_some() { PR_BADGE } else { 0. };
     let room = width - CHROME - pr - name;
-    let with_mark = |d: &DiffStat| MARK + GAP + width_of(d);
     let fit = match (&uncommitted, &committed) {
         (None, None) => return None,
-        (Some(u), Some(c)) if with_mark(u) + GAP + width_of(c) <= room => Fit::Both,
+        (Some(u), Some(c)) if width_of(u) + GAP + width_of(c) <= room => Fit::Both,
         (None, Some(c)) if width_of(c) <= room => Fit::Both,
-        (Some(u), _) if with_mark(u) <= room => Fit::Uncommitted,
+        (Some(u), _) if width_of(u) <= room => Fit::Uncommitted,
         (Some(_), _) if MARK <= room => Fit::Mark,
         _ => return None,
     };
@@ -169,15 +167,15 @@ fn build(
         .gap(style::r(GAP))
         .ty(style::ty::CAPTION.mono());
     if let Some(u) = &plan.uncommitted {
-        let mut part = div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(style::r(GAP))
-            .child(icon(Icon::Dot, style::icon::I9).text_color(style::wait()));
-        if plan.fit != Fit::Mark {
-            part = part.child(numbers(u, false));
-        }
+        let part = if plan.fit == Fit::Mark {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .child(icon(Icon::Dot, style::icon::I9).text_color(style::wait()))
+        } else {
+            numbers(u, false)
+        };
         row = row.child(wrap(
             format!("uncommitted-{}", group.path),
             ChangeScope::Uncommitted {},
@@ -277,6 +275,7 @@ mod tests {
         let g = group("feature", Some(stat(9, 1786, 426)), Some(stat(3, 12, 4)), 9);
         assert_eq!(plan(&g, 336.).unwrap().fit, Fit::Both);
         assert_eq!(plan(&g, 200.).unwrap().fit, Fit::Uncommitted);
+        assert_eq!(plan(&g, 140.).unwrap().fit, Fit::Uncommitted);
         assert_eq!(plan(&g, 130.).unwrap().fit, Fit::Mark);
         assert_eq!(plan(&g, 100.), None);
     }

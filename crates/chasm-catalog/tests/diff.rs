@@ -23,7 +23,7 @@ fn stats(tools: &Tools, repo: &Path) -> Vec<Option<DiffStat>> {
 fn split(tools: &Tools, repo: &Path) -> Vec<Option<WorktreeStat>> {
     Catalog::load(tools, repo)
         .unwrap()
-        .diff_stats(tools, TIMEOUT)
+        .diff_stats(tools, TIMEOUT, &[])
 }
 
 fn stat(files: u64, added: u64, deleted: u64) -> Option<DiffStat> {
@@ -95,7 +95,7 @@ fn detached_worktree_counts_against_the_merge_base() {
     write(&detached.join("a.txt"), "one\ntwo\n");
 
     let catalog = Catalog::load(&sandbox.tools, &repo).unwrap();
-    let stats = catalog.diff_stats(&sandbox.tools, TIMEOUT);
+    let stats = catalog.diff_stats(&sandbox.tools, TIMEOUT, &[]);
     let i = catalog
         .worktrees
         .iter()
@@ -197,7 +197,7 @@ fn hanging_git_is_killed_and_gives_no_stat() {
     let catalog = Catalog::load(&tools, &repo).unwrap();
 
     let start = Instant::now();
-    let stats = catalog.diff_stats(&tools, Duration::from_millis(300));
+    let stats = catalog.diff_stats(&tools, Duration::from_millis(300), &[]);
     assert_eq!(stats, [None, None]);
     assert!(
         start.elapsed() < Duration::from_secs(5),
@@ -230,7 +230,7 @@ fn a_worktree_that_was_never_checked_out_has_no_stat() {
     let at = (catalog.worktrees.iter())
         .position(|w| w.path.canonicalize().unwrap() == path.canonicalize().unwrap())
         .unwrap();
-    let stats = catalog.diff_stats(&sandbox.tools, TIMEOUT);
+    let stats = catalog.diff_stats(&sandbox.tools, TIMEOUT, &[]);
     assert_eq!(stats[at], None);
     assert_eq!(stats.iter().filter(|s| s.is_some()).count(), 2);
 }

@@ -1444,6 +1444,16 @@ impl Actor {
         let main_head = |w: &WorktreeRow| (w.main && w.project == row.id).then(|| w.head.clone());
         let same_main =
             fresh.values().find_map(main_head) == self.index.worktrees.values().find_map(main_head);
+        let moved_bases: BTreeSet<_> = fresh
+            .iter()
+            .filter(|(key, w)| {
+                self.index
+                    .worktrees
+                    .get(*key)
+                    .is_none_or(|old| old.head != w.head || old.branch != w.branch)
+            })
+            .filter_map(|(_, w)| w.branch.clone())
+            .collect();
         for (key, mut worktree) in fresh {
             let old = self.index.worktrees.get(&key);
             // Nor pull requests: the last stands while the branch does.
@@ -1461,9 +1471,14 @@ impl Actor {
             }
             if worktree.diff.is_none()
                 && let Some(old) = old
+                && old.branch == worktree.branch
                 && old.head == worktree.head
                 && old.prunable == worktree.prunable
-                && (worktree.main || same_main)
+                && (worktree.main
+                    || match &worktree.base {
+                        Some(base) => !moved_bases.contains(base),
+                        None => same_main,
+                    })
             {
                 worktree.diff = old.diff;
                 worktree.uncommitted = old.uncommitted;

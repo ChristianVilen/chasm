@@ -609,7 +609,8 @@ fn no_commits(n: &u64) -> bool {
 
 /// A worktree's changes, committed, staged, unstaged, and untracked files
 /// that aren't ignored, against its base: HEAD for the main checkout, and
-/// the merge base with the main checkout's HEAD for a linked worktree.
+/// the merge base with its target branch for a linked worktree, falling
+/// back to the main checkout's HEAD when no target is known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiffStat {
     pub files: u64,

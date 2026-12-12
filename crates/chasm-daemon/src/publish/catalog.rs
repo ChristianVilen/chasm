@@ -490,13 +490,19 @@ fn spawn_diffs(
             entry.stamps = Some(entry.stamp(&tools, &watches));
             entry.read_at = Instant::now();
             let catalog = &entry.catalog;
-            let stats = catalog.diff_stats(&tools, DIFF_TIMEOUT);
+            let targets: Vec<_> = catalog
+                .worktrees
+                .iter()
+                .map(|w| chasm_worktree::land::base(&tools, &catalog.project, w))
+                .collect();
+            let stats = catalog.diff_stats(&tools, DIFF_TIMEOUT, &targets);
             let diffs = catalog
                 .worktrees
                 .iter()
                 .zip(stats)
-                .filter(|(w, _)| !w.bare)
-                .map(|(w, stat)| {
+                .zip(targets)
+                .filter(|((w, _), _)| !w.bare)
+                .map(|((w, stat), base)| {
                     let stat3 = |s: chasm_catalog::DiffStat| DiffStat {
                         files: s.files,
                         added: s.added,
@@ -507,7 +513,7 @@ fn spawn_diffs(
                         diff: stat.map(|s| stat3(s.branch)),
                         uncommitted: stat.map(|s| stat3(s.uncommitted)),
                         commits: stat.map_or(0, |s| s.commits),
-                        base: chasm_worktree::land::base(&tools, &catalog.project, w),
+                        base,
                     }
                 })
                 .collect();

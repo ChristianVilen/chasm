@@ -716,24 +716,20 @@ impl SidebarModel {
     }
 
     /// Where an agent works, as its pane's header names it: its project's
-    /// name, and its worktree's branch, or the directory name of its cwd
-    /// outside every listed worktree. `None` outside every project.
-    pub fn place(&self, agent: &AgentRow) -> Option<(&str, String)> {
+    /// name, optional base branch and current branch, or the directory
+    /// name of its cwd outside every listed worktree.
+    pub fn place(&self, agent: &AgentRow) -> Option<(&str, Option<&str>, String)> {
         let project = self
             .projects
             .iter()
             .find(|p| Some(&p.id) == agent.project.as_ref())?;
-        let at = agent.worktree.as_ref().and_then(|w| {
-            project
-                .worktrees
-                .iter()
-                .find(|g| g.path == w.path)
-                .map(|g| g.label.clone())
-        });
-        Some((
-            &project.name,
-            at.unwrap_or_else(|| basename(&agent.cwd).to_owned()),
-        ))
+        let group = agent
+            .worktree
+            .as_ref()
+            .and_then(|w| project.worktrees.iter().find(|g| g.path == w.path));
+        let base = group.and_then(|g| g.base.as_deref().filter(|b| *b != g.label));
+        let at = group.map_or_else(|| basename(&agent.cwd).to_owned(), |g| g.label.clone());
+        Some((&project.name, base, at))
     }
 
     /// The pull request of the listed worktree `agent` works in.
@@ -1256,6 +1252,24 @@ pub(crate) mod tests {
         ];
         let model = SidebarModel::build_placed(&rows);
         assert!(model.new_agent_target_in(None, |_| false).is_none());
+    }
+
+    #[test]
+    fn pane_header_names_the_workers_own_base() {
+        let Row::Worktree(mut child) = worktree("p", "/child", Some("retry"), false) else {
+            unreachable!()
+        };
+        child.base = Some("performance".into());
+        let model = SidebarModel::build_placed(&[
+            project("p", "app", "/repo"),
+            worktree("p", "/repo", Some("main"), true),
+            Row::Worktree(child),
+            session(1, "/child", Some("p"), SessionStatus::Idle {}),
+            session(2, "/repo", Some("p"), SessionStatus::Idle {}),
+        ]);
+        let place = |n| model.place(model.agent(id(n)).unwrap()).unwrap();
+        assert_eq!(place(1), ("app", Some("performance"), "retry".into()));
+        assert_eq!(place(2), ("app", None, "main".into()));
     }
 
     #[test]

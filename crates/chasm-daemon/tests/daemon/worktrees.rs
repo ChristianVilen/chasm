@@ -298,6 +298,59 @@ fn inspect(app: &mut App, worktree: WorktreeRef) -> chasm_protocol::WorktreeInsp
 }
 
 #[test]
+fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    created(&app.act(fx.create("lead", false)));
+    let lead = fx.path("lead");
+    fs::write(lead.join("parent"), "inherited\n").unwrap();
+    git(&lead, &["add", "parent"]);
+    git(&lead, &["commit", "-qm", "parent change"]);
+    let mut create = fx.create("worker", false);
+    let Action::CreateWorktree { base, .. } = &mut create else {
+        unreachable!()
+    };
+    *base = Some("lead".into());
+    created(&app.act(create));
+    let worker = fx.worktree("worker");
+    let row = |app: &App| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Worktree(w) if w.path == worker.path && w.diff.is_some() => Some(w),
+            _ => None,
+        })
+    };
+    app.wait("worker stats", |app| row(app).is_some());
+    let initial = row(&app).unwrap();
+    assert_eq!(initial.base.as_deref(), Some("lead"));
+    assert_eq!(initial.commits, 0);
+    assert_eq!(initial.diff.unwrap().files, 0);
+
+    let dir = fx.path("worker");
+    fs::write(dir.join("worker"), "committed\n").unwrap();
+    git(&dir, &["add", "worker"]);
+    git(&dir, &["commit", "-qm", "worker change"]);
+    fs::write(dir.join("worker"), "committed\nlocal\n").unwrap();
+    fs::write(lead.join("parent"), "moved\n").unwrap();
+    git(&lead, &["commit", "-qam", "lead moves on"]);
+    app.wait("worker edit", |app| {
+        row(app).is_some_and(|w| w.commits == 1 && w.uncommitted.is_some_and(|s| s.added == 1))
+    });
+    let stat = row(&app).unwrap().diff.unwrap();
+    assert_eq!((stat.files, stat.added, stat.deleted), (1, 2, 0));
+    let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
+        worktree: worker,
+        scope: chasm_protocol::ChangeScope::Branch {},
+        turns_of: None,
+        ignore_whitespace: false,
+    }) else {
+        panic!("no branch changes")
+    };
+    assert_eq!(changes.files.len(), 1);
+    assert_eq!(changes.files[0].path, "worker");
+}
+
+#[test]
 fn a_new_worktree_runs_its_hooks_and_is_indexed_with_its_session() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);

@@ -494,10 +494,19 @@ fn default_base(tools: &Tools, start: &Path, config: &Config) -> Result<String, 
 /// The configured main branch, else `origin`'s HEAD, else `main` or
 /// `master`, whichever exists.
 pub fn main_branch(tools: &Tools, dir: &Path, config: &Config) -> Result<String, String> {
+    main_branch_by(tools, dir, config, None)
+}
+
+pub(crate) fn main_branch_by(
+    tools: &Tools,
+    dir: &Path,
+    config: &Config,
+    deadline: Option<std::time::Instant>,
+) -> Result<String, String> {
     if let Some(main) = &config.main_branch {
         return Ok(main.clone());
     }
-    if let Some(head) = git::maybe(
+    if let Some(head) = git::maybe_by(
         tools,
         dir,
         [
@@ -506,12 +515,13 @@ pub fn main_branch(tools: &Tools, dir: &Path, config: &Config) -> Result<String,
             "--short",
             "refs/remotes/origin/HEAD",
         ],
+        deadline,
     )? && let Some(name) = head.strip_prefix("origin/")
     {
         return Ok(name.to_owned());
     }
     for name in ["main", "master"] {
-        if git::branch_exists(tools, dir, name)? {
+        if git::branch_exists_by(tools, dir, name, deadline)? {
             return Ok(name.to_owned());
         }
     }
@@ -645,7 +655,8 @@ impl CreatePlan {
             git_dir: self.git_dir.clone(),
             root: self.main_root.clone(),
         };
-        let worktrees = chasm_catalog::list_worktrees(tools, &project).map_err(|e| e.to_string())?;
+        let worktrees =
+            chasm_catalog::list_worktrees(tools, &project).map_err(|e| e.to_string())?;
         if let Some(w) = worktrees.iter().find(|w| w.path == self.path) {
             if matches!(self.source, Source::Recreate) && (w.prunable.is_some() || !w.path.is_dir())
             {

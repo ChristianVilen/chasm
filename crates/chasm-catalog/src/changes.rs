@@ -106,9 +106,8 @@ pub struct Hunk {
 }
 
 /// The commit the worktree at `dir` is compared from: with `uncommitted`
-/// its HEAD, otherwise the base [`crate::DiffStat`]s count from (HEAD for
-/// the main checkout, the merge base with the main checkout's HEAD for a
-/// linked worktree). An unborn branch starts from the empty tree.
+/// its HEAD, otherwise the base [`crate::DiffStat`]s count from without an
+/// explicit target. An unborn branch starts from the empty tree.
 pub fn base(
     tools: &Tools,
     dir: &Path,
@@ -120,7 +119,7 @@ pub fn base(
     let at = (catalog.worktrees.iter())
         .position(|w| w.path == dir)
         .ok_or_else(|| format!("{} is not a worktree of its repository", dir.display()))?;
-    base_in(tools, &catalog, at, uncommitted, deadline)
+    base_in(tools, &catalog, at, uncommitted, None, deadline)
 }
 
 /// [`base`] of the worktree at `at` of `catalog`, as loaded.
@@ -129,14 +128,17 @@ pub fn base_in(
     catalog: &Catalog,
     at: usize,
     uncommitted: bool,
+    target: Option<&str>,
     deadline: Instant,
 ) -> Result<String, String> {
     let worktree = &catalog.worktrees[at];
-    if commit(worktree).is_none() {
+    let Some(head) = commit(worktree) else {
         return empty_tree(tools, &worktree.path, deadline);
+    };
+    if uncommitted {
+        return Ok(head.to_owned());
     }
-    let main = (!uncommitted && at > 0).then(|| &catalog.worktrees[0]);
-    crate::diff::base(tools, worktree, main, deadline)
+    catalog.diff_base(tools, at, target, deadline)
 }
 
 /// The id of the tree with nothing in it, in the repository's hash.

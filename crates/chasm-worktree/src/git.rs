@@ -307,7 +307,16 @@ pub fn local_branches(tools: &Tools, dir: &Path) -> Result<Vec<String>, Error> {
 
 /// Whether local branch `branch` exists.
 pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, Error> {
-    Ok(maybe(
+    branch_exists_by(tools, dir, branch, None)
+}
+
+pub(crate) fn branch_exists_by(
+    tools: &Tools,
+    dir: &Path,
+    branch: &str,
+    deadline: Option<Instant>,
+) -> Result<bool, Error> {
+    Ok(maybe_by(
         tools,
         dir,
         [
@@ -316,6 +325,7 @@ pub fn branch_exists(tools: &Tools, dir: &Path, branch: &str) -> Result<bool, Er
             "--quiet",
             &format!("refs/heads/{branch}"),
         ],
+        deadline,
     )?
     .is_some())
 }
