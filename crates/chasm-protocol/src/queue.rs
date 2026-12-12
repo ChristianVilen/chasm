@@ -77,6 +77,9 @@ pub const APPEND_DELAY: Duration = Duration::from_millis(16);
 /// Rough size of a message's envelope around its ops or body.
 const ENVELOPE: usize = 64;
 
+/// Avoid rebuilding the key index for small deltas.
+const MIN_COMPACT_OPS: usize = 64;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub sub_bytes: usize,
@@ -175,6 +178,7 @@ struct Dirty {
     sub: SubId,
     /// `None` where a later op replaced the entry.
     ops: Vec<Option<Entry>>,
+    holes: usize,
     /// Where the live entries of each key are; `None` is `Len`'s key.
     by_key: HashMap<Option<Key>, Vec<usize>>,
     bytes: usize,
@@ -274,6 +278,7 @@ impl OutQueue {
                 self.slots.push_back(Slot::Dirty(Dirty {
                     sub,
                     ops: Vec::new(),
+                    holes: 0,
                     by_key: HashMap::new(),
                     bytes: ENVELOPE,
                     born: now,
@@ -582,6 +587,7 @@ fn merge(dirty: &mut Dirty, op: Op) -> bool {
             for ix in live.drain(..) {
                 if let Some(entry) = dirty.ops[ix].take() {
                     dirty.bytes -= entry.bytes;
+                    dirty.holes += 1;
                     merged = true;
                 }
             }
@@ -608,7 +614,27 @@ fn merge(dirty: &mut Dirty, op: Op) -> bool {
     let bytes = op_len(&op);
     dirty.bytes += bytes;
     dirty.ops.push(Some(Entry { op, bytes }));
+    if dirty.ops.len() >= MIN_COMPACT_OPS && dirty.holes * 2 >= dirty.ops.len() {
+        compact(dirty);
+    }
     merged
+}
+
+/// Keep survivors in send order and index every entry, including
+/// incompatible appends on the same key.
+fn compact(dirty: &mut Dirty) {
+    dirty.ops.retain(Option::is_some);
+    dirty.holes = 0;
+    // One replacement can discard many appends. Leave room for another
+    // round of replacements without reallocating on each compaction.
+    let target = MIN_COMPACT_OPS.max(dirty.ops.len() * 2);
+    if dirty.ops.capacity() > target * 2 {
+        dirty.ops.shrink_to(target);
+    }
+    dirty.by_key.clear();
+    for (ix, entry) in dirty.ops.iter().flatten().enumerate() {
+        dirty.by_key.entry(op_key(&entry.op)).or_default().push(ix);
+    }
 }
 
 /// Folds an append into `into` if `into` ends where the append starts.
@@ -844,6 +870,107 @@ mod tests {
         q.push_ops(S, vec![upsert(daemon(true))], now, none)
             .unwrap();
         assert_eq!(deltas(&drain(&mut q, now))[0].2, vec![upsert(daemon(true))]);
+    }
+
+    fn pending_delta(q: &OutQueue) -> &Dirty {
+        assert_eq!(q.slots.len(), 1);
+        let Slot::Dirty(dirty) = &q.slots[0] else {
+            panic!("expected a pending delta");
+        };
+        dirty
+    }
+
+    #[test]
+    fn repeated_replacements_bound_storage_before_pop() {
+        let (mut q, now) = queue(Limits::default());
+        drain(&mut q, now);
+        for len in 10_000..20_000 {
+            q.push_ops(S, vec![Op::Len { len }], now, || unreachable!())
+                .unwrap();
+        }
+
+        let dirty = pending_delta(&q);
+        assert!(dirty.ops.len() < MIN_COMPACT_OPS);
+        assert!(dirty.ops.capacity() <= MIN_COMPACT_OPS);
+        let last = Op::Len { len: 19_999 };
+        assert_eq!(q.merged(), 9_999);
+        assert_eq!(q.pending_bytes(), ENVELOPE + op_len(&last));
+        assert_eq!(q.subs[&S].dirty_bytes, q.pending_bytes());
+        assert_eq!(deltas(&drain(&mut q, now)), vec![(S, 1, vec![last])]);
+        assert_eq!(q.pending_bytes(), 0);
+        assert_eq!(q.subs[&S].dirty_bytes, 0);
+    }
+
+    #[test]
+    fn replacing_many_incompatible_appends_releases_excess_capacity() {
+        let (mut q, now) = queue(Limits::default());
+        drain(&mut q, now);
+        let ops = (1..=8192).map(|n| append("a", n, 0, "x")).collect();
+        q.push_ops(S, ops, now, || unreachable!()).unwrap();
+        let remove = Op::Remove(Key::Item {
+            id: ItemId::user("a"),
+        });
+        q.push_ops(S, vec![remove.clone()], now, || unreachable!())
+            .unwrap();
+        let dirty = pending_delta(&q);
+        assert_eq!(dirty.ops.len(), 1);
+        assert!(dirty.ops.capacity() <= MIN_COMPACT_OPS);
+        assert_eq!(deltas(&drain(&mut q, now)), vec![(S, 1, vec![remove])]);
+    }
+
+    #[test]
+    fn compaction_preserves_order_and_indexes_all_surviving_appends() {
+        let (mut q, now) = queue(Limits::default());
+        drain(&mut q, now);
+        let none = || unreachable!();
+        let mut ops = vec![
+            Op::Len { len: 1 },
+            append("a", 1, 0, "x"),
+            append("b", 1, 0, "y"),
+            upsert(text_row("c", 3, 1, "z")),
+            // Both gaps must remain visible unless a later op replaces the key.
+            append("a", 2, 5, "a"),
+            append("b", 2, 5, "b"),
+        ];
+        ops.extend((2..=500).map(|len| Op::Len { len }));
+        q.push_ops(S, ops, now, none).unwrap();
+        let remove = Op::Remove(Key::Item {
+            id: ItemId::user("b"),
+        });
+        q.push_ops(S, vec![append("a", 3, 6, "!"), remove.clone()], now, none)
+            .unwrap();
+        let expected = vec![
+            append("a", 1, 0, "x"),
+            upsert(text_row("c", 3, 1, "z")),
+            append("a", 3, 5, "a!"),
+            Op::Len { len: 500 },
+            remove,
+        ];
+        assert_eq!(
+            q.pending_bytes(),
+            ENVELOPE + expected.iter().map(op_len).sum::<usize>()
+        );
+        assert_eq!(q.merged(), 501);
+        q.push_global(ack()).unwrap();
+        let next = vec![Op::Len { len: 501 }];
+        q.push_ops(S, next.clone(), now, none).unwrap();
+        assert_eq!(
+            drain(&mut q, now),
+            vec![
+                ServerMsg::Delta {
+                    sub: S,
+                    seq: 1,
+                    ops: expected
+                },
+                ack(),
+                ServerMsg::Delta {
+                    sub: S,
+                    seq: 2,
+                    ops: next
+                },
+            ]
+        );
+        assert_eq!(q.pending_bytes(), 0);
     }
 
     #[test]
