@@ -889,7 +889,7 @@ pub fn memory_summary(summary: super::MemorySummary) -> Div {
         [
             ("Chasm app", summary.app),
             ("Background service (chasmd)", summary.daemon),
-            ("Managed jobs", summary.managed),
+            (super::MANAGED_MEMORY_LABEL, summary.managed),
         ]
         .map(|(label, value)| {
             row()

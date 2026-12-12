@@ -348,16 +348,18 @@ fn resources_item(
     cx: &mut Context<StatusBar>,
 ) -> impl IntoElement {
     use crate::icons::{Icon, icon};
+    use crate::resources::MANAGED_MEMORY_LABEL;
     let (glyph, color) = match () {
         _ if item.pressure => (Icon::Memory, style::fail()),
         _ if item.hot => (Icon::Gauge, style::hot()),
         _ => (Icon::Gauge, style::faint()),
     };
-    let label = if item.pressure {
-        format!("Memory is low · Managed jobs {}", item.managed)
+    let warning = if item.pressure {
+        "Memory is low · "
     } else {
-        format!("Managed jobs {}", item.managed)
+        ""
     };
+    let label = format!("{warning}{MANAGED_MEMORY_LABEL} {}", item.managed);
     div()
         .id("resources")
         .flex_none()

@@ -120,6 +120,8 @@ fn memory_text(footprint: Option<u64>) -> String {
     }
 }
 
+pub const MANAGED_MEMORY_LABEL: &str = "Agents & shells";
+
 #[derive(PartialEq, Eq)]
 pub struct MemorySummary {
     pub app: String,
