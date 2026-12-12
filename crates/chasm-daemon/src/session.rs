@@ -986,7 +986,13 @@ impl Actor {
                 eprintln!("chasmd: session {}: {e}", self.session);
             }
             self.commit();
-            self.observe();
+            if self.decoding() {
+                if let Some((observer, provider)) = self.observation() {
+                    observer.refresh_streaming(provider, Instant::now());
+                }
+            } else {
+                self.observe();
+            }
             let reported = self.publish_state();
             if let Some((done, result)) = self.caught_up.take() {
                 let reported = match reported {
@@ -1369,13 +1375,18 @@ impl Actor {
     /// loaded and its agent has named its session, and says whether
     /// anything did.
     fn observe(&mut self) -> bool {
-        let Some(projector) = &self.projector else {
-            return false;
-        };
-        match (&mut self.observer, &projector.live().provider_session) {
-            (Some(observer), Some(provider)) => observer.refresh(provider),
-            _ => false,
-        }
+        self.observation()
+            .is_some_and(|(observer, provider)| observer.refresh(provider))
+    }
+
+    fn observation(&mut self) -> Option<(&mut dyn Observer, &str)> {
+        let provider = self
+            .projector
+            .as_ref()?
+            .live()
+            .provider_session
+            .as_deref()?;
+        Some((self.observer.as_mut()?.as_mut(), provider))
     }
 
     /// Records the provider session the run reports as this session's,

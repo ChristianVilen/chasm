@@ -21,7 +21,10 @@
 //! requests of a client are refused.
 
 use std::collections::BTreeMap;
+use std::fs::{File, Metadata};
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chasm_codex::wire;
 use chasm_model::PromptContent;
@@ -581,7 +584,8 @@ impl HarnessDriver for Codex {
         profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Names {
-            env: profile.harness_env(),
+            index: crate::slash::disk::codex_home(&profile.harness_env())
+                .join("session_index.jsonl"),
             ..Names::default()
         }))
     }
@@ -748,37 +752,133 @@ fn file_in(dir: &Path, id: &str) -> Option<PathBuf> {
 /// wins.
 #[derive(Default)]
 struct Names {
-    /// Where the session's profile keeps Codex's files.
-    env: BTreeMap<String, String>,
+    index: PathBuf,
     provider: String,
-    /// How much of the index was read: up to its last whole line.
+    next_check: Option<Instant>,
+    stamp: Option<Metadata>,
+    /// Byte after the last complete line, possibly before the stamped EOF.
     read: u64,
+    /// Validate the row that supplied the name, or a complete row while
+    /// unnamed, to catch truncation and regrowth between checks.
+    checked_row: Option<(u64, Vec<u8>)>,
     title: Option<String>,
+    #[cfg(test)]
+    checks: usize,
+    #[cfg(test)]
+    opens: usize,
 }
 
-impl Observer for Names {
-    fn refresh(&mut self, provider: &str) -> bool {
+impl Names {
+    fn row_unchanged(&self, file: &File) -> bool {
+        let Some((offset, row)) = &self.checked_row else {
+            return true;
+        };
+        let mut current = vec![0; row.len()];
+        file.read_exact_at(&mut current, *offset).is_ok() && current == *row
+    }
+
+    fn read_index(&mut self) -> Option<String> {
+        #[cfg(test)]
+        {
+            self.checks += 1;
+        }
+        let Ok(current) = self.index.metadata() else {
+            self.stamp = None;
+            return None;
+        };
+        let identity = |m: &Metadata| (m.dev(), m.ino());
+        let stamp = |m: &Metadata| {
+            (
+                identity(m),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        if self
+            .stamp
+            .as_ref()
+            .is_some_and(|old| stamp(old) == stamp(&current))
+        {
+            return None;
+        }
+
+        // Rotation can race the path lookup. Only resume a growing file
+        // using the identity and length of the descriptor we actually read.
+        #[cfg(test)]
+        {
+            self.opens += 1;
+        }
+        let file = File::open(&self.index).ok()?;
+        let opened = file.metadata().ok()?;
+        let from = match &self.stamp {
+            Some(old)
+                if identity(old) == identity(&opened)
+                    && old.len() < opened.len()
+                    && self.row_unchanged(&file) =>
+            {
+                self.read
+            }
+            _ => 0,
+        };
+        let (read, bytes) = super::complete_lines(file, from, opened.len())?;
+        if from == 0 {
+            self.checked_row = None;
+        }
+        self.read = read;
+        self.stamp = Some(opened);
+        let mut offset = read;
+        for row in bytes.split_inclusive(|&byte| byte == b'\n').rev() {
+            offset -= row.len() as u64;
+            self.checked_row
+                .get_or_insert_with(|| (offset, row.to_vec()));
+            let text = String::from_utf8_lossy(row);
+            if text.contains(&self.provider)
+                && let Ok(value) = serde_json::from_str::<Value>(&text)
+                && value["id"] == self.provider
+            {
+                let name = value["thread_name"].as_str()?.trim();
+                if name.is_empty() {
+                    return None;
+                }
+                self.checked_row = Some((offset, row.to_vec()));
+                return Some(name.to_owned());
+            }
+        }
+        None
+    }
+
+    fn refresh_at(&mut self, provider: &str, now: Instant) -> bool {
         if !Codex.valid_native_id(provider) {
             return false;
         }
+        self.next_check = Some(now + Duration::from_millis(250));
         let mut changed = false;
         if self.provider != provider {
-            changed = self.title.is_some();
-            *self = Self {
-                env: std::mem::take(&mut self.env),
-                provider: provider.to_owned(),
-                ..Self::default()
-            };
+            changed = self.title.take().is_some();
+            self.provider = provider.to_owned();
+            self.stamp = None;
         }
-        let index = crate::slash::disk::codex_home(&self.env).join("session_index.jsonl");
-        if let Some((read, name)) = read_names(&index, self.read, provider) {
-            self.read = read;
-            if let Some(title) = name {
-                changed |= self.title.as_ref() != Some(&title);
-                self.title = Some(title);
-            }
+        if let Some(title) = self.read_index() {
+            changed |= self.title.as_ref() != Some(&title);
+            self.title = Some(title);
         }
         changed
+    }
+}
+
+impl Observer for Names {
+    fn refresh_streaming(&mut self, provider: &str, now: Instant) -> bool {
+        if self.provider == provider && self.next_check.is_some_and(|due| now < due) {
+            return false;
+        }
+        self.refresh_at(provider, now)
+    }
+
+    fn refresh(&mut self, provider: &str) -> bool {
+        self.refresh_at(provider, Instant::now())
     }
 
     fn apply(&self, live: &mut LiveState) {
@@ -786,28 +886,6 @@ impl Observer for Names {
             live.title.clone_from(&self.title);
         }
     }
-}
-
-/// Reads Codex's session index `file` on from byte `from`, or from its
-/// start if it is shorter: how far its whole lines go, and the last name
-/// they give thread `id`, if any does.
-fn read_names(file: &Path, from: u64, id: &str) -> Option<(u64, Option<String>)> {
-    let (read, bytes) = super::read_complete_lines(file, from)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let name = text
-        .lines()
-        .rev()
-        .filter(|l| l.contains(id))
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .find(|v| v["id"] == id)
-        .and_then(|v| {
-            v["thread_name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(str::to_owned)
-        });
-    Some((read, name))
 }
 
 /// `codex`: [`chasm_codex::launch::BIN_ENV`], else the first on `env`'s
@@ -1220,32 +1298,116 @@ mod tests {
         );
     }
 
+    fn line(id: &str, name: &str) -> String {
+        format!("{}\n", json!({"id": id, "thread_name": name}))
+    }
+
+    #[test]
+    fn unchanged_bursts_skip_index_opens_but_provider_changes_are_immediate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Names {
+            index: dir.path().join("session_index.jsonl"),
+            ..Names::default()
+        };
+        let other = "01a24def-bd19-7ba1-b239-cfdfe316bbf8";
+        let text = line(THREAD, "first") + &line(other, "second");
+        std::fs::write(&names.index, &text).unwrap();
+        let start = Instant::now();
+        assert!(names.refresh_streaming(THREAD, start));
+        for i in 1..=1000 {
+            assert!(!names.refresh_streaming(THREAD, start + Duration::from_millis(i)));
+        }
+        assert_eq!((names.checks, names.opens), (5, 1));
+        let now = start + Duration::from_secs(1);
+        assert!(names.refresh_streaming(other, now));
+        assert_eq!(names.title.as_deref(), Some("second"));
+        assert_eq!(names.opens, 2);
+
+        std::fs::write(&names.index, text + &line(other, "late")).unwrap();
+        assert!(!names.refresh_streaming(other, now + Duration::from_millis(1)));
+        assert_eq!(names.opens, 2);
+        // The actor's timer refreshes even without another output batch.
+        let timer = names.next_check.unwrap();
+        assert!(names.refresh_at(other, timer));
+        assert_eq!(names.title.as_deref(), Some("late"));
+        assert_eq!(names.opens, 3);
+        assert!(!names.refresh_streaming(other, timer));
+        assert_eq!(names.checks, 7);
+    }
+
     #[test]
     fn a_thread_is_named_by_its_last_index_line() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("session_index.jsonl");
-        let line = |id: &str, name: &str| {
-            format!(
-                "{}\n",
-                json!({"id": id, "thread_name": name, "updated_at": "2026-12-07T00:00:00Z"})
-            )
+        let mut names = Names {
+            index: dir.path().join("session_index.jsonl"),
+            ..Names::default()
         };
         let text = line(THREAD, "first") + &line("other", "x") + &line(THREAD, " Fix the build ");
-        std::fs::write(&file, &text[..text.len() - 1]).unwrap();
-        let (read, name) = read_names(&file, 0, THREAD).unwrap();
-        assert_eq!(name.as_deref(), Some("first"));
-        std::fs::write(&file, &text).unwrap();
-        let (read, name) = read_names(&file, read, THREAD).unwrap();
-        assert_eq!(name.as_deref(), Some("Fix the build"));
-        assert_eq!(read, text.len() as u64);
-        assert!(read_names(&file, read, THREAD).is_none());
+        std::fs::write(&names.index, &text[..text.len() - 1]).unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("first"));
+        assert!(!names.refresh(THREAD));
+        assert_eq!(names.opens, 1);
+        std::fs::write(&names.index, &text).unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("Fix the build"));
+        assert_eq!(names.read, text.len() as u64);
+        assert!(!names.refresh(THREAD));
 
         let shorter = line(THREAD, "after truncation") + &line("other", THREAD);
-        std::fs::write(&file, &shorter).unwrap();
-        assert_eq!(
-            read_names(&file, read, THREAD),
-            Some((shorter.len() as u64, Some("after truncation".into())))
-        );
+        assert!(shorter.len() < text.len());
+        std::fs::write(&names.index, &shorter).unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("after truncation"));
+    }
+
+    #[test]
+    fn a_rewritten_or_rotated_index_is_read_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Names {
+            index: dir.path().join("session_index.jsonl"),
+            ..Names::default()
+        };
+        std::fs::write(&names.index, line("other", "x")).unwrap();
+        assert!(!names.refresh(THREAD));
+        std::fs::write(&names.index, line(THREAD, "one")).unwrap();
+        assert!(names.refresh(THREAD));
+        std::fs::write(&names.index, line(THREAD, "two")).unwrap();
+        File::options()
+            .write(true)
+            .open(&names.index)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("two"));
+
+        for title in ["six", "longer"] {
+            let replacement = dir.path().join("replacement");
+            std::fs::write(&replacement, line(THREAD, title)).unwrap();
+            std::fs::rename(replacement, &names.index).unwrap();
+            assert!(names.refresh(THREAD));
+            assert_eq!(names.title.as_deref(), Some(title));
+        }
+
+        std::fs::write(
+            &names.index,
+            line(THREAD, "new") + &line("other", "padding"),
+        )
+        .unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("new"));
+
+        let padding = line("other", &"x".repeat(300));
+        std::fs::write(&names.index, line(THREAD, "one") + &padding).unwrap();
+        assert!(names.refresh(THREAD));
+        std::fs::write(
+            &names.index,
+            line(THREAD, "two") + &padding + &line("other", "more"),
+        )
+        .unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("two"));
     }
 
     #[test]

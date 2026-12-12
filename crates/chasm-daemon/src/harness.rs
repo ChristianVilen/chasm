@@ -38,11 +38,15 @@ use std::sync::Arc;
 /// Returns the next offset and the complete lines, starting at zero if the
 /// file is shorter than the previous offset.
 fn read_complete_lines(path: &Path, from: u64) -> Option<(u64, Vec<u8>)> {
-    let mut file = std::fs::File::open(path).ok()?;
+    let file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     if len == from {
         return None;
     }
+    complete_lines(file, from, len)
+}
+
+fn complete_lines(mut file: std::fs::File, from: u64, len: u64) -> Option<(u64, Vec<u8>)> {
     let from = if len < from { 0 } else { from };
     file.seek(SeekFrom::Start(from)).ok()?;
     let mut bytes = Vec::new();
@@ -338,6 +342,11 @@ pub(crate) trait Observer: Send {
     /// whether what [`Observer::apply`] adds changed. Cheap when nothing
     /// did, as it runs whenever the actor publishes.
     fn refresh(&mut self, provider: &str) -> bool;
+
+    /// During decoding, a batch can defer work until the next timer refresh.
+    fn refresh_streaming(&mut self, provider: &str, _now: std::time::Instant) -> bool {
+        self.refresh(provider)
+    }
 
     /// Adds what it read to `live`.
     fn apply(&self, live: &mut LiveState);
