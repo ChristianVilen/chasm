@@ -198,6 +198,17 @@ recent agent or shell, else its main worktree; it never starts one.
 `last-project` (`⌃F ⌃L`) goes straight back to the project visited before
 this one.
 
+When a lead in a linked worktree starts workers in separate worktrees of
+the same project, the sidebar lists their branches under the lead. Select
+a worker to switch to its worktree. Grouping stops after one level. The
+lead must be the only agent on its card and occupy the last row. Agents
+started from the main checkout and workers sharing a card with another
+session or shell keep their usual places.
+
+Click the arrow beside the lead session to fold its workers. If a worker
+needs you, click the count to go straight to it. ⌥⌘J, ⌥⌘K and
+⌥⌘1–9 follow the visible rows, skipping folded workers.
+
 After the prefix, `⌃X` runs `remove-worktree`, `⌃M` runs
 `merge-and-remove-worktree`, `⌃W` runs `clean-up-worktrees` and `⌃E` runs
 `maximise-changes`.

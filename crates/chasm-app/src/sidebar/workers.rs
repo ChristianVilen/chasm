@@ -247,10 +247,15 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         None => stats::view_in(card.group, &card.worktree, ROW_CHROME, cx)
             .map(IntoElement::into_any_element),
     };
-    // Its diff, else its time, as a compact row has room for one.
-    let time = (row.filter(|_| diff.is_none()))
-        .and_then(|r| clock::slot(r, cx.now_ms))
-        .map(|slot| time_slot(SharedString::from(format!("time-{}", a.id)), slot));
+    // The branch takes the title's place, so spell out an open question.
+    let time = row.filter(|_| diff.is_none()).and_then(|r| {
+        let id = SharedString::from(format!("time-{}", a.id));
+        if glyph == Icon::StatusAsk && needs {
+            Some(time_label("Waiting".into(), color).id(id))
+        } else {
+            clock::slot(r, cx.now_ms).map(|slot| time_slot(id, slot))
+        }
+    });
     let selection = l.selection();
     let on_event = cx.on_event.clone();
     let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
