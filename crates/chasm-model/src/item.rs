@@ -405,6 +405,10 @@ impl Notice {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Notice {
+    /// The last attempt of a provider retry run.
+    ProviderRetry {
+        retry: crate::ProviderRetry,
+    },
     /// The agent is compacting its context. The item streams until the
     /// compaction ends, when it becomes [`Notice::Compacted`] or
     /// [`Notice::CompactFailed`]; one its turn or run cut short is

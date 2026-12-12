@@ -8,6 +8,34 @@ use crate::item::{Item, ItemKind, Todo, TodoStatus, ToolResult};
 use crate::live::{RateLimitInfo, TaskState, UsageSnapshot};
 use crate::spool::SpoolPos;
 
+/// What the provider reported about its next attempt.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderRetry {
+    pub attempt: Option<u64>,
+    pub max_attempts: Option<u64>,
+    pub delay_ms: Option<u64>,
+    pub reason: Option<String>,
+}
+
+impl ProviderRetry {
+    /// Providers can add fractional milliseconds of jitter to a backoff.
+    pub fn new(
+        attempt: Option<u64>,
+        max_attempts: Option<u64>,
+        delay_ms: Option<f64>,
+        reason: Option<String>,
+    ) -> Self {
+        Self {
+            attempt: attempt.filter(|&n| n > 0),
+            max_attempts: max_attempts.filter(|&n| n > 0),
+            delay_ms: delay_ms
+                .filter(|&ms| ms >= 0.0 && ms.is_finite())
+                .map(|ms| ms.ceil() as u64),
+            reason: reason.filter(|s| !s.trim().is_empty()),
+        }
+    }
+}
+
 /// One fact about a session, in evidence order. The caller supplies each
 /// event's evidence position and time alongside it; the reducer keys items
 /// it creates itself, such as notices, by that position.
@@ -151,6 +179,10 @@ pub enum CanonicalEvent {
     },
     RateLimit {
         limit: RateLimitInfo,
+    },
+    /// A provider backoff, or an explicit end to the wait.
+    ProviderRetry {
+        retry: Option<ProviderRetry>,
     },
     /// The agent began compacting its context: on a compact command, or by
     /// itself once the context filled. `Compacted` or `CompactFailed`

@@ -197,6 +197,19 @@ fn each_scenario_shows_what_it_is_for() {
     assert!(matches!(p.live.run, chasm_model::RunState::Ended { .. }));
 
     let p = play("model-error");
+    assert_eq!(p.notices(), ["429 rate limited: try again in 20s"]);
+    assert_eq!(
+        p.items
+            .iter()
+            .filter(|i| matches!(
+                i.body,
+                ItemBody::Notice {
+                    notice: Notice::ProviderRetry { .. }
+                }
+            ))
+            .count(),
+        1
+    );
     assert_eq!(p.turn_ends(), [error("429 rate limited: try again in 20s")]);
     assert_eq!(
         p.live.last_turn_error.as_deref(),

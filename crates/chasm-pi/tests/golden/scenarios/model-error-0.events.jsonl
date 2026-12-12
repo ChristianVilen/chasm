@@ -9,5 +9,7 @@
 {"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":667,"body":{"UserMessage":{"text":"Say hello."}},"id":"user:1-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:1431","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":272000,"cost_usd":0.001,"input_tokens":0,"output_tokens":5}}}}
 {"at":"out:1431","event":{"Context":{"tokens":5,"window":272000}}}
+{"at":"out:1800","event":{"ProviderRetry":{"retry":{"attempt":1,"delay_ms":10,"max_attempts":1,"reason":"429 rate limited"}}}}
+{"at":"out:1903","event":{"ProviderRetry":{"retry":null}}}
 {"at":"out:2007","event":{"TurnEnded":{"outcome":{"Error":{"message":"429 rate limited: try again in 20s"}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

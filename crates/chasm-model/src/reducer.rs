@@ -278,12 +278,18 @@ impl State {
         let Some(run) = self.running_run().filter(|run| *run == ev.pos.run) else {
             return out;
         };
+        if self.live.provider_retry.is_some() && self.resumes_after_retry(&event) {
+            self.settle_retry(&mut out);
+        }
         match event {
             CanonicalEvent::RunStarted { .. } | CanonicalEvent::Raw { .. } => {
                 unreachable!("handled above")
             }
             CanonicalEvent::TurnStarted { turn, cause } => {
                 if turn.run == run && self.live.last_turn.is_none_or(|last| turn > last) {
+                    if !matches!(cause, crate::TurnCause::Steer { .. }) {
+                        self.settle_retry(&mut out);
+                    }
                     let replaced = std::mem::replace(&mut self.live.turn, TurnState::Idle {});
                     if matches!(cause, crate::TurnCause::Steer { .. })
                         && matches!(replaced, TurnState::Running { .. })
@@ -338,6 +344,9 @@ impl State {
                 let Some(body) = empty_body(kind) else {
                     return out;
                 };
+                if scope == (ScopeId::Main {}) {
+                    self.settle_retry(&mut out);
+                }
                 let item = Item {
                     id,
                     scope,
@@ -532,6 +541,24 @@ impl State {
                 }
             }
             CanonicalEvent::RateLimit { limit } => self.rate_limit(ev, run, limit),
+            CanonicalEvent::ProviderRetry { retry } => {
+                if self.current_turn().is_some() {
+                    let previous = self
+                        .live
+                        .provider_retry
+                        .as_ref()
+                        .and_then(|w| w.retry.attempt);
+                    let next = retry.as_ref().and_then(|r| r.attempt);
+                    if !matches!((previous, next), (Some(a), Some(b)) if b > a) {
+                        self.settle_retry(&mut out);
+                    }
+                    self.live.provider_retry = retry.map(|retry| crate::RetryWait {
+                        retry,
+                        at_ms: ev.at_ms,
+                        pos: ev.pos.clone(),
+                    });
+                }
+            }
             CanonicalEvent::Compacted {
                 pre_tokens,
                 post_tokens,
@@ -649,6 +676,38 @@ impl State {
             }
         }
         out
+    }
+
+    // Account telemetry and background tasks can continue during backoff.
+    fn resumes_after_retry(&self, event: &CanonicalEvent) -> bool {
+        use CanonicalEvent::*;
+        match event {
+            ItemDelta { id, .. } | ItemResult { id, .. } | ToolProgress { id, .. } => {
+                self.open.iter().any(|o| {
+                    o.item.id == *id
+                        && o.item.scope == ScopeId::Main {}
+                        && !task_runs(&self.live, &o.item)
+                })
+            }
+            RequestOpened { .. }
+            | Todos { .. }
+            | Compacting {}
+            | Compacted { .. }
+            | CompactFailed { .. }
+            | ContextReset { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn settle_retry(&mut self, out: &mut Vec<ItemChange>) {
+        if let Some(crate::RetryWait { retry, at_ms, pos }) = self.live.provider_retry.take() {
+            self.notice(
+                &Evidence { pos, at_ms },
+                Notice::ProviderRetry { retry },
+                self.current_turn(),
+                out,
+            );
+        }
     }
 
     fn running_run(&self) -> Option<RunSeq> {
@@ -794,6 +853,9 @@ impl State {
         };
         if turn > current || turn.run != current.run {
             return;
+        }
+        if turn == current && self.replaced.is_empty() {
+            self.settle_retry(out);
         }
         self.live.pending_steers.retain(|p| p.turn != turn);
         // A turn ending while an older one it superseded still runs is a
@@ -956,6 +1018,18 @@ impl State {
             item.status = ItemStatus::Complete;
         }
         self.link_task(&mut item);
+        // A revised tool or subagent card can arrive during a backoff.
+        if self.live.provider_retry.is_some()
+            && item.scope == (ScopeId::Main {})
+            && explicit_turn.is_none_or(|t| Some(t) == self.current_turn())
+            && !matches!(item.body, ItemBody::UserMessage { .. })
+            && !self
+                .open
+                .iter()
+                .any(|o| o.item.id == item.id && !o.is_streaming())
+        {
+            self.settle_retry(out);
+        }
         match self.open.iter().position(|o| o.item.id == item.id) {
             Some(ix) => {
                 let open = &mut self.open[ix];
@@ -1188,6 +1262,7 @@ impl State {
     /// marked interrupted, and open requests expire. Subagents end at
     /// `at_ms`, the run's end, if known.
     fn close_run(&mut self, at_ms: Option<i64>, out: &mut Vec<ItemChange>) {
+        self.settle_retry(out);
         for mut open in std::mem::take(&mut self.open) {
             if open.is_streaming() {
                 open.item.status = ItemStatus::Interrupted;

@@ -436,7 +436,12 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         } => true,
         // These reports can also arrive on startup, while idle, or in
         // response to a setting change.
-        ContextReset { .. } | AgentError { .. } | Noted { .. } | Goal { .. } | Usage { .. } => {
+        ProviderRetry { .. }
+        | ContextReset { .. }
+        | AgentError { .. }
+        | Noted { .. }
+        | Goal { .. }
+        | Usage { .. } => {
             matches!(turn, TurnState::Running { .. })
         }
         // Context snapshots may describe earlier turns. Quota, settings
@@ -467,6 +472,14 @@ mod tests {
 
     use super::*;
     use crate::harness::claude::Claude;
+
+    #[test]
+    fn retry_reports_while_idle_are_not_activity() {
+        assert!(!is_activity(
+            &CanonicalEvent::ProviderRetry { retry: None },
+            &TurnState::Idle {}
+        ));
+    }
 
     #[test]
     fn a_quiet_run_does_not_count_as_activity() {

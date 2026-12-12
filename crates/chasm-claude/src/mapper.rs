@@ -540,17 +540,32 @@ impl Mapper {
                     note(format!("{name} didn't install"), true, error, out);
                 }
             }
+            "api_retry" => {
+                if frame["parent_tool_use_id"].is_null() {
+                    out.push(CanonicalEvent::ProviderRetry {
+                        retry: Some(chasm_model::ProviderRetry::new(
+                            frame["attempt"].as_u64(),
+                            frame["max_retries"].as_u64(),
+                            frame["retry_delay_ms"].as_f64(),
+                            text(&frame["error"])
+                                .filter(|s| s != "unknown")
+                                .or_else(|| text(&frame["error"]["message"]))
+                                .or_else(|| {
+                                    frame["error_status"].as_u64().map(|s| format!("HTTP {s}"))
+                                }),
+                        )),
+                    });
+                }
+            }
             // Progress and the background task list repeat what the task
-            // frames say; a denied tool call's result tells of it; a retry
-            // shows as the turn running on; the rest is transient state or
-            // for other hosts.
+            // frames say; a denied tool call's result tells of it. The rest
+            // is transient state or for other hosts.
             "task_progress"
             | "background_tasks_changed"
             | "thinking_tokens"
             | "session_state_changed"
             | "hook_started"
             | "hook_progress"
-            | "api_retry"
             | "permission_denied"
             | "permission_check_status"
             | "post_turn_summary"

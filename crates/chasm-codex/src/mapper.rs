@@ -67,6 +67,8 @@ pub struct CodexMapper {
     /// What the running turn failed with, if Codex said so before it
     /// completed.
     failure: Option<String>,
+    /// Codex announced a retry during this native turn.
+    saw_retry: bool,
     /// A manual request or automatic compaction item awaits completion.
     compacting: bool,
     /// Assistant messages, reasoning and plans being streamed, in the order
@@ -276,6 +278,7 @@ impl CodexMapper {
             turn_base: Totals::default(),
             window: None,
             failure: None,
+            saw_retry: false,
             compacting: false,
             texts: Vec::new(),
             done_texts: HashSet::new(),
@@ -745,7 +748,15 @@ impl CodexMapper {
             "error" => {
                 // Codex retries some failures itself; the turn's end says
                 // how one it gave up on ended it.
-                if params["willRetry"] != true {
+                if params["willRetry"] == true {
+                    self.saw_retry = true;
+                    out.push(CanonicalEvent::ProviderRetry {
+                        retry: Some(provider_retry(&params["error"])),
+                    });
+                } else {
+                    if std::mem::take(&mut self.saw_retry) {
+                        out.push(CanonicalEvent::ProviderRetry { retry: None });
+                    }
                     self.failure = params["error"]["message"].as_str().map(str::to_owned);
                 }
             }
@@ -1574,6 +1585,7 @@ impl CodexMapper {
             self.native_turn = None;
             self.turn_base = self.totals;
             self.failure = None;
+            self.saw_retry = false;
         }
         turn
     }
@@ -2113,6 +2125,52 @@ impl CodexMapper {
             task: task_state(&agent.card, status),
         });
     }
+}
+
+/// Codex includes progress in messages such as "Reconnecting... 2/5".
+/// When waiting for the network it can omit the count altogether.
+fn provider_retry(error: &Value) -> chasm_model::ProviderRetry {
+    let message = error["message"].as_str().unwrap_or_default().trim();
+    let progress = message.match_indices('/').find_map(|(slash, _)| {
+        let digits = |c: char| !c.is_ascii_digit();
+        let left = message[..slash].trim_end();
+        let right = message[slash + 1..].trim_start();
+        let a = left.rsplit(digits).next()?;
+        let b = right.split(digits).next()?;
+        let prefix = left.strip_suffix(a)?.trim_end();
+        let suffix = right.strip_prefix(b)?;
+        if suffix.starts_with(|c: char| c == '/' || c.is_alphanumeric()) {
+            return None;
+        }
+        let suffix = suffix.trim_start();
+        let (a, b) = (a.parse::<u64>().ok()?, b.parse::<u64>().ok()?);
+        // A date, quota or fraction in a diagnostic isn't a retry count.
+        let wrapped = prefix.ends_with('(') && suffix.starts_with(')');
+        let prefix = prefix.trim_end_matches([' ', '(', '.', '…', ':']);
+        let (before, word) = prefix.rsplit_once(' ').unwrap_or(("", prefix));
+        let reason = match word.to_ascii_lowercase().as_str() {
+            "reconnecting" | "retrying" | "attempt" | "" => before.trim_end_matches(':'),
+            _ if wrapped => prefix,
+            _ => return None,
+        };
+        let suffix = suffix.trim_start_matches([' ', ')', ':', '-']);
+        let reason = match (reason, suffix) {
+            ("", s) | (s, "") => s.to_owned(),
+            _ => format!("{reason}: {suffix}"),
+        };
+        (a > 0 && b >= a).then_some((a, b, reason))
+    });
+    let (attempt, max, fallback) = match progress {
+        Some((a, b, reason)) => (Some(a), Some(b), reason),
+        None => (None, None, message.to_owned()),
+    };
+    let reason = error["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(fallback);
+    chasm_model::ProviderRetry::new(attempt, max, None, Some(reason))
 }
 
 /// The model and effort a Codex item gives a subagent.
@@ -2768,6 +2826,90 @@ mod tests {
             [TurnOutcome::Error {
                 message: "thread not found".into()
             }]
+        );
+    }
+
+    #[test]
+    fn retry_progress_is_distinct_from_ratios_in_diagnostics() {
+        let cases = [
+            "Rate limit 10/100 requests on 2026/12/05",
+            "01/05/2026 connection reset",
+            "timeout 1/2s",
+            "HTTP/2 stream error (2/5)",
+            "POST https://api.openai.com/v1/responses failed: Reconnecting... 2/5",
+            "Attempt 2/5: overloaded",
+            "Connection dropped (2/5): EOF",
+            "reconnecting... 2/5",
+        ];
+        let got = cases.map(|message| {
+            let r = provider_retry(&json!({"message":message}));
+            (r.attempt, r.max_attempts, r.reason)
+        });
+        assert_eq!(
+            got,
+            [
+                (None, None, Some(cases[0].into())),
+                (None, None, Some(cases[1].into())),
+                (None, None, Some(cases[2].into())),
+                (Some(2), Some(5), Some("HTTP/2 stream error".into())),
+                (
+                    Some(2),
+                    Some(5),
+                    Some("POST https://api.openai.com/v1/responses failed".into())
+                ),
+                (Some(2), Some(5), Some("overloaded".into())),
+                (Some(2), Some(5), Some("Connection dropped: EOF".into())),
+                (Some(2), Some(5), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn non_retry_error_is_not_a_retry() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"method":"error","params":{"willRetry":false,"error":{"message":"failed"}}}),
+            ),
+        ]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::ProviderRetry { .. }))
+        );
+    }
+
+    #[test]
+    fn retries_use_the_progress_in_codex_messages_and_the_detail_when_available() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"method":"error", "params":{"willRetry":true, "error":{
+                "message":"Reconnecting... 2/5", "additionalDetails":"Disconnected"}}}),
+            ),
+            (
+                false,
+                json!({"method":"error", "params":{"willRetry":true, "error":{
+                "message":"waiting for network"}}}),
+            ),
+        ]);
+        let retries: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CanonicalEvent::ProviderRetry { retry: Some(r) } => {
+                    Some((r.attempt, r.max_attempts, r.delay_ms, r.reason.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            retries,
+            [
+                (Some(2), Some(5), None, Some("Disconnected")),
+                (None, None, None, Some("waiting for network")),
+            ]
         );
     }
 

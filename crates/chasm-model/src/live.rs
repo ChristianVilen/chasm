@@ -6,6 +6,15 @@ use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
 use crate::item::TodoStatus;
 
+/// The latest attempt of a retry run. Its evidence keys the notice once
+/// the wait ends, even when the reducer resumes from a checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RetryWait {
+    pub retry: crate::ProviderRetry,
+    pub at_ms: i64,
+    pub pos: crate::SpoolPos,
+}
+
 /// A steer awaiting its harness's user message echo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingSteer {
@@ -107,6 +116,8 @@ pub struct LiveState {
     /// passed is for the reader to judge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_rejection: Option<RateLimitEpisode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_retry: Option<RetryWait>,
     /// The agent's latest model call as its own transcript records it, for
     /// a harness whose live protocol doesn't report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

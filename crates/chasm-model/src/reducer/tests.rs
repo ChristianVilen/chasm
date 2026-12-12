@@ -562,6 +562,156 @@ fn compaction_adds_a_notice_and_keeps_earlier_items() {
 }
 
 #[test]
+fn retry_survives_a_refused_steer() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    f.ev(retry(Some(1)));
+    f.ev(turn_started(1, 2, TurnCause::Steer { action: None }));
+    f.ev(turn_ended(
+        1,
+        2,
+        TurnOutcome::Error {
+            message: "refused".into(),
+        },
+    ));
+    assert!(f.live().provider_retry.is_some());
+    f.ev(retry(Some(2)));
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    assert!(matches!(
+        notices(&f.view).as_slice(),
+        [Notice::Error { .. }, Notice::ProviderRetry { .. }]
+    ));
+}
+
+#[test]
+fn retry_survives_late_card_updates_and_duplicate_messages() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let card = ItemId::tool(RunSeq(1), "agent");
+    let named = |name: &str| {
+        completed(
+            &card,
+            main(),
+            None,
+            ItemBody::Subagent {
+                task: None,
+                description: name.into(),
+                prompt: "p".into(),
+                result: None,
+                ended_ms: None,
+                agent: Default::default(),
+            },
+        )
+    };
+    f.ev(named("agent"));
+    let id = ItemId::message_block(RunSeq(1), "done", 0);
+    f.ev(completed(&id, main(), None, text("done")));
+    let mut cleared = Vec::new();
+    for event in [
+        named("nickname"),
+        started(&id, ItemKind::AssistantText {}, main(), None),
+        completed(&id, main(), None, text("done")),
+    ] {
+        f.ev(retry(Some(1)));
+        f.ev(event.clone());
+        if f.live().provider_retry.is_none() {
+            cleared.push(event);
+        }
+    }
+    assert!(cleared.is_empty(), "{cleared:?}");
+}
+
+#[test]
+fn retry_runs_survive_checkpoints_and_settle_once_on_resumed_output() {
+    let msg = ItemId::message_block(RunSeq(1), "reply", 0);
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    for attempt in [Some(1), Some(2), Some(2), Some(1), None, None, Some(3)] {
+        f.ev(retry(attempt));
+        let wait = f.live().provider_retry.as_ref().unwrap();
+        assert_eq!(wait.retry.attempt, attempt);
+        assert_eq!(wait.at_ms, f.at_ms_of_last());
+        assert!(f.state.at_watermark());
+        f.state = serde_json::from_slice(&serde_json::to_vec(&f.state).unwrap()).unwrap();
+    }
+    assert_eq!(notices(&f.view).len(), 5);
+    f.ev(started(
+        &msg,
+        ItemKind::AssistantText {},
+        ScopeId::Main {},
+        None,
+    ));
+    assert!(f.live().provider_retry.is_none());
+    f.ev(retry(Some(1)));
+    f.ev(text_delta(&msg, "back"));
+    assert!(f.live().provider_retry.is_none());
+    f.ev(CanonicalEvent::ProviderRetry { retry: None });
+    f.ev(turn_ended(1, 1, TurnOutcome::Completed {}));
+    let attempts: Vec<_> = notices(&f.view)
+        .into_iter()
+        .map(|n| match n {
+            Notice::ProviderRetry { retry } => retry.attempt,
+            _ => panic!("unexpected notice {n:?}"),
+        })
+        .collect();
+    assert_eq!(
+        attempts,
+        [Some(2), Some(2), Some(1), None, None, Some(3), Some(1)]
+    );
+}
+
+fn retry(attempt: Option<u64>) -> CanonicalEvent {
+    CanonicalEvent::ProviderRetry {
+        retry: Some(crate::ProviderRetry {
+            attempt,
+            ..Default::default()
+        }),
+    }
+}
+
+#[test]
+fn retry_wait_ends_on_explicit_end_interruption_failure_or_exit() {
+    for end in [
+        CanonicalEvent::ProviderRetry { retry: None },
+        turn_ended(1, 1, TurnOutcome::Interrupted {}),
+        turn_ended(
+            1,
+            1,
+            TurnOutcome::Error {
+                message: "failed".into(),
+            },
+        ),
+        turn_ended(1, 1, TurnOutcome::Completed {}),
+        run_ended(),
+    ] {
+        let mut f = Fold::new();
+        f.ev(run_started(1));
+        f.ev(turn_started(1, 1, prompt()));
+        f.ev(retry(Some(1)));
+        f.ev(CanonicalEvent::RateLimit {
+            limit: RateLimitInfo {
+                status: "rejected".into(),
+                resets_at_ms: Some(50_000),
+                windows: vec![],
+            },
+        });
+        assert!(f.live().provider_retry.is_some());
+        f.ev(end);
+        assert!(f.live().provider_retry.is_none());
+        assert!(matches!(
+            notices(&f.view).first(),
+            Some(Notice::ProviderRetry { .. })
+        ));
+        if matches!(f.live().run, RunState::Running { .. }) {
+            assert!(f.live().rate_limit_rejection.is_some());
+        }
+    }
+}
+
+#[test]
 fn a_compaction_is_one_notice_from_its_start_to_its_end() {
     let mut f = Fold::new();
     f.ev(run_started(1));

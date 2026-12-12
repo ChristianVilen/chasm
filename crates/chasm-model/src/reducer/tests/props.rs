@@ -32,6 +32,7 @@ enum Op {
     Todos(u8, u8),
     Context(u8),
     RateLimit(u8),
+    Retry(u8),
     Compacting,
     Compacted,
     CompactFailed,
@@ -60,6 +61,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => (b(), b()).prop_map(|(a, c)| Op::Todos(a, c)),
         1 => b().prop_map(Op::Context),
         2 => b().prop_map(Op::RateLimit),
+        2 => b().prop_map(Op::Retry),
         1 => Just(Op::Compacting),
         1 => Just(Op::Compacted),
         1 => Just(Op::CompactFailed),
@@ -449,6 +451,7 @@ impl Interp {
                     },
                 });
             }
+            Op::Retry(n) => self.push(retry(Some(u64::from(n) + 1))),
             Op::Compacting => self.push(CanonicalEvent::Compacting {}),
             Op::Compacted => self.push(CanonicalEvent::Compacted {
                 pre_tokens: Some(10),
@@ -560,6 +563,8 @@ fn assert_invariants(state: &State, committed: &Rows) {
     }
     if let TurnState::Running { .. } = live.turn {
         assert_eq!(live.last_turn_end, None);
+    } else {
+        assert!(live.provider_retry.is_none());
     }
     assert!(state.open.windows(2).all(|w| w[0].seq < w[1].seq));
     // A request never goes from resolved back to open.

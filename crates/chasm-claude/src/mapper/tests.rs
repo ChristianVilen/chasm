@@ -1596,6 +1596,52 @@ fn git_and_pull_request_events_are_notes() {
 }
 
 #[test]
+fn retry_rounds_jitter_and_prefers_http_status_to_unknown() {
+    let events = decode(&[
+        init("claude-sonnet-4-5"),
+        prompt("u1", "go"),
+        json!({"type":"system","subtype":"api_retry","attempt":0,"max_retries":0,"error":"unknown","error_status":529,"retry_delay_ms":8000.0}),
+    ]);
+    assert!(
+        events.contains(&CanonicalEvent::ProviderRetry {
+            retry: Some(chasm_model::ProviderRetry {
+                delay_ms: Some(8000),
+                reason: Some("HTTP 529".into()),
+                ..Default::default()
+            })
+        }),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn api_retry_reports_the_wait_and_falls_back_to_http_status() {
+    let events = decode(&[
+        init("claude-sonnet-4-5"),
+        prompt("u1", "go"),
+        json!({"type":"system", "subtype":"api_retry", "attempt":2, "max_retries":5,
+            "retry_delay_ms":8000, "error_status":529, "error":"overloaded"}),
+        json!({"type":"system", "subtype":"api_retry", "error_status":429}),
+    ]);
+    let retries: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::ProviderRetry { retry: Some(r) } => {
+                Some((r.attempt, r.max_attempts, r.delay_ms, r.reason.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retries,
+        [
+            (Some(2), Some(5), Some(8000), Some("overloaded")),
+            (None, None, None, Some("HTTP 429")),
+        ]
+    );
+}
+
+#[test]
 fn a_notification_shows_once_a_turn_with_what_the_stop_hook_wrote() {
     let notify = json!({"type": "system", "subtype": "notification", "key": "stop-hook-error",
         "text": "Stop hook error occurred · ctrl+o to see", "priority": "immediate",

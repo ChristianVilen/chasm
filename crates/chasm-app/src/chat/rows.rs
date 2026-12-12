@@ -5247,6 +5247,10 @@ pub(crate) fn context_text(notice: &Notice, status: ItemStatus) -> (String, Rgba
 /// What a notice's divider says, and in what color.
 fn notice_text(notice: &Notice) -> (String, Rgba) {
     match notice {
+        Notice::ProviderRetry { retry } => (
+            super::dock::retry_text(retry, "Retried", None),
+            style::wait(),
+        ),
         Notice::Compacted {
             pre_tokens,
             post_tokens,
