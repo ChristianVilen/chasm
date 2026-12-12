@@ -272,6 +272,13 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(
+            &chat,
+            move |this, _, form: &chat::launch::WorktreeFormChanged, _| {
+                this.remember_worktree_form(session, form.0);
+            },
+        )
+        .detach();
         cx.subscribe(&chat, |this, _, chosen: &chat::WorktreeChosen, cx| {
             this.place_agent(chosen.0.clone(), cx);
         })

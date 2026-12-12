@@ -315,6 +315,8 @@ pub struct Shell {
     worktree_retry: Option<Box<Action>>,
     /// Created sessions waiting for their blank Git composer to be active.
     pending_worktree_forms: HashSet<SessionId>,
+    /// Forms dismissed before a creation result identifies its session.
+    dismissed_worktree_forms: HashMap<ActionId, HashSet<SessionId>>,
     /// A `ForkSession` waiting for its session, to show it, and the chat
     /// whose reply it forks from.
     forking: Option<(ActionId, WeakEntity<ChatView>)>,
@@ -665,6 +667,7 @@ impl Shell {
             new_agent: None,
             worktree_retry: None,
             pending_worktree_forms: HashSet::new(),
+            dismissed_worktree_forms: HashMap::new(),
             forking: None,
             handing_over: None,
             closed_side_chats: Default::default(),
@@ -2101,6 +2104,26 @@ impl Shell {
         crate::harness::default_for(&self.model, project)
     }
 
+    fn remember_worktree_form(&mut self, session: SessionId, open: bool) {
+        if open {
+            for dismissed in self.dismissed_worktree_forms.values_mut() {
+                dismissed.remove(&session);
+            }
+            return;
+        }
+        self.pending_worktree_forms.remove(&session);
+        let loose = match self.new_agent {
+            Some((id, _, AgentIntent::NewWorktree)) => Some(id),
+            _ => None,
+        };
+        for id in self.ops.worktree_form_requests().chain(loose) {
+            self.dismissed_worktree_forms
+                .entry(id)
+                .or_default()
+                .insert(session);
+        }
+    }
+
     fn open_pending_worktree_form(&mut self, cx: &mut Context<Self>) {
         if self.pending_worktree_forms.is_empty() || self.panes_covered() {
             return;
@@ -2402,6 +2425,12 @@ impl Shell {
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        // A loose start takes its result in agent_started.
+        let dismissed = if matches!(self.new_agent, Some((id, ..)) if id == acked.id) {
+            None
+        } else {
+            self.dismissed_worktree_forms.remove(&acked.id)
+        };
         let before_loose = self.loose_after.contains(&acked.id);
         let picking = |this: &Self| {
             let tab = this.tab.as_ref()?;
@@ -2430,7 +2459,9 @@ impl Shell {
             match outcome {
                 Outcome::Done => {}
                 Outcome::OpenWorktreeForm(session) => {
-                    self.pending_worktree_forms.insert(session);
+                    if dismissed.is_none_or(|sessions| !sessions.contains(&session)) {
+                        self.pending_worktree_forms.insert(session);
+                    }
                 }
                 // A selection or a divider of something gone since, or
                 // moved on, isn't news.
@@ -2617,12 +2648,15 @@ impl Shell {
         let Some((_, action, intent)) = self.new_agent.take_if(|(sent, ..)| *sent == id) else {
             return;
         };
+        let dismissed = self.dismissed_worktree_forms.remove(&id);
         match &result {
             ActResult::Done {
                 created: Some(Created::Session { session }),
                 ..
             } => {
-                if intent == AgentIntent::NewWorktree {
+                if intent == AgentIntent::NewWorktree
+                    && dismissed.is_none_or(|sessions| !sessions.contains(session))
+                {
                     self.pending_worktree_forms.insert(*session);
                 }
                 self.show(Selection::Agent(*session), cx);

@@ -95,12 +95,15 @@ pub struct WorktreeChosen(pub WorktreeRef);
 
 impl EventEmitter<WorktreeChosen> for ChatView {}
 
+/// The shell uses the latest choice even after this chat leaves the screen.
+pub struct WorktreeFormChanged(pub bool);
+
+impl EventEmitter<WorktreeFormChanged> for ChatView {}
+
 /// What the chat keeps of where its blank session starts.
 #[derive(Default)]
 pub(super) struct Launch {
     new: Option<NewWorktree>,
-    /// A delayed creation result must respect a form already opened or dismissed.
-    opened: bool,
 }
 
 /// A one-shot answer from chasmd.
@@ -311,7 +314,7 @@ impl ChatView {
         let Some(facts) = &self.facts else {
             return false;
         };
-        self.launch.opened
+        self.starts_worktree()
             || !facts.blank
             || facts.project.is_none()
             || matches!(facts.place, Some(Place::Home | Place::Folder))
@@ -331,7 +334,7 @@ impl ChatView {
         match &self.launch.new {
             // It is on its way.
             Some(new) if new.op.is_some() => {}
-            Some(_) => self.launch.new = None,
+            Some(_) => self.dismiss_worktree_form(cx),
             None => {
                 let field = |style: fn() -> EditorStyle, cx: &mut Context<Self>| {
                     cx.new(|cx| chasm_ui::theme::editor("", move |_| style(), cx))
@@ -367,7 +370,6 @@ impl ChatView {
                     }
                 })
                 .detach();
-                self.launch.opened = true;
                 self.launch.new = Some(NewWorktree {
                     branch,
                     base,
@@ -382,6 +384,7 @@ impl ChatView {
                     branches: Remote::default(),
                     pulls: Remote::default(),
                 });
+                cx.emit(WorktreeFormChanged(true));
                 self.ask_branches(cx);
             }
         }
@@ -402,6 +405,11 @@ impl ChatView {
     /// Whether the composer's send starts a new worktree.
     pub(crate) fn starts_worktree(&self) -> bool {
         self.launch.new.is_some()
+    }
+
+    fn dismiss_worktree_form(&mut self, cx: &mut Context<Self>) {
+        self.launch.new = None;
+        cx.emit(WorktreeFormChanged(false));
     }
 
     /// Whether the send's create is on its way: the draft, the agent and
@@ -634,7 +642,7 @@ impl ChatView {
         };
         match pick {
             Pick::Worktree(at) => {
-                self.launch.new = None;
+                self.dismiss_worktree_form(cx);
                 cx.emit(WorktreeChosen(at));
                 self.focus_composer(window, cx);
             }
@@ -1306,7 +1314,7 @@ impl ChatView {
                     project,
                     path: path.clone(),
                 });
-                self.launch.new = None;
+                self.dismiss_worktree_form(cx);
                 if let Some(at) = at {
                     cx.emit(WorktreeChosen(at));
                 }
@@ -1333,7 +1341,7 @@ impl ChatView {
 
     fn launched(&mut self, session: SessionId, cx: &mut Context<Self>) {
         self.set_launch_op(None, cx);
-        self.launch.new = None;
+        self.dismiss_worktree_form(cx);
         // Its prompt went with the worktree; the blank session closes.
         let own = self.session;
         self.actions.update(cx, |a, cx| {

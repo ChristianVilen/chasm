@@ -114,6 +114,16 @@ fn check_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, open: bo
     });
 }
 
+fn choose_form(shell: &Entity<Shell>, cx: &mut VisualTestContext, n: u8, keep_open: bool) {
+    check_form(shell, cx, n, false);
+    request(shell, cx);
+    check_form(shell, cx, n, true);
+    if !keep_open {
+        request(shell, cx);
+        check_form(shell, cx, n, false);
+    }
+}
+
 fn done(created: Option<Created>) -> ActResult {
     ActResult::Done {
         created,
@@ -141,23 +151,24 @@ fn workspace(cx: &mut VisualTestContext, layout: WorktreeLayout) {
     cx.run_until_parked();
 }
 
-fn placement(cx: &mut VisualTestContext) -> Created {
+fn placement(cx: &mut VisualTestContext) -> (Created, WorktreeLayout) {
     let (window, pane, session) = (id(10), id(11), id(2));
     let mut layout = WorktreeLayout::new(repo(), LayoutRev(2));
     layout
         .open_window(window, pane, Binding::Agent { session }, None, true)
         .unwrap();
-    workspace(cx, layout);
-    Created::Placed {
+    workspace(cx, layout.clone());
+    let placed = Created::Placed {
         window,
         pane,
         resource: Placed::Agent { session },
-    }
+    };
+    (placed, layout)
 }
 
 fn created(cx: &mut VisualTestContext, start: Start, action: ActionId) {
     let result = match start {
-        Start::Placed => placement(cx),
+        Start::Placed => placement(cx).0,
         Start::Loose => Created::Session { session: id(2) },
     };
     ack(cx, action, done(Some(result)));
@@ -220,7 +231,9 @@ fn retry(cx: &mut TestAppContext, start: Start) {
     }
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
-    check_form(&shell, cx, 1, false);
+    // Dismissing another session's form must leave this request intact.
+    choose_form(&shell, cx, 1, false);
+    navigate(&shell, cx, 0);
     created(cx, start, launch);
     check_form(&shell, cx, 2, false);
     // Its Index row arrives while a different blank Git chat is active.
@@ -283,14 +296,9 @@ fn cancelled_or_rejected_loose_start_leaves_the_next_chat_alone(cx: &mut TestApp
 
 fn late_placement(cx: &mut TestAppContext, keep_open: bool) {
     let (shell, cx, launch) = begin(cx, Start::Placed);
-    let placed = placement(cx);
+    let (placed, _) = placement(cx);
     facts(cx);
-    check_form(&shell, cx, 2, false);
-    request(&shell, cx);
-    check_form(&shell, cx, 2, true);
-    if !keep_open {
-        request(&shell, cx);
-    }
+    choose_form(&shell, cx, 2, keep_open);
     ack(cx, launch, done(Some(placed)));
     check_form(&shell, cx, 2, keep_open);
 }
@@ -303,6 +311,110 @@ fn a_late_result_respects_a_form_the_user_opened(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_late_result_respects_a_form_the_user_closed(cx: &mut TestAppContext) {
     late_placement(cx, false);
+}
+
+fn switch_tabs_before_result(cx: &mut TestAppContext, keep_open: bool) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    let (placed, mut layout) = placement(cx);
+    facts(cx);
+    choose_form(&shell, cx, 2, keep_open);
+
+    layout.rev = LayoutRev(3);
+    let other = Binding::Agent { session: id(1) };
+    layout
+        .open_window(id(12), id(13), other, None, true)
+        .unwrap();
+    workspace(cx, layout.clone());
+    serve_chats(cx);
+    check_form(&shell, cx, 1, false);
+    ack(cx, launch, done(Some(placed)));
+    check_form(&shell, cx, 1, false);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.dismissed_worktree_forms.is_empty())
+    });
+
+    layout.rev = LayoutRev(4);
+    layout.select_window(id(10)).unwrap();
+    workspace(cx, layout);
+    serve_chats(cx);
+    check_form(&shell, cx, 2, keep_open);
+    request(&shell, cx);
+    check_form(&shell, cx, 2, !keep_open);
+    assert_eq!(sent(cx, Start::Placed), launch);
+}
+
+#[gpui::test]
+fn a_late_placement_respects_dismissal_across_tabs(cx: &mut TestAppContext) {
+    switch_tabs_before_result(cx, false);
+}
+
+#[gpui::test]
+fn a_late_placement_keeps_the_form_open_across_tabs(cx: &mut TestAppContext) {
+    switch_tabs_before_result(cx, true);
+}
+
+#[gpui::test]
+fn choosing_an_existing_worktree_dismisses_the_form_before_placement(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    let (placed, _) = placement(cx);
+    facts(cx);
+    cx.update(|_, cx| crate::chat::launch::init(cx));
+    cx.simulate_keystrokes("alt-l");
+    cx.run_until_parked();
+    check_form(&shell, cx, 2, true);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    check_form(&shell, cx, 2, false);
+    navigate(&shell, cx, 1);
+    ack(cx, launch, done(Some(placed)));
+    assert_ne!(sent(cx, Start::Placed), launch);
+    return_to(&shell, cx, Start::Placed, 2);
+    check_form(&shell, cx, 2, false);
+}
+
+#[gpui::test]
+fn reopening_the_location_menu_overrides_an_earlier_dismissal(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    let (placed, _) = placement(cx);
+    facts(cx);
+    choose_form(&shell, cx, 2, false);
+    navigate(&shell, cx, 1);
+    return_to(&shell, cx, Start::Placed, 2);
+    cx.update(|_, cx| crate::chat::launch::init(cx));
+    cx.simulate_keystrokes("alt-l escape");
+    cx.run_until_parked();
+    check_form(&shell, cx, 2, true);
+    // The result can arrive before the next frame drops the reopened chat.
+    shell.update(cx, |shell, cx| {
+        shell.show_loose(Selection::Agent(id(1)), cx);
+        shell.hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id: launch,
+                    result: done(Some(placed)),
+                }],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    check_form(&shell, cx, 1, false);
+    return_to(&shell, cx, Start::Placed, 2);
+    check_form(&shell, cx, 2, true);
+}
+
+#[gpui::test]
+fn a_late_loose_result_respects_dismissal_across_chats(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Loose);
+    facts(cx);
+    navigate(&shell, cx, 2);
+    choose_form(&shell, cx, 2, false);
+    navigate(&shell, cx, 1);
+    created(cx, Start::Loose, launch);
+    check_form(&shell, cx, 2, false);
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.dismissed_worktree_forms.is_empty())
+    });
 }
 
 #[gpui::test]

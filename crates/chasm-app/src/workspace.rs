@@ -530,6 +530,13 @@ impl LayoutOps {
         self.queued.contains_key(&record) || self.sent.values().any(|(r, _)| *r == record)
     }
 
+    /// Placements whose blank chat may already be visible ahead of the result.
+    pub fn worktree_form_requests(&self) -> impl Iterator<Item = ActionId> + '_ {
+        self.sent
+            .iter()
+            .filter_map(|(&id, (_, q))| (q.intent == AgentIntent::NewWorktree).then_some(id))
+    }
+
     /// The tab and pane the newest pane selection of `worktree` waiting
     /// or on its way picks: the app shows it before chasmd's record does.
     pub fn selecting_pane(&self, worktree: &WorktreeRef) -> Option<(WindowId, PaneId)> {
