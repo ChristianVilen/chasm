@@ -106,12 +106,12 @@ pub fn open(
     ask_approvals: bool,
     developer_instructions: Option<&str>,
 ) -> Vec<u8> {
-    let (policy, sandbox) = crate::launch::modes(ask_approvals);
+    let modes = crate::launch::modes(ask_approvals);
     let mut out = Vec::new();
     let mut params = json!({
         "cwd": cwd,
-        "approvalPolicy": policy,
-        "sandbox": sandbox,
+        "approvalPolicy": modes.policy,
+        "sandbox": modes.launch_sandbox,
         // A session starts at Standard. Only its own confirmed choice
         // can ask for a different tier after the thread opens.
         "serviceTier": null,
@@ -171,11 +171,20 @@ pub fn compact(id: &str, thread: &str) -> Value {
 }
 
 /// A turn of `input` in thread `thread`, for chasm action `action`.
-pub fn turn(id: &str, thread: &str, action: ActionId, input: Vec<Value>) -> Value {
+pub fn turn(
+    id: &str,
+    thread: &str,
+    action: ActionId,
+    input: Vec<Value>,
+    ask_approvals: bool,
+) -> Value {
+    let modes = crate::launch::modes(ask_approvals);
     json!({
         "id": id,
         "method": "turn/start",
         "params": {
+            "approvalPolicy": modes.policy,
+            "sandboxPolicy": {"type": modes.turn_sandbox},
             "threadId": thread,
             "input": input,
             "clientUserMessageId": action.to_string(),
@@ -342,6 +351,7 @@ mod tests {
             "T",
             action,
             input(&[Input::Text("hi"), Input::Image("image/png", "AAAA")]),
+            true,
         );
         assert_eq!(turn_action(&msg), Some(action));
         assert_eq!(

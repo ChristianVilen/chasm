@@ -749,8 +749,8 @@ pub enum Action {
         harness: Harness,
     },
     /// Sets whether the session's agent asks before running commands and
-    /// edits, from its next run on. Rejected as `Unsupported` for a
-    /// harness that has no such choice.
+    /// edits, from its next turn on. Codex takes it on turn/start and agy
+    /// restarts. Rejected as `Unsupported` for a harness without this choice.
     SetApprovals {
         session: SessionId,
         mode: chasm_model::ApprovalMode,

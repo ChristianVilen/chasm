@@ -1,21 +1,22 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
-{"at":"out:251","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
-{"at":"out:4027","event":{"Handshake":{"stage":{"Configured":{}}}}}
-{"at":"out:4686","event":{"RunStarted":{"provider_session":"01a24df0-4e49-7532-a01e-c4730af5d480","run":1}}}
-{"at":"out:4686","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}}}
-{"at":"out:4686","event":{"Context":{"model":"gpt-6.2-sol"}}}
-{"at":"out:4686","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
-{"at":"out:4686","event":{"Effort":{"effort":"low"}}}
-{"at":"out:9325","event":{"Context":{"tokens":44729,"window":475000}}}
+{"at":"out:255","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
+{"at":"out:4032","event":{"Handshake":{"stage":{"Configured":{}}}}}
+{"at":"out:4692","event":{"RunStarted":{"provider_session":"01a24df0-4e49-7532-a01e-c4730af5d480","run":1}}}
+{"at":"out:4692","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}}}
+{"at":"out:4692","event":{"Context":{"model":"gpt-6.2-sol"}}}
+{"at":"out:4692","event":{"Mode":{"mode":"default"}}}
+{"at":"out:4692","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:4692","event":{"Effort":{"effort":"low"}}}
+{"at":"out:9333","event":{"Context":{"tokens":44729,"window":475000}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-308"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":9325,"body":{"UserMessage":{"text":"What one word did you reply in your previous answer to me? Reply with just it."}},"id":"user:1-chasm-turn-308","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:9832","event":{"Goal":{}}}
-{"at":"out:9954","event":{"TurnNamed":{"native":"01a24df5-e427-7881-badd-960502cc6141","turn":{"n":1,"run":1}}}}
-{"at":"out:12142","event":{"ItemStarted":{"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:12142","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0"}}}
-{"at":"out:13752","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":44672,"context_window":475000,"input_tokens":7861,"output_tokens":5}}}}
-{"at":"out:13752","event":{"Context":{"tokens":52538,"window":475000}}}
-{"at":"out:14683","event":{"ItemCompleted":{"item":{"at_ms":12142,"body":{"AssistantText":{"resume_at":"01a24df5-e427-7881-badd-960502cc6141","text":"pong"}},"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:14683","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":9333,"body":{"UserMessage":{"text":"What one word did you reply in your previous answer to me? Reply with just it."}},"id":"user:1-chasm-turn-308","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:9840","event":{"Goal":{}}}
+{"at":"out:9962","event":{"TurnNamed":{"native":"01a24df5-e427-7881-badd-960502cc6141","turn":{"n":1,"run":1}}}}
+{"at":"out:12151","event":{"ItemStarted":{"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:12151","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0"}}}
+{"at":"out:13761","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":44672,"context_window":475000,"input_tokens":7861,"output_tokens":5}}}}
+{"at":"out:13761","event":{"Context":{"tokens":52538,"window":475000}}}
+{"at":"out:14692","event":{"ItemCompleted":{"item":{"at_ms":12151,"body":{"AssistantText":{"resume_at":"01a24df5-e427-7881-badd-960502cc6141","text":"pong"}},"id":"msg:1:msg_0a9e7a9187c84899016b1601850c1087d292d45be919283fd9:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:14692","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

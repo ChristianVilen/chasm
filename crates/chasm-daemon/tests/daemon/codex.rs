@@ -1153,6 +1153,10 @@ fn a_steer_joins_the_turn_codex_runs() {
     wait_until("Codex to name its turn", || {
         live.live_state(&session_id).native_turn.is_some()
     });
+    done(app.act(Action::SetApprovals {
+        session,
+        mode: chasm_model::ApprovalMode::Ask,
+    }));
     let steer_action = send_as(&mut app, session, "Make it teal.", SendMode::Steer);
     wait_turn(&live, &session_id, RunSeq(1), 2);
     let writes = written(&live, &session_id, "1");
@@ -1165,6 +1169,12 @@ fn a_steer_joins_the_turn_codex_runs() {
         "01a24e00-0000-7000-8000-000000000001"
     );
     assert_eq!(steer["params"]["input"][0]["text"], "Make it teal.");
+    assert!(steer["params"].get("approvalPolicy").is_none());
+    assert!(steer["params"].get("sandboxPolicy").is_none());
+    assert_eq!(
+        live.live_state(&session_id).mode.as_deref(),
+        Some("bypassPermissions")
+    );
     assert_eq!(
         writes
             .iter()
@@ -1827,20 +1837,96 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
 #[test]
 fn bypassing_permissions_is_codex_skipping_approvals() {
     use chasm_model::{AgentMode, ApprovalMode};
-    let live = Live::codex(&scripts("choose"));
+    let mut script = scripts("tool-approval").remove(0);
+    let start = script
+        .lines()
+        .find(|line| line.contains("turn/start"))
+        .unwrap();
+    script.insert_str(script.find(start).unwrap(), r#"{"dir":"in","msg":{"method":"thread/settings/update","id":"fast"},"match":{"params":{"serviceTier":"priority"}}}
+{"dir":"out","msg":{"id":"fast","result":{}}}
+"#);
+    script.push_str(r#"
+{"dir":"in","msg":{"method":"turn/start","id":"two"}}
+{"dir":"out","msg":{"id":"two","result":{"turn":{"id":"two"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"two","status":"completed"}}}}
+{"dir":"in","msg":{"method":"turn/start","id":"three"}}
+{"dir":"out","msg":{"id":"three","result":{"turn":{"id":"three"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"three","status":"completed"}}}}
+"#);
+    let live = Live::codex(&[script]);
     let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
+    let session = new_session(&live, &mut app, true);
+    let sid = session.to_string();
     let index = app.subscribe(chasm_protocol::Topic::Index {});
-    for (mode, approvals) in [
-        (AgentMode::Default, ApprovalMode::Ask),
-        (AgentMode::Bypass, ApprovalMode::Skip),
-    ] {
-        let set = app.act(Action::SetMode { session, mode });
-        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    app.wait("Codex catalog", |app| {
+        app.live(handle).is_some_and(|s| !s.models().is_empty())
+    });
+    done(app.act(Action::SetSpeed {
+        session,
+        tier: "priority".into(),
+        confirmed: true,
+    }));
+    let select = |app: &mut App, mode, approvals| {
+        done(app.act(Action::SetMode { session, mode }));
         app.wait("the approvals published", |app| {
-            app.summary(index, session)
-                .is_some_and(|s| s.mode.is_none() && s.approvals == approvals)
+            app.summary(index, session).is_some_and(|s| {
+                s.mode.is_none() && s.approvals == approvals && s.run_approvals.is_none()
+            })
         });
+    };
+    send(&mut app, session, "Run the shell command `touch b.txt`.");
+    let open = wait_request(&live, &sid);
+    send(&mut app, session, "queued");
+    select(&mut app, AgentMode::Bypass, ApprovalMode::Skip);
+    assert_eq!(live.live_state(&sid).mode.as_deref(), Some("default"));
+    done(app.act(Action::Approve {
+        session,
+        request: open.id,
+    }));
+    wait_turn(&live, &sid, RunSeq(1), 2);
+    assert_eq!(
+        live.live_state(&sid).mode.as_deref(),
+        Some("bypassPermissions")
+    );
+
+    select(&mut app, AgentMode::Default, ApprovalMode::Ask);
+    send(&mut app, session, "ask again");
+    wait_turn(&live, &sid, RunSeq(1), 3);
+    let state = live.live_state(&sid);
+    assert_eq!(state.mode.as_deref(), Some("default"));
+    assert_eq!(state.speed.unwrap().tier, "priority");
+    let writes = written(&live, &sid, "1");
+    assert_eq!(
+        methods(&writes)[5..],
+        [
+            "thread/start",
+            "thread/settings/update",
+            "turn/start",
+            "reply",
+            "turn/start",
+            "turn/start"
+        ]
+    );
+    assert_eq!(writes[5]["params"]["sandbox"], "read-only");
+    assert_eq!(writes[6]["params"]["serviceTier"], "priority");
+    assert_eq!(writes[8]["result"]["decision"], "accept");
+    assert_eq!(writes[9]["params"]["input"][0]["text"], "queued");
+    for (i, policy, sandbox) in [
+        (7, "on-request", "readOnly"),
+        (9, "never", "dangerFullAccess"),
+        (10, "on-request", "readOnly"),
+    ] {
+        let params = &writes[i]["params"];
+        assert_eq!(params["threadId"], writes[7]["params"]["threadId"]);
+        assert_eq!(params["approvalPolicy"], policy);
+        assert_eq!(
+            params["sandboxPolicy"],
+            serde_json::json!({"type": sandbox})
+        );
+        for key in ["sandbox", "serviceTier", "collaborationMode"] {
+            assert!(params.get(key).is_none());
+        }
     }
     let plan = app.act(Action::SetMode {
         session,

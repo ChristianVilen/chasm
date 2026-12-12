@@ -314,6 +314,7 @@ impl HarnessDriver for Codex {
         content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
+        ask_approvals: bool,
     ) -> Option<Vec<u8>> {
         let thread = session?;
         let input = input(content, harness_env);
@@ -322,6 +323,7 @@ impl HarnessDriver for Codex {
             thread,
             action,
             input,
+            ask_approvals,
         )))
     }
 
@@ -379,8 +381,7 @@ impl HarnessDriver for Codex {
         None
     }
 
-    /// Codex switches a thread's model and reasoning effort for its next
-    /// turns; chasm's modes are Claude's.
+    /// Model, speed and effort are thread settings. Approvals go on turn/start.
     fn choose(&self, intent: &str, choice: Choice<'_>, session: Option<&str>) -> Option<Vec<u8>> {
         let thread = session?;
         let id = rpc_id(intent);
@@ -1164,12 +1165,12 @@ mod tests {
         ];
         assert!(
             Codex
-                .prompt("i", action, &content, None, &BTreeMap::new())
+                .prompt("i", action, &content, None, &BTreeMap::new(), true)
                 .is_none()
         );
         let msg = parse(
             &Codex
-                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new())
+                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new(), true)
                 .unwrap(),
         )
         .remove(0);
@@ -1226,7 +1227,7 @@ mod tests {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let msg = parse(
             &Codex
-                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new())
+                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new(), true)
                 .unwrap(),
         )
         .remove(0);

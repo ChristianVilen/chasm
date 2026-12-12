@@ -16,22 +16,35 @@ const MAX_THREAD_ID: usize = 64;
 /// outside its sandbox (`ask_approvals`) or runs them unsandboxed without
 /// asking. Nothing is written to the user's config.
 pub fn args(ask_approvals: bool) -> Vec<String> {
-    let (policy, sandbox) = modes(ask_approvals);
+    let modes = modes(ask_approvals);
     vec![
         "app-server".to_owned(),
         "-c".to_owned(),
-        format!("approval_policy=\"{policy}\""),
+        format!("approval_policy=\"{}\"", modes.policy),
         "-c".to_owned(),
-        format!("sandbox_mode=\"{sandbox}\""),
+        format!("sandbox_mode=\"{}\"", modes.launch_sandbox),
     ]
 }
 
-/// Codex's approval policy and sandbox mode for `ask_approvals`.
-pub fn modes(ask_approvals: bool) -> (&'static str, &'static str) {
+pub(crate) struct Modes {
+    pub policy: &'static str,
+    pub launch_sandbox: &'static str,
+    pub turn_sandbox: &'static str,
+}
+
+pub(crate) fn modes(ask_approvals: bool) -> Modes {
     if ask_approvals {
-        ("on-request", "read-only")
+        Modes {
+            policy: "on-request",
+            launch_sandbox: "read-only",
+            turn_sandbox: "readOnly",
+        }
     } else {
-        ("never", "danger-full-access")
+        Modes {
+            policy: "never",
+            launch_sandbox: "danger-full-access",
+            turn_sandbox: "dangerFullAccess",
+        }
     }
 }
 

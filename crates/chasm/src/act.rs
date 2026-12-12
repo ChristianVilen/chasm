@@ -349,7 +349,7 @@ enum Command {
         harness: chasm_model::Harness,
     },
     /// Whether the session's agent asks before running commands and edits,
-    /// from its next run on
+    /// from its next turn on (agy restarts to apply the change)
     SetApprovals {
         session: SessionId,
         #[arg(value_parser = ["ask", "skip"])]

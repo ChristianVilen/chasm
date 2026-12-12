@@ -50,7 +50,7 @@ pub(super) struct Facts {
     /// The sessions whose prompts its composer recalls, in order: itself,
     /// then its project's others, the latest active first.
     pub recall: Vec<SessionId>,
-    /// The mode its current run was launched with, if not `approvals`.
+    /// The launch mode while a change to `approvals` needs a restart.
     pub run_approvals: Option<ApprovalMode>,
     /// Its first run hasn't started, so its harness can still change.
     pub blank: bool,

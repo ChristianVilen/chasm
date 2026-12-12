@@ -5,6 +5,7 @@
 {"at":"out:4099","event":{"RunStarted":{"provider_session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","run":1}}}
 {"at":"out:4099","event":{"Handshake":{"stage":{"Ready":{"session":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}}}
 {"at":"out:4099","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4099","event":{"Mode":{"mode":"default"}}}
 {"at":"out:4099","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
 {"at":"out:4099","event":{"Effort":{"effort":"xhigh"}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn"}},"turn":{"n":1,"run":1}}}}

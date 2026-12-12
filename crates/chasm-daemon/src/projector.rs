@@ -921,6 +921,7 @@ mod tests {
                 _: &[chasm_model::PromptContent],
                 _: Option<&str>,
                 _: &std::collections::BTreeMap<String, String>,
+                _: bool,
             ) -> Option<Vec<u8>> {
                 unimplemented!()
             }

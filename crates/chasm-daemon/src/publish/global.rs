@@ -1802,7 +1802,9 @@ impl Actor {
             mode: entry.chosen.mode,
             effort: entry.chosen.effort.clone(),
             defaults,
-            run_approvals: entry.run_approvals,
+            run_approvals: entry
+                .run_approvals
+                .filter(|_| entry.harness.approvals_require_restart()),
             cwd: entry.cwd.clone(),
             parent: entry.parent,
             side_chat_of: entry.side_chat_of,

@@ -28,6 +28,9 @@
 //! also refuses, for a harness that wants it, the agent's requests chasm
 //! doesn't serve, so they don't hold the run up.
 //!
+//! Codex takes approvals on each turn/start. The launch snapshot is for
+//! its handshake only. A steer leaves the running turn's policy alone.
+//!
 //! A harness that takes the approvals mode only at launch (agy) gets a
 //! switch of it by a restart: once the current run launched with the old
 //! mode is idle, the scheduler stops it, durably marked as a restart
@@ -481,27 +484,28 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
     }))
 }
 
-/// Whether a run launched with `ran` must restart for the session's
-/// approvals mode `ask`: one of a harness that takes the mode at launch.
-fn approvals_stale(harness: chasm_model::Harness, ask: bool, ran: Option<bool>) -> bool {
-    harness.caps().approvals_mode && ran.is_some_and(|ran| ran != ask)
+struct Approvals {
+    harness: chasm_model::Harness,
+    ask: bool,
+    restart: bool,
 }
 
-/// Whether the session's current run was launched with an approvals mode
-/// that is no longer the session's.
-fn stale_approvals(db: &Connection, session: &str) -> rusqlite::Result<bool> {
-    let row: Option<(bool, Option<bool>)> = db
-        .query_row(
-            "SELECT ask_approvals, run_ask_approvals FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((ask, ran)) = row else {
-        return Ok(false);
-    };
-    let harness = crate::harness::session_harness(db, session)?;
-    Ok(approvals_stale(harness, ask, ran))
+fn approvals(db: &Connection, session: &str) -> rusqlite::Result<Option<Approvals>> {
+    db.query_row(
+        "SELECT harness, ask_approvals, run_ask_approvals FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| {
+            let harness = crate::harness::column(r, 0)?;
+            let ask: bool = r.get(1)?;
+            let ran: Option<bool> = r.get(2)?;
+            Ok(Approvals {
+                harness,
+                ask,
+                restart: harness.approvals_require_restart() && ran.is_some_and(|ran| ran != ask),
+            })
+        },
+    )
+    .optional()
 }
 
 /// Restarts the session's current run in a new one if the approvals mode
@@ -538,7 +542,9 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
             Some(false) => return Ok(true),
             None => {}
         }
-        if !stale_approvals(&db, session).map_err(sql)?
+        if !approvals(&db, session)
+            .map_err(sql)?
+            .is_some_and(|a| a.restart)
             || crate::seal::ended(&db, session, &run)
                 .map_err(sql)?
                 .is_some()
@@ -573,7 +579,9 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
             )
             .map_err(sql)?;
         if on_its_way
-            || !stale_approvals(&tx, session).map_err(sql)?
+            || !approvals(&tx, session)
+                .map_err(sql)?
+                .is_some_and(|a| a.restart)
             || crate::disposition::is_archived(&tx, session).map_err(sql)?
             || !matches!(
                 writable(&tx, &st, session, seq).map_err(sql)?,
@@ -1408,6 +1416,7 @@ struct Prepared {
     prompt: Queued,
     intent: String,
     payload: Vec<u8>,
+    ask_approvals: bool,
     /// The rewind or handover whose conversation it carries to the agent.
     catch_up: Option<ActionId>,
     /// The rewind or handover owed when it was prepared, carried or not.
@@ -1436,20 +1445,29 @@ fn prepare(
     turn: &Turn,
 ) -> Result<Option<Prepared>, String> {
     let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
-    let (prompt, driver) = {
+    let (prompt, driver, ask_approvals) = {
         let db = shared.db();
         // As [`commit`] will find it, so nothing is read for a run that
         // can't take it.
         let writable = writable(&db, &shared.state(), session, seq).map_err(|e| e.to_string())?;
-        if !matches!(writable, Writable::Yes(_))
-            || !turn.steer_only && stale_approvals(&db, session).map_err(|e| e.to_string())?
-        {
+        if !matches!(writable, Writable::Yes(_)) {
+            return Ok(None);
+        }
+        let Some(Approvals {
+            harness,
+            ask,
+            restart,
+        }) = approvals(&db, session).map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        if !turn.steer_only && restart {
             return Ok(None);
         }
         let Some(prompt) = next_prompt(&db, session, turn.steer_only)? else {
             return Ok(None);
         };
-        (prompt, crate::harness::session_driver(&db, session)?)
+        (prompt, crate::harness::driver(harness), ask)
     };
     // The files as the turn finds them, for a rewind to before it. A side
     // chat shares its parent's worktree, so its baseline would hold the
@@ -1512,7 +1530,7 @@ fn prepare(
             turn.native.as_deref(),
             &env,
         ),
-        false => driver.prompt(&intent, prompt.action, &content, ready, &env),
+        false => driver.prompt(&intent, prompt.action, &content, ready, &env, ask_approvals),
     };
     let Some(payload) = payload else {
         return Ok(None);
@@ -1521,6 +1539,7 @@ fn prepare(
         prompt,
         intent,
         payload,
+        ask_approvals,
         catch_up,
         owed: owed.map(|o| o.action),
         notes,
@@ -1556,6 +1575,7 @@ fn commit(
         prompt,
         intent,
         payload,
+        ask_approvals,
         catch_up,
         owed,
         notes,
@@ -1602,17 +1622,22 @@ fn commit(
     {
         return Ok(Committed::Again);
     }
-    // A run about to restart for its approvals mode takes only steers into
-    // the turn it runs.
-    if !turn.steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
-        return Ok(Committed::No);
-    }
     if claude_mode_request(&tx, session, run)? != turn.mode_request {
         return Ok(Committed::Again);
     }
-    // A choice made during checkpointing must pass the same checks
-    // as one made before the prompt was queued.
     if !turn.steer_only {
+        // The selection can change while checkpointing or encoding attachments.
+        let Some(Approvals { ask, restart, .. }) =
+            approvals(&tx, session).map_err(|e| e.to_string())?
+        else {
+            return Ok(Committed::No);
+        };
+        if restart {
+            return Ok(Committed::No);
+        }
+        if ask != ask_approvals {
+            return Ok(Committed::Again);
+        }
         if !pending_choices(&tx, session, run)?.is_empty() {
             return Ok(Committed::Again);
         }

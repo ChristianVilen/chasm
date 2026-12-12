@@ -4,11 +4,12 @@ use chasm_model::{LiveTail, PREVIEW_MAX, preview, raw_json, raw_json_or_text};
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
-    AgentInfo, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item, ItemBody,
-    ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question, QuestionOption,
-    RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq,
-    RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus, Todo, TodoOp,
-    TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AgentInfo, AgentMode, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item,
+    ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question,
+    QuestionOption, RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus,
+    Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -139,16 +140,35 @@ enum Call {
     Models,
     Config,
     Open,
-    Compact { turn: TurnId },
-    Turn { turn: TurnId },
-    Steer { turn: TurnId },
-    SetModel { model: String },
-    SetEffort { effort: String },
-    SetSpeed { tier: String },
+    Compact {
+        turn: TurnId,
+    },
+    Turn {
+        turn: TurnId,
+        mode: Option<AgentMode>,
+    },
+    Steer {
+        turn: TurnId,
+    },
+    SetModel {
+        model: String,
+    },
+    SetEffort {
+        effort: String,
+    },
+    SetSpeed {
+        tier: String,
+    },
     Goal,
     Terminals(Vec<String>),
-    CheckTerminal { key: String, native: String },
-    Terminate { key: String, native: String },
+    CheckTerminal {
+        key: String,
+        native: String,
+    },
+    Terminate {
+        key: String,
+        native: String,
+    },
     Other,
 }
 
@@ -300,6 +320,22 @@ fn speed(tier: String) -> CanonicalEvent {
             tier,
             ..Default::default()
         },
+    }
+}
+
+fn approval_mode(settings: &Value) -> Option<AgentMode> {
+    match settings["approvalPolicy"].as_str() {
+        Some("never") => Some(AgentMode::Bypass),
+        Some("on-request") => Some(AgentMode::Default),
+        _ => None,
+    }
+}
+
+fn report_approvals(mode: Option<AgentMode>, out: &mut Vec<CanonicalEvent>) {
+    if let Some(mode) = mode {
+        out.push(CanonicalEvent::Mode {
+            mode: mode.as_str().to_owned(),
+        });
     }
 }
 
@@ -513,7 +549,10 @@ impl CodexMapper {
         });
         match steer {
             true => Call::Steer { turn },
-            false => Call::Turn { turn },
+            false => Call::Turn {
+                turn,
+                mode: approval_mode(&msg["params"]),
+            },
         }
     }
 
@@ -589,7 +628,8 @@ impl CodexMapper {
                 self.notice(format!("Codex can't list its models: {e}"), out);
             }
             (Call::Open, None) => self.thread(result, out),
-            (Call::Turn { turn }, None) => {
+            (Call::Turn { turn, mode }, None) => {
+                report_approvals(mode, out);
                 if self.turn == Some(turn) {
                     self.name_turn(result["turn"]["id"].as_str(), out);
                 }
@@ -619,7 +659,7 @@ impl CodexMapper {
                     self.notice(message, out);
                 }
             }
-            (Call::Turn { turn }, Some(e)) => {
+            (Call::Turn { turn, .. }, Some(e)) => {
                 if self.turn == Some(turn) {
                     self.end_turn(TurnOutcome::Error { message: e }, out);
                 } else {
@@ -678,6 +718,7 @@ impl CodexMapper {
         if let Some(model) = result["model"].as_str() {
             self.report_model(model, out);
         }
+        report_approvals(approval_mode(result), out);
         report_speed(result, out);
         if let Some(effort) = result["reasoningEffort"].as_str() {
             self.set_effort(Some(effort), out);
@@ -3135,6 +3176,31 @@ mod tests {
         assert_eq!(tool, "Network");
         assert_eq!(input["host"], "example.com");
         assert!(always.is_some());
+    }
+
+    #[test]
+    fn a_refused_turn_does_not_change_the_threads_approvals() {
+        let [open, mut opened] = opened();
+        opened.1["result"]["approvalPolicy"] = json!("never");
+        let mut start = turn_start("a");
+        start.1["params"]["approvalPolicy"] = json!("on-request");
+        let events = feed(&[
+            open,
+            opened,
+            start,
+            (
+                false,
+                json!({"id":"a","error":{"message":"invalid thread settings override"}}),
+            ),
+        ]);
+        let modes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Mode { mode } => Some(mode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(modes, ["bypassPermissions"]);
     }
 
     #[test]

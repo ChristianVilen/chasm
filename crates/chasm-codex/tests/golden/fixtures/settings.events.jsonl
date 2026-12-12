@@ -1,35 +1,36 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
-{"at":"out:279","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
-{"at":"out:4055","event":{"Handshake":{"stage":{"Configured":{}}}}}
-{"at":"out:4099","event":{"RunStarted":{"provider_session":"01a24df5-b011-7451-8a20-37a47ca63405","run":1}}}
-{"at":"out:4099","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df5-b011-7451-8a20-37a47ca63405"}}}}}
-{"at":"out:4099","event":{"Context":{"model":"gpt-6-astra"}}}
-{"at":"out:4099","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
-{"at":"out:4099","event":{"Effort":{"effort":"xhigh"}}}
-{"at":"out:6649","event":{"ModelSwitched":{"model":"gpt-6.2-sol"}}}
-{"at":"out:6649","event":{"ChoiceAnswered":{}}}
-{"at":"out:6683","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
-{"at":"out:7366","event":{"Effort":{"effort":"low"}}}
-{"at":"out:7366","event":{"ChoiceAnswered":{}}}
+{"at":"out:283","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
+{"at":"out:4060","event":{"Handshake":{"stage":{"Configured":{}}}}}
+{"at":"out:4105","event":{"RunStarted":{"provider_session":"01a24df5-b011-7451-8a20-37a47ca63405","run":1}}}
+{"at":"out:4105","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df5-b011-7451-8a20-37a47ca63405"}}}}}
+{"at":"out:4105","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4105","event":{"Mode":{"mode":"bypassPermissions"}}}
+{"at":"out:4105","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:4105","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"out:6658","event":{"ModelSwitched":{"model":"gpt-6.2-sol"}}}
+{"at":"out:6658","event":{"ChoiceAnswered":{}}}
+{"at":"out:6693","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:7376","event":{"Effort":{"effort":"low"}}}
+{"at":"out:7376","event":{"ChoiceAnswered":{}}}
 {"at":"in:9","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-305"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:9","event":{"ItemCompleted":{"item":{"at_ms":7366,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-305","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:7400","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
-{"at":"out:8079","event":{"TurnNamed":{"native":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","turn":{"n":1,"run":1}}}}
-{"at":"out:10163","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:10163","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0"}}}
-{"at":"out:11773","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15232,"context_window":475000,"input_tokens":10640,"output_tokens":5}}}}
-{"at":"out:11773","event":{"Context":{"tokens":25877,"window":475000}}}
-{"at":"out:12699","event":{"ItemCompleted":{"item":{"at_ms":10163,"body":{"AssistantText":{"resume_at":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:12699","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:9","event":{"ItemCompleted":{"item":{"at_ms":7376,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-305","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:7411","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:8090","event":{"TurnNamed":{"native":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","turn":{"n":1,"run":1}}}}
+{"at":"out:10175","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:10175","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0"}}}
+{"at":"out:11785","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15232,"context_window":475000,"input_tokens":10640,"output_tokens":5}}}}
+{"at":"out:11785","event":{"Context":{"tokens":25877,"window":475000}}}
+{"at":"out:12711","event":{"ItemCompleted":{"item":{"at_ms":10175,"body":{"AssistantText":{"resume_at":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:12711","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"in:10","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-3407"}},"turn":{"n":2,"run":1}}}}
-{"at":"in:10","event":{"ItemCompleted":{"item":{"at_ms":12699,"body":{"UserMessage":{"text":"Write a 600-word essay about rivers. Do not use any tools."}},"id":"user:1-chasm-turn-3407","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
-{"at":"out:13307","event":{"TurnNamed":{"native":"01a24df5-bc9c-7040-9dc3-75f654bf9182","turn":{"n":2,"run":1}}}}
-{"at":"out:16204","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:16204","event":{"ItemDelta":{"delta":{"Text":{"text":"A"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
-{"at":"out:16456","event":{"ItemDelta":{"delta":{"Text":{"text":" river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
-{"at":"out:16743","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":475000,"input_tokens":0,"output_tokens":0}}}}
-{"at":"out:16743","event":{"Context":{"tokens":25877,"window":475000}}}
-{"at":"out:17400","event":{"ItemCompleted":{"item":{"at_ms":16204,"body":{"AssistantText":{"text":"A river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":2,"run":1}}}}}
-{"at":"out:17400","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":2,"run":1}}}}
+{"at":"in:10","event":{"ItemCompleted":{"item":{"at_ms":12711,"body":{"UserMessage":{"text":"Write a 600-word essay about rivers. Do not use any tools."}},"id":"user:1-chasm-turn-3407","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:13319","event":{"TurnNamed":{"native":"01a24df5-bc9c-7040-9dc3-75f654bf9182","turn":{"n":2,"run":1}}}}
+{"at":"out:16217","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:16217","event":{"ItemDelta":{"delta":{"Text":{"text":"A"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
+{"at":"out:16469","event":{"ItemDelta":{"delta":{"Text":{"text":" river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
+{"at":"out:16757","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":475000,"input_tokens":0,"output_tokens":0}}}}
+{"at":"out:16757","event":{"Context":{"tokens":25877,"window":475000}}}
+{"at":"out:17414","event":{"ItemCompleted":{"item":{"at_ms":16217,"body":{"AssistantText":{"text":"A river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":2,"run":1}}}}}
+{"at":"out:17414","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":2,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

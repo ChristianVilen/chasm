@@ -350,7 +350,6 @@ pub(super) fn decide(
                 "UPDATE sessions SET ask_approvals = ?1 WHERE session_id = ?2",
                 params![*mode == chasm_model::ApprovalMode::Ask, id],
             )?;
-            // A running agent restarts with it.
             fx.poke = true;
             done()
         }

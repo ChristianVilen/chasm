@@ -1512,8 +1512,7 @@ pub(crate) fn starts_asking(
 
 /// Puts session `id`, of `harness`, in `mode` from its next turn: the
 /// agent's own mode, for a harness whose agent switches between them, and
-/// for one that takes the approvals mode at launch, asking for approvals
-/// unless `mode` bypasses them; its running agent restarts for a change.
+/// for one with approval modes, asking unless `mode` bypasses permissions.
 /// Chosen again, a mode is given again: the agent may have left it.
 fn put_in_mode(
     tx: &Connection,

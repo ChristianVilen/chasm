@@ -6,9 +6,8 @@
 //! menu ticks it and says when it takes over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
 //! agents from their next turn. Only Claude cycles through Bypass.
 //!
-//! For a harness that takes the approvals mode at launch (agy, Codex),
-//! bypassing permissions is skipping approvals, and any other mode asks
-//! for them; switching between the two restarts its running agent.
+//! Codex takes approvals on each new turn. Agy takes them at launch
+//! and restarts when switching between asking and bypassing.
 
 use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
@@ -449,11 +448,29 @@ impl ChatView {
     /// The mode in force and the one to come, by the agent's names.
     fn mode_view(&self, cx: &gpui::App) -> SettingView<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.mode.clone());
+        if let Some(facts) = self
+            .facts
+            .as_ref()
+            .filter(|f| f.harness == chasm_model::Harness::Codex)
+        {
+            let selected = match facts.approvals {
+                ApprovalMode::Skip => AgentMode::Bypass,
+                ApprovalMode::Ask => AgentMode::Default,
+            };
+            return SettingView::of(
+                reported.filter(|_| self.run_alive(cx)),
+                Some(selected.as_str().to_owned()),
+            );
+        }
         let chosen = (self.facts.as_ref())
             .and_then(|f| f.mode)
             .map(|m| m.as_str().to_owned());
         let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
-        match self.facts.as_ref().filter(|f| f.caps().approvals_mode) {
+        match self
+            .facts
+            .as_ref()
+            .filter(|f| f.harness.approvals_require_restart())
+        {
             Some(facts) => {
                 let (now, next) = super::composer::approvals_now(facts, self.run_alive(cx));
                 launched_view(view, chosen, now, next)
@@ -477,8 +494,8 @@ impl ChatView {
     }
 
     /// The mode new sessions of the harness start in, without
-    /// `agents.default_mode` or the agent's own settings: a harness taking
-    /// the approvals mode at launch skips approvals.
+    /// `agents.default_mode` or the agent's own settings: a harness with
+    /// a choice of approval modes skips approvals.
     fn baseline_mode(&self) -> AgentMode {
         match self.facts.as_ref().is_some_and(|f| f.caps().approvals_mode) {
             true => AgentMode::Bypass,
@@ -537,7 +554,10 @@ impl ChatView {
     /// at launch, while it runs: switching between bypassing permissions
     /// and asking restarts it.
     fn restart_notice(&self, cx: &gpui::App) -> Option<MenuItem<ModeAction>> {
-        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
+        let facts = self
+            .facts
+            .as_ref()
+            .filter(|f| f.harness.approvals_require_restart())?;
         if !self.run_alive(cx) {
             return None;
         }
@@ -586,7 +606,7 @@ impl ChatView {
     /// takes the approvals mode at launch.
     fn mode_restarts(&self, cx: &gpui::App) -> bool {
         (self.facts.as_ref())
-            .filter(|f| f.caps().approvals_mode)
+            .filter(|f| f.harness.approvals_require_restart())
             .is_some_and(|f| {
                 super::composer::approvals_now(f, self.run_alive(cx))
                     .1
@@ -1230,7 +1250,7 @@ impl ChatView {
                 };
                 // A running agent keeps the one it launched with until
                 // chasmd restarts it.
-                if running {
+                if running && facts.harness.approvals_require_restart() {
                     let ran = facts.run_approvals.unwrap_or(facts.approvals);
                     facts.run_approvals = (ran != next).then_some(ran);
                 }
@@ -1570,7 +1590,6 @@ mod tests {
             launched_view(agent(s("plan"), None), None, Ask, None),
             view(s("plan"), None)
         );
-        // Codex has none of its own: asking is the default.
         assert_eq!(
             launched_view(agent(None, None), None, Ask, None),
             view(s("default"), None)
@@ -1619,6 +1638,28 @@ mod tests {
             shown(&v(Some("high"), None), Some("low")).as_deref(),
             Some("high")
         );
+    }
+
+    #[gpui::test]
+    fn codex_approval_changes_take_effect_next_turn_without_a_restart(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        snapshot.state.run = chasm_model::RunState::Running {
+            run: chasm_model::RunSeq(1),
+        };
+        snapshot.state.mode = Some(BYPASS.into());
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(facts(Harness::Codex, "/".into()));
+            chat.set_agent_mode(AgentMode::Default, cx);
+            assert!(chat.restart_notice(cx).is_none());
+            assert_eq!(
+                chat.mode_state(cx).unwrap().pending,
+                Some((AgentMode::Default, Takes::NextTurn))
+            );
+            assert!(chat.bypasses(cx));
+            chat.set_agent_mode(AgentMode::Bypass, cx);
+            assert_eq!(chat.mode_state(cx).unwrap().pending, None);
+        });
     }
 
     #[test]

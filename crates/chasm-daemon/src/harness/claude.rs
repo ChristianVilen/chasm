@@ -103,6 +103,7 @@ impl HarnessDriver for Claude {
         content: &[PromptContent],
         _session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
+        _ask_approvals: bool,
     ) -> Option<Vec<u8>> {
         Some(user_message(content, Some(&action.user_uuid())).into_bytes())
     }
@@ -817,6 +818,7 @@ mod tests {
                 &[PromptContent::Text("hi".into())],
                 None,
                 &BTreeMap::new(),
+                true,
             )
             .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
@@ -834,6 +836,7 @@ mod tests {
                 &[image, PromptContent::Text("what?".into())],
                 None,
                 &BTreeMap::new(),
+                true,
             )
             .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
@@ -850,7 +853,7 @@ mod tests {
         let (content, line) = crate::attach::image_prompt(home.path());
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let sent = Claude
-            .prompt("", action, &content, None, &BTreeMap::new())
+            .prompt("", action, &content, None, &BTreeMap::new(), true)
             .unwrap();
         let v: Value = serde_json::from_slice(&sent).unwrap();
         let blocks = &v["message"]["content"];

@@ -186,7 +186,7 @@ pub enum AgentMode {
     /// Claude reviews tool calls and can ask the user when unsure.
     Auto,
     /// It runs every tool without asking. A harness that takes it only
-    /// at launch ([`HarnessCaps::approvals_mode`]) is restarted for it.
+    /// at launch is restarted for it.
     Bypass,
 }
 
@@ -270,6 +270,11 @@ impl Harness {
     /// their next turn.
     pub fn mode_mid_turn(self) -> bool {
         matches!(self, Self::Claude)
+    }
+
+    /// Whether switching approvals requires a new process.
+    pub fn approvals_require_restart(self) -> bool {
+        matches!(self, Self::Agy)
     }
 
     /// Whether the agent itself switches between its modes between turns,
