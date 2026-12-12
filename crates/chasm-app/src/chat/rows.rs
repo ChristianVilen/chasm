@@ -1954,24 +1954,7 @@ impl ChatView {
         me: &WeakEntity<ChatView>,
         cx: &App,
     ) -> AnyElement {
-        let read = total.map(|total| {
-            (
-                total,
-                self.outputs
-                    .get(&item.id, &super::output::whole_text(total)),
-            )
-        });
-        let full = match &read {
-            Some((_, Some(super::output::Output::Loaded(full)))) => Some((*full).to_owned()),
-            _ => None,
-        };
-        let text = full.as_deref().unwrap_or(text);
-        let cut = match read {
-            Some((_, Some(super::output::Output::Loaded(_)))) | None => None,
-            Some((total, Some(super::output::Output::Loading))) => Some((total, true, false)),
-            Some((total, Some(super::output::Output::Failed))) => Some((total, false, true)),
-            Some((total, None)) => Some((total, false, false)),
-        };
+        let (text, cut) = self.outputs.reply_text(&item.id, text, total);
         // As much of it as is let out yet.
         let shown = self.reveals.shown(&item.id, text, item.status);
         let (text, status) = (shown.text, shown.status);

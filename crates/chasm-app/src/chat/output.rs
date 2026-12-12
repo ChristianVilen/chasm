@@ -63,6 +63,24 @@ pub(super) struct Outputs {
 }
 
 impl Outputs {
+    /// The Markdown to draw and, for a cut reply, its length and loading and failure flags.
+    pub fn reply_text<'a>(
+        &'a self,
+        item: &ItemId,
+        preview: &'a str,
+        total: Option<u64>,
+    ) -> (&'a str, Option<(u64, bool, bool)>) {
+        let Some(total) = total else {
+            return (preview, None);
+        };
+        match self.get(item, &whole_text(total)) {
+            Some(Output::Loaded(text)) => (text, None),
+            Some(Output::Loading) => (preview, Some((total, true, false))),
+            Some(Output::Failed) => (preview, Some((total, false, true))),
+            None => (preview, Some((total, false, false))),
+        }
+    }
+
     /// The state of reading `item`'s output at `full`.
     pub fn get(&self, item: &ItemId, full: &SpoolPos) -> Option<Output<'_>> {
         let (pos, state) = self.by_item.get(item)?;
@@ -327,6 +345,42 @@ mod tests {
 
     fn item() -> ItemId {
         ItemId::tool(RunSeq(1), "t")
+    }
+
+    #[test]
+    fn reply_parts_borrow_the_loaded_text_only_for_the_current_length() {
+        let mut outputs = Outputs::default();
+        let id = item();
+        let full = "a".repeat(100_000) + "\n\n";
+        let full = full.repeat(10);
+        let len = full.len() as u64;
+        let check_preview = |outputs: &Outputs, loading, failed| {
+            assert_eq!(
+                outputs.reply_text(&id, "a", Some(len)),
+                ("a", Some((len, loading, failed)))
+            );
+        };
+        check_preview(&outputs, false, false);
+        outputs.start(id.clone(), whole_text(len), FetchId(1));
+        check_preview(&outputs, true, false);
+        outputs.answered(FetchId(1), &Err(FetchError::NotFound {}));
+        check_preview(&outputs, false, true);
+
+        outputs.start(id.clone(), whole_text(len), FetchId(2));
+        outputs.answered(FetchId(2), &chunk(&full, 0, len));
+        let Some(Output::Loaded(cached)) = outputs.get(&id, &whole_text(len)) else {
+            panic!("expected the whole reply");
+        };
+        for _ in 0..10 {
+            let (text, cut) = outputs.reply_text(&id, "a", Some(len));
+            assert!(std::ptr::eq(text, cached));
+            assert_eq!(cut, None);
+        }
+        assert_eq!(
+            outputs.reply_text(&id, "a", Some(len + 1)),
+            ("a", Some((len + 1, false, false)))
+        );
+        assert_eq!(outputs.reply_text(&id, "a", None), ("a", None));
     }
 
     fn chunk(text: &str, offset: u64, total: u64) -> Result<FetchBody, FetchError> {
