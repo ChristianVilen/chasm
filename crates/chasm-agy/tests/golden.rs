@@ -8,12 +8,10 @@ use std::fs;
 use std::path::Path;
 
 use chasm_fake::agy::{self as scenario, SCENARIOS};
-use chasm_fake::golden::{
-    self, Decoded, Run, at_label, check_recordings, check_scenarios, reduce, run_of,
-};
+use chasm_fake::golden::{self, Decoded, Played, Run, at_label, check_recordings, check_scenarios};
 use chasm_model::{
-    AlwaysOffer, CanonicalEvent, Item, ItemBody, LiveState, Request, Resolution, RunOutcome,
-    RunSeq, ToolKind, ToolOutcome, TurnCause, TurnOutcome,
+    AlwaysOffer, CanonicalEvent, ItemBody, Request, Resolution, RunOutcome, RunSeq, ToolKind,
+    ToolOutcome, TurnCause, TurnOutcome,
 };
 use serde_json::{Value, json};
 
@@ -48,107 +46,8 @@ fn fake_agy_scenarios() {
     check_scenarios(manifest(), SCENARIOS, chasm_agy::mapper);
 }
 
-/// What one scenario decodes to, folded with the runs before it.
-struct Played {
-    events: Vec<CanonicalEvent>,
-    items: Vec<Item>,
-    live: LiveState,
-}
-
 fn play(name: &str) -> Played {
-    let decoded: Vec<Decoded> = scenario::scripts(name)
-        .unwrap()
-        .iter()
-        .enumerate()
-        .map(|(n, script)| decode(RunSeq(n as u32 + 1), &run_of(script)))
-        .collect();
-    let runs: Vec<_> = decoded
-        .iter()
-        .enumerate()
-        .map(|(n, d)| (RunSeq(n as u32 + 1), d))
-        .collect();
-    let (items, live) = reduce(&runs);
-    Played {
-        events: decoded.into_iter().flatten().map(|(_, e)| e).collect(),
-        items,
-        live,
-    }
-}
-
-impl Played {
-    fn turn_ends(&self) -> Vec<TurnOutcome> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::TurnEnded { outcome, .. } => Some(outcome.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn requests(&self) -> Vec<&Request> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::RequestOpened { req, .. } => Some(req),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn resolutions(&self) -> Vec<&Resolution> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::RequestResolved { how, .. } => Some(how),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn tools(&self) -> Vec<(ToolKind, &str, &Value, Option<ToolOutcome>)> {
-        self.items
-            .iter()
-            .filter_map(|i| match &i.body {
-                ItemBody::ToolCall {
-                    tool,
-                    name,
-                    input,
-                    result,
-                    ..
-                } => Some((
-                    *tool,
-                    name.as_str(),
-                    input,
-                    result.as_ref().map(|r| r.outcome),
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn texts(&self) -> Vec<&str> {
-        self.items
-            .iter()
-            .filter_map(|i| match &i.body {
-                ItemBody::AssistantText { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn sessions(&self) -> Vec<&str> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::RunStarted {
-                    provider_session: Some(s),
-                    ..
-                } => Some(s.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
+    golden::play(&scenario::scripts(name).unwrap(), decode)
 }
 
 fn completed() -> TurnOutcome {
@@ -356,17 +255,11 @@ fn resumed_runs_share_a_session() {
         ["resume-1", "resume-2"],
         ["crash-resume-1", "crash-resume-2"],
     ] {
-        let decoded: Vec<_> = pair
-            .iter()
-            .enumerate()
-            .map(|(n, name)| {
-                let script =
-                    fs::read_to_string(manifest().join(format!("fixtures/{name}.ndjson"))).unwrap();
-                decode(RunSeq(n as u32 + 1), &run_of(&script))
-            })
-            .collect();
-        let (items, _) = reduce(&[(RunSeq(1), &decoded[0]), (RunSeq(2), &decoded[1])]);
-        let prompts: Vec<_> = items
+        let scripts = pair.map(|name| {
+            fs::read_to_string(manifest().join(format!("fixtures/{name}.ndjson"))).unwrap()
+        });
+        let prompts: Vec<_> = golden::play(&scripts, decode)
+            .items
             .iter()
             .filter(|item| item.id.as_str().starts_with("user:"))
             .map(|item| item.turn.map(|turn| turn.run))
@@ -388,13 +281,7 @@ fn after_prompt(updates: &[Value]) -> Played {
         script.push_str(&format!("{line}\n"));
     }
     script.push_str(r#"{"dir": "out", "msg": {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}}"#);
-    let decoded = decode(RunSeq(1), &run_of(&script));
-    let (items, live) = reduce(&[(RunSeq(1), &decoded)]);
-    Played {
-        events: decoded.into_iter().map(|(_, e)| e).collect(),
-        items,
-        live,
-    }
+    golden::play(&[script], decode)
 }
 
 #[test]

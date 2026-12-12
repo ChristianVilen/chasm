@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 
 use chasm_model::reducer::{Evidence, ItemChange, State};
 use chasm_model::{
-    CanonicalEvent, Item, ItemBody, LiveState, RunEvidence, RunMapper, RunOutcome, RunSeq,
-    SpoolFile, SpoolPos,
+    CanonicalEvent, Item, ItemBody, LiveState, Request, Resolution, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, SpoolFile, SpoolPos, ToolKind, ToolOutcome, TurnOutcome,
 };
 use serde_json::{Value, json};
 
@@ -33,6 +33,108 @@ pub enum At {
 }
 
 pub type Decoded = Vec<(At, CanonicalEvent)>;
+
+/// What one scenario decodes to, folded with the runs before it.
+pub struct Played {
+    pub events: Vec<CanonicalEvent>,
+    pub items: Vec<Item>,
+    pub live: LiveState,
+}
+
+pub fn play(scripts: &[String], decode: impl Fn(RunSeq, &Run) -> Decoded) -> Played {
+    let decoded: Vec<Decoded> = scripts
+        .iter()
+        .enumerate()
+        .map(|(n, script)| decode(RunSeq(n as u32 + 1), &run_of(script)))
+        .collect();
+    let runs: Vec<_> = decoded
+        .iter()
+        .enumerate()
+        .map(|(n, d)| (RunSeq(n as u32 + 1), d))
+        .collect();
+    let (items, live) = reduce(&runs);
+    Played {
+        events: decoded.into_iter().flatten().map(|(_, e)| e).collect(),
+        items,
+        live,
+    }
+}
+
+impl Played {
+    pub fn turn_ends(&self) -> Vec<TurnOutcome> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::TurnEnded { outcome, .. } => Some(outcome.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn requests(&self) -> Vec<&Request> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::RequestOpened { req, .. } => Some(req),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn resolutions(&self) -> Vec<&Resolution> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::RequestResolved { how, .. } => Some(how),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn tools(&self) -> Vec<(ToolKind, &str, &Value, Option<ToolOutcome>)> {
+        self.items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::ToolCall {
+                    tool,
+                    name,
+                    input,
+                    result,
+                    ..
+                } => Some((
+                    *tool,
+                    name.as_str(),
+                    input,
+                    result.as_ref().map(|r| r.outcome),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn texts(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::AssistantText { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn sessions(&self) -> Vec<&str> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::RunStarted {
+                    provider_session: Some(s),
+                    ..
+                } => Some(s.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+}
 
 /// One run's evidence and how it ended.
 pub struct Run {

@@ -6,15 +6,12 @@
 
 use std::path::Path;
 
-use chasm_fake::golden::{
-    self, Decoded, Run, at_label, check_recordings, check_scenarios, reduce, run_of,
-};
+use chasm_fake::golden::{self, Decoded, Played, Run, at_label, check_recordings, check_scenarios};
 use chasm_fake::pi::{self as scenario, SCENARIOS};
 use chasm_model::{
-    CanonicalEvent, Item, ItemBody, LiveState, Notice, Request, Resolution, RunSeq, ToolKind,
-    ToolOutcome, TurnCause, TurnOutcome,
+    CanonicalEvent, ItemBody, Notice, Request, Resolution, RunSeq, ToolKind, ToolOutcome,
+    TurnCause, TurnOutcome,
 };
-use serde_json::Value;
 
 fn manifest() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -47,107 +44,8 @@ fn fake_pi_scenarios() {
     check_scenarios(manifest(), SCENARIOS, chasm_pi::mapper);
 }
 
-/// What one scenario decodes to, folded with the runs before it.
-struct Played {
-    events: Vec<CanonicalEvent>,
-    items: Vec<Item>,
-    live: LiveState,
-}
-
 fn play(name: &str) -> Played {
-    let decoded: Vec<Decoded> = scenario::scripts(name)
-        .unwrap()
-        .iter()
-        .enumerate()
-        .map(|(n, script)| decode(RunSeq(n as u32 + 1), &run_of(script)))
-        .collect();
-    let runs: Vec<_> = decoded
-        .iter()
-        .enumerate()
-        .map(|(n, d)| (RunSeq(n as u32 + 1), d))
-        .collect();
-    let (items, live) = reduce(&runs);
-    Played {
-        events: decoded.into_iter().flatten().map(|(_, e)| e).collect(),
-        items,
-        live,
-    }
-}
-
-impl Played {
-    fn turn_ends(&self) -> Vec<TurnOutcome> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::TurnEnded { outcome, .. } => Some(outcome.clone()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn requests(&self) -> Vec<&Request> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::RequestOpened { req, .. } => Some(req),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn resolutions(&self) -> Vec<&Resolution> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::RequestResolved { how, .. } => Some(how),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn tools(&self) -> Vec<(ToolKind, &str, &Value, Option<ToolOutcome>)> {
-        self.items
-            .iter()
-            .filter_map(|i| match &i.body {
-                ItemBody::ToolCall {
-                    tool,
-                    name,
-                    input,
-                    result,
-                    ..
-                } => Some((
-                    *tool,
-                    name.as_str(),
-                    input,
-                    result.as_ref().map(|r| r.outcome),
-                )),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn texts(&self) -> Vec<&str> {
-        self.items
-            .iter()
-            .filter_map(|i| match &i.body {
-                ItemBody::AssistantText { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn sessions(&self) -> Vec<&str> {
-        self.events
-            .iter()
-            .filter_map(|e| match e {
-                CanonicalEvent::RunStarted {
-                    provider_session: Some(s),
-                    ..
-                } => Some(s.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
+    golden::play(&scenario::scripts(name).unwrap(), decode)
 }
 
 fn completed() -> TurnOutcome {
@@ -160,7 +58,12 @@ fn error(message: &str) -> TurnOutcome {
     }
 }
 
-impl Played {
+trait PiEvents {
+    fn notices(&self) -> Vec<&str>;
+    fn causes(&self) -> Vec<&TurnCause>;
+}
+
+impl PiEvents for Played {
     fn notices(&self) -> Vec<&str> {
         self.items
             .iter()
