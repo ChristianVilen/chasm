@@ -4,6 +4,10 @@
 //! boundaries. Line endings are normalised to `\n` on every way in.
 
 use std::ops::Range;
+use std::time::{Duration, Instant};
+
+/// A gap this long starts a new typing or deletion undo step.
+const UNDO_PAUSE: Duration = Duration::from_secs(1);
 
 /// Which visual row an offset on a soft-wrap boundary belongs to. The end of
 /// one wrapped row and the start of the next are the same offset.
@@ -46,7 +50,8 @@ impl Selection {
     }
 }
 
-/// How an edit groups with its neighbours in the undo history.
+/// How an edit groups with its neighbours in the undo history. Typing and
+/// deletion runs end after `UNDO_PAUSE` without an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditKind {
     /// Inserting typed text; a run of adjacent keystrokes is one undo step.
@@ -91,7 +96,6 @@ struct Transaction {
     mark: Option<u64>,
 }
 
-#[derive(Debug, Default)]
 pub struct Buffer {
     text: String,
     selection: Selection,
@@ -102,16 +106,30 @@ pub struct Buffer {
     marked: Option<Range<usize>>,
     undo: Vec<Transaction>,
     redo: Vec<Transaction>,
-    /// Whether the next edit may join the top undo transaction.
-    can_coalesce: bool,
+    /// Time of the last edit in the open undo step, if any.
+    last_edit: Option<Instant>,
+    now: Box<dyn Fn() -> Instant>,
     revision: u64,
 }
 
 impl Buffer {
+    #[cfg(test)]
     pub fn new(text: &str) -> Self {
+        let now = Instant::now();
+        Self::with_clock(text, move || now)
+    }
+
+    pub fn with_clock(text: &str, now: impl Fn() -> Instant + 'static) -> Self {
         Self {
             text: normalize_line_endings(text),
-            ..Default::default()
+            selection: Selection::default(),
+            goal_x: None,
+            marked: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: None,
+            now: Box::new(now),
+            revision: 0,
         }
     }
 
@@ -149,7 +167,7 @@ impl Buffer {
         self.marked = None;
         self.undo.clear();
         self.redo.clear();
-        self.can_coalesce = false;
+        self.last_edit = None;
         self.revision += 1;
     }
 
@@ -171,7 +189,7 @@ impl Buffer {
             }
         }
         self.goal_x = None;
-        self.can_coalesce = false;
+        self.last_edit = None;
     }
 
     /// Selects `range` with the caret at its end, or at its start if `reversed`.
@@ -307,7 +325,9 @@ impl Buffer {
     fn record(&mut self, change: Change, kind: EditKind, before: Selection) {
         self.redo.clear();
         let after = self.selection;
-        if self.can_coalesce
+        let now = (self.now)();
+        if let Some(last) = self.last_edit
+            && (kind == EditKind::Ime || now.duration_since(last) < UNDO_PAUSE)
             && let Some(top) = self.undo.last_mut()
             && top.kind == kind
             && coalesce(kind, top.changes.last_mut().unwrap(), &change)
@@ -325,7 +345,7 @@ impl Buffer {
                 mark: None,
             });
         }
-        self.can_coalesce = kind != EditKind::Atomic;
+        self.last_edit = (kind != EditKind::Atomic).then_some(now);
     }
 
     /// Replaces `range` (or the composition, or the selection) with composing
@@ -340,7 +360,7 @@ impl Buffer {
         let text = normalize_line_endings(text);
         // A new composition must not join the edit before it.
         if self.marked.is_none() {
-            self.can_coalesce = false;
+            self.last_edit = None;
         }
         self.edit(
             range.clone(),
@@ -369,7 +389,7 @@ impl Buffer {
     pub fn end_composition(&mut self) {
         self.marked = None;
         if self.undo.last().is_some_and(|t| t.kind == EditKind::Ime) {
-            self.can_coalesce = false;
+            self.last_edit = None;
             // A composition typed and then cancelled leaves nothing to undo.
             if self.top_is_noop() {
                 self.undo.pop();
@@ -393,7 +413,7 @@ impl Buffer {
     pub fn mark_last(&mut self, mark: u64) {
         if let Some(top) = self.undo.last_mut() {
             top.mark = Some(mark);
-            self.can_coalesce = false;
+            self.last_edit = None;
         }
     }
 
@@ -440,7 +460,7 @@ impl Buffer {
     fn finish_history_step(&mut self) {
         self.revision += 1;
         self.goal_x = None;
-        self.can_coalesce = false;
+        self.last_edit = None;
     }
 }
 
@@ -535,6 +555,15 @@ pub fn offset_from_utf16(text: &str, offset_utf16: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn timed_buffer(text: &str) -> (Buffer, impl Fn(Duration)) {
+        let time = Rc::new(Cell::new(Instant::now()));
+        let clock = time.clone();
+        let buffer = Buffer::with_clock(text, move || clock.get());
+        (buffer, move |gap| time.set(time.get() + gap))
+    }
 
     fn type_str(buffer: &mut Buffer, text: &str) {
         for ch in text.chars() {
@@ -553,6 +582,48 @@ mod tests {
         assert!(b.redo());
         assert_eq!(b.text(), "hello");
         assert_eq!(b.selection(), Selection::caret(5));
+    }
+
+    #[test]
+    fn typing_pause_is_measured_from_the_last_keystroke() {
+        let (mut b, advance) = timed_buffer("");
+        for ch in "first".chars() {
+            advance(Duration::from_millis(999));
+            b.insert(&ch.to_string());
+        }
+        advance(Duration::from_secs(1));
+        type_str(&mut b, " second");
+        b.undo();
+        assert_eq!(b.text(), "first");
+        assert_eq!(b.selection(), Selection::caret(5));
+        b.undo();
+        assert_eq!(b.text(), "");
+        b.redo();
+        b.redo();
+        assert_eq!(b.text(), "first second");
+        assert_eq!(b.selection(), Selection::caret(12));
+    }
+
+    #[test]
+    fn a_pause_splits_deletions_in_either_direction() {
+        for (caret, delete, remaining) in [
+            (4, Buffer::backspace as fn(&mut Buffer), "ab"),
+            (0, Buffer::delete_forward, "cd"),
+        ] {
+            let (mut b, advance) = timed_buffer("abcd");
+            b.set_selection(Selection::caret(caret));
+            delete(&mut b);
+            delete(&mut b);
+            advance(Duration::from_secs(2));
+            delete(&mut b);
+            delete(&mut b);
+            assert_eq!(b.text(), "");
+            b.undo();
+            assert_eq!(b.text(), remaining);
+            b.undo();
+            assert_eq!(b.text(), "abcd");
+            assert_eq!(b.selection(), Selection::caret(caret));
+        }
     }
 
     #[test]
@@ -787,12 +858,14 @@ mod tests {
     }
 
     #[test]
-    fn ime_composition_is_one_step() {
-        let mut b = Buffer::new("x");
+    fn ime_composition_is_one_step_even_across_pauses() {
+        let (mut b, advance) = timed_buffer("x");
         b.set_selection(Selection::caret(1));
         b.compose(None, "n", None);
+        advance(Duration::from_secs(2));
         b.compose(None, "に", None);
         b.compose(None, "にほ", None);
+        advance(Duration::from_secs(2));
         b.compose(None, "日本", Some(0..6));
         assert_eq!(b.marked(), Some(1..7));
         assert_eq!(b.selection().range(), 1..7);

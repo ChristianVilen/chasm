@@ -399,7 +399,8 @@ impl Focusable for Editor {
 
 impl Editor {
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
-        let buffer = Buffer::new(text);
+        let clock = cx.background_executor().clone();
+        let buffer = Buffer::with_clock(text, move || clock.now());
         Self {
             focus_handle: cx.focus_handle(),
             style: EditorStyle::default(),

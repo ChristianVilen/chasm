@@ -3140,6 +3140,49 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn composer_undo_splits_typing_after_a_pause(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.simulate_input("first");
+        cx.simulate_input(" second");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
+
+        cx.simulate_input("first");
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.simulate_input(" second");
+        assert_eq!(text(&chat, cx), "first second");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "first");
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert_eq!(text(&chat, cx), "first second");
+    }
+
+    #[gpui::test]
+    fn composer_undo_keeps_a_slow_ime_conversion_together(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+
+        let (chat, cx) = asked(cx, live(1, ""));
+        let editor = chat.read_with(cx, |chat, _| chat.editor.clone());
+        cx.simulate_input("first ");
+        for preedit in ["に", "にほん"] {
+            editor.update_in(cx, |e, window, cx| {
+                e.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            });
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(2));
+        }
+        editor.update_in(cx, |e, window, cx| {
+            e.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert_eq!(text(&chat, cx), "first 日本");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "first ");
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert_eq!(text(&chat, cx), "first 日本");
+    }
+
+    #[gpui::test]
     fn edit_as_text_swaps_a_chip_for_its_text_as_one_undo_step(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, live(1, ""));
         let (_home, paths) = store(cx);
