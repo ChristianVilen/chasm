@@ -489,6 +489,9 @@ impl ChatView {
                             text.map(|(shell, b)| well(&open.id, shell, b).into_any_element()),
                         )
                     };
+                let deny = deny.when(enabled && crate::dev_control::targets_enabled(), |b| {
+                    b.child(crate::dev_control::target("approval-deny"))
+                });
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let (action, grant) = label;
                     let part = || div().min_w_0().max_w(style::r(320.)).truncate();

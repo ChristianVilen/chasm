@@ -2650,6 +2650,17 @@ impl ChatView {
         let dirs = self.dirs();
         // A fold sums up the subagents it holds too.
         let sentence = run_sentence(members, self.harness());
+        let denied = crate::dev_control::targets_enabled()
+            && members.iter().any(|m| {
+                matches!(
+                    m.item.body,
+                    ItemBody::Request {
+                        req: Request::Approval { .. },
+                        resolution: Some(Resolution::Denied { .. }),
+                        ..
+                    }
+                )
+            });
         // Thoughts in the run show only when it opens.
         let members: Vec<&TimelineRow> = (members.iter().copied())
             .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
@@ -2694,6 +2705,9 @@ impl ChatView {
             };
             return fold_header(open, cx.listener(toggle(key)))
                 .child(counts(line))
+                .when(denied && !open, |d| {
+                    d.child(crate::dev_control::target("approval-fold"))
+                })
                 .into_any_element();
         };
         let done = count(ToolState::Done);
@@ -4717,6 +4731,14 @@ fn request_line(
         .ty(style::ty::LABEL)
         .text_color(style::muted())
         .children(lines)
+        .when(crate::dev_control::targets_enabled(), |d| {
+            match (req, resolution) {
+                (Request::Approval { .. }, Some(Resolution::Denied { .. })) => {
+                    d.child(crate::dev_control::target("approval-denied"))
+                }
+                _ => d,
+            }
+        })
 }
 
 const ALWAYS: &str = "Always allow";
