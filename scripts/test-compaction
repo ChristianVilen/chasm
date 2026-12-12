@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Exercise idle compaction accounting with synthetic metadata only."""
+
+import runpy
+import unittest
+from pathlib import Path
+
+analysis = runpy.run_path(str(Path(__file__).with_name("compaction")))
+replay = analysis["replay"]
+simulate = analysis["simulate"]
+minute = analysis["MINUTE"]
+day = analysis["DAY"]
+
+
+def session(*runs):
+    return {"harness": "claude", "runs": list(runs)}
+
+
+def first_turn():
+    return [["start", 0, "user", 0], ["context", 5, 800, 1000], ["end", 10, True]]
+
+
+class Compaction(unittest.TestCase):
+    def test_one_idle_opportunity_even_if_next_turn_compacts_twice(self):
+        events = first_turn() + [
+            ["start", 400010, "user", 400000],
+            ["compacting", 400100, None],
+            ["compacting", 400150, None],
+            ["compacted", 400200, "auto", 800, 100, None],
+            ["response", 400300],
+            ["compacting", 400400, None],
+            ["compacted", 400600, "auto", 900, 110, 190],
+            ["end", 400700, True],
+        ]
+        gaps, compacts, _ = replay(session({"events": events, "end": None}), day)
+        self.assertEqual([(c.phase, c.duration) for c in compacts], [("early", 100), ("mid", 190)])
+        self.assertEqual(gaps[0].latency, 300)
+        self.assertEqual(gaps[1].tokens, 110)
+        self.assertEqual(simulate(gaps, day, {}, 5, 80),
+                         {"candidates": 1, "hit": 1, "early": 1, "elapsed": 100})
+        self.assertFalse(simulate(gaps, day, {}, 5, 90))
+
+    def test_stop_limits_opportunity_but_restart_counts_as_return(self):
+        old = {"events": first_turn(), "end": 6 * minute}
+        new = {"events": [["start", 901000, "user", 900000], ["response", 902000]], "end": None}
+        gaps, _, _ = replay(session(old, new), day)
+        self.assertTrue(gaps[0].restarted)
+        self.assertEqual(gaps[0].latency, 2000)
+        self.assertEqual(simulate(gaps, day, {}, 5, 70)["candidates"], 1)
+        self.assertFalse(simulate(gaps, day, {}, 10, 70))
+
+    def test_queued_prompt_is_not_idle_and_manual_is_not_auto(self):
+        events = first_turn() + [
+            ["start", 400000, "user", 8], ["response", 401000],
+            ["compacting", 401100, "manual"], ["compacted", 401200, None, None, None, None],
+            ["end", 401300, True],
+        ]
+        gaps, compacts, _ = replay(session({"events": events, "end": None}), day)
+        self.assertEqual(compacts[0].trigger, "manual")
+        self.assertIsNone(gaps[0].latency)
+        self.assertIsNone(gaps[1].fill)
+        self.assertFalse(simulate(gaps, day, {}, 5, 70))
+
+    def test_censor_recent_gaps(self):
+        gaps, _, _ = replay(session({"events": first_turn(), "end": None}), day)
+        self.assertEqual(simulate(gaps, day, {}, 5, 80)["pending"], 1)
+        self.assertEqual(simulate(gaps, 2 * day, {}, 5, 80)["absent"], 1)
+
+    def test_automated_returns_do_not_measure_user_latency(self):
+        events = first_turn() + [
+            ["start", 301000, "system", 300500], ["response", 302000],
+            ["compacting", 302100, None], ["failed", 302200], ["end", 302300, False],
+        ]
+        gaps, compacts, counts = replay(session({"events": events, "end": None}), day)
+        self.assertIsNone(gaps[0].latency)
+        self.assertEqual(simulate(gaps, day, {"claude": 1000}, 5, 80)["overlap"], 1)
+        self.assertFalse(compacts)
+        self.assertEqual(counts["failed"], 1)
+
+    def test_rank_correlation(self):
+        self.assertEqual(analysis["correlation"]([(5, 1), (2, 8), (2, 8)]), "-1.00")
+        self.assertEqual(analysis["correlation"]([(5, 1)] * 4), "—")
+
+
+if __name__ == "__main__":
+    unittest.main()
