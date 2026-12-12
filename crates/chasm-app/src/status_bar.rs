@@ -140,12 +140,12 @@ enum Bars {
 }
 
 impl Bars {
-    /// What `CHASM_USAGE_METERS` asks for: `columns`, else stacked.
+    /// What `CHASM_USAGE_METERS` asks for: `stacked`, else columns.
     fn mode() -> Self {
         static MODE: std::sync::OnceLock<Bars> = std::sync::OnceLock::new();
         *MODE.get_or_init(|| match std::env::var("CHASM_USAGE_METERS").as_deref() {
-            Ok("columns") => Self::Columns,
-            _ => Self::Stacked,
+            Ok("stacked") => Self::Stacked,
+            _ => Self::Columns,
         })
     }
 }
