@@ -182,6 +182,10 @@ prefix tells `⌃I` apart from `⇥`, which runs `last-tab`.
 
 ### Project and sidebar
 
+`next-attention` (⌃F Space or ⇧⌘A) stays in the active profile, even when
+it wraps. It starts with the agents that have waited longest for you, then
+visits agents with unread completed turns, newest first.
+
 ⌃⌘A or ⌃F ⌃A archives the shown session. For the prefix shortcut, hold
 Control while pressing F then A. A plain `a` after the prefix still starts
 the agent commands.

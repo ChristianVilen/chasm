@@ -267,7 +267,7 @@ impl Shell {
 mod tests {
     use chasm_client::Event;
     use chasm_protocol::layout::{Node, Ratio, WorkspaceSelection, WorktreeLayout};
-    use chasm_protocol::{Disposition, Row, ServerMsg, SessionStatus, SubId, TopicSnapshot};
+    use chasm_protocol::{Disposition, Row, SessionStatus};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::super::sidebar_view::tests::{index_events, mount, rows};
@@ -377,32 +377,7 @@ mod tests {
             hub.apply_events(workspace, cx);
         });
         cx.run_until_parked();
-        // The panes' chats follow their sessions: served, chasmd takes actions.
-        let stale = hub.update(cx, |hub, _| hub.stale());
-        let events = (stale.into_iter().enumerate()).flat_map(|(n, (handle, topic))| {
-            let body = match topic {
-                Topic::Live { .. } => TopicSnapshot::Live {
-                    live: Box::new(crate::chat::tests::live(1, "")),
-                },
-                Topic::Timeline { .. } => TopicSnapshot::Timeline {
-                    rows: Vec::new(),
-                    len: 0,
-                    older: None,
-                },
-                _ => return Vec::new(),
-            };
-            let sub = SubId(300 + n as u32);
-            vec![
-                Event::Resubscribed { handle, sub },
-                Event::Topic {
-                    handle,
-                    msg: ServerMsg::Snapshot { sub, seq: 0, body },
-                },
-            ]
-        });
-        let events = events.collect();
-        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
-        cx.run_until_parked();
+        super::super::tests::serve_chats(cx);
     }
 
     fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {

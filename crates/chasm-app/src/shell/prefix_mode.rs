@@ -239,9 +239,8 @@ impl Shell {
             return;
         };
         self.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
-        // What the command would act on isn't what it was armed over. The
-        // next agent that needs the user is the channel's, not the
-        // selection's.
+        // NextAttention walks the active profile even if the selection
+        // moved after the prefix was armed.
         if command.is_some_and(|c| c != prefix::Cmd::NextAttention)
             && self.armed_over != self.selected()
         {

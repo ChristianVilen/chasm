@@ -291,7 +291,6 @@ impl Shell {
     }
 
     /// Shows the agent or shell waiting for its profile, once that shows.
-    /// ⌃F Space's cursor stays, as the jump may be its step.
     pub(super) fn run_pending_jump(&mut self, cx: &mut Context<Self>) {
         if (self.pending_jump.as_ref()).is_none_or(|j| self.profile.as_ref() != Some(&j.profile)) {
             return;
@@ -320,9 +319,7 @@ impl Shell {
         if !there {
             return self.hint("That agent or shell is gone", cx);
         }
-        let cursor = self.traversal.take();
         self.show(selection, cx);
-        self.traversal = cursor;
         // The sidebar is another profile's now, scrolled wherever it was.
         self.reveal_line(selection, cx);
     }
@@ -465,6 +462,7 @@ impl Shell {
 
     /// The window shows another profile: what showed of the last one goes.
     pub(super) fn left_profile(&mut self, cx: &mut Context<Self>) {
+        self.traversal = None;
         self.loose = None;
         self.loose_after.clear();
         self.showing = None;

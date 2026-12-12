@@ -555,16 +555,19 @@ impl Shell {
         }
     }
 
-    /// Shows the next agent that needs the user, as a click on its line
-    /// does.
+    /// The active profile's agents, including those in folded projects.
+    pub(super) fn attention_agents(&self) -> impl Iterator<Item = &AgentRow> {
+        self.model.agents().chain(&self.model.archived)
+    }
+
+    /// Shows the next agent that needs the user, as a click on its line does.
     fn next_attention(&mut self, cx: &mut Context<Self>) {
         let shown = self.selected();
         // Showing it ends the cursor, as other navigation does; this one
         // is kept.
         let mut cursor = self.traversal.take();
-        // Every profile's: one of another shows once its profile does.
-        let agents = self.all.agents().chain(&self.all.archived);
-        match traversal::step(&mut cursor, agents, shown) {
+        let step = traversal::step(&mut cursor, self.attention_agents(), shown);
+        match step {
             Step::Empty => self.hint(super::commands::NOTHING_NEEDS_YOU, cx),
             Step::Stay => {}
             Step::Go(session) => {
@@ -1223,9 +1226,126 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use chasm_protocol::{
+        AttentionRank, AttentionReason, DaemonPhase, DaemonRow, EffectiveAttention, Row, Topic,
+    };
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
+    use crate::shell::sidebar_view::tests::{index_events, mount};
+    use crate::shell::tests::{serve_chats, workspace_events_for_profile};
+    use crate::sidebar::model::tests::{id, of, profile_row, session};
+    use crate::sync::SyncHub;
+
+    fn waiting(n: u8, profile: &str, rank: AttentionRank) -> Row {
+        let Row::Session(mut agent) = session(n, "/a", None, SessionStatus::Idle {}) else {
+            unreachable!()
+        };
+        agent.effective_attention = Some(EffectiveAttention {
+            rank,
+            reason: match rank {
+                AttentionRank::NeedsYou => AttentionReason::Question {},
+                AttentionRank::FinishedUnread => AttentionReason::TurnCompleted {},
+            },
+            cause_id: n.to_string(),
+            cause_ms: i64::from(n),
+        });
+        of(profile, Row::Session(agent))
+    }
+
+    fn attention_queue(
+        cx: &mut TestAppContext,
+        mut rows: Vec<Row>,
+    ) -> (Entity<Shell>, &mut VisualTestContext) {
+        cx.update(crate::shell::init);
+        let (shell, cx) = mount(cx);
+        rows.push(Row::Daemon(DaemonRow {
+            profiles: vec![profile_row("home", "Home"), profile_row("work", "Work")],
+            phase: DaemonPhase::Ready {},
+            harnesses: Vec::new(),
+            usage: Vec::new(),
+            plugin_problem: None,
+        }));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events_for_profile(cx, 0, vec![], Some("home".into()));
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, true, 0, rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        (shell, cx)
+    }
+
+    #[gpui::test]
+    fn next_attention_wraps_in_the_active_profile_and_restarts_on_switch(cx: &mut TestAppContext) {
+        use AttentionRank::{FinishedUnread, NeedsYou};
+        let (shell, cx) = attention_queue(
+            cx,
+            vec![
+                waiting(1, "work", NeedsYou),
+                waiting(2, "home", NeedsYou),
+                waiting(3, "work", NeedsYou),
+                waiting(4, "home", FinishedUnread),
+                waiting(5, "work", FinishedUnread),
+            ],
+        );
+        assert_eq!(shell.read_with(cx, |s, _| s.selected()), None);
+        for (keys, expected) in [("ctrl-f space", 2), ("shift-cmd-a", 4), ("ctrl-f space", 2)] {
+            cx.simulate_keystrokes(keys);
+            if keys == "ctrl-f space" {
+                cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("space").unwrap(),
+                });
+            }
+            serve_chats(cx);
+            shell.read_with(cx, |s, _| {
+                assert_eq!(s.selected(), Some(Selection::Agent(id(expected))));
+                assert!(s.switching.is_none());
+            });
+        }
+
+        // A switch before the last jump is observed must discard its cursor.
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
+        hub.update(cx, |hub, cx| hub.apply_events(workspace, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f space");
+        assert_eq!(
+            shell.read_with(cx, |s, _| s.selected()),
+            Some(Selection::Agent(id(1)))
+        );
+    }
+
+    #[gpui::test]
+    fn next_attention_does_not_reverse_a_pending_profile_switch(cx: &mut TestAppContext) {
+        let (shell, cx) = attention_queue(cx, vec![waiting(1, "home", AttentionRank::NeedsYou)]);
+        shell.update(cx, |s, cx| assert!(s.switch_profile("work", cx)));
+        cx.simulate_keystrokes("ctrl-f space");
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.switching.as_ref().unwrap().1, "work");
+            assert!(s.pending_jump.is_none());
+            assert_eq!(s.selected(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn next_attention_is_empty_when_only_another_profile_needs_you(cx: &mut TestAppContext) {
+        let (shell, cx) = attention_queue(cx, vec![waiting(1, "work", AttentionRank::NeedsYou)]);
+        cx.simulate_keystrokes("ctrl-f space");
+        shell.read_with(cx, |s, cx| {
+            assert!(s.switching.is_none());
+            assert_eq!(s.selected(), None);
+            let reason = Some(crate::shell::commands::NOTHING_NEEDS_YOU);
+            assert_eq!(s.hint.as_ref().map(|(text, _)| text.as_ref()), reason);
+            let item = s
+                .palette_items(cx)
+                .into_iter()
+                .find(|i| i.run == crate::palette::Run::Cmd(Cmd::NextAttention))
+                .unwrap();
+            assert_eq!(item.blocked.as_deref(), reason);
+        });
+    }
 
     #[gpui::test]
     fn terminal_editor_opens_in_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {

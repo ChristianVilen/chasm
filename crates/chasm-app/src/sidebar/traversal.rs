@@ -1,5 +1,5 @@
-//! ⌃F Space: from one session that needs the user to the next, across
-//! the whole channel, folded projects and detached agents included.
+//! ⌃F Space walks the active profile's sessions that need the user,
+//! including folded projects and detached agents.
 //!
 //! The order is [`Key`]'s. A [`Cursor`] keeps the key of the session last
 //! jumped to, so the next press goes on from there even once that

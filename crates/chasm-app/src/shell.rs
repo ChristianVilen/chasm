@@ -3931,17 +3931,56 @@ pub(crate) mod tests {
         });
     }
 
+    /// Serve newly opened chats so the shell can send its next action.
+    pub(super) fn serve_chats(cx: &mut VisualTestContext) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let stale = hub.update(cx, |hub, _| hub.stale());
+        let events = (stale.into_iter().enumerate()).flat_map(|(n, (handle, topic))| {
+            let body = match topic {
+                Topic::Live { .. } => TopicSnapshot::Live {
+                    live: Box::new(crate::chat::tests::live(1, "")),
+                },
+                Topic::Timeline { .. } => TopicSnapshot::Timeline {
+                    rows: Vec::new(),
+                    len: 0,
+                    older: None,
+                },
+                _ => return Vec::new(),
+            };
+            let sub = SubId(300 + n as u32);
+            vec![
+                Event::Resubscribed { handle, sub },
+                Event::Topic {
+                    handle,
+                    msg: ServerMsg::Snapshot { sub, seq: 0, body },
+                },
+            ]
+        });
+        let events = events.collect();
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+    }
+
     pub(super) fn workspace_events(
         cx: &mut VisualTestContext,
         seq: u64,
         rows: Vec<Row>,
+    ) -> Vec<Event> {
+        workspace_events_for_profile(cx, seq, rows, None)
+    }
+
+    pub(super) fn workspace_events_for_profile(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        rows: Vec<Row>,
+        profile: Option<String>,
     ) -> Vec<Event> {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
         let sub = SubId(2);
         let body = TopicSnapshot::Workspace {
             sidebar_projects: Vec::new(),
-            profile: None,
+            profile,
             ui_state: None,
             display: None,
             config: None,

@@ -13,7 +13,7 @@ use super::Shell;
 use super::keys::{OverHistory, over_history};
 use crate::palette::{self, Item, List, Palette, PaletteEvent, Run as Chosen, State};
 use crate::prefix::{Cmd, Held};
-use crate::sidebar::traversal::{self, Step};
+use crate::sidebar::model::AgentRow;
 
 /// Said where a key or a row would run what needs chasmd, when it's away.
 pub(super) const CHASMD_AWAY: &str = "chasmd isn't connected; the layout can't change now.";
@@ -180,11 +180,14 @@ impl Shell {
                     Some(_) => None,
                 }
             }
-            Cmd::NextAttention => {
-                let agents = self.all.agents().chain(&self.all.archived);
-                let step = traversal::step(&mut None, agents, self.selected());
-                matches!(step, Step::Empty).then(|| NOTHING_NEEDS_YOU.into())
+            // Selecting a row while switching would ask to switch back.
+            Cmd::NextAttention
+                if self.switch_pending() || (self.all.multi() && self.profile.is_none()) =>
+            {
+                why("Waiting for the active profile.")
             }
+            Cmd::NextAttention => (!self.attention_agents().any(AgentRow::needs_attention))
+                .then(|| NOTHING_NEEDS_YOU.into()),
             Cmd::ClosePane | Cmd::CloseTerminal if self.loose.is_some() => (self
                 .loose
                 .and_then(crate::workspace::Selection::terminal)

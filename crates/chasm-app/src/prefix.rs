@@ -102,7 +102,7 @@ pub enum Cmd {
     TogglePopup,
     /// Sends a literal ⌃F where the prefix was armed.
     SendPrefix,
-    /// The next agent that needs the user, in the whole channel, wrapping.
+    /// The next agent that needs the user, wrapping within the active profile.
     NextAttention,
     /// Searches every harness's past sessions, to continue one.
     Search,

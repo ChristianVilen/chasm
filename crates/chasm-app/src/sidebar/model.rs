@@ -856,7 +856,7 @@ pub(crate) mod tests {
 
     use super::*;
 
-    fn id(n: u8) -> SessionId {
+    pub(crate) fn id(n: u8) -> SessionId {
         format!("01JEB6Q8Z3M4N5P6Q7R8S9T0{:02}", n).parse().unwrap()
     }
 
