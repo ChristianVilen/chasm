@@ -1453,9 +1453,23 @@ pub(crate) fn close_project(tx: &Connection, project: &ProjectId) -> rusqlite::R
     Ok(done(None))
 }
 
+/// A session keeps its last explicit placement even when the tab closes.
+pub(crate) fn remember_origins(tx: &Connection, layout: &WorktreeLayout) -> rusqlite::Result<()> {
+    for binding in layout.bindings() {
+        if let Binding::Agent { session } = binding {
+            tx.execute("INSERT INTO checkout_origins VALUES (?1, ?2, ?3)
+                ON CONFLICT(session_id) DO UPDATE SET project_id=excluded.project_id, path=excluded.path
+                WHERE project_id != excluded.project_id OR path != excluded.path",
+                params![session.to_string(), layout.worktree.project.0, layout.worktree.path])?;
+        }
+    }
+    Ok(())
+}
+
 /// Stores `layout` at its revision, with its windows if it takes `bytes`
 /// in a snapshot, else emptied.
 fn store(tx: &Connection, layout: &WorktreeLayout, bytes: Option<usize>) -> rusqlite::Result<()> {
+    remember_origins(tx, layout)?;
     let body = bytes.map(|_| {
         serde_json::to_string(&Body {
             windows: layout.windows.clone(),
@@ -1976,6 +1990,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(kept, 1);
+        let path: String = conn
+            .query_row(
+                "SELECT path FROM checkout_origins WHERE session_id=?1",
+                [session.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(path, "/w");
     }
 
     #[test]

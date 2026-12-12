@@ -355,6 +355,64 @@ fn a_new_worktree_runs_its_hooks_and_is_indexed_with_its_session() {
 }
 
 #[test]
+fn former_checkout_survives_restart_and_recreates_only_its_own_branch_and_path() {
+    let mut fx = Fixture::new(30_000);
+    let worktree = fx.worktree("feat-one");
+    let branch = "feat/One";
+    let session = {
+        let mut app = App::new(&fx.live);
+        let mut create = fx.create(branch, true);
+        if let Action::CreateWorktree { prompt, .. } = &mut create {
+            *prompt = None;
+        }
+        created(&app.act(create)).1.unwrap()
+    };
+    fx.live.kill9();
+    git(&fx.root, &["worktree", "remove", "--force", &worktree.path]);
+    fx.live.start();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    let former = |app: &App| {
+        index_rows(app, index).into_iter().find_map(|r| match r {
+            Row::Project(p) if p.id == fx.project => {
+                p.former.into_iter().find(|f| f.path == worktree.path)
+            }
+            _ => None,
+        })
+    };
+    app.wait("the former checkout", |app| former(app).is_some());
+    let f = former(&app).unwrap();
+    assert_eq!(f.sessions, [session]);
+    assert_eq!(f.branch.as_deref(), Some(branch));
+    assert!(!f.removed && !f.available && f.can_recreate);
+    let recreate = |branch: &str| Action::RecreateWorktree {
+        worktree: worktree.clone(),
+        branch: branch.into(),
+    };
+    failure(app.act(recreate("main")));
+    fs::create_dir(&worktree.path).unwrap();
+    failure(app.act(recreate(branch)));
+    done(&app.act(Action::OpenProject {
+        path: fx.root.to_string_lossy().into_owned(),
+    }));
+    app.wait("unlisted folder", |app| {
+        former(app).is_some_and(|f| f.available && !f.can_recreate)
+    });
+    fs::remove_dir(&worktree.path).unwrap();
+    let (path, new) = created(&app.act(recreate(branch)));
+    assert_eq!(path, worktree.path);
+    assert!(new.is_none());
+    assert_eq!(git(Path::new(&path), &["branch", "--show-current"]), branch);
+    assert_eq!(fx.calls().len(), 2);
+    app.wait("original session back", |app| {
+        former(app).is_none()
+            && app
+                .summary(index, session)
+                .is_some_and(|s| s.worktree.as_ref() == Some(&worktree))
+    });
+}
+
+#[test]
 fn a_failing_hook_keeps_the_worktree_for_retry_continue_and_dismiss() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
@@ -1487,6 +1545,17 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     assert_ne!(checkpoints(), "", "the prompt was checkpointed");
     fs::write(fx.dir.join("release"), "").unwrap();
     removed(&app.ack(id));
+    let confirmed: bool = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT removed FROM checkout_history WHERE project_id=?1 AND path=?2",
+            [&fx.project.0, &path],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(confirmed);
     assert!(!wt.exists());
     // Its checkpoints went with it.
     assert_eq!(checkpoints(), "");

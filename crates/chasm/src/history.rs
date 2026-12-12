@@ -496,6 +496,7 @@ mod tests {
         let project = ProjectId(id.into());
         [
             Row::Project(ProjectRow {
+                former: Vec::new(),
                 id: project.clone(),
                 name: name.into(),
                 root: path.into(),

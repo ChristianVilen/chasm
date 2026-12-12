@@ -148,6 +148,7 @@ pub struct FormerCard<'a> {
     pub worktree: WorktreeRef,
     pub lines: Vec<Line<'a>>,
     pub removed: Option<GoneWorktree>,
+    pub origin: Option<&'a chasm_protocol::FormerCheckout>,
     pub branch: Option<String>,
 }
 
@@ -385,6 +386,7 @@ fn former_card<'m, 'a>(
             worktree: worktree.clone(),
             lines: Vec::new(),
             removed: None,
+            origin: None,
             branch: None,
         })
 }
@@ -565,15 +567,28 @@ impl<'a> FocusModel<'a> {
         detached.sort_by_key(|a| (a.created_ms, a.id));
         for a in detached {
             let bucket = bucket_of(a.worktree.as_ref(), a.project.as_ref());
-            unbound
-                .entry(bucket)
-                .or_default()
-                .push(line(LineKind::Agent(AgentLine {
-                    id: a.id,
-                    row: Some(a),
-                    detached: view.is_some(),
-                    beside: Vec::new(),
-                })));
+            let origin = match &bucket {
+                Bucket::Elsewhere(id) => model
+                    .projects
+                    .iter()
+                    .find(|p| &p.id == id)
+                    .and_then(|p| p.former.iter().find(|f| f.sessions.contains(&a.id)))
+                    .map(|f| WorktreeRef {
+                        project: id.clone(),
+                        path: f.path.clone(),
+                    }),
+                _ => None,
+            };
+            let lines = match origin {
+                Some(w) => &mut former_card(&mut former, &w).lines,
+                None => unbound.entry(bucket).or_default(),
+            };
+            lines.push(line(LineKind::Agent(AgentLine {
+                id: a.id,
+                row: Some(a),
+                detached: view.is_some(),
+                beside: Vec::new(),
+            })));
         }
 
         for gone in shown.removed {
@@ -627,10 +642,11 @@ impl<'a> FocusModel<'a> {
                     .into_values()
                     .filter(|card| !card.lines.is_empty() || card.removed.is_some())
                     .map(|mut card| {
-                        card.branch = match &card.removed {
-                            Some(gone) => gone.branch.clone(),
-                            None => group.last_branches.get(&card.worktree.path).cloned(),
-                        };
+                        card.origin = group.former.iter().find(|f| f.path == card.worktree.path);
+                        card.branch = card
+                            .origin
+                            .and_then(|f| f.branch.clone())
+                            .or_else(|| card.removed.as_ref().and_then(|g| g.branch.clone()));
                         card
                     })
                     .collect();
@@ -860,6 +876,7 @@ mod tests {
     fn project() -> Vec<Row> {
         vec![
             Row::Project(ProjectRow {
+                former: Vec::new(),
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
@@ -1261,10 +1278,26 @@ mod tests {
             profile: "work".into(),
             ..summary(1, "/b", SessionStatus::Idle {})
         }));
-        let mut missing = model(&rows);
-        missing.remember_branches(&before, &v);
-        let mut again = model(&rows);
-        again.remember_branches(&missing, &v);
+        let Row::Project(p) = &mut rows[0] else {
+            unreachable!()
+        };
+        p.former.push(chasm_protocol::FormerCheckout {
+            path: "/b".into(),
+            branch: Some("feat".into()),
+            removed: false,
+            available: false,
+            can_recreate: true,
+            sessions: vec![sid(1)],
+        });
+        rows.push(Row::Session(SessionSummary {
+            project: None,
+            profile: "work".into(),
+            ..summary(2, "/b", SessionStatus::Idle {})
+        }));
+        let again = model(&rows);
+        let detached = FocusModel::build(&again, None, Presentation::default());
+        assert_eq!(ls(&detached.projects[0].former[0].lines), [L::A(1)]);
+        assert!(again.other.iter().any(|a| a.id == sid(2)));
         let f = FocusModel::build(&again, Some(&v), Presentation::default());
         let card = &f.projects[0].former[0];
         assert_eq!(card.branch.as_deref(), Some("feat"));
@@ -1275,9 +1308,7 @@ mod tests {
                 .projects
                 .is_empty()
         );
-        let mut restored = before.clone();
-        restored.remember_branches(&again, &v);
-        assert!(restored.projects[0].last_branches.is_empty());
+        let restored = before;
         assert!(
             FocusModel::build(&restored, Some(&v), Presentation::default()).projects[0]
                 .former
@@ -1464,6 +1495,7 @@ mod tests {
     fn zeta() -> Vec<Row> {
         vec![
             Row::Project(ProjectRow {
+                former: Vec::new(),
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
@@ -1726,6 +1758,7 @@ mod tests {
         let mut rows: Vec<Row> = project();
         rows.extend([
             Row::Project(ProjectRow {
+                former: Vec::new(),
                 profile: None,
                 id: ProjectId("q".into()),
                 name: "zeta".into(),
@@ -1809,6 +1842,7 @@ mod tests {
         match zeta().as_slice() {
             [Row::Project(p), Row::Worktree(w)] => vec![
                 Row::Project(ProjectRow {
+                    former: Vec::new(),
                     id: ProjectId("r".into()),
                     name: "omega".into(),
                     root: "/o".into(),

@@ -842,6 +842,7 @@ fn plan(
 ) -> Result<Planned, ActResult> {
     let (project_id, kind) = match action {
         Action::CreateWorktree { project, .. } => (project, WorktreeOpKind::Create),
+        Action::RecreateWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Create),
         Action::RestoreWorktree { project, .. } => (project, WorktreeOpKind::Restore),
         Action::RemoveWorktree { worktree, .. } => (&worktree.project, WorktreeOpKind::Remove),
         _ => unreachable!("only operations that start are admitted"),
@@ -1002,6 +1003,19 @@ fn plan(
                     create::plan(&tools, &project, &req).map_err(fail)?,
                 ))
             }
+        }
+        Action::RecreateWorktree { worktree, branch } => {
+            let known: bool = shared.db().query_row(
+                "SELECT EXISTS(SELECT 1 FROM checkout_history WHERE project_id=?1 AND path=?2 AND branch=?3)",
+                params![project_id.0, worktree.path, branch], |r| r.get(0)
+            ).map_err(|e| fail(e.to_string()))?;
+            if !known {
+                return Err(fail("the recorded checkout has changed".into()));
+            }
+            Plan::Create(Box::new(
+                create::recreate(&tools, &project, Path::new(&worktree.path), branch)
+                    .map_err(fail)?,
+            ))
         }
         Action::RestoreWorktree { snapshot, .. } => {
             let found =
@@ -2005,6 +2019,12 @@ fn steps(
             }
             match plan.run(&git, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
+                    if let Err(e) = shared.db().execute(
+                        "UPDATE checkout_history SET removed=1 WHERE project_id=?1 AND path=?2",
+                        params![op.project.0, plan.path.to_string_lossy()],
+                    ) {
+                        eprintln!("chasmd: recording worktree removal: {e}");
+                    }
                     crate::checkpoints::forget_worktree(shared, &plan.main_root, &plan.path);
                     on_step(plan.steps.len());
                     if let Err(e) = expire(shared, tools, &plan.main_root) {

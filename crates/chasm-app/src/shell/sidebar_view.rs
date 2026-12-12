@@ -1235,6 +1235,7 @@ pub(super) mod tests {
         use chasm_protocol::{ProjectRow, Row, SessionStatus, SessionSummary, WorktreeRow};
         let project = chasm_protocol::ProjectId("p".into());
         let mut rows = vec![Row::Project(ProjectRow {
+            former: Vec::new(),
             profile: None,
             id: project.clone(),
             name: "acme".into(),
@@ -1363,6 +1364,18 @@ pub(super) mod tests {
                 true,
             )
             .unwrap();
+        let session = s.id;
+        let Row::Project(p) = &mut rows[0] else {
+            unreachable!()
+        };
+        p.former.push(chasm_protocol::FormerCheckout {
+            path: "/gone".into(),
+            branch: Some("worktree-diff".into()),
+            removed: true,
+            available: false,
+            can_recreate: true,
+            sessions: vec![session],
+        });
         let workspace =
             crate::shell::tests::workspace_events(cx, 0, vec![Row::WorktreeLayout(layout)]);
         hub.update(cx, |hub, cx| {
@@ -1376,6 +1389,11 @@ pub(super) mod tests {
             assert_eq!(pick, agent(0));
             shell.show(pick, cx);
             assert_eq!(shell.loose, Some(pick));
+            assert_eq!(
+                shell.former_checkout().unwrap().1.branch.as_deref(),
+                Some("worktree-diff")
+            );
+            assert!(shell.checkout_notice(cx).is_some());
         });
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected(), Some(agent(0))));

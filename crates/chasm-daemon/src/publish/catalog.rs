@@ -198,7 +198,10 @@ pub(crate) fn spawn(
                     }
                     Ok((row, worktrees))
                 }
-                Ok((row, worktrees, Some(catalog))) => {
+                Ok((mut row, worktrees, Some(catalog))) => {
+                    if let Err(e) = checkouts(&db, &tools, &catalog, &mut row, &worktrees) {
+                        eprintln!("chasmd: reading former checkouts: {e}");
+                    }
                     let present: Vec<&Worktree> = catalog
                         .worktrees
                         .iter()
@@ -407,6 +410,84 @@ fn spawn_diffs(
         }
     });
     tx
+}
+
+/// Record the branch independently of the directory name. Only publish
+/// absent paths held by a session or tab, even for long-lived repositories.
+fn checkouts(
+    db: &Connection,
+    tools: &Tools,
+    catalog: &Catalog,
+    row: &mut ProjectRow,
+    live: &[WorktreeRow],
+) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    for w in live.iter().filter(|w| !w.main) {
+        tx.execute(
+            "INSERT INTO checkout_history(project_id,path,branch) VALUES (?1,?2,?3)
+            ON CONFLICT(project_id,path) DO UPDATE SET branch=excluded.branch, removed=0
+            WHERE branch IS NOT excluded.branch OR removed=1",
+            params![row.id.0, w.path, w.branch],
+        )?;
+    }
+    tx.commit()?;
+    let mut stmt = db.prepare_cached(
+        "WITH held(path) AS (
+          SELECT path FROM checkout_origins WHERE project_id=?1
+          UNION SELECT worktree FROM worktree_layouts WHERE project_id=?1 AND body IS NOT NULL
+        )
+        SELECT held.path, h.branch, coalesce(h.removed,0), o.session_id FROM held
+        LEFT JOIN checkout_history h ON h.project_id=?1 AND h.path=held.path
+        LEFT JOIN checkout_origins o ON o.project_id=?1 AND o.path=held.path
+        ORDER BY held.path,o.session_id",
+    )?;
+    let mut rows = stmt.query([&row.id.0])?;
+    let mut branches = None;
+    while let Some(r) = rows.next()? {
+        let path: String = r.get(0)?;
+        if live.iter().any(|w| w.path == path) {
+            continue;
+        }
+        if row.former.last().is_none_or(|f| f.path != path) {
+            let branch: Option<String> = r.get(1)?;
+            let dir = Path::new(&path);
+            let available = dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && dir.canonicalize().is_ok_and(|p| p == dir);
+            let can_recreate = !available
+                && branch.as_ref().is_some_and(|b| {
+                    chasm_worktree::create::vacant(dir)
+                        && !catalog
+                            .worktrees
+                            .iter()
+                            .any(|w| w.path == dir || w.branch_name() == Some(b))
+                        && branches
+                            .get_or_insert_with(|| {
+                                chasm_worktree::list::branches(tools, &catalog.project)
+                                    .unwrap_or_default()
+                            })
+                            .contains(b)
+                });
+            row.former.push(chasm_protocol::FormerCheckout {
+                path,
+                branch,
+                sessions: Vec::new(),
+                removed: r.get(2)?,
+                available,
+                can_recreate,
+            });
+        }
+        if let Some(id) = r
+            .get::<_, Option<String>>(3)?
+            .and_then(|id| id.parse().ok())
+        {
+            row.former
+                .last_mut()
+                .expect("held checkout")
+                .sessions
+                .push(id);
+        }
+    }
+    Ok(())
 }
 
 /// Whether the `i`th worktree git lists is a checkout to show: not bare,

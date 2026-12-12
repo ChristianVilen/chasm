@@ -99,6 +99,7 @@ const TAIL: u32 = 150;
 pub struct ChatView {
     session: SessionId,
     mode: Mode,
+    checkout_missing: bool,
     hub: Entity<SyncHub>,
     actions: Entity<Actions>,
     /// What the chat last showed of its session's actions; other changes
@@ -455,6 +456,7 @@ impl ChatView {
         let mut view = Self {
             session,
             mode,
+            checkout_missing: false,
             hub,
             actions_shown: actions.read(cx).chat_shown(session),
             actions,
@@ -1418,6 +1420,15 @@ fn timeline(session: SessionId, scope: ScopeId) -> Topic {
     }
 }
 
+impl ChatView {
+    pub(crate) fn set_checkout_missing(&mut self, missing: bool, cx: &mut Context<Self>) {
+        if self.checkout_missing != missing {
+            self.checkout_missing = missing;
+            cx.notify();
+        }
+    }
+}
+
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -1559,7 +1570,9 @@ impl Render for ChatView {
                 .on_key_down(cx.listener(Self::rewind_key))
                 .children(self.dock(window, cx))
                 .child(edge)
-                .child(self.composer(window, cx)),
+                .when(!self.checkout_missing || self.answering.is_some(), |pane| {
+                    pane.child(self.composer(window, cx))
+                }),
             // Shown as it was, but nothing under the overlay takes a click.
             Mode::Suspended => pane.child(
                 div()

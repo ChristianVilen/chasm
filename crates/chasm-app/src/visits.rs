@@ -395,6 +395,7 @@ mod tests {
         fn model(more: Vec<Row>) -> SidebarModel {
             let mut rows = vec![
                 Row::Project(ProjectRow {
+                    former: Vec::new(),
                     profile: None,
                     id: p(),
                     name: "acme".into(),

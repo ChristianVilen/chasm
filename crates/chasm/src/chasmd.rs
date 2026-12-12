@@ -30,6 +30,7 @@ const RESTART_GRACE: Duration = Duration::from_secs(5);
 fn act_timeout(action: &Action) -> Duration {
     match action {
         Action::CreateWorktree { .. }
+        | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
         | Action::RetryWorktreeOp { .. }

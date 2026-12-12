@@ -1456,7 +1456,7 @@ impl ChatView {
             return;
         }
         let turn = Turn::of(self.live_snapshot(cx).as_deref());
-        if turn.unsupported {
+        if self.checkout_missing || turn.unsupported {
             return;
         }
         self.adopt_recalled(cx);

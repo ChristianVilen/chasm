@@ -636,7 +636,10 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
     } else {
         Icon::Folder
     };
-    let state = if card.removed.is_some() {
+    let available = card.origin.is_some_and(|f| f.available);
+    let state = if available {
+        "unlisted"
+    } else if card.origin.map_or(card.removed.is_some(), |f| f.removed) {
         "removed"
     } else {
         "missing"
@@ -669,7 +672,7 @@ pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
                         .text_ellipsis()
                         .ty(style::ty::CAPTION.mono())
                         .text_color(style::muted())
-                        .line_through()
+                        .when(!available, |d| d.line_through())
                         .child(SharedString::from(label.to_owned())),
                 )
                 .child(time_label(state.to_owned(), style::faint()).ml_auto())

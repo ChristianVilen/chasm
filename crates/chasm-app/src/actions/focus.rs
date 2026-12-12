@@ -95,10 +95,15 @@ pub struct UndoOffer {
     pub expires: Instant,
     /// Its undo is on its way.
     pub undoing: bool,
+    batch: Option<ActionId>,
+    others: Vec<(SessionId, String, Undo)>,
 }
 
 impl UndoOffer {
     pub fn text(&self) -> String {
+        if !self.others.is_empty() {
+            return format!("Archived {} sessions", self.others.len() + 1);
+        }
         let done = match self.undo {
             Undo::Snooze(_) => "Snoozed",
             Undo::Archive(_) => "Archived",
@@ -109,6 +114,7 @@ impl UndoOffer {
 
 #[derive(Debug)]
 struct Pending {
+    batch: Option<ActionId>,
     op: FocusOp,
     title: String,
     /// The action sent, once it is.
@@ -170,12 +176,23 @@ impl FocusActions {
         self.pending.insert(
             session,
             Pending {
+                batch: None,
                 op,
                 title,
                 sent: None,
             },
         );
         true
+    }
+
+    /// Each archive waits for its own draft and keeps its own undo token.
+    pub fn archive_group(&mut self, sessions: Vec<(SessionId, String)>) {
+        let batch = chasm_client::new_action_id();
+        for (session, title) in sessions {
+            if self.start(session, title, FocusOp::Archive) {
+                self.pending.get_mut(&session).expect("started").batch = Some(batch);
+            }
+        }
     }
 
     /// Undoes what the toast offers, while it still offers `undo`.
@@ -185,8 +202,14 @@ impl FocusActions {
             return false;
         };
         let (session, title, undo) = (offer.session, offer.title.clone(), offer.undo);
-        if !self.start(session, title, FocusOp::Undo(undo)) {
+        let others = offer.others.clone();
+        if others.iter().any(|(s, _, _)| self.is_pending(*s))
+            || !self.start(session, title, FocusOp::Undo(undo))
+        {
             return false;
+        }
+        for (id, title, token) in others {
+            self.start(id, title, FocusOp::Undo(token));
         }
         if let Some(o) = &mut self.undo {
             o.undoing = true;
@@ -250,8 +273,12 @@ impl FocusActions {
         else {
             return false;
         };
-        let Pending { op, title, .. } = self.pending.remove(&session).expect("pending");
+        let Pending {
+            op, title, batch, ..
+        } = self.pending.remove(&session).expect("pending");
         let offer = |undo| UndoOffer {
+            batch,
+            others: Vec::new(),
             session,
             title: title.clone(),
             undo,
@@ -273,7 +300,16 @@ impl FocusActions {
                 self.undo.take_if(|o| o.session == session);
             }
             (FocusOp::Archive, ActResult::Done { .. }) => {
-                self.undo = Some(offer(Undo::Archive(id)));
+                let mut next = offer(Undo::Archive(id));
+                if batch.is_some()
+                    && let Some(previous) =
+                        self.undo.take().filter(|o| o.batch == batch && !o.undoing)
+                {
+                    next.others = previous.others;
+                    next.others
+                        .push((previous.session, previous.title, previous.undo));
+                }
+                self.undo = Some(next);
             }
             (FocusOp::Undo(undo), ActResult::Done { .. }) => {
                 self.undo.take_if(|o| o.undo == undo);
@@ -386,6 +422,34 @@ mod tests {
 
     fn advance(f: &mut FocusActions, sent: &mut Sent, ready: Readiness) {
         f.advance(true, true, |_| ready, &mut sent.submit());
+    }
+
+    #[test]
+    fn one_undo_restores_the_successful_archives_in_a_group() {
+        let mut f = FocusActions::default();
+        let mut sent = Sent::default();
+        let now = Instant::now();
+        f.archive_group(vec![
+            (sid(1), "a".into()),
+            (sid(2), "b".into()),
+            (sid(3), "c".into()),
+        ]);
+        advance(&mut f, &mut sent, Readiness::Ready);
+        for (id, _) in &sent.0[..2] {
+            f.acked(*id, &done(), now);
+        }
+        f.acked(sent.last(), &rejected(Rejection::NotFound {}), now);
+        let offer = f.undo_offer().unwrap();
+        assert_eq!(offer.text(), "Archived 2 sessions");
+        assert!(f.undo(offer.undo, now));
+        advance(&mut f, &mut sent, Readiness::Ready);
+        assert_eq!(sent.0.len(), 5);
+        for (id, action) in &sent.0[..2] {
+            let Action::Archive { session, .. } = action else {
+                panic!()
+            };
+            assert!(sent.0[3..].iter().any(|(_,a)| matches!(a,Action::UndoArchive {session:s,archive} if s==session && archive==id)));
+        }
     }
 
     #[test]

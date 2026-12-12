@@ -488,6 +488,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::ReopenSideChat { .. }
         | Action::HandOver { .. }
         | Action::CreateWorktree { .. }
+        | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
         | Action::RetryWorktreeOp { .. }
@@ -1698,6 +1699,7 @@ fn decide(
         Action::DeleteSideChat { .. }
         | Action::DeleteHistory { .. }
         | Action::CreateWorktree { .. }
+        | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
         | Action::RetryWorktreeOp { .. }
@@ -1919,6 +1921,7 @@ enum Route<'a> {
 fn route(action: &Action) -> Route<'_> {
     match action {
         Action::CreateWorktree { .. }
+        | Action::RecreateWorktree { .. }
         | Action::RestoreWorktree { .. }
         | Action::RemoveWorktree { .. }
         | Action::RetryWorktreeOp { .. }

@@ -220,6 +220,7 @@ mod tests {
     fn rows(list: impl IntoIterator<Item = Row>) -> HashMap<Key, Row> {
         let mut rows: HashMap<Key, Row> = list.into_iter().map(|r| (r.key(), r)).collect();
         let project = Row::Project(ProjectRow {
+            former: Vec::new(),
             profile: None,
             id: ProjectId("p".into()),
             name: "Chasm".into(),

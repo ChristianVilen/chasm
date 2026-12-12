@@ -13,6 +13,7 @@ mod config_banner;
 mod context_menu;
 mod crash_banner;
 mod debug_info;
+mod former;
 mod keys;
 mod marks;
 pub(crate) mod merge;
@@ -290,6 +291,7 @@ pub struct Shell {
     renaming: Option<Renaming>,
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
+    recovery: Option<former::Confirmation>,
     /// Each terminal's one view, of its current run.
     terminals: HashMap<TerminalId, Mounted>,
     /// `ReopenTerminal`s waiting for their result, with the run they
@@ -654,6 +656,7 @@ impl Shell {
             ops: LayoutOps::default(),
             renaming: None,
             loose_chat: None,
+            recovery: None,
             terminals: HashMap::new(),
             reopening: HashMap::new(),
             cwd_gone: HashMap::new(),
@@ -765,10 +768,7 @@ impl Shell {
             return;
         };
         let snapshot = hub.snapshots(&self.index);
-        let mut model = SidebarModel::build(rows.values());
-        if let Some((View::Workspace(view), _)) = hub.view(&self.workspace) {
-            model.remember_branches(&self.all, view);
-        }
+        let model = SidebarModel::build(rows.values());
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
         let seen = (current, snapshot);
@@ -1506,6 +1506,7 @@ impl Shell {
         }
         self.notice = None;
         self.showing = Some(selection);
+        self.recovery = None;
         self.loose = Some(selection);
         self.loose_after = self.ops.supersede_selections();
         self.focus_selected = true;
@@ -3132,7 +3133,9 @@ impl Shell {
             .children(self.banner(cx))
             .child(edge(self.main_edge.clone()));
         if let Some(loose) = self.loose {
-            return area.child(self.loose_leaf(loose, cx));
+            return area
+                .child(self.loose_leaf(loose, cx))
+                .children(self.checkout_notice(cx));
         }
         let Some(worktree) = worktree else {
             if self.workspace_loaded && self.loose.is_none() {

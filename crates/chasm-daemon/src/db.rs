@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0013_reports.sql"),
     include_str!("../migrations/0014_sidebar_closed.sql"),
     include_str!("../migrations/0015_archive.sql"),
+    include_str!("../migrations/0016_checkouts.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they
@@ -140,6 +141,11 @@ fn migrate(conn: &mut Connection) -> Result<(), DbError> {
             return Ok(());
         } else {
             tx.execute_batch(MIGRATIONS[version as usize])?;
+            if version == 15 {
+                for layout in crate::layout::layouts(&tx)? {
+                    crate::layout::remember_origins(&tx, &layout)?;
+                }
+            }
             tx.pragma_update(None, "user_version", version + 1)?;
         }
         tx.commit()?;
@@ -382,6 +388,8 @@ mod tests {
             [
                 "active_profile",
                 "auto_continues",
+                "checkout_history",
+                "checkout_origins",
                 "claude_configs",
                 "daemon",
                 "display_state",

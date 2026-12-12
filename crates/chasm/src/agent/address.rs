@@ -422,6 +422,7 @@ mod tests {
 
     fn project(id: &str, name: &str) -> Row {
         Row::Project(ProjectRow {
+            former: Vec::new(),
             id: ProjectId(id.into()),
             name: name.into(),
             root: format!("/code/{name}"),

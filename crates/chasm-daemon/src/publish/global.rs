@@ -1538,8 +1538,9 @@ impl Actor {
     /// Stores project `row` read again; with the ops of the sessions now
     /// held by another project if what its worktrees hold, or whose Home
     /// it is, changed. None if it is unchanged or unknown.
-    fn reread_project(&mut self, row: ProjectRow) -> Option<Vec<Op>> {
+    fn reread_project(&mut self, mut row: ProjectRow) -> Option<Vec<Op>> {
         let known = self.index.projects.get_mut(&row.id)?;
+        row.former.clone_from(&known.former);
         if *known == row {
             return None;
         }
@@ -2061,6 +2062,7 @@ fn start_effort(harness: Harness, read: Option<Preset>, asked: Option<String>) -
 /// A project's row, from a query of [`PROJECT_COLUMNS`].
 pub(crate) fn project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     Ok(ProjectRow {
+        former: Vec::new(),
         id: ProjectId(r.get(0)?),
         kind: crate::folder::kind_of(&r.get::<_, String>(6)?),
         name: r.get(1)?,

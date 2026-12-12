@@ -409,7 +409,19 @@ impl ProjectKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FormerCheckout {
+    pub path: String,
+    pub branch: Option<String>,
+    pub sessions: Vec<SessionId>,
+    pub removed: bool,
+    pub available: bool,
+    pub can_recreate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectRow {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub former: Vec<FormerCheckout>,
     pub id: ProjectId,
     #[serde(default, skip_serializing_if = "is_default")]
     pub kind: ProjectKind,

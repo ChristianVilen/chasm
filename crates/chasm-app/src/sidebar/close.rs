@@ -269,6 +269,7 @@ mod tests {
     fn closes_everything_and_says_what_it_interrupts() {
         let rows = vec![
             Row::Project(ProjectRow {
+                former: Vec::new(),
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),

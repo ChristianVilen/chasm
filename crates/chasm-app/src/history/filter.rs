@@ -265,6 +265,7 @@ mod tests {
         };
         let project = |id: &str, root: &str| {
             IndexRow::Project(ProjectRow {
+                former: Vec::new(),
                 profile: None,
                 id: ProjectId(id.into()),
                 name: id.into(),

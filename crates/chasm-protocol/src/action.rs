@@ -471,6 +471,11 @@ pub enum Action {
         delete_branch: bool,
         policy: RemovalPolicy,
     },
+    /// Checks out an existing local branch at its recorded former path.
+    RecreateWorktree {
+        worktree: WorktreeRef,
+        branch: String,
+    },
     /// Restores the snapshot `snapshot` names (its ref, or the ref's name
     /// under `refs/chasm/removed/`) as a new worktree: its branch, or
     /// `<branch>-restored`, with the files it had and no hooks. Runs as a

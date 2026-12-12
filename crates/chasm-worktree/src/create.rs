@@ -58,6 +58,8 @@ pub enum Source {
     NewBranch { base: String, commit: String },
     /// The existing local branch.
     Existing,
+    /// An existing local branch at a recorded path. No setup steps.
+    Recreate,
     /// A new branch at a snapshot's HEAD, with its index and working files
     /// ([`crate::snapshot`]).
     Snapshot {
@@ -165,6 +167,62 @@ pub fn config(tools: &Tools, project: &Project, start: &Path) -> Result<Config, 
         env: &tools.env,
     })
     .map_err(|e| e.to_string())
+}
+
+/// A missing directory with an unchanged, canonical parent.
+pub fn vacant(path: &Path) -> bool {
+    path.is_absolute()
+        && path
+            .parent()
+            .is_some_and(|p| p.canonicalize().is_ok_and(|real| real == p))
+        && path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+fn check_recreation(tools: &Tools, root: &Path, path: &Path, branch: &str) -> Result<(), String> {
+    if !vacant(path) {
+        return Err(format!("{} is no longer free", path.display()));
+    }
+    git::run(tools, root, ["check-ref-format", "--branch", branch])?;
+    if !git::branch_exists(tools, root, branch)? {
+        return Err(format!("local branch {branch} is gone"));
+    }
+    Ok(())
+}
+
+pub fn recreate(
+    tools: &Tools,
+    project: &Project,
+    path: &Path,
+    branch: &str,
+) -> Result<CreatePlan, String> {
+    check_recreation(tools, &project.root, path, branch)?;
+    let trees = chasm_catalog::list_worktrees(tools, project).map_err(|e| e.to_string())?;
+    if trees
+        .iter()
+        .any(|w| w.path == path || w.branch_name() == Some(branch))
+    {
+        return Err("the path or branch is already in use".into());
+    }
+    let handle = path
+        .file_name()
+        .ok_or("missing directory name")?
+        .to_string_lossy()
+        .into_owned();
+    let mut plan = build(
+        project,
+        branch,
+        handle,
+        path.to_owned(),
+        Source::Recreate,
+        &config(tools, project, &project.root)?,
+        false,
+    );
+    plan.steps = vec![Step::Worktree];
+    plan.working_dir = path.to_owned();
+    plan.panes = None;
+    Ok(plan)
 }
 
 /// Resolves `request` in `project` without changing anything.
@@ -593,6 +651,9 @@ impl CreatePlan {
             }
             return Err(format!("{} is another worktree", self.path.display()));
         }
+        if matches!(self.source, Source::Recreate) {
+            check_recreation(tools, &self.main_root, &self.path, &self.branch)?;
+        }
         check_free(&self.path, &worktrees)?;
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent)
@@ -617,7 +678,7 @@ impl CreatePlan {
                     ],
                 )?;
             }
-            Source::Existing => {
+            Source::Existing | Source::Recreate => {
                 (ctx.on_line)(&format!("git worktree add {}", self.branch));
                 git::run_leased(
                     tools,
@@ -744,7 +805,7 @@ impl CreatePlan {
                 }
                 self.record_base(tools, &format!("{base_remote}/{base_ref}"))
             }
-            Source::Existing | Source::Snapshot { .. } => Ok(()),
+            Source::Existing | Source::Recreate | Source::Snapshot { .. } => Ok(()),
         }
     }
 

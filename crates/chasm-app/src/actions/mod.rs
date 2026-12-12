@@ -532,6 +532,14 @@ impl Actions {
         cx.notify();
     }
 
+    pub fn archive_group(&mut self, sessions: Vec<(SessionId, String)>, cx: &mut Context<Self>) {
+        if self.can_act(cx) {
+            self.focus.archive_group(sessions);
+            self.poll(cx);
+            cx.notify();
+        }
+    }
+
     /// Undoes the snooze or archive the toast offers, while it offers
     /// `undo`.
     pub fn undo(&mut self, undo: Undo, cx: &mut Context<Self>) {

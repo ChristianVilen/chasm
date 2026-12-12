@@ -214,6 +214,10 @@ impl Shell {
             }
             _ => {}
         }
+        if let Some(chat) = &self.loose_chat {
+            let missing = self.former_checkout().is_some_and(|(_, f)| !f.available);
+            chat.update(cx, |chat, cx| chat.set_checkout_missing(missing, cx));
+        }
         for id in self.visible_terminals() {
             self.mount_terminal(id, window, cx);
         }

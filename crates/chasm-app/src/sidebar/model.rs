@@ -72,8 +72,7 @@ pub struct ProjectGroup {
     pub profile: Option<String>,
     /// The main worktree first, then by name.
     pub worktrees: Vec<WorktreeGroup>,
-    /// Branches last seen at unlisted paths still held by tabs or shells.
-    pub last_branches: BTreeMap<String, String>,
+    pub former: Vec<chasm_protocol::FormerCheckout>,
     /// The project's agents in no listed worktree, such as one whose
     /// worktree was removed.
     pub loose: Vec<AgentRow>,
@@ -356,7 +355,7 @@ impl SidebarModel {
                             last_harness: p.last_harness,
                             profile: p.profile.clone(),
                             worktrees: Vec::new(),
-                            last_branches: BTreeMap::new(),
+                            former: p.former.clone(),
                             loose: Vec::new(),
                             loose_shells: Vec::new(),
                         },
@@ -407,9 +406,22 @@ impl SidebarModel {
         let mut other = Vec::new();
         let mut archived = Vec::new();
         let mut side_chats = Vec::new();
+        let origins: BTreeMap<_, _> = projects
+            .values()
+            .flat_map(|p| {
+                p.former
+                    .iter()
+                    .flat_map(move |f| f.sessions.iter().map(move |id| (*id, p.id.clone())))
+            })
+            .collect();
         for s in sessions {
             let mut row = AgentRow::new(s);
-            let Some(project) = s.project.as_ref().and_then(|p| projects.get_mut(p)) else {
+            let Some(project) = s
+                .project
+                .as_ref()
+                .or_else(|| origins.get(&s.id))
+                .and_then(|p| projects.get_mut(p))
+            else {
                 if s.side_chat_of.is_some() {
                     side_chats.push(row);
                 } else if is_live(s) {
@@ -533,51 +545,6 @@ impl SidebarModel {
                 .cloned();
         }
         Self::build(&rows)
-    }
-
-    /// Keep a checkout's last known branch only while its project and
-    /// profile still match and something in the workspace holds the path.
-    pub fn remember_branches(&mut self, previous: &Self, view: &chasm_client::WorkspaceView) {
-        for p in &mut self.projects {
-            let Some(old) = previous
-                .projects
-                .iter()
-                .find(|old| old.id == p.id && old.profile == p.profile)
-            else {
-                continue;
-            };
-            fn path(t: &WorktreeGroup) -> &String {
-                &t.path
-            }
-            if old.last_branches.is_empty()
-                && old
-                    .worktrees
-                    .iter()
-                    .map(path)
-                    .eq(p.worktrees.iter().map(path))
-            {
-                continue;
-            }
-            let listed: BTreeSet<_> = p.worktrees.iter().map(path).collect();
-            let branches = old
-                .worktrees
-                .iter()
-                .filter(|t| !t.detached)
-                .map(|t| (&t.path, &t.label))
-                .chain(&old.last_branches);
-            for (path, branch) in branches {
-                if listed.contains(path) {
-                    continue;
-                }
-                let w = WorktreeRef {
-                    project: p.id.clone(),
-                    path: path.clone(),
-                };
-                if view.layouts.contains_key(&w) || p.loose_shells.iter().any(|s| s.worktree == w) {
-                    p.last_branches.insert(path.clone(), branch.clone());
-                }
-            }
-        }
     }
 
     /// Whether there are profiles to tell apart: the app names none with
@@ -910,6 +877,7 @@ pub(crate) mod tests {
 
     pub(crate) fn project(id: &str, name: &str, root: &str) -> Row {
         Row::Project(ProjectRow {
+            former: Vec::new(),
             profile: None,
             id: ProjectId(id.into()),
             name: name.into(),

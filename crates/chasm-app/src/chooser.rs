@@ -1772,6 +1772,7 @@ mod tests {
         };
         vec![
             IndexRow::Project(ProjectRow {
+                former: Vec::new(),
                 profile: None,
                 id: ProjectId("p".into()),
                 name: "acme".into(),
