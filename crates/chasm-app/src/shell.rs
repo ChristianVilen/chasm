@@ -30,6 +30,8 @@ mod session_commands;
 mod side_chat;
 mod sidebar_view;
 mod split;
+#[cfg(test)]
+mod subagent_tests;
 mod toasts;
 #[cfg(test)]
 mod worktree_tests;
@@ -318,6 +320,9 @@ pub struct Shell {
     worktree_retry: Option<Box<Action>>,
     /// Created sessions waiting for their blank Git composer to be active.
     pending_worktree_forms: HashSet<SessionId>,
+    /// A session's subagent to open once that session's chat is the
+    /// selected one; showing anything else drops it.
+    pending_subagent: Option<crate::subagents::OpenSubagent>,
     /// Forms dismissed before a creation result identifies its session.
     dismissed_worktree_forms: HashMap<ActionId, HashSet<SessionId>>,
     /// A `ForkSession` waiting for its session, to show it, and the chat
@@ -673,6 +678,7 @@ impl Shell {
             new_agent: None,
             worktree_retry: None,
             pending_worktree_forms: HashSet::new(),
+            pending_subagent: None,
             dismissed_worktree_forms: HashMap::new(),
             forking: None,
             handing_over: None,
@@ -1438,6 +1444,13 @@ impl Shell {
     /// Shows an agent or shell: the pane that shows it, else a new tab of
     /// its worktree. One outside every worktree shows by itself.
     fn show(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        // A subagent on its way waits for its own session alone, through
+        // the profile switch or layout change showing it.
+        if (self.pending_subagent.as_ref())
+            .is_some_and(|open| selection != Selection::Agent(open.session))
+        {
+            self.pending_subagent = None;
+        }
         // Another profile's shows once the window shows that profile.
         if self.jump_elsewhere(selection, cx) || self.switch_pending() {
             return;
@@ -1676,6 +1689,7 @@ impl Shell {
     fn sidebar_event(&mut self, event: SidebarEvent, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::Select(selection) => self.show(selection, cx),
+            SidebarEvent::OpenSubagent(open) => self.open_subagent(open, cx),
             SidebarEvent::SelectWorktree(worktree) => self.select_worktree(worktree, cx),
             SidebarEvent::NewAgentIn(worktree) => {
                 if self.model.worktree(&worktree).is_some() {
@@ -2197,6 +2211,40 @@ impl Shell {
                 .or_default()
                 .insert(session);
         }
+    }
+
+    /// Shows `open.session` and opens its subagent `open.task` in the
+    /// agent pane of its chat, at once where the chat is the selected one,
+    /// else once it is.
+    pub(crate) fn open_subagent(
+        &mut self,
+        open: crate::subagents::OpenSubagent,
+        cx: &mut Context<Self>,
+    ) {
+        let session = open.session;
+        self.pending_subagent = Some(open);
+        self.show(Selection::Agent(session), cx);
+        self.open_pending_subagent(cx);
+        cx.notify();
+    }
+
+    fn open_pending_subagent(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.pending_subagent else {
+            return;
+        };
+        if self.panes_covered() || self.selected() != Some(Selection::Agent(open.session)) {
+            return;
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return;
+        };
+        if chat.read(cx).session() != open.session {
+            return;
+        }
+        let Some(open) = self.pending_subagent.take() else {
+            return;
+        };
+        chat.update(cx, |chat, cx| chat.open_subagent(open.task, cx));
     }
 
     fn open_pending_worktree_form(&mut self, cx: &mut Context<Self>) {
@@ -3590,6 +3638,7 @@ impl Shell {
         self.settle_preview(cx.has_active_drag());
         self.reconcile_panes(window, cx);
         self.open_pending_worktree_form(cx);
+        self.open_pending_subagent(cx);
         self.flush_insert(window, cx);
         self.park_hidden(cx);
         // What shows now is seen, once the overlays and panes settled.

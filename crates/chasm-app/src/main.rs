@@ -31,6 +31,7 @@ mod shell;
 mod sidebar;
 mod status_bar;
 mod style;
+mod subagents;
 mod switcher;
 mod sync;
 mod tabs;

@@ -50,6 +50,11 @@ mod setup;
 mod side_chat;
 mod skill;
 mod stash;
+mod subagent_cards;
+mod subagent_dock;
+mod subagent_pane;
+#[cfg(test)]
+mod subagent_tests;
 mod tasks;
 mod to_composer;
 pub mod ui;
@@ -258,6 +263,20 @@ pub struct ChatView {
     pasted: HashMap<(RowKey, usize), Option<attachments::TextPreview>>,
     /// The parts of detached subagents' cards shown open, by their rows.
     disclosed: HashSet<(RowKey, rows::Disclosure)>,
+    /// The native subagent whose transcript the pane beside the lead's
+    /// shows, while one is open.
+    agent_open: Option<OpenAgent>,
+    /// The agents dock shows only its header.
+    agents_folded: bool,
+    /// The subagent report items shown whole.
+    reports_expanded: HashSet<ItemId>,
+    /// What the subagent cards, the agents dock and the agent pane keep
+    /// of their own between frames.
+    #[allow(dead_code)]
+    agent_cards: subagent_cards::State,
+    #[allow(dead_code)]
+    agent_dock: subagent_dock::State,
+    agent_pane: subagent_pane::State,
     /// The composer's pasted text shown under its chip.
     draft_pasted: Option<attachments::TextPreview>,
     /// The selection and the scroll of the composer's open pasted text.
@@ -351,6 +370,16 @@ impl EventEmitter<crate::file_actions::FileMenuRequested> for ChatView {}
 
 /// How tall the transcript's fade above the composer is.
 const FADE: gpui::Pixels = px(20.);
+
+/// The subagent open in the pane, and the lease on its transcript's
+/// scope, held while it is open.
+struct OpenAgent {
+    task: chasm_model::TaskId,
+    scope: Held,
+    /// What was last known of it: it stays named once its task and its
+    /// items are no longer in view, as after the next run starts.
+    last: Option<crate::subagents::Subagent>,
+}
 
 /// A held topic, and the view's observation of it.
 struct Held {
@@ -615,6 +644,12 @@ impl ChatView {
             wells: HashMap::new(),
             pasted: HashMap::new(),
             disclosed: HashSet::new(),
+            agent_open: None,
+            agents_folded: false,
+            reports_expanded: HashSet::new(),
+            agent_cards: subagent_cards::State::default(),
+            agent_dock: subagent_dock::State::default(),
+            agent_pane: subagent_pane::State::default(),
             draft_pasted: None,
             draft_pasted_selection,
             draft_pasted_scroll,
@@ -760,6 +795,7 @@ impl ChatView {
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
         self.unreconciled = true;
+        self.remember_open_agent(cx);
         let live = self.live_snapshot(cx).map(|mut live| {
             let session = self.session;
             self.actions
@@ -915,6 +951,7 @@ impl ChatView {
         let lease = hub.update(cx, |hub, cx| hub.acquire(topic, cx));
         // A prompt the transcript now echoes is reconciled away.
         let observe = cx.subscribe(lease.cell(), |this, _, change, cx| {
+            this.remember_open_agent(cx);
             if change
                 .appended
                 .as_ref()
@@ -1006,6 +1043,217 @@ impl ChatView {
             self.disclosed.insert(which);
         }
         if let Some(ix) = self.rows.iter().position(|row| row.key == key) {
+            self.selection
+                .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
+            self.list.remeasure_items(ix..ix + 1);
+        }
+        cx.notify();
+    }
+
+    /// Opens subagent `task`'s transcript in the pane beside the lead's,
+    /// holding its scope while it shows; the one open before closes and
+    /// lets go of its scope. Opening the one open changes nothing.
+    pub fn open_subagent(&mut self, task: chasm_model::TaskId, cx: &mut Context<Self>) {
+        if self
+            .agent_open
+            .as_ref()
+            .is_some_and(|open| open.task == task)
+        {
+            return;
+        }
+        let topic = timeline(self.session, ScopeId::Agent { task: task.clone() });
+        let scope = Self::hold_quietly(&self.hub, topic, cx);
+        self.agent_pane.opened();
+        let last = self.find_subagent(&task, cx);
+        self.agent_open = Some(OpenAgent {
+            task: task.clone(),
+            scope,
+            last,
+        });
+        cx.notify();
+    }
+
+    /// Closes the agent pane, letting go of its subagent's scope, and
+    /// gives the composer of an active chat focus back.
+    pub fn close_subagent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_open.take().is_none() {
+            return;
+        }
+        if self.mode == Mode::Active {
+            self.focus_composer(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The subagent open in the pane.
+    pub fn subagent_open(&self) -> Option<&chasm_model::TaskId> {
+        self.agent_open.as_ref().map(|open| &open.task)
+    }
+
+    /// Holds `topic` for the pane: a change to it draws the chat again
+    /// without projecting the lead's rows anew.
+    fn hold_quietly(hub: &Entity<SyncHub>, topic: Topic, cx: &mut Context<Self>) -> Held {
+        let lease = hub.update(cx, |hub, cx| hub.acquire(topic, cx));
+        let observe = cx.subscribe(lease.cell(), |_, _, _, cx| cx.notify());
+        Held {
+            lease,
+            _observe: observe,
+        }
+    }
+
+    /// The open subagent's own transcript, as far as it is loaded.
+    pub(super) fn agent_scope<'a>(&self, cx: &'a App) -> Option<&'a TimelineView> {
+        match self
+            .hub
+            .read(cx)
+            .view(&self.agent_open.as_ref()?.scope.lease)?
+        {
+            (View::Timeline(view), _) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The open subagent as what is in view says now, else as it was last
+    /// known.
+    pub(super) fn open_agent(&self, cx: &App) -> Option<crate::subagents::Subagent> {
+        let open = self.agent_open.as_ref()?;
+        self.find_subagent(&open.task, cx)
+            .or_else(|| open.last.clone())
+    }
+
+    /// Notes what is known of the open subagent now, for when its task
+    /// and items are gone from view; called as the live state and the
+    /// held timelines change, whether or not the chat draws.
+    fn remember_open_agent(&mut self, cx: &App) {
+        let Some(task) = self.subagent_open().cloned() else {
+            return;
+        };
+        if let Some(now) = self.find_subagent(&task, cx)
+            && let Some(open) = &mut self.agent_open
+        {
+            open.last = Some(now);
+        }
+    }
+
+    /// The main timeline's loaded rows.
+    pub(super) fn main_rows<'a>(
+        &self,
+        cx: &'a App,
+    ) -> impl Iterator<Item = &'a chasm_protocol::TimelineRow> {
+        (self.view(self.hub.read(cx), &ScopeId::Main {}))
+            .into_iter()
+            .flat_map(|v| v.rows.values())
+    }
+
+    /// The session's subagents, as far as its live state and the loaded
+    /// rows tell ([`crate::subagents::subagents`]).
+    pub(super) fn session_subagents(&self, cx: &App) -> Vec<crate::subagents::Subagent> {
+        let live = self.live_ref(cx).map(|l| &l.state);
+        let mut all = crate::subagents::subagents(live, self.main_rows(cx));
+        all.iter_mut().for_each(|a| self.own_harness(a));
+        all
+    }
+
+    /// `agent` as this session's harness tells it: with no transcript to
+    /// open where the harness keeps none of a subagent's.
+    fn own_harness(&self, agent: &mut crate::subagents::Subagent) {
+        agent.openable &= self.harness().caps().subagent_items;
+    }
+
+    /// Subagent `task` of the session, if anything in view tells of it.
+    pub(super) fn find_subagent(
+        &self,
+        task: &chasm_model::TaskId,
+        cx: &App,
+    ) -> Option<crate::subagents::Subagent> {
+        let live = self.live_ref(cx).map(|l| &l.state);
+        let mut agent = crate::subagents::find(live, self.main_rows(cx), task)?;
+        self.own_harness(&mut agent);
+        Some(agent)
+    }
+
+    /// The subagent launch item `item` started, for its card.
+    pub(super) fn launched_subagent(
+        &self,
+        item: &chasm_model::Item,
+        cx: &App,
+    ) -> Option<crate::subagents::Subagent> {
+        let live = self.live_ref(cx).map(|l| &l.state);
+        let mut agent = crate::subagents::of_launch(item, live, self.main_rows(cx))?;
+        self.own_harness(&mut agent);
+        Some(agent)
+    }
+
+    /// What the session is doing counting its subagents, for the pane's
+    /// header; `None` while no subagent works, when it reads as before.
+    #[allow(dead_code)]
+    pub fn subagent_status(&self, cx: &App) -> Option<crate::subagents::Status> {
+        let live = &self.live_ref(cx)?.state;
+        let lead = (self.model_name(cx)).unwrap_or_else(|| self.harness().display_name().into());
+        crate::subagents::Crew::of_live(live, &lead, self.harness()).status()
+    }
+
+    /// Whether subagent `task` can be stopped from here now: the chat
+    /// takes input, chasmd takes actions and no request it can't answer
+    /// holds the session, the agent is shown at work, and no stop of it
+    /// is on its way.
+    pub(super) fn can_stop_subagent(&self, task: &chasm_model::TaskId, cx: &App) -> bool {
+        let Some(live) = self.live_ref(cx) else {
+            return false;
+        };
+        let unsupported =
+            (live.state.open_requests.iter()).any(|r| matches!(r.req, Request::Unsupported { .. }));
+        self.mode == Mode::Active
+            && !unsupported
+            && self.hub.read(cx).state().can_act()
+            && !crate::subagents::stopping(self.actions.read(cx), self.session, task)
+            && self.find_subagent(task, cx).is_some_and(|a| a.is_live())
+            && crate::subagents::stop_action(self.session, self.harness(), &live.state, task)
+                .is_some()
+    }
+
+    /// Stops subagent `task`, as its run and task stand when asked, where
+    /// [`Self::can_stop_subagent`] allows it.
+    pub(super) fn stop_subagent(&mut self, task: &chasm_model::TaskId, cx: &mut Context<Self>) {
+        if !self.can_stop_subagent(task, cx) {
+            return;
+        }
+        let Some(action) = (self.live_ref(cx)).and_then(|l| {
+            crate::subagents::stop_action(self.session, self.harness(), &l.state, task)
+        }) else {
+            return;
+        };
+        let actions = self.actions.clone();
+        if crate::subagents::dispatch_stop(&actions, self.session, task, action, cx) {
+            cx.notify();
+        }
+    }
+
+    /// The agents dock shows only its header.
+    pub(super) fn agents_folded(&self) -> bool {
+        self.agents_folded
+    }
+
+    pub(super) fn toggle_agents_folded(&mut self, cx: &mut Context<Self>) {
+        self.agents_folded = !self.agents_folded;
+        cx.notify();
+    }
+
+    /// Report item `report` is shown whole.
+    pub(super) fn report_expanded(&self, report: &ItemId) -> bool {
+        self.reports_expanded.contains(report)
+    }
+
+    /// Shows report item `report` whole, or no longer.
+    pub(super) fn toggle_report(&mut self, report: &ItemId, cx: &mut Context<Self>) {
+        if !self.reports_expanded.remove(report) {
+            self.reports_expanded.insert(report.clone());
+        }
+        let shows = |row: &Row| match &row.key {
+            RowKey::Item(_, id) => id == report || row.members.contains(report),
+            _ => row.members.contains(report),
+        };
+        if let Some(ix) = self.rows.iter().position(shows) {
             self.selection
                 .update(cx, |s, _| s.forget_body(ix * 2..ix * 2 + 2));
             self.list.remeasure_items(ix..ix + 1);
@@ -1310,6 +1558,7 @@ impl ChatView {
             }
             if !warm {
                 let rows = self.with_children(rows, cx);
+                let rows = self.with_subagents(rows, cx);
                 return self.split_text(rows, cx);
             }
         }
@@ -1341,6 +1590,29 @@ impl ChatView {
                 continue;
             };
             row.ver = model::rehash(row.ver, rows::child_extent(child));
+        }
+        rows
+    }
+
+    /// `rows` with each native subagent's card versioned by what it shows
+    /// from beyond its item too: where its agent is, and whether it opens.
+    fn with_subagents(&self, mut rows: Vec<Row>, cx: &App) -> Vec<Row> {
+        let hub = self.hub.read(cx);
+        for row in &mut rows {
+            let RowKey::Item(scope, id) = &row.key else {
+                continue;
+            };
+            let Some(item) = self.view(hub, scope).and_then(|v| v.get(id)) else {
+                continue;
+            };
+            let agent = match &item.item.body {
+                ItemBody::Subagent { .. } => self.launched_subagent(&item.item, cx),
+                ItemBody::SubagentReport { task, .. } => self.find_subagent(task, cx),
+                _ => continue,
+            };
+            if let Some(agent) = agent {
+                row.ver = model::rehash(row.ver, (agent.phase, agent.openable));
+            }
         }
         rows
     }
@@ -1784,17 +2056,25 @@ impl Render for ChatView {
                     .child(edge)
                     .when(show_composer, |pane| pane.child(self.composer(window, cx))),
             ),
-            // A click anywhere asks for focus and goes on to what it hit.
-            Mode::ReadOnly => pane
+            Mode::ReadOnly => pane.child(edge).when(show_composer, |pane| {
+                pane.child(self.composer_preview(window, cx))
+            }),
+        };
+        // The open subagent's pane beside the lead's conversation.
+        let pane = self.with_subagent_pane(pane.into_any_element(), window, cx);
+        // Read-only, a click anywhere, the agent pane's too, asks for focus
+        // and goes on to what it hit.
+        let pane = match self.mode {
+            Mode::ReadOnly => div()
+                .size_full()
                 .capture_any_mouse_down(cx.listener(|_, event: &MouseDownEvent, _, cx| {
                     if event.button == MouseButton::Left {
                         cx.emit(FocusRequested);
                     }
                 }))
-                .child(edge)
-                .when(show_composer, |pane| {
-                    pane.child(self.composer_preview(window, cx))
-                }),
+                .child(pane)
+                .into_any_element(),
+            _ => pane,
         };
         // A cached chat keeps its ink while its host draws again without
         // it, and its own drawing leaves its host's ink alone.
@@ -1827,9 +2107,9 @@ pub(crate) mod tests {
 
     /// Two chats side by side under a host holding focus, as a split
     /// would mount them.
-    struct Host {
+    pub(super) struct Host {
         focus: FocusHandle,
-        left: Entity<ChatView>,
+        pub(super) left: Entity<ChatView>,
         right: Entity<ChatView>,
     }
 
@@ -1848,7 +2128,7 @@ pub(crate) mod tests {
         format!("{:026}", n).parse().unwrap()
     }
 
-    fn mount(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+    pub(super) fn mount(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
         cx.update(|cx| {
             chasm_editor::init(cx);
             composer::init(cx);

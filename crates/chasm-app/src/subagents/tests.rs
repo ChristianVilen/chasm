@@ -1,0 +1,455 @@
+use chasm_model::{Harness, StepCounts, StepMark, SubagentPhase};
+use chasm_protocol::{Action, SessionId};
+
+use super::fixtures::{self, LEAD, NOW_MS, Scene, State, one, task_id, three};
+use super::status::{Tone, lead_name_of_summary};
+use super::tape::tape_tip;
+use super::*;
+
+fn session() -> SessionId {
+    format!("{:026}", 7).parse().unwrap()
+}
+
+fn all(scene: &Scene) -> Vec<Subagent> {
+    subagents(Some(&scene.live), &scene.rows)
+}
+
+/// What a status says: its text, what follows quieter, and its tone.
+type Said = Option<(String, Option<String>, Tone)>;
+
+/// What the status says, from live state and from the `Index` row alone.
+fn said(scene: &Scene) -> [Said; 2] {
+    let of = |s: Option<Status>| s.map(|s| (s.text, s.also, s.tone));
+    [
+        of(Crew::of_live(&scene.live, LEAD, Harness::Claude).status()),
+        of(Crew::of_summary(&scene.summary(session())).status()),
+    ]
+}
+
+#[test]
+fn the_status_names_who_works_and_who_waits() {
+    let run = |text: &str, also: Option<&str>| {
+        Some((text.to_owned(), also.map(str::to_owned), Tone::Run))
+    };
+    let wait = |text: &str, also: Option<&str>| {
+        Some((text.to_owned(), also.map(str::to_owned), Tone::Wait))
+    };
+    let mut unnamed = one(State::Working);
+    unnamed.live.tasks[0].model = None;
+    let cases: Vec<(&str, Scene, Said)> = vec![
+        (
+            "lead idle, one working",
+            one(State::Working),
+            run("Sonnet 5.5 working", Some("Fable 5.2 idle")),
+        ),
+        (
+            "lead busy, one working",
+            one(State::Working).lead_busy(),
+            run("Fable 5.2 and Sonnet 5.5 working", None),
+        ),
+        (
+            "three, lead idle",
+            {
+                let mut s = three();
+                s.live.open_requests.clear();
+                s
+            },
+            run("3 agents working", Some("Fable 5.2 idle")),
+        ),
+        (
+            "three, lead busy",
+            {
+                let mut s = three().lead_busy();
+                s.live.open_requests.clear();
+                s
+            },
+            run("Fable 5.2 and 3 agents working", None),
+        ),
+        (
+            "one needs approval",
+            one(State::NeedsApproval),
+            wait("Sonnet 5.5 needs approval", None),
+        ),
+        (
+            "approval over a busy lead and others working",
+            three().lead_busy(),
+            wait("Haiku 5.5 needs approval", Some("2 more working")),
+        ),
+        (
+            "two need approval, one working",
+            {
+                let mut s = three();
+                s.live.open_requests.push(fixtures::approval("c"));
+                s
+            },
+            wait("2 agents need approval", Some("1 more working")),
+        ),
+        (
+            "no model named",
+            unnamed,
+            run("Agent working", Some("Fable 5.2 idle")),
+        ),
+        (
+            "none",
+            Scene {
+                live: Default::default(),
+                rows: Vec::new(),
+            },
+            None,
+        ),
+        ("only finished", one(State::Finished), None),
+        ("only starting", one(State::Starting), None),
+    ];
+    for (name, scene, expected) in cases {
+        let [live, summary] = said(&scene);
+        assert_eq!(live, expected, "{name}, from live state");
+        assert_eq!(summary, expected, "{name}, from the Index row");
+    }
+}
+
+#[test]
+fn a_session_with_no_subagent_reads_as_before() {
+    let mut scene = one(State::Working);
+    scene.live.tasks.clear();
+    // A background command is not a subagent.
+    scene.live.tasks.push(chasm_model::TaskState::started(
+        task_id("bash"),
+        chasm_model::TaskKind::Bash,
+        "pnpm dev",
+    ));
+    let crew = Crew::of_live(&scene.live, LEAD, Harness::Claude);
+    assert_eq!(crew.status(), None);
+    assert!(!crew.running());
+    let summary = scene.summary(session());
+    assert!(summary.subagents.is_empty());
+    assert_eq!(Crew::of_summary(&summary).status(), None);
+}
+
+#[test]
+fn the_status_opens_the_agent_it_names() {
+    let opens = |scene: &Scene| {
+        Crew::of_live(&scene.live, LEAD, Harness::Claude)
+            .status()
+            .unwrap()
+            .opens
+    };
+    assert_eq!(opens(&one(State::Working)), Some(task_id("a")));
+    assert_eq!(opens(&three()), Some(task_id("b")));
+    // "3 agents working" and a busy lead's company name no one agent.
+    let mut working = three();
+    working.live.open_requests.clear();
+    assert_eq!(opens(&working), None);
+    assert_eq!(opens(&one(State::Working).lead_busy()), None);
+    // A harness that keeps no subagent transcript has none to open.
+    let pi = Crew::of_live(&one(State::Working).live, LEAD, Harness::Pi);
+    assert_eq!(pi.status().unwrap().opens, None);
+}
+
+#[test]
+fn the_lead_is_named_by_its_model_else_its_harness() {
+    let mut summary = one(State::Working).summary(session());
+    assert_eq!(lead_name_of_summary(&summary), LEAD);
+    summary.model = None;
+    assert_eq!(lead_name_of_summary(&summary), "Claude Code");
+}
+
+#[test]
+fn every_state_reads_from_its_parts() {
+    for state in State::ALL {
+        let scene = one(state);
+        let agents = all(&scene);
+        assert_eq!(agents.len(), 1, "{state:?}");
+        let agent = &agents[0];
+        let phase = match state {
+            State::Starting => SubagentPhase::Starting,
+            State::Working => SubagentPhase::Working,
+            State::NeedsApproval => SubagentPhase::NeedsApproval,
+            State::Finished => SubagentPhase::Finished,
+            State::Failed => SubagentPhase::Failed,
+            State::Stopped => SubagentPhase::Stopped,
+        };
+        assert_eq!(agent.phase, phase, "{state:?}");
+        assert_eq!(agent.name(), "Sonnet 5.5", "{state:?}");
+        assert_eq!(agent.title, "Implement redesigned question cards");
+        assert_eq!(agent.launch, Some(fixtures::launch_id("a")));
+        assert_eq!(agent.openable, state != State::Starting, "{state:?}");
+        assert_eq!(agent.agent_type.as_deref(), Some("general-purpose"));
+        match state {
+            State::Starting => {
+                // A launch with no task yet is known by its own ID.
+                assert_eq!(agent.step_count(), None);
+            }
+            State::Working | State::NeedsApproval => {
+                assert_eq!(agent.activity.as_deref(), Some("Editing dock.rs"));
+                assert_eq!(agent.step_count(), Some(14));
+                assert_eq!(agent.tokens, Some(48_200));
+                assert_eq!(agent.elapsed_text(NOW_MS).as_deref(), Some("2m 30s"));
+                assert_eq!(agent.report, None);
+            }
+            State::Finished | State::Failed | State::Stopped => {
+                assert_eq!(agent.activity, None, "{state:?}: no activity once ended");
+                assert_eq!(agent.report, Some(fixtures::report_id("a")));
+                // Ended, it stops counting.
+                assert_eq!(agent.elapsed_text(NOW_MS * 2).as_deref(), Some("2m 00s"));
+                assert_eq!(agent.stats.file_count(), Some(2));
+                assert_eq!(agent.stats.lines(), Some((45, 8)));
+                assert_eq!(agent.tape.total(), 14);
+            }
+        }
+        // The launch acknowledgement is never a report.
+        assert!(
+            (agent.report_text.as_deref()).is_none_or(|t| !t.contains("Async agent launched")),
+            "{state:?}"
+        );
+    }
+    assert_eq!(
+        all(&one(State::Finished))[0].report_text.as_deref(),
+        Some("Redesigned the question cards.\n\nThe picker now shares one card.")
+    );
+    assert_eq!(all(&one(State::Stopped))[0].report_text, None);
+}
+
+#[test]
+fn a_launch_still_being_written_is_listed_without_a_task() {
+    let scene = one(State::Starting);
+    let agents = all(&scene);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].task, None);
+    assert_eq!(agents[0].phase, SubagentPhase::Starting);
+    // Nothing to open until its task is known.
+    assert!(!agents[0].openable);
+    let launch = &scene.rows[1].item;
+    assert_eq!(
+        of_launch(launch, Some(&scene.live), &scene.rows),
+        Some(agents[0].clone())
+    );
+}
+
+#[test]
+fn a_launch_not_yet_told_its_task_joins_the_task_naming_it() {
+    // The task has started; the launch item still says it hasn't.
+    let mut scene = one(State::Working);
+    scene.rows[1] = one(State::Starting).rows[1].clone();
+    let agents = all(&scene);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].task, Some(task_id("a")));
+    assert_eq!(agents[0].launch, Some(fixtures::launch_id("a")));
+    assert_eq!(agents[0].phase, SubagentPhase::Working);
+    let launch = &scene.rows[1].item;
+    assert_eq!(
+        of_launch(launch, Some(&scene.live), &scene.rows),
+        Some(agents[0].clone())
+    );
+    assert_eq!(
+        find(Some(&scene.live), &scene.rows, &task_id("a")),
+        Some(agents[0].clone())
+    );
+}
+
+#[test]
+fn a_card_reads_its_agent_from_its_launch() {
+    let scene = one(State::Finished);
+    let launch = &scene.rows[1].item;
+    let agent = of_launch(launch, Some(&scene.live), &scene.rows).unwrap();
+    assert_eq!(agent, all(&scene)[0]);
+    assert_eq!(
+        of_launch(&scene.rows[0].item, Some(&scene.live), &scene.rows),
+        None
+    );
+}
+
+#[test]
+fn an_unloaded_launch_still_lists_its_agent() {
+    let scene = one(State::Working).launch_unloaded();
+    let agent = find(Some(&scene.live), &scene.rows, &task_id("a")).unwrap();
+    assert_eq!(agent.phase, SubagentPhase::Working);
+    assert_eq!(agent.name(), "Sonnet 5.5");
+    assert_eq!(agent.title, "Implement redesigned question cards");
+    assert_eq!(agent.launch, Some(fixtures::launch_id("a")));
+    assert!(agent.openable);
+    assert_eq!(agent.prompt, None);
+    assert_eq!(agent.tape.total(), 14);
+
+    // Ended, and its run gone: its report still says who it was.
+    let scene = one(State::Finished).launch_unloaded().next_run();
+    let agent = find(Some(&scene.live), &scene.rows, &task_id("a")).unwrap();
+    assert_eq!(agent.phase, SubagentPhase::Finished);
+    assert_eq!(agent.name(), "Sonnet 5.5");
+    assert_eq!(agent.launch, Some(fixtures::launch_id("a")));
+    assert_eq!(agent.tape.total(), 14);
+    assert_eq!(agent.stats.file_count(), Some(2));
+}
+
+#[test]
+fn a_report_outranks_a_task_still_running() {
+    // The live state lags the timeline: the report has landed, the task
+    // still says it runs.
+    let mut scene = one(State::Finished);
+    scene.live = one(State::Working).live;
+    let agent = &all(&scene)[0];
+    assert_eq!(agent.phase, SubagentPhase::Finished);
+    assert!(!agent.is_live());
+}
+
+#[test]
+fn three_list_in_the_order_they_started() {
+    let scene = three();
+    let names: Vec<String> = all(&scene).iter().map(Subagent::name).collect();
+    assert_eq!(names, ["Sonnet 5.5", "Haiku 5.5", "Agent"]);
+    assert!(all(&scene).iter().all(Subagent::is_live));
+    assert!(!all(&one(State::Finished))[0].is_live());
+}
+
+#[test]
+fn a_summary_entry_makes_an_agent() {
+    let summary = three().summary(session());
+    let agents: Vec<Subagent> = summary.subagents.iter().map(Subagent::of_summary).collect();
+    assert_eq!(agents.len(), 3);
+    assert_eq!(agents[1].phase, SubagentPhase::NeedsApproval);
+    assert_eq!(agents[2].name(), FALLBACK_NAME);
+    assert!(agents.iter().all(|a| a.openable));
+}
+
+#[test]
+fn the_tape_marks_the_step_under_way_and_the_one_waiting() {
+    let working = &all(&one(State::Working))[0];
+    assert_eq!(working.tape.marks.last().unwrap().1, StepMark::Current);
+    let asking = &all(&one(State::NeedsApproval))[0];
+    assert_eq!(asking.tape.marks.last().unwrap().1, StepMark::Waiting);
+    let failed = &all(&one(State::Failed))[0];
+    assert_eq!(failed.tape.marks.last().unwrap().1, StepMark::Failed);
+    let finished = &all(&one(State::Finished))[0];
+    assert!(finished.tape.marks.iter().all(|m| m.1 == StepMark::Done));
+}
+
+#[test]
+fn the_tape_tip_counts_every_kind() {
+    let agent = &all(&one(State::Working))[0];
+    assert_eq!(
+        tape_tip(&agent.tape.counts, agent.tape.total()),
+        "14 steps: 8 read or searched, 4 edited, 2 ran. Tall ticks are edits, red ones failed."
+    );
+    assert_eq!(tape_tip(&StepCounts::default(), 0), "No steps yet");
+    let one_edit = StepCounts {
+        edit: 1,
+        ..Default::default()
+    };
+    assert_eq!(
+        tape_tip(&one_edit, 1),
+        "1 step: 0 read or searched, 1 edited, 0 ran. Tall ticks are edits, red ones failed."
+    );
+}
+
+#[test]
+fn the_compact_tape_takes_the_latest_steps() {
+    let mut scene = one(State::Working);
+    let kinds = vec![chasm_model::StepKind::Read; 40];
+    scene.live.tasks[0].tape = fixtures::tape(&kinds, chasm_model::StepState::Running);
+    let agent = &all(&scene)[0];
+    let last = agent.tape.last(COMPACT_TICKS);
+    assert_eq!(last.len(), COMPACT_TICKS);
+    assert_eq!(last.last().unwrap().1, StepMark::Current);
+}
+
+#[test]
+fn stop_names_the_session_run_and_provider_task() {
+    let scene = one(State::Working);
+    let task = task_id("a");
+    assert_eq!(
+        stop_action(session(), Harness::Claude, &scene.live, &task),
+        Some(Action::StopTask {
+            session: session(),
+            run: fixtures::RUN,
+            task: task.clone(),
+        })
+    );
+    // A harness that can't stop a task, an ended agent, another run.
+    assert_eq!(
+        stop_action(session(), Harness::Codex, &scene.live, &task),
+        None
+    );
+    let ended = one(State::Finished);
+    assert_eq!(
+        stop_action(session(), Harness::Claude, &ended.live, &task),
+        None
+    );
+    let later = one(State::Working).next_run();
+    assert_eq!(
+        stop_action(session(), Harness::Claude, &later.live, &task),
+        None
+    );
+}
+
+#[test]
+fn a_detached_child_is_listed_once_and_only_while_it_works() {
+    // agy's: its launch never learns a task; chasmd stands a task of its
+    // own for the child while it works.
+    let mut scene = one(State::Starting);
+    let ItemBody::Subagent { agent, result, .. } = &mut scene.rows[1].item.body else {
+        unreachable!()
+    };
+    agent.detached = true;
+    agent.call = Some("c2".into());
+    *result = Some(chasm_model::ToolResult {
+        outcome: chasm_model::ToolOutcome::Success,
+        preview: String::new(),
+        full: None,
+        exit_code: None,
+        patch: Vec::new(),
+    });
+    let mut child = chasm_model::TaskState::started(
+        TaskId("agy-child:c2".into()),
+        chasm_model::TaskKind::Subagent,
+        "Parser Scout",
+    );
+    child.status = chasm_model::TaskStatus::Running;
+    scene.live.tasks.push(child);
+    let agents = all(&scene);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].task, Some(TaskId("agy-child:c2".into())));
+    assert_eq!(
+        of_launch(&scene.rows[1].item, Some(&scene.live), &scene.rows),
+        None
+    );
+    // Its child gone, nothing is left at work.
+    scene.live.tasks.clear();
+    assert!(all(&scene).is_empty());
+}
+
+#[test]
+fn a_resolved_model_wins_over_the_one_asked_for() {
+    let mut scene = one(State::Working);
+    scene.live.tasks[0].model = Some("claude-sonnet-5-5".into());
+    let before = &all(&scene.clone().launch_unloaded())[0];
+    let after = &all(&scene)[0];
+    // The launch asked for "sonnet"; the task says what it runs on.
+    assert_eq!(after.model.as_deref(), Some("claude-sonnet-5-5"));
+    assert_eq!(before.model, after.model);
+    // Asked for alone, the request names it.
+    scene.live.tasks[0].model = None;
+    assert_eq!(all(&scene)[0].model.as_deref(), Some("sonnet"));
+}
+
+#[test]
+fn a_report_claims_a_launch_not_yet_told_its_task() {
+    let mut scene = one(State::Finished);
+    scene.rows[1] = one(State::Starting).rows[1].clone();
+    let agents = all(&scene);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].phase, SubagentPhase::Finished);
+    assert!(agents[0].prompt.is_some());
+    let launch = &scene.rows[1].item;
+    assert_eq!(
+        of_launch(launch, Some(&scene.live), &scene.rows),
+        Some(agents[0].clone())
+    );
+    // Its run gone too.
+    let scene = scene.next_run();
+    assert_eq!(all(&scene).len(), 1);
+    assert!(
+        find(Some(&scene.live), &scene.rows, &task_id("a"))
+            .unwrap()
+            .prompt
+            .is_some()
+    );
+}

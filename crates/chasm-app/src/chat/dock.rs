@@ -188,7 +188,8 @@ impl ChatView {
         let prompts = self.prompts(live, can_act, actions, cx);
         let strip = self.task_strip(state, false, cx);
         let goal = self.goal_strip(state, false, cx);
-        let rest = [tasks, goal, strip, prompts];
+        let agents = self.subagent_dock(window, cx);
+        let rest = [agents, tasks, goal, strip, prompts];
         if cards.is_empty() && rest.iter().all(Option::is_none) {
             return None;
         }

@@ -1,0 +1,571 @@
+//! A session's native subagents as every surface shows them: the chat's
+//! cards, dock and pane, the header, the tabs and the sidebar.
+//!
+//! A subagent is its task ([`TaskId`]). What is known of one is spread
+//! over its launch item, its task in [`LiveState`], its report item and,
+//! for a session that isn't open, its [`SubagentSummary`];
+//! [`Subagent`] puts them together, taking each fact from the freshest
+//! source that has it. Any of them may be missing: the launch item may be
+//! on a page of the timeline that isn't loaded, the task gone with its
+//! run, the report not yet made.
+
+pub mod status;
+pub mod tape;
+
+#[cfg(test)]
+pub(crate) mod fixtures;
+
+use chasm_model::{
+    Harness, Item, ItemBody, ItemId, LiveState, RunState, StepCounts, StepKind, StepMark,
+    SubagentPhase, SubagentStats, TaskId, TaskKind, TaskState, TaskStatus,
+};
+use chasm_protocol::TimelineRow;
+use chasm_protocol::{Action, SessionId, SubagentSummary};
+
+pub use status::{Crew, Status};
+pub use tape::{TapeForm, step_tape};
+
+/// What a subagent is called where no model is known.
+pub const FALLBACK_NAME: &str = "Agent";
+
+/// The ticks the compact step tape shows at most.
+pub const COMPACT_TICKS: usize = 21;
+
+/// A request to show subagent `task` of `session` in its chat's agent
+/// pane, from outside the chat: the shell shows the session, then opens
+/// it ([`crate::shell::Shell::open_subagent`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenSubagent {
+    pub session: SessionId,
+    pub task: TaskId,
+}
+
+/// One subagent as the app shows it, from whatever is known of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subagent {
+    /// Its task: its identity, and its scope's. `None` only while its
+    /// launch is still being written and no task is reported for it.
+    pub task: Option<TaskId>,
+    /// Its launch item, when known, loaded or not.
+    pub launch: Option<ItemId>,
+    /// Its report item, once made.
+    pub report: Option<ItemId>,
+    /// What it was asked to do, in a few words.
+    pub title: String,
+    /// The brief the lead gave it, where its launch item is loaded.
+    pub prompt: Option<String>,
+    /// Its kind of agent, such as `Explore`.
+    pub agent_type: Option<String>,
+    /// The model it runs, or was asked to run, as the provider names it.
+    pub model: Option<String>,
+    pub phase: SubagentPhase,
+    /// It was launched into the background.
+    pub background: bool,
+    /// What it is doing now, while it works, such as `Reading dock.rs`.
+    pub activity: Option<String>,
+    /// The provider's name of the tool it used last, while it works.
+    pub tool: Option<String>,
+    /// The steps it has taken, where anything counts them.
+    pub steps: Option<u32>,
+    pub tape: Tape,
+    pub tokens: Option<u64>,
+    pub started_ms: Option<i64>,
+    pub ended_ms: Option<i64>,
+    /// What it reported of its work: duration and files. Its tape is
+    /// [`Self::tape`].
+    pub stats: SubagentStats,
+    /// What it reported, whole as far as loaded: its report item's text,
+    /// or the result of one that reports in its result.
+    pub report_text: Option<String>,
+    /// The provider's ID of the agent, beside the task's.
+    pub agent_id: Option<String>,
+    /// Its transcript or output file.
+    pub output_file: Option<String>,
+    /// It has a transcript of its own to open in the pane: it has a task
+    /// and was launched by an item. agy's children have none.
+    pub openable: bool,
+}
+
+/// The steps a subagent took as its tape draws them: each kept one's
+/// kind and mark, oldest first, and every step counted by kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tape {
+    pub marks: Vec<(StepKind, StepMark)>,
+    pub counts: StepCounts,
+}
+
+impl Tape {
+    /// Every step taken, those no longer kept too.
+    pub fn total(&self) -> u32 {
+        (self.counts.total()).max(u32::try_from(self.marks.len()).unwrap_or(u32::MAX))
+    }
+
+    /// The latest `n` marks at most, oldest first.
+    pub fn last(&self, n: usize) -> &[(StepKind, StepMark)] {
+        &self.marks[self.marks.len().saturating_sub(n)..]
+    }
+
+    fn of_task(task: &TaskState, live: &LiveState) -> Self {
+        Self {
+            marks: task.step_marks(live).collect(),
+            counts: task.tape.counts,
+        }
+    }
+
+    fn ended(tape: &chasm_model::StepTape) -> Self {
+        Self {
+            marks: tape.marks(false, false).collect(),
+            counts: tape.counts,
+        }
+    }
+}
+
+impl Subagent {
+    /// Its model as people say it, else [`FALLBACK_NAME`].
+    pub fn name(&self) -> String {
+        display_name(self.model.as_deref())
+    }
+
+    /// It hasn't ended.
+    pub fn is_live(&self) -> bool {
+        self.phase.is_live()
+    }
+
+    /// How long it has worked as of `now_ms`, or worked in all once
+    /// ended; `None` where its start isn't known.
+    pub fn elapsed_ms(&self, now_ms: i64) -> Option<i64> {
+        if self.is_live() {
+            return Some((now_ms - self.started_ms?).max(0));
+        }
+        (self.stats.duration_ms)
+            .or_else(|| Some(self.ended_ms? - self.started_ms?))
+            .map(|ms| ms.max(0))
+    }
+
+    /// [`Self::elapsed_ms`] as the app writes a duration: `12s`, `3m 05s`.
+    pub fn elapsed_text(&self, now_ms: i64) -> Option<String> {
+        Some(crate::fmt::duration(self.elapsed_ms(now_ms)? / 1000))
+    }
+
+    /// The most anything counts of its steps.
+    pub fn step_count(&self) -> Option<u32> {
+        let tape = self.tape.total();
+        match (self.steps, tape) {
+            (None, 0) => None,
+            (steps, tape) => Some(tape.max(steps.unwrap_or(0))),
+        }
+    }
+
+    /// A subagent of a session that isn't open, as its row in the
+    /// `Index` tells.
+    #[allow(dead_code)]
+    pub fn of_summary(summary: &SubagentSummary) -> Self {
+        Self {
+            task: Some(summary.task.clone()),
+            launch: summary.item.clone(),
+            report: None,
+            title: summary.title.clone(),
+            prompt: None,
+            agent_type: None,
+            model: summary.model.clone(),
+            phase: summary.phase(),
+            background: false,
+            activity: None,
+            tool: None,
+            steps: None,
+            tape: Tape::default(),
+            tokens: None,
+            started_ms: summary.started_ms,
+            ended_ms: None,
+            stats: SubagentStats::default(),
+            report_text: None,
+            agent_id: None,
+            output_file: None,
+            openable: summary.item.is_some(),
+        }
+    }
+
+    /// One from its parts, of which at least one is there.
+    fn assemble(parts: &Parts<'_>, live: Option<&LiveState>) -> Option<Self> {
+        let task_id = parts.task_id.clone();
+        let task = parts.task;
+        let launch = parts.launch;
+        let report = parts.report;
+        if task.is_none() && launch.is_none() && report.is_none() {
+            return None;
+        }
+        let empty = LiveState::default();
+        let live_or_empty = live.unwrap_or(&empty);
+        let (launch_body, launch_item) = match launch.map(|i| (&i.body, i)) {
+            Some((
+                ItemBody::Subagent {
+                    description,
+                    prompt,
+                    result,
+                    ended_ms,
+                    agent,
+                    ..
+                },
+                item,
+            )) => (
+                Some((description, prompt, result, ended_ms, agent)),
+                Some(item),
+            ),
+            _ => (None, None),
+        };
+        let report_body = match report.map(|i| &i.body) {
+            Some(ItemBody::SubagentReport {
+                launch,
+                title,
+                model,
+                agent_type,
+                outcome,
+                text,
+                stats,
+                output_file,
+                ..
+            }) => Some((
+                launch,
+                title,
+                model,
+                agent_type,
+                outcome,
+                text,
+                stats,
+                output_file,
+            )),
+            _ => None,
+        };
+        let agent = launch_body.map(|b| b.4);
+        // Where it is: its report says how it ended, whatever an older
+        // snapshot of the rest says; then its launch item, then its task.
+        // A launch item not yet told its task knows less than the task.
+        let told = launch_item
+            .is_some_and(|i| matches!(&i.body, ItemBody::Subagent { task: Some(_), .. }));
+        let phase = (report_body.map(|r| SubagentPhase::from(*r.4)))
+            .or_else(|| {
+                (told || task.is_none())
+                    .then(|| launch_item.and_then(|item| item.subagent_phase(live_or_empty)))
+                    .flatten()
+            })
+            .or_else(|| task.map(|t| t.phase(live_or_empty)))
+            .unwrap_or(SubagentPhase::Working);
+        let title = [
+            task.map(|t| t.description.as_str()),
+            launch_body.map(|b| b.0.as_str()),
+            report_body.map(|r| r.1.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|t| !t.is_empty())
+        .unwrap_or_default()
+        .to_owned();
+        // A resolved model wins wherever it is told; a requested one only
+        // fills a model nobody has named.
+        fn named(m: Option<&str>) -> Option<&str> {
+            m.map(str::trim).filter(|m| !m.is_empty())
+        }
+        let model = named(agent.and_then(|a| a.model.as_deref()))
+            .or_else(|| named(report_body.and_then(|r| r.2.as_deref())))
+            .or_else(|| named(task.and_then(|t| t.model.as_deref())))
+            .or_else(|| named(agent.and_then(|a| a.requested_model.as_deref())))
+            .map(str::to_owned);
+        let agent_type = (agent.and_then(|a| a.agent_type.as_deref()))
+            .or_else(|| report_body.and_then(|r| r.3.as_deref()))
+            .or_else(|| task.and_then(|t| t.agent_type.as_deref()))
+            .map(str::to_owned);
+        let mut stats = agent.map(|a| (*a.stats).clone()).unwrap_or_default();
+        if let Some(r) = report_body {
+            stats.merge(r.6.clone());
+        }
+        // The tape: the live task's while it works, else the whole one an
+        // item keeps, else what the ended task kept.
+        let tape = match task {
+            Some(t) if phase.is_live() => Tape::of_task(t, live_or_empty),
+            _ if !stats.tape.is_empty() => Tape::ended(&stats.tape),
+            Some(t) => Tape::ended(&t.tape),
+            None => Tape::default(),
+        };
+        stats.tape = chasm_model::StepTape::default();
+        let progress = task.map(|t| &t.progress);
+        let steps = (task.and_then(TaskState::step_count))
+            .into_iter()
+            .chain(stats.steps)
+            .max();
+        let report_text = match (report_body, launch_body) {
+            (Some(r), _) => r.5.clone(),
+            // One that reports in its result; a background launch's result
+            // is its acknowledgement, never its report.
+            (None, Some((_, _, Some(result), _, agent))) if !agent.background => {
+                Some(result.preview.clone())
+            }
+            _ => None,
+        }
+        .filter(|t| !t.trim().is_empty());
+        let started_ms = (task.and_then(|t| t.started_ms)).or(launch_item.map(|i| i.at_ms));
+        let ended_ms = (launch_body.and_then(|b| *b.3))
+            .or(report.map(|r| r.at_ms))
+            .filter(|_| !phase.is_live());
+        let launch_id = (launch.map(|i| i.id.clone()))
+            .or_else(|| report_body.and_then(|r| r.0.clone()))
+            .or_else(|| task.and_then(|t| t.item.clone()));
+        Some(Self {
+            openable: task_id.is_some() && launch_id.is_some(),
+            task: task_id,
+            launch: launch_id,
+            report: (report.map(|r| r.id.clone())).or_else(|| agent.and_then(|a| a.report.clone())),
+            title,
+            prompt: launch_body
+                .map(|b| b.1.trim().to_owned())
+                .filter(|p| !p.is_empty()),
+            agent_type,
+            model,
+            phase,
+            background: agent.is_some_and(|a| a.background) || task.is_some_and(|t| t.backgrounded),
+            activity: (progress.and_then(|p| p.activity.clone())).filter(|_| phase.is_live()),
+            tool: (progress.and_then(|p| p.tool.clone())).filter(|_| phase.is_live()),
+            steps,
+            tape,
+            tokens: (stats.tokens).or(progress.and_then(|p| p.tokens)),
+            started_ms,
+            ended_ms,
+            report_text,
+            agent_id: agent.and_then(|a| a.agent_id.clone()),
+            output_file: (agent.and_then(|a| a.output_file.clone()))
+                .or_else(|| report_body.and_then(|r| r.7.clone())),
+            stats,
+        })
+    }
+}
+
+/// `model` as people say it, else [`FALLBACK_NAME`].
+pub fn display_name(model: Option<&str>) -> String {
+    match model.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(model) => chasm_model::model_short_name(model),
+        None => FALLBACK_NAME.to_owned(),
+    }
+}
+
+/// The word for where a subagent is: `Working`, `Needs approval`.
+pub fn phase_word(phase: SubagentPhase) -> &'static str {
+    match phase {
+        SubagentPhase::Starting => "Starting",
+        SubagentPhase::Working => "Working",
+        SubagentPhase::NeedsApproval => "Needs approval",
+        SubagentPhase::Finished => "Finished",
+        SubagentPhase::Failed => "Failed",
+        SubagentPhase::Stopped => "Stopped",
+    }
+}
+
+/// The colour a subagent's phase is told in.
+pub fn phase_color(phase: SubagentPhase) -> gpui::Rgba {
+    match phase {
+        SubagentPhase::Starting | SubagentPhase::Working => crate::style::run(),
+        SubagentPhase::NeedsApproval | SubagentPhase::Stopped => crate::style::wait(),
+        SubagentPhase::Finished => crate::style::muted(),
+        SubagentPhase::Failed => crate::style::fail(),
+    }
+}
+
+/// The session's subagents, from its live state and `main`, the loaded
+/// rows of its main timeline (`TimelineView::rows.values()`), in the
+/// order they started. One whose launch item isn't loaded is still listed
+/// from its task or its report; a subagent's own subagents are left to
+/// its transcript, and a detached child (agy's) to its launch item's card
+/// while its task stands for it.
+pub fn subagents<'a>(
+    live: Option<&'a LiveState>,
+    main: impl IntoIterator<Item = &'a TimelineRow>,
+) -> Vec<Subagent> {
+    let mut all: Vec<Subagent> = (join(live, main).iter())
+        .filter_map(|p| Subagent::assemble(p, live))
+        .collect();
+    all.sort_by_key(|s| s.started_ms.unwrap_or(i64::MAX));
+    all
+}
+
+/// Subagent `task` of the session, as [`subagents`] would list it.
+pub fn find<'a>(
+    live: Option<&'a LiveState>,
+    main: impl IntoIterator<Item = &'a TimelineRow>,
+    task: &TaskId,
+) -> Option<Subagent> {
+    let parts = join(live, main);
+    let part = parts.iter().find(|p| p.task_id.as_ref() == Some(task))?;
+    Subagent::assemble(part, live)
+}
+
+/// The subagent launch item `item` started, as [`subagents`] would list
+/// it, whether or not it has a task yet: for its card. `None` for any
+/// other item, and for a detached child's launch.
+pub fn of_launch<'a>(
+    item: &'a Item,
+    live: Option<&'a LiveState>,
+    main: impl IntoIterator<Item = &'a TimelineRow>,
+) -> Option<Subagent> {
+    if !is_native_launch(item) {
+        return None;
+    }
+    // The card's own item, loaded or not among `main`.
+    let mut parts = join(live, main.into_iter().filter(|r| r.item.id != item.id));
+    let mut solo = Vec::new();
+    let part = match (parts.iter_mut()).find(|p| p.claims(item)) {
+        Some(part) => part,
+        None => {
+            solo.push(Parts::default());
+            &mut solo[0]
+        }
+    };
+    part.launch = Some(item);
+    if part.task_id.is_none()
+        && let ItemBody::Subagent {
+            task: Some(task), ..
+        } = &item.body
+    {
+        part.task_id = Some(task.clone());
+        part.task = live
+            .and_then(|l| l.task(task))
+            .filter(|t| is_native_task(t));
+    }
+    Subagent::assemble(part, live)
+}
+
+/// What is known of one subagent, by source.
+#[derive(Default)]
+struct Parts<'a> {
+    task_id: Option<TaskId>,
+    task: Option<&'a TaskState>,
+    launch: Option<&'a Item>,
+    report: Option<&'a Item>,
+}
+
+impl Parts<'_> {
+    /// Whether launch item `item` is this subagent's: it names the task,
+    /// or the task or report names it.
+    fn claims(&self, item: &Item) -> bool {
+        let named = |id: &Option<ItemId>| id.as_ref() == Some(&item.id);
+        match &item.body {
+            ItemBody::Subagent {
+                task: Some(task), ..
+            } => self.task_id.as_ref() == Some(task),
+            _ => self.task.is_some_and(|t| named(&t.item))
+                || self.report.is_some_and(
+                    |r| matches!(&r.body, ItemBody::SubagentReport { launch, .. } if named(launch)),
+                ),
+        }
+    }
+}
+
+/// A launch item of a subagent the native surfaces show: not a detached
+/// child, which its own card and the live state's children tell of.
+fn is_native_launch(item: &Item) -> bool {
+    matches!(&item.body, ItemBody::Subagent { agent, .. } if !agent.detached)
+}
+
+/// A task of a subagent the session's own surfaces show: not one of a
+/// subagent's own.
+fn is_native_task(task: &TaskState) -> bool {
+    task.kind == TaskKind::Subagent && task.parent.is_none()
+}
+
+/// Every subagent's parts, from `live` and `main`. A subagent is its
+/// task; a launch item not yet told its task joins the task or report
+/// that names it, and stays by itself until one does.
+fn join<'a>(
+    live: Option<&'a LiveState>,
+    main: impl IntoIterator<Item = &'a TimelineRow>,
+) -> Vec<Parts<'a>> {
+    let mut parts: Vec<Parts<'a>> = Vec::new();
+    let mut by_task: std::collections::HashMap<TaskId, usize> = Default::default();
+    let mut at = |parts: &mut Vec<Parts<'a>>, task: &TaskId| {
+        *by_task.entry(task.clone()).or_insert_with(|| {
+            parts.push(Parts {
+                task_id: Some(task.clone()),
+                ..Parts::default()
+            });
+            parts.len() - 1
+        })
+    };
+    let mut untold: Vec<&'a Item> = Vec::new();
+    for row in main {
+        match &row.item.body {
+            ItemBody::Subagent { .. } if !is_native_launch(&row.item) => {}
+            ItemBody::Subagent {
+                task: Some(task), ..
+            } => {
+                let ix = at(&mut parts, task);
+                parts[ix].launch = Some(&row.item);
+            }
+            ItemBody::Subagent { task: None, .. } => untold.push(&row.item),
+            ItemBody::SubagentReport { task, .. } => {
+                let ix = at(&mut parts, task);
+                parts[ix].report = Some(&row.item);
+            }
+            _ => {}
+        }
+    }
+    for task in live.into_iter().flat_map(|l| &l.tasks) {
+        if is_native_task(task) {
+            let ix = at(&mut parts, &task.id);
+            parts[ix].task = Some(task);
+        }
+    }
+    for item in untold {
+        match (parts.iter_mut()).find(|p| p.launch.is_none() && p.claims(item)) {
+            Some(part) => part.launch = Some(item),
+            None => parts.push(Parts {
+                launch: Some(item),
+                ..Parts::default()
+            }),
+        }
+    }
+    parts
+}
+
+/// The action that stops subagent `task` of `session`, where the harness
+/// can stop one and it is at work in the running run.
+pub fn stop_action(
+    session: SessionId,
+    harness: Harness,
+    live: &LiveState,
+    task: &TaskId,
+) -> Option<Action> {
+    if !harness.caps().stop_task {
+        return None;
+    }
+    let RunState::Running { run } = live.run else {
+        return None;
+    };
+    let t = live.task(task)?;
+    (t.kind == TaskKind::Subagent && t.status == TaskStatus::Running).then(|| Action::StopTask {
+        session,
+        run,
+        task: task.clone(),
+    })
+}
+
+/// Sends `action`, a [`stop_action`] of subagent `task` of `session`,
+/// through `actions`, which marks it busy until chasmd answers; nothing
+/// where a stop of it is on its way.
+pub fn dispatch_stop(
+    actions: &gpui::Entity<crate::actions::Actions>,
+    session: SessionId,
+    task: &TaskId,
+    action: Action,
+    cx: &mut gpui::App,
+) -> bool {
+    let busy = crate::actions::Busy::Stop(session, task.clone());
+    actions
+        .update(cx, |a, cx| a.act(busy, action, cx))
+        .is_some()
+}
+
+/// Whether a stop of subagent `task` of `session` is on its way.
+pub fn stopping(actions: &crate::actions::Actions, session: SessionId, task: &TaskId) -> bool {
+    actions.is_busy(&crate::actions::Busy::Stop(session, task.clone()))
+}
+
+#[cfg(test)]
+mod tests;

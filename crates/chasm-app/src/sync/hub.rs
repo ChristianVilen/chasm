@@ -426,6 +426,12 @@ impl SyncHub {
         &self.state
     }
 
+    /// How many leases hold `topic` now.
+    #[cfg(test)]
+    pub fn holders(&self, topic: &Topic) -> usize {
+        self.leases.holders(topic)
+    }
+
     /// A held topic's view, and whether it follows a live subscription.
     pub fn view(&self, lease: &Lease) -> Option<(&View, bool)> {
         self.state.view(lease.handle)

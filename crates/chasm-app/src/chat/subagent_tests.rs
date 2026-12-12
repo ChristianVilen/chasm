@@ -1,0 +1,212 @@
+//! Opening a native subagent in the chat's pane: what it holds, what it
+//! keeps through updates, and stopping one.
+
+use chasm_model::{ScopeId, SubagentPhase, TaskId};
+use chasm_protocol::Action;
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
+
+use super::ChatView;
+use super::tests::{live, mount, serve_live, serve_scope, serve_timeline, session};
+use crate::subagents::fixtures::{self, State, one, task_id, three};
+use crate::sync::SyncHub;
+
+/// A mounted chat of session 1 showing `scene`.
+fn shown<'a>(
+    cx: &'a mut TestAppContext,
+    scene: &fixtures::Scene,
+) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+    let (host, cx) = mount(cx);
+    let chat = cx.update(|_, cx| host.read(cx).left.clone());
+    serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
+    // Every view current, so actions can go.
+    serve_timeline(cx, 1, scene.rows.clone());
+    serve_timeline(cx, 2, Vec::new());
+    (chat, cx)
+}
+
+/// How many leases hold subagent `task`'s scope.
+fn holders(cx: &mut VisualTestContext, task: &TaskId) -> usize {
+    let topic = super::timeline(session(1), ScopeId::Agent { task: task.clone() });
+    cx.update(|_, cx| SyncHub::global(cx).read(cx).holders(&topic))
+}
+
+fn open(chat: &Entity<ChatView>, task: &TaskId, cx: &mut VisualTestContext) {
+    let task = task.clone();
+    chat.update(cx, |chat, cx| chat.open_subagent(task, cx));
+    cx.run_until_parked();
+}
+
+fn opened(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<TaskId> {
+    chat.read_with(cx, |chat, _| chat.subagent_open().cloned())
+}
+
+fn acted(cx: &mut VisualTestContext) -> Vec<Action> {
+    cx.update(|_, cx| {
+        SyncHub::global(cx)
+            .read(cx)
+            .acted()
+            .iter()
+            .map(|(_, a)| a.clone())
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn opening_holds_its_scope_once_and_switching_lets_the_last_go(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three());
+    let (a, b) = (task_id("a"), task_id("b"));
+    open(&chat, &a, cx);
+    assert_eq!(opened(&chat, cx), Some(a.clone()));
+    assert_eq!(holders(cx, &a), 1);
+    // Again: nothing more is held.
+    open(&chat, &a, cx);
+    assert_eq!(holders(cx, &a), 1);
+    open(&chat, &b, cx);
+    assert_eq!(opened(&chat, cx), Some(b.clone()));
+    assert_eq!((holders(cx, &a), holders(cx, &b)), (0, 1));
+    chat.update_in(cx, |chat, window, cx| chat.close_subagent(window, cx));
+    cx.run_until_parked();
+    assert_eq!(opened(&chat, cx), None);
+    assert_eq!(holders(cx, &b), 0);
+    // Nothing was asked of chasmd: no session, no side chat, no prompt.
+    assert_eq!(acted(cx), Vec::<Action>::new());
+}
+
+#[gpui::test]
+fn the_pane_shows_the_subagents_own_transcript(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(
+        cx,
+        1,
+        ScopeId::Agent { task: a.clone() },
+        400,
+        fixtures::Scene::scope_rows("a", "Reading the dock first."),
+    );
+    let lines = chat.read_with(cx, |chat, cx| {
+        (chat.agent_scope(cx).into_iter())
+            .flat_map(|v| v.rows.values())
+            .count()
+    });
+    assert_eq!(lines, 1);
+    // The lead's rows don't take the subagent's in.
+    let projected = chat.read_with(cx, |chat, _| {
+        chat.rows
+            .iter()
+            .any(|r| matches!(&r.key, super::RowKey::Item(ScopeId::Agent { .. }, _)))
+    });
+    assert!(!projected);
+}
+
+#[gpui::test]
+fn the_open_agent_stays_open_as_it_works_ends_and_its_run_goes(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let phase = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, cx| {
+            chat.open_agent(cx).map(|agent| (agent.phase, agent.name()))
+        })
+    };
+    assert_eq!(
+        phase(cx),
+        Some((SubagentPhase::Working, "Sonnet 5.5".into()))
+    );
+
+    // It asks for approval, then finishes and reports.
+    serve_live(cx, vec![(1, one(State::NeedsApproval).snapshot())], 1);
+    assert_eq!(
+        phase(cx),
+        Some((SubagentPhase::NeedsApproval, "Sonnet 5.5".into()))
+    );
+    let finished = one(State::Finished);
+    serve_live(cx, vec![(1, finished.snapshot())], 2);
+    serve_scope(cx, 1, ScopeId::Main {}, 300, finished.rows.clone());
+    assert_eq!(opened(&chat, cx), Some(a.clone()));
+    assert_eq!(
+        phase(cx),
+        Some((SubagentPhase::Finished, "Sonnet 5.5".into()))
+    );
+    assert_eq!(holders(cx, &a), 1);
+
+    // A later run: its task is gone and its items no longer loaded.
+    let later = finished.next_run();
+    serve_live(cx, vec![(1, later.snapshot())], 3);
+    serve_scope(cx, 1, ScopeId::Main {}, 301, Vec::new());
+    assert_eq!(opened(&chat, cx), Some(a.clone()));
+    assert_eq!(
+        phase(cx),
+        Some((SubagentPhase::Finished, "Sonnet 5.5".into()))
+    );
+}
+
+#[gpui::test]
+fn stop_names_the_session_run_and_provider_task(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    assert!(chat.read_with(cx, |chat, cx| chat.can_stop_subagent(&a, cx)));
+    chat.update(cx, |chat, cx| chat.stop_subagent(&a, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        acted(cx),
+        vec![Action::StopTask {
+            session: session(1),
+            run: fixtures::RUN,
+            task: a.clone(),
+        }]
+    );
+    // On its way, it can't be asked again.
+    assert!(!chat.read_with(cx, |chat, cx| chat.can_stop_subagent(&a, cx)));
+}
+
+#[gpui::test]
+fn a_chat_let_go_lets_go_of_its_open_agent(cx: &mut TestAppContext) {
+    let (_, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    let chat = cx.update(|window, cx| {
+        cx.new(|cx| ChatView::new(session(1), super::Mode::ReadOnly, window, cx))
+    });
+    open(&chat, &a, cx);
+    assert_eq!(holders(cx, &a), 1);
+    drop(chat);
+    // Dropped entities are released once an update ends.
+    cx.update(|_, _| {});
+    cx.run_until_parked();
+    assert_eq!(holders(cx, &a), 0);
+}
+
+#[gpui::test]
+fn the_dock_and_the_pane_draw_every_state(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Starting));
+    for (seq, state) in (1..).zip(State::ALL) {
+        let scene = one(state);
+        serve_live(cx, vec![(1, scene.snapshot())], seq);
+        // A fresh subscription, so its snapshot replaces the last.
+        serve_scope(
+            cx,
+            1,
+            ScopeId::Main {},
+            300 + seq as u32,
+            scene.rows.clone(),
+        );
+        open(&chat, &task_id("a"), cx);
+        let agents = chat.read_with(cx, |chat, cx| chat.session_subagents(cx));
+        assert_eq!(agents.len(), 1, "{state:?}");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn an_agent_its_report_says_ended_is_not_offered_a_stop(cx: &mut TestAppContext) {
+    // The live state lags: the report has landed, the task still runs.
+    let mut scene = one(State::Finished);
+    scene.live = one(State::Working).live;
+    let (chat, cx) = shown(cx, &scene);
+    let a = task_id("a");
+    assert!(!chat.read_with(cx, |chat, cx| chat.can_stop_subagent(&a, cx)));
+    chat.update(cx, |chat, cx| chat.stop_subagent(&a, cx));
+    cx.run_until_parked();
+    assert_eq!(acted(cx), Vec::<Action>::new());
+}
