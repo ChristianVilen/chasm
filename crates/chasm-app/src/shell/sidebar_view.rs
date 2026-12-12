@@ -1376,6 +1376,25 @@ pub(super) mod tests {
             can_recreate: true,
             sessions: vec![session],
         });
+        let mut restored = rows.clone();
+        let Row::Project(p) = &mut restored[0] else {
+            unreachable!()
+        };
+        p.former.clear();
+        let w = layout.worktree.clone();
+        let Row::Session(s) = &mut restored[2] else {
+            unreachable!()
+        };
+        s.project = Some(w.project.clone());
+        s.worktree = Some(w.clone());
+        let mut tree = restored[1].clone();
+        let Row::Worktree(t) = &mut tree else {
+            unreachable!()
+        };
+        t.main = false;
+        t.path = w.path;
+        t.branch = Some("worktree-diff".into());
+        restored.push(tree);
         let workspace =
             crate::shell::tests::workspace_events(cx, 0, vec![Row::WorktreeLayout(layout)]);
         hub.update(cx, |hub, cx| {
@@ -1397,6 +1416,16 @@ pub(super) mod tests {
         });
         cx.run_until_parked();
         shell.read_with(cx, |shell, _| assert_eq!(shell.selected(), Some(agent(0))));
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, false, 1, restored), cx);
+        });
+        cx.run_until_parked();
+        crate::shell::tests::serve_chats(cx);
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.loose.is_none());
+            assert!(shell.former_checkout().is_none());
+        });
     }
 
     #[gpui::test]

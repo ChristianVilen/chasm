@@ -292,6 +292,7 @@ pub struct Shell {
     /// The conversation of an agent outside every worktree.
     loose_chat: Option<Entity<ChatView>>,
     recovery: Option<former::Confirmation>,
+    returning: Option<(Selection, WorktreeRef)>,
     /// Each terminal's one view, of its current run.
     terminals: HashMap<TerminalId, Mounted>,
     /// `ReopenTerminal`s waiting for their result, with the run they
@@ -521,6 +522,7 @@ impl Shell {
         });
         // Folds changed while chasmd was away are stored once it's back.
         cx.observe(&hub, |this, _, cx| {
+            this.resume_checkout(cx);
             this.save_ui_state(cx);
             this.refresh_status(cx);
             cx.notify()
@@ -657,6 +659,7 @@ impl Shell {
             renaming: None,
             loose_chat: None,
             recovery: None,
+            returning: None,
             terminals: HashMap::new(),
             reopening: HashMap::new(),
             cwd_gone: HashMap::new(),
@@ -782,6 +785,17 @@ impl Shell {
             return;
         }
         let fresh_snapshot = snapshot != self.index_seen.1;
+        // Reopen the same session in its tab only if the checkout it was
+        // shown under came back while the user was still reading it.
+        let returning = self.former_checkout().and_then(|(project, f)| {
+            Some((
+                self.loose?,
+                WorktreeRef {
+                    project: project.clone(),
+                    path: f.path.clone(),
+                },
+            ))
+        });
         self.index_seen = seen;
         // A keep can be refused by work that was closed before it arrived.
         // Changes to the Index can give a project new work worth keeping.
@@ -843,6 +857,12 @@ impl Shell {
                 self.loose = None;
                 self.focus_selected = true;
             }
+            if let Some((pick, worktree)) = returning
+                && self.model.selected_worktree(Some(pick)).as_ref() == Some(&worktree)
+            {
+                self.returning = Some((pick, worktree));
+            }
+            self.resume_checkout(cx);
             // A restored session needs no pane to be back, so it is shown;
             // one still archived once nothing is on its way wasn't restored.
             let actions = Actions::global(cx).read(cx);
@@ -1507,6 +1527,7 @@ impl Shell {
         self.notice = None;
         self.showing = Some(selection);
         self.recovery = None;
+        self.returning = None;
         self.loose = Some(selection);
         self.loose_after = self.ops.supersede_selections();
         self.focus_selected = true;

@@ -140,6 +140,73 @@ struct Listed {
     id: ProjectId,
     /// Its worktrees' directories, but for those git can prune.
     paths: Vec<PathBuf>,
+    root: PathBuf,
+    held: Vec<chasm_protocol::FormerCheckout>,
+    stamps: Vec<CheckoutStamp>,
+}
+
+#[derive(PartialEq)]
+struct CheckoutStamp {
+    available: bool,
+    vacant: bool,
+    loose_ref: bool,
+    packed: Option<std::time::SystemTime>,
+}
+
+/// Git's HEAD watcher doesn't cover a former directory or a branch that
+/// isn't checked out. These stamps only invalidate the catalog. Git still
+/// decides which branches exist.
+fn checkout_stamps(git: &Path, held: &[chasm_protocol::FormerCheckout]) -> Vec<CheckoutStamp> {
+    if held.is_empty() {
+        return vec![];
+    }
+    let packed = git
+        .join("packed-refs")
+        .metadata()
+        .and_then(|m| m.modified())
+        .ok();
+    held.iter()
+        .map(|f| {
+            let dir = Path::new(&f.path);
+            let available = dir.symlink_metadata().is_ok_and(|m| m.is_dir())
+                && dir.canonicalize().is_ok_and(|p| p == dir);
+            CheckoutStamp {
+                available,
+                vacant: !available && chasm_worktree::create::vacant(dir),
+                loose_ref: f
+                    .branch
+                    .as_ref()
+                    .is_some_and(|b| git.join("refs/heads").join(b).is_file()),
+                packed,
+            }
+        })
+        .collect()
+}
+
+fn refresh_former(
+    db: &Connection,
+    listed: &mut HashMap<PathBuf, Listed>,
+    changed: bool,
+    global: &Sender<GlobalMsg>,
+) {
+    for (git, project) in listed {
+        let mut reload = false;
+        if changed {
+            match held_checkouts(db, &project.id, &project.paths) {
+                Ok(held) if held != project.held => {
+                    project.held = held;
+                    reload = true;
+                }
+                Err(e) => eprintln!("chasmd: reading checkout origins: {e}"),
+                _ => {}
+            }
+        }
+        let stamps = checkout_stamps(git, &project.held);
+        if reload || stamps != project.stamps {
+            project.stamps = stamps;
+            let _ = global.send(GlobalMsg::Reload(project.root.clone()));
+        }
+    }
 }
 
 /// Starts the catalog thread, which reads `chasm.sqlite` at `db_path`.
@@ -167,7 +234,28 @@ pub(crate) fn spawn(
         // Each project as last listed, by common git dir.
         let mut listed: HashMap<PathBuf, Listed> = HashMap::new();
         let mut generation: u64 = 0;
-        while let Ok(load) = rx.recv() {
+        let mut checked = Instant::now();
+        let mut version = None;
+        loop {
+            let interval = Duration::from_secs(1);
+            if checked.elapsed() >= interval {
+                let current = db
+                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                    .ok();
+                refresh_former(
+                    &db,
+                    &mut listed,
+                    current.is_none() || version != current,
+                    &global,
+                );
+                version = current;
+                checked = Instant::now();
+            }
+            let load = match rx.recv_timeout(interval.saturating_sub(checked.elapsed())) {
+                Ok(load) => load,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
             let Load {
                 path,
                 done,
@@ -199,8 +287,8 @@ pub(crate) fn spawn(
                     Ok((row, worktrees))
                 }
                 Ok((mut row, worktrees, Some(catalog))) => {
-                    if let Err(e) = checkouts(&db, &tools, &catalog, &mut row, &worktrees) {
-                        eprintln!("chasmd: reading former checkouts: {e}");
+                    if let Err(e) = remember_branches(&db, &row.id, &worktrees) {
+                        eprintln!("chasmd: recording checkout branches: {e}");
                     }
                     let present: Vec<&Worktree> = catalog
                         .worktrees
@@ -209,9 +297,34 @@ pub(crate) fn spawn(
                         .filter(|&(i, w)| checked_out(i, w))
                         .map(|(_, w)| w)
                         .collect();
+                    let paths: Vec<_> = present.iter().map(|w| w.path.clone()).collect();
+                    let held = held_checkouts(&db, &row.id, &paths).unwrap_or_else(|e| {
+                        eprintln!("chasmd: reading former checkouts: {e}");
+                        Vec::new()
+                    });
+                    let stamps = checkout_stamps(&catalog.project.git_dir, &held);
+                    row.former.clone_from(&held);
+                    let mut branches = None;
+                    for (f, stamp) in row.former.iter_mut().zip(&stamps) {
+                        f.available = stamp.available;
+                        f.can_recreate = stamp.vacant
+                            && f.branch.as_ref().is_some_and(|b| {
+                                !catalog.worktrees.iter().any(|w| {
+                                    w.path == Path::new(&f.path) || w.branch_name() == Some(b)
+                                }) && branches
+                                    .get_or_insert_with(|| {
+                                        chasm_worktree::list::branches(&tools, &catalog.project)
+                                            .unwrap_or_default()
+                                    })
+                                    .contains(b)
+                            });
+                    }
                     let known = Listed {
                         id: row.id.clone(),
-                        paths: present.iter().map(|w| w.path.clone()).collect(),
+                        paths,
+                        root: catalog.project.root.clone(),
+                        held,
+                        stamps,
                     };
                     listed.insert(catalog.project.git_dir.clone(), known);
                     // The first is the main checkout, which stays.
@@ -412,13 +525,10 @@ fn spawn_diffs(
     tx
 }
 
-/// Record the branch independently of the directory name. Only publish
-/// absent paths held by a session or tab, even for long-lived repositories.
-fn checkouts(
+/// Record the branch independently of the directory name.
+fn remember_branches(
     db: &Connection,
-    tools: &Tools,
-    catalog: &Catalog,
-    row: &mut ProjectRow,
+    project: &ProjectId,
     live: &[WorktreeRow],
 ) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
@@ -427,67 +537,59 @@ fn checkouts(
             "INSERT INTO checkout_history(project_id,path,branch) VALUES (?1,?2,?3)
             ON CONFLICT(project_id,path) DO UPDATE SET branch=excluded.branch, removed=0
             WHERE branch IS NOT excluded.branch OR removed=1",
-            params![row.id.0, w.path, w.branch],
+            params![project.0, w.path, w.branch],
         )?;
     }
-    tx.commit()?;
+    tx.commit()
+}
+
+/// Archived sessions retain their origins for restoration without keeping
+/// their former directories in the active set.
+fn held_checkouts(
+    db: &Connection,
+    project: &ProjectId,
+    live: &[PathBuf],
+) -> rusqlite::Result<Vec<chasm_protocol::FormerCheckout>> {
+    let mut former: Vec<chasm_protocol::FormerCheckout> = Vec::new();
     let mut stmt = db.prepare_cached(
-        "WITH held(path) AS (
-          SELECT path FROM checkout_origins WHERE project_id=?1
+        "WITH active AS (
+          SELECT o.session_id,o.path FROM checkout_origins o
+          JOIN sessions s ON s.session_id=o.session_id
+          LEFT JOIN dispositions d ON d.session_id=s.session_id
+          WHERE o.project_id=?1 AND d.kind IS NOT 'archived'
+        ), held(path) AS (
+          SELECT path FROM active
           UNION SELECT worktree FROM worktree_layouts WHERE project_id=?1 AND body IS NOT NULL
         )
         SELECT held.path, h.branch, coalesce(h.removed,0), o.session_id FROM held
         LEFT JOIN checkout_history h ON h.project_id=?1 AND h.path=held.path
-        LEFT JOIN checkout_origins o ON o.project_id=?1 AND o.path=held.path
+        LEFT JOIN active o ON o.path=held.path
         ORDER BY held.path,o.session_id",
     )?;
-    let mut rows = stmt.query([&row.id.0])?;
-    let mut branches = None;
+    let mut rows = stmt.query([&project.0])?;
     while let Some(r) = rows.next()? {
         let path: String = r.get(0)?;
-        if live.iter().any(|w| w.path == path) {
+        if live.iter().any(|w| w == Path::new(&path)) {
             continue;
         }
-        if row.former.last().is_none_or(|f| f.path != path) {
-            let branch: Option<String> = r.get(1)?;
-            let dir = Path::new(&path);
-            let available = dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-                && dir.canonicalize().is_ok_and(|p| p == dir);
-            let can_recreate = !available
-                && branch.as_ref().is_some_and(|b| {
-                    chasm_worktree::create::vacant(dir)
-                        && !catalog
-                            .worktrees
-                            .iter()
-                            .any(|w| w.path == dir || w.branch_name() == Some(b))
-                        && branches
-                            .get_or_insert_with(|| {
-                                chasm_worktree::list::branches(tools, &catalog.project)
-                                    .unwrap_or_default()
-                            })
-                            .contains(b)
-                });
-            row.former.push(chasm_protocol::FormerCheckout {
+        if former.last().is_none_or(|f| f.path != path) {
+            former.push(chasm_protocol::FormerCheckout {
                 path,
-                branch,
+                branch: r.get(1)?,
                 sessions: Vec::new(),
                 removed: r.get(2)?,
-                available,
-                can_recreate,
+                available: false,
+                can_recreate: false,
             });
         }
         if let Some(id) = r
             .get::<_, Option<String>>(3)?
             .and_then(|id| id.parse().ok())
         {
-            row.former
-                .last_mut()
-                .expect("held checkout")
-                .sessions
-                .push(id);
+            former.last_mut().expect("held checkout").sessions.push(id);
         }
     }
-    Ok(())
+    Ok(former)
 }
 
 /// Whether the `i`th worktree git lists is a checkout to show: not bare,
@@ -723,6 +825,9 @@ mod tests {
         let known = Listed {
             id: ProjectId("p".into()),
             paths: vec![worktree.clone()],
+            root: base.clone(),
+            held: vec![],
+            stamps: vec![],
         };
         let listed = HashMap::from([(git_dir.clone(), known)]);
         let held = |path: &Path| listing(&listed, path).is_some_and(|id| id.0 == "p");

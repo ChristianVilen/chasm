@@ -89,26 +89,38 @@ impl FocusOp {
 /// The toast that undoes the last snooze or archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UndoOffer {
-    pub session: SessionId,
-    pub title: String,
-    pub undo: Undo,
+    entries: Vec<UndoEntry>,
     pub expires: Instant,
     /// Its undo is on its way.
     pub undoing: bool,
-    batch: Option<ActionId>,
-    others: Vec<(SessionId, String, Undo)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct UndoEntry {
+    session: SessionId,
+    title: String,
+    undo: Undo,
 }
 
 impl UndoOffer {
+    pub fn session(&self) -> SessionId {
+        self.entries[0].session
+    }
+    pub fn token(&self) -> Undo {
+        self.entries[0].undo
+    }
+    fn contains(&self, token: Undo) -> bool {
+        self.entries.iter().any(|e| e.undo == token)
+    }
     pub fn text(&self) -> String {
-        if !self.others.is_empty() {
-            return format!("Archived {} sessions", self.others.len() + 1);
+        if self.entries.len() > 1 {
+            return format!("Archived {} sessions", self.entries.len());
         }
-        let done = match self.undo {
+        let done = match self.token() {
             Undo::Snooze(_) => "Snoozed",
             Undo::Archive(_) => "Archived",
         };
-        format!("{done} “{}”", self.title)
+        format!("{done} “{}”", self.entries[0].title)
     }
 }
 
@@ -125,6 +137,8 @@ struct Pending {
 pub struct FocusActions {
     pending: HashMap<SessionId, Pending>,
     undo: Option<UndoOffer>,
+    /// Completed archives still waiting for the rest of their group.
+    collecting: HashMap<ActionId, Vec<UndoEntry>>,
     /// Why the last one failed, until the next starts or it is dismissed.
     notice: Option<String>,
 }
@@ -144,6 +158,38 @@ impl FocusActions {
         self.undo.as_ref()
     }
 
+    fn forget_undo(&mut self, session: SessionId, token: Option<Undo>) {
+        let keep = |e: &UndoEntry| e.session != session || token.is_some_and(|t| t != e.undo);
+        for entries in self.collecting.values_mut() {
+            entries.retain(keep);
+        }
+        if let Some(o) = &mut self.undo {
+            o.entries.retain(keep);
+            if o.entries.is_empty() {
+                self.undo = None;
+            }
+        }
+    }
+
+    fn update_offer(&mut self, batch: Option<ActionId>, now: Instant) {
+        if let Some(batch) = batch
+            && !self.pending.values().any(|p| p.batch == Some(batch))
+            && let Some(entries) = self.collecting.remove(&batch)
+            && !entries.is_empty()
+        {
+            self.undo = Some(UndoOffer {
+                entries,
+                expires: now + UNDO_WINDOW,
+                undoing: false,
+            });
+        }
+        let Some(o) = &mut self.undo else { return };
+        o.undoing = self
+            .pending
+            .values()
+            .any(|p| matches!(p.op, FocusOp::Undo(t) if o.contains(t)));
+    }
+
     pub fn notice(&self) -> Option<&str> {
         self.notice.as_deref()
     }
@@ -155,7 +201,7 @@ impl FocusActions {
     /// Hides the toast offering `undo`. An undo on its way still reports
     /// its failure.
     pub fn dismiss_undo(&mut self, undo: Undo) {
-        self.undo.take_if(|o| o.undo == undo);
+        self.undo.take_if(|o| o.token() == undo);
     }
 
     /// The sessions whose draft a snooze or archive waits for.
@@ -198,18 +244,17 @@ impl FocusActions {
     /// Undoes what the toast offers, while it still offers `undo`.
     pub fn undo(&mut self, undo: Undo, now: Instant) -> bool {
         self.expire(now);
-        let Some(offer) = self.undo.as_ref().filter(|o| !o.undoing && o.undo == undo) else {
+        let Some(offer) = self
+            .undo_offer()
+            .filter(|o| !o.undoing && o.token() == undo)
+        else {
             return false;
         };
-        let (session, title, undo) = (offer.session, offer.title.clone(), offer.undo);
-        let others = offer.others.clone();
-        if others.iter().any(|(s, _, _)| self.is_pending(*s))
-            || !self.start(session, title, FocusOp::Undo(undo))
-        {
+        if offer.entries.iter().any(|e| self.is_pending(e.session)) {
             return false;
         }
-        for (id, title, token) in others {
-            self.start(id, title, FocusOp::Undo(token));
+        for entry in offer.entries.clone() {
+            self.start(entry.session, entry.title, FocusOp::Undo(entry.undo));
         }
         if let Some(o) = &mut self.undo {
             o.undoing = true;
@@ -252,11 +297,7 @@ impl FocusActions {
         }
         for (session, why) in cancelled {
             let p = self.pending.remove(&session).expect("pending");
-            if matches!(p.op, FocusOp::Undo(_))
-                && let Some(o) = &mut self.undo
-            {
-                o.undoing = false;
-            }
+            self.update_offer(p.batch, Instant::now());
             self.notice = Some(format!("Couldn't {} “{}”: {why}.", p.op.verb(), p.title));
             changed = true;
         }
@@ -277,11 +318,11 @@ impl FocusActions {
             op, title, batch, ..
         } = self.pending.remove(&session).expect("pending");
         let offer = |undo| UndoOffer {
-            batch,
-            others: Vec::new(),
-            session,
-            title: title.clone(),
-            undo,
+            entries: vec![UndoEntry {
+                session,
+                title: title.clone(),
+                undo,
+            }],
             expires: now + UNDO_WINDOW,
             undoing: false,
         };
@@ -297,26 +338,25 @@ impl FocusActions {
                     ..
                 },
             ) => {
-                self.undo.take_if(|o| o.session == session);
+                self.forget_undo(session, None);
             }
             (FocusOp::Archive, ActResult::Done { .. }) => {
-                let mut next = offer(Undo::Archive(id));
-                if batch.is_some()
-                    && let Some(previous) =
-                        self.undo.take().filter(|o| o.batch == batch && !o.undoing)
-                {
-                    next.others = previous.others;
-                    next.others
-                        .push((previous.session, previous.title, previous.undo));
+                let next = offer(Undo::Archive(id));
+                if let Some(batch) = batch {
+                    self.collecting
+                        .entry(batch)
+                        .or_default()
+                        .extend(next.entries);
+                } else {
+                    self.undo = Some(next);
                 }
-                self.undo = Some(next);
             }
             (FocusOp::Undo(undo), ActResult::Done { .. }) => {
-                self.undo.take_if(|o| o.undo == undo);
+                self.forget_undo(session, Some(undo));
             }
             // Whatever the toast offers for it is moot.
             (FocusOp::Wake | FocusOp::Restore, ActResult::Done { .. }) => {
-                self.undo.take_if(|o| o.session == session);
+                self.forget_undo(session, None);
             }
             (
                 FocusOp::MarkUnread | FocusOp::MarkRead | FocusOp::StopAgent(_),
@@ -328,7 +368,7 @@ impl FocusActions {
                     Rejection::AlreadyResolved {} | Rejection::NotFound {}
                 );
                 if gone {
-                    self.undo.take_if(|o| o.undo == undo);
+                    self.forget_undo(session, Some(undo));
                     let what = match undo {
                         Undo::Snooze(_) => "it was woken or snoozed again since",
                         Undo::Archive(_) => "it was restored or archived again since",
@@ -336,9 +376,6 @@ impl FocusActions {
                     self.notice = Some(format!("Couldn't undo for “{title}”: {what}."));
                 } else {
                     // Such as its run still stopping: it can be tried again.
-                    if let Some(o) = self.undo.as_mut().filter(|o| o.undo == undo) {
-                        o.undoing = false;
-                    }
                     self.notice = Some(format!(
                         "Couldn't undo for “{title}”: {}.",
                         describe(reason)
@@ -372,6 +409,7 @@ impl FocusActions {
                 self.notice = Some(format!("Couldn't {} “{title}”: {why}.", op.verb()));
             }
         }
+        self.update_offer(batch, now);
         self.expire(now);
         true
     }
@@ -441,7 +479,7 @@ mod tests {
         f.acked(sent.last(), &rejected(Rejection::NotFound {}), now);
         let offer = f.undo_offer().unwrap();
         assert_eq!(offer.text(), "Archived 2 sessions");
-        assert!(f.undo(offer.undo, now));
+        assert!(f.undo(offer.token(), now));
         advance(&mut f, &mut sent, Readiness::Ready);
         assert_eq!(sent.0.len(), 5);
         for (id, action) in &sent.0[..2] {
@@ -449,6 +487,46 @@ mod tests {
                 panic!()
             };
             assert!(sent.0[3..].iter().any(|(_,a)| matches!(a,Action::UndoArchive {session:s,archive} if s==session && archive==id)));
+        }
+    }
+
+    #[test]
+    fn group_undo_waits_for_the_batch_and_retries_only_the_failed_session() {
+        for failure_first in [false, true] {
+            let mut f = FocusActions::default();
+            let mut sent = Sent::default();
+            let now = Instant::now();
+            f.archive_group(vec![(sid(1), "a".into()), (sid(2), "b".into())]);
+            advance(&mut f, &mut sent, Readiness::Ready);
+            f.acked(sent.0[0].0, &done(), now);
+            assert!(f.undo_offer().is_none());
+            let later = now + UNDO_WINDOW;
+            f.expire(later);
+            f.acked(sent.0[1].0, &done(), later);
+            let offer = f.undo_offer().unwrap();
+            assert_eq!(offer.text(), "Archived 2 sessions");
+            assert!(f.undo(offer.token(), later));
+            advance(&mut f, &mut sent, Readiness::Ready);
+            let retry = sent.0[2].1.clone();
+            let success = (sent.0[3].0, done());
+            let failure = (sent.0[2].0, rejected(Rejection::StopPending {}));
+            let (first, last) = if failure_first {
+                (failure, success)
+            } else {
+                (success, failure)
+            };
+            f.acked(first.0, &first.1, later);
+            assert!(f.undo_offer().unwrap().undoing);
+            f.acked(last.0, &last.1, later);
+            let offer = f.undo_offer().unwrap();
+            assert!(!offer.undoing);
+            assert_eq!(offer.entries.len(), 1);
+            assert!(f.undo(offer.token(), later));
+            advance(&mut f, &mut sent, Readiness::Ready);
+            assert_eq!(sent.0.len(), 5);
+            assert_eq!(sent.0[4].1, retry);
+            f.acked(sent.last(), &done(), later);
+            assert!(f.undo_offer().is_none());
         }
     }
 
@@ -543,7 +621,7 @@ mod tests {
         let archive = sent.last();
         assert!(f.acked(archive, &done(), t0));
         let offer = f.undo_offer().unwrap();
-        assert_eq!(offer.undo, Undo::Archive(archive));
+        assert_eq!(offer.token(), Undo::Archive(archive));
         assert_eq!(offer.text(), "Archived “a”");
         assert_eq!(offer.expires, t0 + UNDO_WINDOW);
         f.expire(t0 + UNDO_WINDOW - Duration::from_millis(1));
@@ -573,7 +651,7 @@ mod tests {
         f.acked(archive, &done(), t1);
         // The first one's time passing leaves the second.
         f.expire(t0 + UNDO_WINDOW);
-        assert_eq!(f.undo_offer().unwrap().undo, Undo::Archive(archive));
+        assert_eq!(f.undo_offer().unwrap().token(), Undo::Archive(archive));
         // A rejected action leaves it too.
         f.start(sid(3), "c".into(), FocusOp::Archive);
         advance(&mut f, &mut sent, Readiness::Ready);
@@ -581,7 +659,7 @@ mod tests {
             reason: chasm_protocol::BusyReason::Turn {},
         });
         f.acked(sent.last(), &busy, t1);
-        assert_eq!(f.undo_offer().unwrap().session, sid(2));
+        assert_eq!(f.undo_offer().unwrap().session(), sid(2));
         assert_eq!(f.notice(), Some("Couldn't archive “c”: a turn is running."));
         // Waking its session ends it.
         f.start(sid(2), "b".into(), FocusOp::Restore);
@@ -606,7 +684,7 @@ mod tests {
         // A toast drawn for the first offer acts on nothing.
         f.dismiss_undo(Undo::Archive(a));
         assert!(!f.undo(Undo::Archive(a), t0));
-        assert_eq!(f.undo_offer().unwrap().undo, Undo::Archive(b));
+        assert_eq!(f.undo_offer().unwrap().token(), Undo::Archive(b));
         // An undo on its way can still be dismissed, and reports.
         assert!(f.undo(Undo::Archive(b), t0));
         advance(&mut f, &mut sent, Readiness::Ready);

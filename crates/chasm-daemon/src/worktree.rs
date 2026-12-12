@@ -2020,8 +2020,9 @@ fn steps(
             match plan.run(&git, now_ms(), &mut ctx, &mut on_step) {
                 Ok(removed) => {
                     if let Err(e) = shared.db().execute(
-                        "UPDATE checkout_history SET removed=1 WHERE project_id=?1 AND path=?2",
-                        params![op.project.0, plan.path.to_string_lossy()],
+                        "INSERT INTO checkout_history(project_id,path,branch,removed) VALUES (?1,?2,?3,1)
+                         ON CONFLICT(project_id,path) DO UPDATE SET branch=excluded.branch, removed=1",
+                        params![op.project.0, plan.path.to_string_lossy(),token.git.branch],
                     ) {
                         eprintln!("chasmd: recording worktree removal: {e}");
                     }

@@ -230,6 +230,7 @@ fn trash_native(path: &Path) -> Result<(), String> {
 
 /// The tables holding a session's rows, beside `sessions`.
 const ROWS: &[&str] = &[
+    "checkout_origins",
     "auto_continues",
     "claude_configs",
     "dispositions",
@@ -678,6 +679,8 @@ mod tests {
         )
         .unwrap();
         session(&db, B, None, false);
+        db.execute("INSERT INTO checkout_origins VALUES (?1,'p','/gone')", [A])
+            .unwrap();
         assert!(purge(&db, A).unwrap());
         for table in ROWS.iter().chain(&["sessions"]) {
             let n: i64 = db

@@ -10,10 +10,26 @@ pub(super) enum Confirmation {
 }
 
 impl Shell {
+    /// A chat subscription may still be catching up when the worktree
+    /// reappears. Never take focus back from a more recent selection.
+    pub(super) fn resume_checkout(&mut self, cx: &mut Context<Self>) {
+        if self.returning.is_none() || !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        if let Some((pick, worktree)) = self.returning.take()
+            && self.loose == Some(pick)
+            && self.history.is_none()
+            && self.model.selected_worktree(Some(pick)).as_ref() == Some(&worktree)
+        {
+            self.show(pick, cx);
+        }
+    }
+
     pub(super) fn former_checkout(&self) -> Option<(&ProjectId, &FormerCheckout)> {
         let session = self.loose?.agent()?;
+        let w = self.model.origins.get(&session)?;
         let row = self.model.agent(session)?;
-        if row.worktree.is_some() || row.archived() {
+        if row.project.as_ref() != Some(&w.project) || row.worktree.is_some() || row.archived() {
             return None;
         }
         let project = self
@@ -21,10 +37,7 @@ impl Shell {
             .projects
             .iter()
             .find(|p| Some(&p.id) == row.project.as_ref())?;
-        let origin = project
-            .former
-            .iter()
-            .find(|f| f.sessions.contains(&session))?;
+        let origin = project.former.iter().find(|f| f.path == w.path)?;
         Some((&project.id, origin))
     }
 
@@ -51,22 +64,17 @@ impl Shell {
             .copied()
             .filter(|id| {
                 self.model.agent(*id).is_some_and(|a| {
-                    a.project.as_ref() == Some(project)
+                    let ctx = self.actions_shown.sidebar.menu_ctx(*id, true);
+                    !matches!(a.status, chasm_protocol::SessionStatus::New {})
+                        && menu::can_archive(a, ctx)
+                        && a.project.as_ref() == Some(project)
                         && a.worktree.is_none()
                         && a.disposition.is_none()
                         && a.side_chat_of.is_none()
                 })
             })
             .collect();
-        if sessions.len() > 1
-            && sessions.iter().all(|id| {
-                let ctx = self.actions_shown.sidebar.menu_ctx(*id, true);
-                self.model.agent(*id).is_some_and(|a| {
-                    !matches!(a.status, chasm_protocol::SessionStatus::New {})
-                        && menu::can_archive(a, ctx)
-                })
-            })
-        {
+        if sessions.len() > 1 {
             options.push(Confirmation::Archive(worktree, sessions));
         }
         options
@@ -76,7 +84,7 @@ impl Shell {
         if self.recovery.take() != Some(choice.clone())
             || !self.recovery_options(cx).contains(&choice)
         {
-            cx.notify();
+            self.toast("Checkout changed. Review the available actions.", None, cx);
             return;
         }
         match choice {
@@ -112,6 +120,7 @@ impl Shell {
     pub(super) fn checkout_notice(&self, cx: &Context<Self>) -> Option<Div> {
         let (_, f) = self.former_checkout()?;
         let path = f.path.clone();
+        let display = crate::paths::tilde(&path);
         let options = self.recovery_options(cx);
         let mut actions = div().flex().flex_wrap().gap(style::r(8.));
         let button =
@@ -126,13 +135,13 @@ impl Shell {
                 Confirmation::Recreate(_, branch) => (
                     "Recreate",
                     format!(
-                        "Check out {branch} at {path}? Only committed files will be available."
+                        "Check out {branch} at {display}? Only committed files will be available."
                     ),
                 ),
                 Confirmation::Archive(_, ids) => (
                     "Archive",
                     format!(
-                        "Archive {} sessions from {path}? You can undo this.",
+                        "Archive {} eligible sessions from {display}? You can undo this.",
                         ids.len()
                     ),
                 ),
@@ -160,7 +169,7 @@ impl Shell {
                     Confirmation::Recreate(..) => {
                         ("recreate-checkout", "Recreate worktree…".to_owned())
                     }
-                    Confirmation::Archive(_, ids) if ids.len() == 2 => {
+                    Confirmation::Archive(_, ids) if ids.len() == 2 && f.sessions.len() == 2 => {
                         ("archive-checkout", "Archive both…".to_owned())
                     }
                     Confirmation::Archive(_, ids) => (
@@ -175,7 +184,6 @@ impl Shell {
                     },
                 )));
             }
-            let display = crate::paths::tilde(&path);
             actions = actions.child(button("copy-checkout", "Copy path".into()).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
@@ -214,5 +222,58 @@ impl Shell {
                 .child(text)
                 .child(actions),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::sidebar_view::tests::{index_events, mount, rows};
+    use chasm_protocol::SessionStatus;
+
+    #[gpui::test]
+    fn former_checkout_archives_only_the_eligible_subset(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let mut rows = rows(2, 0);
+        let mut ids = Vec::new();
+        for row in &mut rows {
+            if let Row::Session(s) = row {
+                s.cwd = "/gone".into();
+                s.project = None;
+                s.status = match ids.len() {
+                    0 => SessionStatus::Blocked {},
+                    1 => SessionStatus::New {},
+                    _ => SessionStatus::Idle {},
+                };
+                ids.push(s.id);
+            }
+        }
+        let Row::Project(p) = &mut rows[0] else {
+            unreachable!()
+        };
+        p.former.push(FormerCheckout {
+            path: "/gone".into(),
+            branch: None,
+            available: false,
+            removed: false,
+            can_recreate: false,
+            sessions: ids.clone(),
+        });
+        let workspace = crate::shell::tests::workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            shell.show(Selection::Agent(ids[0]), cx);
+            let options = shell.recovery_options(cx);
+            let [Confirmation::Archive(_, eligible)] = options.as_slice() else {
+                panic!("expected only archive")
+            };
+            assert_eq!(eligible, &ids[2..]);
+        });
     }
 }

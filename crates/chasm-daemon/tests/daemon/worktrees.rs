@@ -392,13 +392,19 @@ fn former_checkout_survives_restart_and_recreates_only_its_own_branch_and_path()
     failure(app.act(recreate("main")));
     fs::create_dir(&worktree.path).unwrap();
     failure(app.act(recreate(branch)));
-    done(&app.act(Action::OpenProject {
-        path: fx.root.to_string_lossy().into_owned(),
-    }));
+    // No explicit project reload.
     app.wait("unlisted folder", |app| {
         former(app).is_some_and(|f| f.available && !f.can_recreate)
     });
     fs::remove_dir(&worktree.path).unwrap();
+    git(&fx.root, &["branch", "-D", branch]);
+    app.wait("branch deleted", |app| {
+        former(app).is_some_and(|f| !f.available && !f.can_recreate)
+    });
+    git(&fx.root, &["branch", branch]);
+    app.wait("branch available", |app| {
+        former(app).is_some_and(|f| f.can_recreate)
+    });
     let (path, new) = created(&app.act(recreate(branch)));
     assert_eq!(path, worktree.path);
     assert!(new.is_none());

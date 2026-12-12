@@ -567,12 +567,16 @@ impl Actions {
         let readiness: Vec<_> = (self.focus.waiting())
             .map(|s| (s, self.readiness(s)))
             .collect();
+        let before = self.focus.undo_offer().map(|o| o.expires);
         let changed = self.focus.advance(
             connected,
             can_act,
             |s| (readiness.iter().find(|(r, _)| *r == s)).map_or(Readiness::Ready, |(_, r)| *r),
             &mut |action| hub.update(cx, |hub, _| hub.act(action)),
         );
+        if before != self.focus.undo_offer().map(|o| o.expires) {
+            self.arm_undo(cx);
+        }
         if changed {
             cx.notify();
         }
@@ -745,9 +749,9 @@ impl Actions {
             return;
         }
         let now = Instant::now();
-        let offer = self.focus.undo_offer().map(|o| (o.undo, o.expires));
+        let offer = self.focus.undo_offer().map(|o| (o.token(), o.expires));
         if self.focus.acked(acked.id, &acked.result, now) {
-            if self.focus.undo_offer().map(|o| (o.undo, o.expires)) != offer {
+            if self.focus.undo_offer().map(|o| (o.token(), o.expires)) != offer {
                 self.arm_undo(cx);
             }
             self.poll(cx);

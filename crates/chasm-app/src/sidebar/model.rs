@@ -21,6 +21,7 @@ use crate::workspace::Selection;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SidebarModel {
     pub projects: Vec<ProjectGroup>,
+    pub(crate) origins: BTreeMap<SessionId, WorktreeRef>,
     pub merges: BTreeMap<ActionId, chasm_protocol::WorktreeMergeRow>,
     /// Agents outside every registered project.
     pub other: Vec<AgentRow>,
@@ -409,9 +410,17 @@ impl SidebarModel {
         let origins: BTreeMap<_, _> = projects
             .values()
             .flat_map(|p| {
-                p.former
-                    .iter()
-                    .flat_map(move |f| f.sessions.iter().map(move |id| (*id, p.id.clone())))
+                p.former.iter().flat_map(move |f| {
+                    f.sessions.iter().map(move |id| {
+                        (
+                            *id,
+                            WorktreeRef {
+                                project: p.id.clone(),
+                                path: f.path.clone(),
+                            },
+                        )
+                    })
+                })
             })
             .collect();
         for s in sessions {
@@ -419,7 +428,7 @@ impl SidebarModel {
             let Some(project) = s
                 .project
                 .as_ref()
-                .or_else(|| origins.get(&s.id))
+                .or_else(|| origins.get(&s.id).map(|w| &w.project))
                 .and_then(|p| projects.get_mut(p))
             else {
                 if s.side_chat_of.is_some() {
@@ -504,6 +513,7 @@ impl SidebarModel {
             harnesses,
             profiles,
             scope: None,
+            origins,
             hidden: Hidden::default(),
         }
     }
@@ -627,6 +637,12 @@ impl SidebarModel {
                 .map_or_else(|| self.harnesses.clone(), |p| p.harnesses.clone()),
             profiles: self.profiles.clone(),
             scope: Some(active.to_owned()),
+            origins: self
+                .origins
+                .iter()
+                .filter(|(id, w)| listed(w) && !hidden.sessions.contains(*id))
+                .map(|(id, w)| (*id, w.clone()))
+                .collect(),
             hidden,
             projects,
             other,

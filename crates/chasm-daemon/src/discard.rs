@@ -78,6 +78,7 @@ pub(crate) fn untouched(tx: &Connection, session: &str) -> rusqlite::Result<bool
 
 /// The tables holding rows of an untouched session, beside `sessions`.
 const ROWS: &[&str] = &[
+    "checkout_origins",
     "drafts",
     "draft_stash",
     "dispositions",
@@ -238,6 +239,11 @@ mod tests {
             [SIDE],
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO checkout_origins VALUES (?1,'p','/gone')",
+            [SIDE],
+        )
+        .unwrap();
         assert!(untouched(&db, SIDE).unwrap());
         // Not discardable itself, the parent stays.
         assert!(!untouched(&db, PARENT).unwrap());
@@ -249,6 +255,12 @@ mod tests {
             .query_row("SELECT count(*) FROM session_forks", [], |r| r.get(0))
             .unwrap();
         assert_eq!(seeds, 0);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM checkout_origins", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     /// A draft, a prompt or a run makes a side chat used.

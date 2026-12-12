@@ -1562,6 +1562,7 @@ impl Render for ChatView {
             .children(self.setup_card(cx));
         // Of no height, right above the composer.
         let edge = crate::shell::edge(self.composer_edge.clone());
+        let show_composer = !self.checkout_missing || self.answering.is_some();
         let pane = match self.mode {
             Mode::Active => pane
                 .capture_key_down(cx.listener(Self::pick_key))
@@ -1570,9 +1571,7 @@ impl Render for ChatView {
                 .on_key_down(cx.listener(Self::rewind_key))
                 .children(self.dock(window, cx))
                 .child(edge)
-                .when(!self.checkout_missing || self.answering.is_some(), |pane| {
-                    pane.child(self.composer(window, cx))
-                }),
+                .when(show_composer, |pane| pane.child(self.composer(window, cx))),
             // Shown as it was, but nothing under the overlay takes a click.
             Mode::Suspended => pane.child(
                 div()
@@ -1582,7 +1581,7 @@ impl Render for ChatView {
                     .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
                     .children(self.dock(window, cx))
                     .child(edge)
-                    .child(self.composer(window, cx)),
+                    .when(show_composer, |pane| pane.child(self.composer(window, cx))),
             ),
             // A click anywhere asks for focus and goes on to what it hit.
             Mode::ReadOnly => pane
@@ -1592,7 +1591,9 @@ impl Render for ChatView {
                     }
                 }))
                 .child(edge)
-                .child(self.composer_preview(window, cx)),
+                .when(show_composer, |pane| {
+                    pane.child(self.composer_preview(window, cx))
+                }),
         };
         // A cached chat keeps its ink while its host draws again without
         // it, and its own drawing leaves its host's ink alone.

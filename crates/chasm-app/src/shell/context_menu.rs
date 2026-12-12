@@ -263,7 +263,7 @@ impl Shell {
         let offer = offer?.clone();
         let actions = Actions::global(cx);
         let (undo, dismiss) = (actions.clone(), actions);
-        let (session, offered) = (offer.session, offer.undo);
+        let (session, offered) = (offer.session(), offer.token());
         let this = this.clone();
         Some(menu::toast(
             &offer,

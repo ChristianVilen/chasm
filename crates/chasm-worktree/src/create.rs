@@ -210,19 +210,21 @@ pub fn recreate(
         .ok_or("missing directory name")?
         .to_string_lossy()
         .into_owned();
-    let mut plan = build(
-        project,
-        branch,
+    Ok(CreatePlan {
+        main_root: project.root.clone(),
+        git_dir: project.git_dir.clone(),
+        branch: branch.to_owned(),
         handle,
-        path.to_owned(),
-        Source::Recreate,
-        &config(tools, project, &project.root)?,
-        false,
-    );
-    plan.steps = vec![Step::Worktree];
-    plan.working_dir = path.to_owned();
-    plan.panes = None;
-    Ok(plan)
+        path: path.to_owned(),
+        working_dir: path.to_owned(),
+        source: Source::Recreate,
+        config_dir: project.root.clone(),
+        rel_dir: PathBuf::new(),
+        files: Files::default(),
+        hook_shell: vec![],
+        steps: vec![Step::Worktree],
+        panes: None,
+    })
 }
 
 /// Resolves `request` in `project` without changing anything.
@@ -645,6 +647,13 @@ impl CreatePlan {
         };
         let worktrees = chasm_catalog::list_worktrees(tools, &project).map_err(|e| e.to_string())?;
         if let Some(w) = worktrees.iter().find(|w| w.path == self.path) {
+            if matches!(self.source, Source::Recreate) && (w.prunable.is_some() || !w.path.is_dir())
+            {
+                return Err(format!(
+                    "{} is registered but unavailable",
+                    self.path.display()
+                ));
+            }
             if w.branch_name() == Some(self.branch.as_str()) {
                 (ctx.on_line)("the worktree exists already");
                 return self.configure(tools);

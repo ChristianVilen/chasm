@@ -568,19 +568,11 @@ impl<'a> FocusModel<'a> {
         for a in detached {
             let bucket = bucket_of(a.worktree.as_ref(), a.project.as_ref());
             let origin = match &bucket {
-                Bucket::Elsewhere(id) => model
-                    .projects
-                    .iter()
-                    .find(|p| &p.id == id)
-                    .and_then(|p| p.former.iter().find(|f| f.sessions.contains(&a.id)))
-                    .map(|f| WorktreeRef {
-                        project: id.clone(),
-                        path: f.path.clone(),
-                    }),
+                Bucket::Elsewhere(id) => model.origins.get(&a.id).filter(|w| &w.project == id),
                 _ => None,
             };
             let lines = match origin {
-                Some(w) => &mut former_card(&mut former, &w).lines,
+                Some(w) => &mut former_card(&mut former, w).lines,
                 None => unbound.entry(bucket).or_default(),
             };
             lines.push(line(LineKind::Agent(AgentLine {
