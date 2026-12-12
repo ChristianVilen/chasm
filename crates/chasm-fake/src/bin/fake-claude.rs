@@ -56,9 +56,9 @@
 //! only to list commands, takes no script number: it writes its record to
 //! `probe-record-<k>` for the k-th probe, follows `probe-script` if there is
 //! one (lines `sleep <ms>`, `await <path>`, `exit <code>` or `hang`), then
-//! answers an `initialize` with a few commands, skills and agents and a
-//! `get_settings` as a run on its start model does, and exits once stdin
-//! closes.
+//! answers an `initialize` with a few commands, skills and agents, a
+//! `set_model` and a `get_settings` as a run on its start model does, and
+//! exits once stdin closes.
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -358,11 +358,16 @@ fn probe(dir: &Path) -> ! {
         }
     }
     let mut stdout = std::io::stdout().lock();
+    let mut model = respond::start_model();
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
         let response = match request["request"]["subtype"].as_str() {
             Some("initialize") => respond::commands(),
-            Some("get_settings") => respond::settings_answer(&respond::start_model(), None),
+            Some("set_model") => {
+                model = respond::resolve(request["request"]["model"].as_str().unwrap_or_default());
+                json!({"model": model})
+            }
+            Some("get_settings") => respond::settings_answer(&model, None),
             _ => continue,
         };
         let answer = json!({"type": "control_response", "response": {

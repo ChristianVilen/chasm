@@ -79,8 +79,10 @@ pub(crate) struct Probe {
 pub(crate) struct Listing {
     pub commands: Vec<AgentCommand>,
     pub models: Vec<ModelOption>,
-    /// What the agent said a session starts on, for a harness that tells.
-    pub started: Option<Started>,
+    /// What the agent said a session starts on, for a harness that tells:
+    /// first where nothing chooses a model, then on each model it was
+    /// asked about.
+    pub started: Vec<Started>,
 }
 
 impl From<Vec<AgentCommand>> for Listing {
@@ -92,9 +94,8 @@ impl From<Vec<AgentCommand>> for Listing {
     }
 }
 
-/// The model a session starts on where nothing chooses one, and the
-/// effort it runs at there, as the agent answered: `None` where it sends
-/// none.
+/// A model a session can start on, and the effort it runs at there, as
+/// the agent answered: `None` where it sends none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Started {
     pub model: String,
@@ -119,7 +120,7 @@ type Key = (Harness, PathBuf, Profile);
 struct Entry {
     commands: Vec<AgentCommand>,
     models: Vec<ModelOption>,
-    started: Option<Started>,
+    started: Vec<Started>,
     /// Until when the list holds; `None` before one is read.
     fresh_until: Option<Instant>,
     /// The sources' [`stamp`] when the list was read.
@@ -290,7 +291,7 @@ impl Slash {
             if !listing.models.is_empty() || ttl != RETRY {
                 entry.models = listing.models;
             }
-            if listing.started.is_some() || ttl != RETRY {
+            if !listing.started.is_empty() || ttl != RETRY {
                 entry.started = listing.started;
             }
             entry.fresh_until = Some(now + ttl);
@@ -323,11 +324,13 @@ impl Slash {
             Some(m) => ModelOption::find(&entry.models, m),
             None => entry.models.iter().find(|m| m.default),
         };
-        let effort = match &entry.started {
-            Some(started) if model.is_none_or(|m| same_model(m, &started.model)) => {
-                started.effort.clone()
-            }
-            _ => listed.and_then(|m| m.default_effort.clone()),
+        let started = match model {
+            Some(m) => entry.started.iter().find(|s| same_model(m, &s.model)),
+            None => entry.started.first(),
+        };
+        let effort = match started {
+            Some(started) => started.effort.clone(),
+            None => listed.and_then(|m| m.default_effort.clone()),
         };
         (listed.cloned().map(Box::new), effort)
     }
@@ -345,7 +348,7 @@ impl Slash {
 
 /// Whether models `a` and `b` are one: by ID, or an alias such as `opus`
 /// and the ID of the version it stands for.
-fn same_model(a: &str, b: &str) -> bool {
+pub(crate) fn same_model(a: &str, b: &str) -> bool {
     a == b || chasm_model::model_short_name(a) == chasm_model::model_short_name(b)
 }
 

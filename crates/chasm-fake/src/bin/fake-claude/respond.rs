@@ -155,6 +155,12 @@ pub fn start_model() -> String {
         .unwrap_or_else(|| "claude-haiku-5-5".to_owned())
 }
 
+/// The model ID alias `alias`, such as `opus`, stands for.
+pub fn resolve(alias: &str) -> String {
+    let version = if alias == "fable" { "5-2" } else { "5-5" };
+    format!("claude-{alias}-{version}")
+}
+
 /// A `get_settings` answer for a process on `model` that
 /// `apply_flag_settings` gave `effort`, if it did: the effort it applies is
 /// that, else the model's `effortLevel` in the settings' `modelSettings`,
@@ -818,8 +824,7 @@ impl<W: Write> Agent<'_, W> {
         } else if let Some(alias) = request["model"].as_str()
             && request["subtype"] == "set_model"
         {
-            let version = if alias == "fable" { "5-2" } else { "5-5" };
-            self.model = format!("claude-{alias}-{version}");
+            self.model = resolve(alias);
             json!({"model": self.model})
         } else if let Some(mode) = request["mode"].as_str()
             && request["subtype"] == "set_permission_mode"

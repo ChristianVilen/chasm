@@ -227,7 +227,7 @@ impl HarnessDriver for Codex {
                 (true, true) => Read::Done(Listing {
                     commands: commands.take().unwrap_or_default(),
                     models: models.take().unwrap_or_default(),
-                    started: None,
+                    started: Vec::new(),
                 }),
                 _ => Read::More,
             }

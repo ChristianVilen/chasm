@@ -117,7 +117,8 @@ fn a_new_claude_session_lists_commands_before_its_agent_runs() {
 
 /// Claude asked while it lists its commands tells the effort a session
 /// starts on, which the session's row shows before it runs: here one its
-/// settings keep for the model it starts on, which chasm can't name.
+/// settings keep for the model it starts on, which chasm can't name, and
+/// for a model chosen there, the one Claude takes for that model.
 #[test]
 fn a_new_claude_session_shows_the_effort_claude_says_it_starts_on() {
     use chasm_protocol::Preset;
@@ -145,6 +146,21 @@ fn a_new_claude_session_shows_the_effort_claude_says_it_starts_on() {
         "{}",
         live.log()
     );
+    // Another model of its picker runs at the effort Claude says it takes.
+    assert!(matches!(
+        app.act(Action::SetModel {
+            session,
+            model: "fable".into(),
+        }),
+        ActResult::Done { .. }
+    ));
+    app.wait("the chosen model's effort", |app| {
+        effort(app)
+            == Some(Preset::Fallback {
+                value: "medium".into(),
+            })
+    });
+    assert_eq!(probes_len(&live), 1);
 }
 
 fn probes_len(live: &Live) -> usize {

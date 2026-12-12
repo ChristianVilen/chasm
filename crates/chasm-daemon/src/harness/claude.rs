@@ -144,8 +144,10 @@ impl HarnessDriver for Claude {
     /// Claude started with no session kept and no hooks or MCP servers,
     /// asked only `initialize`, which lists the commands, skills and
     /// agents without a turn, then `get_settings`, which tells the model
-    /// and effort a session starts on; it exits once its input ends.
-    /// Without an answer, the commands and skills of its directories.
+    /// and effort a session starts on, then switched to each other model
+    /// its picker offers and asked again, as a session started on one runs
+    /// at an effort of its own; it exits once its input ends. Without an
+    /// answer, the commands and skills of its directories.
     fn command_probe(
         &self,
         env: &BTreeMap<String, String>,
@@ -155,10 +157,25 @@ impl HarnessDriver for Claude {
         use crate::slash::{Listing, Probe, Read, Started};
         const ID: &str = "chasm-commands";
         const SETTINGS: &str = "chasm-settings";
+        const MODEL: &str = "chasm-model";
         let (cwd, config) = (cwd.to_owned(), crate::slash::disk::claude_config(env));
         let project_skills = cwd.join(".claude/skills");
         let user_skills = config.join("skills");
         let mut listed: Option<Vec<chasm_model::AgentCommand>> = None;
+        let mut started: Vec<Started> = Vec::new();
+        let mut unasked: Vec<&str> = (chasm_model::Harness::Claude.models().iter().rev())
+            .map(|m| m.id)
+            .collect();
+        fn done(
+            listed: &mut Option<Vec<chasm_model::AgentCommand>>,
+            started: &mut Vec<Started>,
+        ) -> Read {
+            Read::Done(Listing {
+                commands: listed.take().unwrap_or_default(),
+                started: std::mem::take(started),
+                ..Listing::default()
+            })
+        }
         Some(Probe {
             args: [
                 "--no-session-persistence",
@@ -177,23 +194,55 @@ impl HarnessDriver for Claude {
             read: Box::new(move |frame| {
                 let response = &frame["response"];
                 if frame["type"] != "control_response" {
-                    // Its output ended before `get_settings` answered.
-                    return match (frame.is_null(), listed.take()) {
-                        (true, Some(commands)) => Read::Done(commands.into()),
-                        _ => Read::More,
+                    // Its output ended before the last answer.
+                    return match frame.is_null() && listed.is_some() {
+                        true => done(&mut listed, &mut started),
+                        false => Read::More,
                     };
                 }
                 let answer = &response["response"];
+                let settings = || {
+                    line(json!({
+                        "type": "control_request",
+                        "request_id": SETTINGS,
+                        "request": {"subtype": "get_settings"},
+                    }))
+                };
+                // The next model the picker offers that no answer covers.
+                let mut next = |listed: &mut Option<_>, started: &mut Vec<Started>| {
+                    while let Some(model) = unasked.pop() {
+                        if !started
+                            .iter()
+                            .any(|s| crate::slash::same_model(model, &s.model))
+                        {
+                            return Read::Write(line(json!({
+                                "type": "control_request",
+                                "request_id": MODEL,
+                                "request": {"subtype": "set_model", "model": model},
+                            })));
+                        }
+                    }
+                    done(listed, started)
+                };
                 if response["request_id"] == SETTINGS {
-                    let started = chasm_claude::applied_model(answer).map(|model| Started {
-                        model: model.to_owned(),
-                        effort: chasm_claude::applied_effort(answer).flatten(),
-                    });
-                    return Read::Done(Listing {
-                        commands: listed.take().unwrap_or_default(),
-                        started,
-                        ..Listing::default()
-                    });
+                    if let Some(model) = chasm_claude::applied_model(answer) {
+                        started.push(Started {
+                            model: model.to_owned(),
+                            effort: chasm_claude::applied_effort(answer).flatten(),
+                        });
+                    }
+                    // Without the model it starts on, the others' answers
+                    // would stand in for it.
+                    if started.is_empty() {
+                        return done(&mut listed, &mut started);
+                    }
+                    return next(&mut listed, &mut started);
+                }
+                if response["request_id"] == MODEL {
+                    return match response["subtype"] == "success" {
+                        true => Read::Write(settings()),
+                        false => next(&mut listed, &mut started),
+                    };
                 }
                 if response["request_id"] != ID {
                     return Read::More;
@@ -217,11 +266,7 @@ impl HarnessDriver for Claude {
                             }
                         }
                         listed = Some(commands);
-                        Read::Write(line(json!({
-                            "type": "control_request",
-                            "request_id": SETTINGS,
-                            "request": {"subtype": "get_settings"},
-                        })))
+                        Read::Write(settings())
                     }
                     _ => Read::Failed(format!("initialize answered {response}")),
                 }
