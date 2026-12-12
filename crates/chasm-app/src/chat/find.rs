@@ -102,6 +102,9 @@ struct Hits {
 
 struct RowHits {
     ver: u64,
+    /// A separate card is searched as if open. Toggling its disclosure
+    /// changes the row version but leaves the tool revision alone.
+    tool_rev: Option<chasm_protocol::ItemRev>,
     /// Rendered text of a prompt with mentions or pasted text can change
     /// independently of its revision. Keep a fingerprint, not another copy.
     prompt: Option<u64>,
@@ -159,16 +162,24 @@ impl Hits {
         })
     }
 
-    /// A card can move from a closed run to its own row. Identify the
-    /// paragraph by the card, body slot and number, independent of row.
-    fn position(&self, hit: &Hit) -> Option<usize> {
+    /// Find the occurrence and its current key. An inline card's run
+    /// is named by its only call, the same id as its separate item row.
+    fn position(&self, hit: &Hit) -> Option<(usize, &RowKey)> {
         for (key, row) in &self.rows {
             for p in &row.paras {
-                if p.card.as_ref().unwrap_or(key) == &hit.key
+                let key = p.card.as_ref().unwrap_or(key);
+                let same = match (&hit.key, key) {
+                    (RowKey::Run(a, x), RowKey::Item(b, y))
+                    | (RowKey::Item(a, x), RowKey::Run(b, y)) => {
+                        hit.card && p.card.is_some() && a == b && x == y
+                    }
+                    _ => key == &hit.key,
+                };
+                if same
                     && (p.slot, p.n) == (hit.para.0 % 2, hit.para.1)
                     && let Ok(i) = p.ranges.binary_search_by_key(&hit.range.start, |r| r.start)
                 {
-                    return Some(p.first() + i);
+                    return Some((p.first() + i, key));
                 }
             }
         }
@@ -198,6 +209,7 @@ struct Para {
 /// The searchable text of a row.
 #[derive(Default)]
 struct RowText {
+    tool_rev: Option<chasm_protocol::ItemRev>,
     paras: Vec<Para>,
     /// For a folded prompt, how much of its text shows, as in [`Hit`].
     folded: Option<(usize, usize)>,
@@ -250,6 +262,7 @@ impl RowText {
             .collect();
         RowHits {
             ver,
+            tool_rev: self.tool_rev,
             prompt,
             end: 0,
             paras,
@@ -445,7 +458,7 @@ impl ChatView {
             (Some(i), true) => (i + 1) % n,
             (Some(i), false) => (i + n - 1) % n,
         });
-        self.reveal_found(cx);
+        self.show_found(None, cx);
     }
 
     fn find_edited(&mut self, cx: &mut Context<Self>) {
@@ -462,7 +475,7 @@ impl ChatView {
         if !find.hits.is_empty() {
             let at = find.hits.before(bottom + 1);
             find.current = Some(at.saturating_sub(1));
-            self.reveal_found(cx);
+            self.show_found(None, cx);
         } else {
             self.publish_found(false, cx);
         }
@@ -484,6 +497,9 @@ impl ChatView {
             return;
         }
         let was = find.current.and_then(|i| find.hits.get(i));
+        let open_card = was.as_ref().is_some_and(|hit| {
+            hit.card && find.hits.rows[hit.row].0 == hit.key && self.model.is_open(&hit.key)
+        });
         let had = !find.hits.is_empty();
         self.search(cx);
         let Some(find) = &mut self.find else { return };
@@ -494,21 +510,29 @@ impl ChatView {
             let Some(find) = &mut self.find else { return };
             let at = find.hits.before(bottom + 1);
             find.current = Some(at.saturating_sub(1));
-            self.reveal_found(cx);
+            self.show_found(None, cx);
             return;
         }
         // The match being read stays current while it is there; gone, the
         // next one in its row or after, by row identity.
-        find.current = was.and_then(|hit| {
-            let hits = &find.hits;
-            hits.position(&hit).or_else(|| {
-                let row = self.rows.iter().position(|r| r.key == hit.key)?;
-                (!hits.is_empty()).then(|| hits.before(row).min(hits.len() - 1))
-            })
-        });
         let opening = std::mem::take(&mut find.opening);
+        if let Some(hit) = &was
+            && let Some((index, key)) = find.hits.position(hit)
+        {
+            find.current = Some(index);
+            if open_card && *key != hit.key {
+                self.show_found((!opening).then_some(hit), cx);
+                return;
+            }
+        } else {
+            find.current = was.and_then(|hit| {
+                let row = self.rows.iter().position(|r| r.key == hit.key)?;
+                let hits = &find.hits;
+                (!hits.is_empty()).then(|| hits.before(row).min(hits.len() - 1))
+            });
+        }
         if opening && find.current.is_some() {
-            self.reveal_found(cx);
+            self.show_found(None, cx);
             return;
         }
         self.publish_found(false, cx);
@@ -534,7 +558,7 @@ impl ChatView {
             let mut highlights = Vec::new();
             for (ix, row) in rows.iter().enumerate() {
                 let cached = old.remove(&row.key).filter(|hits| {
-                    hits.ver == row.ver
+                    (hits.ver == row.ver || self.same_tool(row, hits, cx))
                         && hits
                             .outputs
                             .iter()
@@ -544,6 +568,7 @@ impl ChatView {
                     Some(hits) if hits.prompt.is_none() => hits,
                     _ => self.row_text(row, cx).search(&query, row.ver, cached),
                 };
+                found.ver = row.ver;
                 unread |= found.unread;
                 found.end = hits.len();
                 for p in &mut found.paras {
@@ -567,6 +592,15 @@ impl ChatView {
             find.partial = older;
             find.unread = unread;
         }
+    }
+
+    fn same_tool(&self, row: &Row, hits: &RowHits, cx: &App) -> bool {
+        let (RowKey::Item(scope, id), Some(rev)) = (&row.key, hits.tool_rev) else {
+            return false;
+        };
+        self.view(self.hub.read(cx), scope)
+            .and_then(|v| v.get(id))
+            .is_some_and(|item| item.rev == rev)
     }
 
     fn loaded(&self, id: &ItemId, pos: &SpoolPos) -> bool {
@@ -609,7 +643,10 @@ impl ChatView {
             }
             ItemBody::ToolCall { .. } => {
                 let item = item.clone();
-                self.calls_text(&[(&item, row.key.clone())])
+                RowText {
+                    tool_rev: Some(item.rev),
+                    ..self.calls_text(&[(&item, row.key.clone())])
+                }
             }
             ItemBody::UserMessage {
                 text,
@@ -819,10 +856,9 @@ impl ChatView {
             .update(cx, |s, cx| s.set_found(ranges, current, reveal, cx));
     }
 
-    /// Scrolls to the current match: opens the prompt it is folded in or
-    /// the card and run it is in, brings its row into view and, once laid
-    /// out, centers it, scrolling the well it is in first.
-    fn reveal_found(&mut self, cx: &mut Context<Self>) {
+    /// Opens the current match's prompt or card and run. When moving a
+    /// card, preserve the reader's scroll position and any pending reveal.
+    fn show_found(&mut self, moved_from: Option<&Hit>, cx: &mut Context<Self>) {
         let Some(hit) = self.find.as_ref().and_then(|f| f.hits.get(f.current?)) else {
             return;
         };
@@ -839,6 +875,15 @@ impl ChatView {
             }
             if !self.model.is_open(&hit.key) {
                 self.toggle(hit.key.clone(), cx);
+            }
+            if let Some(old) = moved_from
+                && let Some(well) = hit.well
+                && let Some(handle) = self.wells.remove(&(old.key.clone(), well))
+            {
+                // A step still waiting for paint targets this same handle.
+                self.wells.insert((hit.key, well), handle);
+                self.publish_found(false, cx);
+                return;
             }
             if opened {
                 if let Some(find) = &mut self.find {
@@ -1022,7 +1067,7 @@ pub(super) mod tests {
     use chasm_protocol::{ItemRev, PageCursor, TimelinePos, TimelineRow};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
-    use super::super::tests::{live, mount_split, reply, serve_live, session};
+    use super::super::tests::{live, mount_split, reply, running_live, serve_live, session};
     use super::super::{ChatView, timeline};
     use super::*;
     use crate::sync::SyncHub;
@@ -1567,6 +1612,161 @@ pub(super) mod tests {
             let f = c.find.as_ref().unwrap();
             assert_eq!((f.hits.len(), f.unread, f.current), (2, false, Some(0)));
         });
+    }
+
+    fn select_inline_output(
+        chat: &Entity<ChatView>,
+        output: &str,
+        answer: &str,
+        cx: &mut VisualTestContext,
+    ) -> Vec<TimelineRow> {
+        let running = running_live();
+        let chasm_model::TurnState::Running { turn, .. } = running.state.turn else {
+            unreachable!()
+        };
+        serve_live(
+            cx,
+            vec![(1, running), (2, live(1, "")), (3, live(1, ""))],
+            0,
+        );
+        let mut rows = vec![
+            prompt(0, "go"),
+            command(1, "ls", output, false),
+            reply(2, answer, ItemStatus::Streaming),
+        ];
+        for row in &mut rows {
+            row.item.turn = Some(turn);
+        }
+        serve(cx, rows.clone(), None);
+        find(chat, "zebra", cx);
+        let (before, run, drawn) = current(chat, cx);
+        assert!(matches!(run, RowKey::Run(..)));
+        assert_eq!(before.key, run);
+        assert_eq!(before.range, 9..14);
+        assert_eq!(drawn.as_deref(), Some(output));
+        assert_eq!(found(chat, cx), (vec![before.row; 2], Some(1), false));
+        rows
+    }
+
+    fn finish_turn(mut rows: Vec<TimelineRow>, cx: &mut VisualTestContext) {
+        rows[2].item.status = ItemStatus::Complete;
+        rows[2].rev.n += 1;
+        serve(cx, rows, None);
+        serve_live(cx, vec![(1, live(1, ""))], 1);
+        frames(cx);
+    }
+
+    #[gpui::test]
+    fn a_selected_inline_output_stays_visible_when_the_turn_ends(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        let rows = select_inline_output(chat, "zebra é zebra", "Done.", cx);
+        let before = current(chat, cx).0;
+        finish_turn(rows, cx);
+        let (after, item, drawn) = current(chat, cx);
+        assert!(matches!(item, RowKey::Item(..)));
+        assert_eq!(after.key, item);
+        assert_ne!(after.para, before.para);
+        assert_eq!(after.range, before.range);
+        assert_eq!(drawn.as_deref(), Some("zebra é zebra"));
+        assert_eq!(found(chat, cx), (vec![after.row; 2], Some(1), false));
+        let ranges = chat.read_with(cx, |c, cx| {
+            let selection = c.selection.read(cx);
+            let (_, pos, rect) = selection.found_reveal().unwrap();
+            let rect = rect.unwrap();
+            for bounds in [
+                c.list.viewport_bounds(),
+                c.wells[&(item.clone(), Well::Output)].bounds(),
+            ] {
+                assert!(bounds.top() <= rect.top() && rect.bottom() <= bounds.bottom());
+            }
+            assert_eq!(
+                pos,
+                Pos {
+                    key: after.para,
+                    offset: 9
+                }
+            );
+            let colors = selection.found_in(after.para, after.range.end);
+            assert_eq!(colors.len(), 2);
+            assert_eq!(colors[1].0, after.range);
+            assert_ne!(colors[0].1, colors[1].1);
+            c.find.as_ref().unwrap().hits.highlights[0].1.clone()
+        });
+
+        chat.update(cx, |c, cx| c.toggle(item.clone(), cx));
+        frames(cx);
+        chat.read_with(cx, |c, _| {
+            assert!(!c.model.is_open(&item));
+            let hits = &c.find.as_ref().unwrap().hits;
+            assert!(std::rc::Rc::ptr_eq(&ranges, &hits.highlights[0].1));
+        });
+    }
+
+    #[gpui::test]
+    fn finishing_a_turn_keeps_the_selected_outputs_scroll_position(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        let output = format!("zebra é zebra{}", "\nmore".repeat(90));
+        let rows = select_inline_output(chat, &output, "Done.", cx);
+        let run = current(chat, cx).1;
+        let offset = gpui::point(px(0.), px(-500.));
+        chat.update(cx, |c, cx| {
+            c.wells[&(run, Well::Output)].set_offset(offset);
+            cx.notify();
+        });
+        frames(cx);
+        finish_turn(rows, cx);
+        let (hit, key, _) = current(chat, cx);
+        assert_eq!(hit.range, 9..14);
+        assert_eq!(
+            chat.read_with(cx, |c, _| c.wells[&(key, Well::Output)].offset()),
+            offset
+        );
+    }
+
+    #[gpui::test]
+    fn finishing_a_turn_does_not_scroll_back_to_an_open_card(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        let rows = select_inline_output(chat, "zebra é zebra", &"Next.\n\n".repeat(150), cx);
+        chat.update(cx, |c, cx| {
+            c.list.scroll_by(px(100000.));
+            cx.notify();
+        });
+        frames(cx);
+        assert!(!in_view(chat, current(chat, cx).0.row, cx));
+
+        finish_turn(rows, cx);
+        let (hit, key, _) = current(chat, cx);
+        assert_eq!(hit.range, 9..14);
+        assert!(chat.read_with(cx, |c, _| c.model.is_open(&key)));
+        assert!(!in_view(chat, hit.row, cx));
+    }
+
+    #[gpui::test]
+    fn a_closed_inline_card_stays_closed_until_find_steps(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        let rows = select_inline_output(chat, "zebra é zebra", "Done.", cx);
+        let run = current(chat, cx).1;
+        chat.update(cx, |c, cx| c.toggle(run.clone(), cx));
+        frames(cx);
+        finish_turn(rows, cx);
+        let (hit, key, drawn) = current(chat, cx);
+        assert_eq!(key, run);
+        assert!(matches!(hit.key, RowKey::Item(..)));
+        assert_eq!(hit.range, 9..14);
+        assert!(drawn.is_none());
+        assert!(!chat.read_with(cx, |c, _| c.model.is_open(&run)));
+
+        cx.simulate_keystrokes("enter");
+        frames(cx);
+        let (first, key, drawn) = current(chat, cx);
+        assert_eq!(key, hit.key);
+        assert_eq!(first.range, 0..5);
+        assert_eq!(drawn.as_deref(), Some("zebra é zebra"));
+        assert_eq!(found(chat, cx), (vec![first.row; 2], Some(0), false));
     }
 
     #[gpui::test]
