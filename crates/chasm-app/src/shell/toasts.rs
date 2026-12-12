@@ -202,3 +202,60 @@ impl Shell {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::sidebar_view::tests::{index_events, mount};
+    use crate::shell::tests::workspace_events;
+
+    #[gpui::test]
+    fn same_name_removals_keep_one_restore_per_project_and_snapshot(cx: &mut gpui::TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, true, 0, vec![]), cx);
+            hub.apply_events(workspace, cx);
+        });
+
+        shell.update(cx, |shell, cx| {
+            for (project, snapshot) in [("a", "1"), ("b", "1"), ("a", "2"), ("b", "1")] {
+                shell.toast(
+                    "Removed docs",
+                    Some(ToastAction::Restore {
+                        project: ProjectId(project.into()),
+                        snapshot: snapshot.into(),
+                        name: "docs".into(),
+                    }),
+                    cx,
+                );
+            }
+            let ids: Vec<_> = shell
+                .toasts
+                .toasts
+                .iter()
+                .filter(|t| t.leaving.is_none())
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(ids.len(), 3);
+            for id in ids {
+                shell.take_toast_action(id, cx);
+            }
+        });
+        hub.read_with(cx, |hub, _| {
+            let restored: Vec<_> = hub
+                .acted()
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    Action::RestoreWorktree { project, snapshot } => {
+                        Some((project.0.as_str(), snapshot.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(restored, [("a", "1"), ("a", "2"), ("b", "1")]);
+        });
+    }
+}

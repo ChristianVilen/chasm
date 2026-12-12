@@ -1,8 +1,8 @@
 //! Toasts: a brief word that something was done, which goes by itself.
 //! Each shows for [`SHOWN`], or [`SHOWN_WITH_ACTION`] when it offers an
 //! action, and the pointer on the stack holds them all. At most
-//! [`AT_ONCE`] show; a new one sends the oldest away, and one saying the
-//! same as a shown one takes its place.
+//! [`AT_ONCE`] show. A toast replaces one with the same text and action,
+//! or sends the oldest away if the stack is full.
 //!
 //! [`Toasts`] keeps the clock as plain instants so its lifetimes are
 //! testable; the shell wakes for [`Toasts::wake`] and draws [`card`]s.
@@ -72,10 +72,16 @@ impl<A> Toasts<A> {
         text: impl Into<SharedString>,
         action: Option<(SharedString, A)>,
         now: Instant,
-    ) -> u64 {
+    ) -> u64
+    where
+        A: PartialEq,
+    {
         let text = text.into();
-        for t in self.live_mut().filter(|t| t.text == text) {
-            t.leaving = Some(now);
+        let target = action.as_ref().map(|(_, a)| a);
+        for t in self.live_mut() {
+            if t.text == text && t.action.as_ref().map(|(_, a)| a) == target {
+                t.leaving = Some(now);
+            }
         }
         while self.live().count() >= AT_ONCE {
             if let Some(oldest) = self.live_mut().next() {
@@ -342,6 +348,25 @@ mod tests {
         let plain = toasts.push("Copied", None, t0);
         assert_eq!(toasts.act(plain, t0), None);
         assert!(!shown(&toasts).contains(&"Copied"));
+    }
+
+    #[test]
+    fn a_repeat_needs_both_the_text_and_the_action() {
+        let t0 = Instant::now();
+        let mut toasts = Toasts::default();
+        let restore = Some(("Restore".into(), 1u8));
+        toasts.push("Removed a", None, t0);
+        let first = toasts.push("Removed a", Some(("Undo".into(), 1u8)), t0);
+        toasts.push("Merged. Removed a", restore.clone(), t0);
+        let again = toasts.push("Removed a", restore, at(t0, 3_000));
+        assert_eq!(
+            shown(&toasts),
+            ["Removed a", "Merged. Removed a", "Removed a"]
+        );
+        assert_eq!(toasts.act(first, at(t0, 3_000)), None);
+        toasts.tick(t0 + SHOWN_WITH_ACTION);
+        assert_eq!(shown(&toasts), ["Removed a"]);
+        assert_eq!(toasts.act(again, t0 + SHOWN_WITH_ACTION), Some(1));
     }
 
     /// The same word again replaces the shown one, with fresh time; past
