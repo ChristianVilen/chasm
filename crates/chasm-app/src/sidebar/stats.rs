@@ -207,6 +207,10 @@ pub(super) fn view(
         let worktree = worktree.clone();
         body.id(SharedString::from(id))
             .cursor_pointer()
+            .px(style::space::S2)
+            .mx(-style::space::S2)
+            .rounded(style::radius::R4)
+            .hover(|s| s.bg(style::stripe()))
             // Before a row that acts on the press.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_: &ClickEvent, window, cx| {
