@@ -474,8 +474,10 @@ RPROMPT=''
 
 
 def home_config():
+    # A simulated turn can stay paused indefinitely on a shared worker.
+    power = "power: { keep_awake: off }\n" if sys.platform == "linux" else ""
     write(HOME / ".config/chasm/config.yaml",
-          f"project_roots: [{CODE}]\nterminal:\n  shell: {HOME}/.local/bin/demo-shell\n")
+          f"project_roots: [{CODE}]\nterminal:\n  shell: {HOME}/.local/bin/demo-shell\n{power}")
     write(HOME / ".local/bin/demo-shell", SHELL, 0o755)
     write(HOME / ".zshrc", ZSHRC)
     write(HOME / ".gitconfig", "[user]\n\tname = Mira Okafor\n\temail = mira@fernhill.example\n"
@@ -1222,9 +1224,11 @@ def main():
     env += [f"session_{k}={v}" for k, v in sessions.items()]
     env += [f"worktree_{k}={v}" for k, v in w.items()]
     env += [f"repo_{p.name}={p}" for p in (lumen, ferrite, handbook)]
-    write(FIXTURE / "demo.env", "\n".join(env) + "\n")
     if CLOCK_MODE == "live":
         CLOCK.unlink()
+    ready = FIXTURE / "demo.env.tmp"
+    write(ready, "\n".join(env) + "\n")
+    ready.replace(FIXTURE / "demo.env")
 
 
 if __name__ == "__main__":

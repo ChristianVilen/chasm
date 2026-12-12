@@ -11,7 +11,9 @@ Usage:
   scripts/demo-app shoot [--size WxH] [--scale N] [--scenes S,...]
                    [--no-build] OUTDIR
   scripts/demo-app pause|play --state DIR
+  scripts/demo-app scene|undo-scene --state DIR NAME
   scripts/demo-app scan --state DIR [SHOTS_DIR]
+  scripts/demo-app scan-shots SHOTS_DIR
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
   scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
@@ -30,6 +32,11 @@ Usage:
 
 Starts chasmd on a demo channel with fixture projects and fake agents,
 then runs chasm-app. Reaps leftover channels first (see reap).
+
+On Linux use --scenario showcase with --headless or --control and a
+private directory outside HOME. Linux reaps interrupted setups and
+abandoned controlled runs belonging to this checkout only. A finished
+headless --state fixture stays until down. Vision checks need macOS.
 
 Every demo runs isolated from the user: chasmd, the app, agents and
 terminals get only an environment of the fixture's own (HOME in DIR/home,
@@ -145,6 +152,9 @@ Commands:
                the shots (see scan), and take it all down. The same build
                gives the same images.
   pause, play  Stop or resume the showcase's streaming reply.
+  scene        Set up one of shoot's six scenes in the showcase.
+  undo-scene   Close what the named scene opened.
+  scan-shots   Run scan's Vision checks alone, without a fixture.
   scan         Look for the user in fixture DIR's files and in the text
                of SHOTS_DIR's PNGs (read with macOS's Vision): their home
                path, account and full name, host name, and the first
@@ -234,7 +244,9 @@ fi
 causes=(approval question rate-limit fail 'done' interrupt long work skill skill-fail)
 # Set by `setup` or `load`; an inherited one is never the demo's, but in
 # the isolated demo the one it was started for.
-[[ "${1:-}" == __inner ]] || unset CHASM_CHANNEL
+[[ "${1:-}" == __inner ]] || unset CHASM_CHANNEL CHASM_SESSION
+linux=false
+[[ $(uname -s) != Linux ]] || linux=true
 # Only --control lets the app be driven.
 unset CHASM_DEV_CONTROL
 
@@ -242,7 +254,7 @@ command=run
 case "${1:-}" in
   up) shift ;;
   trigger | down | reap | front | keys | move | click | wait-id | click-id | opened | drag | release | paste | drop | shot | back | \
-    shoot | scan | pause | play | __inner)
+    shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
     ;;
@@ -313,6 +325,10 @@ die() {
   exit 1
 }
 
+linux_fixture() {
+  /usr/bin/python3 -I "$root/scripts/demo_linux.py" "$@"
+}
+
 # Reads demo.env of fixture $1 into channel and session_<cause>.
 load() {
   [[ -f "$1/demo.env" ]] || die "$1 holds no finished demo fixture"
@@ -325,7 +341,10 @@ load() {
     # The showcase's sessions and worktrees, which its scenes show.
     [[ "$key" =~ ^(session|worktree|repo)_[a-z0-9_]+$ ]] && printf -v "$key" '%s' "$value"
   done <"$1/demo.env"
-  [[ "$channel" == demo-* ]] || die "$1/demo.env names no demo channel"
+  [[ "$channel" =~ ^demo-[a-z0-9_-]+$ ]] || die "$1/demo.env names no demo channel"
+  if $linux; then
+    linux_fixture verify "$(cd "$1" && pwd -P)" "$channel"
+  fi
   export CHASM_CHANNEL="$channel"
 }
 
@@ -576,6 +595,10 @@ down_channel() {
 # Stops fixture $1's channel and deletes the channel's directories and the
 # fixture.
 teardown() {
+  if $linux; then
+    linux_fixture down "$1" "$dry_run"
+    return
+  fi
   set +e
   # Setup failed before choosing the channel: nothing runs on it.
   if [[ "${CHASM_CHANNEL:-}" != demo-* ]]; then
@@ -689,6 +712,10 @@ exe_home() {
 
 # Tears down every channel left over by a gone worktree.
 reap() {
+  if $linux; then
+    linux_fixture reap "$dry_run" "$leaving" "${fixture:-}"
+    return
+  fi
   local channels=" " channel dir reason fixture procs envs named_channels reap_procs reap_envs
   for dir in "$data_root"/* "$runtime_root"/*; do
     [[ -d "$dir" && "$channels" != *" ${dir##*/} "* ]] && channels+="${dir##*/} "
@@ -723,13 +750,19 @@ reap() {
 # home, user, git and shell configuration, and only system tools besides
 # its own on PATH.
 isolation() {
-  local var
+  local var lang=en_US.UTF-8
+  $linux && lang=C.UTF-8
   iso=(
     HOME="$1/home" USER=demo LOGNAME=demo SHELL=/bin/zsh TZ=UTC
-    LANG=en_US.UTF-8 TMPDIR="$1/tmp" XDG_CONFIG_HOME="$1/home/.config"
+    LANG="$lang" TMPDIR="$1/tmp" XDG_CONFIG_HOME="$1/home/.config"
     PATH="$1/bin:/usr/bin:/bin:/usr/sbin:/sbin" GIT_CONFIG_NOSYSTEM=1
-    CHASM_DEMO_CLOCK="$1/clock" CHASM_CHANNEL="$CHASM_CHANNEL" DEMO_DATA_ROOT="$data_root"
+    CHASM_DEMO_CLOCK="$1/clock" CHASM_CHANNEL="$CHASM_CHANNEL"
   )
+  if $linux; then
+    iso+=(XDG_RUNTIME_DIR="$1/tmp" XDG_CACHE_HOME="$1/home/.cache" XDG_DATA_HOME="$1/home/.local/share")
+  else
+    iso+=(DEMO_DATA_ROOT="$data_root")
+  fi
   for var in CHASM_DEMO_AGY CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL; do
     [[ -z "${!var:-}" ]] || iso+=("$var=${!var}")
   done
@@ -737,23 +770,30 @@ isolation() {
 
 # Runs `chasm ctl $@` in the isolated demo of fixture $state.
 ictl() {
-  env -i "${iso[@]}" "$state/bin/chasm" ctl "$@"
+  env -i "${iso[@]}" /usr/bin/python3 -I -c '
+import subprocess, sys
+try:
+    sys.exit(subprocess.call(sys.argv[1:], timeout=15))
+except subprocess.TimeoutExpired:
+    sys.exit("demo-app: ctl timed out")
+' "$state/bin/chasm" ctl "$@"
 }
 
 # Sends request $1 to the app's control socket and prints the fields of
 # its answer.
 control() {
-  local runtime_dir socket answer
-  runtime_dir="$("$bin/chasm" ctl channel | sed -n 's/^runtime_dir=//p')"
-  socket="$runtime_dir/dev-control.sock"
+  local socket="$runtime_root/$CHASM_CHANNEL/dev-control.sock"
   [[ -S "$socket" ]] || die "no app listens on $socket; start it with --control"
-  answer="$(printf '%s\n' "$1" | nc -U "$socket")" ||
-    die "cannot reach $socket; is the app running with --control?"
-  case "$answer" in
-    ok*) printf '%s\n' "${answer#ok }" ;;
-    error*) die "${answer#error }" ;;
-    *) die "no answer from $socket; is the app still running?" ;;
-  esac
+  /usr/bin/python3 -I "$root/scripts/demo_control.py" "$socket" "$1"
+}
+
+png_size() {
+  if $linux; then
+    magick -regard-warnings "png:$1" -format '%w %h\n' info:
+  else
+    sips -g pixelWidth -g pixelHeight "$1" |
+      awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w, h }'
+  fi
 }
 
 case "$command" in
@@ -838,17 +878,25 @@ case "$command" in
         tmp="$(mktemp -d)"
         trap 'rm -rf "$tmp"' EXIT
         control "capture $tmp/shot.png" >/dev/null
+        dims="$(png_size "$tmp/shot.png")" || die "invalid PNG"
+        [[ $dims =~ ^[1-9][0-9]*\ [1-9][0-9]*$ ]] || die "invalid PNG"
         if [[ -n "$scale" ]] && awk -v s="$scale" -v n="$native" 'BEGIN { exit s == n }'; then
-          read -r width height < <(sips -g pixelWidth -g pixelHeight "$tmp/shot.png" |
-            awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w, h }')
+          [[ $native =~ ^[0-9]+(\.[0-9]+)?$ ]] || die "invalid native scale"
+          awk -v n="$native" 'BEGIN { exit !(n > 0) }' || die "invalid native scale"
+          read -r width height <<<"$dims"
           read -r width height < <(awk -v w="$width" -v h="$height" -v s="$scale" -v n="$native" \
             'BEGIN { printf "%d %d\n", w * s / n + 0.5, h * s / n + 0.5 }')
-          sips --resampleHeightWidth "$height" "$width" "$tmp/shot.png" >/dev/null ||
-            die "cannot scale the screenshot"
+          ((width > 0 && height > 0)) || die "scaled screenshot is too small"
+          if $linux; then
+            magick "$tmp/shot.png" -resize "${width}x${height}!" "$tmp/shot.png"
+          else
+            sips --resampleHeightWidth "$height" "$width" "$tmp/shot.png" >/dev/null
+          fi
+          dims="$(png_size "$tmp/shot.png")"
+          [[ "$dims" == "$width $height" ]] || die "cannot scale the screenshot"
         fi
         mv "$tmp/shot.png" "$dest"
-        printf '%s %s\n' "${args[0]}" "$(sips -g pixelWidth -g pixelHeight "$dest" |
-          awk '/pixelWidth/ { w = $2 } /pixelHeight/ { h = $2 } END { print w "x" h }')"
+        printf '%s %s\n' "${args[0]}" "${dims/ /x}"
         ;;
     esac
     exit
@@ -877,8 +925,12 @@ case "$command" in
       usage >&2
       exit 2
     }
-    state="$(cd "$state" && pwd -P)"
-    load "$state"
+    if $linux; then
+      state="$(realpath -m -- "$state")"
+    else
+      state="$(cd "$state" && pwd -P)"
+      load "$state"
+    fi
     teardown "$state"
     exit
     ;;
@@ -895,7 +947,7 @@ case "$command" in
     exit
     ;;
 esac
-[[ ${#args[@]} -eq 0 || "$command" == shoot || "$command" == scan ]] || {
+[[ ${#args[@]} -eq 0 || "$command" =~ ^(shoot|scan|scan-shots|scene|undo-scene)$ ]] || {
   usage >&2
   exit 2
 }
@@ -916,16 +968,30 @@ channel_of() {
 stage() {
   local dir="$1/bin" name
   mkdir -p "$dir"
-  printf '%s\n' "$2" >"$dir/$stage_mark"
+  $linux || printf '%s\n' "$2" >"$dir/$stage_mark"
   for name in $chasm_bins chasm; do
-    [[ -x "$bin/$name" ]] || continue
-    cp -c "$bin/$name" "$dir/.$name.new" 2>/dev/null || cp "$bin/$name" "$dir/.$name.new"
+    if $linux; then
+      if $headless && [[ $name == chasm-app ]]; then continue; fi
+      [[ -x "$bin/$name" ]] || die "missing $bin/$name"
+      cp --reflink=auto "$bin/$name" "$dir/.$name.new"
+    else
+      [[ -x "$bin/$name" ]] || continue
+      cp -c "$bin/$name" "$dir/.$name.new" 2>/dev/null || cp "$bin/$name" "$dir/.$name.new"
+    fi
     mv -f "$dir/.$name.new" "$dir/$name"
   done
 }
 
 # The showcase's scenes, in the order shoot takes them.
 all_scenes="overview approval diff-review focus-mode palette history"
+
+check_scene() {
+  local name
+  for name in $all_scenes; do
+    [[ $1 != "$name" ]] || return 0
+  done
+  die "no scene $1; one of: $all_scenes"
+}
 
 # Sets up scene $1 in the app of fixture $state; undo_scene takes back
 # what it opened. The worktrees are load's, from demo.env.
@@ -977,7 +1043,13 @@ undo_scene() {
 # and full name, the machine's name, and the titles and first prompts of
 # their real Claude, Codex and Pi sessions, one a line.
 needles() {
-  printf '%s\n' "$HOME" "$(id -un)" "$(id -F 2>/dev/null || true)" "$(hostname -s)" |
+  local full_name
+  if $linux; then
+    full_name="$(/usr/bin/python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_gecos.partition(",")[0].strip())')" || return 1
+  else
+    full_name="$(id -F 2>/dev/null || true)"
+  fi
+  printf '%s\n' "$HOME" "$(id -un)" "$full_name" "$(hostname -s)" |
     awk 'length($0) >= 4'
   /usr/bin/python3 -I - "$HOME" <<'PY'
 import json, pathlib, sys
@@ -1026,70 +1098,83 @@ print("\n".join(sorted(seen)))
 PY
 }
 
-# Recognizes the text in PNGs $@ with macOS's Vision, printing each
+# Recognizes the text in PNGs under $1 with macOS's Vision, printing each
 # image's lines.
 ocr() {
-  local swift dir
+  local swift dir status=0
   swift="$(xcrun --find swift 2>/dev/null)" || return 1
   dir="$(mktemp -d)"
   cat >"$dir/ocr.swift" <<'SWIFT'
 import AppKit
 import Vision
-for path in CommandLine.arguments.dropFirst() {
+let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+    errorHandler: { _, _ in exit(1) }) else { exit(1) }
+for case let url as URL in files where url.pathExtension.lowercased() == "png" {
+    let path = url.path
+    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { exit(1) }
     guard let image = NSImage(contentsOfFile: path),
-          let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+          let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(1) }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    try? VNImageRequestHandler(cgImage: cg).perform([request])
+    try VNImageRequestHandler(cgImage: cg).perform([request])
+    guard request.results?.isEmpty == false else { exit(1) }
     for o in request.results ?? [] {
         if let t = o.topCandidates(1).first { print(t.string) }
     }
 }
 SWIFT
-  "$swift" "$dir/ocr.swift" "$@" 2>/dev/null
-  local status=$?
+  "$swift" "$dir/ocr.swift" "$@" 2>/dev/null || status=$?
   rm -rf "$dir"
   return $status
 }
 
 # Fails if fixture $1's files, or the text of the PNGs in directory $2,
 # hold any of needles' strings. Names how many, never which.
-scan() {
-  local fixture=$1 shots=${2:-} list hits text="" count found=0
+scan() (
+  local fixture=$1 shots=${2:-} list hits text="" count found=0 path
+  local -a files=()
   # The controls: the scan finds the showcase's own names. The staged
   # binaries hold their build's paths; everything else is the demo's
   # data: repositories, chasm's database and logs, the agents' stores and
   # records.
-  grep -rlaqF lumen --exclude-dir=bin "$fixture" 2>/dev/null ||
-    die "scan: found no 'lumen' in $fixture; can't trust it"
+  if [[ -n "$fixture" ]]; then
+    shopt -s dotglob nullglob
+    for path in "$fixture"/*; do
+      [[ $path == "$fixture/bin" || -L $path ]] || files+=("$path")
+    done
+    ((${#files[@]})) || die "scan: empty fixture"
+    grep -rlaqF lumen "${files[@]}" 2>/dev/null ||
+      die "scan: found no 'lumen' in $fixture; can't trust it"
+  fi
   if [[ -n "$shots" ]]; then
-    text="$(ocr "$shots"/*.png)" || die "scan: no OCR (needs Xcode's swift)"
+    [[ -d "$shots" ]] || die "scan: no shots directory"
+    shots="$(cd "$shots" && pwd -P)"
+    text="$(ocr "$shots")" || die "scan: OCR failed (needs macOS Vision and Xcode's swift)"
     grep -qiE 'lumen|ferrite|handbook' <<<"$text" ||
       die "scan: OCR found none of the showcase's project names in the shots; can't trust it"
   fi
   list="$(mktemp -d)"
+  trap 'rm -rf "$list"' EXIT
   # A blank pattern would match every line.
-  needles | grep -v '^[[:space:]]*$' >"$list/needles" || true
+  needles | grep -v '^[[:space:]]*$' >"$list/needles" || die "scan: cannot collect strings"
   count="$(wc -l <"$list/needles" | tr -d ' ')"
-  hits="$({ grep -rlaiF -f "$list/needles" --exclude-dir=bin "$fixture" 2>/dev/null || true; } |
-    wc -l | tr -d ' ')"
-  found=$hits
-  if [[ -n "$shots" ]]; then
-    hits="$hits, and $(grep -ciF -f "$list/needles" <<<"$text" || true)"
-    found=$((found + ${hits##* }))
-  fi
-  # It holds the user's own strings.
-  rm -rf "$list"
   ((count > 0)) || die "scan: found nothing to look for"
   echo "scan: $count strings from the real home"
+  if [[ -n "$fixture" ]]; then
+    grep -rlaiF -f "$list/needles" "${files[@]}" >"$list/hits" 2>/dev/null ||
+      [[ $? == 1 ]] || die "scan: cannot read fixture"
+    found="$(wc -l <"$list/hits" | tr -d ' ')"
+    echo "scan: found in $found fixture files"
+  fi
   if [[ -n "$shots" ]]; then
-    echo "scan: found in $hits (fixture files, and lines of text in the shots)"
-  else
-    echo "scan: found in $hits fixture files"
+    hits="$(grep -ciF -f "$list/needles" <<<"$text")" || [[ $? == 1 ]] || die "scan: cannot check OCR"
+    echo "scan: found in $hits lines of text in the shots"
+    found=$((found + hits))
   fi
   ((found == 0)) || die "scan: the demo holds the user's data"
   echo "scan: clean"
-}
+)
 
 # shoot's exit: takes its demo down, once a setup still under way has
 # finished (it ignores ^C, as a background job).
@@ -1104,6 +1189,25 @@ shoot_down() {
 }
 
 case "$command" in
+  scene | undo-scene)
+    [[ -n $state && ${#args[@]} == 1 ]] || die "$command needs --state DIR NAME"
+    check_scene "${args[0]}"
+    state="$(cd "$state" && pwd -P)"
+    load "$state"
+    grep -qx 'scenario=showcase' "$state/demo.env" || die "$command requires a showcase"
+    isolation "$state"
+    if [[ $command == scene ]]; then
+      scene "${args[0]}"
+    else
+      undo_scene "${args[0]}"
+    fi
+    exit
+    ;;
+  scan-shots)
+    [[ -z $state && ${#args[@]} == 1 && -n ${args[0]} ]] || die "scan-shots needs SHOTS_DIR"
+    scan "" "${args[0]}"
+    exit
+    ;;
   pause | play)
     [[ -n "$state" ]] || {
       usage >&2
@@ -1118,7 +1222,7 @@ case "$command" in
     exit
     ;;
   scan)
-    [[ -n "$state" && ${#args[@]} -le 1 ]] || {
+    [[ -n "$state" && (${#args[@]} == 0 || (${#args[@]} == 1 && -n ${args[0]})) ]] || {
       usage >&2
       exit 2
     }
@@ -1127,6 +1231,7 @@ case "$command" in
     exit
     ;;
   shoot)
+    $linux && die "shoot needs macOS Vision to scan the captures"
     [[ ${#args[@]} -eq 1 && -z "$state" ]] || {
       usage >&2
       exit 2
@@ -1136,7 +1241,7 @@ case "$command" in
     scenes=${scenes:-$all_scenes}
     scenes=${scenes//,/ }
     for s in $scenes; do
-      [[ " $all_scenes " == *" $s "* ]] || die "no scene $s; one of: $all_scenes"
+      check_scene "$s"
     done
     mkdir -p "${args[0]}"
     out="$(cd "${args[0]}" && pwd -P)"
@@ -1189,6 +1294,11 @@ if [[ "$command" == run ]]; then
   # An app without --control is a normal one, on the user's screen.
   $headless || $control || "$root/scripts/agent-visible-guard" "run the app without --control or --headless"
   # Whatever demos of gone worktrees left behind.
+  if $linux; then
+    $headless || $control || die "Linux requires --headless or --control"
+    [[ $scenario == showcase || -f "$state/demo.env" ]] || die "Linux requires --scenario showcase"
+    [[ ! -d "$state" ]] || fixture="$(cd "$state" && pwd -P)"
+  fi
   reap
 
   if $build; then
@@ -1211,11 +1321,24 @@ if [[ "$command" == run ]]; then
   else
     fixture="$(mktemp -d "${TMPDIR:-/tmp}/chasm-demo.XXXXXX")"
     fixture="$(cd "$fixture" && pwd -P)"
-    trap 'teardown "$fixture"' EXIT
+    if $linux; then
+      trap 'rmdir "$fixture" 2>/dev/null || true' EXIT
+    else
+      trap 'teardown "$fixture"' EXIT
+    fi
     trap 'exit 130' INT
     trap 'exit 143' TERM
   fi
-  if [[ -f "$fixture/demo.env" ]]; then
+  if $linux; then
+    scenario=showcase
+    persistent=false
+    if $headless && [[ -n "$state" ]]; then persistent=true; fi
+    exec 9<"$fixture"
+    channel="$(linux_fixture prepare "$fixture" "$persistent" "$$")"
+    export CHASM_CHANNEL=$channel
+    trap 'exec 9<&-; [[ -f "$fixture/demo.env" ]] || teardown "$fixture"' EXIT
+    cd "$fixture"
+  elif [[ -f "$fixture/demo.env" ]]; then
     load "$fixture"
     scenario="$(sed -n 's/^scenario=//p' "$fixture/demo.env")"
     scenario=${scenario:-lab}
@@ -1243,6 +1366,9 @@ if [[ "$command" == run ]]; then
   $paused && inner+=(--paused)
   [[ -n "$state" ]] || inner+=(--hold)
   [[ -z "$clock" ]] || inner+=(--clock "$clock")
+  if $linux; then
+    exec env -i "${iso[@]}" /bin/bash "$root/scripts/demo-app" __inner "${inner[@]}"
+  fi
   status=0
   env -i "${iso[@]}" /bin/bash "$root/scripts/demo-app" __inner "${inner[@]}" || status=$?
   exit "$status"
@@ -1267,11 +1393,10 @@ run_app() {
     fi
   elif $hold; then
     echo "ready; Ctrl-C stops it"
-    # Its own output, so it holds no pipe of the caller's if left behind.
-    while :; do
-      sleep 3600 >/dev/null 2>&1 &
-      wait $!
-    done
+    # A timed read in this shell leaves no child behind on interruption.
+    mkfifo "$fixture/tmp/hold"
+    exec 8<>"$fixture/tmp/hold"
+    while :; do read -r -t 3600 <&8 || true; done
   fi
 }
 
@@ -1284,18 +1409,34 @@ if [[ "$scenario" == showcase ]]; then
   export PI_CODING_AGENT_DIR="$HOME/.pi/agent" CHASM_AGY_STORE="$HOME/.agy"
   # Its sessions keep the titles their prompts give them.
   export CHASM_TITLE_BIN=""
+  if $linux; then
+    [[ $HOME == "$fixture/home" && -e /proc/$$/fd/9 ]] || die "missing fixture lock"
+    $headless || $control || die "Linux requires --headless or --control"
+  fi
   if [[ -f "$fixture/demo.env" ]]; then
-    "$bin/chasm" ctl start >/dev/null
+    "$bin/chasm" ctl start 9<&- >/dev/null
   else
-    trap 'teardown "$fixture"' EXIT
+    trap 'exec 9<&-; teardown "$fixture"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     /usr/bin/python3 -I "$root/scripts/demo_showcase.py" "$fixture" "$root" "${clock:-frozen}"
     trap - EXIT INT TERM
   fi
+  if $linux; then
+    exec 9<&-
+    if $hold; then
+      trap 'teardown "$fixture"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    fi
+  fi
   load "$fixture"
   # Agents that stream do so until paused.
-  $paused || : >"$fake/claude/play"
+  if $paused; then
+    rm -f "$fake/claude/play"
+  else
+    : >"$fake/claude/play"
+  fi
   echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
   run_app
   exit
