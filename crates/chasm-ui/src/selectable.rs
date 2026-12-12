@@ -699,12 +699,6 @@ pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
             let state = state.clone();
             move |event, window, cx| state.update(cx, |this, cx| this.mouse_down(event, window, cx))
         })
-        // A release before the press was drawn, which the listener the
-        // drawing adds can't see, ends the drag too.
-        .on_mouse_up(MouseButton::Left, {
-            let state = state.clone();
-            move |_, _, cx| state.update(cx, |this, cx| this.mouse_up(cx))
-        })
         .on_mouse_down_out({
             let state = state.clone();
             move |_, _, cx| state.update(cx, |this, cx| this.clear(cx))
@@ -724,19 +718,25 @@ pub fn area(state: &Entity<TextSelection>, cx: &App) -> Div {
                         })
                     }
                 },
-                move |_, _, window, cx| {
-                    if frame.read(cx).dragging.is_none() {
-                        return;
-                    }
+                move |_, _, window, _| {
+                    // A drag can start and finish between frames. Check for
+                    // the press at dispatch so a click handler sees the drag.
                     let state = frame.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, _, _, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                        if phase.capture()
+                            && event.pressed_button == Some(MouseButton::Left)
+                            && state.read(cx).dragging.is_some()
+                        {
                             state.update(cx, |this, cx| this.mouse_drag(event.position, cx));
                         }
                     });
-                    let state = frame.clone();
-                    window.on_mouse_event(move |_: &MouseUpEvent, _, _, cx| {
-                        state.update(cx, |this, cx| this.mouse_up(cx));
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                        if phase.capture()
+                            && event.button == MouseButton::Left
+                            && frame.read(cx).dragging.is_some()
+                        {
+                            frame.update(cx, |this, cx| this.mouse_up(cx));
+                        }
                     });
                 },
             )

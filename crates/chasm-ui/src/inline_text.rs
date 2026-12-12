@@ -34,6 +34,7 @@ pub struct InlineText {
     blank_line: Option<Pixels>,
     hanging: Pixels,
     select: Option<Select>,
+    inherit_cursor: bool,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
     laid: Rc<RefCell<Option<Laid>>>,
@@ -216,6 +217,7 @@ impl InlineText {
             blank_line: None,
             hanging: px(0.),
             select: None,
+            inherit_cursor: false,
             trailing: None,
             fade: None,
             laid: Rc::default(),
@@ -240,6 +242,12 @@ impl InlineText {
             self.collect_text(registry, select.key);
         }
         self.select = select;
+        self
+    }
+
+    /// Keep the surrounding control's cursor over selectable text.
+    pub fn inherit_cursor(mut self) -> Self {
+        self.inherit_cursor = true;
         self
     }
 
@@ -369,7 +377,7 @@ struct Laid {
 
 /// Hitboxes inserted in prepaint.
 pub struct Hitboxes {
-    /// The whole text, when it is selectable.
+    /// The I-beam over selectable text.
     text: Option<Hitbox>,
     /// Links' parts, where they are and what they open.
     links: Vec<(Hitbox, Bounds<Pixels>, Link)>,
@@ -450,7 +458,9 @@ impl Element for InlineText {
             select.state.update(cx, |state, _| {
                 state.register(select.key, text, bounds, shown, hit);
             });
-            hitboxes.text = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+            if !self.inherit_cursor {
+                hitboxes.text = Some(window.insert_hitbox(bounds, HitboxBehavior::Normal));
+            }
         }
         let mut laid = self.laid.borrow_mut();
         let Some(laid) = laid.as_mut() else {
@@ -1434,6 +1444,30 @@ mod tests {
         let (_, cx) = cx.add_window_view(|_, _| view);
         cx.run_until_parked();
         (PAINTED.with(Cell::get), CUT.with(Cell::get))
+    }
+
+    #[gpui::test]
+    fn selectable_text_can_leave_the_cursor_to_its_parent(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let state = cx.new(crate::selectable::TextSelection::new);
+        let cx = cx.add_empty_window();
+        for inherit in [false, true] {
+            let (_, hitboxes) = cx.draw(Point::default(), size(px(80.), px(100.)), |_, _| {
+                InlineText::new([Segment {
+                    text: "A label long enough to wrap".into(),
+                    ..Default::default()
+                }])
+                .selectable(Some(Select {
+                    state: state.clone(),
+                    key: (0, 0),
+                    color: gpui::blue(),
+                    registry: None,
+                }))
+                .when(inherit, InlineText::inherit_cursor)
+            });
+            assert_eq!(hitboxes.text.is_some(), !inherit);
+        }
     }
 
     #[gpui::test]

@@ -174,8 +174,15 @@ impl ChatView {
             );
         let q = std::rc::Rc::new(q.clone());
         for (i, label) in q.options.iter().enumerate() {
+            let label = plain(label.clone())
+                .selectable(Some(Select {
+                    key: (select.key.0, select.key.1 + i + 1),
+                    ..select.clone()
+                }))
+                .when(enabled, |text| text.inherit_cursor());
             let option = div()
                 .id(SharedString::from(format!("async-{}-{i}", q.id)))
+                .debug_selector(|| "async-option".to_owned())
                 .ty(style::ty::BODY)
                 .text_color(if active {
                     style::text()
@@ -188,10 +195,7 @@ impl ChatView {
                 .border_1()
                 .border_color(style::border())
                 .bg(style::bg())
-                .child(plain(label.clone()).selectable(Some(Select {
-                    key: (select.key.0, select.key.1 + i + 1),
-                    ..select.clone()
-                })))
+                .child(label)
                 .when(enabled, |d| {
                     let q = q.clone();
                     d.cursor_pointer()
@@ -277,7 +281,10 @@ mod tests {
         tests::{live, mount_split, reply as row, serve_live, serve_timeline},
     };
     use chasm_model::ItemStatus;
-    use gpui::TestAppContext;
+    use gpui::{
+        Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        TestAppContext, VisualTestContext, point,
+    };
 
     fn question(id: &str) -> AsyncQuestion {
         AsyncQuestion {
@@ -287,13 +294,13 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn freeform_keeps_the_draft_and_sends_only_once(cx: &mut TestAppContext) {
+    fn mount_question<'a>(
+        q: &AsyncQuestion,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
         let (chats, cx) = mount_split(cx);
-        let chat = &chats[0];
         serve_live(cx, (1..=3).map(|n| (n, live(1, "draft"))).collect(), 0);
         let mut ask = row(1, "", ItemStatus::Complete);
-        let q = question("q");
         ask.item.body = ItemBody::AsyncQuestions {
             context: String::new(),
             questions: vec![q.clone()],
@@ -303,8 +310,66 @@ mod tests {
             serve_timeline(cx, n, vec![]);
         }
         frames(cx);
+        (chats[0].clone(), cx)
+    }
+
+    #[gpui::test]
+    fn dragging_a_wrapped_option_copies_text_and_only_a_click_answers(cx: &mut TestAppContext) {
+        cx.update(chasm_ui::selectable::init);
+        let mut q = question("q");
+        q.options[0] = ["Blue for the header and the footer."; 4].join(" ");
+        let (chat, cx) = mount_question(&q, cx);
+        let row = cx.debug_bounds("async-option").unwrap();
+        let start = row.origin + point(px(12.), px(15.));
+        let end = point(row.right() - px(12.), row.bottom() - px(15.));
+        // A quick drag can finish before the press gets a frame.
+        cx.update(|window, cx| {
+            let button = MouseButton::Left;
+            let down = MouseDownEvent {
+                position: start,
+                button,
+                click_count: 1,
+                ..Default::default()
+            };
+            let drag = MouseMoveEvent {
+                position: end,
+                pressed_button: Some(button),
+                ..Default::default()
+            };
+            let up = MouseUpEvent {
+                position: end,
+                button,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(drag.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+        frames(cx);
+        cx.simulate_keystrokes(chasm_editor::secondary!("c"));
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+        assert_eq!(copied.as_deref(), Some(q.options[0].as_str()));
+        chat.read_with(cx, |chat, cx| {
+            assert!(chat.selection.read(cx).selection_rects().len() > 1);
+            assert_eq!(chat.actions.read(cx).prompts.all(chat.session).count(), 0);
+        });
+
+        cx.simulate_click(start, Modifiers::none());
+        frames(cx);
+        chat.read_with(cx, |chat, cx| {
+            let mut sent = chat.actions.read(cx).prompts.all(chat.session);
+            assert_eq!(sent.next().unwrap().text, reply(&q, &q.options[0]));
+            assert!(sent.next().is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn freeform_keeps_the_draft_and_sends_only_once(cx: &mut TestAppContext) {
+        let q = question("q");
+        let (chat, cx) = mount_question(&q, cx);
         let at = cx.debug_bounds("async-answer").unwrap().center();
-        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.simulate_click(at, Modifiers::none());
         cx.update(|window, cx| assert!(chat.read(cx).transcript_focused(window, cx)));
         cx.simulate_keystrokes("r e d enter");
         frames(cx);
