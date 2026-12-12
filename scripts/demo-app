@@ -729,7 +729,7 @@ isolation() {
     PATH="$1/bin:/usr/bin:/bin:/usr/sbin:/sbin" GIT_CONFIG_NOSYSTEM=1
     CHASM_DEMO_CLOCK="$1/clock" CHASM_CHANNEL="$CHASM_CHANNEL" DEMO_DATA_ROOT="$data_root"
   )
-  for var in CHASM_DEMO_AGY CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL; do
+  for var in CHASM_DEMO_AGY CHASM_DEMO_IDLE_SECS CHASM_STREAM_REVEAL CHASM_USAGE_METERS; do
     [[ -z "${!var:-}" ]] || iso+=("$var=${!var}")
   done
 }
