@@ -283,7 +283,78 @@ mod tests {
     use super::*;
     use crate::shell::sidebar_view::tests::mount;
     use crate::sidebar::model::tests::{project, worktree};
-    use gpui::TestAppContext;
+    use chasm_protocol::layout::WorkspaceSelection;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn quiet_worktree_clicks_only_select_until_new_agent(cx: &mut TestAppContext) {
+        open_from_empty(cx, "empty-new-agent", Opens::Agent);
+    }
+
+    #[gpui::test]
+    fn quiet_worktree_clicks_only_select_until_new_shell(cx: &mut TestAppContext) {
+        open_from_empty(cx, "empty-new-shell", Opens::Shell);
+    }
+
+    fn open_from_empty(cx: &mut TestAppContext, button: &'static str, expected: Opens) {
+        let (shell, cx) = mount_quiet(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let topic = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/topic".into(),
+        };
+        let selection = Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(2),
+            worktree: Some(topic.clone()),
+        });
+        // Only the first click changes the daemon's selection.
+        let selected = crate::shell::tests::workspace_events(cx, 1, vec![selection]);
+        for mut events in [selected, vec![]] {
+            let before = hub.read_with(cx, |hub, _| hub.acted().len());
+            let at = cx.debug_bounds("worktree-/topic").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let action_id = hub.read_with(cx, |hub, _| {
+                let edits: Vec<_> = hub.acted()[before..]
+                    .iter()
+                    .filter(|(_, a)| {
+                        !matches!(
+                            a,
+                            Action::SetUiState { .. } | Action::KeepSidebarProjects { .. }
+                        )
+                    })
+                    .collect();
+                let [(id, Action::Layout(LayoutAction::SelectWorktree { worktree, .. }))] =
+                    edits.as_slice()
+                else {
+                    panic!("expected only a selection, got {edits:?}")
+                };
+                assert_eq!(worktree, &topic);
+                *id
+            });
+            events.push(chasm_client::Event::Ack {
+                action_id,
+                result: ActResult::Done {
+                    created: None,
+                    draft_rev: None,
+                },
+            });
+            hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| {
+                assert_eq!(shell.shown_worktree(), Some(&topic));
+                assert!(shell.tab.is_none());
+            });
+        }
+
+        let before = hub.read_with(cx, |hub, _| hub.acted().len());
+        let at = cx.debug_bounds(button).unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        hub.read_with(cx, |hub, _| {
+            assert_launch(&hub.acted()[before..], expected, true)
+        });
+    }
 
     #[gpui::test]
     fn worktree_plus_starts_an_agent_in_the_quiet_worktree(cx: &mut TestAppContext) {
@@ -300,11 +371,10 @@ mod tests {
         launch_from_row(cx, Some("new-shell-/topic"), Opens::Shell);
     }
 
-    fn launch_from_row(cx: &mut TestAppContext, button: Option<&'static str>, expected: Opens) {
+    fn mount_quiet(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
         use crate::shell::sidebar_view::tests::{index_events, rows};
-        use chasm_protocol::layout::WorkspaceSelection;
 
-        let (_shell, cx) = mount(cx);
+        let (shell, cx) = mount(cx);
         cx.update(|_, cx| chasm_ui::menu::init(cx));
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let mut listed = rows(1, 0);
@@ -327,6 +397,12 @@ mod tests {
             hub.apply_events(workspace, cx);
         });
         cx.run_until_parked();
+        (shell, cx)
+    }
+
+    fn launch_from_row(cx: &mut TestAppContext, button: Option<&'static str>, expected: Opens) {
+        let (_shell, cx) = mount_quiet(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
         let at = cx
             .debug_bounds("worktree-/topic")
             .expect("quiet row")
@@ -343,34 +419,41 @@ mod tests {
             cx.simulate_keystrokes("down enter");
         }
         cx.run_until_parked();
-        hub.read_with(cx, |hub, _| {
-            let edits: Vec<_> = hub
-                .acted()
-                .iter()
-                .filter_map(|(_, action)| match action {
-                    Action::Layout(edit) => Some(edit),
-                    _ => None,
-                })
-                .collect();
-            let [
-                LayoutAction::Place {
-                    target,
-                    resource,
-                    at: Placement::NewTab { activate: true, .. },
-                },
-                LayoutAction::SelectWorktree { worktree, .. },
-            ] = edits.as_slice()
-            else {
-                panic!("expected one new tab and selection, got {edits:?}")
-            };
-            assert_eq!(target.worktree.project.0, "p");
-            assert_eq!(target.worktree.path, "/topic");
-            assert_eq!(worktree, &target.worktree);
-            match expected {
-                Opens::Shell => assert!(matches!(resource, PlaceResource::Shell { cwd: None })),
-                Opens::Agent => assert!(matches!(resource, PlaceResource::Agent { cwd: None, .. })),
+        hub.read_with(cx, |hub, _| assert_launch(hub.acted(), expected, false));
+    }
+
+    fn assert_launch(actions: &[(ActionId, Action)], expected: Opens, already_selected: bool) {
+        let edits: Vec<_> = actions
+            .iter()
+            .filter_map(|(_, action)| match action {
+                Action::Layout(edit) => Some(edit),
+                _ => None,
+            })
+            .collect();
+        let [
+            LayoutAction::Place {
+                target,
+                resource,
+                at: Placement::NewTab { activate: true, .. },
+            },
+            rest @ ..,
+        ] = edits.as_slice()
+        else {
+            panic!("expected a new tab, got {edits:?}")
+        };
+        assert_eq!(target.worktree.project.0, "p");
+        assert_eq!(target.worktree.path, "/topic");
+        match rest {
+            [LayoutAction::SelectWorktree { worktree, .. }] => {
+                assert_eq!(worktree, &target.worktree)
             }
-        });
+            [] if already_selected => {}
+            _ => panic!("unexpected edits after opening the tab: {rest:?}"),
+        }
+        match expected {
+            Opens::Shell => assert!(matches!(resource, PlaceResource::Shell { cwd: None })),
+            Opens::Agent => assert!(matches!(resource, PlaceResource::Agent { cwd: None, .. })),
+        }
     }
 
     #[gpui::test]

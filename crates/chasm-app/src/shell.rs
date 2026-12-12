@@ -1331,8 +1331,7 @@ impl Shell {
         });
     }
 
-    /// Selects `worktree`; it shows its active tab, and its project
-    /// opens.
+    /// Opens the project and shows `worktree`'s active tab or empty state.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
         if self.worktree_elsewhere(&worktree, cx) {
             return;
@@ -1607,7 +1606,6 @@ impl Shell {
         match event {
             SidebarEvent::Select(selection) => self.show(selection, cx),
             SidebarEvent::SelectWorktree(worktree) => self.select_worktree(worktree, cx),
-            SidebarEvent::OpenQuiet(worktree) => self.open_quiet(worktree, cx),
             SidebarEvent::NewAgentIn(worktree) => {
                 if self.model.worktree(&worktree).is_some() {
                     self.open_in(worktree, Opens::Agent, cx);
@@ -1914,32 +1912,6 @@ impl Shell {
         let this = cx.weak_entity();
         self.hub
             .update(cx, |hub, _| hub.act_then(action, this, reply))
-    }
-
-    /// A quiet worktree's line: selects it, with a shell in a new tab
-    /// while it has none and none is on its way.
-    fn open_quiet(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
-        let hub = self.hub.read(cx);
-        let empty = match hub.view(&self.workspace) {
-            Some((View::Workspace(view), _)) => view
-                .layouts
-                .get(&worktree)
-                .is_none_or(|l| l.windows.is_empty()),
-            _ => false,
-        };
-        if empty && hub.state().can_act() && !self.ops.creating_in(&worktree) {
-            self.commit_rename(cx);
-            self.ops.push_when_empty(LayoutAction::Place {
-                target: workspace::target(&worktree),
-                resource: PlaceResource::Shell { cwd: None },
-                at: Placement::NewTab {
-                    name: None,
-                    activate: true,
-                },
-            });
-            self.send_layout(cx);
-        }
-        self.select_worktree(worktree, cx);
     }
 
     /// Snoozes, wakes, archives or restores the session.
@@ -3356,6 +3328,7 @@ fn strip(
 fn button(id: &'static str, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
     div()
         .id(id)
+        .debug_selector(move || id.to_owned())
         .flex_none()
         .px(style::r(10.))
         .py(style::r(3.))
@@ -3740,7 +3713,7 @@ pub(crate) mod tests {
     fn new_agent_uses_the_sidebar_projects_worktree_at_a_shared_path(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::{ProjectId, SidebarModel, WorktreeRef};
+        use super::{Action, LayoutAction, PlaceResource, ProjectId, SidebarModel, WorktreeRef};
         use crate::shell::sidebar_view::tests::{index_events, mount};
         use crate::sidebar::model::tests::{project, session, worktree};
         use std::rc::Rc;
@@ -3776,7 +3749,16 @@ pub(crate) mod tests {
             let candidate = shell.sidebar_agent_target(None, cx).unwrap();
             assert_eq!(candidate.project.as_ref(), Some(&target.project));
             shell.new_agent(cx);
-            assert!(shell.ops.creating_in(&target));
+        });
+        hub.read_with(cx, |hub, _| {
+            assert!(hub.acted().iter().any(|(_, action)| matches!(
+                action,
+                Action::Layout(LayoutAction::Place {
+                    target: at,
+                    resource: PlaceResource::Agent { .. },
+                    ..
+                }) if at.worktree == target
+            )));
         });
     }
 

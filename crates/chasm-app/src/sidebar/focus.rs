@@ -227,7 +227,7 @@ pub struct Card<'a> {
 
 impl Card<'_> {
     /// Nothing to show: no tab, no line and no process Chasm didn't start.
-    pub fn quiet(&self) -> bool {
+    fn quiet(&self) -> bool {
         !self.tabs && self.lines.is_empty() && !self.strays
     }
 }

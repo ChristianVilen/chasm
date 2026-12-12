@@ -64,13 +64,11 @@ pub fn width(zoom: f32, window_px: f32) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarEvent {
     Select(Selection),
-    /// A worktree's line: its last tab.
+    /// A worktree's line: its active tab or its empty state.
     SelectWorktree(WorktreeRef),
     /// A diff stat of a worktree's line: its changes panel at the scope
     /// the stat counts.
     OpenChanges(WorktreeRef, chasm_protocol::ChangeScope),
-    /// A quiet worktree's line: a shell in it, as it has no tab.
-    OpenQuiet(WorktreeRef),
     NewAgentIn(WorktreeRef),
     NewShell(WorktreeRef),
     CloseShell(TerminalId),
@@ -1113,7 +1111,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let group = card.group;
     let on = cx.props.worktree == Some(worktree);
     let quiet = card.lines.is_empty();
-    let open_quiet = card.quiet();
     let can_act = cx.props.can_act;
     let name_color = match () {
         _ if quiet => style::muted(),
@@ -1200,12 +1197,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .rounded(style::radius::R6)
         .cursor_pointer()
         .on_click(move |_: &ClickEvent, window, cx| {
-            let event = if open_quiet {
-                SidebarEvent::OpenQuiet(select.clone())
-            } else {
-                SidebarEvent::SelectWorktree(select.clone())
-            };
-            on_select(event, window, cx)
+            on_select(SidebarEvent::SelectWorktree(select.clone()), window, cx)
         })
         .on_mouse_down(
             MouseButton::Right,
