@@ -20,12 +20,14 @@
 //! the `older` cursor of its latest snapshot or page, up. Changes to rows
 //! below it aren't sent; `Len` counts the whole scope.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
+use chasm_protocol::wire::json_len;
 use chasm_protocol::{
     CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow,
     OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic,
@@ -95,17 +97,23 @@ impl Items<'_> {
             .map(|(seq, item)| (*seq, *item))
     }
 
-    fn item(&self, id: &ItemId) -> Result<Option<(ItemSeq, Item)>, String> {
-        if let Some((seq, item)) = self.newer(id) {
-            return Ok(Some((seq, item.clone())));
+    fn item(&self, id: &ItemId) -> Result<Option<Cow<'_, Item>>, String> {
+        if let Some((_, item)) = self.newer(id) {
+            return Ok(Some(Cow::Borrowed(item)));
         }
-        cache::item(self.cache(), self.session, id.as_str())
+        let cached = cache::item(self.cache(), self.session, id.as_str())?;
+        Ok(cached.map(|(_, item)| Cow::Owned(item)))
     }
 
-    /// The newest `limit` items of `scope`, oldest first, as published.
-    pub(crate) fn latest(&self, scope: &ScopeId, limit: usize) -> Result<Vec<Item>, String> {
-        let (rows, _) = self.window(scope, None, limit, usize::MAX)?;
-        Ok(rows.into_iter().map(|(_, item, _)| item).collect())
+    /// Visits the latest items as published, newest first, one at a time.
+    pub(crate) fn visit_latest(
+        &self,
+        scope: &ScopeId,
+        limit: usize,
+        mut visit: impl FnMut(&Item),
+    ) -> Result<(), String> {
+        self.visit_window(scope, None, limit, usize::MAX, |(_, item, _)| visit(&item))?;
+        Ok(())
     }
 
     /// The newest `limit` items of `scope` before `before`, oldest first, as
@@ -118,6 +126,21 @@ impl Items<'_> {
         limit: usize,
         max_bytes: usize,
     ) -> Result<(Vec<Clipped>, bool), String> {
+        let mut rows = Vec::new();
+        let more = self.visit_window(scope, before, limit, max_bytes, |row| rows.push(row))?;
+        rows.reverse();
+        Ok((rows, more))
+    }
+
+    /// Visits a window newest first. Returns whether older rows remain.
+    fn visit_window(
+        &self,
+        scope: &ScopeId,
+        before: Option<ItemSeq>,
+        limit: usize,
+        max_bytes: usize,
+        mut visit: impl FnMut(Clipped),
+    ) -> Result<bool, String> {
         let mut newer = BTreeMap::new();
         for &(seq, item) in &self.newer {
             if item.scope == *scope && before.is_none_or(|b| seq < b) {
@@ -130,18 +153,18 @@ impl Items<'_> {
             scope,
             before,
             |mut committed| {
-                let mut rows = Vec::new();
+                let mut count = 0;
                 let mut remaining = max_bytes;
                 let mut cached = committed.next_row()?;
-                let more = loop {
+                loop {
                     let cached_seq = cached.as_ref().map(|row| row.seq);
                     let newer_seq = newer.last_key_value().map(|(&seq, _)| seq);
                     let Some(seq) = cached_seq.max(newer_seq) else {
-                        break false;
+                        return Ok(false);
                     };
                     // At either limit the position alone proves there's another page.
-                    if rows.len() == limit || (!rows.is_empty() && remaining < ROW_ENVELOPE) {
-                        break true;
+                    if count == limit || (count > 0 && remaining < ROW_ENVELOPE) {
+                        return Ok(true);
                     }
                     // On a tie take the newer item and advance both sources.
                     let item = match newer.remove(&seq) {
@@ -149,18 +172,19 @@ impl Items<'_> {
                         None => cached.as_ref().unwrap().decode()?,
                     };
                     let (item, text_total) = clip(item);
-                    let bytes = ROW_ENVELOPE + serde_json::to_vec(&item).map_or(0, |v| v.len());
-                    if bytes > remaining && !rows.is_empty() {
-                        break true;
+                    if max_bytes != usize::MAX {
+                        let bytes = ROW_ENVELOPE + json_len(&item).unwrap_or(0);
+                        if bytes > remaining && count > 0 {
+                            return Ok(true);
+                        }
+                        remaining = remaining.saturating_sub(bytes);
                     }
-                    rows.push((seq, item, text_total));
-                    remaining = remaining.saturating_sub(bytes);
+                    visit((seq, item, text_total));
+                    count += 1;
                     if cached_seq == Some(seq) {
                         cached = committed.next_row()?;
                     }
-                };
-                rows.reverse();
-                Ok((rows, more))
+                }
             },
         )
     }
@@ -181,11 +205,9 @@ const ROW_PATCH_BYTES: usize = 256 << 10;
 /// `s` cut to at most `max` bytes, at a character boundary.
 fn cut(s: &mut String, max: usize) {
     if s.len() > max {
-        let mut end = max;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        s.truncate(end);
+        s.truncate(s.floor_char_boundary(max));
+        // Queued rows count only their preview against the byte budget.
+        s.shrink_to_fit();
     }
 }
 
@@ -205,7 +227,7 @@ fn bound_result(result: &mut Option<chasm_model::ToolResult>) {
             .map(|line| line.len() + 1)
             .sum();
         if patch > ROW_PATCH_BYTES {
-            result.patch.clear();
+            result.patch = Vec::new();
         }
     }
 }
@@ -277,7 +299,9 @@ pub(super) fn clip_marked(item: Item) -> Item {
     let (mut item, total) = clip(item);
     if let (Some(total), Some(text)) = (total, text_mut(&mut item.body)) {
         let left = total - text.len() as u64;
-        text.push_str(&format!("\n[{left} more bytes of this text not shown]"));
+        let suffix = format!("\n[{left} more bytes of this text not shown]");
+        text.reserve_exact(suffix.len());
+        text.push_str(&suffix);
     }
     item
 }
@@ -1119,7 +1143,7 @@ fn item_content(
     max: u32,
 ) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
-    let Some((_, item)) = items.item(id).map_err(internal)? else {
+    let Some(item) = items.item(id).map_err(internal)? else {
         return Err(FetchError::NotFound {});
     };
     let max = max.min(CHUNK_BYTES);
@@ -1297,6 +1321,11 @@ mod tests {
             ],
         };
         let page = |before| items.window(&MAIN, before, 2, PAGE_BYTES).unwrap();
+        let mut visited = Vec::new();
+        items
+            .visit_latest(&MAIN, 3, |item| visited.push(item.clone()))
+            .unwrap();
+        assert_eq!(visited, [last.clone(), fresh.clone(), middle.clone()]);
         let (rows, more) = page(None);
         assert!(more);
         assert_eq!(
@@ -1344,6 +1373,30 @@ mod tests {
             items.window(&MAIN, None, 2, exact).unwrap(),
             (vec![(ItemSeq(0), small, None), newest], false)
         );
+    }
+
+    #[test]
+    fn a_preview_releases_the_tail_and_content_reads_borrow_the_full_reply() {
+        let (_tmp, cache) = cached(vec![said(0, MAIN, "stale")]);
+        let full = said(0, MAIN, &"é".repeat(ROW_TEXT_BYTES * 2));
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: vec![(ItemSeq(0), &full)],
+        };
+        let (rows, more) = items.window(&MAIN, None, 1, PAGE_BYTES).unwrap();
+        assert!(!more);
+        let (_, preview, total) = &rows[0];
+        let ItemBody::AssistantText { text, .. } = &preview.body else {
+            unreachable!()
+        };
+        assert_eq!(text.len(), ROW_TEXT_BYTES);
+        assert!(text.capacity() <= ROW_TEXT_BYTES);
+        assert_eq!(*total, Some((ROW_TEXT_BYTES * 4) as u64));
+        let Cow::Borrowed(item) = items.item(&full.id).unwrap().unwrap() else {
+            panic!("content read copied a pending reply")
+        };
+        assert!(std::ptr::eq(item, &full));
     }
 
     #[test]
@@ -1634,6 +1687,20 @@ mod tests {
         let (item, total) = clip(item);
         assert_eq!(total, None);
         assert!(serde_json::to_vec(&item).unwrap().len() < 128 << 10);
+        let ItemBody::ToolCall {
+            input,
+            result: Some(result),
+            ..
+        } = item.body
+        else {
+            unreachable!()
+        };
+        let serde_json::Value::String(content) = &input["content"] else {
+            unreachable!()
+        };
+        assert_eq!(content.len(), ROW_FIELD_BYTES);
+        assert!(content.capacity() <= ROW_FIELD_BYTES);
+        assert_eq!(result.patch.capacity(), 0);
     }
 
     #[test]

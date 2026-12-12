@@ -49,7 +49,7 @@ pub fn encoded_len<T: Serialize + ?Sized>(msg: &T) -> Result<usize, Error> {
 }
 
 /// The length of `value` as JSON, counted without building it.
-pub(crate) fn json_len<T: Serialize + ?Sized>(value: &T) -> Result<usize, Error> {
+pub fn json_len<T: Serialize + ?Sized>(value: &T) -> Result<usize, Error> {
     struct Count(usize);
     impl Write for Count {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {

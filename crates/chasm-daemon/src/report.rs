@@ -36,13 +36,14 @@ use std::thread;
 use std::time::Duration;
 
 use chasm_model::{
-    ActionId, ChasmSource, Item, ItemBody, LiveState, PromptSource, Request, SessionId, TurnId,
+    ActionId, ChasmSource, ItemBody, LiveState, PromptSource, Request, ScopeId, SessionId,
     TurnOutcome, TurnState,
 };
 use chasm_protocol::{ActResult, Created, Rejection, RemovedBranch, SendMode};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 use crate::Shared;
+use crate::publish::session::Items;
 
 /// How long after a turn ended it is still reported.
 pub const RECENT: Duration = Duration::from_secs(10 * 60);
@@ -78,80 +79,86 @@ pub enum What {
     Waits { request: String, asks: String },
 }
 
-/// What a session whose live state is `live` owes at `now_ms`, given its
-/// latest main-scope `items` in order: a report of its latest ended turn,
-/// and one of each request it waits on.
-pub fn owed(session: SessionId, live: &LiveState, items: &[Item], now_ms: i64) -> Vec<Owed> {
-    let mut owed = Vec::new();
-    let from_agents = |keep: &dyn Fn(&Item, TurnId) -> bool| -> Vec<(ActionId, SessionId)> {
-        items
-            .iter()
-            .filter_map(|item| match (&item.body, item.turn) {
-                (
-                    ItemBody::UserMessage {
-                        action: Some(action),
-                        source: Some(PromptSource::Agent { session: from }),
-                        ..
-                    },
-                    Some(turn),
-                ) if keep(item, turn) && *from != session => Some((*action, *from)),
-                _ => None,
-            })
-            .collect()
-    };
-    if let Some(end) = &live.last_turn_end
-        && now_ms.saturating_sub(end.at_ms) < RECENT.as_millis() as i64
-    {
+/// Reports of the latest ended turn and each request the session waits on.
+/// The scan keeps only prompt identities and the last qualifying reply.
+pub fn owed(
+    session: SessionId,
+    live: &LiveState,
+    items: &Items,
+    now_ms: i64,
+) -> Result<Vec<Owed>, String> {
+    let end = live
+        .last_turn_end
+        .as_ref()
+        .filter(|end| now_ms.saturating_sub(end.at_ms) < RECENT.as_millis() as i64);
+    let idle = live.last_turn_end.as_ref().map(|e| e.turn);
+    let mut ended = Vec::new();
+    let mut waiting = Vec::new();
+    let mut reply = None;
+    items.visit_latest(&ScopeId::Main {}, ITEMS, |item| {
+        let Some(turn) = item.turn else { return };
         // The turn's own prompt, and those steered into it, whose turns
         // came after it but before it ended.
-        let prompts = from_agents(&|item, turn| {
+        let in_ended = end.is_some_and(|end| {
             turn.run == end.turn.run && turn >= end.turn && item.at_ms <= end.at_ms
         });
-        if !prompts.is_empty() {
-            let reply = items.iter().rev().find_map(|item| match &item.body {
-                ItemBody::AssistantText { text, .. }
-                    if item
-                        .turn
-                        .is_some_and(|t| t.run == end.turn.run && t >= end.turn)
-                        && item.at_ms <= end.at_ms
-                        && !text.trim().is_empty() =>
-                {
-                    Some(text.trim().to_owned())
+        match &item.body {
+            ItemBody::UserMessage {
+                action: Some(action),
+                source: Some(PromptSource::Agent { session: from }),
+                ..
+            } if *from != session => {
+                if in_ended {
+                    ended.push((*action, *from));
                 }
-                _ => None,
-            });
+                // Every turn since the session was last idle is the running
+                // one's, or one a steer made of it.
+                if let TurnState::Running { turn: running, .. } = &live.turn
+                    && !live.open_requests.is_empty()
+                    && turn.run == running.run
+                    && idle.is_none_or(|idle| turn > idle)
+                {
+                    waiting.push((*action, *from));
+                }
+            }
+            ItemBody::AssistantText { text, .. } if in_ended && reply.is_none() => {
+                let text = text.trim();
+                if !text.is_empty() {
+                    reply = Some(text.to_owned());
+                }
+            }
+            _ => {}
+        }
+    })?;
+    // The scan runs newest first, but reports name prompts in send order.
+    let mut owed = Vec::new();
+    if let Some(end) = end
+        && !ended.is_empty()
+    {
+        ended.reverse();
+        owed.push(Owed {
+            session,
+            what: What::Ended {
+                outcome: end.outcome.clone(),
+                reply,
+            },
+            prompts: ended,
+        });
+    }
+    if !waiting.is_empty() {
+        waiting.reverse();
+        for open in &live.open_requests {
             owed.push(Owed {
                 session,
-                what: What::Ended {
-                    outcome: end.outcome.clone(),
-                    reply,
+                what: What::Waits {
+                    request: format!("{}:{}", open.id.run.0, open.id.provider),
+                    asks: asks(&open.req),
                 },
-                prompts,
+                prompts: waiting.clone(),
             });
         }
     }
-    if let TurnState::Running { turn: running, .. } = &live.turn
-        && !live.open_requests.is_empty()
-    {
-        // Every turn since the session was last idle is the running one's,
-        // or one a steer made of it.
-        let idle = live.last_turn_end.as_ref().map(|e| e.turn);
-        let prompts =
-            from_agents(&|_, turn| turn.run == running.run && idle.is_none_or(|idle| turn > idle));
-        if !prompts.is_empty() {
-            for open in &live.open_requests {
-                owed.push(Owed {
-                    session,
-                    what: What::Waits {
-                        request: format!("{}:{}", open.id.run.0, open.id.provider),
-                        asks: asks(&open.req),
-                    },
-                    prompts: prompts.clone(),
-                });
-            }
-        }
-    }
-    owed
+    Ok(owed)
 }
 
 /// What a request asks of the user, in a few words.
@@ -560,7 +567,8 @@ fn send_one(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{ItemId, ItemStatus, OpenRequest, RequestId, RunSeq, ScopeId, TurnEnd};
+    use chasm_model::reducer::ItemSeq;
+    use chasm_model::{Item, ItemId, ItemStatus, OpenRequest, RequestId, RunSeq, TurnEnd, TurnId};
 
     use super::*;
 
@@ -631,6 +639,21 @@ mod tests {
         ME.parse().unwrap()
     }
 
+    fn reports(live: &LiveState, items: &[Item]) -> Vec<Owed> {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = crate::cache::open(&tmp.path().join(crate::cache::CACHE_FILE), "1").unwrap();
+        let items = Items {
+            cache: &cache,
+            session: ME,
+            newer: items
+                .iter()
+                .enumerate()
+                .map(|(n, item)| (ItemSeq(n as u64), item))
+                .collect(),
+        };
+        owed(me(), live, &items, NOW).unwrap()
+    }
+
     /// The prompts of an agent that joined the ended turn are reported with
     /// its last reply; earlier turns' and the user's are not.
     #[test]
@@ -648,7 +671,7 @@ mod tests {
             // The next turn, started once turn 2 ended.
             prompt(5, 5, at + 10, boss()),
         ];
-        let owed = owed(me(), &ended(2, at, TurnOutcome::Completed {}), &items, NOW);
+        let owed = reports(&ended(2, at, TurnOutcome::Completed {}), &items);
         let boss: SessionId = BOSS.parse().unwrap();
         assert_eq!(
             owed,
@@ -670,10 +693,37 @@ mod tests {
         let at = NOW - 1000;
         let items = [prompt(1, 1, at - 10, None), reply(1, at - 5, "hi")];
         let live = ended(1, at, TurnOutcome::Completed {});
-        assert!(owed(me(), &live, &items, NOW).is_empty());
+        assert!(reports(&live, &items).is_empty());
         let items = [prompt(1, 1, 5, boss())];
         let live = ended(1, 10, TurnOutcome::Completed {});
-        assert!(owed(me(), &live, &items, NOW).is_empty());
+        assert!(reports(&live, &items).is_empty());
+    }
+
+    #[test]
+    fn only_the_last_500_main_scope_items_contribute_to_a_report() {
+        let live = ended(1, NOW, TurnOutcome::Completed {});
+        let mut items = vec![
+            prompt(1, 1, NOW - 10, boss()),
+            prompt(2, 1, NOW - 9, boss()),
+        ];
+        items.resize_with(499, || reply(1, NOW - 8, "earlier"));
+        items.push(reply(1, NOW - 3, "  done  "));
+        items.push(reply(1, NOW - 2, "   "));
+        let mut child = reply(1, NOW - 1, "child");
+        child.scope = ScopeId::Agent {
+            task: chasm_model::TaskId("other".into()),
+        };
+        items.push(child);
+        let owed = reports(&live, &items);
+        assert_eq!(owed.len(), 1);
+        assert_eq!(owed[0].prompts, [(action(2), BOSS.parse().unwrap())]);
+        assert_eq!(
+            owed[0].what,
+            What::Ended {
+                outcome: TurnOutcome::Completed {},
+                reply: Some("done".into()),
+            }
+        );
     }
 
     /// A turn that waits on the user owes a report of the request.
@@ -705,10 +755,12 @@ mod tests {
         let items = [
             prompt(1, 1, long_ago - 10, boss()),
             prompt(2, 2, NOW - 2000, boss()),
+            prompt(3, 3, NOW - 1000, boss()),
         ];
-        let owed = owed(me(), &live, &items, NOW);
+        let owed = reports(&live, &items);
         assert_eq!(owed.len(), 1, "{owed:?}");
-        assert_eq!(owed[0].prompts, [(action(2), BOSS.parse().unwrap())]);
+        let boss: SessionId = BOSS.parse().unwrap();
+        assert_eq!(owed[0].prompts, [(action(2), boss), (action(3), boss)]);
         assert_eq!(
             text(&owed[0].what, "scene", "01M9JANFQK").unwrap(),
             "[Agent scene needs you, sent through chasm.]\n\n\

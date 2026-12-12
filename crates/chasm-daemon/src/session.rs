@@ -65,7 +65,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
-use chasm_model::ScopeId;
 use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{
     ActionId, Attachment, CanonicalEvent, Harness, InterruptReason, Item, ItemBody, ItemStatus,
@@ -1091,8 +1090,8 @@ impl Actor {
         let Some((_, items)) = self.split() else {
             return;
         };
-        let items = match items.latest(&ScopeId::Main {}, crate::report::ITEMS) {
-            Ok(items) => items,
+        let reports = match crate::report::owed(session, live, &items, now) {
+            Ok(reports) => reports,
             Err(e) => {
                 eprintln!(
                     "chasmd: session {}: cannot read its items: {e}",
@@ -1101,7 +1100,7 @@ impl Actor {
                 return;
             }
         };
-        for owed in crate::report::owed(session, live, &items, now) {
+        for owed in reports {
             let _ = self.engine.out.reports.send(owed);
         }
     }
