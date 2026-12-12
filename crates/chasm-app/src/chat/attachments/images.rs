@@ -3,12 +3,13 @@
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
-    io::{BufReader, Read, Seek},
+    io::{BufReader, Cursor, Read, Seek},
     sync::Arc,
 };
 
 use chasm_model::{Attachment, BlobId};
 use gpui::{App, Global, Image, ImageFormat, RenderImage, Task, Window, prelude::*};
+use image::{AnimationDecoder, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
 
 use super::{
     paths,
@@ -180,12 +181,61 @@ pub(in crate::chat) fn load(
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
-        let image = Image::from_bytes(format, bytes).to_image_data(svg).ok()?;
-        match bounds {
-            Some(bounds) => downsample(image, bounds),
-            None => Some(image),
-        }
+        decode(format, bytes, bounds, svg)
     }))
+}
+
+fn decode(
+    format: ImageFormat,
+    bytes: Vec<u8>,
+    bounds: Option<Size>,
+    svg: gpui::SvgRenderer,
+) -> Option<Arc<RenderImage>> {
+    let input = Cursor::new(bytes.as_slice());
+    if format == ImageFormat::Gif {
+        // A truncated GIF can return the same error forever at EOF. Keep
+        // the complete prefix in both the thumbnail and the viewer.
+        let frames = GifDecoder::new(input).ok()?.into_frames();
+        return animation(frames.map_while(Result::ok), bounds);
+    }
+    if format == ImageFormat::Webp && bounds.is_some() {
+        let mut decoder = WebPDecoder::new(input).ok()?;
+        if decoder.has_animation() {
+            let _ = decoder.set_background_color(image::Rgba([0, 0, 0, 0]));
+            return animation(decoder.into_frames().flatten(), bounds);
+        }
+    }
+    // GPUI applies EXIF orientation to still images.
+    let image = Image::from_bytes(format, bytes).to_image_data(svg).ok()?;
+    match bounds {
+        Some(bounds) => downsample(image, bounds),
+        None => Some(image),
+    }
+}
+
+/// Resize each composited frame before decoding the next, keeping GPUI's
+/// BGRA channel order and the original frame delays.
+fn animation(
+    frames: impl Iterator<Item = image::Frame>,
+    bounds: Option<Size>,
+) -> Option<Arc<RenderImage>> {
+    let mut thumbnails = Vec::new();
+    for mut frame in frames {
+        let pixels = frame.buffer_mut();
+        for pixel in pixels.pixels_mut() {
+            pixel.0.swap(0, 2);
+        }
+        let (w, h) = pixels.dimensions();
+        if let Some(bounds) = bounds
+            && (w > bounds.0 || h > bounds.1)
+        {
+            let (nw, nh) = fit((w, h), bounds);
+            *pixels =
+                image::imageops::resize(pixels, nw, nh, image::imageops::FilterType::Triangle);
+        }
+        thumbnails.push(frame);
+    }
+    (!thumbnails.is_empty()).then(|| Arc::new(RenderImage::new(thumbnails)))
 }
 
 fn downsample(image: Arc<RenderImage>, bounds: Size) -> Option<Arc<RenderImage>> {
@@ -215,30 +265,128 @@ mod tests {
     use super::*;
     use image::{Delay, Frame, Rgba, RgbaImage};
 
-    #[gpui::test]
-    fn animated_thumbnails_keep_frame_delays_and_bgra(cx: &mut gpui::TestAppContext) {
-        let frame = |color, ms| {
-            Frame::from_parts(
-                RgbaImage::from_pixel(13, 9, Rgba(color)),
-                0,
-                0,
-                Delay::from_numer_denom_ms(ms, 1),
-            )
+    fn gif() -> Vec<u8> {
+        let frame = |w, h, color, ms| {
+            let pixels = RgbaImage::from_pixel(w, h, Rgba(color));
+            Frame::from_parts(pixels, 0, 0, Delay::from_numer_denom_ms(ms, 1))
         };
         let mut bytes = Vec::new();
         image::codecs::gif::GifEncoder::new(&mut bytes)
-            .encode_frames([frame([200, 0, 0, 255], 100), frame([0, 160, 20, 255], 250)])
+            .encode_frames([
+                frame(13, 9, [200, 0, 0, 255], 100),
+                frame(7, 5, [0, 160, 20, 255], 250),
+            ])
             .unwrap();
-        let image = Image::from_bytes(ImageFormat::Gif, bytes)
-            .to_image_data(cx.update(|cx| cx.svg_renderer()))
+        bytes
+    }
+
+    /// Two lossless frames on a 13 × 9 canvas. Dispose the first before
+    /// the smaller, translucent second frame exposes the background.
+    fn webp() -> Vec<u8> {
+        fn chunk(bytes: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+            bytes.extend(tag);
+            bytes.extend((data.len() as u32).to_le_bytes());
+            bytes.extend(data);
+        }
+        let mut body = b"WEBP".to_vec();
+        chunk(&mut body, b"VP8X", &[0x12, 0, 0, 0, 12, 0, 0, 8, 0, 0]);
+        chunk(&mut body, b"ANIM", &[10, 20, 30, 255, 0, 0]);
+        for (w, h, ms, rgba) in [
+            (13u8, 9u8, 100, [200, 0, 0, 255]),
+            (7, 5, 250, [0, 160, 20, 128]),
+        ] {
+            let pixels = RgbaImage::from_pixel(w.into(), h.into(), Rgba(rgba));
+            let mut encoded = Vec::new();
+            image::codecs::webp::WebPEncoder::new_lossless(&mut encoded)
+                .encode(&pixels, w.into(), h.into(), image::ExtendedColorType::Rgba8)
+                .unwrap();
+            let mut frame = vec![0, 0, 0, 0, 0, 0, w - 1, 0, 0, h - 1, 0, 0, ms, 0, 0, 1];
+            // The VP8L chunk without the RIFF and WEBP header.
+            frame.extend(&encoded[12..]);
+            chunk(&mut body, b"ANMF", &frame);
+        }
+        let mut bytes = Vec::new();
+        chunk(&mut bytes, b"RIFF", &body);
+        bytes
+    }
+
+    fn check_thumbnail(
+        format: ImageFormat,
+        input: &[u8],
+        bounds: Size,
+        svg: &gpui::SvgRenderer,
+    ) -> Option<Arc<RenderImage>> {
+        let expected = Image::from_bytes(format, input.to_vec())
+            .to_image_data(svg.clone())
+            .ok()
+            .and_then(|image| downsample(image, bounds));
+        let actual = decode(format, input.to_vec(), Some(bounds), svg.clone());
+        assert_eq!(expected.is_some(), actual.is_some());
+        if let (Some(expected), Some(actual)) = (&expected, &actual) {
+            assert_eq!(expected.frame_count(), actual.frame_count());
+            for i in 0..expected.frame_count() {
+                assert_eq!(expected.size(i), actual.size(i));
+                assert_eq!(expected.delay(i), actual.delay(i));
+                assert_eq!(expected.as_bytes(i), actual.as_bytes(i));
+            }
+        }
+        actual
+    }
+
+    #[gpui::test]
+    fn animated_thumbnails_match_gpui_frame_for_frame(cx: &mut gpui::TestAppContext) {
+        let svg = cx.update(|cx| cx.svg_renderer());
+        for (format, bytes) in [(ImageFormat::Gif, gif()), (ImageFormat::Webp, webp())] {
+            for bounds in [(4, 4), (13, 9)] {
+                let thumb = check_thumbnail(format, &bytes, bounds, &svg).unwrap();
+                assert_eq!(thumb.frame_count(), 2);
+                assert_eq!(thumb.delay(0), Delay::from_numer_denom_ms(100, 1));
+                assert_eq!(thumb.delay(1), Delay::from_numer_denom_ms(250, 1));
+                if bounds == (13, 9) {
+                    let full = decode(format, bytes.clone(), None, svg.clone()).unwrap();
+                    for i in 0..2 {
+                        assert_eq!(thumb.as_bytes(i), full.as_bytes(i));
+                        assert_eq!(thumb.delay(i), full.delay(i));
+                    }
+                }
+            }
+            // A truncated second frame still leaves the first to display.
+            for bounds in [Some((4, 4)), None] {
+                let partial = decode(
+                    format,
+                    bytes[..bytes.len() - 8].to_vec(),
+                    bounds,
+                    svg.clone(),
+                );
+                assert_eq!(partial.unwrap().frame_count(), 1);
+            }
+            assert!(check_thumbnail(format, &bytes[..3], (4, 4), &svg).is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn still_webp_keeps_its_exif_orientation(cx: &mut gpui::TestAppContext) {
+        use image::ImageEncoder as _;
+
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut bytes);
+        // Little-endian TIFF with Orientation=6 (90° clockwise).
+        encoder
+            .set_exif_metadata(vec![
+                73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 18, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0,
+            ])
             .unwrap();
-        let thumb = downsample(image, (4, 4)).unwrap();
-        assert_eq!(thumb.frame_count(), 2);
-        assert_eq!(thumb.size(0), gpui::size(4.into(), 3.into()));
-        assert_eq!(thumb.delay(0), Delay::from_numer_denom_ms(100, 1));
-        assert_eq!(thumb.delay(1), Delay::from_numer_denom_ms(250, 1));
-        assert_eq!(&thumb.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
-        assert_eq!(&thumb.as_bytes(1).unwrap()[..4], &[20, 160, 0, 255]);
+        encoder
+            .encode(
+                &[10, 20, 30, 40, 50, 60],
+                2,
+                1,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        let svg = cx.update(|cx| cx.svg_renderer());
+        let thumb = check_thumbnail(ImageFormat::Webp, &bytes, (2, 2), &svg).unwrap();
+        assert_eq!(thumb.size(0), gpui::size(1.into(), 2.into()));
     }
 
     #[test]
