@@ -13,7 +13,7 @@ use gpui::{
     AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, InspectorElementId,
     IntoElement, LayoutId, SharedString, Window,
 };
-use markup::highlight::Tokens;
+use markup::highlight::{MAX_LEN, Tokens};
 
 use crate::SyntaxColors;
 use chasm_ui::inline_text::{Fade, InlineText, Segment, Trailing};
@@ -45,7 +45,7 @@ struct Entry {
 enum State {
     /// Being classified; these views drew it plain.
     Pending(Vec<EntityId>),
-    /// `None` if the language has no grammar or the code is too long.
+    /// `None` if the language has no grammar.
     Ready(Option<Tokens>),
 }
 
@@ -72,6 +72,11 @@ impl HighlightCache {
     /// `text`'s tokens in `lang`, starting their classification if no
     /// view asked for them before.
     fn lookup(lang: &SharedString, text: &SharedString, cx: &mut App) -> Lookup {
+        // A diff side can be a whole file. Don't pin it as a cache key
+        // when the classifier would always leave it plain.
+        if text.len() > MAX_LEN {
+            return Lookup::Ready(None);
+        }
         let key = (lang.clone(), text.clone());
         let cache = cx.default_global::<Self>();
         cache.clock += 1;
@@ -368,6 +373,28 @@ mod tests {
             invalid: c,
             italic_comments: false,
         }
+    }
+
+    #[gpui::test]
+    fn oversized_code_stays_plain_without_a_cache_entry_or_job(cx: &mut gpui::TestAppContext) {
+        let lang = SharedString::from("rust");
+        let text = SharedString::from("x".repeat(MAX_LEN - 1) + "é");
+        cx.update(|cx| {
+            assert!(matches!(
+                HighlightCache::lookup(&lang, &text, cx),
+                Lookup::Ready(None)
+            ));
+            let cache = cx.default_global::<HighlightCache>();
+            assert!(cache.entries.is_empty());
+            assert_eq!(cache.jobs, 0);
+
+            let at_limit = SharedString::from(" ".repeat(MAX_LEN));
+            assert!(matches!(
+                HighlightCache::lookup(&lang, &at_limit, cx),
+                Lookup::Pending
+            ));
+        });
+        cx.run_until_parked();
     }
 
     #[gpui::test]
