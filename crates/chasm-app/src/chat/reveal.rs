@@ -84,6 +84,10 @@ impl Default for Reveals {
 }
 
 struct Reveal {
+    /// Seen in the current projection.
+    observed: bool,
+    /// A later delta can extend a word already shown in full.
+    visible: usize,
     /// Bytes let out, with the fraction of the next.
     pos: f64,
     /// Bytes a second.
@@ -92,9 +96,8 @@ struct Reveal {
     len: usize,
     /// Whether the item has stopped streaming.
     ended: bool,
-    /// Where `pos` was at recent frames, for the fade: a byte is as old as
-    /// the first mark past it.
-    marks: VecDeque<(f64, Instant)>,
+    /// Start and appearance time of each still-fading span.
+    marks: VecDeque<(usize, Instant)>,
 }
 
 /// What of an item's text shows.
@@ -124,13 +127,30 @@ impl Reveals {
         if self.mode != Mode::Off {
             match self.items.get_mut(id) {
                 Some(r) => {
+                    r.observed = true;
                     r.len = text.len();
-                    if status != ItemStatus::Streaming && !r.ended {
-                        r.ended = true;
-                        // A reply cut off shows what it got at once.
-                        if status == ItemStatus::Interrupted {
-                            r.show_all(now);
+                    r.ended = status != ItemStatus::Streaming;
+                    if r.pos > r.len as f64 || r.visible > r.len {
+                        r.show_all();
+                    }
+                    let mut start = floor_char_boundary(text, r.visible);
+                    let at = r.pos as usize;
+                    if at > start {
+                        let end = word_end(text, at, !r.ended).max(start);
+                        if self.mode == Mode::Fade && end > start {
+                            // A skipped backlog settles at a word boundary.
+                            let skip = r.len.saturating_sub(MAX_BACKLOG);
+                            if skip > start {
+                                start = word_end(text, skip, !r.ended).clamp(start, end);
+                            }
+                            r.mark(text, start, end, now);
                         }
+                        r.visible = end;
+                    }
+                    if status == ItemStatus::Interrupted
+                        || (r.ended && !r.needs_frame(self.mode, now))
+                    {
+                        self.items.remove(id);
                     }
                 }
                 None if status == ItemStatus::Streaming => {
@@ -140,11 +160,13 @@ impl Reveals {
                     self.items.insert(
                         id.clone(),
                         Reveal {
+                            observed: true,
+                            visible: len,
                             pos: len as f64,
                             rate: 0.,
                             len,
                             ended: false,
-                            marks: VecDeque::from([(len as f64, now - FADE)]),
+                            marks: VecDeque::new(),
                         },
                     );
                 }
@@ -159,32 +181,34 @@ impl Reveals {
         let Some(r) = self.items.get(id) else {
             return Shown { text, status };
         };
-        let end = word_end(text, r.pos as usize, !r.ended);
+        let end = floor_char_boundary(text, r.visible);
         Shown {
             text: &text[..end],
-            // The caret stays until the text has faded in; a note on a
-            // reply cut off shows at once.
-            status: match status {
-                ItemStatus::Interrupted => status,
-                _ => ItemStatus::Streaming,
-            },
+            status: ItemStatus::Streaming,
         }
     }
 
+    pub fn end_projection(&mut self) {
+        self.items.retain(|_, r| std::mem::take(&mut r.observed));
+    }
+
+    pub fn needs_frame(&self, now: Instant) -> bool {
+        self.items.values().any(|r| r.needs_frame(self.mode, now))
+    }
+
     /// Advances the reveals to `now`, `dt` after the last frame. Says
-    /// whether text was let out, which changes the rows, and whether
-    /// another frame is wanted.
-    pub fn tick(&mut self, now: Instant, dt: Duration) -> Tick {
+    /// whether text or a final status was let out.
+    pub fn tick(&mut self, now: Instant, dt: Duration) -> bool {
         // A long frame, as when the window was hidden, lets out at most
         // the backlog.
         let dt = dt.as_secs_f64();
-        let mut tick = Tick::default();
-        self.items.retain(|_, r| {
+        let mut advanced = false;
+        for r in self.items.values_mut() {
             let len = r.len as f64;
             if r.len.saturating_sub(r.pos as usize) > MAX_BACKLOG {
-                r.len -= MAX_BACKLOG;
-                r.show_all(now);
-                r.len += MAX_BACKLOG;
+                r.pos = (r.len - MAX_BACKLOG) as f64;
+                r.marks.clear();
+                advanced = true;
             }
             let backlog = (len - r.pos).max(0.);
             let want = if backlog > 0. {
@@ -197,21 +221,15 @@ impl Reveals {
             if backlog > 0. {
                 let before = r.pos as usize;
                 r.pos = (r.pos + r.rate.max(MIN_RATE) * dt).min(len);
-                r.marks.push_back((r.pos, now));
-                tick.advanced |= r.pos as usize != before;
+                advanced |= r.pos as usize != before;
             }
-            // The first mark kept is older than the fade.
-            while r.marks.get(1).is_some_and(|(_, t)| now - *t >= FADE) {
+            while r.marks.front().is_some_and(|(_, t)| now - *t >= FADE) {
                 r.marks.pop_front();
             }
-            let fading = r.marks.back().is_some_and(|(_, t)| now - *t < FADE);
-            let keep = r.pos < len || fading || !r.ended;
-            tick.active |= keep;
-            // A reveal done goes, and its reply shows as it is.
-            tick.advanced |= !keep;
-            keep
-        });
-        tick
+            // Observation releases the final status after the last fade.
+            advanced |= r.ended && !r.needs_frame(self.mode, now);
+        }
+        advanced
     }
 
     /// How opaque the last characters of item `id`'s shown text are at
@@ -225,54 +243,52 @@ impl Reveals {
         // as nothing and takes no place in the alphas.
         let text = text.trim_end();
         let mut alphas = Vec::new();
-        // The word being walked back through: where it starts and its
-        // opacity, which all its characters take.
-        let mut word: Option<(usize, f32)> = None;
-        for (start, c) in text.char_indices().rev().take(MAX_FADING) {
-            if c.is_whitespace() {
-                alphas.push(word.map_or(1., |(_, a)| a));
-                continue;
+        let mut chars = text.char_indices().rev().take(MAX_FADING).peekable();
+        for &(from, at) in r.marks.iter().rev() {
+            let t = (now - at).as_secs_f64() / FADE.as_secs_f64();
+            if t >= 1. {
+                break;
             }
-            let alpha = match word {
-                Some((from, alpha)) if start >= from => alpha,
-                _ => {
-                    let from = text[..start].rfind(char::is_whitespace).map_or(0, |ws| {
-                        ws + text[ws..].chars().next().map_or(1, char::len_utf8)
-                    });
-                    // A word shows once the reveal passes its start; the
-                    // first mark is older than the fade, so what it passed
-                    // shows whole.
-                    let ix = r.marks.partition_point(|(pos, _)| *pos <= from as f64);
-                    let Some((_, at)) = r.marks.get(ix).filter(|_| ix > 0) else {
-                        break;
-                    };
-                    let t = (now - *at).as_secs_f64() / FADE.as_secs_f64();
-                    if t >= 1. {
-                        break;
-                    }
-                    let alpha = ease_out(t) as f32;
-                    word = Some((from, alpha));
-                    alpha
-                }
-            };
-            alphas.push(alpha);
+            let alpha = ease_out(t) as f32;
+            while chars.next_if(|(start, _)| *start >= from).is_some() {
+                alphas.push(alpha);
+            }
         }
         (!alphas.is_empty()).then(|| alphas.into())
     }
 }
 
 impl Reveal {
-    /// Shows all the text that has arrived, without a fade.
-    fn show_all(&mut self, now: Instant) {
-        self.pos = self.len as f64;
-        self.marks = VecDeque::from([(self.pos, now - FADE)]);
+    fn mark(&mut self, text: &str, start: usize, end: usize, now: Instant) {
+        let added = &text[start..end];
+        if added.trim().is_empty() {
+            return;
+        }
+        // Extending a word with Markdown delimiters can turn source bytes
+        // into invisible syntax (e.g. a link destination). Keep the already
+        // visible label opaque when source and display lengths diverge.
+        if start > 0
+            && !text[..start].ends_with(char::is_whitespace)
+            && !added.starts_with(char::is_whitespace)
+            && added.contains(|c: char| c.is_ascii_punctuation())
+        {
+            self.marks.clear();
+            return;
+        }
+        self.marks.push_back((start, now));
     }
-}
 
-#[derive(Default, Debug, PartialEq)]
-pub struct Tick {
-    pub advanced: bool,
-    pub active: bool,
+    fn needs_frame(&self, mode: Mode, now: Instant) -> bool {
+        self.pos < self.len as f64
+            || (mode == Mode::Fade && self.marks.back().is_some_and(|(_, t)| now - *t < FADE))
+    }
+
+    /// Shows all the text that has arrived, without a fade.
+    fn show_all(&mut self) {
+        self.visible = self.len;
+        self.pos = self.len as f64;
+        self.marks.clear();
+    }
 }
 
 fn ease_out(t: f64) -> f64 {
@@ -331,6 +347,7 @@ mod tests {
         for _ in 0..10 {
             now += frame;
             r.tick(now, frame);
+            r.observe(&id(), &text, ItemStatus::Streaming, now);
         }
         let shown = r.shown(&id(), &text, ItemStatus::Streaming).text.len();
         assert!(shown > 0 && shown < 300, "{shown}");
@@ -338,7 +355,9 @@ mod tests {
         r.observe(&id(), &text, ItemStatus::Complete, now);
         for _ in 0..200 {
             now += frame;
-            if !r.tick(now, frame).active {
+            r.tick(now, frame);
+            r.observe(&id(), &text, ItemStatus::Complete, now);
+            if !r.needs_frame(now) {
                 break;
             }
         }
@@ -348,6 +367,130 @@ mod tests {
             (300, ItemStatus::Complete)
         );
         assert!(r.items.is_empty());
+    }
+
+    #[test]
+    fn a_large_backlog_still_holds_an_unfinished_word() {
+        let mut r = Reveals::new(Mode::Fade);
+        let now = Instant::now();
+        let text = "a".repeat(2000);
+        r.observe(&id(), "", ItemStatus::Streaming, now);
+        r.observe(&id(), &text, ItemStatus::Streaming, now);
+        let frame = Duration::from_millis(16);
+        r.tick(now + frame, frame);
+        assert!(
+            r.observe(&id(), &text, ItemStatus::Streaming, now + frame)
+                .text
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn completing_a_link_does_not_fade_its_label_again() {
+        let mut r = Reveals::new(Mode::Fade);
+        let now = Instant::now();
+        let text = "[hi](https://example.com) ";
+        r.observe(&id(), "[hi]", ItemStatus::Streaming, now);
+        r.observe(&id(), text, ItemStatus::Streaming, now);
+        let frame = Duration::from_millis(16);
+        r.tick(now + frame, frame);
+        let shown = r.observe(&id(), text, ItemStatus::Streaming, now + frame);
+        let parsed = crate::chat::markdown::MarkdownCache::default().get(&id(), shown.text, true);
+        let part = &parsed.parts[0];
+        assert_eq!(
+            chasm_markup_view::part_texts(parsed.block(part), part.part),
+            ["hi"]
+        );
+        assert!(r.fade(&id(), shown.text, now + frame).is_none());
+    }
+
+    #[test]
+    fn a_resumed_word_waits_for_the_next_tick() {
+        for mode in [Mode::Fade, Mode::Pace] {
+            let mut r = Reveals::new(mode);
+            let now = Instant::now();
+            let text = "history continues ";
+            r.observe(&id(), "hi", ItemStatus::Streaming, now);
+            assert_eq!(
+                r.observe(&id(), text, ItemStatus::Streaming, now).text,
+                "hi"
+            );
+            let frame = Duration::from_millis(16);
+            r.tick(now + frame, frame);
+            let shown = r.observe(&id(), text, ItemStatus::Streaming, now + frame);
+            assert_eq!(shown.text, "history");
+            let fade = r.fade(&id(), shown.text, now + frame);
+            assert_eq!(
+                fade.as_deref().map(<[f32]>::len),
+                (mode == Mode::Fade).then_some(5)
+            );
+        }
+    }
+
+    #[test]
+    fn trailing_spaces_do_not_prolong_a_fade() {
+        let mut r = Reveals::new(Mode::Fade);
+        let now = Instant::now();
+        r.observe(&id(), "hi", ItemStatus::Streaming, now);
+        r.observe(&id(), "hi ", ItemStatus::Streaming, now);
+        let frame = Duration::from_millis(16);
+        r.tick(now + frame, frame);
+        r.observe(&id(), "hi ", ItemStatus::Streaming, now + frame);
+        assert!(!r.needs_frame(now + frame));
+    }
+
+    #[test]
+    fn stalled_streams_settle_resume_and_finish() {
+        use ItemStatus::{Complete, Interrupted, Streaming};
+        for mode in [Mode::Fade, Mode::Pace] {
+            let mut r = Reveals::new(mode);
+            let mut now = Instant::now();
+            let frame = Duration::from_millis(16);
+            r.observe(&id(), "", Streaming, now);
+            assert!(!r.needs_frame(now));
+            r.observe(&id(), "hi", Streaming, now);
+            assert!(r.needs_frame(now));
+            for _ in 0..2 {
+                now += frame;
+                r.tick(now, frame);
+                r.observe(&id(), "hi", Streaming, now);
+            }
+            assert_eq!(r.shown(&id(), "hi", Streaming).text, "hi");
+            assert_eq!(r.needs_frame(now), mode == Mode::Fade);
+            assert_eq!(r.fade(&id(), "hi", now).is_some(), mode == Mode::Fade);
+            now += FADE;
+            r.tick(now, FADE);
+            assert!(!r.needs_frame(now));
+            assert!(r.items.contains_key(&id()));
+            let pause = Duration::from_secs(10);
+            now += pause;
+            assert!(!r.tick(now, pause));
+            assert_eq!(r.observe(&id(), "history", Streaming, now).text, "hi");
+            assert!(r.needs_frame(now));
+            now += frame;
+            r.tick(now, frame);
+            assert_eq!(r.observe(&id(), "history", Streaming, now).text, "hi");
+            assert_eq!(r.observe(&id(), "history", Complete, now).status, Streaming);
+            for _ in 0..100 {
+                if !r.needs_frame(now) {
+                    break;
+                }
+                now += frame;
+                r.tick(now, frame);
+                r.observe(&id(), "history", Complete, now);
+            }
+            assert!(r.items.is_empty());
+            assert_eq!(r.shown(&id(), "history", Complete).status, Complete);
+            r.observe(&id(), "done", Streaming, now);
+            assert_eq!(r.observe(&id(), "done", Complete, now).status, Complete);
+            assert!(r.items.is_empty());
+            r.observe(&id(), "", Streaming, now);
+            r.observe(&id(), "unfinished", Streaming, now);
+            let shown = r.observe(&id(), "unfinished", Interrupted, now);
+            assert_eq!((shown.text, shown.status), ("unfinished", Interrupted));
+            assert!(!r.needs_frame(now));
+            assert!(r.items.is_empty());
+        }
     }
 
     #[test]
@@ -372,6 +515,7 @@ mod tests {
         for _ in 0..6 {
             now += frame;
             r.tick(now, frame);
+            r.observe(&id(), text, ItemStatus::Streaming, now);
         }
         let shown = r.shown(&id(), text, ItemStatus::Streaming).text;
         let alphas = r.fade(&id(), shown, now).unwrap();
@@ -380,19 +524,6 @@ mod tests {
             alphas[..last].windows(2).all(|w| w[0] == w[1]),
             "{alphas:?}"
         );
-    }
-
-    #[test]
-    fn a_reply_cut_off_shows_at_once() {
-        let mut r = Reveals::new(Mode::Fade);
-        r.observe(&id(), "", ItemStatus::Streaming, Instant::now());
-        let shown = r.observe(
-            &id(),
-            "hello there",
-            ItemStatus::Interrupted,
-            Instant::now(),
-        );
-        assert_eq!(shown.text, "hello there");
     }
 
     #[test]

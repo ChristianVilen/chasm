@@ -214,6 +214,8 @@ pub struct ChatView {
     reveals: reveal::Reveals,
     /// When this frame is drawn, for the reveals.
     frame_at: Instant,
+    #[cfg(test)]
+    reveal_clock: Option<Instant>,
     prompt_docs: markdown::PromptDocs,
     /// Edits drawn as diffs.
     diffs: diff::DiffCache,
@@ -523,6 +525,8 @@ impl ChatView {
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
             reveals: reveal::Reveals::default(),
             frame_at: Instant::now(),
+            #[cfg(test)]
+            reveal_clock: None,
             markup_prompt: Rc::new(style::prompt_markup(zoom)),
             markup_thought: Rc::new(style::thought_markup(true, zoom)),
             markup_thought_plain: Rc::new(style::thought_markup(false, zoom)),
@@ -1245,7 +1249,7 @@ impl ChatView {
             &self.outputs,
         );
         let now = self.frame_at;
-        markdown.hold();
+        markdown.begin_projection();
         // Replies read whole that have changed since, as one streaming does
         // when it completes.
         let mut stale = Vec::new();
@@ -1305,6 +1309,8 @@ impl ChatView {
             }
             vers
         });
+        markdown.end_projection();
+        reveals.end_projection();
         for (id, whole) in stale {
             self.load_output(id, whole, cx);
         }
@@ -1508,15 +1514,17 @@ impl Render for ChatView {
         self.mark_seen(window, cx);
         self.sync_answering(cx);
         let now = Instant::now();
-        let tick = self.reveals.tick(now, now - self.frame_at);
+        #[cfg(test)]
+        let now = self.reveal_clock.unwrap_or(now);
+        self.dirty |= self.reveals.tick(now, now - self.frame_at);
         self.frame_at = now;
-        self.dirty |= tick.advanced;
-        if tick.active {
-            window.request_animation_frame();
-        }
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
+        }
+        // Sync can wake a stalled reply or remove the last animation.
+        if self.reveals.needs_frame(now) {
+            window.request_animation_frame();
         }
         let zoom = chasm_ui::theme::zoom(cx);
         let mono = style::code_mono();
@@ -2274,6 +2282,85 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn prepending_to_a_long_transcript_parses_only_the_new_reply(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let rows = (2..=451)
+            .map(|n| reply(n, "Text.", ItemStatus::Complete))
+            .collect();
+        serve_timeline(cx, 1, rows);
+        assert_eq!(chats[0].read_with(cx, |chat, _| chat.markdown.parses), 450);
+        timeline_delta(cx, 1, upsert(reply(1, "Text.", ItemStatus::Complete)));
+        find::tests::frames(cx);
+        assert_eq!(chats[0].read_with(cx, |chat, _| chat.markdown.parses), 451);
+    }
+
+    #[gpui::test]
+    fn a_stalled_chat_wakes_on_append_and_stops_on_removal(cx: &mut TestAppContext) {
+        use chasm_protocol::{ItemRev, Key, Op};
+        use std::time::Duration;
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = &chats[0];
+        let frame =
+            |cx: &mut VisualTestContext| cx.update(|window, cx| window.simulate_next_frame(cx));
+        for (i, mode) in [reveal::Mode::Fade, reveal::Mode::Pace]
+            .into_iter()
+            .enumerate()
+        {
+            let row = reply(i as u64 + 1, "one ", ItemStatus::Streaming);
+            let id = row.item.id.clone();
+            let seq = i as u64 * 3;
+            chat.update(cx, |c, _| {
+                c.reveals = reveal::Reveals::new(mode);
+                c.reveal_clock = Some(c.frame_at);
+            });
+            if i == 0 {
+                serve_timeline(cx, 1, vec![row]);
+            } else {
+                timeline_delta(cx, seq, upsert(row));
+            }
+            find::tests::frames(cx);
+            assert_eq!(frame(cx), 0);
+            chat.update(cx, |c, _| {
+                c.reveal_clock = Some(c.frame_at + Duration::from_secs(10))
+            });
+            let more = "two ".repeat(50);
+            let text = format!("one {more}");
+            timeline_delta(
+                cx,
+                seq + 1,
+                Op::Append {
+                    id: id.clone(),
+                    rev: ItemRev { epoch: 1, n: 2 },
+                    base_len: 4,
+                    text: more,
+                },
+            );
+            let shown = |cx: &mut VisualTestContext| {
+                chat.read_with(cx, |c, _| {
+                    c.reveals
+                        .shown(&id, &text, ItemStatus::Streaming)
+                        .text
+                        .len()
+                })
+            };
+            assert_eq!(shown(cx), 4);
+            chat.update(cx, |c, _| {
+                c.reveal_clock = Some(c.frame_at + Duration::from_millis(32))
+            });
+            assert!(frame(cx) > 0);
+            cx.run_until_parked();
+            assert!((5..text.len()).contains(&shown(cx)));
+            timeline_delta(cx, seq + 2, Op::Remove(Key::Item { id: id.clone() }));
+            frame(cx);
+            cx.run_until_parked();
+            assert_eq!(shown(cx), text.len());
+            assert_eq!(frame(cx), 0);
+        }
+    }
+
+    #[gpui::test]
     fn code_is_highlighted_once_off_the_frame(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
@@ -2483,6 +2570,17 @@ pub(crate) mod tests {
         row.text_total = Some(20);
         row.rev.n = 2;
         row.item.status = chasm_model::ItemStatus::Complete;
+        timeline_delta(cx, 1, upsert(row));
+        find::tests::frames(cx);
+        let now = output::whole_text(20);
+        assert!(chat.read_with(cx, |chat, _| chat.outputs.loading(&id, &now)));
+    }
+
+    fn upsert(row: chasm_protocol::TimelineRow) -> chasm_protocol::Op {
+        chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(row)))
+    }
+
+    fn timeline_delta(cx: &mut VisualTestContext, seq: u64, op: chasm_protocol::Op) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| {
             hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
@@ -2491,17 +2589,12 @@ pub(crate) mod tests {
             handle,
             msg: chasm_protocol::ServerMsg::Delta {
                 sub: chasm_protocol::SubId(201),
-                seq: 1,
-                ops: vec![chasm_protocol::Op::Upsert(Box::new(
-                    chasm_protocol::Row::Item(row),
-                ))],
+                seq,
+                ops: vec![op],
             },
         };
         hub.update(cx, |hub, cx| hub.apply_events(vec![delta], cx));
         cx.run_until_parked();
-        find::tests::frames(cx);
-        let now = output::whole_text(20);
-        assert!(chat.read_with(cx, |chat, _| chat.outputs.loading(&id, &now)));
     }
 
     /// A bash card's copy buttons: the command as run, and the whole

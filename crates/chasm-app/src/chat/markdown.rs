@@ -26,11 +26,27 @@ const CAPACITY: usize = 400;
 pub struct MarkdownCache {
     items: HashMap<ItemId, Entry>,
     clock: u64,
-    /// Counts [`MarkdownCache::hold`] calls; entries got since the last one
-    /// are shown, and stay however many there are.
-    shown: u64,
+    pins: Pins,
     /// Chunks parsed, for tests.
-    parses: usize,
+    #[cfg(test)]
+    pub(super) parses: usize,
+}
+
+/// Only lookups during projection pin entries for the transcript.
+#[derive(Default)]
+struct Pins {
+    generation: u64,
+    projecting: bool,
+    count: usize,
+}
+
+impl Pins {
+    fn mark(&mut self, shown: &mut Option<u64>) {
+        if self.projecting && *shown != Some(self.generation) {
+            *shown = Some(self.generation);
+            self.count += 1;
+        }
+    }
 }
 
 struct Entry {
@@ -39,7 +55,7 @@ struct Entry {
     /// The item's revision the text was, to skip even hashing it.
     rev: Option<ItemRev>,
     streaming: bool,
-    shown: u64,
+    shown: Option<u64>,
     /// Blocks for incremental parsing while the item streams.
     chunks: Vec<Chunk>,
     parsed: Parsed,
@@ -144,10 +160,16 @@ impl Parsed {
 }
 
 impl MarkdownCache {
-    /// Starts a projection of the transcript: the items got until the next
-    /// one are shown, and aren't dropped.
-    pub fn hold(&mut self) {
-        self.shown += 1;
+    /// Defer eviction until even the last reply has renewed its pin.
+    pub fn begin_projection(&mut self) {
+        self.pins.generation += 1;
+        self.pins.count = 0;
+        self.pins.projecting = true;
+    }
+
+    pub fn end_projection(&mut self) {
+        self.pins.projecting = false;
+        self.evict();
     }
 
     /// Item `id` as last got.
@@ -167,7 +189,7 @@ impl MarkdownCache {
         {
             self.clock += 1;
             entry.used = self.clock;
-            entry.shown = self.shown;
+            self.pins.mark(&mut entry.shown);
             return entry.parsed.clone();
         }
         let parsed = self.get(id, text, streaming);
@@ -187,10 +209,12 @@ impl MarkdownCache {
             && entry.streaming == streaming
         {
             entry.used = self.clock;
-            entry.shown = self.shown;
+            self.pins.mark(&mut entry.shown);
             return entry.parsed.clone();
         }
         let old = self.items.remove(id);
+        let mut shown = old.as_ref().and_then(|e| e.shown);
+        self.pins.mark(&mut shown);
         let ranges = chunks(text);
         let settled_len = if streaming {
             ranges.len().saturating_sub(1)
@@ -215,7 +239,10 @@ impl MarkdownCache {
                 Some(chunk) if chunk.hash == h => chunk.blocks,
                 _ => {
                     same_settled &= i >= settled_len;
-                    self.parses += 1;
+                    #[cfg(test)]
+                    {
+                        self.parses += 1;
+                    }
                     markup::github::parse(source).blocks
                 }
             };
@@ -251,13 +278,13 @@ impl MarkdownCache {
                 source_hash,
                 rev: None,
                 streaming,
-                shown: self.shown,
+                shown,
                 chunks,
                 parsed: parsed.clone(),
                 used: self.clock,
             },
         );
-        if self.items.len() > CAPACITY {
+        if !self.pins.projecting {
             self.evict();
         }
         parsed
@@ -266,17 +293,20 @@ impl MarkdownCache {
     /// Drops the least recently used items the transcript doesn't show,
     /// down to three quarters of [`CAPACITY`] if it can.
     fn evict(&mut self) {
-        let mut used: Vec<u64> = (self.items.values())
-            .filter(|e| e.shown != self.shown)
-            .map(|e| e.used)
-            .collect();
-        let excess = (self.items.len() - CAPACITY * 3 / 4).min(used.len());
-        if excess == 0 {
+        // Leave room for incidental reads (e.g. find) even when the
+        // projection alone fills the cache. Evict in batches.
+        let target = (CAPACITY * 3 / 4).max(self.pins.count);
+        if self.items.len() <= target + CAPACITY / 4 {
             return;
         }
+        let shown = Some(self.pins.generation);
+        let mut used: Vec<u64> = (self.items.values())
+            .filter(|e| e.shown != shown)
+            .map(|e| e.used)
+            .collect();
+        let excess = self.items.len() - target;
         used.sort_unstable();
         let cutoff = used[excess - 1];
-        let shown = self.shown;
         self.items
             .retain(|_, e| e.shown == shown || e.used > cutoff);
     }
@@ -625,23 +655,34 @@ mod tests {
         let ids: Vec<ItemId> = (0..CAPACITY + 50)
             .map(|n| ItemId::user(&format!("i{n}")))
             .collect();
-        cache.hold();
+        cache.begin_projection();
         for id in &ids {
             cache.get(id, "Text.", false);
         }
+        cache.end_projection();
         assert_eq!(cache.items.len(), CAPACITY + 50);
         // Shown again, nothing parses again.
-        cache.hold();
+        cache.begin_projection();
         for id in &ids {
             cache.get(id, "Text.", false);
         }
+        cache.end_projection();
         assert_eq!(cache.parses, CAPACITY + 50);
+        for n in 0..CAPACITY {
+            cache.get(&ItemId::user(&format!("extra{n}")), "Extra.", false);
+        }
+        assert!(cache.items.len() <= ids.len() + CAPACITY / 4);
+        assert!(ids.iter().all(|id| cache.items.contains_key(id)));
 
         // Once the transcript shows fewer, the rest go.
-        cache.hold();
+        cache.begin_projection();
         cache.get(&ids[0], "Text.", false);
-        cache.get(&ItemId::user("new"), "Text.", false);
+        cache.end_projection();
         assert_eq!(cache.items.len(), CAPACITY * 3 / 4);
+        for n in 0..CAPACITY {
+            cache.get(&ItemId::user(&format!("other{n}")), "Other.", false);
+        }
+        assert!(cache.items.len() <= CAPACITY);
         assert!(cache.items.contains_key(&ids[0]));
     }
 
