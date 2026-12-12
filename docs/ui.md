@@ -59,6 +59,15 @@ Say that a routine action went as asked (removed, merged, rebased, copied) with 
 
 `just demo-app` runs chasm-app against a demo fixture. A window launched from a background shell opens behind other windows, and GPUI doesn't draw a covered window, so captures show its first frame ("Connecting to chasmd…") however far it got. Check the app's stderr instead: it prints `chasm-app: welcomed by chasmd on channel <channel>` and then `chasm-app: ready on channel <channel>`.
 
-To look at the window or type into it, start it with `scripts/demo-app --control --state DIR` (debug builds only). The window then stays off the user's screen, and `keys`, `move`, `click`, `drag`, `paste`, `drop`, `shot` and `front` drive and capture it; see `scripts/demo-app --help`. `scripts/demo-app up --scenario showcase --state DIR` (DIR outside `$HOME`) starts a realistic, seeded demo with a frozen clock, and `scripts/demo-app shoot` takes its scenes to PNGs, failing if any of the user's own strings show up in them.
+To drive the window offscreen, start it with `scripts/demo-app --control --state DIR` (debug builds only). See `scripts/demo-app --help` for input and capture commands. `scripts/demo-app up --control --scenario showcase --state DIR` (DIR outside `$HOME`) starts a realistic, seeded demo with a frozen clock, and `scripts/demo-app shoot` takes its scenes to PNGs, failing if any of the user's own strings show up in them.
+
+In a hidden debug window, `wait-id` waits up to three seconds for a named control to paint. `click-id` waits the same way, moves the pointer to the center and clicks only if the bounds stay the same after hover. Both commands reject duplicate IDs, clipped controls and covered centers immediately.
+
+```sh
+scripts/demo-app click-id --state "$state" history
+scripts/demo-app wait-id --state "$state" history-close
+```
+
+Only controls marked with `dev_control::target` participate. See `scripts/demo-app --help` for the IDs. For example, `search-query` appears when the search field has focus, so a script can wait for it before typing.
 
 The safety rules for demos are in `AGENTS.md`.

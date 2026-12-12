@@ -191,8 +191,9 @@ permission:
                the left one twice as a double click, or three times as
                a triple click. With cmd, ⌘ is held.
   wait-id      Wait up to three seconds for one painted target in a hidden
-               window: history, history-close, search-query (focused), or
-               session-title-<session id>. Clipped or covered targets fail.
+               debug window: history, history-close, search-query (focused),
+               or session-title-<session id>. Duplicate IDs, clipped targets
+               and covered centers fail immediately.
   click-id     Wait as above, then click the center if the target stays
                in place after the pointer moves there.
   opened       Print the URLs the app was asked to open in the user's own

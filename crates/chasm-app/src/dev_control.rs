@@ -637,17 +637,34 @@ async fn wait_for_target(
     if !targets_enabled() {
         bail!("named targets require a debug build with dev control");
     }
-    let start = Instant::now();
-    while start.elapsed() < FRAME_TIMEOUT {
-        if let Some(bounds) = window.update(cx, |_, window, cx| {
+    poll_target(id, cx.background_executor().clone(), || {
+        window.update(cx, |_, window, cx| {
             if ordered_in(window)? {
                 bail!("named targets require a hidden window");
             }
             painted(id, window, cx)
-        })?? {
+        })?
+    })
+    .await
+}
+
+async fn poll_target(
+    id: &str,
+    executor: gpui::BackgroundExecutor,
+    mut lookup: impl FnMut() -> Result<Option<Bounds<Pixels>>>,
+) -> Result<Bounds<Pixels>> {
+    let deadline = executor.now() + FRAME_TIMEOUT;
+    while executor.now() < deadline {
+        let target = lookup()?;
+        // A synchronous draw can finish after the deadline.
+        let remaining = deadline.saturating_duration_since(executor.now());
+        if remaining.is_zero() {
+            break;
+        }
+        if let Some(bounds) = target {
             return Ok(bounds);
         }
-        cx.background_executor().timer(TICK).await;
+        executor.timer(TICK.min(remaining)).await;
     }
     bail!("timed out waiting for target {id:?} to be painted")
 }
@@ -978,6 +995,61 @@ mod tests {
                 .when(scene == Scene::Covered, |d| {
                     d.child(div().absolute().inset_0().occlude())
                 })
+        }
+    }
+
+    #[gpui::test]
+    async fn rejects_a_target_painted_after_the_deadline(cx: &mut TestAppContext) {
+        let executor = cx.executor();
+        let result = poll_target("button", executor.clone(), || {
+            executor.advance_clock(FRAME_TIMEOUT + TICK);
+            Ok(Some(Bounds::new(Point::default(), size(px(100.), px(40.)))))
+        })
+        .await;
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+    }
+
+    #[gpui::test]
+    async fn waits_only_for_missing_targets_and_stops_at_the_deadline(cx: &mut TestAppContext) {
+        use futures_lite::future::poll_once;
+
+        let (controls, cx) = cx.add_window_view(|_, _| Controls {
+            scene: Scene::Missing,
+            presses: 0,
+        });
+        let executor = cx.executor();
+        let mut app = cx.to_async();
+        let window = cx.window_handle();
+        let mut lookup =
+            || window.update(&mut app, |_, window, cx| painted("button", window, cx))?;
+        {
+            let mut wait = std::pin::pin!(poll_target("button", executor.clone(), &mut lookup));
+            assert!(poll_once(&mut wait).await.is_none());
+            controls.update(cx, |view, _| view.scene = Scene::Ready);
+            executor.advance_clock(TICK);
+            assert!(poll_once(&mut wait).await.unwrap().is_ok());
+        }
+        for (scene, reason) in [
+            (Scene::Duplicate, "ambiguous"),
+            (Scene::Clipped, "clipped"),
+            (Scene::Covered, "covered"),
+            (Scene::Missing, "timed out"),
+        ] {
+            controls.update(cx, |view, _| view.scene = scene);
+            let mut wait = std::pin::pin!(poll_target("button", executor.clone(), &mut lookup));
+            if scene == Scene::Missing {
+                assert!(poll_once(&mut wait).await.is_none());
+                let remaining = Duration::from_millis(1);
+                executor.advance_clock(FRAME_TIMEOUT - remaining);
+                assert!(poll_once(&mut wait).await.is_none());
+                executor.advance_clock(remaining);
+                controls.update(cx, |view, _| view.scene = Scene::Ready);
+            }
+            let error = poll_once(&mut wait).await.unwrap().unwrap_err().to_string();
+            assert!(
+                error.contains(reason) && error.contains("button"),
+                "{error}"
+            );
         }
     }
 
