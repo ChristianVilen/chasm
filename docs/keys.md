@@ -93,7 +93,8 @@ session's prompts with the latest selected. Press ↵ to rewind, or ⇥ to
 toggle **Also restore files** before confirming. ⇧↵ rewinds and restores
 files in one step unless another session shares the worktree and the box
 is unchecked. In that case ⇧↵ checks the box and shows a warning. Press ↵
-to confirm.
+to confirm. Agents started by the session keep running and retain their
+worktrees and branches.
 
 Double Esc works anywhere in the chat unless the first Esc stops a running
 turn or closes a menu. You can't rebind double Esc. The `edit-last-prompt`

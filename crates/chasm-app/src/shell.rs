@@ -2410,14 +2410,9 @@ impl Shell {
                 selected,
             } => {
                 let view = cx.new(|cx| Rewind::new(session, prompts, selected, window, cx));
-                let sub = cx.subscribe_in(&view, window, |this, _, e: &RewindEvent, _, cx| {
+                let sub = cx.subscribe_in(&view, window, |this, _, _: &RewindEvent, _, cx| {
                     this.sheet = None;
                     this.focus_selected = true;
-                    if let RewindEvent::Rewound { kept_branches } = e
-                        && let Some(text) = crate::rewind::kept_toast(kept_branches)
-                    {
-                        this.toast(text, None, cx);
-                    }
                     cx.notify();
                 });
                 (view.into(), sub)

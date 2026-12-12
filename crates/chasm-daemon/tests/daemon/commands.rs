@@ -2432,12 +2432,8 @@ fn a_steer_that_starts_a_turn_can_be_rewound_to() {
     );
 }
 
-/// The agents a rewound part started go with it: the preview lists them,
-/// but not one started before the prompt, and the rewind archives them and
-/// removes the worktrees started for them, keeping a branch with commits
-/// its base lacks.
 #[test]
-fn a_rewind_removes_the_agents_the_rewound_part_started() {
+fn a_rewind_leaves_child_agents_and_their_worktrees_alone() {
     let home = tempfile::tempdir().unwrap();
     let repo = home.path().join("web");
     fs::create_dir(&repo).unwrap();
@@ -2445,7 +2441,11 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
     let file = repo.join("notes.txt");
-    let live = Live::new(&[&rewind_turns(SID, &["first", "second"], 1, &file, "")]);
+    let worker = steer_script(false).replace(SID, "770acd85-9b18-43c6-8203-8aed01cd5f99");
+    let live = Live::new(&[
+        &rewind_turns(SID, &["first", "second"], 1, &file, ""),
+        &worker,
+    ]);
     let mut app = App::new(&live);
     let path = repo.to_str().unwrap().to_owned();
     let ActResult::Done {
@@ -2499,7 +2499,18 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
     git(&kid, &["commit", "-q", "--allow-empty", "-m", "kid's work"]);
     let beside = new(&mut app, Some(session), &path);
     let kid_agent = new(&mut app, Some(session), kid.to_str().unwrap());
-    let clean_agent = new(&mut app, Some(session), clean.to_str().unwrap());
+    let clean_agent = new(&mut app, Some(kid_agent), clean.to_str().unwrap());
+    assert_eq!(
+        app.act(send(kid_agent, "first", SendMode::Queue)),
+        done(None)
+    );
+    let working = || {
+        matches!(
+            live.live_state(&kid_agent.to_string()).turn,
+            TurnState::Running { .. }
+        )
+    };
+    wait_until("the child to start working", working);
 
     let second = live
         .timeline(&id)
@@ -2507,36 +2518,6 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
         .find(|(_, i)| matches!(&i.body, ItemBody::UserMessage { text, .. } if text == "second"))
         .map(|(_, i)| i.id)
         .unwrap();
-    let Ok(FetchBody::RewindPreview { preview }) = app.fetch(FetchReq::RewindPreview {
-        session,
-        to: second.clone(),
-    }) else {
-        panic!("no preview");
-    };
-    let listed: Vec<(SessionId, &str, bool, Option<&str>)> = (preview.agents.iter())
-        .map(|a| {
-            (
-                a.session,
-                a.name.as_str(),
-                a.worktree.is_some(),
-                a.keeps_branch.as_deref(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        listed[1..],
-        [
-            (kid_agent, "kid", true, Some("kid")),
-            (clean_agent, "clean", true, None),
-        ],
-        "{preview:?}"
-    );
-    assert_eq!(
-        (listed[0].0, listed[0].2, listed[0].3),
-        (beside, false, None),
-        "{preview:?}"
-    );
-
     assert_eq!(
         app.act(Action::Rewind {
             session,
@@ -2545,23 +2526,27 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
         }),
         done(None)
     );
-    wait_until("the worktrees to go", || !kid.exists() && !clean.exists());
-    let branch = |name: &str| {
-        std::process::Command::new("git")
-            .current_dir(&repo)
-            .args([
+    assert_eq!(draft_text(&live, &id), "second");
+    assert!(working());
+    assert_eq!(
+        app.act(send(kid_agent, "steer", SendMode::Steer)),
+        done(None)
+    );
+    wait_until("the child to finish its turn", || {
+        let state = live.live_state(&kid_agent.to_string());
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 1)
+    });
+    for (dir, branch) in [(&kid, "kid"), (&clean, "clean")] {
+        git(
+            dir,
+            &[
                 "show-ref",
                 "--verify",
                 "--quiet",
-                &format!("refs/heads/{name}"),
-            ])
-            .status()
-            .unwrap()
-            .success()
-    };
-    wait_until("the clean branch to be deleted", || !branch("clean"));
-    assert!(branch("kid"), "a branch with commits stays");
-    // Archived, or discarded as never prompted; the one from before stays.
+                &format!("refs/heads/{branch}"),
+            ],
+        );
+    }
     let gone = |s: SessionId| {
         live.env
             .db()
@@ -2574,10 +2559,9 @@ fn a_rewind_removes_the_agents_the_rewound_part_started() {
             )
             .unwrap()
     };
-    for agent in [beside, kid_agent, clean_agent] {
-        assert!(gone(agent), "{agent}");
+    for agent in [early, beside, kid_agent, clean_agent] {
+        assert!(!gone(agent), "{agent}");
     }
-    assert!(!gone(early));
 }
 
 /// A session rewound to its second prompt shows the conversation before

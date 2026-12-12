@@ -395,29 +395,6 @@ pub struct RewindPreview {
     /// Background tasks of the session's run, which stopping it ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<String>,
-    /// The agents the rewound part started (`chasm agent new` from it), and
-    /// those they started, which the rewind stops, archives and removes.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub agents: Vec<RewoundAgent>,
-}
-
-/// An agent a rewind stops and removes.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RewoundAgent {
-    pub session: SessionId,
-    /// Its worktree's name, else its title.
-    pub name: String,
-    /// It runs a turn or waits on the user.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub working: bool,
-    /// Its own worktree, which the rewind removes, keeping a snapshot; none
-    /// for one working in a worktree it shares.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<WorktreeRef>,
-    /// Its worktree's branch, which has commits its base lacks, so the
-    /// removal keeps it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub keeps_branch: Option<String>,
 }
 
 /// Whether a rewind can restore the files, and what it would change.

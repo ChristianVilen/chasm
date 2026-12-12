@@ -514,23 +514,6 @@ pub fn base(tools: &Tools, project: &Project, worktree: &Worktree) -> Option<Str
     target(tools, project, worktree, None)
 }
 
-/// How many commits `worktree`'s HEAD has that its [`base`] lacks; `None`
-/// where that isn't known.
-pub fn beyond_base(tools: &Tools, project: &Project, worktree: &Worktree) -> Option<u64> {
-    let base = base(tools, project, worktree)?;
-    let range = format!("{base}..HEAD");
-    git::maybe(
-        tools,
-        &worktree.path,
-        ["rev-list", "--count", range.as_str()],
-    )
-    .ok()
-    .flatten()?
-    .trim()
-    .parse()
-    .ok()
-}
-
 /// The branch a merge of `worktree` into `into` targets, [`base`] without
 /// one.
 pub fn target(

@@ -659,23 +659,7 @@ pub(super) fn rewind(
             Err(e) => return Ok(internal(e)),
         }
     }
-    // The agents the rewound part started go with it: archived now, which
-    // stops them, and their worktrees removed once it commits.
-    for agent in &prepared.children {
-        let child = Env {
-            resuming: false,
-            ..env
-        };
-        match archive(child, fx, agent.session, true)? {
-            ActResult::Done { .. } => fx.dispositions.push(agent.session),
-            ActResult::Rejected { reason } => eprintln!(
-                "chasmd: rewind {action_id}: cannot archive agent {}: {reason:?}",
-                agent.session
-            ),
-        }
-    }
     fx.rewound = Some((action_id, prepared.files.is_some()));
-    fx.rewound_children = prepared.children;
     Ok(done())
 }
 

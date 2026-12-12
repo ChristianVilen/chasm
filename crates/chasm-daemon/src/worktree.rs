@@ -459,55 +459,6 @@ pub(crate) fn remove_on_merge(
     rx
 }
 
-/// Runs `action`, a [`Action::RemoveWorktree`] chasmd decided on itself:
-/// its result comes on the receiver.
-pub(crate) fn remove_internal(
-    shared: &Arc<Shared>,
-    action_id: ActionId,
-    action: &Action,
-) -> mpsc::Receiver<ActResult> {
-    let (tx, rx) = mpsc::channel();
-    act_now(shared, &Reply::Internal(tx), action_id, action, None);
-    rx
-}
-
-/// `worktree` as `InspectWorktree` answers.
-pub(crate) fn inspect(
-    shared: &Shared,
-    worktree: &chasm_protocol::WorktreeRef,
-) -> Result<WorktreeInspection, String> {
-    match fetch(
-        shared,
-        &FetchReq::InspectWorktree {
-            worktree: worktree.clone(),
-        },
-    ) {
-        Ok(FetchBody::InspectWorktree { inspection }) => Ok(*inspection),
-        Ok(_) => Err("not an inspection".into()),
-        Err(FetchError::Internal { message }) => Err(message),
-        Err(other) => Err(format!("{other:?}")),
-    }
-}
-
-/// `worktree`'s branch, if removing it should keep it: it has commits its
-/// base lacks, or that isn't known.
-pub(crate) fn kept_branch(
-    shared: &Shared,
-    worktree: &chasm_protocol::WorktreeRef,
-) -> Option<String> {
-    let path = Path::new(&worktree.path);
-    let catalog = catalog_of(shared, &worktree.project, None).ok()??;
-    let found = catalog.worktrees.iter().find(|w| w.path == path)?;
-    let branch = found.branch_name()?.to_owned();
-    let tools = crate::profile::of_project(shared, &worktree.project)
-        .and_then(|profile| tools_for(shared, &profile))
-        .ok()?;
-    match chasm_worktree::land::beyond_base(&tools, &catalog.project, found) {
-        Some(0) => None,
-        _ => Some(branch),
-    }
-}
-
 /// Runs `action`; a removal with `on_merge` is chasmd's own removal on merge
 /// of that merge-removal intent.
 fn act_now(
