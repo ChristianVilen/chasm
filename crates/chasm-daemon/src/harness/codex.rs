@@ -756,25 +756,68 @@ struct Names {
     provider: String,
     next_check: Option<Instant>,
     stamp: Option<Metadata>,
-    /// Byte after the last complete line, possibly before the stamped EOF.
-    read: u64,
-    /// Validate the row that supplied the name, or a complete row while
-    /// unnamed, to catch truncation and regrowth between checks.
-    checked_row: Option<(u64, Vec<u8>)>,
     title: Option<String>,
     #[cfg(test)]
     checks: usize,
     #[cfg(test)]
     opens: usize,
+    #[cfg(test)]
+    bytes_read: usize,
 }
 
+const INDEX_BLOCK: usize = 64 * 1024;
+
 impl Names {
-    fn row_unchanged(&self, file: &File) -> bool {
-        let Some((offset, row)) = &self.checked_row else {
-            return true;
-        };
-        let mut current = vec![0; row.len()];
-        file.read_exact_at(&mut current, *offset).is_ok() && current == *row
+    // Growth can hide a rewrite anywhere before the old EOF. Search from
+    // the end so a recent name still costs just one block.
+    fn latest_name(&mut self, file: &File, mut end: u64) -> std::io::Result<Option<String>> {
+        let mut block = vec![0; end.min(INDEX_BLOCK as u64) as usize];
+        let mut suffix = Vec::new();
+        let mut terminated = false;
+        while end > 0 {
+            let len = end.min(INDEX_BLOCK as u64) as usize;
+            end -= len as u64;
+            file.read_exact_at(&mut block[..len], end)?;
+            #[cfg(test)]
+            {
+                self.bytes_read += len;
+            }
+            let mut rows = block[..len].rsplit(|&b| b == b'\n').peekable();
+            while let Some(row) = rows.next() {
+                let continued = end > 0 && rows.peek().is_none();
+                if !terminated {
+                    // Ignore the trailing fragment until its newline arrives.
+                    terminated = !continued;
+                    continue;
+                }
+                if continued {
+                    // Store fragments backwards so even very long lines
+                    // can be assembled without repeatedly moving the suffix.
+                    suffix.extend(row.iter().rev().copied());
+                    continue;
+                }
+                let row = if suffix.is_empty() {
+                    row
+                } else {
+                    suffix.extend(row.iter().rev().copied());
+                    suffix.reverse();
+                    &suffix
+                };
+                let text = String::from_utf8_lossy(row);
+                if text.contains(&self.provider)
+                    && let Ok(value) = serde_json::from_str::<Value>(&text)
+                    && value["id"] == self.provider
+                {
+                    return Ok(value["thread_name"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned));
+                }
+                suffix.clear();
+            }
+        }
+        Ok(None)
     }
 
     fn read_index(&mut self) -> Option<String> {
@@ -786,10 +829,10 @@ impl Names {
             self.stamp = None;
             return None;
         };
-        let identity = |m: &Metadata| (m.dev(), m.ino());
         let stamp = |m: &Metadata| {
             (
-                identity(m),
+                m.dev(),
+                m.ino(),
                 m.len(),
                 m.mtime(),
                 m.mtime_nsec(),
@@ -805,49 +848,19 @@ impl Names {
             return None;
         }
 
-        // Rotation can race the path lookup. Only resume a growing file
-        // using the identity and length of the descriptor we actually read.
+        // Rotation can race the path lookup. Cache the descriptor's stamp.
         #[cfg(test)]
         {
             self.opens += 1;
         }
         let file = File::open(&self.index).ok()?;
         let opened = file.metadata().ok()?;
-        let from = match &self.stamp {
-            Some(old)
-                if identity(old) == identity(&opened)
-                    && old.len() < opened.len()
-                    && self.row_unchanged(&file) =>
-            {
-                self.read
-            }
-            _ => 0,
-        };
-        let (read, bytes) = super::complete_lines(file, from, opened.len())?;
-        if from == 0 {
-            self.checked_row = None;
+        let name = self.latest_name(&file, opened.len()).ok()?;
+        if stamp(&opened) != stamp(&file.metadata().ok()?) {
+            return None;
         }
-        self.read = read;
         self.stamp = Some(opened);
-        let mut offset = read;
-        for row in bytes.split_inclusive(|&byte| byte == b'\n').rev() {
-            offset -= row.len() as u64;
-            self.checked_row
-                .get_or_insert_with(|| (offset, row.to_vec()));
-            let text = String::from_utf8_lossy(row);
-            if text.contains(&self.provider)
-                && let Ok(value) = serde_json::from_str::<Value>(&text)
-                && value["id"] == self.provider
-            {
-                let name = value["thread_name"].as_str()?.trim();
-                if name.is_empty() {
-                    return None;
-                }
-                self.checked_row = Some((offset, row.to_vec()));
-                return Some(name.to_owned());
-            }
-        }
-        None
+        name
     }
 
     fn refresh_at(&mut self, provider: &str, now: Instant) -> bool {
@@ -1318,6 +1331,7 @@ mod tests {
             assert!(!names.refresh_streaming(THREAD, start + Duration::from_millis(i)));
         }
         assert_eq!((names.checks, names.opens), (5, 1));
+        assert_eq!(names.bytes_read, text.len());
         let now = start + Duration::from_secs(1);
         assert!(names.refresh_streaming(other, now));
         assert_eq!(names.title.as_deref(), Some("second"));
@@ -1351,7 +1365,7 @@ mod tests {
         std::fs::write(&names.index, &text).unwrap();
         assert!(names.refresh(THREAD));
         assert_eq!(names.title.as_deref(), Some("Fix the build"));
-        assert_eq!(names.read, text.len() as u64);
+        assert_eq!(names.bytes_read, 2 * text.len() - 1);
         assert!(!names.refresh(THREAD));
 
         let shorter = line(THREAD, "after truncation") + &line("other", THREAD);
@@ -1362,7 +1376,74 @@ mod tests {
     }
 
     #[test]
-    fn a_rewritten_or_rotated_index_is_read_from_the_start() {
+    fn changed_indexes_are_read_only_as_far_back_as_the_latest_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Names {
+            index: dir.path().join("session_index.jsonl"),
+            ..Names::default()
+        };
+        let mut text = line("other", "padding").repeat(8192);
+        assert!(text.len() > INDEX_BLOCK);
+        std::fs::write(&names.index, &text).unwrap();
+        assert!(!names.refresh(THREAD));
+        assert_eq!(names.bytes_read, text.len());
+
+        let before = names.bytes_read;
+        text.push_str(&line(THREAD, "recent"));
+        std::fs::write(&names.index, &text).unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some("recent"));
+        assert_eq!(names.bytes_read - before, INDEX_BLOCK);
+    }
+
+    #[test]
+    fn complete_and_partial_names_can_span_multiple_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut names = Names {
+            index: dir.path().join("session_index.jsonl"),
+            ..Names::default()
+        };
+        let first = "α".repeat(INDEX_BLOCK + 1);
+        let second = "β".repeat(INDEX_BLOCK + 1);
+        let text = line(THREAD, &first) + &line(THREAD, &second);
+        std::fs::write(&names.index, &text[..text.len() - 1]).unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some(first.as_str()));
+        std::fs::write(&names.index, text).unwrap();
+        assert!(names.refresh(THREAD));
+        assert_eq!(names.title.as_deref(), Some(second.as_str()));
+    }
+
+    #[test]
+    fn regrowth_can_hide_a_rename_at_or_before_the_old_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = "01a24def-bd19-7ba1-b239-cfdfe316bbf8";
+        let old = line(THREAD, "old");
+        let renamed = old.clone() + &line(THREAD, "new");
+        let rewritten =
+            renamed.clone() + &line("other", "short") + &line("other", &"y".repeat(300));
+        for extra in [0, 300] {
+            let mut names = Names {
+                index: dir.path().join("session_index.jsonl"),
+                ..Names::default()
+            };
+            let initial = old.clone() + &line(other, &"x".repeat(3 + extra));
+            assert_eq!(initial.len(), renamed.len() + extra);
+            assert!(rewritten.len() > initial.len());
+            std::fs::write(&names.index, initial).unwrap();
+            assert!(names.refresh(THREAD));
+            let inode = names.index.metadata().unwrap().ino();
+
+            std::fs::write(&names.index, &rewritten).unwrap();
+            assert_eq!(names.index.metadata().unwrap().ino(), inode);
+            assert!(names.refresh(THREAD));
+            assert_eq!(names.title.as_deref(), Some("new"));
+            assert!(!names.refresh(THREAD));
+        }
+    }
+
+    #[test]
+    fn rewrites_and_rotations_rediscover_the_latest_name() {
         let dir = tempfile::tempdir().unwrap();
         let mut names = Names {
             index: dir.path().join("session_index.jsonl"),
