@@ -432,7 +432,9 @@ impl Index {
         // that has stopped: they end when the jobs do, or when the writer
         // hangs up.
         let jobs = std::sync::Mutex::new(jobs.into_iter());
-        let (done_tx, done_rx) = mpsc::sync_channel::<Done>(readers * 4);
+        // A result holds a whole transcript. Hand it straight to the
+        // writer so each reader holds at most one while SQLite catches up.
+        let (done_tx, done_rx) = mpsc::sync_channel::<Done>(0);
         let adapters = &self.adapters;
         let stop = opts.stop;
         let progress = opts.progress;
