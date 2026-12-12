@@ -389,19 +389,13 @@ pub fn branch(focus: &FocusModel, session: SessionId) -> Option<String> {
         .iter()
         .flat_map(|p| &p.cards)
         .flat_map(|c| {
-            std::iter::once(c).chain(
-                c.workers
-                    .iter()
-                    .flat_map(|w| w.rows.iter().map(|r| &r.card)),
-            )
+            let rows = (c.workers.iter()).flat_map(|w| &w.rows);
+            (c.lines.iter().map(move |l| (l, c.group))).chain(rows.map(|r| (&r.line, r.group)))
         })
-        .find(|c| {
-            c.lines
-                .iter()
-                .any(|l| matches!(&l.kind, LineKind::Agent(a) if a.id == session))
-        })
-        .filter(|c| !c.group.detached)
-        .map(|c| c.group.label.clone())
+        .find(|(l, _)| matches!(&l.kind, LineKind::Agent(a) if a.id == session))
+        .map(|(_, group)| group)
+        .filter(|g| !g.detached)
+        .map(|g| g.label.clone())
 }
 
 /// Wires an agent's line to the hover, and shows its card beside it,

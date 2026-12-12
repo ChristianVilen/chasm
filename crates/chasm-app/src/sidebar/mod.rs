@@ -1134,7 +1134,11 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         _ => style::text2(),
     };
     let op = cx.props.ops.get(worktree);
-    let diff = stats::view(group, worktree, cx).filter(|_| op.is_none());
+    let badge_room = match card.workers.as_ref() {
+        Some(w) if w.folded => BADGE_ROOM,
+        _ => 0.,
+    };
+    let diff = stats::view(group, worktree, badge_room, cx).filter(|_| op.is_none());
     let group_name = SharedString::from(format!("wth-{}", group.path));
     let header_id = SharedString::from(format!("worktree-{}", group.path));
     let on_select = cx.on_event.clone();

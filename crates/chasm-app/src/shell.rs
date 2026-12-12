@@ -1216,15 +1216,14 @@ impl Shell {
         {
             self.unfold(&w.project);
         }
-        // A worker selected under a folded lead shows its row.
-        if moved
+        // A worker selected under a folded lead shows its row, wherever
+        // the selection came from.
+        if (moved || place != self.place)
             && !reprofiled
             && self.workspace_loaded
-            && let Some(Selection::Agent(id)) = place.as_ref().map(|p| p.shows)
-            && let Some(lead) = self.model.agent(id).and_then(|a| a.parent)
-            && self.folds.unfold_workers(lead)
+            && let Some(selection) = place.as_ref().map(|p| p.shows)
         {
-            self.ui_dirty = true;
+            self.unfold_workers_showing(selection, cx);
         }
         self.worktree = worktree;
         self.recorded = recorded;
@@ -1446,6 +1445,10 @@ impl Shell {
         self.close_history(cx);
         self.traversal = None;
         self.commit_rename(cx);
+        // Now, so a reveal of its line finds it.
+        if self.unfold_workers_showing(selection, cx) {
+            self.save_ui_state(cx);
+        }
         let found = match self.hub.read(cx).view(&self.workspace) {
             Some((View::Workspace(view), _)) => workspace::find(view, selection),
             _ => None,
@@ -1689,6 +1692,12 @@ impl Shell {
             }
             SidebarEvent::ToggleWorkers(lead) => {
                 self.folds.toggle_workers(lead);
+                // Leads archived or gone since keep no fold.
+                if self.loaded {
+                    let model = &self.model;
+                    (self.folds.workers_folded)
+                        .retain(|id| model.agent(*id).is_some_and(|a| !a.archived()));
+                }
                 self.ui_dirty = true;
                 self.save_ui_state(cx);
                 cx.notify();
@@ -1874,6 +1883,17 @@ impl Shell {
             self.select_worktree(worktree, cx);
         }
         self.set_focused(true, cx);
+    }
+
+    /// Unfolds the workers hiding the line that shows `selection`, to be
+    /// stored; whether they were folded.
+    fn unfold_workers_showing(&mut self, selection: Selection, cx: &mut Context<Self>) -> bool {
+        let Some(lead) = self.focus_model(cx).folded_lead_of(selection) else {
+            return false;
+        };
+        self.folds.unfold_workers(lead);
+        self.ui_dirty = true;
+        true
     }
 
     /// Unfolds `project`, to be stored.

@@ -11,6 +11,9 @@ use focus::{Worker, Workers};
 /// worktree's line: the guide's indent, the number and the status glyph.
 const ROW_CHROME: f32 = 48.;
 
+/// The room a folded lead's badge takes from its worktree's line.
+pub(super) const BADGE_ROOM: f32 = 84.;
+
 /// A card of a project's body, with its lead's workers under it while
 /// they show.
 pub(super) fn card_group(c: &Card, cx: &Ctx) -> Div {
@@ -23,7 +26,7 @@ pub(super) fn card_group(c: &Card, cx: &Ctx) -> Div {
 
 /// The lead's line, behind the disclosure that folds its workers.
 pub(super) fn lead_line(l: &Line, w: &Workers, cx: &Ctx) -> Div {
-    let hides = w.folded && w.holds(cx.props.worktree);
+    let hides = w.folded && w.holds(cx.props.worktree, cx.props.selected);
     let tip = match w.folded {
         true => "Show workers",
         false => "Fold workers",
@@ -196,8 +199,7 @@ fn guided(w: &Worker, first: bool, last: bool, cx: &Ctx) -> Div {
 /// tells it from its siblings bright, its diff and its time. Its title
 /// shows in its hover card.
 fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
-    let card = &w.card;
-    let l = &card.lines[0];
+    let l = &w.line;
     let LineKind::Agent(a) = &l.kind else {
         return line(l, cx);
     };
@@ -215,7 +217,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         d.style().flex_shrink = Some(1000.);
         d
     };
-    let label = &card.group.label;
+    let label = &w.group.label;
     let (common, tail) = label.split_at(w.tail.min(label.len()));
     let branch = div()
         .flex_1()
@@ -241,11 +243,12 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
                 .text_color(if needs { color } else { style::strong() })
                 .child(SharedString::from(tail.to_owned())),
         );
-    let op = cx.props.ops.get(&card.worktree);
+    let op = cx.props.ops.get(&w.worktree);
+    // Their tooltips, not the row's hover card.
     let diff = match op {
-        Some(op) => Some(op_tag(op, &card.worktree, cx).into_any_element()),
-        None => stats::view_in(card.group, &card.worktree, ROW_CHROME, cx)
-            .map(IntoElement::into_any_element),
+        Some(op) => Some(peek::quiets(op_tag(op, &w.worktree, cx), cx.props.peek)),
+        None => stats::view(w.group, &w.worktree, ROW_CHROME, cx)
+            .map(|d| peek::quiets(d, cx.props.peek)),
     };
     // The branch takes the title's place, so spell out an open question.
     let time = row.filter(|_| diff.is_none()).and_then(|r| {

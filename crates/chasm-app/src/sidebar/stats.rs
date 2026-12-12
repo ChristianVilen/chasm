@@ -194,19 +194,10 @@ fn build(
     Some(row)
 }
 
-/// The stats of `group`'s line: a click on either opens its scope, and
+/// The stats of `group`'s line, on a row that holds `chrome` px more than
+/// a worktree's line before them: a click on either opens its scope, and
 /// hovering says what they count.
 pub(super) fn view(
-    group: &WorktreeGroup,
-    worktree: &WorktreeRef,
-    cx: &Ctx,
-) -> Option<Stateful<Div>> {
-    view_in(group, worktree, 0., cx)
-}
-
-/// [`view`] on a row that holds `chrome` px more than a worktree's line
-/// before its stats.
-pub(super) fn view_in(
     group: &WorktreeGroup,
     worktree: &WorktreeRef,
     chrome: f32,
