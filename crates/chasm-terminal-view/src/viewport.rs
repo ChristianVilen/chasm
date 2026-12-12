@@ -12,12 +12,13 @@
 //! hidden primary viewport isn't served, and history never continues into
 //! the alternate screen's rows.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use chasm_client::terminal::{HistoryPage, SendError};
-use chasm_shim_protocol::{MAX_CELLS, Row, Screen};
+use chasm_shim_protocol::{MAX_CELLS, MAX_COLS, Row, Screen, packed};
 
 /// A hyperlink table: URIs by the IDs cells carry.
 pub type Links = BTreeMap<u32, String>;
@@ -71,6 +72,63 @@ const PAGE: u64 = 200;
 /// Cells of history kept; rows furthest from the view go first.
 const MAX_CACHED_CELLS: usize = 500_000;
 
+/// Keep distant rows in the same lossless format as terminal frames.
+/// A read expands just that row, shared by paint, selection and links.
+#[derive(Debug)]
+enum CachedRow {
+    Plain(Row),
+    Packed {
+        cells: usize,
+        bytes: Box<[u8]>,
+        decoded: OnceCell<Row>,
+    },
+}
+
+impl CachedRow {
+    fn len(&self) -> usize {
+        match self {
+            Self::Plain(row) => row.cells.len(),
+            Self::Packed { cells, .. } => *cells,
+        }
+    }
+
+    fn get(&self) -> &Row {
+        match self {
+            Self::Plain(row) => row,
+            Self::Packed { bytes, decoded, .. } => decoded.get_or_init(|| {
+                let mut rows = Vec::new();
+                packed::unpack_rows(bytes, &mut rows)
+                    .expect("packed locally within decoder limits");
+                rows.pop().expect("one row").1
+            }),
+        }
+    }
+
+    fn compact(&mut self) {
+        match self {
+            Self::Packed { decoded, .. } => {
+                decoded.take();
+            }
+            Self::Plain(row) => {
+                // History can arrive unpacked, outside the frame codec's limits.
+                let cells = row.cells.len();
+                if cells > usize::from(MAX_COLS).min(MAX_CELLS)
+                    || row.cells.iter().any(|c| c.text.len() > packed::MAX_TEXT)
+                {
+                    return;
+                }
+                let mut bytes = Vec::with_capacity(cells);
+                packed::pack_rows([(0, &*row)], &mut bytes);
+                *self = Self::Packed {
+                    cells,
+                    bytes: bytes.into_boxed_slice(),
+                    decoded: OnceCell::new(),
+                };
+            }
+        }
+    }
+}
+
 /// What line numbers mean: rows cached under another key name other rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Key {
@@ -122,7 +180,9 @@ pub struct Scrollback {
     pub position: Position,
     key: Option<Key>,
     alt: bool,
-    rows: BTreeMap<u64, (Row, Arc<Links>)>,
+    rows: BTreeMap<u64, (CachedRow, Arc<Links>)>,
+    /// Top line when distant decoded rows were last released.
+    compacted_at: Option<u64>,
     /// Counts the changes to `rows`.
     changes: u64,
     cells: usize,
@@ -158,8 +218,8 @@ fn distance(l: u64, view: &Range<u64>) -> u64 {
 }
 
 impl Scrollback {
-    /// Lets go of the history rows when the view shows the live screen;
-    /// scrolling back asks for them again.
+    /// Drop history when following live. Otherwise keep it packed so
+    /// returning to a parked view needs no round trip to the shim.
     pub fn trim(&mut self) {
         if self.position == Position::Live {
             self.rows = BTreeMap::new();
@@ -167,12 +227,16 @@ impl Scrollback {
             self.cells = 0;
             self.asked = None;
             self.limit = None;
+        } else {
+            for (row, _) in self.rows.values_mut() {
+                row.compact();
+            }
         }
     }
 
     /// Drops rows over the cache budget, keeping those inside `pin`.
     pub fn evict(&mut self, screen: &Screen, pin: Option<Range<u64>>) {
-        self.evict_over_budget(screen, pin);
+        self.evict_over_budget(screen, pin.as_ref());
     }
 
     /// Brings the view up to date with `screen` and takes `pages`.
@@ -218,8 +282,11 @@ impl Scrollback {
                     continue;
                 }
                 self.cells += row.cells.len();
-                if let Some((old, _)) = self.rows.insert(abs, (row, links.clone())) {
-                    self.cells -= old.cells.len();
+                if let Some((old, _)) = self
+                    .rows
+                    .insert(abs, (CachedRow::Plain(row), links.clone()))
+                {
+                    self.cells -= old.len();
                 }
                 synced.rows_arrived = true;
                 self.changes += 1;
@@ -235,8 +302,26 @@ impl Scrollback {
             self.asked = None;
         }
         self.clamp(screen);
-        self.evict_over_budget(screen, pin);
+        self.evict_over_budget(screen, pin.as_ref());
+        if synced.rows_arrived {
+            self.compact_distant(screen, pin.as_ref());
+        }
         synced
+    }
+
+    fn compact_distant(&mut self, screen: &Screen, pin: Option<&Range<u64>>) {
+        let top = match self.position {
+            Position::At(top) => top,
+            Position::Live => live_top(screen),
+        };
+        let margin = Self::margin(screen);
+        let near = top.saturating_sub(margin)..top + screen.rows.len() as u64 + margin;
+        for (&line, (row, _)) in &mut self.rows {
+            if !near.contains(&line) && !pin.is_some_and(|p| p.contains(&line)) {
+                row.compact();
+            }
+        }
+        self.compacted_at = Some(top);
     }
 
     fn evict_below(&mut self, line: u64) {
@@ -250,18 +335,18 @@ impl Scrollback {
             self.changes += 1;
         }
         for (row, _) in gone.values() {
-            self.cells -= row.cells.len();
+            self.cells -= row.len();
         }
     }
 
     /// Drops the rows furthest from the view while over budget. Rows the
     /// view would fetch stay: [`Self::margin`] keeps them within budget.
-    fn evict_over_budget(&mut self, screen: &Screen, pin: Option<Range<u64>>) {
+    fn evict_over_budget(&mut self, screen: &Screen, pin: Option<&Range<u64>>) {
         let view = match self.position {
             Position::At(top) => top..top + screen.rows.len() as u64,
             Position::Live => u64::MAX..u64::MAX,
         };
-        let pinned = |l: u64| pin.as_ref().is_some_and(|p| p.contains(&l));
+        let pinned = |l: u64| pin.is_some_and(|p| p.contains(&l));
         while self.cells > MAX_CACHED_CELLS {
             let (Some(&first), Some(&last)) = (
                 self.rows.first_key_value().map(|(k, _)| k),
@@ -279,7 +364,7 @@ impl Scrollback {
             };
             if let Some((row, _)) = self.rows.remove(&victim) {
                 self.changes += 1;
-                self.cells -= row.cells.len();
+                self.cells -= row.len();
             }
         }
     }
@@ -458,7 +543,7 @@ impl Scrollback {
                 let r = usize::try_from(n - live).ok()?;
                 screen.rows.get(r).map(|row| (row, &screen.links))
             }
-            LineId::Primary(n) => self.rows.get(&n).map(|(row, links)| (row, &**links)),
+            LineId::Primary(n) => self.rows.get(&n).map(|(row, links)| (row.get(), &**links)),
             LineId::Alt(r) if screen.alt_screen => screen
                 .rows
                 .get(usize::from(r))
@@ -476,6 +561,15 @@ impl Scrollback {
         must: Option<Range<u64>>,
         get_rows: impl FnOnce(u64, u32) -> Result<(), SendError>,
     ) {
+        // Scrolling back through an already cached region unpacks rows
+        // without receiving pages. Release them a page at a time too.
+        if let Position::At(top) = self.position
+            && self
+                .compacted_at
+                .is_some_and(|last| last.abs_diff(top) >= page_rows(screen.size.0))
+        {
+            self.compact_distant(screen, must.as_ref());
+        }
         let Some(from) = self.wanted(screen, must) else {
             return;
         };
@@ -601,6 +695,61 @@ mod tests {
                 None => "-".into(),
             })
             .collect()
+    }
+
+    #[test]
+    fn distant_rows_expand_locally_with_styles_links_and_wraps_intact() {
+        use chasm_shim_protocol::{Color, Width};
+
+        let s = screen(1000, false, 1);
+        let mut sb = Scrollback::default();
+        sb.sync(&s, vec![], true, None);
+        sb.position = Position::At(900);
+        let mut page = page(10, 800, 1);
+        let mut styled = row("日 x ");
+        styled.wrapped = true;
+        styled.cells[0].width = Width::Wide;
+        styled.cells[0].link = Some(1);
+        styled.cells[1].width = Width::Spacer;
+        styled.cells[1].text.clear();
+        styled.cells[2].text.push('\u{301}');
+        styled.cells[3].bg = Color::Indexed(3);
+        styled.cells[3].flags = Cell::FLAG_BOLD;
+        page.rows[0] = styled.clone();
+        let cells = page.rows.iter().map(|r| r.cells.len()).sum::<usize>();
+        sb.sync(&s, vec![page], false, Some(12..14));
+        assert!(matches!(sb.rows[&12].0, CachedRow::Plain(_)));
+        assert!(matches!(sb.rows[&809].0, CachedRow::Plain(_)));
+        let packed = |sb: &Scrollback| matches!(&sb.rows[&10].0, CachedRow::Packed { decoded, .. } if decoded.get().is_none());
+        assert!(packed(&sb));
+        for top in [10, 450, 10] {
+            sb.position = Position::At(top);
+            sb.request(&s, None, |_, _| panic!("already cached"));
+            if top == 10 {
+                let (row, links) = sb.row(&s, LineId::Primary(10)).unwrap();
+                assert_eq!(row, &styled);
+                assert_eq!(links[&1], "https://example.com/10");
+                assert!(!packed(&sb));
+            } else {
+                assert!(packed(&sb));
+            }
+        }
+        sb.trim();
+        assert!(packed(&sb));
+        assert_eq!(sb.cells, cells);
+        sb.evict_below(11);
+        assert_eq!(sb.cells, cells - styled.cells.len());
+    }
+
+    #[test]
+    fn unpacked_history_outside_frame_limits_stays_readable() {
+        let mut long = row("x");
+        long.cells[0].text.push_str(&"\u{301}".repeat(1024));
+        for original in [long, row(&"x".repeat(usize::from(MAX_COLS) + 1))] {
+            let mut cached = CachedRow::Plain(original.clone());
+            cached.compact();
+            assert_eq!(cached.get(), &original);
+        }
     }
 
     #[test]

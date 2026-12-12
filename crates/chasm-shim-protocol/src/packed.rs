@@ -32,7 +32,7 @@ use crate::{Cell, Color, MAX_CELLS, MAX_COLS, MAX_ROWS, NamedColor, Rgb, Row, Wi
 
 /// Longest cell text the decoder accepts, in bytes: a grapheme cluster
 /// with many combining marks fits.
-const MAX_TEXT: usize = 1024;
+pub const MAX_TEXT: usize = 1024;
 
 const STYLE: u8 = 0x00;
 const SINGLE: u8 = 0x01;
