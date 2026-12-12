@@ -917,6 +917,46 @@ fn a_call_cut_short_keeps_what_it_printed() {
 }
 
 #[test]
+fn late_completions_preserve_interrupted_rows_after_a_checkpoint() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let id = ItemId::tool(RunSeq(1), "call_1");
+    f.ev(completed(&id, main(), None, bash("ls")));
+    f.ev(CanonicalEvent::ItemResult {
+        id: id.clone(),
+        result: ToolResult {
+            outcome: ToolOutcome::Interrupted,
+            ..ok("partial")
+        },
+    });
+    let msg = ItemId::message_block(RunSeq(1), "m1", 0);
+    f.ev(started(&msg, ItemKind::AssistantText {}, main(), None));
+    f.ev(text_delta(&msg, "Let me"));
+    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
+    let mut tool = f.view.get(&id).clone();
+    set_result(&mut tool, ok("partial"));
+    let mut message = f.view.get(&msg).clone();
+    message.status = ItemStatus::Complete;
+    message.body = text("Let me check");
+    f.state = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+    f.ev(turn_started(1, 2, prompt()));
+
+    for expected in [tool, message] {
+        let mut item = expected.clone();
+        item.turn = Some(turn(1, 1));
+        item.at_ms = 999;
+        if item.id == id {
+            set_result(&mut item, ok(""));
+        }
+        let late = CanonicalEvent::ItemCompleted { item };
+        f.ev(late.clone());
+        assert_eq!(f.view.get(&expected.id), &expected);
+        assert!(f.ev(late).is_empty());
+    }
+}
+
+#[test]
 fn a_tool_call_awaiting_its_result_takes_a_revised_input() {
     let mut f = Fold::new();
     f.ev(run_started(1));

@@ -166,6 +166,13 @@ impl OpenItem {
             item: self.item.clone(),
         }
     }
+
+    fn into_upsert(self) -> ItemChange {
+        ItemChange::Upsert {
+            seq: self.seq,
+            item: self.item,
+        }
+    }
 }
 
 impl State {
@@ -693,13 +700,15 @@ impl State {
     }
 
     fn record_closed(&mut self, open: OpenItem, out: &mut Vec<ItemChange>) {
-        out.push(open.upsert());
         self.closed.insert(open.item.id.clone());
         if open.item.status == ItemStatus::Interrupted
             || matches!(&open.item.body, ItemBody::ToolCall { result: Some(result), .. }
                 if result.outcome == ToolOutcome::Interrupted)
         {
+            out.push(open.upsert());
             self.interrupted.insert(open.item.id.clone(), open);
+        } else {
+            out.push(open.into_upsert());
         }
     }
 
@@ -1191,7 +1200,7 @@ impl State {
             if let Some(at_ms) = at_ms {
                 finish(&mut open.item, at_ms);
             }
-            out.push(open.upsert());
+            out.push(open.into_upsert());
         }
         if let Some(at_ms) = at_ms
             && matches!(self.live.turn, TurnState::Running { .. })
