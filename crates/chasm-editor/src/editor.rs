@@ -248,6 +248,8 @@ pub type ContextMenuRenderer =
 pub enum EditorEvent {
     /// The text changed.
     Edited,
+    /// IME composition started or ended, possibly without an edit.
+    CompositionChanged,
     /// The selected byte range changed, including to or from empty.
     SelectionChanged(Range<usize>),
     /// The extra selections changed; see [`Editor::extra_selections`].
@@ -334,6 +336,7 @@ pub struct Editor {
     extra_selections: Vec<Range<usize>>,
     /// What the last events reported, to emit only real changes.
     reported_revision: u64,
+    reported_composing: bool,
     reported_selection: Range<usize>,
     reported_extra_selections: Vec<Range<usize>>,
     /// Whether the blinking caret is in its visible phase.
@@ -405,6 +408,7 @@ impl Editor {
             focus_handle: cx.focus_handle(),
             style: EditorStyle::default(),
             reported_revision: buffer.revision(),
+            reported_composing: false,
             buffer,
             read_only: false,
             scroll_y: Pixels::ZERO,
@@ -749,6 +753,11 @@ impl Editor {
         self.selecting
     }
 
+    /// Whether the input method has marked text in the editor.
+    pub fn is_composing(&self) -> bool {
+        self.buffer.marked().is_some()
+    }
+
     pub fn is_read_only(&self) -> bool {
         self.read_only
     }
@@ -800,6 +809,11 @@ impl Editor {
         }
         if selection_changed {
             cx.emit(EditorEvent::SelectionChanged(selection));
+        }
+        let composing = self.is_composing();
+        if self.reported_composing != composing {
+            self.reported_composing = composing;
+            cx.emit(EditorEvent::CompositionChanged);
         }
         if let Some(window) = window {
             if edited {

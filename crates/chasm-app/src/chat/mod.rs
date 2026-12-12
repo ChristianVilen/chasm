@@ -1583,7 +1583,10 @@ pub(crate) mod tests {
     use std::cell::{Cell, RefCell};
     use std::time::Instant;
 
-    use gpui::{EntityId, FocusHandle, StyleRefinement, TestAppContext, VisualTestContext};
+    use gpui::{
+        EntityId, EntityInputHandler, FocusHandle, StyleRefinement, TestAppContext,
+        VisualTestContext,
+    };
 
     use super::*;
     use crate::actions::draft::SAVE_DELAY;
@@ -3954,6 +3957,87 @@ pub(crate) mod tests {
             chat.facts = Some(facts(chasm_model::Harness::Claude, cwd));
         });
         dir
+    }
+
+    #[gpui::test]
+    fn ime_suspends_file_completion_through_a_delayed_search(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let names: Vec<String> = (0..5_000).map(|n| format!("f{n}.rs")).collect();
+        let mut files: Vec<&str> = names.iter().map(String::as_str).collect();
+        files.push("日本語.md");
+        let _dir = in_files(&chat, &files, cx);
+        cx.simulate_input("@");
+        assert!(chat.read_with(cx, |c, _| c.completing.showing()));
+
+        // Start another background search, then mark text before letting
+        // the executor deliver its answer.
+        let searches = chat.update(cx, |c, cx| {
+            c.complete(true, cx);
+            c.completing.detach_search();
+            c.completing.searches()
+        });
+        let editor = chat.read_with(cx, |c, _| c.editor.clone());
+        for (text, selection) in [("にほん", 3..3), ("日本", 0..2), ("日本", 2..2)] {
+            cx.update(|window, cx| {
+                editor.update(cx, |e, cx| {
+                    e.replace_and_mark_text_in_range(None, text, Some(selection), window, cx);
+                });
+            });
+            cx.run_until_parked();
+            chat.read_with(cx, |c, _| {
+                assert!(!c.completing.showing());
+                assert!(c.completing.entries.is_empty());
+                assert_eq!(c.completing.searches(), searches);
+            });
+        }
+        // Even if Enter reaches the composer while the candidate is marked,
+        // it must neither pick a file nor submit the draft.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(sent(cx), 0);
+        assert_eq!(text(&chat, cx), "@日本");
+        assert!(editor.read_with(cx, |e, _| e.is_composing()));
+        // The IME commits the same candidate with the caret already at its end.
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.replace_text_in_range(None, "日本", window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert!(!editor.read_with(cx, |e, _| e.is_composing()));
+        assert_eq!(menu(&chat, cx), ["[日本語.md]"]);
+        assert_eq!(sent(cx), 0);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "@日本語.md ");
+        assert_eq!(editor_chips(&chat, cx).len(), 1);
+    }
+
+    #[gpui::test]
+    fn ime_rechecks_completion_on_unmark_and_cancel(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, commanding());
+        let _dir = in_files(&chat, &["日本語.md"], cx);
+        cx.simulate_input("@日");
+        assert_eq!(menu(&chat, cx), ["[日本語.md]"]);
+        let editor = chat.read_with(cx, |c, _| c.editor.clone());
+        // Marking existing text and unmarking it change neither text nor caret.
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| {
+                e.replace_and_mark_text_in_range(Some(1..2), "日", Some(1..1), window, cx);
+            });
+        });
+        assert!(!chat.read_with(cx, |c, _| c.completing.showing()));
+        cx.update(|window, cx| {
+            editor.update(cx, |e, cx| e.unmark_text(window, cx));
+        });
+        assert_eq!(menu(&chat, cx), ["[日本語.md]"]);
+        for candidate in ["ほん", ""] {
+            cx.update(|window, cx| {
+                editor.update(cx, |e, cx| {
+                    e.replace_and_mark_text_in_range(None, candidate, None, window, cx);
+                });
+            });
+        }
+        assert_eq!(text(&chat, cx), "@日");
+        assert_eq!(menu(&chat, cx), ["[日本語.md]"]);
     }
 
     #[gpui::test]

@@ -207,6 +207,13 @@ impl Completing {
         self.search
     }
 
+    /// Simulate a result that arrives even after the menu cancels the search.
+    #[cfg(test)]
+    pub(super) fn detach_search(&mut self) {
+        let (_, task) = self.searching.as_mut().expect("a pending file search");
+        std::mem::replace(task, Task::ready(())).detach();
+    }
+
     fn kind(&self) -> Option<Kind> {
         self.trigger.as_ref().map(|t| t.kind)
     }
@@ -354,6 +361,7 @@ impl ChatView {
                 EditorEvent::Edited
                     | EditorEvent::SelectionChanged(_)
                     | EditorEvent::ExtraSelectionsChanged
+                    | EditorEvent::CompositionChanged
             ) {
                 this.complete(false, cx);
             }
@@ -426,6 +434,10 @@ impl ChatView {
     /// caret. Unless `again`, choices already found for it are kept.
     pub(super) fn complete(&mut self, again: bool, cx: &mut Context<Self>) {
         let editor = self.editor.read(cx);
+        if editor.is_composing() {
+            self.close_menu(cx);
+            return;
+        }
         // A recalled prompt opens no menu, so ↑ and ↓ go on walking.
         let found = (self.mode == Mode::Active
             && editor.extra_selections().is_empty()
@@ -531,7 +543,7 @@ impl ChatView {
         let searching = cx.spawn(async move |this, cx| {
             let choices = task.await;
             this.update(cx, |this, cx| {
-                if this.completing.search == search {
+                if this.completing.search == search && this.completing.searching.is_some() {
                     this.show_choices(answers, choices, cx);
                 }
             })
@@ -1422,6 +1434,18 @@ impl ChatView {
         cx.notify();
     }
 
+    fn submit_from_keyboard(&mut self, mode: SendMode, cx: &mut Context<Self>) {
+        // Enter can reach a binding while the IME still owns the candidate.
+        if self.editor.read(cx).is_composing() {
+            return;
+        }
+        if self.answering.is_some() {
+            self.answer_own(cx);
+        } else {
+            self.send(mode, cx);
+        }
+    }
+
     fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
         if self.mode != Mode::Active || self.answering.is_some() {
             return;
@@ -1769,19 +1793,10 @@ impl ChatView {
                 this.close_menu(cx);
             }))
             .on_action(cx.listener(|this, _: &Send, _, cx| {
-                // Enter answers; ⇧↵ is the editor's new line.
-                if this.answering.is_some() {
-                    this.answer_own(cx);
-                } else {
-                    this.send(SendMode::Queue, cx);
-                }
+                this.submit_from_keyboard(SendMode::Queue, cx);
             }))
             .on_action(cx.listener(|this, _: &Steer, _, cx| {
-                if this.answering.is_some() {
-                    this.answer_own(cx);
-                } else {
-                    this.send(SendMode::Steer, cx);
-                }
+                this.submit_from_keyboard(SendMode::Steer, cx);
             }))
             .on_action(cx.listener(|this, _: &StashDraft, _, cx| {
                 if this.answering.is_none() {
