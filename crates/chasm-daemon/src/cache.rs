@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
 use std::time::Duration;
@@ -301,12 +302,15 @@ pub fn counts(
     Ok((counts, max))
 }
 
+/// The actor serves these rows until the writer confirms their commit.
+pub(crate) type Batch = Arc<Vec<(ItemSeq, Item)>>;
+
 enum Cmd {
     /// Upserts `rows` and sets the session's checkpoint, in one
     /// transaction.
     Commit {
         session: String,
-        rows: Vec<(ItemSeq, Item)>,
+        rows: Batch,
         checkpoint: Checkpoint,
         /// Every earlier commit of the session was answered when it was
         /// sent, so it holds every row a failed one didn't write.
@@ -350,7 +354,7 @@ impl Writer {
     pub fn commit(
         &self,
         session: &str,
-        rows: Vec<(ItemSeq, Item)>,
+        rows: Batch,
         checkpoint: Checkpoint,
         settled: bool,
     ) -> Receiver<Result<(), String>> {
@@ -449,6 +453,7 @@ fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
                 } else {
                     failed.insert(session);
                 }
+                drop(rows);
                 let _ = done.send(written);
             }
         }
@@ -531,11 +536,17 @@ mod tests {
             ended: false,
             state: "{}".into(),
         };
-        let rows = (0..3).map(|n| (ItemSeq(n as u64), item(n))).collect();
-        let first = writer.commit("S", rows, at.clone(), true);
+        let rows: Batch = Arc::new((0..3).map(|n| (ItemSeq(n as u64), item(n))).collect());
+        let first = writer.commit("S", rows.clone(), at.clone(), true);
         // A later commit of the same ordinal replaces the row.
-        let second = writer.commit("S", vec![(ItemSeq(1), item(9))], at.clone(), false);
+        let second = writer.commit(
+            "S",
+            Arc::new(vec![(ItemSeq(1), item(9))]),
+            at.clone(),
+            false,
+        );
         assert_eq!(first.recv().unwrap(), Ok(()));
+        assert_eq!(Arc::strong_count(&rows), 1);
         assert_eq!(second.recv().unwrap(), Ok(()));
         let reader = open_reader(&path).unwrap();
         assert_eq!(checkpoint(&reader, "S").unwrap(), Some(at));

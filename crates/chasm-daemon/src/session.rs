@@ -772,7 +772,7 @@ fn inputs(
 /// A commit sent to the cache writer.
 struct InFlight {
     answer: Receiver<Result<(), String>>,
-    rows: Vec<(ItemSeq, Item)>,
+    rows: cache::Batch,
 }
 
 struct Actor {
@@ -2084,7 +2084,7 @@ impl Actor {
             ended: cursor.ended,
             state: p.checkpoint(),
         };
-        let rows: Vec<_> = std::mem::take(&mut self.pending).into_iter().collect();
+        let rows: cache::Batch = Arc::new(std::mem::take(&mut self.pending).into_iter().collect());
         let settled = self.in_flight.is_empty();
         let answer = self
             .engine
@@ -2115,7 +2115,7 @@ impl Actor {
             );
             let mut rows = BTreeMap::new();
             for commit in self.in_flight.drain(..) {
-                rows.extend(commit.rows);
+                rows.extend(Arc::unwrap_or_clone(commit.rows));
             }
             rows.append(&mut self.pending);
             self.pending = rows;
@@ -2646,7 +2646,7 @@ mod tests {
         };
         let commit = |engine: &Engine| {
             (engine.writer)
-                .commit(SESSION, Vec::new(), checkpoint(), true)
+                .commit(SESSION, Arc::default(), checkpoint(), true)
                 .recv()
                 .unwrap()
                 .unwrap();
@@ -2660,7 +2660,7 @@ mod tests {
         // Another session's commits still land.
         let other = "01M91M5TCT9HJRT52DHQ2HS1QF";
         (engine.writer)
-            .commit(other, Vec::new(), checkpoint(), true)
+            .commit(other, Arc::default(), checkpoint(), true)
             .recv()
             .unwrap()
             .unwrap();
