@@ -425,6 +425,10 @@ impl Actions {
         self.give_up_draft(session, Goes::Prompt(mode), cx)
     }
 
+    pub fn compact(&mut self, session: SessionId, cx: &mut Context<Self>) -> bool {
+        self.give_up_draft(session, Goes::Compact, cx)
+    }
+
     /// Stashes the session's composer text and clears the composer.
     /// Returns whether it went.
     pub fn stash(&mut self, session: SessionId, cx: &mut Context<Self>) -> bool {
@@ -730,6 +734,7 @@ impl Actions {
                 self.prompts.remove(session, id);
                 let not = match goes {
                     Goes::Prompt(_) => "Not sent",
+                    Goes::Compact => "Couldn't compact",
                     Goes::Stash => "Not stashed",
                 };
                 self.notices.insert(

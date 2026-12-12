@@ -162,6 +162,11 @@ pub fn input(parts: &[Input<'_>]) -> Vec<Value> {
         .collect()
 }
 
+/// Starts a manual compaction. Its turn reports the outcome.
+pub fn compact(id: &str, thread: &str) -> Value {
+    json!({"id": id, "method": "thread/compact/start", "params": {"threadId": thread}})
+}
+
 /// A turn of `input` in thread `thread`, for chasm action `action`.
 pub fn turn(id: &str, thread: &str, action: ActionId, input: Vec<Value>) -> Value {
     json!({

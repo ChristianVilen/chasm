@@ -281,9 +281,9 @@ fn queued(db: &Connection, session: &str) -> rusqlite::Result<Vec<Queued>> {
     Ok(out)
 }
 
-/// Whether the latest prompt written to `run` while no turn ran hasn't
-/// started a turn yet: it went out, or is going out, and the session's
-/// latest turn is still the one it waited behind.
+/// Whether a prompt or manual compaction sent to `run` while idle hasn't
+/// started a turn yet. A prompt records the preceding turn in `wait_turn`
+/// and a compaction records it in the intent ID.
 pub(crate) fn in_flight(
     db: &Connection,
     session: &str,
@@ -299,9 +299,18 @@ pub(crate) fn in_flight(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(latest.is_some_and(|(wait, status)| {
-        matches!(status.as_str(), "pending" | "written") && wait == turn_key(last_turn)
-    }))
+    let key = turn_key(last_turn);
+    if latest.is_some_and(|(wait, status)| {
+        matches!(status.as_str(), "pending" | "written") && wait == key
+    }) {
+        return Ok(true);
+    }
+    let prefix = IntentId::compact_prefix(session, run, &key);
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM outbox WHERE intent_id GLOB ?1 AND status IN ('pending','written'))",
+        [format!("{prefix}*")],
+        |r| r.get(0),
+    )
 }
 
 /// Sends what the session's prompts are waiting for: run 1, a resumed run,

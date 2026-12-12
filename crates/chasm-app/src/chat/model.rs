@@ -195,12 +195,34 @@ pub fn status(live: &LiveState, sent_ms: Option<i64>) -> Option<Status> {
     }
 }
 
+/// A failed compaction and its turn can report the same error. The
+/// compaction notice already explains what failed.
+fn repeats_compaction_error(view: &TimelineView, row: &TimelineRow) -> bool {
+    let ItemBody::Notice {
+        notice: Notice::Error { message },
+    } = &row.item.body
+    else {
+        return false;
+    };
+    let mut before = view.rows.range(..row.pos).rev().map(|(_, r)| &r.item);
+    let Some(prev) = before.next() else {
+        return false;
+    };
+    // Keep a regular turn's own error when it also compacted mid-turn.
+    prev.turn == row.item.turn
+        && matches!(&prev.body, ItemBody::Notice {
+            notice: Notice::CompactFailed { message: Some(reason) }
+        } if reason == message)
+        && before.next().is_none_or(|item| item.turn != prev.turn)
+}
+
 /// The shown rows of `turn` are changes to the agent's context alone, as
 /// a context command's are: a compaction or a reset.
 pub fn context_only(view: &TimelineView, turn: TurnId) -> bool {
     let mut rows = (view.rows.values().rev())
         .filter(|r| r.item.turn.is_some())
         .take_while(|r| r.item.turn == Some(turn))
+        .filter(|r| !repeats_compaction_error(view, r))
         .peekable();
     rows.peek().is_some()
         && rows.all(|r| matches!(&r.item.body, ItemBody::Notice { notice } if notice.is_context()))
@@ -498,7 +520,7 @@ impl ChatModel {
             // An item with nothing to show, such as a thought with only a
             // signature, takes no row, and the tool calls around it share
             // one run.
-            if is_blank(item) || is_plain_approval(item) {
+            if is_blank(item) || is_plain_approval(item) || repeats_compaction_error(view, item) {
                 continue;
             }
             if let ItemBody::SkillInstructions { .. } = item.item.body {
@@ -1361,6 +1383,19 @@ mod tests {
             None,
         );
         assert!(!context_only(compacted_mid_turn.view(), turn(1)));
+        let failure = Notice::CompactFailed {
+            message: Some("unsupported".into()),
+        };
+        let error = Notice::Error {
+            message: "unsupported".into(),
+        };
+        let failed = Feed::new(
+            vec![in_turn(notice(1, failure), 1), in_turn(notice(2, error), 1)],
+            2,
+            None,
+        );
+        assert!(context_only(failed.view(), turn(1)));
+        assert_eq!(failed.project(&mut ChatModel::default()).len(), 1);
     }
 
     #[test]

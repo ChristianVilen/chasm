@@ -69,6 +69,12 @@ impl IntentId {
         format!("dispatch:{session_id}:{run_id}:{prompt_id}")
     }
 
+    /// Manual compactions after `wait_turn`. The scheduler holds prompts
+    /// until the write starts a turn, even though no prompt is queued.
+    pub fn compact_prefix(session: &str, run: &str, wait_turn: &str) -> String {
+        format!("compact:{session}:{run}:{wait_turn}:")
+    }
+
     /// Answering control request `request_id` of a run. Request IDs are
     /// only unique within a run.
     pub fn approve(session_id: &str, run_id: &str, request_id: &str) -> String {

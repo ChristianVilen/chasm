@@ -95,7 +95,7 @@ impl Harness {
     pub fn context_command(self, prompt: &str) -> Option<ContextCommand> {
         match (self, prompt.trim()) {
             (Self::Claude, "/clear" | "/reset" | "/new") => Some(ContextCommand::Clear),
-            (Self::Claude, "/compact") => Some(ContextCommand::Compact),
+            (Self::Claude | Self::Codex, "/compact") => Some(ContextCommand::Compact),
             _ => None,
         }
     }

@@ -25,7 +25,7 @@ const ACCEPT_FOR_SESSION_LABEL: &str = "Allow for this session";
 ///
 /// The events depend only on that evidence, its offsets and times, so
 /// decoding a run again from its start gives the same events and item IDs.
-/// A chasm turn is one `turn/start` chasm wrote, from that write until
+/// A chasm turn starts with a prompt or manual compaction and lasts until
 /// Codex completes the turn. Item keys:
 ///
 /// - a prompt is `user:<uuid>` of the chasm action it carries;
@@ -67,8 +67,7 @@ pub struct CodexMapper {
     /// What the running turn failed with, if Codex said so before it
     /// completed.
     failure: Option<String>,
-    /// Codex is compacting the thread's context: it started a compaction
-    /// item that hasn't completed.
+    /// A manual request or automatic compaction item awaits completion.
     compacting: bool,
     /// Assistant messages, reasoning and plans being streamed, in the order
     /// they started.
@@ -133,6 +132,7 @@ enum Call {
     Models,
     Config,
     Open,
+    Compact { turn: TurnId },
     Turn { turn: TurnId },
     Steer { turn: TurnId },
     SetModel { model: String },
@@ -333,6 +333,12 @@ impl CodexMapper {
                 Call::Open
             }
             "turn/start" => self.prompt(msg, false, at_ms, out),
+            "thread/compact/start" => {
+                let turn = self.start_turn(TurnCause::Resume {}, out);
+                self.compacting = true;
+                out.push(CanonicalEvent::Compacting {});
+                Call::Compact { turn }
+            }
             "turn/steer" => self.prompt(msg, true, at_ms, out),
             "thread/settings/update" => {
                 let params = &msg["params"];
@@ -477,7 +483,16 @@ impl CodexMapper {
                     self.name_turn(result["turn"]["id"].as_str(), out);
                 }
             }
-            (Call::Steer { .. }, None) => {}
+            // Acceptance says nothing about the compaction's outcome.
+            (Call::Compact { .. } | Call::Steer { .. }, None) => {}
+            (Call::Compact { turn }, Some(message)) => {
+                if self.turn == Some(turn) {
+                    out.push(CanonicalEvent::CompactFailed {
+                        message: Some(message.clone()),
+                    });
+                    self.end_turn(TurnOutcome::Error { message }, out);
+                }
+            }
             (Call::Steer { turn }, Some(e)) => {
                 // The steered turn is Codex's and goes on: the prompt it
                 // didn't take ends as the steer's own turn.
@@ -2741,6 +2756,36 @@ mod tests {
             })
             .collect();
         assert_eq!(always, [false, true]);
+    }
+
+    #[test]
+    fn manual_compaction_can_fail_before_its_item_starts() {
+        let start = (true, wire::compact("c", "T"));
+        let accepted = (false, json!({"id":"c", "result":{}}));
+        let events = feed(&[start.clone(), accepted.clone()]);
+        assert!(matches!(events.last(), Some(CanonicalEvent::Compacting {})));
+        assert!(ends(&events).is_empty());
+        let events = feed(&[
+            start,
+            accepted,
+            (
+                false,
+                json!({"method":"turn/started","params":{"turn":{"id":"t"}}}),
+            ),
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"failed","error":{"message":"too big"}}}}),
+            ),
+        ]);
+        assert!(events.contains(&CanonicalEvent::CompactFailed {
+            message: Some("too big".into())
+        }));
+        assert_eq!(
+            ends(&events),
+            [TurnOutcome::Error {
+                message: "too big".into()
+            }]
+        );
     }
 
     /// A compaction starts with its item and ends as it completes, or

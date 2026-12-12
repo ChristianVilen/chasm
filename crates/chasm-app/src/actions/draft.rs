@@ -104,6 +104,8 @@ pub struct Captured {
 pub enum Goes {
     /// To the agent, as a prompt.
     Prompt(SendMode),
+    /// A native command consumes the draft without a prompt echo.
+    Compact,
     /// Onto the session's stash.
     Stash,
 }
@@ -445,25 +447,23 @@ impl DraftMachine {
 
     /// `consume`: clear chasmd's draft, which is the one the user saw.
     fn start_send(&mut self, captured: Captured, consume: bool) -> Effect {
-        let (session, text, attachments) = (
-            self.session,
-            captured.text.clone(),
-            captured.attachments.clone(),
-        );
+        let session = self.session;
         let consumes_draft_rev = self.server.as_ref().filter(|_| consume).map(|d| d.rev);
+        let send = |mode| Action::Send {
+            session,
+            text: captured.text.clone(),
+            attachments: captured.attachments.clone(),
+            mode,
+            consumes_draft_rev,
+            from: None,
+        };
         let action = match captured.goes {
-            Goes::Prompt(mode) => Action::Send {
-                session,
-                text,
-                attachments,
-                mode,
-                consumes_draft_rev,
-                from: None,
-            },
+            Goes::Prompt(mode) => send(mode),
+            Goes::Compact => send(SendMode::Queue),
             Goes::Stash => Action::StashDraft {
                 session,
-                text,
-                attachments,
+                text: captured.text.clone(),
+                attachments: captured.attachments.clone(),
                 consumes_draft_rev,
             },
         };

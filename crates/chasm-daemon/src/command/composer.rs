@@ -122,26 +122,8 @@ pub(super) fn decide(
             if unsupported(live) {
                 return Ok(rejected(Rejection::UnsupportedRequest {}));
             }
-            let driver = driver_of(tx, &session.to_string())?;
-            // A prompt to a session with no live run starts one.
-            if !matches!(live.run, RunState::Running { .. })
-                && let Err(reason) = startable_now(tx, config, &session.to_string())?
-            {
-                return Ok(rejected(reason));
-            }
-            let content = match kind.send() {
-                Ok(content) => content,
-                Err(reason) => return Ok(rejected(reason)),
-            };
-            let env = crate::profile::of_session(tx, config, &session.to_string())
-                .map(|p| p.harness_env())
-                .unwrap_or_default();
-            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
-                return Ok(rejected(Rejection::BadAttachment {
-                    reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
-                }));
-            }
             let session = session.to_string();
+            let harness = crate::harness::session_harness(tx, &session)?;
             let mut draft_rev = None;
             if let Some(rev) = consumes_draft_rev {
                 let current = draft(tx, &session)?.unwrap_or(empty_draft());
@@ -152,10 +134,39 @@ pub(super) fn decide(
                 set_draft(tx, &session, next, "", &[])?;
                 draft_rev = Some(next);
             }
+            if from.is_none()
+                && harness == Harness::Codex
+                && harness.context_command(text) == Some(chasm_model::ContextCommand::Compact)
+            {
+                if !attachments.is_empty() {
+                    return Ok(rejected(Rejection::BadAttachment {
+                        reason: "/compact can't take attachments".into(),
+                    }));
+                }
+                return compact(env, fx, &session, draft_rev);
+            }
+            let driver = crate::harness::driver(harness);
+            // A prompt to a session with no live run starts one.
+            if !matches!(live.run, RunState::Running { .. })
+                && let Err(reason) = startable_now(tx, config, &session)?
+            {
+                return Ok(rejected(reason));
+            }
+            let content = match kind.send() {
+                Ok(content) => content,
+                Err(reason) => return Ok(rejected(reason)),
+            };
+            let env = crate::profile::of_session(tx, config, &session)
+                .map(|p| p.harness_env())
+                .unwrap_or_default();
+            if !crate::harness::prompt_fits(driver, action_id, &content, MAX_WRITE, &env) {
+                return Ok(rejected(Rejection::BadAttachment {
+                    reason: format!("the prompt is over the {MAX_WRITE}-byte limit"),
+                }));
+            }
             if let Some(owner) = &owner
                 && !prompted(tx, &session)?
             {
-                let harness = crate::harness::session_harness(tx, &session)?;
                 remember_harness(tx, &owner.project, harness)?;
                 fx.projects = true;
             }
@@ -311,6 +322,46 @@ pub(super) fn decide(
             done()
         }
         _ => unreachable!("routed to its own domain"),
+    })
+}
+
+/// A manual compaction runs only on the idle thread the user is looking
+/// at. It has no prompt input, even when the user presses the steer key.
+fn compact(
+    env: Env<'_>,
+    fx: &mut Effects,
+    session: &str,
+    draft_rev: Option<DraftRev>,
+) -> rusqlite::Result<ActResult> {
+    let Env {
+        tx,
+        st,
+        live,
+        action_id,
+        ..
+    } = env;
+    let RunState::Running { run } = live.run else {
+        return Ok(rejected(Rejection::RunUnavailable {}));
+    };
+    let (Some(thread), Writable::Yes(run_id)) =
+        (live.ready_session(run), writable(tx, st, session, run)?)
+    else {
+        return Ok(rejected(Rejection::RunUnavailable {}));
+    };
+    if let Err(reason) = session::quiet(env, session)? {
+        return Ok(rejected(reason));
+    }
+    let prefix = IntentId::compact_prefix(session, &run_id, &turn_key(live.last_turn));
+    let intent = format!("{prefix}{action_id}");
+    let request = chasm_codex::wire::compact(&crate::harness::rpc_id(&intent), thread);
+    let payload = chasm_codex::wire::line(&request);
+    let result = attention::write(tx, &intent, session, &run_id, &payload, action_id, fx)?;
+    if !matches!(result, ActResult::Done { .. }) {
+        return Ok(result);
+    }
+    Ok(ActResult::Done {
+        created: None,
+        draft_rev,
     })
 }
 

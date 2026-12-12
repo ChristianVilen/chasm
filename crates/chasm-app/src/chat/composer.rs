@@ -942,7 +942,13 @@ impl ChatView {
                 })),
             });
         let verb = match kind {
-            Kind::Command if self.typed_in_full(cx) => "send",
+            Kind::Command if self.typed_in_full(cx) => {
+                if self.manual_compact(self.editor.read(cx).text()) {
+                    "compact"
+                } else {
+                    "send"
+                }
+            }
             Kind::Command => "insert",
             Kind::File => "mention",
         };
@@ -1460,6 +1466,13 @@ impl ChatView {
             return;
         }
         self.adopt_recalled(cx);
+        if self.manual_compact(self.editor.read(cx).text()) {
+            if self.compact_hint(cx).is_none() {
+                let session = self.session;
+                self.actions.update(cx, |a, cx| a.compact(session, cx));
+            }
+            return;
+        }
         if self.starts_worktree() && self.start_worktree(cx) {
             return;
         }
@@ -1544,6 +1557,10 @@ impl ChatView {
         let text = draft.map_or("", |d| d.text());
         let own = self.own_send_label(text);
         let idle_goal = !self.run_alive(cx) && super::goal::needs_run(text, harness);
+        let compact_hint = self
+            .manual_compact(text)
+            .then(|| self.compact_hint(cx))
+            .flatten();
         let foot_action = if let Some((request, qi, ..)) = &answering {
             let enabled = self.can_pick(request, cx).is_some() && self.answered(request, *qi);
             send_button(
@@ -1587,14 +1604,18 @@ impl ChatView {
                     .into_any_element()
             }
         } else {
-            let enabled =
-                can_act && !empty && !sending && !conflict && !turn.unsupported && !idle_goal;
+            let blocked = !can_act
+                || sending
+                || conflict
+                || turn.unsupported
+                || idle_goal
+                || compact_hint.is_some();
+            let enabled = !empty && !blocked;
             let label = own.unwrap_or(match (turn.running, mode) {
                 (None, _) => "Send",
                 (Some(_), SendMode::Steer) => "Steer",
                 (Some(_), SendMode::Queue) => "Queue",
             });
-            let blocked = !can_act || sending || conflict || turn.unsupported || idle_goal;
             // An empty composer's button is plain rather than dimmed.
             let press = if enabled {
                 Press::Live
@@ -1632,6 +1653,8 @@ impl ChatView {
             ))
         } else if answering.is_some() {
             None
+        } else if let Some(hint) = compact_hint {
+            Some(hint_text(hint, style::wait()))
         } else if idle_goal {
             Some(hint_text(super::goal::idle_hint(harness), style::wait()))
         } else if held {
@@ -1956,10 +1979,30 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// The session's harness; Claude's until the `Index` says.
-    /// Whether the session's agent runs now.
+    fn manual_compact(&self, draft: &str) -> bool {
+        self.harness() == Harness::Codex
+            && self.harness().context_command(draft) == Some(chasm_model::ContextCommand::Compact)
+    }
+
+    fn compact_hint(&self, cx: &App) -> Option<&'static str> {
+        if !self.draft_attachments(cx).is_empty() {
+            return Some("Remove attachments to compact");
+        }
+        let ready = self.live_ref(cx).is_some_and(|l| {
+            matches!(l.state.run, chasm_model::RunState::Running { run } if l.state.ready_session(run).is_some())
+        });
+        if !ready {
+            return Some("Start or resume Codex before compacting");
+        }
+        self.in_turn(cx)
+            .then_some("Wait for Codex to finish before compacting")
+    }
+
     /// What Send says of `draft` if it is a command Chasm carries out.
     pub(super) fn own_send_label(&self, draft: &str) -> Option<&'static str> {
+        if self.manual_compact(draft) {
+            return Some("Compact");
+        }
         let harness = self.harness();
         (harness.caps().goals)
             .then(|| super::goal::send_label(draft))
@@ -1967,11 +2010,13 @@ impl ChatView {
             .or_else(|| super::side_chat::send_label(draft, harness, self.is_side_chat()))
     }
 
+    /// Whether the session's agent runs now.
     pub(super) fn run_alive(&self, cx: &App) -> bool {
         self.live_ref(cx)
             .is_some_and(|l| matches!(l.state.run, chasm_model::RunState::Running { .. }))
     }
 
+    /// The session's harness; Claude's until the `Index` says.
     pub(super) fn harness(&self) -> Harness {
         self.facts.as_ref().map_or(Harness::Claude, |f| f.harness)
     }

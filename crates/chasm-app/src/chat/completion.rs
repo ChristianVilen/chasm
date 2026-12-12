@@ -20,6 +20,15 @@ pub const LIMIT: usize = 50;
 /// The most entries of one directory listed.
 const LISTED: usize = 500;
 
+/// The app-server lists skills separately from its native thread operations.
+pub(super) static CODEX_COMPACT: LazyLock<AgentCommand> = LazyLock::new(|| AgentCommand {
+    kind: CommandKind::Command,
+    name: "compact".into(),
+    description: Some("Summarize the conversation to free up context".into()),
+    argument_hint: None,
+    source: Some(CommandSource::BuiltIn),
+});
+
 /// Skills chasmd expands before the harness receives the prompt.
 pub(super) static CHASM_SKILLS: LazyLock<[AgentCommand; 2]> = LazyLock::new(|| {
     [

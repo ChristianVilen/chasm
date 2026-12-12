@@ -687,6 +687,107 @@ fn late_items_keep_the_interrupted_turn_while_the_next_prompt_runs() {
     );
 }
 
+#[test]
+fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
+    use chasm_model::Notice;
+    let mut script = scripts("resume").remove(0);
+    script.push_str(r#"
+{"dir":"in","msg":{"id":"a","method":"thread/compact/start"}}
+{"dir":"out","msg":{"id":"a","result":{}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"turn":{"id":"manual"}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
+{"do":"wait","file":"finish"}
+{"dir":"out","msg":{"method":"item/completed","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"manual","status":"completed"}}}}
+{"dir":"in","msg":{"id":"b","method":"thread/compact/start"}}
+{"dir":"out","msg":{"id":"b","error":{"code":-32601,"message":"unsupported"}}}
+{"dir":"in","msg":{"id":"next","method":"turn/start"}}
+{"dir":"out","msg":{"id":"next","result":{"turn":{"id":"after"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"after","status":"completed"}}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let compact = || Action::Send {
+        session,
+        text: " /compact \n".into(),
+        attachments: vec![],
+        mode: SendMode::Steer,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    assert_eq!(
+        app.act(compact()),
+        ActResult::Rejected {
+            reason: Rejection::RunUnavailable {}
+        }
+    );
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    done(app.act(compact()));
+    let notices = || {
+        live.timeline(&id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::Notice { notice }
+                    if matches!(
+                        notice,
+                        Notice::Compacting {}
+                            | Notice::Compacted { .. }
+                            | Notice::CompactFailed { .. }
+                    ) =>
+                {
+                    Some(notice)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    wait_until("manual compaction", || notices() == [Notice::Compacting {}]);
+    assert!(matches!(
+        app.act(compact()),
+        ActResult::Rejected {
+            reason: Rejection::Busy { .. }
+        }
+    ));
+    fs::write(live.codex_dir().join("finish"), "").unwrap();
+    wait_turn(&live, &id, RunSeq(1), 2);
+    done(app.act(compact()));
+    wait_turn(&live, &id, RunSeq(1), 3);
+    assert_eq!(
+        notices(),
+        [
+            Notice::Compacted {
+                pre_tokens: None,
+                post_tokens: None
+            },
+            Notice::CompactFailed {
+                message: Some("unsupported".into())
+            }
+        ]
+    );
+    send(&mut app, session, "/compact this file");
+    wait_turn(&live, &id, RunSeq(1), 4);
+    let writes = written(&live, &id, "1");
+    let last = &writes[writes.len() - 3..];
+    assert_eq!(
+        methods(last),
+        ["thread/compact/start", "thread/compact/start", "turn/start"]
+    );
+    for msg in &last[..2] {
+        assert_eq!(msg["params"], serde_json::json!({"threadId": THREAD}));
+    }
+    assert_eq!(last[2]["params"]["input"][0]["text"], "/compact this file");
+    assert_eq!(
+        live.timeline(&id)
+            .iter()
+            .filter(|(_, i)| matches!(i.body, ItemBody::UserMessage { .. }))
+            .count(),
+        2
+    );
+}
+
 /// The user's goal goes to Codex as theirs: a goal set on the idle thread
 /// has Codex start turns of its own until it is complete, a new objective
 /// replaces it, stopping its turn pauses it, and clearing it leaves none.

@@ -593,7 +593,13 @@ impl ChatView {
         &self,
         cx: &'a App,
     ) -> impl Iterator<Item = &'a chasm_model::AgentCommand> + use<'a> {
-        completion::prompt_commands(self.live_ref(cx).map_or(&[], LiveSnapshot::commands))
+        let reported = self.live_ref(cx).map_or(&[][..], LiveSnapshot::commands);
+        // A skill named $compact remains a separate choice. Put the
+        // native command first so it wins an exact tie.
+        (self.harness() == chasm_model::Harness::Codex)
+            .then(|| &*completion::CODEX_COMPACT)
+            .into_iter()
+            .chain(completion::prompt_commands(reported))
     }
 
     /// Where the composer starts, as last painted: its top edge, across
@@ -3116,6 +3122,44 @@ pub(crate) mod tests {
     /// Whether the menu's Enter sends rather than chooses.
     fn enter_sends(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
         chat.read_with(cx, |chat, cx| chat.typed_in_full(cx))
+    }
+
+    #[gpui::test]
+    fn codex_compact_wins_over_skills_and_needs_a_thread(cx: &mut TestAppContext) {
+        use chasm_model::{
+            AgentCommand, CommandKind, Handshake, Harness, RunHandshake, RunSeq, RunState,
+        };
+        let mut snapshot = live(1, "");
+        snapshot.state.commands = ["template-creator:template-creator", "compact"]
+            .map(|name| AgentCommand {
+                kind: CommandKind::Skill,
+                name: name.into(),
+                description: None,
+                argument_hint: None,
+                source: None,
+            })
+            .into();
+        let (chat, cx) = asked(cx, snapshot.clone());
+        chat.update(cx, |chat, _| {
+            chat.facts = Some(facts(Harness::Codex, String::new()))
+        });
+        cx.simulate_input("/compact");
+        assert!(enter_sends(&chat, cx));
+        assert_eq!(menu(&chat, cx).len(), 3);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "/compact");
+        let run = RunSeq(1);
+        snapshot.state.run = RunState::Running { run };
+        snapshot.state.handshake = Some(RunHandshake {
+            run,
+            stage: Handshake::Ready {
+                session: "T".into(),
+            },
+        });
+        serve_live(cx, vec![(1, snapshot)], 1);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(text(&chat, cx), "");
+        assert_eq!(sent(cx), 0, "a native command has no pending prompt");
     }
 
     #[gpui::test]
