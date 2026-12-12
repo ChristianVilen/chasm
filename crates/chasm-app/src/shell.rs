@@ -1216,6 +1216,16 @@ impl Shell {
         {
             self.unfold(&w.project);
         }
+        // A worker selected under a folded lead shows its row.
+        if moved
+            && !reprofiled
+            && self.workspace_loaded
+            && let Some(Selection::Agent(id)) = place.as_ref().map(|p| p.shows)
+            && let Some(lead) = self.model.agent(id).and_then(|a| a.parent)
+            && self.folds.unfold_workers(lead)
+        {
+            self.ui_dirty = true;
+        }
         self.worktree = worktree;
         self.recorded = recorded;
         self.place = place;
@@ -1676,6 +1686,19 @@ impl Shell {
                 self.ui_dirty = true;
                 self.save_ui_state(cx);
                 cx.notify();
+            }
+            SidebarEvent::ToggleWorkers(lead) => {
+                self.folds.toggle_workers(lead);
+                self.ui_dirty = true;
+                self.save_ui_state(cx);
+                cx.notify();
+            }
+            SidebarEvent::ShowWorkers(lead) => {
+                if self.folds.unfold_workers(lead) {
+                    self.ui_dirty = true;
+                    self.save_ui_state(cx);
+                    cx.notify();
+                }
             }
             SidebarEvent::ToggleQuiet(project) => {
                 self.folds.toggle_quiet(&project);

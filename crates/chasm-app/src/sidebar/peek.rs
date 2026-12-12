@@ -381,12 +381,20 @@ pub fn listed<'a>(focus: &FocusModel<'a>) -> impl Iterator<Item = (SessionId, &'
     })
 }
 
-/// The branch of the card listing `session`'s line, unless detached.
+/// The branch of the card listing `session`'s line, a worker's own,
+/// unless detached.
 pub fn branch(focus: &FocusModel, session: SessionId) -> Option<String> {
     focus
         .projects
         .iter()
         .flat_map(|p| &p.cards)
+        .flat_map(|c| {
+            std::iter::once(c).chain(
+                c.workers
+                    .iter()
+                    .flat_map(|w| w.rows.iter().map(|r| &r.card)),
+            )
+        })
         .find(|c| {
             c.lines
                 .iter()
@@ -396,7 +404,9 @@ pub fn branch(focus: &FocusModel, session: SessionId) -> Option<String> {
         .map(|c| c.group.label.clone())
 }
 
-/// Wires an agent's line to the hover, and shows its card beside it.
+/// Wires an agent's line to the hover, and shows its card beside it,
+/// headed by the session's title when `titled`, for a line that doesn't
+/// show it.
 pub fn hook(
     frame: Stateful<Div>,
     line: &AgentLine,
@@ -404,6 +414,7 @@ pub fn hook(
     props: &super::Props,
     detail: fn(&AgentRow) -> Option<String>,
     now_ms: i64,
+    titled: bool,
 ) -> Stateful<Div> {
     let hooks = props.peek;
     let Some(row) = line.row.filter(|r| eligible(Some(r), selected)) else {
@@ -416,7 +427,7 @@ pub fn hook(
         .shown
         .as_ref()
         .filter(|s| s.session == session)
-        .map(|s| card(s, row, detail(row), now_ms, props.idle_stop));
+        .map(|s| card(s, row, detail(row), now_ms, props.idle_stop, titled));
     frame
         // The rest starts with a move, not with the line sliding under a
         // still pointer as the list scrolls or changes.
@@ -549,6 +560,7 @@ fn card(
     detail: Option<String>,
     now_ms: i64,
     idle_stop: super::IdleStop,
+    titled: bool,
 ) -> Div {
     let loaded = match &shown.preview {
         Preview::Loaded(p) => Some(p),
@@ -636,6 +648,15 @@ fn card(
             chasm_ui::shadow(style::alpha(style::shadow(), 0.55).into(), 16., 40., 0.),
         ])
         .ty(style::ty::LABEL)
+        .when(titled, |card| {
+            card.child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::strong())
+                    .line_clamp(2)
+                    .child(SharedString::from(row.title.clone())),
+            )
+        })
         .children(prompt)
         .children(reply)
         .children(loading)

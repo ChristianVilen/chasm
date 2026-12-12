@@ -1061,6 +1061,7 @@ pub(crate) mod tests {
             created_ms: 0,
             last_activity_ms: 0,
             side_chat_of: None,
+            parent: None,
         }
     }
 

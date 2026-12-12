@@ -13,6 +13,7 @@ pub mod model;
 pub mod peek;
 pub(crate) mod stats;
 pub mod traversal;
+mod workers;
 pub mod worktree_hover;
 
 use chrono::TimeZone as _;
@@ -33,6 +34,7 @@ pub use headings::*;
 use lines::*;
 use model::AgentRow;
 pub use model::SidebarModel;
+use workers::*;
 
 use crate::actions::focus::FocusOp;
 use crate::icons::{Icon, icon, status_icon};
@@ -73,6 +75,10 @@ pub enum SidebarEvent {
     NewShell(WorktreeRef),
     CloseShell(TerminalId),
     ToggleFold(ProjectId),
+    /// Folds or unfolds the workers of the lead with this session.
+    ToggleWorkers(SessionId),
+    /// Unfolds the workers of the lead with this session.
+    ShowWorkers(SessionId),
     /// A project's heading: goes to the project.
     SelectProject(ProjectId),
     /// A double click on a project's heading: flips the fold it had
@@ -214,7 +220,7 @@ pub fn item_showing(focus: &FocusModel, items: &[Item], selected: Selection) -> 
         Item::Body { project, part, .. } => {
             let project = &focus.projects[project];
             match part {
-                Part::Card(k) => any(&project.cards[k].lines),
+                Part::Card(k) => project.cards[k].shown_lines().any(|l| l.shows(selected)),
                 Part::Elsewhere => any(&project.elsewhere),
                 Part::Former(k) => any(&project.former[k].lines),
                 Part::Quiet => false,
@@ -638,7 +644,7 @@ pub fn item(
         } => {
             let project = &focus.projects[p];
             let part = match part {
-                Part::Card(k) => card(&project.cards[k], cx).into_any_element(),
+                Part::Card(k) => card_group(&project.cards[k], cx).into_any_element(),
                 Part::Quiet => match quiet_toggle(project, cx) {
                     Some(toggle) => toggle.into_any_element(),
                     None => div().into_any_element(),
@@ -1268,13 +1274,29 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(diff)
         .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
+    let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
+    let badge = (card.workers.as_ref())
+        .filter(|w| w.folded)
+        .map(|w| folded_badge(w, cx));
     card_frame(on, quiet)
-        .child(worktree_hover::hook(
-            header,
-            &cx.props.peek.worktree,
-            worktree,
-        ))
-        .children(card.lines.iter().map(|l| line(l, cx)))
+        .child(match badge {
+            Some(badge) => div()
+                .flex()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(header))
+                .child(badge)
+                .into_any_element(),
+            None => header.into_any_element(),
+        })
+        .children(
+            card.lines
+                .iter()
+                .enumerate()
+                .map(|(k, l)| match card.workers.as_ref() {
+                    Some(w) if k + 1 == card.lines.len() => lead_line(l, w, cx).into_any_element(),
+                    _ => line(l, cx),
+                }),
+        )
         .children((cx.props.strays.of_worktree(worktree).iter()).map(|s| stray_line(s, cx)))
 }
 

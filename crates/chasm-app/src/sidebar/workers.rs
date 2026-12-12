@@ -1,0 +1,279 @@
+//! A lead's workers under its card, a compact row each along a guide:
+//! the worker's branch, its tail bright, its diff and its time. A
+//! disclosure beside the lead's line folds them, and while folded the
+//! lead's card counts them, or names how many wait on the user and goes
+//! to the most pressing.
+
+use super::*;
+use focus::{Worker, Workers};
+
+/// How much more a worker's row holds before its diff stats than a
+/// worktree's line: the guide's indent, the number and the status glyph.
+const ROW_CHROME: f32 = 48.;
+
+/// A card of a project's body, with its lead's workers under it while
+/// they show.
+pub(super) fn card_group(c: &Card, cx: &Ctx) -> Div {
+    let group = div().flex().flex_col().child(card(c, cx));
+    match c.workers.as_ref().filter(|w| !w.folded) {
+        Some(w) => group.child(rows(w, cx)),
+        None => group,
+    }
+}
+
+/// The lead's line, behind the disclosure that folds its workers.
+pub(super) fn lead_line(l: &Line, w: &Workers, cx: &Ctx) -> Div {
+    let hides = w.folded && w.holds(cx.props.worktree);
+    let tip = match w.folded {
+        true => "Show workers",
+        false => "Fold workers",
+    };
+    let toggle = disclosure(
+        SharedString::from(format!("workers-fold-{}", w.lead)),
+        !w.folded,
+        hides,
+        tip,
+    );
+    let on_toggle = cx.on_event.clone();
+    let lead = w.lead;
+    div()
+        .flex()
+        .items_center()
+        .child(toggle.on_click(move |_: &ClickEvent, window, cx| {
+            on_toggle(SidebarEvent::ToggleWorkers(lead), window, cx)
+        }))
+        .child(line_styled(l, cx, |d| {
+            d.flex_1().min_w_0().ml(px(0.)).pl(style::r(3.))
+        }))
+}
+
+/// A chevron that folds or unfolds, filled while it hides the selection.
+fn disclosure(id: SharedString, open: bool, hides: bool, tip: &'static str) -> Stateful<Div> {
+    let group = SharedString::from(format!("{id}-hover"));
+    div()
+        .id(id)
+        .group(group.clone())
+        .flex_none()
+        .w(style::r(20.))
+        .h(style::r(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .when(hides, |d| d.bg(style::sel()))
+        .when(!hides, |d| d.hover(|s| s.bg(style::hover())))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
+        .child(
+            icon(
+                if open {
+                    Icon::ChevronDown
+                } else {
+                    Icon::ChevronRight
+                },
+                style::icon::I12,
+            )
+            .text_color(if hides {
+                style::accent()
+            } else {
+                style::faint()
+            })
+            .group_hover(group, |s| s.text_color(style::strong())),
+        )
+}
+
+/// What a folded lead's card says of its workers, beside its worktree's
+/// line rather than in it, clear of that line's hover strip: how many
+/// need the user, in the glyph and colour of the most pressing cause, and
+/// going to it; else how many there are, unfolding them.
+pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
+    let waiting = w.waiting();
+    let on_event = cx.on_event.clone();
+    let badge = div()
+        .id(SharedString::from(format!("workers-badge-{}", w.lead)))
+        .flex_none()
+        .mr(style::r(4.))
+        .flex()
+        .items_center()
+        .gap(style::r(4.))
+        .h(style::r(20.))
+        .px(style::r(6.))
+        .rounded(style::radius::R5)
+        .ty(style::ty::CAPTION)
+        .whitespace_nowrap()
+        .cursor_pointer()
+        // Before the worktree's line, which acts on the press.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    let Some(first) = waiting.first() else {
+        let lead = w.lead;
+        return badge
+            .bg(style::alpha(style::text(), 0.055))
+            .text_color(style::text2())
+            .hover(|s| s.bg(style::edge()))
+            .tooltip_beside(|_, cx| crate::tooltip::text("Show workers", cx))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                on_event(SidebarEvent::ShowWorkers(lead), window, cx)
+            })
+            .child(SharedString::from(crate::fmt::plural(
+                w.rows.len(),
+                "worker",
+                "workers",
+            )));
+    };
+    let target = first.id;
+    let (glyph, color) = agent_glyph(Some(first));
+    let questions = waiting.iter().all(|a| {
+        (a.effective.as_ref()).is_some_and(|e| matches!(e.reason, AttentionReason::Question {}))
+    });
+    let (count, why) = match (questions, waiting.len()) {
+        (true, _) => ("waiting", "waiting for your answer"),
+        (false, 1) => ("needs you", "which needs you"),
+        (false, _) => ("need you", "which needs you"),
+    };
+    let lead = w.lead;
+    let tip = SharedString::from(format!("Go to {}, {why}", first.title));
+    badge
+        .bg(style::alpha(color, 0.125))
+        .text_color(color)
+        .font_weight(FontWeight::MEDIUM)
+        .hover(move |s| s.bg(style::alpha(color, 0.21)))
+        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            // Unfolded first: the selection may not move, which is what
+            // otherwise unfolds a worker's lead.
+            on_event(SidebarEvent::ShowWorkers(lead), window, cx);
+            on_event(SidebarEvent::Select(Selection::Agent(target)), window, cx)
+        })
+        .child(status_icon(glyph, style::icon::I12, color))
+        .child(SharedString::from(format!("{} {count}", waiting.len())))
+}
+
+/// The rows of `w`, along a guide from the lead's card.
+fn rows(w: &Workers, cx: &Ctx) -> Div {
+    let n = w.rows.len();
+    div()
+        .flex()
+        .flex_col()
+        .ml(style::r(11.))
+        .children((w.rows.iter().enumerate()).map(|(k, r)| guided(r, k == 0, k + 1 == n, cx)))
+}
+
+/// A worker's row with its piece of the guide: an elbow to it, and the
+/// rail on to the next. Two pixels part adjacent rows, which the rail
+/// spans.
+fn guided(w: &Worker, first: bool, last: bool, cx: &Ctx) -> Div {
+    let elbow = div()
+        .absolute()
+        .left_0()
+        .top(style::r(if first { -5. } else { 0. }))
+        .h(style::r(if first { 18. } else { 13. }))
+        .w(style::r(7.))
+        .border_l_1()
+        .border_b_1()
+        .border_color(style::border())
+        .rounded_bl(style::radius::R5);
+    let rail = (!last).then(|| {
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .border_l_1()
+            .border_color(style::border())
+    });
+    div()
+        .relative()
+        .pl(style::r(8.))
+        .when(!last, |d| d.pb(px(2.)))
+        .children(rail)
+        .child(elbow)
+        .child(compact_row(w, cx))
+}
+
+/// A worker's row: its number and status, its branch with the tail that
+/// tells it from its siblings bright, its diff and its time. Its title
+/// shows in its hover card.
+fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
+    let card = &w.card;
+    let l = &card.lines[0];
+    let LineKind::Agent(a) = &l.kind else {
+        return line(l, cx);
+    };
+    let row = a.row;
+    let selected = cx.props.selected.is_some_and(|s| l.shows(s));
+    let (glyph, color) = agent_glyph(row);
+    let color = if glyph == Icon::StatusDone {
+        style::done()
+    } else {
+        color
+    };
+    let needs = row.is_some_and(|r| r.needs_attention() && r.needs_you);
+    // The common part gives way first, then the tail.
+    let give_way = |mut d: Div| {
+        d.style().flex_shrink = Some(1000.);
+        d
+    };
+    let label = &card.group.label;
+    let (common, tail) = label.split_at(w.tail.min(label.len()));
+    let branch = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .ty(style::ty::CAPTION.mono())
+        .child(give_way(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(style::text2())
+                .child(SharedString::from(common.to_owned())),
+        ))
+        .child(
+            div()
+                .flex_initial()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_color(if needs { color } else { style::strong() })
+                .child(SharedString::from(tail.to_owned())),
+        );
+    let op = cx.props.ops.get(&card.worktree);
+    let diff = match op {
+        Some(op) => Some(op_tag(op, &card.worktree, cx).into_any_element()),
+        None => stats::view_in(card.group, &card.worktree, ROW_CHROME, cx)
+            .map(IntoElement::into_any_element),
+    };
+    // Its diff, else its time, as a compact row has room for one.
+    let time = (row.filter(|_| diff.is_none()))
+        .and_then(|r| clock::slot(r, cx.now_ms))
+        .map(|slot| time_slot(SharedString::from(format!("time-{}", a.id)), slot));
+    let selection = l.selection();
+    let on_event = cx.on_event.clone();
+    let frame = line_frame(SharedString::from(format!("agent-{}", a.id)), selected)
+        .pl(style::r(3.))
+        .on_click(move |_: &ClickEvent, window, cx| {
+            on_event(SidebarEvent::Select(selection), window, cx)
+        });
+    let frame = match row {
+        Some(_) => on_right_click(frame, a.id, cx),
+        None => frame,
+    };
+    peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms, true)
+        .child(
+            l1().gap(style::r(7.))
+                .child(shortcut(l.shortcut, selected))
+                .child(tic(status_icon(glyph, style::icon::I14, color)))
+                .child(tic(
+                    icon(Icon::Branch, style::icon::I13).text_color(style::muted())
+                ))
+                .child(branch)
+                .children(diff)
+                .children(time),
+        )
+        .children(reveal_mark(|s| l.shows(s), cx))
+        .into_any_element()
+}

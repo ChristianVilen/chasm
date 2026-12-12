@@ -201,8 +201,19 @@ pub(super) fn view(
     worktree: &WorktreeRef,
     cx: &Ctx,
 ) -> Option<Stateful<Div>> {
+    view_in(group, worktree, 0., cx)
+}
+
+/// [`view`] on a row that holds `chrome` px more than a worktree's line
+/// before its stats.
+pub(super) fn view_in(
+    group: &WorktreeGroup,
+    worktree: &WorktreeRef,
+    chrome: f32,
+    cx: &Ctx,
+) -> Option<Stateful<Div>> {
     let tip = SharedString::from(tooltip(group)?);
-    let row = build(group, cx.props.width, |id, scope, body| {
+    let row = build(group, cx.props.width - chrome, |id, scope, body| {
         let on_event = cx.on_event.clone();
         let worktree = worktree.clone();
         body.id(SharedString::from(id))

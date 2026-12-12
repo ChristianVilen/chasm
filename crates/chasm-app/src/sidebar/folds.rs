@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 
+use chasm_model::SessionId;
 use chasm_protocol::{ProjectId, SidebarPlace};
 use serde_json::{Map, Value};
 
@@ -26,6 +27,8 @@ pub struct Folds {
     pub snoozed_open: bool,
     /// Focus mode: the sidebar lists only the project in view.
     pub focused: bool,
+    /// Leads whose workers show as a count on the lead's card.
+    pub workers_folded: BTreeSet<SessionId>,
 }
 
 /// Where a dragged project's heading would land.
@@ -86,6 +89,13 @@ impl Folds {
                 .get("focused")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            workers_folded: focus
+                .get("workers_folded")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str()?.parse().ok())
+                .collect(),
         }
     }
 
@@ -114,6 +124,12 @@ impl Folds {
         focus.insert("quiet_open".into(), ids(&self.quiet_open));
         focus.insert("snoozed_open".into(), self.snoozed_open.into());
         focus.insert("focused".into(), self.focused.into());
+        focus.insert(
+            "workers_folded".into(),
+            (self.workers_folded.iter())
+                .map(|id| Value::String(id.to_string()))
+                .collect(),
+        );
         root.insert(KEY.into(), Value::Object(focus));
         Some(Value::Object(root).to_string())
     }
@@ -128,6 +144,18 @@ impl Folds {
 
     pub fn toggle_snoozed(&mut self) {
         self.snoozed_open = !self.snoozed_open;
+    }
+
+    /// Folds the workers of `lead`, or unfolds them.
+    pub fn toggle_workers(&mut self, lead: SessionId) {
+        if !self.workers_folded.remove(&lead) {
+            self.workers_folded.insert(lead);
+        }
+    }
+
+    /// Unfolds the workers of `lead`; whether they were folded.
+    pub fn unfold_workers(&mut self, lead: SessionId) -> bool {
+        self.workers_folded.remove(&lead)
     }
 
     pub fn is_folded(&self, project: &ProjectId) -> bool {
@@ -170,6 +198,8 @@ mod tests {
         folds.toggle_quiet(&p("b"));
         folds.toggle_snoozed();
         folds.focused = true;
+        let lead: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap();
+        folds.toggle_workers(lead);
         let blob = folds.patch(None).unwrap();
         assert_eq!(Folds::parse(Some(&blob)), folds);
         assert!(blob.contains(r#""v":3"#));
@@ -189,6 +219,8 @@ mod tests {
         let blob = folds.patch(Some(&blob)).unwrap();
         assert!(!Folds::parse(Some(&blob)).focused);
 
+        assert!(folds.unfold_workers(lead));
+        assert!(!folds.unfold_workers(lead));
         folds.toggle_fold(&p("a"));
         assert!(folds.folded.is_empty());
         assert!(!folds.unfold(&p("a")));

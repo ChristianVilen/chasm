@@ -58,7 +58,7 @@ pub(super) fn time_label(text: String, color: Rgba) -> Div {
 
 /// An agent line's time slot: right-aligned in a minimum width, so a
 /// ticking clock moves neither its digits nor where the title is cut.
-fn time_slot(id: SharedString, slot: clock::Slot) -> Stateful<Div> {
+pub(super) fn time_slot(id: SharedString, slot: clock::Slot) -> Stateful<Div> {
     let label = time_label(slot.text, slot.color)
         .id(id)
         .min_w(style::r(25.))
@@ -91,6 +91,15 @@ pub(super) fn reveal_mark(
 }
 
 pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
+    line_styled(line, cx, |frame| frame)
+}
+
+/// [`line`], its frame passed through `style` first.
+pub(super) fn line_styled(
+    line: &Line,
+    cx: &Ctx,
+    style: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> AnyElement {
     let selected = cx.props.selected.is_some_and(|s| line.shows(s));
     let selection = line.selection();
     let on_event = cx.on_event.clone();
@@ -144,7 +153,7 @@ pub(super) fn line(line: &Line, cx: &Ctx) -> AnyElement {
             .on_click(click)
         }
     };
-    (frame.children(reveal_mark(|s| line.shows(s), cx))).into_any_element()
+    (style(frame).children(reveal_mark(|s| line.shows(s), cx))).into_any_element()
 }
 
 pub(super) fn agent_line(
@@ -292,7 +301,7 @@ pub(super) fn agent_line(
         Some(_) => on_right_click(frame, a.id, cx),
         None => frame,
     };
-    peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms)
+    peek::hook(frame, a, selected, cx.props, self::detail, cx.now_ms, false)
         .group(group_name.clone())
         .child(Hover::probe(group_name.clone()))
         .child(

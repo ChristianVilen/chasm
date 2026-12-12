@@ -229,6 +229,8 @@ pub struct AgentRow {
     pub last_activity_ms: i64,
     /// The session it is a side chat of, if it is one.
     pub side_chat_of: Option<SessionId>,
+    /// The agent that started it, when one did; it may be gone since.
+    pub parent: Option<SessionId>,
 }
 
 /// A session's status once its agent exited by itself, for tests.
@@ -294,6 +296,7 @@ impl AgentRow {
             created_ms: s.created_ms,
             last_activity_ms: s.last_activity_ms,
             side_chat_of: s.side_chat_of,
+            parent: s.parent,
         }
     }
 

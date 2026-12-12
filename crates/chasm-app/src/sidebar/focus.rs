@@ -19,6 +19,13 @@
 //! others, past the first [`QUIET_SHOWN`] behind a disclosure. A folded
 //! project keeps its cards, for its summary, but shows none.
 //!
+//! An agent's direct workers go under it, a compact row each, when it is
+//! the only agent of a linked worktree and each worker is the only line of
+//! another linked worktree of the same project: see [`Workers`]. That
+//! is one level deep, so an agent of the main checkout, a coordinator, has
+//! the agents it started beside it, not under it, and a worker's own
+//! workers stay in cards of their own.
+//!
 //! In focus mode only the project in view is listed, unfolded, with the
 //! snoozed agents of that project alone; what waits on the user in the
 //! others is kept as [`FocusModel::waiting_elsewhere`]. With no listed
@@ -153,10 +160,20 @@ pub struct FormerCard<'a> {
 }
 
 impl<'a> FocusProject<'a> {
+    /// Its lines, folded workers' included.
     pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> + Clone {
         self.cards
             .iter()
-            .flat_map(|c| &c.lines)
+            .flat_map(Card::all_lines)
+            .chain(self.former.iter().flat_map(|c| &c.lines))
+            .chain(&self.elsewhere)
+    }
+
+    /// Its lines that show: not those of folded workers.
+    pub fn shown_lines(&self) -> impl Iterator<Item = &Line<'a>> {
+        self.cards
+            .iter()
+            .flat_map(Card::shown_lines)
             .chain(self.former.iter().flat_map(|c| &c.lines))
             .chain(&self.elsewhere)
     }
@@ -166,7 +183,7 @@ impl<'a> FocusProject<'a> {
         self.empty && self.cards.is_empty()
     }
 
-    /// Its agents, each once, in line order.
+    /// Its agents, each once, in line order, folded workers included.
     pub fn agents(&self) -> Vec<&'a AgentRow> {
         let mut seen = HashSet::new();
         self.lines()
@@ -232,13 +249,74 @@ pub struct Card<'a> {
     pub tabs: bool,
     /// Processes Chasm didn't start run in it.
     pub strays: bool,
+    /// The workers of its last line's agent, which leads them.
+    pub workers: Option<Workers<'a>>,
 }
 
-impl Card<'_> {
+impl<'a> Card<'a> {
     /// Nothing to show: no tab, no line and no process Chasm didn't start.
     pub(super) fn quiet(&self) -> bool {
         !self.tabs && self.lines.is_empty() && !self.strays
     }
+
+    /// Its lines, then its workers', folded or not.
+    pub fn all_lines(&self) -> impl Iterator<Item = &Line<'a>> + Clone {
+        (self.lines.iter()).chain(self.workers.iter().flat_map(|w| w.lines()))
+    }
+
+    /// Its lines, then those of its workers that show.
+    pub fn shown_lines(&self) -> impl Iterator<Item = &Line<'a>> {
+        (self.lines.iter()).chain(
+            (self.workers.iter())
+                .filter(|w| !w.folded)
+                .flat_map(|w| w.lines()),
+        )
+    }
+
+    fn shown_lines_mut(&mut self) -> impl Iterator<Item = &mut Line<'a>> {
+        (self.lines.iter_mut()).chain(
+            (self.workers.iter_mut())
+                .filter(|w| !w.folded)
+                .flat_map(|w| w.rows.iter_mut().flat_map(|r| r.card.lines.iter_mut())),
+        )
+    }
+}
+
+/// The agents a lead started in linked worktrees of their own, each the
+/// only line of its worktree: their cards go under the lead's card.
+#[derive(Debug)]
+pub struct Workers<'a> {
+    pub lead: SessionId,
+    /// Shown as a count on the lead's card, not row by row.
+    pub folded: bool,
+    /// In the order their cards would have been listed.
+    pub rows: Vec<Worker<'a>>,
+}
+
+impl<'a> Workers<'a> {
+    pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> + Clone {
+        self.rows.iter().flat_map(|r| &r.card.lines)
+    }
+
+    /// The agents that need the user, the most pressing first.
+    pub fn waiting(&self) -> Vec<&'a AgentRow> {
+        waiting(self.lines().filter_map(Line::agent))
+    }
+
+    /// Whether one of its rows is in the worktree in view.
+    pub fn holds(&self, worktree: Option<&WorktreeRef>) -> bool {
+        (self.rows.iter()).any(|r| Some(&r.card.worktree) == worktree)
+    }
+}
+
+/// A worker's card, drawn as one compact row.
+#[derive(Debug)]
+pub struct Worker<'a> {
+    /// Its one line is the worker's.
+    pub card: Card<'a>,
+    /// Where in its branch the part that tells it from its siblings starts,
+    /// in bytes: what comes before is common to them.
+    pub tail: usize,
 }
 
 #[derive(Debug)]
@@ -319,7 +397,7 @@ impl<'a> Line<'a> {
         }
     }
 
-    fn agent(&self) -> Option<&'a AgentRow> {
+    pub fn agent(&self) -> Option<&'a AgentRow> {
         match &self.kind {
             LineKind::Agent(a) => a.row,
             _ => None,
@@ -592,7 +670,7 @@ impl<'a> FocusModel<'a> {
             .projects
             .iter()
             .map(|group| {
-                let (mut cards, quiet): (Vec<Card>, Vec<Card>) = group
+                let (cards, quiet): (Vec<Card>, Vec<Card>) = group
                     .worktrees
                     .iter()
                     .map(|w| {
@@ -615,9 +693,11 @@ impl<'a> FocusModel<'a> {
                             worktree,
                             group: w,
                             lines,
+                            workers: None,
                         }
                     })
                     .partition(|c| !c.quiet());
+                let mut cards = group_workers(cards, shown.folds);
                 let quiet_open = shown
                     .folds
                     .is_some_and(|f| f.quiet_open.contains(&group.id));
@@ -760,7 +840,7 @@ impl<'a> FocusModel<'a> {
             .flat_map(|p| {
                 p.cards
                     .iter_mut()
-                    .flat_map(|c| c.lines.iter_mut())
+                    .flat_map(Card::shown_lines_mut)
                     .chain(p.former.iter_mut().flat_map(|c| &mut c.lines))
                     .chain(p.elsewhere.iter_mut())
             })
@@ -772,7 +852,7 @@ impl<'a> FocusModel<'a> {
         self.projects
             .iter()
             .filter(|p| !p.folded)
-            .flat_map(FocusProject::lines)
+            .flat_map(FocusProject::shown_lines)
             .chain(&self.other)
     }
 
@@ -794,7 +874,7 @@ impl<'a> FocusModel<'a> {
             .map(Line::selection)
     }
 
-    /// Every line, in order.
+    /// Every line, in order, folded workers' included.
     #[cfg(test)]
     pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> {
         self.projects
@@ -802,6 +882,104 @@ impl<'a> FocusModel<'a> {
             .flat_map(FocusProject::lines)
             .chain(&self.other)
     }
+}
+
+/// Moves each worker's card under its lead's: see [`Workers`]. `cards`
+/// are a project's cards with lines, in order.
+///
+/// A lead is the only agent of a linked worktree's card and its last line,
+/// so its workers go right under it. A worker is an agent it started that
+/// is the only line of another linked worktree, with no process chasm
+/// didn't start in it, and whose lead's card could be no worker's itself.
+/// Anything else keeps its card: an agent whose starter isn't listed in
+/// the project, is snoozed or archived, or is another profile's; one that
+/// shares its worktree; every agent of a main checkout or a folder
+/// project; and a worker's own workers.
+fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a>> {
+    let linked = |c: &Card| !c.group.main && !c.group.folder;
+    // The card each lead is in, by its session.
+    let mut card_of: HashMap<SessionId, usize> = HashMap::new();
+    for (i, c) in cards.iter().enumerate().filter(|(_, c)| linked(c)) {
+        let mut agents = c.lines.iter().filter_map(Line::agent);
+        if let (Some(a), None) = (agents.next(), agents.next())
+            && c.lines
+                .last()
+                .and_then(Line::agent)
+                .is_some_and(|l| l.id == a.id)
+        {
+            card_of.insert(a.id, i);
+        }
+    }
+    // The card of the lead of each card that could be a worker's.
+    let candidate: Vec<Option<usize>> = (cards.iter().enumerate())
+        .map(|(i, c)| {
+            let [line] = &c.lines[..] else { return None };
+            let lead = line.agent()?.parent?;
+            (linked(c) && !c.strays)
+                .then(|| card_of.get(&lead).copied())
+                .flatten()
+                .filter(|lead| *lead != i)
+        })
+        .collect();
+    let lead_of: Vec<Option<SessionId>> = (0..cards.len())
+        .map(|i| {
+            candidate[i].filter(|lead| candidate[*lead].is_none())?;
+            cards[i].lines[0].agent()?.parent
+        })
+        .collect();
+    let mut taken: HashMap<SessionId, Vec<Card<'a>>> = HashMap::new();
+    let mut kept = Vec::new();
+    for (card, lead) in cards.into_iter().zip(lead_of) {
+        match lead {
+            Some(lead) => taken.entry(lead).or_default().push(card),
+            None => kept.push(card),
+        }
+    }
+    for card in &mut kept {
+        let Some(lead) = card.lines.last().and_then(Line::agent).map(|a| a.id) else {
+            continue;
+        };
+        let Some(rows) = taken.remove(&lead) else {
+            continue;
+        };
+        let labels: Vec<&str> = rows.iter().map(|c| c.group.label.as_str()).collect();
+        let tails = tails(&labels, &card.group.label);
+        card.workers = Some(Workers {
+            lead,
+            folded: folds.is_some_and(|f| f.workers_folded.contains(&lead)),
+            rows: (rows.into_iter().zip(tails))
+                .map(|(card, tail)| Worker { card, tail })
+                .collect(),
+        });
+    }
+    kept
+}
+
+/// Where the part of each of `labels` that tells it apart starts: after
+/// the last `-`, `_`, `/` or `.` of what they all begin with, or right
+/// after it. A lone label is told apart from its lead's, `lead`, so.
+/// Never at a label's end.
+fn tails(labels: &[&str], lead: &str) -> Vec<usize> {
+    let mut others: Vec<&str> = labels.to_vec();
+    if labels.len() == 1 {
+        others.push(lead);
+    }
+    let first = others[0];
+    let common = (others.iter().skip(1)).fold(first.len(), |n, l| {
+        (first.char_indices().zip(l.chars()))
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map_or(0, |((i, a), _)| (i + a.len_utf8()).min(n))
+    });
+    // A separator right after the common part ends it too.
+    let next = first[common..].chars().next().map_or(0, char::len_utf8);
+    let cut = first[..common + next]
+        .rfind(['-', '_', '/', '.'])
+        .map_or(0, |i| i + 1);
+    labels
+        .iter()
+        .map(|l| if cut < l.len() { cut } else { 0 })
+        .collect()
 }
 
 /// The quiet worktrees shown: every one when `open` or few, else the
@@ -2035,5 +2213,241 @@ mod tests {
         );
         assert_eq!(names(&f), ["acme"]);
         assert_eq!(snoozed(&f), [sid(14), sid(4)]);
+    }
+
+    /// A coordinator in the main checkout that started an audit lead and
+    /// an overnight review, each in a linked worktree, and the lead's
+    /// three workers in linked worktrees of their own.
+    fn audit() -> Vec<Row> {
+        let mut rows = project();
+        rows.truncate(2);
+        rows.extend([
+            worktree("/lead", Some("refactor-cleanup-audit"), false),
+            worktree("/w1", Some("cleanup-audit-daemon"), false),
+            worktree("/w2", Some("cleanup-audit-shared"), false),
+            worktree("/w3", Some("cleanup-audit-ui"), false),
+            worktree("/night", Some("overnight-review"), false),
+            session(1, "/a", SessionStatus::Idle {}),
+            child(2, "/lead", 1),
+            child(3, "/w1", 2),
+            child(4, "/w2", 2),
+            child(5, "/w3", 2),
+            child(6, "/night", 1),
+        ]);
+        rows
+    }
+
+    fn child(n: u16, cwd: &str, parent: u16) -> Row {
+        Row::Session(SessionSummary {
+            parent: Some(sid(parent)),
+            ..summary(n, cwd, SessionStatus::Idle {})
+        })
+    }
+
+    /// The sessions of the lines shown, in order.
+    fn shown_ids(f: &FocusModel) -> Vec<SessionId> {
+        f.shown().filter_map(|l| l.agent().map(|a| a.id)).collect()
+    }
+
+    /// The worktrees of the workers under the card at `path`.
+    fn worker_paths(f: &FocusModel, path: &str) -> Vec<String> {
+        (card(f, path).workers.iter())
+            .flat_map(|w| &w.rows)
+            .map(|r| r.card.worktree.path.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_leads_workers_go_under_it_and_its_starters_peers_stay() {
+        let m = model(&audit());
+        let f = FocusModel::build(&m, None, Presentation::default());
+        let p = &f.projects[0];
+        // The coordinator's agents keep cards of their own beside it.
+        assert_eq!(paths(p), ["/a", "/night", "/lead"]);
+        assert_eq!(worker_paths(&f, "/lead"), ["/w1", "/w2", "/w3"]);
+        assert!(card(&f, "/a").workers.is_none());
+        assert!(card(&f, "/night").workers.is_none());
+        let workers = card(&f, "/lead").workers.as_ref().unwrap();
+        assert_eq!(workers.lead, sid(2));
+        let tails: Vec<&str> = (workers.rows.iter())
+            .map(|r| &r.card.group.label[r.tail..])
+            .collect();
+        assert_eq!(tails, ["daemon", "shared", "ui"]);
+        // Numbers and navigation follow the rows on screen.
+        assert_eq!(
+            shown_ids(&f),
+            [sid(1), sid(6), sid(2), sid(3), sid(4), sid(5)]
+        );
+        assert_eq!(numbers(&f), (1..=6).map(Some).collect::<Vec<_>>());
+        assert_eq!(f.numbered(4), Some(Selection::Agent(sid(3))));
+        assert_eq!(p.agents().len(), 6);
+    }
+
+    #[test]
+    fn folded_workers_keep_their_count_and_attention_but_not_numbers() {
+        let rows: Vec<Row> = audit()
+            .into_iter()
+            .map(|r| match r {
+                Row::Session(s) if s.id == sid(4) => Row::Session(SessionSummary {
+                    effective_attention: approval(5),
+                    ..s
+                }),
+                r => r,
+            })
+            .collect();
+        let m = model(&rows);
+        let mut folds = Folds::default();
+        folds.toggle_workers(sid(2));
+        let selected = wt("/w2");
+        let shown = Presentation {
+            folds: Some(&folds),
+            selected: Some(&selected),
+            ..Presentation::default()
+        };
+        let f = FocusModel::build(&m, None, shown);
+        let workers = card(&f, "/lead").workers.as_ref().unwrap();
+        assert!(workers.folded);
+        assert!(workers.holds(Some(&selected)));
+        assert!(!workers.holds(Some(&wt("/a"))));
+        let waiting: Vec<_> = workers.waiting().iter().map(|a| a.id).collect();
+        assert_eq!(waiting, [sid(4)]);
+        assert_eq!(shown_ids(&f), [sid(1), sid(6), sid(2)]);
+        assert_eq!(numbers(&f), [Some(1), Some(2), Some(3)]);
+        assert_eq!(f.lines().count(), 6);
+        let p = &f.projects[0];
+        assert_eq!(p.attention.needs_you, 1);
+        assert_eq!(p.attention.lead, Some(sid(4)));
+        assert_eq!(p.agents().len(), 6);
+    }
+
+    #[test]
+    fn workers_without_a_listed_lead_or_a_worktree_of_their_own_keep_cards() {
+        let flat = |rows: &[Row], strays: &[WorktreeRef]| -> Vec<String> {
+            let m = model(rows);
+            let shown = Presentation {
+                strays,
+                ..Presentation::default()
+            };
+            let f = FocusModel::build(&m, None, shown);
+            let workers = worker_paths(&f, "/lead");
+            let mut cards = paths(&f.projects[0]);
+            cards.retain(|p| p.starts_with("/w"));
+            assert_eq!(cards.len() + workers.len(), 3, "{cards:?} {workers:?}");
+            cards
+        };
+        assert!(flat(&audit(), &[]).is_empty());
+        // A worktree shared with a shell, or with a process Chasm didn't
+        // start, keeps its card.
+        let mut rows = audit();
+        rows.push(terminal(1, "/w1"));
+        assert_eq!(flat(&rows, &[]), ["/w1"]);
+        assert_eq!(flat(&audit(), &[wt("/w2")]), ["/w2"]);
+        // So does each when the lead's line isn't listed: snoozed,
+        // archived or unknown.
+        let without_lead = |lead: Option<Row>| {
+            let mut rows = audit();
+            rows.retain(|r| !matches!(r, Row::Session(s) if s.id == sid(2)));
+            rows.extend(lead);
+            rows
+        };
+        let all = ["/w1", "/w2", "/w3"];
+        assert_eq!(flat(&without_lead(Some(snooze(2, "/lead", 1))), &[]), all);
+        let archived = Row::Session(SessionSummary {
+            disposition: Some(Disposition::Archived { since_ms: 1 }),
+            ..summary(2, "/lead", SessionStatus::Idle {})
+        });
+        assert_eq!(flat(&without_lead(Some(archived)), &[]), all);
+        assert_eq!(flat(&without_lead(None), &[]), all);
+        // A lead that shares its card with another agent leads none.
+        let mut rows = audit();
+        rows.push(session(7, "/lead", SessionStatus::Idle {}));
+        assert_eq!(flat(&rows, &[]), all);
+    }
+
+    #[test]
+    fn an_agent_of_the_main_checkout_or_another_profile_leads_none() {
+        // Started from the main checkout: no one's worker.
+        let mut rows = audit();
+        rows.push(child(7, "/w4", 1));
+        rows.push(worktree("/w4", Some("cleanup-audit-cli"), false));
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert!(paths(&f.projects[0]).contains(&"/w4".to_owned()));
+        // A worker in the main checkout stays there.
+        let mut rows = audit();
+        rows.retain(|r| !matches!(r, Row::Session(s) if s.id == sid(3)));
+        rows.push(child(3, "/a", 2));
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert_eq!(worker_paths(&f, "/lead"), ["/w2", "/w3"]);
+        assert_eq!(ls(&card(&f, "/a").lines), [L::A(3), L::A(1)]);
+        // A lead of another profile isn't listed in this one's.
+        let rows: Vec<Row> = audit()
+            .into_iter()
+            .map(|r| match r {
+                Row::Session(s) if s.id == sid(2) => Row::Session(SessionSummary {
+                    profile: "other".into(),
+                    ..s
+                }),
+                r => r,
+            })
+            .collect();
+        let m = model(&rows).scoped("mine");
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert!(f.projects[0].cards.iter().all(|c| c.workers.is_none()));
+        assert_eq!(f.projects[0].agents().len(), 5);
+    }
+
+    #[test]
+    fn workers_nest_one_level_and_cycles_stay_flat() {
+        let mut rows = audit();
+        rows.extend([
+            worktree("/w1t", Some("cleanup-audit-daemon-tests"), false),
+            child(7, "/w1t", 3),
+            worktree("/x", Some("x"), false),
+            worktree("/y", Some("y"), false),
+            child(8, "/x", 9),
+            child(9, "/y", 8),
+        ]);
+        let m = model(&rows);
+        let f = FocusModel::build(&m, None, Presentation::default());
+        assert_eq!(worker_paths(&f, "/lead"), ["/w1", "/w2", "/w3"]);
+        let cards = paths(&f.projects[0]);
+        for path in ["/w1t", "/x", "/y"] {
+            assert!(cards.contains(&path.to_owned()), "{path} in {cards:?}");
+        }
+        assert!(
+            f.projects[0]
+                .cards
+                .iter()
+                .all(|c| c.workers.is_none() || c.worktree.path == "/lead")
+        );
+        assert_eq!(f.lines().count(), 9);
+        assert_eq!(f.shown().count(), 9);
+    }
+
+    #[test]
+    fn a_workers_tail_follows_what_its_siblings_share() {
+        let lead = "refactor-cleanup-audit";
+        let cut = |labels: &[&str], lead: &str| -> Vec<String> {
+            let tails = tails(labels, lead);
+            (labels.iter().zip(tails))
+                .map(|(l, t)| l[t..].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            cut(&["audit-a", "audit-b2", "audit-c"], lead),
+            ["a", "b2", "c"]
+        );
+        // Only at a separator, not mid-word.
+        assert_eq!(cut(&["fix-ab", "fix-ac"], lead), ["ab", "ac"]);
+        assert_eq!(cut(&["one", "two"], lead), ["one", "two"]);
+        // A lone worker goes by its lead's branch.
+        assert_eq!(cut(&["feat/x-tests"], "feat/x"), ["tests"]);
+        assert_eq!(cut(&["feat/x"], "feat/x-tests"), ["x"]);
+        assert_eq!(cut(&["other"], lead), ["other"]);
+        // Never empty.
+        assert_eq!(cut(&["fix-", "fix-"], lead), ["fix-", "fix-"]);
+        assert_eq!(cut(&["été-a", "été-b"], lead), ["a", "b"]);
     }
 }
