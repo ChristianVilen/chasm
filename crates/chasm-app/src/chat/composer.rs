@@ -134,6 +134,7 @@ pub fn bind_fixed(cx: &mut App) {
         KeyBinding::new("down", RecallForward, ctx),
         KeyBinding::new("enter", Send, Some("AsyncAnswer > Editor")),
     ]);
+    super::async_questions::bind(cx);
 }
 
 /// Binds the completion menu's keys. After the composer's, so these win

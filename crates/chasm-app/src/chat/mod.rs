@@ -118,6 +118,14 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
+    /// Where each inline question stands, as the rows last showed it.
+    async_states: HashMap<String, async_questions::AsyncState>,
+    /// The inline question the digit keys answer, as the rows last showed it.
+    async_keyed: Option<chasm_model::AsyncQuestion>,
+    /// What the keys' hint and the focused answer field looked like when
+    /// the rows were last drawn: the text field that has the keys, and the
+    /// inline question whose field has focus.
+    async_shown: (Option<&'static str>, Option<String>),
     /// Forms' open questions and own answers, until answered.
     forms: HashMap<RequestId, dock::Form>,
     /// The form question the composer answers, while it answers one: the
@@ -535,6 +543,9 @@ impl ChatView {
             editor,
             picks: HashMap::new(),
             async_answers: HashMap::new(),
+            async_states: HashMap::new(),
+            async_keyed: None,
+            async_shown: (None, None),
             forms: HashMap::new(),
             answering: None,
             follow_up_caret: None,
@@ -1629,6 +1640,18 @@ impl Render for ChatView {
         }
         self.mark_seen(window, cx);
         self.sync_answering(cx);
+        if !self.async_states.is_empty() {
+            let focused = self
+                .async_answers
+                .iter()
+                .find(|(_, e)| e.focus_handle(cx).is_focused(window))
+                .map(|(id, _)| id.clone());
+            let shown = (dock::typing(window), focused);
+            if shown != self.async_shown {
+                self.async_shown = shown;
+                self.dirty = true;
+            }
+        }
         let now = Instant::now();
         #[cfg(test)]
         let now = self.reveal_clock.unwrap_or(now);
@@ -3360,9 +3383,10 @@ pub(crate) mod tests {
             let edge = chat.read_with(cx, |chat, _| chat.composer_edge.get().unwrap().top());
             let buttons = cx.debug_bounds("approval-buttons-long").unwrap();
             let review = cx.debug_bounds("approval-review").unwrap();
-            assert!(review.size.height > px(30.) && review.bottom() < buttons.top());
+            assert!(review.size.height > px(30.) && review.bottom() <= buttons.top());
             assert!(buttons.bottom() < edge, "{buttons:?} below {edge:?}");
-            assert_eq!(buttons.size.height > px(40.), wrapped);
+            // One row of buttons in its band is about 43 px tall.
+            assert_eq!(buttons.size.height > px(60.), wrapped);
             let text = cx.debug_bounds("approval-text").unwrap();
             assert!(text.bottom() > review.bottom());
             cx.simulate_event(gpui::ScrollEvent {

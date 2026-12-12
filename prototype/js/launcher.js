@@ -182,7 +182,7 @@ function formHtml(m) {
   const line = (x, k) => k === m.fi ? open : fDone(m, k) ? `<div class="qs done" data-fgo="${k}" title="Change this answer">${mi(MI.check, 12)}<span class="qt">${esc(x.q)}</span><span class="qa">${esc(fText(m, k))}</span></div>` : `<div class="qs later" data-fgo="${k}"><span class="qn">${k + 1}</span><span class="qt">${esc(x.q)}</span></div>`;
   const keys = `Press<kbd>1</kbd>–<kbd>${q.opts.length + 1}</kbd>to ${q.multi ? 'toggle' : 'pick'}${n > 1 || q.multi ? `,<kbd>↵</kbd>${all ? 'to submit' : 'for the next question'}` : ''}, or type your own answer below`;
   return `<div class="appr k-ask qf"><div class="q"><span class="st approval"></span>${n === 1 ? esc(q.q) : `The agent has ${n} questions`}</div>${m.form.map(line).join('')}
-    <div class="alt">${keys}</div>${n > 1 || q.multi ? `<div class="btns"><button class="btn pri" data-act="fsubmit" ${all ? '' : 'disabled'}>Submit answers<kbd>↵</kbd></button><span class="fcount">${m.form.filter((_, k) => fDone(m, k)).length} of ${n} answered</span></div>` : ''}</div>`;
+    <div class="foot"><div class="alt">${keys}</div>${n > 1 || q.multi ? `<div class="btns"><button class="btn pri" data-act="fsubmit" ${all ? '' : 'disabled'}>Submit answers<kbd>↵</kbd></button><span class="fcount">${m.form.filter((_, k) => fDone(m, k)).length} of ${n} answered</span></div>` : ''}</div></div>`;
 }
 // the next question still open after this one, wrapping round; -1 when every question has an answer
 const fNextOpen = m => { for (let d = 1; d <= m.form.length; d++) { const k = (m.fi + d) % m.form.length; if (!fDone(m, k)) return k; } return -1; };

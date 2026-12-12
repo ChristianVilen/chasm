@@ -401,22 +401,14 @@ impl ChatView {
         let session = self.session;
         let busy = actions.request_busy(session, &open.id);
         let enabled = can_act && !busy;
-        // `.appr`, and `.appr.k-ask` for a question.
-        let (tone, edge, fill) = match open.req {
-            Request::Question { .. } => (style::ask(), 0.38, 0.04),
-            _ => (style::wait(), 0.40, 0.05),
+        let tone = match open.req {
+            Request::Question { .. } => style::ask(),
+            _ => style::wait(),
         };
-        let card = dock_row()
-            .gap(style::space::S10)
-            .pt(style::space::S12)
-            .px(style::space::S14)
-            .pb(style::r(13.))
-            .border_1()
-            .border_color(style::mix(tone, edge, style::border()))
-            .bg(style::mix(tone, fill, style::panel()))
-            .rounded(style::radius::R10)
-            .ty(style::ty::UI)
-            .text_color(style::text());
+        let card = ui::card(tone)
+            .flex_none()
+            .w_full()
+            .max_w(style::column::MAX_WIDTH);
         let deny = self.deny_button(&open.id, enabled, cx);
         match &open.req {
             Request::Approval {
@@ -494,13 +486,12 @@ impl ChatView {
                         });
                     }))
                 });
-                let heading = card_heading(tone).flex_none().child(
-                    div()
+                let heading = ui::card_head(Icon::StatusApproval, tone).child(
+                    ui::card_title()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(style::space::S6)
-                        .min_w_0()
                         .child("Allow")
                         .child(tool_chip(tool.clone()))
                         .child(SharedString::from(verb)),
@@ -514,16 +505,19 @@ impl ChatView {
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
-                        .gap(style::space::S10)
                         .child(heading)
-                        .children(body.map(|(shell, b)| well(&open.id, shell, b))),
+                        .children(body.map(|(shell, b)| {
+                            div()
+                                .px(style::space::S14)
+                                .pb(style::space::S12)
+                                .child(well(&open.id, shell, b))
+                        })),
                 );
                 card.max_h(relative(1.))
                     .child(review)
                     .child(
-                        buttons()
+                        ui::card_foot(true)
                             .debug_selector(|| format!("approval-buttons-{}", open.id.provider))
-                            .flex_none()
                             .child(allow)
                             .children(always)
                             .child(div().flex_1())
@@ -575,19 +569,29 @@ impl ChatView {
                         self.question(open, qi, q, enabled && !unsupported, busy, cx)
                     }),
                 )
-                .children(keys.then(|| key_hint(options, typing)))
-                .child(buttons().children(submit).child(div().flex_1()).child(deny))
+                .child(
+                    ui::card_foot(true)
+                        .children(submit)
+                        .children(keys.then(|| key_hint(options, typing)))
+                        .child(div().flex_1())
+                        .child(deny),
+                )
                 .into_any_element()
             }
             Request::Unsupported { subtype, .. } => {
                 let interrupt_busy = actions.is_busy(&Busy::Interrupt(session));
                 let interrupt_enabled = can_act && !interrupt_busy && running;
-                card.child(format!(
-                    "The agent asked something Chasm can't show ({subtype}). Deny it, or \
-                     interrupt the turn."
-                ))
+                card.child(
+                    div()
+                        .px(style::space::S14)
+                        .py(style::space::S12)
+                        .child(format!(
+                            "The agent asked something Chasm can't show ({subtype}). Deny it, or \
+                             interrupt the turn."
+                        )),
+                )
                 .child(
-                    buttons().child(deny).child(
+                    ui::card_foot(true).child(deny).child(
                         button(
                             format!("interrupt-{}", open.id.provider),
                             if interrupt_busy {
@@ -632,9 +636,8 @@ impl ChatView {
         })
     }
 
-    /// A form's card (`.appr.k-ask.qf`): one question open at a time, the
-    /// others a line each, answered or not yet, and Submit once each has
-    /// an answer.
+    /// A form's card: one question open at a time, the others a line each,
+    /// answered or not yet, and Submit once each has an answer.
     #[allow(clippy::too_many_arguments)]
     fn form_card(
         &self,
@@ -663,10 +666,15 @@ impl ChatView {
             format!("The agent has {n} questions")
         };
         let rows = questions.iter().enumerate().map(|(qi, q)| {
+            let step = div()
+                .flex()
+                .flex_col()
+                .p(style::space::S4)
+                .when(qi > 0, |d| d.border_t_1().border_color(style::border()));
             if qi == current {
-                self.form_question(open, questions, qi, n > 1, enabled, busy, cx)
+                step.child(self.form_question(open, questions, qi, n > 1, enabled, busy, cx))
             } else {
-                self.form_line(open, qi, q, enabled, cx)
+                step.child(self.form_line(open, qi, q, enabled, cx))
             }
         });
         let options = questions[current].options.len().min(8);
@@ -684,20 +692,42 @@ impl ChatView {
         .when(submit_enabled, |b| {
             b.on_click(cx.listener(move |this, _, _, cx| this.submit(&id, &qs, cx)))
         });
+        let pips = (0..n).map(|qi| {
+            div()
+                .w(style::r(14.))
+                .h(style::r(3.))
+                .rounded(style::radius::R1_5)
+                .bg(if answered(picks, form, qi) {
+                    style::ask()
+                } else if qi == current {
+                    style::mix(style::ask(), 0.45, style::edge())
+                } else {
+                    style::edge()
+                })
+        });
         card.child(
-            card_heading(style::ask()).child(div().min_w_0().child(SharedString::from(heading))),
+            ui::card_head(Icon::StatusAsk, style::ask())
+                .child(ui::card_title().child(SharedString::from(heading)))
+                .when(n > 1, |d| {
+                    d.child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S8)
+                            .h(style::height::H22)
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(format!("{done} of {n} answered"))
+                            .child(div().flex().gap(style::r(3.)).children(pips)),
+                    )
+                }),
         )
-        .child(div().flex().flex_col().gap(style::space::S2).children(rows))
-        .children(keys.then(|| form_keys(options, typing)))
+        .child(ui::card_options(style::ask()).p_0().gap_0().children(rows))
         .child(
-            buttons()
+            ui::card_foot(true)
                 .child(submit)
-                .child(
-                    div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child(format!("{done} of {n} answered")),
-                )
+                .children(keys.then(|| form_keys(options, typing)))
                 .child(div().flex_1())
                 .child(deny),
         )
@@ -725,76 +755,57 @@ impl ChatView {
             .and_then(|f| f.own.get(qi))
             .filter(|o| !o.is_blank())
             .map(OwnAnswer::first_line);
-        let lit = style::mix(style::ask(), 0.06, style::bg());
-        let lit_edge = style::mix(style::ask(), 0.55, style::border());
-        let option_row = |id: String, number: usize, on: bool| {
-            div()
-                .id(SharedString::from(id))
-                .flex()
-                .items_start()
-                .gap(style::r(11.))
-                .pt(style::space::S9)
-                .pr(style::space::S12)
-                .pb(style::space::S10)
-                .pl(style::space::S10)
-                .border_1()
-                .border_color(if on { lit_edge } else { style::border() })
-                .rounded(style::radius::R8)
-                .bg(if on { lit } else { style::bg() })
-                .when(busy, |d| d.opacity(0.6))
-                .child(div().mt(px(1.5)).child(kbd(
-                    SharedString::from(number.to_string()),
-                    if on { Cap::Accent } else { Cap::Outline },
-                )))
-        };
         let options = q.options.iter().enumerate().map(|(oi, o)| {
             let on = picked.is_some_and(|p| p.contains(&o.label));
             let request = open.id.clone();
             let label = o.label.clone();
             let qs = questions.to_vec();
-            option_row(format!("form-{}-{qi}-{oi}", open.id.provider), oi + 1, on)
-                .when(q.multi_select, |d| d.child(checkbox(on)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(style::strong())
-                                .child(SharedString::from(o.label.clone())),
-                        )
-                        .children(o.description.clone().map(|d| {
-                            div()
-                                .mt(style::space::S2)
-                                .ty(style::ty::LABEL)
-                                .text_color(style::muted())
-                                .child(SharedString::from(d))
-                        })),
-                )
-                .when(enabled, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.border_color(lit_edge).bg(lit))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick(&request, &qs, qi, label.clone(), false, cx);
-                        }))
-                })
-                .into_any_element()
+            choice(
+                format!("form-{}-{qi}-{oi}", open.id.provider),
+                oi + 1,
+                &o.label,
+                o.description.as_deref(),
+                o.description.is_some(),
+                on,
+                q.multi_select.then_some(on),
+                enabled,
+                busy,
+            )
+            .when(enabled, |d| {
+                d.on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick(&request, &qs, qi, label.clone(), false, cx);
+                }))
+            })
+            .into_any_element()
         });
         let typed = own.is_some();
-        let something_else = option_row(
+        let group = SharedString::from(format!("form-{}-{qi}-own-group", open.id.provider));
+        let something_else = ui::option_row(
             format!("form-{}-{qi}-own", open.id.provider),
-            q.options.len() + 1,
-            typed,
+            &group,
+            enabled,
         )
-        .when(!typed, |d| d.border_dashed())
+        .when(typed, |d| d.bg(ui::option_lit()))
+        .when(busy, |d| d.opacity(0.6))
+        .child(if typed {
+            div().flex_none().mt(px(1.5)).child(
+                kbd(
+                    SharedString::from((q.options.len() + 1).to_string()),
+                    Cap::Outline,
+                )
+                .border_color(on_edge())
+                .text_color(style::text()),
+            )
+        } else {
+            ui::option_cap((q.options.len() + 1).to_string(), &group, enabled)
+        })
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .items_baseline()
                 .gap(style::space::S8)
-                .min_w_0()
                 .child(
                     div()
                         .min_w_0()
@@ -818,25 +829,30 @@ impl ChatView {
                 ),
         )
         .when(enabled, |d| {
-            d.cursor_pointer()
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let focus = this.editor.read(cx).focus_handle(cx);
-                    window.focus(&focus, cx);
-                }))
+            d.on_click(cx.listener(|this, _, window, cx| {
+                let focus = this.editor.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
+            }))
         })
         .into_any_element();
         div()
             .flex()
             .flex_col()
-            .gap(style::space::S6)
-            .py(style::space::S4)
             .when(numbered, |d| {
                 d.child(
                     div()
                         .flex()
-                        .items_baseline()
-                        .pl(style::r(3.))
-                        .child(number_col(qi))
+                        .items_start()
+                        .gap(style::space::S9)
+                        .px(style::space::S10)
+                        .pt(style::r(5.))
+                        .pb(style::space::S4)
+                        .ty(style::ty::UI)
+                        .child(
+                            number_col(qi)
+                                .text_color(style::ask())
+                                .h(style::height::H20),
+                        )
                         .child(
                             div()
                                 .min_w_0()
@@ -848,7 +864,6 @@ impl ChatView {
                             d.child(
                                 div()
                                     .flex_none()
-                                    .ml(style::space::S8)
                                     .ty(style::ty::LABEL)
                                     .text_color(style::muted())
                                     .child("Pick any"),
@@ -892,11 +907,9 @@ impl ChatView {
             )))
             .flex()
             .items_center()
-            .gap(style::space::S8)
-            .pt(style::r(5.))
-            .pr(style::space::S6)
-            .pb(style::r(5.))
-            .pl(style::r(3.))
+            .gap(style::space::S9)
+            .px(style::space::S10)
+            .py(style::space::S5)
             .rounded(style::radius::R6)
             .ty(style::ty::LABEL)
             .when(enabled, |d| {
@@ -911,6 +924,7 @@ impl ChatView {
             line.child(number_col(qi))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(style::faint())
@@ -921,12 +935,15 @@ impl ChatView {
             line.child(
                 div()
                     .flex_none()
-                    .w(style::r(14.))
+                    .w(style::r(17.))
+                    .flex()
+                    .justify_center()
                     .child(icon(Icon::Check, style::icon::I12).text_color(style::run())),
             )
-            // The answer follows its question, as `.fq.done` reads.
+            // The answer follows its question.
             .child(
                 div()
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_color(style::muted())
@@ -944,6 +961,8 @@ impl ChatView {
         }
     }
 
+    /// One question of a card that answers by one pick, or by picks
+    /// submitted together.
     #[allow(clippy::too_many_arguments)]
     fn question(
         &self,
@@ -955,105 +974,78 @@ impl ChatView {
         cx: &Context<Self>,
     ) -> AnyElement {
         let picked = self.picks.get(&open.id).and_then(|p| p.get(qi));
-        // Every question's heading has the card's dot, so several read as
-        // a list.
+        let questions = match &open.req {
+            Request::Question { questions } => questions.clone(),
+            _ => Vec::new(),
+        };
         div()
             .flex()
             .flex_col()
-            .gap(style::space::S10)
+            .when(qi > 0, |d| d.border_t_1().border_color(style::border()))
             .child(
-                card_heading(style::ask())
-                    .children(q.header.clone().map(|h| {
-                        div()
-                            .flex_none()
-                            .px(style::space::S6)
-                            .py(px(1.))
-                            .rounded(style::radius::R4)
-                            .bg(style::mix(style::ask(), 0.14, style::panel2()))
-                            .ty(style::ty::LABEL)
-                            .text_color(style::ask())
-                            .child(SharedString::from(h))
-                    }))
+                ui::card_head(Icon::StatusAsk, style::ask())
                     .child(
-                        div()
-                            .min_w_0()
-                            .child(SharedString::from(q.question.clone())),
-                    ),
-            )
-            .child(div().flex().flex_col().gap(style::space::S6).children(
-                q.options.iter().enumerate().map(|(oi, o)| {
-                    let on = picked.is_some_and(|p| p.contains(&o.label));
-                    let request = open.id.clone();
-                    let label = o.label.clone();
-                    let questions = match &open.req {
-                        Request::Question { questions } => questions.clone(),
-                        _ => Vec::new(),
-                    };
-                    let lit = style::mix(style::accent(), 0.07, style::bg());
-                    let number = SharedString::from((oi + 1).to_string());
-                    let group = SharedString::from(format!(
-                        "opt-{}-{}-{qi}-{oi}",
-                        self.session, open.id.provider
-                    ));
-                    // `.opt`, and `.opt.hi` once picked or under the pointer.
-                    div()
-                        .id(SharedString::from(format!(
-                            "opt-{}-{qi}-{oi}",
-                            open.id.provider
-                        )))
-                        .group(group.clone())
-                        .flex()
-                        .items_start()
-                        .gap(style::r(11.))
-                        .pt(style::space::S9)
-                        .pr(style::space::S12)
-                        .pb(style::space::S10)
-                        .pl(style::space::S10)
-                        .border_1()
-                        .border_color(if on { style::accent() } else { style::border() })
-                        .rounded(style::radius::R8)
-                        .bg(if on { lit } else { style::bg() })
-                        .when(enabled, |d| {
-                            d.cursor_pointer()
-                                .hover(|s| s.border_color(style::accent()).bg(lit))
-                        })
-                        .when(busy, |d| d.opacity(0.6))
-                        .child(div().mt(px(1.5)).child(if on {
-                            kbd(number, Cap::Accent)
-                        } else {
-                            kbd(number, Cap::Outline).when(enabled, |k| {
-                                k.group_hover(group, |s| {
-                                    s.border_color(style::accent()).text_color(style::text())
-                                })
-                            })
-                        }))
-                        .child(
+                        ui::card_title()
+                            .flex()
+                            .items_start()
+                            .gap(style::space::S8)
+                            .children(q.header.clone().map(|h| {
+                                div()
+                                    .flex_none()
+                                    .mt(px(1.))
+                                    .px(style::space::S6)
+                                    .ty(style::ty::LABEL)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .rounded(style::radius::R4)
+                                    .bg(style::mix(style::ask(), 0.14, style::panel2()))
+                                    .text_color(style::ask())
+                                    .child(SharedString::from(h))
+                            }))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(SharedString::from(q.question.clone())),
+                            ),
+                    )
+                    .when(q.multi_select, |d| {
+                        d.child(
                             div()
+                                .flex_none()
+                                .h(style::height::H22)
                                 .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(style::strong())
-                                        .child(SharedString::from(o.label.clone())),
-                                )
-                                .children(o.description.clone().map(|d| {
-                                    div()
-                                        .mt(style::space::S2)
-                                        .ty(style::ty::LABEL)
-                                        .text_color(style::muted())
-                                        .child(SharedString::from(d))
-                                })),
+                                .items_center()
+                                .ty(style::ty::LABEL)
+                                .text_color(style::muted())
+                                .child("Pick any"),
+                        )
+                    }),
+            )
+            .child(
+                ui::card_options(style::ask()).children(q.options.iter().enumerate().map(
+                    |(oi, o)| {
+                        let on = picked.is_some_and(|p| p.contains(&o.label));
+                        let request = open.id.clone();
+                        let label = o.label.clone();
+                        let questions = questions.clone();
+                        choice(
+                            format!("opt-{}-{qi}-{oi}", open.id.provider),
+                            oi + 1,
+                            &o.label,
+                            o.description.as_deref(),
+                            o.description.is_some(),
+                            on,
+                            q.multi_select.then_some(on),
+                            enabled,
+                            busy,
                         )
                         .when(enabled, |d| {
                             d.on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick(&request, &questions, qi, label.clone(), false, cx);
                             }))
                         })
-                }),
-            ))
-            .children(q.multi_select.then(|| hint("Several may be chosen.")))
+                    },
+                )),
+            )
             .into_any_element()
     }
 
@@ -1120,7 +1112,8 @@ impl ChatView {
     }
 
     /// A digit key picks that option of the first open question's
-    /// [`pick_target`], and Enter moves a form on, unless a text field
+    /// [`pick_target`], or of the keyed inline question when no request is
+    /// docked, and Enter moves a form on, unless a text field
     /// has focus or a modifier is held: keys typed into a field are its
     /// own. A digit's repeats while held do nothing more.
     pub(super) fn pick_key(
@@ -1156,6 +1149,8 @@ impl ChatView {
             .live_ref(cx)
             .and_then(|l| key_target(&l.state.open_requests).map(|open| open.id.clone()))
         else {
+            // No docked request wants them: an inline question does.
+            self.pick_async(n, event.is_held, window, cx);
             return;
         };
         let Some(questions) = self.can_pick(&request, cx) else {
@@ -1187,14 +1182,18 @@ impl ChatView {
         }
     }
 
-    /// The questions of `request` if it is open and can be answered now.
     /// Whether digits pick an open question's options now.
     pub(super) fn picking(&self, cx: &App) -> bool {
-        self.live_ref(cx)
+        match self
+            .live_ref(cx)
             .and_then(|l| key_target(&l.state.open_requests))
-            .is_some_and(|open| self.can_pick(&open.id, cx).is_some())
+        {
+            Some(open) => self.can_pick(&open.id, cx).is_some(),
+            None => self.keyed_async(cx).is_some(),
+        }
     }
 
+    /// The questions of `request` if it is open and can be answered now.
     pub(super) fn can_pick(&self, request: &RequestId, cx: &App) -> Option<Vec<Question>> {
         if !self.hub.read(cx).state().can_act()
             || self.actions.read(cx).request_busy(self.session, request)
@@ -1524,7 +1523,8 @@ impl ChatView {
         Some((request, questions))
     }
 
-    /// Whether the agent asks the user a question now.
+    /// Whether the agent waits on a question now. An inline question
+    /// doesn't count: the turn goes on, so Esc still stops it.
     pub(super) fn asking(&self, cx: &App) -> bool {
         self.live_ref(cx)
             .is_some_and(|l| key_target(&l.state.open_requests).is_some())
@@ -1910,21 +1910,7 @@ fn strip() -> Div {
         .ty(style::ty::LABEL)
 }
 
-/// A request card's first line (`.appr .q`): its dot, then what the
-/// caller adds.
-pub(super) fn card_heading(tone: gpui::Rgba) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(style::space::S10)
-        .pl(style::r(3.))
-        .ty(style::ty::BODY)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(style::strong())
-        .child(ui::halo_dot(tone))
-}
-
-/// The tool an approval names (`.appr .q .tk`).
+/// The tool an approval names, in its title.
 fn tool_chip(tool: String) -> Div {
     div()
         .flex_none()
@@ -1936,14 +1922,6 @@ fn tool_chip(tool: String) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .text_color(style::wait())
         .child(SharedString::from(tool))
-}
-
-fn buttons() -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(style::space::S8)
 }
 
 fn dock_row() -> Div {
@@ -2051,12 +2029,16 @@ fn keys_taken(window: &Window) -> bool {
             .any(|c| c.contains("Menu") || c.contains(super::minimap::LIST_CONTEXT))
 }
 
-/// A form question's number, in its own column.
+/// A form question's number, in its own column, as wide as a key cap.
 fn number_col(qi: usize) -> Div {
     div()
         .flex_none()
-        .w(style::r(14.))
+        .w(style::r(17.))
+        .flex()
+        .items_center()
+        .justify_center()
         .ty(style::ty::CAPTION.mono())
+        .font_weight(FontWeight::MEDIUM)
         .text_color(style::faint())
         .child(SharedString::from((qi + 1).to_string()))
 }
@@ -2065,7 +2047,7 @@ fn number_col(qi: usize) -> Div {
 fn checkbox(on: bool) -> Div {
     div()
         .flex_none()
-        .mt(style::r(2.))
+        .mt(style::r(3.))
         .size(style::r(14.))
         .flex()
         .items_center()
@@ -2074,15 +2056,14 @@ fn checkbox(on: bool) -> Div {
         .map(|d| {
             if on {
                 d.bg(style::ask())
-                    .child(icon(Icon::Check, style::r(10.)).text_color(style::bg()))
+                    .child(icon(Icon::Check, style::r(10.)).text_color(style::on_accent()))
             } else {
                 d.border(px(1.5)).border_color(style::edge())
             }
         })
 }
 
-/// What a form's keys do (`.qf .alt`), or how to have them back from a
-/// text field.
+/// What a form's keys do, or how to have them back from a text field.
 fn form_keys(n: usize, typing: Option<&'static str>) -> Div {
     if let Some(field) = typing {
         return keys_off(field);
@@ -2092,7 +2073,6 @@ fn form_keys(n: usize, typing: Option<&'static str>) -> Div {
         .flex_wrap()
         .items_center()
         .gap(style::space::S5)
-        .pl(style::r(3.))
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child("Press")
@@ -2114,7 +2094,6 @@ fn keys_off(field: &str) -> Div {
         .flex_wrap()
         .items_center()
         .gap(style::space::S5)
-        .pl(style::r(3.))
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child(SharedString::from(format!("Typing in the {field}. Press")))
@@ -2122,9 +2101,9 @@ fn keys_off(field: &str) -> Div {
         .child("to pick with keys")
 }
 
-/// "Press 1–N to pick" for the question keys pick for (`.alt`), or how
-/// to have the keys back from a text field.
-fn key_hint(n: usize, typing: Option<&'static str>) -> Div {
+/// "Press 1–N to pick" for the question keys pick for, or how to have the
+/// keys back from a text field.
+pub(super) fn key_hint(n: usize, typing: Option<&'static str>) -> Div {
     if let Some(field) = typing {
         return keys_off(field);
     }
@@ -2132,7 +2111,6 @@ fn key_hint(n: usize, typing: Option<&'static str>) -> Div {
         .flex()
         .items_center()
         .gap(style::space::S5)
-        .pl(style::r(3.))
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child("Press")
@@ -2172,8 +2150,8 @@ fn prefixed(prefix: &str, text: &str) -> String {
         .join("\n")
 }
 
-/// What an approval would allow, in a well (`.appr pre`), selectable; a
-/// shell command follows a faint `$`.
+/// What an approval would allow, in a well, selectable; a shell command
+/// follows a faint `$`.
 fn well(request: &impl std::fmt::Debug, shell: bool, text: String) -> Div {
     div()
         .debug_selector(|| "approval-text".into())
@@ -2197,11 +2175,68 @@ fn well(request: &impl std::fmt::Debug, shell: bool, text: String) -> Div {
         ))
 }
 
-fn hint(text: &'static str) -> Div {
-    div()
-        .ty(style::ty::CAPTION)
-        .text_color(style::faint())
-        .child(text)
+/// The edge of a cap whose option is picked.
+fn on_edge() -> gpui::Rgba {
+    style::mix(style::ask(), 0.6, style::edge())
+}
+
+/// An option's row in a docked card: its cap, a checkbox for a multiple
+/// choice (`boxed`, ticked or not), then its label over its description.
+/// A picked row is tinted, unless it has a box, which says so itself.
+#[allow(clippy::too_many_arguments)]
+fn choice(
+    id: String,
+    number: usize,
+    label: &str,
+    description: Option<&str>,
+    rich: bool,
+    on: bool,
+    boxed: Option<bool>,
+    enabled: bool,
+    busy: bool,
+) -> Stateful<Div> {
+    let group = SharedString::from(format!("{id}-group"));
+    let cap = if on {
+        div().flex_none().mt(px(1.5)).child(
+            kbd(SharedString::from(number.to_string()), Cap::Outline)
+                .border_color(on_edge())
+                .text_color(style::text()),
+        )
+    } else {
+        ui::option_cap(number.to_string(), &group, enabled)
+    };
+    ui::option_row(id, &group, enabled)
+        .when(on && boxed.is_none(), |d| d.bg(ui::option_lit()))
+        .when(busy, |d| d.opacity(0.6))
+        .child(cap)
+        .children(boxed.map(checkbox))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .when(rich, |d| d.font_weight(FontWeight::SEMIBOLD))
+                        .text_color(if on || rich {
+                            style::strong()
+                        } else {
+                            style::text()
+                        })
+                        .when(enabled && !on && !rich, |d| {
+                            d.group_hover(group, |s| s.text_color(style::strong()))
+                        })
+                        .child(SharedString::from(label.to_owned())),
+                )
+                .children(description.map(|d| {
+                    div()
+                        .mt(px(1.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child(SharedString::from(d.to_owned()))
+                })),
+        )
 }
 
 #[test]

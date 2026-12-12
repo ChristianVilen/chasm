@@ -70,12 +70,17 @@
 .dl.gap .ln { color: var(--faint); }
 .dl .tk-k { color: #c3a1f2; } .dl .tk-s { color: #a8d48e; } .dl .tk-n { color: #f0a774; } .dl .tk-t { color: #7fcdd8; } .dl .tk-f { color: #8fb1f9; } .dl .tk-c { color: var(--faint); font-style: italic; }
 .res .a { color: var(--run); } .res .d { color: var(--fail); }
-.appr { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; padding: 12px 14px 13px; border: 1px solid color-mix(in srgb, var(--wait) 40%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--wait) 5%, var(--panel)); }
-.appr .q { display: flex; gap: 10px; align-items: center; padding-left: 3px; font-size: 13.5px; font-weight: 600; color: var(--strong); }
-.appr .q .tk { font: 600 12px var(--mono); padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--wait) 14%, var(--panel2)); color: var(--wait); }
+/* a request or question is one card: header, body, footer band; the tone is the waiting colour, or the asking colour for a question */
+.appr { --tone: var(--wait); display: flex; flex-direction: column; margin-top: 4px; border: 1px solid color-mix(in srgb, var(--tone) 34%, var(--border)); border-radius: 10px; background: var(--panel); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 7%, transparent), 0 12px 28px -16px rgba(0,0,0,.7); overflow: hidden; }
+.appr.k-ask { --tone: var(--ask); }
+.appr .q { display: flex; gap: 10px; align-items: flex-start; padding: 11px 14px 10px; font-size: 14px; line-height: 22px; font-weight: 600; color: var(--strong); }
+.appr .q .st { flex: none; width: 8px; height: 8px; margin: 7px 4px 0; border-radius: 50%; background: var(--tone); box-shadow: 0 0 0 3px color-mix(in srgb, var(--tone) 22%, transparent); }
+.appr .q .tk { margin: 0 2px; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--tone) 14%, var(--panel2)); color: var(--tone); font: 500 12px/20px var(--ui); }
 .appr .q .qt { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.appr pre { display: flex; gap: 9px; margin: 0; background: var(--well); border: 1px solid var(--border); border-radius: 6px; padding: 8px 11px; line-height: 1.5; overflow-x: auto; }
+.appr pre { display: flex; gap: 9px; margin: 0 14px 12px; background: var(--well); border: 1px solid var(--border); border-radius: 6px; padding: 8px 11px; line-height: 1.5; overflow-x: auto; }
 .appr pre::before { content: "$"; color: var(--faint); flex: none; }
+.appr .uwait { margin: 0 14px 12px; }
+.appr .foot { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 8px 14px; border-top: 1px solid var(--border); background: color-mix(in srgb, var(--bg) 40%, var(--panel)); font-size: 11.5px; line-height: 16px; }
 .appr .btns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .appr .btns .sp { flex: 1; }
 .btn { flex: none; height: 26px; padding: 0 11px; border-radius: 6px; border: 1px solid var(--edge); background: var(--panel2); font-size: 12.5px; white-space: nowrap; display: flex; align-items: center; gap: 7px; }
@@ -90,19 +95,14 @@
 .btn.pri { background: var(--accent); border-color: var(--accent); color: #0e1014; font-weight: 600; }
 .btn.pri:hover { background: var(--accent); border-color: var(--accent); filter: brightness(1.08); }
 .btn.pri kbd { background: rgba(0,0,0,.13); border-color: transparent; color: inherit; }
-.opts { display: flex; flex-direction: column; gap: 6px; }
-.opt { display: flex; gap: 11px; align-items: flex-start; text-align: left; padding: 9px 12px 10px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
-.opt:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
-.opt:hover kbd { border-color: var(--accent); color: var(--text); }
+.opts { display: flex; flex-direction: column; gap: 1px; padding: 4px; border-top: 1px solid color-mix(in srgb, var(--tone, var(--ask)) 12%, var(--border)); }
+.opt { display: flex; gap: 9px; align-items: flex-start; text-align: left; padding: 6px 10px; border: 0; border-radius: 6px; background: none; }
+.opt:hover, .opt.hi { background: color-mix(in srgb, var(--ask) 9%, var(--panel)); }
+.opt:hover kbd, .opt.hi kbd { border-color: var(--ask); color: var(--strong); }
 .opt kbd { margin-top: 1.5px; flex: none; }
-.opt.hi { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
-.opt.hi kbd { border-color: var(--accent); color: var(--text); }
-.opt .ol { font-weight: 600; color: var(--strong); } .opt .od { color: var(--muted); font-size: 12.5px; line-height: 1.5; margin-top: 2px; }
-.appr .alt { display: flex; align-items: center; gap: 5px; color: var(--faint); font-size: 11.5px; padding-left: 3px; }
+.opt .ol { color: var(--text); } .opt:hover .ol, .opt.hi .ol { color: var(--strong); } .opt .od { color: var(--muted); font-size: 12.5px; line-height: 18px; margin-top: 1px; }
+.appr .alt { display: flex; align-items: center; gap: 5px; color: var(--faint); font-size: 11.5px; }
 .appr .alt kbd, .appr .ahint kbd { display: flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--edge); background: var(--panel2); color: var(--muted); font: 500 10.5px/1 var(--ui); }
-/* a question is tinted with the same colour as its status glyph */
-.appr.k-ask { border-color: color-mix(in srgb, var(--ask) 38%, var(--border)); background: color-mix(in srgb, var(--ask) 4%, var(--panel)); }
-.appr.k-ask .q .st.approval { background: var(--ask); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ask) 22%, transparent); }
 .wtab .hbt { flex: none; display: flex; color: var(--faint); } .wtab .hbt .hb { width: 11px; height: 11px; margin: 0; color: currentColor; }
 .wtab.on .hbt { color: var(--muted); }
 .wtab:not(.on) .hbt .hb.agy { opacity: .7; }
@@ -148,23 +148,25 @@
 .agysub .sec.pr { white-space: pre-wrap; } .agysub .ast { line-height: 1.7; }
 .appr .anote { color: var(--faint); font-size: 11.5px; }
 /* a question form: the open question shows its choices; answered ones fold to a line that reopens them */
-.qf .qs.on { display: flex; flex-direction: column; gap: 8px; }
-.qf .qq { display: flex; align-items: baseline; gap: 8px; padding-left: 3px; font-weight: 600; color: var(--strong); }
-.qf .qq .qm { margin-left: 8px; font-weight: 400; color: var(--muted); font-size: 12px; }
-.qf .qn { flex: none; width: 14px; color: var(--faint); font: 500 11px var(--mono); }
-.qf .qs.done, .qf .qs.later { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 3px; margin: -2px 0; border-radius: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
-.qf .qs.done:hover, .qf .qs.later:hover { background: color-mix(in srgb, var(--ask) 7%, transparent); }
-.qf .qs.done .mi { flex: none; width: 14px; color: var(--run); }
-.qf .qs .qt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.qf .qs.on { display: flex; flex-direction: column; padding: 4px; }
+.qf .qs + .qs { border-top: 1px solid var(--border); }
+.qf .qq { display: flex; align-items: baseline; gap: 9px; padding: 5px 10px 4px; font-size: 13px; line-height: 20px; font-weight: 600; color: var(--strong); }
+.qf .qq .qm { margin-left: 8px; font-weight: 400; color: var(--muted); font-size: 12.5px; }
+.qf .qn { flex: none; width: 17px; text-align: center; color: var(--faint); font: 500 11px var(--ui); }
+.qf .qs.on .qn { color: var(--ask); }
+.qf .qs.done, .qf .qs.later { display: flex; align-items: center; gap: 9px; padding: 5px 14px; font-size: 12.5px; line-height: 18px; color: var(--muted); cursor: pointer; }
+.qf .qs.done:hover, .qf .qs.later:hover { background: color-mix(in srgb, var(--ask) 7%, var(--panel)); }
+.qf .qs.done .mi { flex: none; width: 17px; color: var(--run); }
+.qf .qs .qt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .qf .qs .qa { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .qf .qs.later .qt { color: var(--faint); }
-.qf .opt .box { flex: none; width: 14px; height: 14px; margin-top: 2px; border: 1.5px solid var(--edge); border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #0e1014; }
+.qf .qs.on .opts { padding: 0; border-top: 0; }
+.qf .opt .box { flex: none; width: 14px; height: 14px; margin-top: 3px; border: 1.5px solid var(--edge); border-radius: 4px; display: flex; align-items: center; justify-content: center; color: #0e1014; }
 .qf .opt.on .box { background: var(--ask); border-color: var(--ask); }
-.qf .opt.on { border-color: color-mix(in srgb, var(--ask) 55%, var(--border)); background: color-mix(in srgb, var(--ask) 6%, var(--bg)); }
-.qf .opt.other { border-style: dashed; padding-top: 7px; padding-bottom: 8px; }
-.qf .opt .oh { margin-left: 8px; font-weight: 400; color: var(--faint); font-size: 12px; }
-.qf .opt.other:not(.on) .ol { font-weight: 400; color: var(--muted); }
-.qf .opt.other.on { border-style: solid; }
+.qf .opt.on { background: color-mix(in srgb, var(--ask) 9%, var(--panel)); }
+.qf .opt.on .ol { color: var(--strong); }
+.qf .opt .oh { margin-left: 8px; font-weight: 400; color: var(--faint); font-size: 12.5px; }
+.qf .opt.other:not(.on) .ol { color: var(--muted); }
 .qf .fcount { color: var(--faint); font-size: 11.5px; }
 .answered { display: flex; gap: 9px; align-items: flex-start; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px 9px 10px; }
 .answered .mi { color: var(--run); margin-top: 2.5px; }
@@ -279,7 +281,7 @@
 .newdiv { display: flex; align-items: center; gap: 8px; color: var(--accent); font-size: 11.5px; font-weight: 600; }
 .newdiv span { color: var(--faint); font-weight: 400; }
 .newdiv::after { content: ''; flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 45%, transparent); }
-.appr .ahint { display: none; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); font-size: 12px; padding-left: 3px; }
+.appr .ahint { display: none; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
 .appr .ahint .mi { color: var(--faint); }
 body.composing .appr .ahint { display: flex; }
 .appr .btn kbd.k-b { display: none; } body.composing .appr .btn kbd.k-b { display: flex; } body.composing .appr .btn kbd.k-a { display: none; }

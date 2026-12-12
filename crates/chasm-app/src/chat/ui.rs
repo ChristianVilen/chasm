@@ -18,8 +18,9 @@ pub enum Cap {
     Fill,
     /// Inside an accent button: a dark fill (`.btn.pri kbd`).
     OnAccent,
-    /// An outlined cap picked out in the accent (`.opt.hi kbd`).
-    Accent,
+    /// An outlined cap picked out in the ask colour, as an option's is under
+    /// the pointer.
+    Ask,
 }
 
 /// A key cap, such as `↵` or an option's number.
@@ -41,11 +42,11 @@ pub fn kbd(label: impl Into<SharedString>, cap: Cap) -> Div {
             .border_color(style::edge())
             .bg(style::panel2())
             .text_color(style::muted()),
-        Cap::Accent => base
+        Cap::Ask => base
             .border_1()
-            .border_color(style::accent())
+            .border_color(style::ask())
             .bg(style::panel2())
-            .text_color(style::text()),
+            .text_color(style::strong()),
         Cap::Fill => base.bg(style::wash()),
         Cap::OnAccent => base.bg(style::wash_dark()),
     }
@@ -199,4 +200,129 @@ pub fn inline_caret(zoom: f32) -> chasm_ui::inline_text::Trailing {
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     1. - (1. - t) * (1. - t)
+}
+
+/// A card for a question or a request: the panel with a border and a soft
+/// ring of `tone`, and a drop shadow. Its parts are [`card_head`], a body,
+/// and [`card_foot`].
+pub fn card(tone: Rgba) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded(style::radius::R10)
+        .border_1()
+        .border_color(style::mix(tone, 0.34, style::border()))
+        .bg(style::panel())
+        .overflow_hidden()
+        .shadow(vec![
+            chasm_ui::shadow(style::alpha(tone, 0.07).into(), 0., 0., 3.),
+            chasm_ui::shadow(style::shadow().into(), 12., 28., -16.),
+        ])
+        .ty(style::ty::UI)
+        .text_color(style::text())
+}
+
+/// A card's first line: `glyph` in `tone` at 14 px in, then what the
+/// caller adds, which starts 40 px in.
+pub fn card_head(glyph: Icon, tone: Rgba) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap(style::space::S10)
+        .pt(style::r(11.))
+        .px(style::space::S14)
+        .pb(style::space::S10)
+        .ty(style::ty::BODY)
+        .child(
+            div()
+                .flex_none()
+                .mt(style::r(3.))
+                .child(icon(glyph, style::r(16.)).text_color(tone)),
+        )
+}
+
+/// A card title's text beside its glyph.
+pub fn card_title() -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(style::strong())
+}
+
+/// A card's option list: rows of one list, set off from the head by a
+/// hairline of `tone`.
+pub fn card_options(tone: Rgba) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(1.))
+        .p(style::space::S4)
+        .border_t_1()
+        .border_color(style::mix(tone, 0.12, style::border()))
+}
+
+/// A card's footer band: key hints and notes, or with `actions` its
+/// buttons.
+pub fn card_foot(actions: bool) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(style::space::S8)
+        .min_h(style::r(31.))
+        .py(if actions {
+            style::space::S8
+        } else {
+            style::space::S6
+        })
+        .pl(style::space::S14)
+        .pr(if actions {
+            style::space::S10
+        } else {
+            style::space::S14
+        })
+        .border_t_1()
+        .border_color(style::border())
+        .bg(style::panel_low())
+        .ty(style::ty::CAPTION)
+        .text_color(style::faint())
+}
+
+/// The fill of an option row under the pointer, picked, or being typed in.
+pub fn option_lit() -> Rgba {
+    style::mix(style::ask(), 0.09, style::panel())
+}
+
+/// An option's row in a card's list. With `enabled` it takes the pointer,
+/// and tints under it; its cap and label follow through `group`.
+pub fn option_row(id: impl Into<ElementId>, group: &SharedString, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .group(group.clone())
+        .flex()
+        .items_start()
+        .gap(style::space::S9)
+        .px(style::space::S10)
+        .py(style::space::S6)
+        .rounded(style::radius::R6)
+        .ty(style::ty::UI)
+        .when(enabled, |d| {
+            d.cursor_pointer().hover(|s| s.bg(option_lit()))
+        })
+}
+
+/// An option's number as a key cap, which lights up with its row's `group`
+/// under the pointer when `enabled`.
+pub fn option_cap(number: impl Into<SharedString>, group: &SharedString, enabled: bool) -> Div {
+    div()
+        .flex_none()
+        .mt(px(1.5))
+        .child(kbd(number, Cap::Outline).when(enabled, |k| {
+            let group = group.clone();
+            k.group_hover(group, |s| {
+                s.border_color(style::ask()).text_color(style::strong())
+            })
+        }))
 }
