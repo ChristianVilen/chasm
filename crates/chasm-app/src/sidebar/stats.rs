@@ -210,7 +210,7 @@ pub(super) fn view(
             .px(style::space::S2)
             .mx(-style::space::S2)
             .rounded(style::radius::R4)
-            .hover(|s| s.bg(style::stripe()))
+            .hover(|s| s.bg(style::alpha(style::text(), 0.055)))
             // Before a row that acts on the press.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_: &ClickEvent, window, cx| {
