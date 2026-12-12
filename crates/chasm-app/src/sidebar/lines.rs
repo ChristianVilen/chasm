@@ -624,18 +624,29 @@ pub(super) fn stray_line(stray: &crate::resources::StrayLine, cx: &Ctx) -> State
         )
 }
 
-/// A removed worktree processes Chasm didn't start still run in: its
-/// branch struck through, and their lines.
-pub(super) fn removed_card(gone: &chasm_protocol::GoneWorktree, cx: &Ctx) -> Div {
-    let label = gone.branch.clone().unwrap_or_else(|| {
-        std::path::Path::new(&gone.worktree.path)
-            .file_name()
-            .map_or_else(
-                || gone.worktree.path.clone(),
-                |n| n.to_string_lossy().into_owned(),
-            )
-    });
-    card_frame(false, false)
+/// A former checkout's sessions and any processes still running there.
+pub(super) fn former_card(card: &focus::FormerCard, cx: &Ctx) -> Div {
+    let path = &card.worktree.path;
+    let label = card
+        .branch
+        .as_deref()
+        .unwrap_or_else(|| crate::paths::basename(path));
+    let glyph = if card.branch.is_some() {
+        Icon::Branch
+    } else {
+        Icon::Folder
+    };
+    let state = if card.removed.is_some() {
+        "removed"
+    } else {
+        "missing"
+    };
+    let tip = SharedString::from(format!("{} · {}", label, tilde(path)));
+    let selected = cx
+        .props
+        .selected
+        .is_some_and(|s| card.lines.iter().any(|l| l.shows(s)));
+    card_frame(selected, false)
         .child(
             div()
                 .flex()
@@ -645,7 +656,7 @@ pub(super) fn removed_card(gone: &chasm_protocol::GoneWorktree, cx: &Ctx) -> Div
                 .pl(style::r(7.))
                 .pr(style::r(8.))
                 .child(
-                    icon(Icon::Branch, style::icon::I13)
+                    icon(glyph, style::icon::I13)
                         .flex_none()
                         .text_color(style::alpha(style::faint(), 0.7)),
                 )
@@ -659,11 +670,22 @@ pub(super) fn removed_card(gone: &chasm_protocol::GoneWorktree, cx: &Ctx) -> Div
                         .ty(style::ty::CAPTION.mono())
                         .text_color(style::muted())
                         .line_through()
-                        .child(SharedString::from(label)),
+                        .child(SharedString::from(label.to_owned())),
                 )
-                .child(time_label("removed".to_owned(), style::faint())),
+                .child(time_label(state.to_owned(), style::faint()).ml_auto())
+                .id(SharedString::from(format!(
+                    "former-{}-{path}",
+                    card.worktree.project.0
+                )))
+                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
         )
-        .children((cx.props.strays.of_removed(gone).iter()).map(|s| stray_line(s, cx)))
+        .children(card.lines.iter().map(|l| line(l, cx)))
+        .children(
+            card.removed
+                .iter()
+                .flat_map(|gone| cx.props.strays.of_removed(gone))
+                .map(|s| stray_line(s, cx)),
+        )
 }
 
 /// The strip of buttons over the end of a line's first row, shown while

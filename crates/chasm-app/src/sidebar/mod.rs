@@ -216,7 +216,8 @@ pub fn item_showing(focus: &FocusModel, items: &[Item], selected: Selection) -> 
             match part {
                 Part::Card(k) => any(&project.cards[k].lines),
                 Part::Elsewhere => any(&project.elsewhere),
-                Part::Quiet | Part::Removed(_) => false,
+                Part::Former(k) => any(&project.former[k].lines),
+                Part::Quiet => false,
             }
         }
         Item::Other => any(&focus.other),
@@ -371,8 +372,8 @@ pub enum Item {
 pub enum Part {
     Card(usize),
     Quiet,
-    /// A removed worktree processes Chasm didn't start still run in.
-    Removed(usize),
+    /// An unlisted checkout with lines or outside processes.
+    Former(usize),
     Elsewhere,
 }
 
@@ -391,7 +392,7 @@ pub enum ItemKey {
     Heading(ProjectId),
     Card(WorktreeRef),
     Quiet(ProjectId),
-    Removed(WorktreeRef),
+    Former(WorktreeRef),
     Elsewhere(ProjectId),
     OtherHeading,
     Other,
@@ -415,14 +416,23 @@ pub fn items(focus: &FocusModel) -> Vec<(ItemKey, Item)> {
         if project.folded {
             continue;
         }
-        let mut parts: Vec<(ItemKey, Part)> = (project.cards.iter().enumerate())
+        let mut parts: Vec<_> = project
+            .cards
+            .iter()
+            .enumerate()
             .map(|(k, c)| (ItemKey::Card(c.worktree.clone()), Part::Card(k)))
             .collect();
+        let quiet = project.cards.partition_point(|c| !c.quiet());
+        parts.splice(
+            quiet..quiet,
+            project
+                .former
+                .iter()
+                .enumerate()
+                .map(|(k, c)| (ItemKey::Former(c.worktree.clone()), Part::Former(k))),
+        );
         if project.quiet_open || project.quiet_hidden > 0 {
             parts.push((ItemKey::Quiet(id.clone()), Part::Quiet));
-        }
-        for (k, gone) in project.removed.iter().enumerate() {
-            parts.push((ItemKey::Removed(gone.worktree.clone()), Part::Removed(k)));
         }
         if !project.elsewhere.is_empty() {
             parts.push((ItemKey::Elsewhere(id.clone()), Part::Elsewhere));
@@ -467,7 +477,7 @@ fn items_after_heading(focus: &FocusModel, p: usize) -> Option<bool> {
             && (!project.cards.is_empty()
                 || project.quiet_open
                 || project.quiet_hidden > 0
-                || !project.removed.is_empty()
+                || !project.former.is_empty()
                 || !project.elsewhere.is_empty()),
     )
 }
@@ -633,9 +643,9 @@ pub fn item(
                     Some(toggle) => toggle.into_any_element(),
                     None => div().into_any_element(),
                 },
-                Part::Removed(k) => removed_card(&project.removed[k], cx).into_any_element(),
+                Part::Former(k) => former_card(&project.former[k], cx).into_any_element(),
                 Part::Elsewhere => {
-                    loose_card("elsewhere", &project.elsewhere, cx).into_any_element()
+                    loose_card("no worktree", &project.elsewhere, cx).into_any_element()
                 }
             };
             let line = (props.drop)

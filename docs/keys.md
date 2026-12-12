@@ -223,6 +223,13 @@ process is running, the line says "review": click it to see what needs your
 confirmation. A merge or removal that fails says so on the line, and a click
 shows why and offers a retry.
 
+If a worktree disappears, its remaining tabs and shells stay together under
+a struck-through heading. A branch icon marks the last known branch and a
+folder icon marks a directory name. Hover over the heading for the path.
+`missing` means the checkout is no longer listed. `removed` means Chasm has
+confirmation of the removal. Select a session to read it on its own. Its
+number and attention shortcuts still work.
+
 A project stays in the sidebar once it has had an agent or a shell, until
 `close-project` closes it: its agents are archived, whatever they are doing,
 and its tabs and shells close, after a question when something is at work or

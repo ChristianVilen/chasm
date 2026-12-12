@@ -199,7 +199,7 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .worktree
         .is_some_and(|w| w.project == project.group.id);
     // No line in any card, as a quiet card shows none.
-    let quiet = project.elsewhere.is_empty() && project.cards.iter().all(|c| c.lines.is_empty());
+    let quiet = project.lines().next().is_none();
     let (color, weight) = match () {
         _ if project.empty && current => (style::text2(), FontWeight::MEDIUM),
         _ if project.empty => (style::faint(), FontWeight::MEDIUM),

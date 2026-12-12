@@ -765,7 +765,10 @@ impl Shell {
             return;
         };
         let snapshot = hub.snapshots(&self.index);
-        let model = SidebarModel::build(rows.values());
+        let mut model = SidebarModel::build(rows.values());
+        if let Some((View::Workspace(view), _)) = hub.view(&self.workspace) {
+            model.remember_branches(&self.all, view);
+        }
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
         let seen = (current, snapshot);
@@ -1420,6 +1423,13 @@ impl Shell {
         // A tab of another profile's project isn't this profile's to show.
         let found = found.filter(|place| self.in_scope(&place.worktree.project));
         if let Some(place) = found {
+            // A saved pane can outlive its checkout. Selecting that checkout
+            // would send the workspace back to a live fallback instead.
+            if self.loaded && !workspace::listed(&self.model, &place.worktree) {
+                self.unfold(&place.worktree.project);
+                self.show_loose(selection, cx);
+                return;
+            }
             // The pane shown takes focus again now; another once it shows.
             let shown = self.loose.is_none() && self.place.as_ref() == Some(&place);
             self.leave_loose(cx);

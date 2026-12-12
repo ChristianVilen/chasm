@@ -375,12 +375,7 @@ pub fn eligible(row: Option<&AgentRow>, selected: bool) -> bool {
 
 /// The sessions the sidebar lists a line for, with their `Index` rows.
 pub fn listed<'a>(focus: &FocusModel<'a>) -> impl Iterator<Item = (SessionId, &'a AgentRow)> {
-    let projects = focus
-        .projects
-        .iter()
-        .filter(|p| !p.folded)
-        .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere));
-    projects.chain(&focus.other).filter_map(|l| match &l.kind {
+    focus.shown().filter_map(|l| match &l.kind {
         LineKind::Agent(a) => a.row.map(|row| (a.id, row)),
         _ => None,
     })

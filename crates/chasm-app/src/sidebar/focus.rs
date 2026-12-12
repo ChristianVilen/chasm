@@ -24,7 +24,7 @@
 //! others is kept as [`FocusModel::waiting_elsewhere`]. With no listed
 //! project in view, every project is listed as usual.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chasm_client::WorkspaceView;
 use chasm_model::{SessionId, TerminalId, WindowId};
@@ -133,16 +133,33 @@ pub struct FocusProject<'a> {
     pub quiet_hidden: usize,
     /// It shows every quiet worktree, more than [`QUIET_SHOWN`].
     pub quiet_open: bool,
-    /// Lines of the project outside its listed worktrees.
+    /// Checkouts no longer listed, ordered by their paths.
+    pub former: Vec<FormerCard<'a>>,
+    /// Lines with no known checkout.
     pub elsewhere: Vec<Line<'a>>,
-    /// Its removed worktrees processes Chasm didn't start still run in.
-    pub removed: Vec<GoneWorktree>,
     pub attention: Summary,
     /// It has no live work: it is listed because the user keeps it.
     pub empty: bool,
 }
 
+/// An unlisted checkout identified by a tab, shell or outside process.
+#[derive(Debug)]
+pub struct FormerCard<'a> {
+    pub worktree: WorktreeRef,
+    pub lines: Vec<Line<'a>>,
+    pub removed: Option<GoneWorktree>,
+    pub branch: Option<String>,
+}
+
 impl<'a> FocusProject<'a> {
+    pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> + Clone {
+        self.cards
+            .iter()
+            .flat_map(|c| &c.lines)
+            .chain(self.former.iter().flat_map(|c| &c.lines))
+            .chain(&self.elsewhere)
+    }
+
     /// It is its heading alone, with nothing under it to fold.
     pub fn bare(&self) -> bool {
         self.empty && self.cards.is_empty()
@@ -151,10 +168,7 @@ impl<'a> FocusProject<'a> {
     /// Its agents, each once, in line order.
     pub fn agents(&self) -> Vec<&'a AgentRow> {
         let mut seen = HashSet::new();
-        self.cards
-            .iter()
-            .flat_map(|c| &c.lines)
-            .chain(&self.elsewhere)
+        self.lines()
             .filter_map(Line::agent)
             .filter(|a| seen.insert(a.id))
             .collect()
@@ -168,10 +182,7 @@ impl<'a> FocusProject<'a> {
 
     /// Its lines of terminals only: tabs of them and shells in no tab.
     pub fn terminal_lines(&self) -> impl Iterator<Item = &Line<'a>> {
-        self.cards
-            .iter()
-            .flat_map(|c| &c.lines)
-            .chain(&self.elsewhere)
+        self.lines()
             .filter(|l| !matches!(l.kind, LineKind::Agent(_)))
     }
 
@@ -182,17 +193,14 @@ impl<'a> FocusProject<'a> {
     fn live(&self) -> bool {
         self.cards.iter().any(|c| !c.lines.is_empty() || c.strays)
             || !self.elsewhere.is_empty()
-            || !self.removed.is_empty()
+            || !self.former.is_empty()
     }
 
     /// When its live work began: the earliest creation of the agents and
     /// terminals its lines show. Projects are listed in this order, so one
     /// that becomes live goes last and moves none of the others.
     fn active_since(&self) -> i64 {
-        self.cards
-            .iter()
-            .flat_map(|c| &c.lines)
-            .chain(&self.elsewhere)
+        self.lines()
             .filter_map(|l| match &l.kind {
                 LineKind::Agent(a) => a.row.map(|r| r.created_ms),
                 LineKind::Window(w) => w.shells.iter().map(|s| s.created_ms).min(),
@@ -227,7 +235,7 @@ pub struct Card<'a> {
 
 impl Card<'_> {
     /// Nothing to show: no tab, no line and no process Chasm didn't start.
-    fn quiet(&self) -> bool {
+    pub(super) fn quiet(&self) -> bool {
         !self.tabs && self.lines.is_empty() && !self.strays
     }
 }
@@ -363,6 +371,22 @@ enum Bucket {
     Worktree(WorktreeRef),
     Elsewhere(ProjectId),
     Other,
+}
+
+fn former_card<'m, 'a>(
+    groups: &'m mut HashMap<ProjectId, BTreeMap<String, FormerCard<'a>>>,
+    worktree: &WorktreeRef,
+) -> &'m mut FormerCard<'a> {
+    groups
+        .entry(worktree.project.clone())
+        .or_default()
+        .entry(worktree.path.clone())
+        .or_insert_with(|| FormerCard {
+            worktree: worktree.clone(),
+            lines: Vec::new(),
+            removed: None,
+            branch: None,
+        })
 }
 
 struct Join<'a> {
@@ -505,15 +529,20 @@ impl<'a> FocusModel<'a> {
 
         // What no tab shows, by where it goes, in order.
         let mut unbound: HashMap<Bucket, Vec<Line<'a>>> = HashMap::new();
+        let mut former: HashMap<ProjectId, BTreeMap<String, FormerCard>> = HashMap::new();
         // Tabs of worktrees no longer listed keep their lines.
         let mut orphans: Vec<&WorktreeLayout> = (layouts.iter().copied())
             .filter(|l| !listed(&l.worktree))
             .collect();
         orphans.sort_by_key(|l| (&l.worktree.path, &l.worktree.project));
         for layout in orphans {
-            let project = &layout.worktree.project;
-            let bucket = bucket_of(None, Some(project));
-            join.layout(Some(layout), unbound.entry(bucket).or_default());
+            let w = &layout.worktree;
+            match bucket_of(None, Some(&w.project)) {
+                Bucket::Elsewhere(_) => {
+                    join.layout(Some(layout), &mut former_card(&mut former, w).lines)
+                }
+                bucket => join.layout(Some(layout), unbound.entry(bucket).or_default()),
+            }
         }
         for shell in model.shells() {
             if bound_terminals.contains(&shell.id) {
@@ -521,10 +550,11 @@ impl<'a> FocusModel<'a> {
             }
             let w = listed(&shell.worktree).then_some(&shell.worktree);
             let bucket = bucket_of(w, Some(&shell.worktree.project));
-            unbound
-                .entry(bucket)
-                .or_default()
-                .push(line(LineKind::Shell(shell)));
+            let lines = match bucket {
+                Bucket::Elsewhere(_) => &mut former_card(&mut former, &shell.worktree).lines,
+                _ => unbound.entry(bucket).or_default(),
+            };
+            lines.push(line(LineKind::Shell(shell)));
         }
         let mut detached: Vec<&AgentRow> = join
             .agents
@@ -546,6 +576,11 @@ impl<'a> FocusModel<'a> {
                 })));
         }
 
+        for gone in shown.removed {
+            if !listed(&gone.worktree) {
+                former_card(&mut former, &gone.worktree).removed = Some(gone.clone());
+            }
+        }
         let mut projects: Vec<FocusProject> = model
             .projects
             .iter()
@@ -586,28 +621,32 @@ impl<'a> FocusModel<'a> {
                 let elsewhere = unbound
                     .remove(&Bucket::Elsewhere(group.id.clone()))
                     .unwrap_or_default();
-                let removed = (shown.removed.iter())
-                    .filter(|g| g.worktree.project == group.id)
-                    .cloned()
+                let former = former
+                    .remove(&group.id)
+                    .unwrap_or_default()
+                    .into_values()
+                    .filter(|card| !card.lines.is_empty() || card.removed.is_some())
+                    .map(|mut card| {
+                        card.branch = match &card.removed {
+                            Some(gone) => gone.branch.clone(),
+                            None => group.last_branches.get(&card.worktree.path).cloned(),
+                        };
+                        card
+                    })
                     .collect();
-                let attention = summary(
-                    cards
-                        .iter()
-                        .flat_map(|c| &c.lines)
-                        .chain(&elsewhere)
-                        .filter_map(Line::agent),
-                );
-                FocusProject {
+                let mut project = FocusProject {
                     group,
                     folded: shown.folds.is_some_and(|f| f.folded.contains(&group.id)),
                     cards,
                     quiet_hidden,
                     quiet_open: quiet_open && quiet_total > QUIET_SHOWN,
                     elsewhere,
-                    removed,
-                    attention,
+                    former,
+                    attention: Summary::default(),
                     empty: false,
-                }
+                };
+                project.attention = summary(project.lines().filter_map(Line::agent));
+                project
             })
             .map(|mut p| {
                 p.empty = !p.live();
@@ -714,6 +753,7 @@ impl<'a> FocusModel<'a> {
                 p.cards
                     .iter_mut()
                     .flat_map(|c| c.lines.iter_mut())
+                    .chain(p.former.iter_mut().flat_map(|c| &mut c.lines))
                     .chain(p.elsewhere.iter_mut())
             })
             .chain(self.other.iter_mut())
@@ -724,7 +764,7 @@ impl<'a> FocusModel<'a> {
         self.projects
             .iter()
             .filter(|p| !p.folded)
-            .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere))
+            .flat_map(FocusProject::lines)
             .chain(&self.other)
     }
 
@@ -751,7 +791,7 @@ impl<'a> FocusModel<'a> {
     pub fn lines(&self) -> impl Iterator<Item = &Line<'a>> {
         self.projects
             .iter()
-            .flat_map(|p| p.cards.iter().flat_map(|c| &c.lines).chain(&p.elsewhere))
+            .flat_map(FocusProject::lines)
             .chain(&self.other)
     }
 }
@@ -1156,8 +1196,93 @@ mod tests {
         let m = model(&rows);
         let v = view(vec![("/gone", vec![window(1, &[agent(3)])])]);
         let f = FocusModel::build(&m, Some(&v), Presentation::default());
-        assert_eq!(ls(&f.projects[0].elsewhere), [L::A(3), L::S(1), L::D(1)]);
+        let p = &f.projects[0];
+        assert_eq!(p.former.len(), 1);
+        assert_eq!(p.former[0].worktree, wt("/gone"));
+        assert_eq!(ls(&p.former[0].lines), [L::A(3), L::S(1)]);
+        assert_eq!(ls(&p.elsewhere), [L::D(1)]);
         assert_eq!(ls(&f.other), [L::D(2)]);
+    }
+
+    #[test]
+    fn former_checkouts_share_headings_and_keep_attention_and_line_order() {
+        let mut rows = project();
+        rows.extend([
+            session(1, "/a", SessionStatus::Idle {}),
+            Row::Session(SessionSummary {
+                effective_attention: approval(20),
+                project: None,
+                ..summary(2, "/old", SessionStatus::Blocked {})
+            }),
+            session(3, "/old", SessionStatus::Idle {}),
+            session(4, "/other", SessionStatus::Idle {}),
+            terminal(1, "/old"),
+        ]);
+        let m = model(&rows);
+        let v = view(vec![
+            ("/old", vec![window(1, &[agent(3), agent(2)])]),
+            ("/gone", vec![window(2, &[agent(4)])]),
+        ]);
+        let removed = [GoneWorktree {
+            worktree: wt("/old"),
+            branch: Some("fix/logs".into()),
+        }];
+        let f = FocusModel::build(
+            &m,
+            Some(&v),
+            Presentation {
+                removed: &removed,
+                ..Default::default()
+            },
+        );
+        let p = &f.projects[0];
+        assert_eq!(p.former.len(), 2);
+        assert!(p.former[0].removed.is_none());
+        assert_eq!(p.former[1].branch.as_deref(), Some("fix/logs"));
+        assert_eq!(ls(&p.former[1].lines), [L::A(3), L::A(2), L::S(1)]);
+        assert_eq!(p.attention.needs_you, 1);
+        assert_eq!(p.waiting()[0].id, sid(2));
+        assert_eq!(f.numbered(4), Some(Selection::Agent(sid(2))));
+        assert_eq!(p.terminals(), 1);
+        let (keys, items): (Vec<_>, Vec<_>) = crate::sidebar::items(&f).into_iter().unzip();
+        let index = crate::sidebar::item_showing(&f, &items, Selection::Agent(sid(2))).unwrap();
+        assert_eq!(keys[index], crate::sidebar::ItemKey::Former(wt("/old")));
+        assert_eq!(keys[index + 1], crate::sidebar::ItemKey::Card(wt("/b")));
+    }
+
+    #[test]
+    fn missing_checkouts_keep_only_their_own_last_seen_branch() {
+        let before = model(&project());
+        let v = view(vec![("/b", vec![window(1, &[agent(1)])])]);
+        let mut rows = project();
+        rows.pop();
+        rows.push(Row::Session(SessionSummary {
+            project: None,
+            profile: "work".into(),
+            ..summary(1, "/b", SessionStatus::Idle {})
+        }));
+        let mut missing = model(&rows);
+        missing.remember_branches(&before, &v);
+        let mut again = model(&rows);
+        again.remember_branches(&missing, &v);
+        let f = FocusModel::build(&again, Some(&v), Presentation::default());
+        let card = &f.projects[0].former[0];
+        assert_eq!(card.branch.as_deref(), Some("feat"));
+        assert!(card.removed.is_none());
+        let hidden = again.scoped("home");
+        assert!(
+            FocusModel::build(&hidden, Some(&v), Presentation::default())
+                .projects
+                .is_empty()
+        );
+        let mut restored = before.clone();
+        restored.remember_branches(&again, &v);
+        assert!(restored.projects[0].last_branches.is_empty());
+        assert!(
+            FocusModel::build(&restored, Some(&v), Presentation::default()).projects[0]
+                .former
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1276,12 +1401,12 @@ mod tests {
         // /b isn't quiet: it shows first, its strays at its end.
         assert_eq!(paths(p)[0], "/b");
         assert!(p.cards[0].strays && !p.cards[0].quiet());
-        assert_eq!(p.removed, [gone]);
+        assert_eq!(p.former[0].removed.as_ref(), Some(&gone));
         let keys: Vec<_> = crate::sidebar::items(&f)
             .into_iter()
             .map(|(k, _)| k)
             .collect();
-        assert!(keys.contains(&crate::sidebar::ItemKey::Removed(wt("/old"))));
+        assert!(keys.contains(&crate::sidebar::ItemKey::Former(wt("/old"))));
     }
 
     #[test]

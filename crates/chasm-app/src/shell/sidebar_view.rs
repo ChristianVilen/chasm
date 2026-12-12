@@ -1334,6 +1334,54 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn selecting_a_former_checkout_line_opens_the_session_by_itself(cx: &mut TestAppContext) {
+        use chasm_protocol::layout::{Binding, LayoutRev, WorktreeLayout};
+        use chasm_protocol::{ProjectId, Row, Topic};
+
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let mut rows = rows_of(1, 1, 0);
+        let Row::Session(s) = &mut rows[2] else {
+            unreachable!()
+        };
+        s.project = None;
+        s.cwd = "/gone".into();
+        let mut layout = WorktreeLayout::new(
+            WorktreeRef {
+                project: ProjectId("p".into()),
+                path: s.cwd.clone(),
+            },
+            LayoutRev(1),
+        );
+        let key = "00000000000000000000000001";
+        layout
+            .open_window(
+                key.parse().unwrap(),
+                key.parse().unwrap(),
+                Binding::Agent { session: s.id },
+                None,
+                true,
+            )
+            .unwrap();
+        let workspace =
+            crate::shell::tests::workspace_events(cx, 0, vec![Row::WorktreeLayout(layout)]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, rows), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            let pick = shell.focus_model(cx).numbered(1).unwrap();
+            assert_eq!(pick, agent(0));
+            shell.show(pick, cx);
+            assert_eq!(shell.loose, Some(pick));
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert_eq!(shell.selected(), Some(agent(0))));
+    }
+
+    #[gpui::test]
     fn the_sidebar_builds_only_the_rows_in_view(cx: &mut TestAppContext) {
         let before = rows_built();
         let (_, cx, listed) = mount_listing(cx, rows(150, 0));
