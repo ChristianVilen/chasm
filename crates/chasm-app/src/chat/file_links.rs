@@ -1,5 +1,5 @@
-//! Files the transcript cites, such as `src/foo.rs:42`, as links that open
-//! them in the changes panel.
+//! Transcript citations open in the changes panel, except HTML documents
+//! without a line number, which open externally.
 //!
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
@@ -62,14 +62,19 @@ fn local_document_link(target: &str, workspace: Option<&(PathBuf, String)>) -> O
         )
     };
     let ext = path.extension()?;
-    if !["html", "htm", "md", "markdown"]
-        .iter()
-        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-    {
+    if !is_html(&path) && !ext.eq_ignore_ascii_case("md") && !ext.eq_ignore_ascii_case("markdown") {
         return None;
     }
-    let target: SharedString = target.to_owned().into();
-    Some(Link::Action(Rc::new(LinkAction {
+    Some(document_link(target.to_owned().into(), path, fallback))
+}
+
+fn is_html(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+fn document_link(target: SharedString, path: PathBuf, fallback: Option<PathBuf>) -> Link {
+    Link::Action(Rc::new(LinkAction {
         target: target.clone(),
         open: Box::new(move |_, cx| {
             if let Some(path) = std::iter::once(&path)
@@ -81,7 +86,7 @@ fn local_document_link(target: &str, workspace: Option<&(PathBuf, String)>) -> O
             }
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
-    })))
+    }))
 }
 
 impl ChatView {
@@ -135,6 +140,10 @@ impl ChatView {
             let path =
                 file_links::resolve(&cite.path, &worktree.path, &inside, |p| paths.contains(p))?;
             let line = cite.line;
+            if line.is_none() && is_html(Path::new(&path)) {
+                let absolute = Path::new(&worktree.path).join(&path);
+                return Some(document_link(path.into(), absolute, None));
+            }
             let shown: SharedString = match line {
                 Some(line) => format!("{path}:{line}").into(),
                 None => path.clone().into(),
@@ -198,7 +207,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn explicit_links_open_ignored_symlinked_documents_in_the_session(cx: &mut TestAppContext) {
+    fn explicit_links_open_indexed_html_and_ignored_symlinked_documents(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
         let cwd = root.join("sub");
@@ -215,11 +224,15 @@ mod tests {
         );
         std::fs::write(root.join(".gitignore"), "notes\nplans\n").unwrap();
         std::fs::write(root.join("README.md"), "").unwrap();
+        std::fs::write(cwd.join("prototype.HTML"), "").unwrap();
         std::os::unix::fs::symlink(&docs, cwd.join("plans")).unwrap();
         std::os::unix::fs::symlink(&docs, root.join("notes")).unwrap();
         std::fs::write(docs.join("audit/plan.md"), "").unwrap();
         std::fs::write(docs.join("original.md"), "").unwrap();
-        assert_eq!(crate::files::list(&root), [".gitignore", "README.md"]);
+        assert_eq!(
+            crate::files::list(&root),
+            ["sub/", ".gitignore", "README.md", "sub/prototype.HTML"]
+        );
 
         let (pending, indexed) = {
             let (chats, cx) = mount_split(cx);
@@ -248,6 +261,13 @@ mod tests {
         let files = indexed.file_links.as_ref().unwrap();
         assert!(files("README.md:4", true).is_some());
         assert!(files("notes/original.md", false).is_none());
+        click_first("[Source](prototype.HTML#L42)", indexed.clone(), cx);
+        assert_eq!(cx.opened_url(), None);
+        click_first("[Prototype](prototype.HTML)", indexed.clone(), cx);
+        assert_eq!(
+            cx.opened_url(),
+            Some(format!("file://{}/prototype.HTML", cwd.display()))
+        );
         click_first("[Implementation plan](plans/audit/plan.md)", pending, cx);
         assert_eq!(
             cx.opened_url(),
