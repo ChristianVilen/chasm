@@ -2015,13 +2015,19 @@ impl ChatView {
                 }
                 Fade { alphas, after: 0 }.before(after)
             });
+        #[cfg(test)]
+        if last && streaming {
+            self.last_fade = fade
+                .as_ref()
+                .map(|fade| (fade.alphas[0], self.reveals.caret()));
+        }
         let mut body = div().flex().flex_col().w_full();
         // While it streams, the caret follows the last part's last word.
         let mut caret_inline = false;
         if let Some(part) = parts.get(n) {
             caret_inline = streaming
                 && last
-                && super::reveal::caret()
+                && self.reveals.caret()
                 && chasm_markup_view::ends_in_text(parsed.block(part), part.part);
             // The tail may still change, so it isn't highlighted yet.
             let style = if part.tail {
@@ -2041,7 +2047,7 @@ impl ChatView {
             ));
         }
         if last {
-            body = text_end(body, status, !caret_inline && super::reveal::caret());
+            body = text_end(body, status, !caret_inline && self.reveals.caret());
             if let Some((total, loading, failed)) = cut {
                 body = body.child(cut_note(&item.id, total, loading, failed, me));
             }

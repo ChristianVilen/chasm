@@ -84,6 +84,44 @@ fn top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> (RowKey, Pixels, 
     })
 }
 
+#[gpui::test]
+fn incremental_reveals_above_and_below_keep_the_scroll_anchor(cx: &mut TestAppContext) {
+    use super::reveal::{Mode, Reveals};
+    use std::time::Duration;
+
+    let (chat, cx) = scrolled_up(cx);
+    let before = top(&chat, cx);
+    chat.update(cx, |c, _| {
+        c.reveals = Reveals::new(Mode::Pace);
+        c.reveal_clock = Some(c.frame_at);
+    });
+    let streaming = |n, text: &str| {
+        [39, 43]
+            .map(|pos| {
+                let mut row = reply(pos, text, ItemStatus::Streaming);
+                row.rev.n = n;
+                row
+            })
+            .into()
+    };
+    upsert(cx, streaming(2, "one"), 60, 1);
+    upsert(cx, streaming(3, "one\n\ntwo\n\nthree\n\nfour"), 60, 2);
+    let (full, len) = chat.read_with(cx, |c, _| (c.full_projections, c.rows.len()));
+    for ms in [65, 200] {
+        chat.update(cx, |c, cx| {
+            c.reveal_clock = Some(c.frame_at + Duration::from_millis(ms));
+            cx.notify();
+        });
+        frames(cx);
+        assert_eq!(top(&chat, cx), before);
+        chat.read_with(cx, |c, cx| {
+            assert_eq!(c.full_projections, full);
+            assert_eq!(c.rows.len(), len + if ms == 65 { 2 } else { 6 });
+            assert_eq!(c.minimap.prompts, c.prompt_rows(cx));
+        });
+    }
+}
+
 /// The top row grows, and the replies above and below it gain rows.
 #[gpui::test]
 fn late_heights_leave_the_top_row_in_place(cx: &mut TestAppContext) {

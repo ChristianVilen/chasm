@@ -66,14 +66,10 @@ pub fn mode() -> Mode {
     })
 }
 
-/// Whether a streaming reply ends in a caret: not while its words fade
-/// in, which shows that it is being written.
-pub fn caret() -> bool {
-    mode() != Mode::Fade
-}
-
 pub struct Reveals {
     mode: Mode,
+    #[cfg(test)]
+    pub force_full: bool,
     items: HashMap<ItemId, Reveal>,
 }
 
@@ -86,6 +82,10 @@ impl Default for Reveals {
 struct Reveal {
     /// Seen in the current projection.
     observed: bool,
+    /// First part in the projected list.
+    row: usize,
+    /// Observe new text even when the previous backlog is exhausted.
+    appended: bool,
     /// A later delta can extend a word already shown in full.
     visible: usize,
     /// Bytes let out, with the fraction of the next.
@@ -108,9 +108,16 @@ pub struct Shown<'a> {
 }
 
 impl Reveals {
+    /// Fading words already show that the reply is being written.
+    pub fn caret(&self) -> bool {
+        self.mode != Mode::Fade
+    }
+
     pub fn new(mode: Mode) -> Self {
         Self {
             mode,
+            #[cfg(test)]
+            force_full: false,
             items: HashMap::new(),
         }
     }
@@ -127,7 +134,6 @@ impl Reveals {
         if self.mode != Mode::Off {
             match self.items.get_mut(id) {
                 Some(r) => {
-                    r.observed = true;
                     r.len = text.len();
                     r.ended = status != ItemStatus::Streaming;
                     if r.pos > r.len as f64 || r.visible > r.len {
@@ -160,7 +166,9 @@ impl Reveals {
                     self.items.insert(
                         id.clone(),
                         Reveal {
-                            observed: true,
+                            observed: false,
+                            row: 0,
+                            appended: false,
                             visible: len,
                             pos: len as f64,
                             rate: 0.,
@@ -188,6 +196,31 @@ impl Reveals {
         }
     }
 
+    pub fn appended(&mut self, id: &ItemId) -> bool {
+        #[cfg(test)]
+        if self.force_full {
+            return false;
+        }
+        let Some(r) = self.items.get_mut(id) else {
+            return false;
+        };
+        r.appended = true;
+        true
+    }
+
+    pub fn record_row(&mut self, id: &ItemId, row: usize) {
+        if let Some(r) = self.items.get_mut(id) {
+            r.observed = true;
+            r.row = row;
+        }
+    }
+
+    pub fn shift_after(&mut self, row: usize, delta: isize) {
+        for r in self.items.values_mut().filter(|r| r.row > row) {
+            r.row = r.row.checked_add_signed(delta).unwrap();
+        }
+    }
+
     pub fn end_projection(&mut self) {
         self.items.retain(|_, r| std::mem::take(&mut r.observed));
     }
@@ -196,19 +229,20 @@ impl Reveals {
         self.items.values().any(|r| r.needs_frame(self.mode, now))
     }
 
-    /// Advances the reveals to `now`, `dt` after the last frame. Says
-    /// whether text or a final status was let out.
-    pub fn tick(&mut self, now: Instant, dt: Duration) -> bool {
+    /// Advances the reveals to `now`, `dt` after the last frame. Returns rows whose
+    /// visible prefix or status may have changed, last first so that
+    /// splitting one leaves the remaining indexes valid.
+    pub fn tick(&mut self, now: Instant, dt: Duration) -> Vec<usize> {
         // A long frame, as when the window was hidden, lets out at most
         // the backlog.
         let dt = dt.as_secs_f64();
-        let mut advanced = false;
+        let mut rows = Vec::new();
         for r in self.items.values_mut() {
+            let before = r.pos as usize;
             let len = r.len as f64;
             if r.len.saturating_sub(r.pos as usize) > MAX_BACKLOG {
                 r.pos = (r.len - MAX_BACKLOG) as f64;
                 r.marks.clear();
-                advanced = true;
             }
             let backlog = (len - r.pos).max(0.);
             let want = if backlog > 0. {
@@ -219,17 +253,21 @@ impl Reveals {
             };
             r.rate += (want - r.rate) * (1. - (-dt / RATE_EASE).exp());
             if backlog > 0. {
-                let before = r.pos as usize;
                 r.pos = (r.pos + r.rate.max(MIN_RATE) * dt).min(len);
-                advanced |= r.pos as usize != before;
             }
             while r.marks.front().is_some_and(|(_, t)| now - *t >= FADE) {
                 r.marks.pop_front();
             }
             // Observation releases the final status after the last fade.
-            advanced |= r.ended && !r.needs_frame(self.mode, now);
+            if std::mem::take(&mut r.appended)
+                || r.pos as usize != before
+                || (r.ended && !r.needs_frame(self.mode, now))
+            {
+                rows.push(r.row);
+            }
         }
-        advanced
+        rows.sort_unstable_by(|a, b| b.cmp(a));
+        rows
     }
 
     /// How opaque the last characters of item `id`'s shown text are at
@@ -464,7 +502,7 @@ mod tests {
             assert!(r.items.contains_key(&id()));
             let pause = Duration::from_secs(10);
             now += pause;
-            assert!(!r.tick(now, pause));
+            assert!(r.tick(now, pause).is_empty());
             assert_eq!(r.observe(&id(), "history", Streaming, now).text, "hi");
             assert!(r.needs_frame(now));
             now += frame;

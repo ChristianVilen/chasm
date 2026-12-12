@@ -2,13 +2,13 @@
 //! GPUI: the connection's status, the topic views, and which of them
 //! changed since the UI last looked.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
 use chasm_client::{Applied, ConnState, Desync, Event, Incompatible, Store, TopicHandle, View};
-use chasm_model::{ActionId, SessionId, TerminalId};
+use chasm_model::{ActionId, ItemId, SessionId, TerminalId};
 use chasm_protocol::{
-    ActResult, DaemonPhase, FetchBody, FetchError, FetchId, Refusal, ServerMsg, Topic,
+    ActResult, DaemonPhase, FetchBody, FetchError, FetchId, Op, Refusal, ServerMsg, Topic,
 };
 
 #[derive(Debug)]
@@ -21,7 +21,7 @@ pub struct SyncState {
     welcomed: bool,
     /// Why connecting fails, until a connection is welcomed.
     error: Option<String>,
-    dirty: BTreeSet<TopicHandle>,
+    dirty: BTreeMap<TopicHandle, Option<ItemId>>,
     /// How many snapshots each topic's view took.
     snapshots: HashMap<TopicHandle, u64>,
     status_changed: bool,
@@ -66,7 +66,8 @@ pub type Fetch = (FetchId, Result<FetchBody, FetchError>);
 #[derive(Debug, Default, PartialEq)]
 pub struct Changes {
     /// Topics whose view or currency changed, each once.
-    pub topics: Vec<TopicHandle>,
+    /// An item ID means the entire batch just appended to that item.
+    pub topics: BTreeMap<TopicHandle, Option<ItemId>>,
     /// The connection status changed.
     pub status: bool,
     /// Actions' results, in the order they arrived.
@@ -100,7 +101,7 @@ impl Default for SyncState {
             daemon_ready: false,
             welcomed: false,
             error: None,
-            dirty: BTreeSet::new(),
+            dirty: BTreeMap::new(),
             snapshots: HashMap::new(),
             status_changed: false,
             acks: Vec::new(),
@@ -202,7 +203,7 @@ impl SyncState {
                 }
                 self.status_changed = true;
                 // Views turn stale or current with the connection.
-                self.dirty.extend(self.store.handles());
+                self.dirty.extend(self.store.handles().map(|h| (h, None)));
             }
             Event::Welcome { phase, .. } => {
                 self.welcomed = true;
@@ -271,22 +272,45 @@ impl SyncState {
             }
             _ => {}
         }
+        let append = match &event {
+            Event::Topic {
+                msg: ServerMsg::Delta { ops, .. },
+                ..
+            } => match ops.as_slice() {
+                [Op::Append { id, .. }, rest @ ..]
+                    if rest
+                        .iter()
+                        .all(|op| matches!(op, Op::Append { id: next, .. } if next == id)) =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let snapshot = is_snapshot(&event);
         match self.store.apply(event) {
             Ok(Applied::Ignored) => None,
             Ok(Applied::Changed(handle)) => {
-                self.dirty.insert(handle);
+                self.dirty
+                    .entry(handle)
+                    .and_modify(|previous| {
+                        if *previous != append {
+                            *previous = None;
+                        }
+                    })
+                    .or_insert(append);
                 if snapshot {
                     *self.snapshots.entry(handle).or_default() += 1;
                 }
                 None
             }
             Ok(Applied::EpochChanged) => {
-                self.dirty.extend(self.store.handles());
+                self.dirty.extend(self.store.handles().map(|h| (h, None)));
                 None
             }
             Err(desync) => {
-                self.dirty.insert(desync.handle);
+                self.dirty.insert(desync.handle, None);
                 Some(desync)
             }
         }
@@ -326,7 +350,7 @@ impl SyncState {
     /// The topics and status that changed since the last call.
     pub fn take_changes(&mut self) -> Changes {
         Changes {
-            topics: std::mem::take(&mut self.dirty).into_iter().collect(),
+            topics: std::mem::take(&mut self.dirty),
             status: std::mem::take(&mut self.status_changed),
             acks: std::mem::take(&mut self.acks),
             fetches: std::mem::take(&mut self.fetches),
@@ -483,7 +507,7 @@ pub(crate) mod tests {
         assert_eq!(
             state.take_changes(),
             Changes {
-                topics: vec![TopicHandle(1)],
+                topics: BTreeMap::from([(TopicHandle(1), None)]),
                 status: true,
                 acks: Vec::new(),
                 fetches: Vec::new(),
@@ -579,7 +603,7 @@ pub(crate) mod tests {
         assert_eq!(
             state.take_changes(),
             Changes {
-                topics: vec![TopicHandle(1)],
+                topics: BTreeMap::from([(TopicHandle(1), None)]),
                 status: false,
                 acks: Vec::new(),
                 fetches: Vec::new(),

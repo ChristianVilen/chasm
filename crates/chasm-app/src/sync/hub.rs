@@ -93,6 +93,13 @@ impl EventEmitter<AttentionEdges> for SyncHub {}
 /// view from the hub.
 pub struct TopicCell;
 
+/// Only a batch consisting solely of appends to one item names it.
+pub struct TopicChange {
+    pub appended: Option<chasm_model::ItemId>,
+}
+
+impl EventEmitter<TopicChange> for TopicCell {}
+
 /// A hold on a topic's subscription; dropping it lets go.
 pub struct Lease {
     topic: Topic,
@@ -266,9 +273,12 @@ impl SyncHub {
     /// changed. `could_act`: whether actions could be sent before it.
     fn publish_changes(&mut self, could_act: bool, cx: &mut Context<Self>) {
         let changes = self.state.take_changes();
-        for handle in changes.topics {
+        for (handle, appended) in changes.topics {
             if let Some(cell) = self.cells.get(&handle) {
-                cell.update(cx, |_, cx| cx.notify());
+                cell.update(cx, |_, cx| {
+                    cx.emit(TopicChange { appended });
+                    cx.notify();
+                });
             }
         }
         // Taking a topic current, or a new one, can flip it too.

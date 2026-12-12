@@ -65,7 +65,7 @@ use std::time::Instant;
 use chasm_client::{TimelineView, View};
 use chasm_editor::Editor;
 use chasm_markup_view::MarkupStyle;
-use chasm_model::{Item, ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
+use chasm_model::{ItemBody, ItemId, ItemStatus, Request, RequestId, ScopeId, SessionId};
 use chasm_protocol::{ItemRev, LiveSnapshot, Topic};
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
@@ -212,6 +212,12 @@ pub struct ChatView {
     markdown: MarkdownCache,
     /// How much of each streaming reply is let out.
     reveals: reveal::Reveals,
+    #[cfg(test)]
+    reply_projections: usize,
+    #[cfg(test)]
+    full_projections: usize,
+    #[cfg(test)]
+    last_fade: Option<(f32, bool)>,
     /// When this frame is drawn, for the reveals.
     frame_at: Instant,
     #[cfg(test)]
@@ -342,6 +348,62 @@ const FADE: gpui::Pixels = px(20.);
 struct Held {
     lease: Lease,
     _observe: Subscription,
+}
+
+struct Reply<'a> {
+    id: &'a ItemId,
+    text: &'a str,
+    rev: ItemRev,
+    status: ItemStatus,
+}
+
+impl<'a> Reply<'a> {
+    fn new(row: &'a chasm_protocol::TimelineRow, outputs: &'a output::Outputs) -> Option<Self> {
+        let ItemBody::AssistantText { text, .. } = &row.item.body else {
+            return None;
+        };
+        let id = &row.item.id;
+        let (text, preview) = outputs.reply_text(id, text, row.text_total);
+        let mut rev = row.rev;
+        if row.text_total.is_some() && preview.is_none() {
+            // The whole text and its preview share a wire revision.
+            rev.n |= 1 << 63;
+        }
+        Some(Self {
+            id,
+            text,
+            rev,
+            status: row.item.status,
+        })
+    }
+
+    fn versions(&self, markdown: &mut MarkdownCache, shown: &reveal::Shown<'_>) -> Vec<u64> {
+        let Self {
+            id,
+            text,
+            rev,
+            status,
+        } = *self;
+        // A reply being revealed changes without a new revision.
+        let parsed = if shown.text.len() == text.len() && shown.status == status {
+            markdown.get_rev(id, rev, text, status == ItemStatus::Streaming)
+        } else {
+            markdown.get(id, shown.text, shown.status == ItemStatus::Streaming)
+        };
+        let status = shown.status;
+        let streaming = status == ItemStatus::Streaming;
+        let mut vers = parsed.vers.to_vec();
+        if vers.is_empty() {
+            vers.push(0);
+        }
+        // The caret or the note on a reply cut off goes under the last.
+        if let Some(last) = vers.last_mut() {
+            let mut h = DefaultHasher::new();
+            (*last, streaming, status == ItemStatus::Interrupted).hash(&mut h);
+            *last = h.finish();
+        }
+        vers
+    }
 }
 
 impl ChatView {
@@ -524,6 +586,12 @@ impl ChatView {
             markup: Rc::new(style::chat_markup(true, zoom)),
             markup_plain: Rc::new(style::chat_markup(false, zoom)),
             reveals: reveal::Reveals::default(),
+            #[cfg(test)]
+            reply_projections: 0,
+            #[cfg(test)]
+            full_projections: 0,
+            #[cfg(test)]
+            last_fade: None,
             frame_at: Instant::now(),
             #[cfg(test)]
             reveal_clock: None,
@@ -835,9 +903,17 @@ impl ChatView {
     fn hold(hub: &Entity<SyncHub>, topic: Topic, cx: &mut Context<Self>) -> Held {
         let lease = hub.update(cx, |hub, cx| hub.acquire(topic, cx));
         // A prompt the transcript now echoes is reconciled away.
-        let observe = cx.observe(lease.cell(), |this, _, cx| {
-            this.unreconciled = true;
-            this.invalidate(cx)
+        let observe = cx.subscribe(lease.cell(), |this, _, change, cx| {
+            if change
+                .appended
+                .as_ref()
+                .is_some_and(|id| this.reveals.appended(id))
+            {
+                cx.notify();
+            } else {
+                this.unreconciled = true;
+                this.invalidate(cx);
+            }
         });
         Held {
             lease,
@@ -949,31 +1025,7 @@ impl ChatView {
         }
     }
 
-    /// Brings the rows and the list up to date with the topics.
-    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rows = self.project_holding(cx);
-        self.sync_async_questions(&mut rows, cx);
-        self.sync_live_tails(cx);
-
-        // A reader at the main scope's "earlier messages" row keeps the
-        // content below it where it is once the page arrives above it.
-        let top = self.list.logical_scroll_top();
-        // A jump to an earlier prompt places the list itself.
-        let below_older = match self.rows.get(top.item_ix) {
-            _ if self.jumping() => None,
-            Some(Row {
-                key: RowKey::Older(_),
-                ..
-            }) if !self.list.is_following_tail() => self.rows.get(top.item_ix + 1).map(|r| {
-                let shown = self
-                    .list
-                    .bounds_for_item(top.item_ix)
-                    .map_or(px(0.), |b| b.size.height - top.offset_in_item);
-                (r.key.clone(), shown)
-            }),
-            _ => None,
-        };
-        let patch = diff(&self.rows, &rows);
+    fn apply_patch(&mut self, patch: model::Patch, cx: &mut Context<Self>) {
         let old_len = self.rows.len();
         // Selection keys follow row indexes: rows that move or go take
         // their keys' text with them. The status row holds no text.
@@ -1001,6 +1053,100 @@ impl ChatView {
                 .update(cx, |s, _| s.forget_body(range.start * 2..range.end * 2));
             self.list.remeasure_items(range.clone());
         }
+    }
+
+    /// Between topic changes only the visible text and final status can
+    /// change. Splitting overwrites the first row's version and preserves
+    /// all its structural metadata, including the enclosing scope's depth.
+    fn advance_replies(&mut self, candidates: Vec<usize>, cx: &mut Context<Self>) {
+        let mut earliest = None;
+        for start in candidates {
+            let Some(
+                first @ Row {
+                    key: RowKey::Item(scope, id),
+                    ..
+                },
+            ) = self.rows.get(start)
+            else {
+                self.dirty = true;
+                return;
+            };
+            let row = self
+                .view(self.hub.read(cx), scope)
+                .and_then(|view| view.get(id));
+            let Some(reply) = row.and_then(|row| Reply::new(row, &self.outputs)) else {
+                self.dirty = true;
+                return;
+            };
+            let before = self.reveals.shown(id, reply.text, reply.status);
+            let shown = self
+                .reveals
+                .observe(id, reply.text, reply.status, self.frame_at);
+            if before.text.len() == shown.text.len() && before.status == shown.status {
+                continue;
+            }
+            earliest = Some(start);
+            #[cfg(test)]
+            {
+                self.reply_projections += 1;
+            }
+            let parts = model::split([first.clone()], |_, _, _| {
+                reply.versions(&mut self.markdown, &shown)
+            });
+            let mut end = start + 1;
+            while matches!(self.rows.get(end).map(|r| &r.key), Some(RowKey::Part(..))) {
+                end += 1;
+            }
+            self.apply_patch(
+                model::Patch::reply(start, &self.rows[start..end], &parts),
+                cx,
+            );
+            let delta = parts.len() as isize - (end - start) as isize;
+            self.rows.splice(start..end, parts);
+            if delta != 0 {
+                self.reveals.shift_after(start, delta);
+                for ix in self
+                    .minimap
+                    .prompts
+                    .iter_mut()
+                    .rev()
+                    .take_while(|ix| **ix > start)
+                {
+                    *ix = ix.checked_add_signed(delta).unwrap();
+                }
+            }
+        }
+        if let Some(start) = earliest {
+            self.refresh_find_from(start, cx);
+        }
+    }
+
+    /// Brings the rows and the list up to date with the topics.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows = self.project_holding(cx);
+        self.sync_async_questions(&mut rows, cx);
+        self.sync_live_tails(cx);
+
+        // A reader at the main scope's "earlier messages" row keeps the
+        // content below it where it is once the page arrives above it.
+        let top = self.list.logical_scroll_top();
+        // A jump to an earlier prompt places the list itself.
+        let below_older = match self.rows.get(top.item_ix) {
+            _ if self.jumping() => None,
+            Some(Row {
+                key: RowKey::Older(_),
+                ..
+            }) if !self.list.is_following_tail() => self.rows.get(top.item_ix + 1).map(|r| {
+                let shown = self
+                    .list
+                    .bounds_for_item(top.item_ix)
+                    .map_or(px(0.), |b| b.size.height - top.offset_in_item);
+                (r.key.clone(), shown)
+            }),
+            _ => None,
+        };
+        let patch = diff(&self.rows, &rows);
+        self.apply_patch(patch, cx);
         if let Some((key, shown)) = below_older
             && let Some(ix) = rows.iter().position(|r| r.key == key)
             && ix > 0
@@ -1249,65 +1395,35 @@ impl ChatView {
             &self.outputs,
         );
         let now = self.frame_at;
+        #[cfg(test)]
+        {
+            self.full_projections += 1;
+        }
         markdown.begin_projection();
         // Replies read whole that have changed since, as one streaming does
         // when it completes.
         let mut stale = Vec::new();
-        let rows = model::split(rows, |scope, id| {
+        let rows = model::split(rows, |ix, scope, id| {
             let row = match scopes.get(scope).and_then(|s| hub.view(&s.lease)) {
                 Some((View::Timeline(view), _)) => view.get(id),
                 _ => None,
             };
-            let Some((
-                rev,
-                total,
-                Item {
-                    id,
-                    status,
-                    body: ItemBody::AssistantText { text, .. },
-                    ..
-                },
-            )) = row.map(|row| (row.rev, row.text_total, &row.item))
-            else {
+            let Some(row) = row else { return Vec::new() };
+            let Some(reply) = Reply::new(row, outputs) else {
                 return Vec::new();
             };
-            if let Some(total) = total
+            if let Some(total) = row.text_total
                 && outputs.stale_text(id, &output::whole_text(total))
             {
                 stale.push((id.clone(), output::whole_text(total)));
             }
-            // A reply read whole is parsed whole.
-            let (text, rev) = match total.and_then(|t| outputs.get(id, &output::whole_text(t))) {
-                // The parse of the preview, at this revision, is not it.
-                Some(output::Output::Loaded(full)) => (
-                    full,
-                    ItemRev {
-                        n: rev.n | 1 << 63,
-                        ..rev
-                    },
-                ),
-                _ => (text.as_str(), rev),
-            };
-            let shown = reveals.observe(id, text, *status, now);
-            // A reply being revealed changes without a new revision.
-            let parsed = if shown.text.len() == text.len() && shown.status == *status {
-                markdown.get_rev(id, rev, text, *status == ItemStatus::Streaming)
-            } else {
-                markdown.get(id, shown.text, shown.status == ItemStatus::Streaming)
-            };
-            let status = &shown.status;
-            let streaming = *status == ItemStatus::Streaming;
-            let mut vers = parsed.vers.to_vec();
-            if vers.is_empty() {
-                vers.push(0);
+            let shown = reveals.observe(id, reply.text, reply.status, now);
+            reveals.record_row(id, ix);
+            #[cfg(test)]
+            {
+                self.reply_projections += 1;
             }
-            // The caret or the note on a reply cut off goes under the last.
-            if let Some(last) = vers.last_mut() {
-                let mut h = DefaultHasher::new();
-                (*last, streaming, *status == ItemStatus::Interrupted).hash(&mut h);
-                *last = h.finish();
-            }
-            vers
+            reply.versions(markdown, &shown)
         });
         markdown.end_projection();
         reveals.end_projection();
@@ -1516,8 +1632,15 @@ impl Render for ChatView {
         let now = Instant::now();
         #[cfg(test)]
         let now = self.reveal_clock.unwrap_or(now);
-        self.dirty |= self.reveals.tick(now, now - self.frame_at);
+        let candidates = self.reveals.tick(now, now - self.frame_at);
         self.frame_at = now;
+        #[cfg(test)]
+        if self.reveals.force_full && !candidates.is_empty() {
+            self.dirty = true;
+        }
+        if !self.dirty {
+            self.advance_replies(candidates, cx);
+        }
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
@@ -2228,13 +2351,23 @@ pub(crate) mod tests {
         n: u8,
         rows: Vec<chasm_protocol::TimelineRow>,
     ) {
+        serve_scope(cx, n, ScopeId::Main {}, u32::from(n) + 200, rows)
+    }
+
+    pub(super) fn serve_scope(
+        cx: &mut VisualTestContext,
+        n: u8,
+        scope: ScopeId,
+        sub: u32,
+        rows: Vec<chasm_protocol::TimelineRow>,
+    ) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId, TopicSnapshot};
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| {
-            hub.handle(&timeline(session(n), ScopeId::Main {})).unwrap()
+            hub.handle(&timeline(session(n), scope)).unwrap()
         });
-        let sub = SubId(200 + u32::from(n));
+        let sub = SubId(sub);
         let len = rows.len() as u64;
         let events = vec![
             Event::Resubscribed { handle, sub },
@@ -2293,6 +2426,202 @@ pub(crate) mod tests {
         timeline_delta(cx, 1, upsert(reply(1, "Text.", ItemStatus::Complete)));
         find::tests::frames(cx);
         assert_eq!(chats[0].read_with(cx, |chat, _| chat.markdown.parses), 451);
+    }
+
+    #[gpui::test]
+    fn incremental_reveal_matches_full_projection(cx: &mut TestAppContext) {
+        use chasm_protocol::Op;
+        use std::time::Duration;
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let id = ItemId::user("i450");
+        let chunks = [
+            "🦀cafe\u{301}日本語long",
+            "word\n\n- first",
+            "\n- **second**",
+            "\n\n```rs\n",
+            "let a = 1;\n",
+            "```\n\nDone",
+        ];
+        let mut text = String::new();
+        for n in 1..=2 {
+            let chat = &chats[n - 1];
+            chat.update(cx, |c, _| {
+                c.reveals = reveal::Reveals::new(reveal::Mode::Fade);
+                c.reveals.force_full = n == 2;
+                c.reveal_clock = Some(c.frame_at);
+            });
+            let mut rows: Vec<_> = (1..450)
+                .map(|i| reply(i, "earlier", ItemStatus::Complete))
+                .collect();
+            rows.push(reply(450, "", ItemStatus::Streaming));
+            serve_timeline(cx, n as u8, rows);
+            chat.update(cx, |c, _| {
+                c.full_projections = 0;
+                c.reply_projections = 0;
+            });
+        }
+        let mut visible = 0;
+        let mut changes = 0;
+        let mut faded = false;
+        let mut previous = None;
+        let advance = |cx: &mut VisualTestContext, ms| {
+            for chat in &chats[..2] {
+                chat.update(cx, |c, _| {
+                    c.reveal_clock = Some(c.frame_at + Duration::from_millis(ms));
+                });
+            }
+            assert!(cx.update(|window, cx| window.simulate_next_frame(cx)) > 0);
+            cx.run_until_parked();
+        };
+        for frame in 0..24 {
+            if frame < 2 * chunks.len() && frame % 2 == 0 {
+                let seq = (frame / 2 + 1) as u64;
+                let chunk = chunks[frame / 2];
+                for n in 1..=2 {
+                    scope_delta(
+                        cx,
+                        n,
+                        ScopeId::Main {},
+                        200 + u32::from(n),
+                        seq,
+                        Op::Append {
+                            id: id.clone(),
+                            rev: ItemRev {
+                                epoch: 1,
+                                n: seq + 1,
+                            },
+                            base_len: text.len() as u32,
+                            text: chunk.into(),
+                        },
+                    );
+                }
+                text.push_str(chunk);
+                let next = chats[0].read_with(cx, |c, _| {
+                    c.reveals
+                        .shown(&id, &text, ItemStatus::Streaming)
+                        .text
+                        .len()
+                });
+                changes += usize::from(next != visible);
+                visible = next;
+            }
+            advance(cx, 16);
+            chats[0].read_with(cx, |c, cx| {
+                let full = chats[1].read(cx);
+                assert_eq!(c.rows, full.rows);
+                assert!(c.list.is_following_tail());
+                let shown = c.reveals.shown(&id, &text, ItemStatus::Streaming);
+                assert_eq!(
+                    shown.text,
+                    full.reveals.shown(&id, &text, ItemStatus::Streaming).text
+                );
+                let fade = c.reveals.fade(&id, shown.text, c.frame_at);
+                assert_eq!(fade, full.reveals.fade(&id, shown.text, full.frame_at));
+                if let Some((alpha, caret)) = c.last_fade {
+                    assert!(!caret, "caret drawn during fade");
+                    assert_eq!(alpha, fade.as_ref().unwrap()[0]);
+                    faded |=
+                        previous.is_some_and(|(len, was)| len == shown.text.len() && alpha > was);
+                    previous = Some((shown.text.len(), alpha));
+                }
+                changes += usize::from(visible != shown.text.len());
+                visible = shown.text.len();
+                assert_eq!(c.full_projections, 0);
+                assert_eq!(c.reply_projections, changes);
+            });
+        }
+        assert!(faded && changes > 1 && changes < 24);
+        let seq = chunks.len() as u64 + 1;
+        for n in 1..=2 {
+            let mut row = reply(450, &text, ItemStatus::Complete);
+            row.rev.n = seq + 1;
+            scope_delta(
+                cx,
+                n,
+                ScopeId::Main {},
+                200 + u32::from(n),
+                seq,
+                upsert(row),
+            );
+        }
+        for ms in [100, 350] {
+            advance(cx, ms);
+            chats[0].read_with(cx, |c, cx| {
+                assert_eq!(c.rows, chats[1].read(cx).rows);
+                assert_eq!(c.full_projections, 1);
+                assert!(c.rows.len() > 452);
+                let shown = c.reveals.shown(&id, &text, ItemStatus::Complete);
+                assert_eq!(shown.text, text);
+                assert_eq!(shown.status == ItemStatus::Complete, ms == 350);
+            });
+        }
+        chats[0].read_with(cx, |c, cx| {
+            let full = chats[1].read(cx);
+            assert!(c.reply_projections < 500);
+            assert!(full.reply_projections > 10_000);
+            eprintln!(
+                "450 replies, six appends through completion: {} vs {} reply projections",
+                c.reply_projections, full.reply_projections
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn incremental_reveal_falls_back_for_a_mixed_batch(cx: &mut TestAppContext) {
+        use chasm_protocol::{Op, ServerMsg, SubId};
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = &chats[0];
+        chat.update(cx, |c, _| {
+            c.reveals = reveal::Reveals::new(reveal::Mode::Pace);
+            c.reveal_clock = Some(c.frame_at);
+        });
+        serve_timeline(cx, 1, vec![reply(1, "one ", ItemStatus::Streaming)]);
+        let before = chat.read_with(cx, |c, _| c.full_projections);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+        });
+        let delta = |seq, ops| chasm_client::Event::Topic {
+            handle,
+            msg: ServerMsg::Delta {
+                sub: SubId(201),
+                seq,
+                ops,
+            },
+        };
+        let append = |n, base_len, text: &str| Op::Append {
+            id: ItemId::user("i1"),
+            rev: ItemRev { epoch: 1, n },
+            base_len,
+            text: text.into(),
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![delta(1, vec![append(2, 4, "two"), append(3, 7, " ")])],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(chat.read_with(cx, |c, _| c.full_projections), before);
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![
+                    delta(
+                        2,
+                        vec![upsert(find::tests::prompt(2, "later")), Op::Len { len: 2 }],
+                    ),
+                    delta(3, vec![append(4, 8, "three")]),
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        chat.read_with(cx, |c, _| {
+            assert_eq!(c.full_projections, before + 1);
+            assert_eq!(c.minimap.prompts, [1]);
+        });
     }
 
     #[gpui::test]
@@ -2581,14 +2910,25 @@ pub(crate) mod tests {
     }
 
     fn timeline_delta(cx: &mut VisualTestContext, seq: u64, op: chasm_protocol::Op) {
+        scope_delta(cx, 1, ScopeId::Main {}, 201, seq, op)
+    }
+
+    pub(super) fn scope_delta(
+        cx: &mut VisualTestContext,
+        n: u8,
+        scope: ScopeId,
+        sub: u32,
+        seq: u64,
+        op: chasm_protocol::Op,
+    ) {
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         let handle = hub.read_with(cx, |hub, _| {
-            hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
+            hub.handle(&timeline(session(n), scope)).unwrap()
         });
         let delta = chasm_client::Event::Topic {
             handle,
             msg: chasm_protocol::ServerMsg::Delta {
-                sub: chasm_protocol::SubId(201),
+                sub: chasm_protocol::SubId(sub),
                 seq,
                 ops: vec![op],
             },
@@ -3865,7 +4205,7 @@ pub(crate) mod tests {
         let echo = chasm_protocol::TimelineRow {
             pos: chasm_protocol::TimelinePos(0),
             rev: chasm_protocol::ItemRev { epoch: 1, n: 1 },
-            item: Item {
+            item: chasm_model::Item {
                 id: ItemId::for_action(id),
                 scope: ScopeId::Main {},
                 parent: None,

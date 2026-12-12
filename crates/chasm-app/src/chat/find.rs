@@ -164,8 +164,8 @@ impl Hits {
 
     /// Find the occurrence and its current key. An inline card's run
     /// is named by its only call, the same id as its separate item row.
-    fn position(&self, hit: &Hit) -> Option<(usize, &RowKey)> {
-        for (key, row) in &self.rows {
+    fn position(&self, hit: &Hit, start: usize) -> Option<(usize, &RowKey)> {
+        for (key, row) in &self.rows[start..] {
             for p in &row.paras {
                 let key = p.card.as_ref().unwrap_or(key);
                 let same = match (&hit.key, key) {
@@ -288,6 +288,8 @@ pub(super) struct Find {
     /// [`super::attachments::texts_settled`] when it last searched, as an
     /// open pasted text read since may match.
     pub texts_settled: u64,
+    #[cfg(test)]
+    searched: usize,
     /// Directories used to shorten tool commands and paths.
     dirs: Vec<String>,
     /// What had focus when the bar opened.
@@ -312,6 +314,8 @@ impl Find {
             unread: false,
             opening: false,
             texts_settled: 0,
+            #[cfg(test)]
+            searched: 0,
             dirs: Vec::new(),
             restore: None,
             _edits: edits,
@@ -467,7 +471,7 @@ impl ChatView {
         find.hits = Hits::default();
         find.current = None;
         find.opening = false;
-        self.search(cx);
+        self.search(0, cx);
         // A new query starts at the last match at or above the view's
         // bottom, nearest what was being read.
         let bottom = self.last_visible_row();
@@ -492,6 +496,10 @@ impl ChatView {
     /// match where it still is, and loads the next earlier page while
     /// there is one.
     pub(super) fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        self.refresh_find_from(0, cx);
+    }
+
+    pub(super) fn refresh_find_from(&mut self, start: usize, cx: &mut Context<Self>) {
         let Some(find) = &self.find else { return };
         if find.query.is_empty() {
             return;
@@ -501,7 +509,7 @@ impl ChatView {
             hit.card && find.hits.rows[hit.row].0 == hit.key && self.model.is_open(&hit.key)
         });
         let had = !find.hits.is_empty();
-        self.search(cx);
+        let start = self.search(start, cx);
         let Some(find) = &mut self.find else { return };
         if !had && !find.hits.is_empty() {
             // The first matches, found on a page that came in: they are
@@ -516,8 +524,16 @@ impl ChatView {
         // The match being read stays current while it is there; gone, the
         // next one in its row or after, by row identity.
         let opening = std::mem::take(&mut find.opening);
+        if was.as_ref().is_some_and(|hit| hit.row < start) {
+            if opening {
+                self.show_found(None, cx);
+            } else {
+                self.publish_found(false, cx);
+            }
+            return;
+        }
         if let Some(hit) = &was
-            && let Some((index, key)) = find.hits.position(hit)
+            && let Some((index, key)) = find.hits.position(hit, start)
         {
             find.current = Some(index);
             if open_card && *key != hit.key {
@@ -538,25 +554,36 @@ impl ChatView {
         self.publish_found(false, cx);
     }
 
-    /// Finds the query in every row, loading the next earlier page of
-    /// the main scope if there is one.
-    fn search(&mut self, cx: &mut Context<Self>) {
+    /// A reveal leaves all match offsets before its first row intact.
+    /// Search from there, rebuilding the suffix whose row indexes or
+    /// cumulative match counts may have shifted.
+    fn search(&mut self, start: usize, cx: &mut Context<Self>) -> usize {
         let dirs = self.dirs();
-        let Some(find) = &mut self.find else { return };
+        let Some(find) = &mut self.find else { return 0 };
         let query = find.query.clone();
-        let mut old: HashMap<_, _> = std::mem::take(&mut find.hits.rows).into_iter().collect();
+        let mut hits = std::mem::take(&mut find.hits);
+        let start = if find.dirs != dirs || query.is_empty() {
+            0
+        } else {
+            start.min(hits.rows.len())
+        };
+        let mut old: HashMap<_, _> = hits.rows.drain(start..).collect();
         if find.dirs != dirs {
             old.clear();
             find.dirs = dirs;
         }
+        // A reply reveal cannot change tool output availability.
+        // Output fetches invalidate the full projection.
+        let mut unread = start > 0 && find.unread;
         let older = !query.is_empty() && self.has_older(cx);
-        let mut hits = Hits::default();
-        let mut unread = false;
         if !query.is_empty() {
             let rows = std::mem::take(&mut self.rows);
-            hits.rows.reserve(rows.len());
+            hits.rows.reserve(rows.len() - start);
+            let kept = hits
+                .highlights
+                .partition_point(|((body, _), _)| *body < start * 2);
             let mut highlights = Vec::new();
-            for (ix, row) in rows.iter().enumerate() {
+            for (ix, row) in rows.iter().enumerate().skip(start) {
                 let cached = old.remove(&row.key).filter(|hits| {
                     (hits.ver == row.ver || self.same_tool(row, hits, cx))
                         && hits
@@ -581,17 +608,26 @@ impl ChatView {
                 }
                 hits.rows.push((row.key.clone(), found));
             }
-            hits.highlights = highlights.into();
+            if kept != hits.highlights.len() || !highlights.is_empty() {
+                let mut all = hits.highlights[..kept].to_vec();
+                all.extend(highlights);
+                hits.highlights = all.into();
+            }
             self.rows = rows;
             if older {
                 self.load_older(&ScopeId::Main {}, cx);
             }
         }
         if let Some(find) = &mut self.find {
+            #[cfg(test)]
+            {
+                find.searched = hits.rows.len() - start;
+            }
             find.hits = hits;
             find.partial = older;
             find.unread = unread;
         }
+        start
     }
 
     fn same_tool(&self, row: &Row, hits: &RowHits, cx: &App) -> bool {
@@ -1274,6 +1310,111 @@ pub(super) mod tests {
         };
         hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
         frames(cx);
+    }
+
+    #[gpui::test]
+    fn incremental_reveal_in_a_paged_subagent(cx: &mut TestAppContext) {
+        use super::super::reveal::{Mode, Reveals};
+        use super::super::tests::{scope_delta, serve_scope};
+        use chasm_ui::selectable::Pos;
+        use std::time::Duration;
+
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let task = chasm_model::TaskId("child".into());
+        let scope = ScopeId::Agent { task: task.clone() };
+        let mut sub = prompt(3, "");
+        sub.item.body = ItemBody::Subagent {
+            task: Some(task),
+            description: "look around".into(),
+            prompt: "go".into(),
+            result: None,
+            ended_ms: None,
+            agent: Default::default(),
+        };
+        let key = RowKey::Item(ScopeId::Main {}, sub.item.id.clone());
+        serve(
+            cx,
+            vec![prompt(2, "zebra"), sub, prompt(4, "later")],
+            Some(2),
+        );
+        chat.update(cx, |c, cx| {
+            c.reveals = Reveals::new(Mode::Pace);
+            c.reveal_clock = Some(c.frame_at);
+            c.toggle(key, cx);
+        });
+        frames(cx);
+        let mut child = reply(10, "one ", ItemStatus::Streaming);
+        child.item.scope = scope.clone();
+        let id = child.item.id.clone();
+        serve_scope(cx, 1, scope.clone(), 301, vec![child]);
+        scope_delta(
+            cx,
+            1,
+            scope.clone(),
+            301,
+            1,
+            chasm_protocol::Op::Append {
+                id: id.clone(),
+                rev: ItemRev { epoch: 1, n: 2 },
+                base_len: 4,
+                text: "two\n\nzebra".into(),
+            },
+        );
+        find(chat, "zebra", cx);
+        add_page(
+            cx,
+            vec![
+                command(0, "ls", "preview", true),
+                command(1, "pwd", "", false),
+            ],
+        );
+        let prefix = found(chat, cx).0;
+        assert_eq!(prefix.len(), 1);
+        let (before, full) = chat.update(cx, |c, cx| {
+            assert!(
+                c.rows
+                    .iter()
+                    .any(|r| matches!(r.key, RowKey::Run(..)) && r.members.len() == 2)
+            );
+            let later = c.minimap.prompts[1];
+            c.selection.update(cx, |s, cx| {
+                let at = |offset| Pos {
+                    key: (later * 2, 0),
+                    offset,
+                };
+                s.select(at(0), at(5), cx);
+                assert_eq!(s.range(), Some((at(0), at(5))));
+            });
+            (later, c.full_projections)
+        });
+        for ms in [16, 200] {
+            chat.update(cx, |c, cx| {
+                c.reveal_clock = Some(c.frame_at + Duration::from_millis(ms));
+                cx.notify();
+            });
+            frames(cx);
+            chat.read_with(cx, |c, cx| {
+                assert_eq!(c.full_projections, full);
+                let find = c.find.as_ref().unwrap();
+                assert!(find.unread);
+                assert_eq!(find.searched, c.rows.len() - (before - 1));
+                if ms == 16 {
+                    assert_eq!(c.selection.read(cx).range().unwrap().0.key, (before * 2, 0));
+                } else {
+                    assert!(c.selection.read(cx).range().is_none());
+                    assert_eq!(c.minimap.prompts[1], before + 1);
+                    assert_eq!(c.minimap.prompts, c.prompt_rows(cx));
+                    assert_eq!(
+                        c.rows[before].key,
+                        RowKey::Part(scope.clone(), id.clone(), 1)
+                    );
+                    assert_eq!(c.rows[before].depth, 1);
+                }
+            });
+        }
+        assert_eq!(found(chat, cx).0, vec![prefix[0], before]);
     }
 
     #[gpui::test]

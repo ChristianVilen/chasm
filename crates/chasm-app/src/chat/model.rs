@@ -1006,14 +1006,18 @@ fn rev_ver(row: &TimelineRow, open: bool) -> u64 {
 /// without a gap. `split` gives each part's version, which changes
 /// whenever what the part shows may change its height; an item with no
 /// parts keeps its row.
-pub fn split(rows: Vec<Row>, mut split: impl FnMut(&ScopeId, &ItemId) -> Vec<u64>) -> Vec<Row> {
-    let mut out = Vec::with_capacity(rows.len());
+pub fn split(
+    rows: impl IntoIterator<Item = Row>,
+    mut split: impl FnMut(usize, &ScopeId, &ItemId) -> Vec<u64>,
+) -> Vec<Row> {
+    let rows = rows.into_iter();
+    let mut out = Vec::with_capacity(rows.size_hint().0);
     for mut row in rows {
         let RowKey::Item(scope, id) = &row.key else {
             out.push(row);
             continue;
         };
-        let vers = split(scope, id);
+        let vers = split(out.len(), scope, id);
         let Some((first, rest)) = vers.split_first() else {
             out.push(row);
             continue;
@@ -1053,6 +1057,35 @@ pub struct Splice {
     pub count: usize,
 }
 
+impl Patch {
+    fn remeasure(&mut self, ix: usize) {
+        match self.remeasure.last_mut() {
+            Some(r) if r.end == ix => r.end += 1,
+            _ => self.remeasure.push(ix..ix + 1),
+        }
+    }
+
+    /// Parts of one reply have ordinal keys, so only a suffix can
+    /// appear or disappear. Earlier parts can still change their layout.
+    pub fn reply(start: usize, old: &[Row], new: &[Row]) -> Self {
+        let mut patch = Self::default();
+        for (i, (a, b)) in old.iter().zip(new).enumerate() {
+            debug_assert_eq!(a.key, b.key);
+            if a.ver != b.ver {
+                patch.remeasure(start + i);
+            }
+        }
+        if old.len() != new.len() {
+            let shared = old.len().min(new.len());
+            patch.splices.push(Splice {
+                old: start + shared..start + old.len(),
+                count: new.len() - shared,
+            });
+        }
+        patch
+    }
+}
+
 /// Matches rows by key, in order: every row in both lists stays, and only
 /// the gaps between them are spliced.
 pub fn diff(old: &[Row], new: &[Row]) -> Patch {
@@ -1075,10 +1108,7 @@ pub fn diff(old: &[Row], new: &[Row]) -> Patch {
             });
         }
         if old[oi].ver != row.ver {
-            match patch.remeasure.last_mut() {
-                Some(r) if r.end == ni => r.end += 1,
-                _ => patch.remeasure.push(ni..ni + 1),
-            }
+            patch.remeasure(ni);
         }
         o = oi + 1;
         n = ni + 1;
@@ -1477,7 +1507,7 @@ mod tests {
     fn reply_rows(cache: &mut super::super::markdown::MarkdownCache, text: &str) -> Vec<Row> {
         let id = ItemId::user("reply");
         let rows = vec![row(RowKey::Item(ScopeId::Main {}, id.clone()), 0, 0)];
-        split(rows, |_, _| {
+        split(rows, |_, _, _| {
             let parsed = cache.get(&id, text, true);
             parsed.vers.to_vec()
         })
@@ -1498,6 +1528,8 @@ mod tests {
         let old = new;
         let new = reply_rows(&mut cache, &format!("{start} grows\n\nNext"));
         let patch = diff(&old, &new);
+        assert_eq!(Patch::reply(0, &old, &new), patch);
+        assert_eq!(Patch::reply(0, &new, &old), diff(&new, &old));
         assert_eq!(
             patch.splices,
             [Splice {
