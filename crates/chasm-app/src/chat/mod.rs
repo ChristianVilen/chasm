@@ -15,6 +15,7 @@
 mod activation;
 #[cfg(test)]
 mod anchoring;
+mod approval;
 mod async_questions;
 pub mod attachments;
 mod blank;
@@ -116,6 +117,8 @@ pub struct ChatView {
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
+    /// Optional feedback for each open Claude approval, separate from the composer.
+    denial_feedback: HashMap<RequestId, Entity<Editor>>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
     /// Where each inline question stands, as the rows last showed it.
@@ -542,6 +545,7 @@ impl ChatView {
             model_told: None,
             editor,
             picks: HashMap::new(),
+            denial_feedback: HashMap::new(),
             async_answers: HashMap::new(),
             async_states: HashMap::new(),
             async_keyed: None,
@@ -859,7 +863,7 @@ impl ChatView {
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
     /// once something they depend on changed.
-    fn reconcile(&mut self, cx: &mut Context<Self>) {
+    fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.unreconciled) {
             return;
         }
@@ -878,7 +882,7 @@ impl ChatView {
                 .filter(|id| view.is_some_and(|v| v.get(&ItemId::for_action(*id)).is_some()))
                 .collect()
         };
-        self.prune_picks(&live.state.open_requests);
+        self.prune_requests(&live.state.open_requests, window, cx);
         let session = self.session;
         let gate = self.gate();
         self.actions.update(cx, |a, _| {
@@ -1626,7 +1630,7 @@ impl Render for ChatView {
             self.dirty = true;
             self.unreconciled = true;
         }
-        self.reconcile(cx);
+        self.reconcile(window, cx);
         let settled = attachments::texts_settled(cx);
         if self
             .find
@@ -3391,7 +3395,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn ask_id() -> RequestId {
+    pub(super) fn ask_id() -> RequestId {
         RequestId {
             run: chasm_model::RunSeq(1),
             provider: "ask-1".into(),
@@ -3422,7 +3426,7 @@ pub(crate) mod tests {
         (chat, cx)
     }
 
-    fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
+    pub(super) fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
         chasm_model::OpenRequest {
             id: RequestId {
                 provider: provider.into(),
@@ -3654,7 +3658,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn sent(cx: &mut VisualTestContext) -> usize {
+    pub(super) fn sent(cx: &mut VisualTestContext) -> usize {
         cx.update(|_, cx| Actions::global(cx).read(cx).prompts.all(session(1)).count())
     }
 

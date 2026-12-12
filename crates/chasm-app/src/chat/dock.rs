@@ -18,6 +18,7 @@ use gpui::{
     KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
 };
 
+use super::approval::Review;
 use super::model::RowKey;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, attachments};
@@ -462,7 +463,9 @@ impl ChatView {
             .flex_none()
             .w_full()
             .max_w(style::column::MAX_WIDTH);
-        let deny = self.deny_button(&open.id, enabled, cx);
+        let plan = self.is_claude()
+            && matches!(&open.req, Request::Approval { tool, .. } if tool == "ExitPlanMode");
+        let deny = self.deny_button(&open.id, plan, enabled, cx);
         match &open.req {
             Request::Approval {
                 tool,
@@ -470,7 +473,22 @@ impl ChatView {
                 always,
                 ..
             } => {
-                let (verb, body) = approval_text(tool, input, &self.dirs());
+                let harness = self.harness();
+                let mcp = super::rows::mcp_title(tool);
+                let (verb, body) =
+                    if (plan || mcp.is_some()) && (input.is_object() || input.is_null()) {
+                        (
+                            "to run?".to_owned(),
+                            Review::new(input, plan.then_some(&self.markup))
+                                .map(IntoElement::into_any_element),
+                        )
+                    } else {
+                        let (verb, text) = approval_text(tool, input, &self.dirs());
+                        (
+                            verb,
+                            text.map(|(shell, b)| well(&open.id, shell, b).into_any_element()),
+                        )
+                    };
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let (action, grant) = label;
                     let part = || div().min_w_0().max_w(style::r(320.)).truncate();
@@ -502,7 +520,6 @@ impl ChatView {
                     })
                 });
                 let request = open.id.clone();
-                let harness = self.harness();
                 // With nothing to contrast it with, Allow is just Allow; a
                 // Claude Code approval keeps saying once.
                 let lone = always.is_none() && harness != chasm_model::Harness::Claude;
@@ -522,12 +539,14 @@ impl ChatView {
                     format!("allow-{}", open.id.provider),
                     match (busy, lone) {
                         (true, _) => "Sending…",
+                        (false, _) if plan => "Approve plan",
                         (false, true) => "Allow",
                         (false, false) => "Allow once",
                     },
                     Tone::Primary,
                     enabled && !unsupported,
                 )
+                .debug_selector(|| format!("approve-{}", open.id.provider))
                 .when(enabled && !unsupported, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         let action = Action::Approve {
@@ -539,16 +558,19 @@ impl ChatView {
                         });
                     }))
                 });
-                let heading = ui::card_head(Icon::StatusApproval, tone).child(
+                let title = if plan {
+                    ui::card_title().child("Proposed plan")
+                } else {
                     ui::card_title()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .gap(style::space::S6)
                         .child("Allow")
-                        .child(tool_chip(tool.clone()))
-                        .child(SharedString::from(verb)),
-                );
+                        .child(tool_chip(tool, mcp))
+                        .child(SharedString::from(verb))
+                };
+                let heading = ui::card_head(Icon::StatusApproval, tone).child(title);
                 // The heading can wrap too. Scroll it with the input so
                 // even a shallow pane leaves every row of actions in view.
                 let review = chasm_ui::scroll_edges::shaded(
@@ -559,24 +581,39 @@ impl ChatView {
                         .flex()
                         .flex_col()
                         .child(heading)
-                        .children(body.map(|(shell, b)| {
+                        .children(body.map(|body| {
                             div()
+                                .flex_none()
                                 .px(style::space::S14)
                                 .pb(style::space::S12)
-                                .child(well(&open.id, shell, b))
+                                .child(body)
                         })),
                 );
+                let foot = ui::card_foot(true)
+                    .debug_selector(|| format!("approval-buttons-{}", open.id.provider));
+                let foot = if self.is_claude()
+                    && let Some(editor) = self.denial_feedback.get(&open.id)
+                {
+                    if busy {
+                        foot.ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child("Sending feedback…")
+                    } else {
+                        self.feedback_form(foot, &open.id, editor, enabled, cx)
+                    }
+                } else {
+                    foot.child(allow)
+                        .children(always)
+                        .child(div().flex_1())
+                        .children(no_always)
+                        .when(self.is_claude(), |foot| {
+                            foot.child(self.feedback_button(&open.id, enabled, cx))
+                        })
+                        .child(deny)
+                };
                 card.max_h(relative(1.))
                     .child(review)
-                    .child(
-                        ui::card_foot(true)
-                            .debug_selector(|| format!("approval-buttons-{}", open.id.provider))
-                            .child(allow)
-                            .children(always)
-                            .child(div().flex_1())
-                            .children(no_always)
-                            .child(deny),
-                    )
+                    .child(foot)
                     .into_any_element()
             }
             Request::Question { questions } if self.is_form(questions) => self.form_card(
@@ -665,26 +702,24 @@ impl ChatView {
         }
     }
 
-    fn deny_button(&self, request: &RequestId, enabled: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let session = self.session;
+    fn deny_button(
+        &self,
+        request: &RequestId,
+        plan: bool,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let request = request.clone();
         button(
             format!("deny-{}", request.provider),
-            "Deny",
+            if plan { "Keep planning" } else { "Deny" },
             Tone::Secondary,
             enabled,
         )
+        .debug_selector(|| format!("deny-{}", request.provider))
         .when(enabled, |b| {
             b.on_click(cx.listener(move |this, _, _, cx| {
-                this.pick_timer = None;
-                let action = Action::Deny {
-                    session,
-                    request: request.clone(),
-                    message: None,
-                };
-                this.actions.update(cx, |a, cx| {
-                    a.act(Busy::Request(session, request.clone()), action, cx)
-                });
+                this.deny(&request, None, cx);
             }))
         })
     }
@@ -1559,10 +1594,22 @@ impl ChatView {
         )
     }
 
-    /// Forgets the picks of requests no longer open.
-    pub(super) fn prune_picks(&mut self, open: &[OpenRequest]) {
+    /// Forgets drafts and picks of requests no longer open.
+    pub(super) fn prune_requests(
+        &mut self,
+        open: &[OpenRequest],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.picks.retain(|id, _| open.iter().any(|r| r.id == *id));
         self.forms.retain(|id, _| open.iter().any(|r| r.id == *id));
+        self.denial_feedback.retain(|id, editor| {
+            let keep = open.iter().any(|r| r.id == *id);
+            if !keep && editor.focus_handle(cx).is_focused(window) {
+                window.focus(&self.editor.focus_handle(cx), cx);
+            }
+            keep
+        });
     }
 
     /// The form keys answer now, and its questions.
@@ -1964,9 +2011,11 @@ fn strip() -> Div {
 }
 
 /// The tool an approval names, in its title.
-fn tool_chip(tool: String) -> Div {
+fn tool_chip(tool: &str, mcp: Option<String>) -> Stateful<Div> {
     div()
+        .id("approval-tool")
         .flex_none()
+        .max_w_full()
         .px(style::space::S6)
         .py(px(1.))
         .rounded(style::radius::R4)
@@ -1974,7 +2023,11 @@ fn tool_chip(tool: String) -> Div {
         .ty(style::ty::CODE)
         .font_weight(FontWeight::MEDIUM)
         .text_color(style::wait())
-        .child(SharedString::from(tool))
+        .when(mcp.is_some(), |chip| {
+            let exact = SharedString::from(tool.to_owned());
+            chip.tooltip_beside(move |_, cx| crate::tooltip::text(exact.clone(), cx))
+        })
+        .child(SharedString::from(mcp.unwrap_or_else(|| tool.to_owned())))
 }
 
 fn dock_row() -> Div {
