@@ -6,6 +6,21 @@ use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
 use crate::item::TodoStatus;
 
+/// Retained across runs to distinguish a confirmed choice from a refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeAnswer {
+    pub run: RunSeq,
+    pub id: String,
+    pub accepted: bool,
+    pub restoring: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestriction {
+    pub reason: String,
+    pub code: Option<String>,
+}
+
 /// The latest attempt of a retry run. Its evidence keys the notice once
 /// the wait ends, even when the reducer resumes from a checkpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,6 +112,14 @@ pub struct LiveState {
     /// answered, for a harness that answers them.
     #[serde(default, skip_serializing_if = "is_none_yet")]
     pub choices_answered: u32,
+    /// The last permission switch the provider answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_answer: Option<ModeAnswer>,
+    /// Why Claude cannot currently enter Auto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_unavailable: Option<AutoRestriction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_unsupported: Vec<String>,
     /// The permission mode the latest run last reported, in the agent's
     /// own words ([`AgentMode::parse`](crate::AgentMode::parse)).
     #[serde(default, skip_serializing_if = "Option::is_none")]

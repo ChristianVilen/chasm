@@ -505,8 +505,41 @@ impl State {
                 let turn = self.current_turn();
                 self.notice(ev, Notice::Error { message }, turn, &mut out);
             }
-            CanonicalEvent::Mode { mode } => self.live.mode = Some(mode),
-            CanonicalEvent::Speed { report } => self.live.speed = Some(report),
+            CanonicalEvent::Speed { report } => {
+                if report.tier == crate::STANDARD
+                    && self
+                        .live
+                        .auto_unavailable
+                        .as_ref()
+                        .and_then(|r| r.code.as_deref())
+                        == Some("auto_mode_fast_mode")
+                {
+                    self.live.auto_unavailable = None;
+                }
+                self.live.speed = Some(report);
+            }
+            CanonicalEvent::ModeAnswered {
+                id,
+                accepted,
+                restoring,
+            } => {
+                self.live.mode_answer = Some(crate::ModeAnswer {
+                    run: ev.pos.run,
+                    id,
+                    accepted,
+                    restoring,
+                });
+            }
+            CanonicalEvent::AutoUnavailable { reason, code } => {
+                self.live.auto_unavailable = Some(crate::AutoRestriction { reason, code });
+            }
+            CanonicalEvent::AutoUnsupported { models } => self.live.auto_unsupported = models,
+            CanonicalEvent::Mode { mode } => {
+                if mode == "auto" {
+                    self.live.auto_unavailable = None;
+                }
+                self.live.mode = Some(mode);
+            }
             CanonicalEvent::Effort { effort } => self.live.effort = effort,
             CanonicalEvent::ModelSwitched { model } => {
                 // A switch before the session's first turn, or to the
@@ -826,6 +859,8 @@ impl State {
         self.live.tasks.clear();
         // A new process starts in the agent's own mode and effort.
         self.live.mode = None;
+        self.live.auto_unsupported.clear();
+        self.live.auto_unavailable = None;
         self.live.effort = None;
         self.live.speed = None;
         self.live.choices_answered = 0;
@@ -979,6 +1014,16 @@ impl State {
         {
             // Another model's window and breakdown don't apply; the
             // context it holds still does.
+            if self.live.model.is_some()
+                && self
+                    .live
+                    .auto_unavailable
+                    .as_ref()
+                    .and_then(|r| r.code.as_deref())
+                    == Some("auto_mode_model")
+            {
+                self.live.auto_unavailable = None;
+            }
             self.live.model = Some(model);
             if let Some(context) = &mut self.live.context {
                 context.window = None;

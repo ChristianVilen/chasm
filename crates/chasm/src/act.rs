@@ -362,7 +362,7 @@ enum Command {
     /// bypassPermissions runs every tool without asking
     SetMode {
         session: SessionId,
-        #[arg(value_parser = ["default", "acceptEdits", "plan", "bypassPermissions"])]
+        #[arg(value_parser = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"])]
         mode: String,
     },
     /// The reasoning effort the session's agent uses from its next turn

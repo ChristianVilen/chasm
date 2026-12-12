@@ -153,8 +153,23 @@ pub enum CanonicalEvent {
     ModelSwitched {
         model: String,
     },
+    /// A permission switch answered by the agent, identified by its write.
+    ModeAnswered {
+        id: String,
+        accepted: bool,
+        restoring: bool,
+    },
+    /// The provider's effective settings or a refusal rule out Auto.
+    AutoUnavailable {
+        reason: String,
+        code: Option<String>,
+    },
+    /// Models that explicitly exclude Claude Auto.
+    AutoUnsupported {
+        models: Vec<String>,
+    },
     /// The agent's permission mode, as it reports it at a turn's start or
-    /// on a switch: Claude Code's `default`, `acceptEdits` or `plan`.
+    /// on a switch: for example Claude Code's `auto`.
     Mode {
         mode: String,
     },

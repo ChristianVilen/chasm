@@ -679,6 +679,8 @@ pub struct HarnessRow {
 /// known before it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartDefaults {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_disabled: bool,
     /// The catalog entry for the chosen or default model, so a new chat
     /// can draw its name and effort scale before its Live snapshot arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1492,7 +1492,7 @@ pub(crate) fn start_choices(
 }
 
 fn takes_default(ask_approvals: bool, default: AgentMode) -> bool {
-    !(ask_approvals && default == AgentMode::Bypass)
+    !(ask_approvals && matches!(default, AgentMode::Auto | AgentMode::Bypass))
 }
 
 /// Whether a fresh session of `harness` asks for approvals, as
@@ -2875,6 +2875,14 @@ mod tests {
         let s = |m: &str| Some(m.to_owned());
         use AgentMode::{Bypass, Default, Plan};
         assert_eq!(start(Harness::Claude, false, None), (None, false));
+        assert_eq!(
+            start(Harness::Claude, false, Some(AgentMode::Auto)),
+            (s("auto"), false)
+        );
+        assert_eq!(
+            start(Harness::Claude, true, Some(AgentMode::Auto)),
+            (None, true)
+        );
         assert_eq!(
             start(Harness::Claude, false, Some(Bypass)),
             (s("bypassPermissions"), false)

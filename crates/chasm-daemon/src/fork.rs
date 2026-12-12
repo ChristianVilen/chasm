@@ -297,10 +297,9 @@ fn read_tip(mut reader: impl std::io::BufRead) -> std::io::Result<Option<Past>> 
             continue;
         }
         if let Some(mode) = entry["permissionMode"].as_str() {
-            // One chasm can't choose leaves the harness's default, and so
-            // does bypassing permissions: a copy of a conversation only
-            // bypasses them chosen anew.
-            now.mode = AgentMode::parse(mode).filter(|m| *m != AgentMode::Bypass);
+            // A transcript cannot grant Auto or Bypass to a new session.
+            now.mode = AgentMode::parse(mode)
+                .filter(|m| !matches!(m, AgentMode::Auto | AgentMode::Bypass));
         }
         if entry["type"] != "assistant" {
             continue;
@@ -395,7 +394,7 @@ pub(crate) fn copy_choices(
            model = src.model, model_action = iif(src.model IS NULL, NULL, ?3), \
            mode = src.mode, mode_action = iif(src.mode IS NULL, NULL, ?3), \
            effort = src.effort, effort_action = iif(src.effort IS NULL, NULL, ?3) \
-         FROM (SELECT model, mode, effort FROM sessions WHERE session_id = ?2) AS src \
+         FROM (SELECT model, nullif(mode, 'auto') AS mode, effort FROM sessions WHERE session_id = ?2) AS src \
          WHERE session_id = ?1",
         params![session.to_string(), source.to_string(), action.to_string()],
     )
@@ -503,6 +502,8 @@ mod tests {
             }
         );
         assert_eq!(read_tip(lines[0].as_bytes()).unwrap(), None);
+        let auto = lines.join("\n").replace("\"plan\"", "\"auto\"");
+        assert_eq!(read_tip(auto.as_bytes()).unwrap().unwrap().mode, None);
         // A model reached through a gateway stays the agent's.
         let gateway = r#"{"type":"assistant","uuid":"g","message":{"model":"anthropic.claude-opus-5-5","content":[]}}"#;
         assert_eq!(read_tip(gateway.as_bytes()).unwrap().unwrap().model, None);

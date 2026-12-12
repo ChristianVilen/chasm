@@ -4,9 +4,7 @@
 //! agent reported, with a menu to choose what its next turns use. A mode
 //! the agent hasn't taken yet shows in its pill as "Now → Next", and the
 //! menu ticks it and says when it takes over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
-//! agents from their next turn. ⇧⇥ steps through
-//! the modes, as it does in Claude Code, short of bypassing permissions,
-//! which only its menu item chooses.
+//! agents from their next turn. Only Claude cycles through Bypass.
 //!
 //! For a harness that takes the approvals mode at launch (agy, Codex),
 //! bypassing permissions is skipping approvals, and any other mode asks
@@ -121,11 +119,25 @@ impl<T: PartialEq + Clone> SettingView<T> {
     }
 }
 
+fn mode_cycle(harness: chasm_model::Harness, auto_disabled: bool) -> Vec<AgentMode> {
+    harness
+        .modes()
+        .iter()
+        .copied()
+        .filter(|m| match m {
+            AgentMode::Auto => !auto_disabled,
+            AgentMode::Bypass => harness == chasm_model::Harness::Claude,
+            _ => true,
+        })
+        .collect()
+}
+
 fn mode_label(mode: AgentMode) -> &'static str {
     match mode {
         AgentMode::Default => "Default mode",
         AgentMode::AcceptEdits => "Accept edits",
         AgentMode::Plan => "Plan mode",
+        AgentMode::Auto => "Auto mode",
         AgentMode::Bypass => "Bypass permissions",
     }
 }
@@ -135,6 +147,7 @@ fn mode_subtitle(mode: AgentMode) -> &'static str {
         AgentMode::Default => "Works as its approvals say",
         AgentMode::AcceptEdits => "Makes edits without asking",
         AgentMode::Plan => "Plans without changing anything, then asks to go on",
+        AgentMode::Auto => "Claude reviews tool calls and may ask you",
         AgentMode::Bypass => "Runs every tool without asking",
     }
 }
@@ -206,6 +219,7 @@ fn mode_phrase(mode: AgentMode) -> &'static str {
         AgentMode::Default => "default mode",
         AgentMode::AcceptEdits => "accept edits",
         AgentMode::Plan => "plan mode",
+        AgentMode::Auto => "auto mode",
         AgentMode::Bypass => "bypass",
     }
 }
@@ -628,14 +642,17 @@ impl ChatView {
             self.configured_mode(cx),
             self.baseline_mode(),
         );
-        let make_default = offered.filter(|m| modes.contains(m)).map(|m| {
-            let label = format!(
-                "Use {} for new {} sessions",
-                mode_phrase(m),
-                harness.display_name()
-            );
-            item(label, None, false, ModeAction::MakeDefault(m))
-        });
+        let unavailable = self.auto_unavailable(cx);
+        let make_default = offered
+            .filter(|m| modes.contains(m) && !(*m == AgentMode::Auto && unavailable.is_some()))
+            .map(|m| {
+                let label = format!(
+                    "Use {} for new {} sessions",
+                    mode_phrase(m),
+                    harness.display_name()
+                );
+                item(label, None, false, ModeAction::MakeDefault(m))
+            });
         let items = modes
             .iter()
             .map(|m| {
@@ -645,6 +662,12 @@ impl ChatView {
                     Some(*m) == shown.checked,
                     ModeAction::Choose(*m),
                 );
+                if *m == AgentMode::Auto
+                    && let Some(reason) = unavailable
+                {
+                    item.enabled = false;
+                    item.subtitle = Some(reason.to_owned().into());
+                }
                 item.detail = mode_detail(*m, shown.pending, in_force, default).map(Into::into);
                 item
             })
@@ -1138,12 +1161,28 @@ impl ChatView {
             .into_any_element()
     }
 
+    fn auto_unavailable<'a>(&self, cx: &'a gpui::App) -> Option<&'a str> {
+        if self.facts.as_ref()?.defaults.auto_disabled {
+            return Some("Disabled by Claude settings");
+        }
+        let state = &self.live_ref(cx)?.state;
+        let model = self.facts.as_ref()?.model.as_ref().or(state.model.as_ref());
+        if state
+            .auto_unsupported
+            .iter()
+            .any(|m| m == model.map_or("default", String::as_str))
+        {
+            return Some("Unavailable for this model");
+        }
+        state.auto_unavailable.as_ref().map(|r| r.reason.as_str())
+    }
+
     /// Whether ⇧⇥ steps through the harness's modes: it has two to step
     /// between.
     fn steps_modes(&self) -> bool {
         self.facts
             .as_ref()
-            .is_some_and(|f| f.harness.modes().iter().filter(|m| m.cycles()).count() >= 2)
+            .is_some_and(|f| mode_cycle(f.harness, false).len() >= 2)
     }
 
     /// Steps to the harness's next mode after the one the next turn uses,
@@ -1152,8 +1191,8 @@ impl ChatView {
         let Some(facts) = &self.facts else {
             return false;
         };
-        let modes = facts.harness.modes();
-        if modes.iter().filter(|m| m.cycles()).count() < 2 {
+        let cycle = mode_cycle(facts.harness, self.auto_unavailable(cx).is_some());
+        if cycle.len() < 2 {
             return false;
         }
         if self.mode != super::Mode::Active
@@ -1165,10 +1204,6 @@ impl ChatView {
         let view = self.mode_view(cx);
         let current = view.next.or(view.now);
         let current = current.as_deref().and_then(AgentMode::parse);
-        let cycle: Vec<AgentMode> = modes.iter().copied().filter(|m| m.cycles()).collect();
-        if cycle.len() < 2 {
-            return false;
-        }
         // From a mode Chasm doesn't offer, or one out of the cycle, the
         // first is next.
         let at = current
@@ -1516,7 +1551,7 @@ mod tests {
     fn modes_chasm_doesnt_offer_show_by_the_agents_name() {
         assert_eq!(reported_label("plan"), "Plan mode");
         assert_eq!(reported_label("bypassPermissions"), "Bypass permissions");
-        assert_eq!(reported_label("auto"), "Auto");
+        assert_eq!(reported_label("auto"), "Auto mode");
         assert_eq!(reported_label("accept-edits"), "Accept edits");
     }
 
@@ -1659,16 +1694,21 @@ mod tests {
     }
 
     #[test]
-    fn bypassing_permissions_is_never_stepped_into() {
-        for harness in chasm_model::Harness::ALL {
-            let modes = harness.modes();
-            if modes.is_empty() {
-                continue;
-            }
-            assert_eq!(modes.last(), Some(&AgentMode::Bypass), "{harness}");
-            assert!(!AgentMode::Bypass.cycles());
-            assert!(modes[..modes.len() - 1].iter().all(|m| m.cycles()));
-        }
+    fn only_claude_cycles_through_auto_and_bypass() {
+        use AgentMode::*;
+        assert_eq!(
+            mode_cycle(Harness::Claude, false),
+            [Default, AcceptEdits, Plan, Auto, Bypass]
+        );
+        assert_eq!(
+            mode_cycle(Harness::Claude, true),
+            [Default, AcceptEdits, Plan, Bypass]
+        );
+        assert_eq!(
+            mode_cycle(Harness::Agy, false),
+            [Default, AcceptEdits, Plan]
+        );
+        assert_eq!(mode_cycle(Harness::Codex, false), [Default]);
         assert_eq!(mode_label(AgentMode::Bypass), "Bypass permissions");
         assert_eq!(
             mode_subtitle(AgentMode::Bypass),

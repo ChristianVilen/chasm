@@ -1,0 +1,6 @@
+{
+  "AutoUnavailable": {
+    "reason": "Disabled by Claude settings",
+    "code": "auto_mode_settings"
+  }
+}

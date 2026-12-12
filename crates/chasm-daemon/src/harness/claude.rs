@@ -557,6 +557,15 @@ fn get_settings(intent_id: &str) -> Vec<u8> {
     )
 }
 
+/// A refused restoration requests Default, unlike a live switch.
+pub(crate) fn restore_auto(intent: &str) -> Vec<u8> {
+    line(json!({
+        "type":"control_request",
+        "request_id":format!("chasm-restore-{}", request_id(intent)),
+        "request":{"subtype":"set_permission_mode","mode":"auto"}
+    }))
+}
+
 /// The ID of the control request chasm writes for intent `intent_id`.
 pub(crate) fn request_id(intent_id: &str) -> String {
     format!("chasm-{:032x}", outbox::req_id(intent_id))

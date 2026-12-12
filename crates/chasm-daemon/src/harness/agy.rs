@@ -247,7 +247,7 @@ impl HarnessDriver for Agy {
             Choice::Mode(AgentMode::Default | AgentMode::Bypass) => ("mode", "default"),
             Choice::Mode(AgentMode::AcceptEdits) => ("mode", "accept-edits"),
             Choice::Mode(AgentMode::Plan) => ("mode", "plan"),
-            Choice::Speed(_) => return None,
+            Choice::Speed(_) | Choice::Mode(AgentMode::Auto) => return None,
             Choice::Effort(effort) => ("thought_level", effort),
             Choice::Model(model) => ("model", model),
         };

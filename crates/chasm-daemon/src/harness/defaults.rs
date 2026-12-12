@@ -206,9 +206,16 @@ fn claude(src: &Sources<'_>, chosen: Option<&str>) -> StartDefaults {
             })
         }
     };
+    let auto_disabled = layers
+        .iter()
+        .any(|s| s["permissions"]["disableAutoMode"] == "disable");
     StartDefaults {
+        auto_disabled,
         model: model.as_deref().and_then(set),
-        mode: mode.as_deref().and_then(set),
+        mode: mode
+            .as_deref()
+            .filter(|m| !auto_disabled || *m != "auto")
+            .and_then(set),
         listed_model: None,
         effort: effort.as_deref().and_then(set),
     }
@@ -229,6 +236,7 @@ fn codex(src: &Sources<'_>) -> StartDefaults {
             .and_then(set)
     };
     StartDefaults {
+        auto_disabled: false,
         model: key("model"),
         listed_model: None,
         mode: None,
@@ -260,6 +268,7 @@ fn pi(src: &Sources<'_>) -> StartDefaults {
         }
     });
     StartDefaults {
+        auto_disabled: false,
         model: model.as_deref().and_then(set),
         mode: None,
         listed_model: None,
@@ -292,6 +301,7 @@ fn agy(src: &Sources<'_>) -> StartDefaults {
         None => (None, None),
     };
     StartDefaults {
+        auto_disabled: false,
         model: model.and_then(set),
         listed_model: None,
         mode: None,
@@ -355,6 +365,19 @@ mod tests {
     }
 
     #[test]
+    fn disabled_auto_cannot_be_the_start_mode() {
+        let f = Fixture::new();
+        f.write(
+            true,
+            ".claude/settings.json",
+            r#"{"permissions":{"defaultMode":"auto","disableAutoMode":"disable"}}"#,
+        );
+        let defaults = f.resolve(Harness::Claude, None);
+        assert!(defaults.auto_disabled);
+        assert_eq!(defaults.mode, None);
+    }
+
+    #[test]
     fn claude_reads_its_settings_project_over_user_and_env_over_both() {
         let f = Fixture::new();
         assert_eq!(f.resolve(Harness::Claude, None), StartDefaults::default());
@@ -385,13 +408,25 @@ mod tests {
         assert_eq!(d.mode, set("plan"));
         assert_eq!(d.effort, set("high"));
 
-        // A repository can't make it bypass permissions; the user can.
+        // Only the user's settings may enable Auto or bypass permissions.
+        f.write(
+            false,
+            ".claude/settings.local.json",
+            r#"{"permissions": {"defaultMode": "auto"}}"#,
+        );
+        assert_eq!(f.resolve(Harness::Claude, None).mode, set("acceptEdits"));
         f.write(
             false,
             ".claude/settings.local.json",
             r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#,
         );
         assert_eq!(f.resolve(Harness::Claude, None).mode, set("acceptEdits"));
+        f.write(
+            true,
+            ".claude/settings.json",
+            r#"{"permissions": {"defaultMode": "auto"}}"#,
+        );
+        assert_eq!(f.resolve(Harness::Claude, None).mode, set("auto"));
         f.write(
             true,
             ".claude/settings.json",

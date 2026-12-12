@@ -730,6 +730,61 @@ fn fast_requires_model_support_and_reports_opt_in_and_cooldown() {
 }
 
 #[test]
+fn an_older_mode_reply_cannot_replace_the_latest_confirmation() {
+    let mut mapper = Mapper::new(RunSeq(1));
+    for (id, mode) in [("chasm-a", "auto"), ("chasm-b", "plan")] {
+        mapper.written(json!({"type":"control_request","request_id":id,"request":{"subtype":"set_permission_mode","mode":mode}}).to_string().as_bytes());
+    }
+    let mut events = Vec::new();
+    for (id, mode) in [("chasm-b", "plan"), ("chasm-a", "auto")] {
+        mapper.control_response(
+            &json!({"subtype":"success","request_id":id,"response":{"mode":mode}}),
+            &mut events,
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, CanonicalEvent::ModeAnswered { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(mapper.mode.as_deref(), Some("plan"));
+}
+
+#[test]
+fn explicit_negative_auto_capability_is_reported() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success",
+        "response":{"models":[{"value":"opus","resolvedModel":"claude-opus-5-5","supportsAutoMode":false},{"value":"haiku"}]}}}),
+    ]);
+    assert!(events.contains(&CanonicalEvent::AutoUnsupported {
+        models: vec!["opus".into(), "claude-opus-5-5".into()]
+    }));
+}
+
+#[test]
+fn claude_reports_auto_before_and_during_a_turn() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"subtype":"success",
+            "request_id":"chasm-init","response":{"current_permission_mode":"default"}}}),
+        json!({"type":"control_response","response":{"subtype":"success",
+            "request_id":"chasm-01","response":{"mode":"auto"}}}),
+        json!({"type":"system","subtype":"status","status":null,"permissionMode":"auto"}),
+        json!({"type":"system","subtype":"init","session_id":SESSION,"permissionMode":"plan"}),
+        json!({"type":"system","subtype":"status","status":null,"permissionMode":"auto"}),
+    ]);
+    let modes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::Mode { mode } => Some(mode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modes, ["default", "auto", "plan", "auto"]);
+}
+
+#[test]
 fn the_mode_and_an_effort_given_are_reported_as_claude_takes_them() {
     let mut mapper = Mapper::new(RunSeq(1));
     let mut out = Vec::new();

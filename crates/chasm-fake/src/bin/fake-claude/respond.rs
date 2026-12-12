@@ -839,6 +839,15 @@ impl<W: Write> Agent<'_, W> {
         } else if let Some(mode) = request["mode"].as_str()
             && request["subtype"] == "set_permission_mode"
         {
+            if mode == "auto"
+                && settings().is_some_and(|s| s["permissions"]["disableAutoMode"] == "disable")
+            {
+                self.emit(json!({"type": "control_response", "response": {
+                    "subtype": "error", "request_id": id, "error_code": "auto_mode_settings",
+                    "error": "Cannot set permission mode to auto: auto mode disabled by settings"
+                }}));
+                return;
+            }
             self.mode = mode.to_owned();
             json!({"mode": mode})
         } else if request["subtype"] == "get_settings" {

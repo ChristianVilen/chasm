@@ -323,6 +323,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     }
     probe_context(shared, session)?;
     list_commands(shared, session)?;
+    restore_default(shared, session)?;
     give_choices(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
@@ -414,6 +415,8 @@ fn dispatch(shared: &Shared, session: &str, run: &str, turn: &Turn) -> Result<Co
 /// How the next prompt goes into a run, decided from its live state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Turn {
+    /// The Claude mode write confirmed before preparing this prompt.
+    mode_request: Option<String>,
     /// A turn runs: only a steer prompt goes, into it.
     steer_only: bool,
     /// The turn a prompt written while none runs waits behind.
@@ -455,7 +458,17 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
             (false, Some(turn_key(live.last_turn)))
         }
     };
+    let mode_request = claude_mode_request(&shared.db(), session, run)?;
+    if let Some(id) = &mode_request
+        && !live
+            .mode_answer
+            .as_ref()
+            .is_some_and(|answer| &answer.id == id && answer.accepted)
+    {
+        return Ok(None);
+    }
     Ok(Some(Turn {
+        mode_request,
         steer_only,
         wait_turn,
         ready: live.ready_session(current).map(str::to_owned),
@@ -742,6 +755,50 @@ fn given(shared: &Shared, session: &str) {
     }
 }
 
+/// A queued prompt waits for Claude to confirm this exact choice, including
+/// when it replaces a refused switch away from Bypass.
+fn claude_mode_request(
+    db: &Connection,
+    session: &str,
+    run: &str,
+) -> Result<Option<String>, String> {
+    let action: Option<String> = db.query_row(
+        "SELECT mode_action FROM sessions WHERE session_id = ?1 AND harness = 'claude' AND mode_action IS NOT NULL",
+        [session], |r| r.get(0)
+    ).optional().map_err(|e|e.to_string())?;
+    let Some(action) = action else {
+        return Ok(None);
+    };
+    let intent = IntentId::setting("mode", session, run, &action);
+    Ok(Some(crate::harness::claude::request_id(&intent)))
+}
+
+/// A refused restoration spends the Auto choice. Give Default its own
+/// intent so a refusal of that switch also holds the queue.
+fn restore_default(shared: &Shared, session: &str) -> Result<(), String> {
+    let live = shared.engine().live(session)?;
+    let Some(answer) = live
+        .mode_answer
+        .as_ref()
+        .filter(|a| a.restoring && !a.accepted)
+    else {
+        return Ok(());
+    };
+    let run = answer.run;
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if claude_mode_request(&tx, session, &run.to_string())?.as_ref() == Some(&answer.id) {
+        tx.execute(
+            "UPDATE sessions SET mode = 'default', mode_action = ?1 WHERE session_id = ?2 AND mode = 'auto'",
+            params![ulid::Ulid::generate().to_string(), session],
+        ).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// A session's choice for its turns, by its column of `sessions`, which
 /// also names its intents: in the order a run takes them.
 const CHOICES: [&str; 4] = ["model", "effort", "mode", "speed"];
@@ -917,7 +974,21 @@ fn enqueue_choices(
                 None => continue,
             },
         };
-        let Some(mut payload) = driver.choose(&intent, choice, ready) else {
+        // A mode reported by the provider alone grants no permission to
+        // restore Auto. Only an answer to this session's same choice counts.
+        let mut payload = if setting == "mode"
+            && value == "auto"
+            && let Some(answer) = &live.mode_answer
+            && claude_mode_request(tx, session, &answer.run.to_string())?.as_ref()
+                == Some(&answer.id)
+        {
+            if !answer.accepted {
+                continue;
+            }
+            crate::harness::claude::restore_auto(&intent)
+        } else if let Some(payload) = driver.choose(&intent, choice, ready) {
+            payload
+        } else {
             continue;
         };
         if setting == "speed" && value != chasm_model::STANDARD {
@@ -1535,6 +1606,9 @@ fn commit(
     // the turn it runs.
     if !turn.steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
         return Ok(Committed::No);
+    }
+    if claude_mode_request(&tx, session, run)? != turn.mode_request {
+        return Ok(Committed::Again);
     }
     // A choice made during checkpointing must pass the same checks
     // as one made before the prompt was queued.

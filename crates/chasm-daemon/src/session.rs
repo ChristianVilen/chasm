@@ -828,6 +828,7 @@ type Sched = (
     u32,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 /// Decodes the writes `writes` to the current run's agent.
@@ -1128,6 +1129,7 @@ impl Actor {
             live.handshake.clone(),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             live.choices_answered,
+            live.mode_answer.as_ref().map(|a| a.id.clone()),
             self.projector().pending_control().map(|(key, _)| key),
             live.speed.as_ref().map(|r| r.tier.clone()),
         );

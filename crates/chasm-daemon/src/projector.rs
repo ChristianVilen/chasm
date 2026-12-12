@@ -459,6 +459,9 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         | Commands { .. }
         | Models { .. }
         | ModelSwitched { .. }
+        | ModeAnswered { .. }
+        | AutoUnavailable { .. }
+        | AutoUnsupported { .. }
         | Mode { .. }
         | Effort { .. }
         | Speed { .. }
