@@ -300,11 +300,11 @@ fn shown_projects(db: &rusqlite::Connection, active: &str) -> rusqlite::Result<V
 }
 
 fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCandidate>, String> {
-    let project = crate::worktree::project_of(shared, id)?.ok_or("the project is gone")?;
+    let catalog = crate::worktree::catalog_of(shared, id, None)?.ok_or("the project is gone")?;
+    let project = catalog.project;
     let tools = crate::worktree::tools(shared)?;
     let config = shared.settings.config();
     let now = now_ms();
-    let worktrees = chasm_catalog::list_worktrees(&tools, &project).map_err(|e| e.to_string())?;
     let refs = chasm_catalog::github::Refs::read(
         &tools,
         shared.settings.hosts(),
@@ -314,7 +314,7 @@ fn project_candidates(shared: &Shared, id: &ProjectId) -> Result<Vec<CleanupCand
     .ok();
     let branches = chasm_worktree::inspect::branches(&tools, &project.root)?;
     let mut rows = Vec::new();
-    for w in worktrees {
+    for w in catalog.worktrees {
         if w.path == project.root || w.bare || w.prunable.is_some() {
             continue;
         }

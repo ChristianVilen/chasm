@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use chasm_client::ctl::{Request as Ctl, Response};
+use chasm_protocol::{FetchBody, FetchReq, Topic};
+use support::app::App;
 use support::live::{Live, link_script};
 use support::wait_until;
 
@@ -137,6 +139,31 @@ fn git(dir: &Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "git {args:?}");
+}
+
+#[test]
+fn cleanup_candidates_list_worktrees_once_per_project() {
+    let fx = Fixture::new();
+    let mut app = App::new(&fx.live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("initial index", |app| {
+        app.store.get(index).is_some_and(|t| t.is_current())
+    });
+    let before = fs::read_to_string(&fx.log).unwrap();
+    match app.fetch(FetchReq::CleanupCandidates { project: None }) {
+        Ok(FetchBody::CleanupCandidates { rows, failed }) => {
+            assert!(failed.is_empty(), "{failed:?}");
+            assert_eq!(rows.len(), 1);
+            assert_eq!(Path::new(&rows[0].worktree.path), fx.linked);
+        }
+        other => panic!("{other:?}"),
+    }
+    let log = fs::read_to_string(&fx.log).unwrap();
+    let scan = log.strip_prefix(&before).unwrap();
+    for root in &fx.roots {
+        let listing = format!("-C {} worktree list", root.display());
+        assert_eq!(scan.matches(&listing).count(), 1, "{listing} in {scan}");
+    }
 }
 
 #[test]
