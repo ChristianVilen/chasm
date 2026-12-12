@@ -63,6 +63,68 @@ pub(super) enum HeadingSummary {
     Text(String, Rgba),
 }
 
+pub(super) fn folded_summary(
+    attention: &focus::Summary,
+    agents: &[&AgentRow],
+    terminals: usize,
+    empty: bool,
+    fits: impl Fn(&str) -> bool,
+) -> HeadingSummary {
+    if attention.needs_you > 0 {
+        return HeadingSummary::NeedsYou(attention.needs_you);
+    }
+    if attention.unread > 0 {
+        return HeadingSummary::Text(format!("{} finished", attention.unread), style::text());
+    }
+    if agents.is_empty() {
+        let text = match terminals {
+            0 if empty => "no sessions".to_owned(),
+            0 => "no agents".to_owned(),
+            1 => "1 terminal".to_owned(),
+            n => format!("{n} terminals"),
+        };
+        return HeadingSummary::Text(text, style::faint());
+    }
+
+    // Keep the order stable as agents move between worktrees.
+    let mut working = 0;
+    let mut counts = std::collections::BTreeMap::new();
+    for agent in agents {
+        let label = match agent.status {
+            SessionStatus::Working {} => {
+                working += 1;
+                continue;
+            }
+            SessionStatus::Idle {} => agent
+                .stop
+                .as_ref()
+                .map_or("idle", |stop| menu::stop_tag(stop).0),
+            SessionStatus::Ended { starting: true, .. } => "starting",
+            SessionStatus::Ended { .. } => "stopped",
+            SessionStatus::New {} => "new",
+            SessionStatus::Blocked {} => "waiting",
+            SessionStatus::Failed { .. } => "failed",
+        };
+        *counts.entry(label).or_insert(0usize) += 1;
+    }
+    if working > 0 {
+        return HeadingSummary::Text(format!("{working} working"), style::run());
+    }
+
+    // Leave room for the project name and at least the "+N" marker.
+    if counts.len() <= 2 {
+        let text = counts
+            .iter()
+            .map(|(label, count)| format!("{count} {label}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        if counts.len() == 1 || fits(&text) {
+            return HeadingSummary::Text(text, style::faint());
+        }
+    }
+    HeadingSummary::Text(format!("{} agents", agents.len()), style::faint())
+}
+
 /// Which of a folded heading's pips show in `room` px: as many as fit
 /// beside the "+N" for those left out, `marker(N)` px wide, the
 /// `required` ones first and then the others in order. The "+N" shows
@@ -132,35 +194,6 @@ pub(crate) fn text_width(
 /// they come to. Its path shows on hover.
 pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window) -> Stateful<Div> {
     let folded = project.folded;
-    // Only a folded heading lists its agents and sums them up; unfolded,
-    // the lines show their own state.
-    let agents = if folded { project.agents() } else { Vec::new() };
-    let n = project.attention.needs_you;
-    let summary = folded.then(|| {
-        if n > 0 {
-            return HeadingSummary::NeedsYou(n);
-        }
-        let (text, color) = if project.attention.unread > 0 {
-            (
-                format!("{} finished", project.attention.unread),
-                style::text(),
-            )
-        } else {
-            let working = agents
-                .iter()
-                .filter(|a| a.status == SessionStatus::Working {})
-                .count();
-            match (working, agents.len(), project.terminals()) {
-                (0, 0, 0) if project.empty => ("no sessions".to_owned(), style::faint()),
-                (0, 0, 0) => ("no agents".to_owned(), style::faint()),
-                (0, 0, 1) => ("1 terminal".to_owned(), style::faint()),
-                (0, 0, terminals) => (format!("{terminals} terminals"), style::faint()),
-                (0, idle, _) => (format!("{idle} idle"), style::faint()),
-                (working, _, _) => (format!("{working} working"), style::run()),
-            }
-        };
-        HeadingSummary::Text(text, color)
-    });
     let current = cx
         .props
         .worktree
@@ -188,7 +221,8 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         .then(|| cx.props.chips.project(&project.group.id))
         .flatten()
         .map(|c| runaway(format!("heat-{}", project.group.id.0), c, true, cx).ml_auto());
-    let pips = folded.then(|| {
+    let folded_content = folded.then(|| {
+        let agents = project.agents();
         let terminals: Vec<_> = (project.terminal_lines())
             .filter(|l| !matches!(l.kind, LineKind::Agent(_)))
             .collect();
@@ -199,8 +233,29 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
         let one_line = project.group.name.replace(['\n', '\r'], " ");
         let name = text_width(window, &one_line, style::ty::UI, weight)
             .min(heading_room(cx.props.width) / 2.);
-        let summary = match &summary {
-            Some(HeadingSummary::NeedsYou(n)) => {
+        // The chevron, the gaps between it, the name, the pips and the
+        // summary, and a pixel spare for rounding.
+        let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
+        let room = heading_room(cx.props.width) - 14. - name - heat - 3. * 8. - 1.;
+        let marker = |hidden: usize| {
+            2. * MORE_PAD
+                + text_width(
+                    window,
+                    &format!("+{hidden}"),
+                    style::ty::CAPTION.mono(),
+                    FontWeight::NORMAL,
+                )
+        };
+        let caption = |text: &str| text_width(window, text, style::ty::CAPTION, FontWeight::NORMAL);
+        let summary = folded_summary(
+            &project.attention,
+            &agents,
+            project.terminals(),
+            project.empty,
+            |text| caption(text) + marker(required.len()) <= room,
+        );
+        let summary_width = match &summary {
+            HeadingSummary::NeedsYou(n) => {
                 // The pill's sides, glyph and gap.
                 7. + 11.
                     + 5.
@@ -212,26 +267,9 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
                         FontWeight::SEMIBOLD,
                     )
             }
-            Some(HeadingSummary::Text(text, _)) => {
-                text_width(window, text, style::ty::CAPTION, FontWeight::NORMAL)
-            }
-            None => 0.,
+            HeadingSummary::Text(text, _) => caption(text),
         };
-        // The chevron, and the gaps between it, the name, the pips and
-        // the summary; a pixel spare for rounding.
-        // The chip, its gap and the summary's margin after it.
-        let heat = if heat.is_some() { 20. + 8. + 6. } else { 0. };
-        let room = heading_room(cx.props.width) - 14. - name - summary - heat - 3. * 8. - 1.;
-        let marker = |hidden: usize| {
-            2. * MORE_PAD
-                + text_width(
-                    window,
-                    &format!("+{hidden}"),
-                    style::ty::CAPTION.mono(),
-                    FontWeight::NORMAL,
-                )
-        };
-        let shown = fit_pips(&required, room, marker);
+        let shown = fit_pips(&required, room - summary_width, marker);
         let hidden = shown.iter().filter(|s| !**s).count();
         let mut shown = shown.into_iter();
         let agent_pips: Vec<_> = agents
@@ -244,15 +282,17 @@ pub(super) fn project_heading(project: &FocusProject, cx: &Ctx, window: &Window)
             .filter(|_| shown.next() == Some(true))
             .filter_map(|l| terminal_pip(l, cx))
             .collect();
-        div()
+        let pips = div()
             .flex_none()
             .flex()
             .items_center()
             .gap(style::r(PIP_GAP))
             .children(agent_pips)
             .children(terminal_pips)
-            .children((hidden > 0).then(|| more_pips(project, hidden, cx)))
+            .children((hidden > 0).then(|| more_pips(project, hidden, cx)));
+        (pips, summary)
     });
+    let (pips, summary) = folded_content.unzip();
     let after_heat = heat.is_some();
     let summary = summary.map(|summary| match summary {
         HeadingSummary::NeedsYou(n) => needs_pill(project, n, cx)

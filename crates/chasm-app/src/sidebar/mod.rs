@@ -1741,6 +1741,90 @@ mod tests {
         }
     }
 
+    fn summary_text(summary: super::HeadingSummary) -> String {
+        match summary {
+            super::HeadingSummary::Text(text, _) => text,
+            super::HeadingSummary::NeedsYou(n) => panic!("unexpected attention count {n}"),
+        }
+    }
+
+    #[test]
+    fn folded_counts_distinguish_live_agents_from_stopped_ones() {
+        let attention = super::focus::Summary::default();
+        let text = |agents: &[&super::AgentRow], fits| {
+            summary_text(super::folded_summary(&attention, agents, 0, false, |_| {
+                fits
+            }))
+        };
+        let idle = row(SessionStatus::Idle {});
+        let evicted = row(ended(RunOutcome::IdleStopped {}));
+        let exited = row(ended(RunOutcome::Exited {
+            status: Some(0),
+            signal: None,
+        }));
+        assert_eq!(text(&[&idle], true), "1 idle");
+        assert_eq!(text(&[&evicted], true), "1 stopped");
+        assert_eq!(text(&[&exited, &evicted], true), "2 stopped");
+        let mixed = [&evicted, &idle, &exited];
+        assert_eq!(text(&mixed, true), "1 idle · 2 stopped");
+        assert_eq!(text(&mixed, false), "3 agents");
+
+        let mut starting = evicted.clone();
+        if let SessionStatus::Ended { starting, .. } = &mut starting.status {
+            *starting = true;
+        }
+        let new = row(SessionStatus::New {});
+        let blocked = row(SessionStatus::Blocked {});
+        let failed = row(SessionStatus::Failed {
+            message: "error".into(),
+        });
+        assert_eq!(text(&[&new], true), "1 new");
+        assert_eq!(text(&[&starting], true), "1 starting");
+        assert_eq!(text(&[&blocked], true), "1 waiting");
+        assert_eq!(text(&[&failed], true), "1 failed");
+        assert_eq!(text(&[&new, &idle, &evicted], true), "3 agents");
+
+        let mut stopping = idle.clone();
+        stopping.stop = Some(chasm_protocol::RunStop {
+            run: chasm_model::RunSeq(1),
+            since_ms: 0,
+            state: chasm_protocol::StopState::Stopping {},
+        });
+        assert_eq!(text(&[&stopping], true), "1 stopping…");
+    }
+
+    #[test]
+    fn folded_attention_outranks_work_and_agents_outrank_terminals() {
+        use super::{HeadingSummary, focus::Summary, folded_summary};
+
+        let idle = row(SessionStatus::Idle {});
+        let working = row(SessionStatus::Working {});
+        let stopped = row(ended(RunOutcome::IdleStopped {}));
+        let agents = [&idle, &working, &stopped];
+        let summary = |needs_you, unread, agents: &[&super::AgentRow], terminals, empty| {
+            let attention = Summary {
+                needs_you,
+                unread,
+                ..Default::default()
+            };
+            folded_summary(&attention, agents, terminals, empty, |_| true)
+        };
+        assert!(matches!(
+            summary(1, 2, &agents, 3, false),
+            HeadingSummary::NeedsYou(1)
+        ));
+        assert_eq!(summary_text(summary(0, 2, &agents, 3, false)), "2 finished");
+        assert_eq!(summary_text(summary(0, 0, &agents, 3, false)), "1 working");
+        assert_eq!(
+            summary_text(summary(0, 0, &[&stopped], 3, false)),
+            "1 stopped"
+        );
+        assert_eq!(summary_text(summary(0, 0, &[], 3, false)), "3 terminals");
+        assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
+        assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
+        assert_eq!(summary_text(summary(0, 0, &[], 0, true)), "no sessions");
+    }
+
     #[test]
     fn a_dashed_ring_has_no_process_and_says_why() {
         let hour = IdleStop(Some(3600));
