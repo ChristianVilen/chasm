@@ -31,6 +31,10 @@ check-fast-readonly:
 check-app:
     @scripts/route-check run app
 
+# Exercise hidden showcase demos on Linux and scan the captures on macOS
+ui *args:
+    @python3 -I scripts/ui.py "$@"
+
 # Run clippy and fail on any warnings
 clippy:
     @checkle run clippy

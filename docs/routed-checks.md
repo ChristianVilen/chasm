@@ -25,6 +25,51 @@ gate requires the selected checks to pass on Linux.
 Checkle logs are written to `target/check-logs/` in the client checkout,
 including on remote check failures.
 
+## Offscreen UI batches
+
+Run `just ui` on macOS with Vision and Xcode's Swift available. This opt-in
+command forces one Linux route even if `RROUTE=0`. It never retries locally.
+The worker needs the demo tools (including zsh and ImageMagick), fonts and a
+working headless WGPU adapter. It builds once, then takes a per-user GPU lock
+for up to 180 seconds of waiting. Each scenario gets a fresh frozen, paused
+showcase with 150 seconds for startup, actions and fixture scanning. Cleanup
+has a separate deadline. The next batch in the same checkout recovers an
+interrupted fixture under the lock.
+
+```sh
+just ui --scenario showcase
+just ui --repeat 2
+python3 scripts/ui_test.py
+```
+
+By default all scenarios run in filename order. Repeat accepts 1 through 10
+passes and stops on failure. Look under the printed `target/ui-runs/<id>/`
+for per-pass PNGs, `worker.json` (step seconds and hashes) and `results.json`
+(client timings and final status). Timings include nested steps. Only trust
+captures after the command succeeds, including the local Vision scan.
+Keep them private. Linux pixels and timings differ from macOS.
+
+Add a module such as `scripts/ui_scenarios/navigation.py` with a lowercase
+name starting with a letter. Select it with `just ui --scenario navigation`.
+No registration is needed. See `showcase.py` for the six standard scenes.
+
+```python
+def run(ui):
+    with ui.step("open history"):
+        ui.demo("click-id", "history")
+        ui.wait_id("history-close")
+        ui.check("visible=false" in ui.demo("front"), "expected a hidden frame")
+        ui.shot("history")
+```
+
+`ui.demo(command, *args)` supplies the state, returns stripped stdout and
+fails on nonzero exit or timeout. Use hidden demo-app controls only.
+`ui.wait_id(target)` uses the three-second painted target check.
+`ui.check(condition, message)` fails the case on false. Keep step names and
+messages free of private data. Take at least one native 1360×860-point
+capture per case with `ui.shot(name)` using unique lowercase names without
+extensions. The suite handles scanning and teardown.
+
 ## Temporary checkouts
 
 The worker mirrors a checkout at its absolute path. For a merge preview or
