@@ -613,6 +613,9 @@ impl Editor {
     pub fn set_emphasis(&mut self, ranges: Vec<(Range<usize>, Hsla)>, cx: &mut Context<Self>) {
         let revision = self.buffer.revision();
         if self.emphasis() == ranges {
+            if ranges.is_empty() {
+                self.emphasis = None;
+            }
             return;
         }
         self.shaping_epoch += 1;
@@ -639,6 +642,9 @@ impl Editor {
         let revision = self.buffer.revision();
         let chips = chips::valid(self.buffer.text(), chips);
         if self.chips() == chips {
+            if chips.is_empty() {
+                self.chips = None;
+            }
             return;
         }
         self.shaping_epoch += 1;
