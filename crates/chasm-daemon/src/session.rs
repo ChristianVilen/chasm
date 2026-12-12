@@ -1066,7 +1066,10 @@ impl Actor {
         if let Some(facts) = self.publish.facts(live, at_ms, db, Instant::now())
             && let Ok(session) = self.session.parse()
         {
-            let _ = (self.engine.out.global).send(GlobalMsg::Facts { session, facts });
+            let _ = (self.engine.out.global).send(GlobalMsg::Facts {
+                session,
+                facts: Box::new(facts),
+            });
         }
         if let Some(live) = report {
             self.offer_reports(&live);

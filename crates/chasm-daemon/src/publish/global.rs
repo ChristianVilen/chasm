@@ -147,7 +147,7 @@ pub enum GlobalMsg {
     /// A session actor's view of its session changed.
     Facts {
         session: SessionId,
-        facts: SessionFacts,
+        facts: Box<SessionFacts>,
     },
     /// A project was loaded: its row and current worktrees, as of the
     /// catalog's load `generation`, which grows with each load.
@@ -1011,7 +1011,8 @@ impl Actor {
                     }
                 }
             }
-            GlobalMsg::Facts { session, mut facts } => {
+            GlobalMsg::Facts { session, facts } => {
+                let mut facts = *facts;
                 match self.sessions.get_mut(&session) {
                     Some(entry) => {
                         // Keep activity monotonic across actor loads and replays.
