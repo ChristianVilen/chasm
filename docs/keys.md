@@ -88,11 +88,16 @@ These are the default bindings.
 at the model's highest and lowest levels. If the current level is unknown,
 choose one with ⌥⌘E first.
 
-Esc twice within half a second, while the agent is idle, lists the session's
-prompts to rewind to, with the latest chosen: ↵ rewinds, ⇥ chooses to restore
-the files changed since too, and ⇧↵ rewinds restoring them. It counts wherever focus is in
-the chat, when nothing else took the first Esc: the stop of a running turn, or
-closing a menu. It can't be rebound; `edit-last-prompt` opens the same list.
+While the agent is idle, press Esc twice within half a second to list the
+session's prompts with the latest selected. Press ↵ to rewind, or ⇥ to
+toggle **Also restore files** before confirming. ⇧↵ rewinds and restores
+files in one step unless another session shares the worktree and the box
+is unchecked. In that case ⇧↵ checks the box and shows a warning. Press ↵
+to confirm.
+
+Double Esc works anywhere in the chat unless the first Esc stops a running
+turn or closes a menu. You can't rebind double Esc. The `edit-last-prompt`
+command opens the same list.
 
 `none` gives a key back to the text field. To send with ⌘↩, and make ↩ a
 newline:

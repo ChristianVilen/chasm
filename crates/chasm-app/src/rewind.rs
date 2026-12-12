@@ -366,6 +366,14 @@ impl Rewind {
             return;
         }
         let files = files && restorable(preview);
+        // Show the shared worktree warning before Shift+Enter can restore files.
+        if files
+            && !self.files
+            && matches!(&preview.files, RewindFiles::Available { sharing, .. } if !sharing.is_empty())
+        {
+            self.toggle_files(cx);
+            return;
+        }
         if !self.hub.read(cx).state().can_act() {
             self.error = Some("chasmd isn't connected.".into());
             cx.notify();
@@ -531,7 +539,7 @@ impl Rewind {
                     ));
                 }
                 c.children(agents_part(&preview.agents))
-                    .children(files_part(preview))
+                    .children(files_part(preview, self.files))
                     .when_some(self.error.clone(), |c, e| c.child(inline_error(&e)))
                     .into_any_element()
             }
@@ -602,7 +610,7 @@ pub fn kept_toast(kept: &[String]) -> Option<String> {
 
 /// A line on the files changed since, which stay unless restored, and
 /// what restoring them would also touch; none if nothing changed.
-fn files_part(preview: &RewindPreview) -> Option<gpui::AnyElement> {
+fn files_part(preview: &RewindPreview, restore: bool) -> Option<gpui::AnyElement> {
     let col = div()
         .debug_selector(|| "rewind-files".into())
         .flex()
@@ -625,23 +633,35 @@ fn files_part(preview: &RewindPreview) -> Option<gpui::AnyElement> {
             sharing,
         } => {
             let mut col = col.child(note(&changed_line(paths, *changed), style::faint()));
+            if !restore {
+                return Some(
+                    col.child(note(
+                        "Rewinding keeps your files as they are.",
+                        style::faint(),
+                    ))
+                    .into_any_element(),
+                );
+            }
             if *commits_since > 0 {
                 col = col.child(note(
                     &format!(
-                        "Restoring leaves the {} since, and the branch, where they are.",
+                        "The branch and the {} made since this prompt stay unchanged.",
                         plural(*commits_since as usize, "commit", "commits")
                     ),
                     style::faint(),
                 ));
             }
             if !sharing.is_empty() {
-                col = col.child(note(
-                    &format!(
-                        "Restoring also undoes the edits of {}, in this worktree too.",
-                        sharing.join(", ")
-                    ),
-                    style::wait(),
-                ));
+                col = col.child(
+                    note(
+                        &format!(
+                            "Restoring files can also undo edits by {} in this worktree.",
+                            sharing.join(", ")
+                        ),
+                        style::wait(),
+                    )
+                    .debug_selector(|| "rewind-sharing-warning".into()),
+                );
             }
             Some(col.into_any_element())
         }
@@ -962,6 +982,24 @@ mod tests {
         assert!(files(cx));
         cx.simulate_keystrokes("tab");
         assert!(!files(cx));
+    }
+
+    #[gpui::test]
+    fn shared_worktree_warning_follows_restore_choice(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount(cx, 1);
+        let mut p = changed(2);
+        if let RewindFiles::Available { sharing, .. } = &mut p.files {
+            sharing.push("Other session".into());
+        }
+        answer(&sheet, p, cx);
+        assert!(!shows(cx, "rewind-sharing-warning"));
+        cx.simulate_keystrokes("shift-enter");
+        frames(cx);
+        assert!(shows(cx, "rewind-sharing-warning"));
+        assert!(sheet.read_with(cx, |s, _| s.error.is_none()));
+        cx.simulate_keystrokes("tab");
+        frames(cx);
+        assert!(!shows(cx, "rewind-sharing-warning"));
     }
 
     fn agent(name: &str, working: bool, keeps: Option<&str>) -> RewoundAgent {
