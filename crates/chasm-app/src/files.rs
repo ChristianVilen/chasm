@@ -8,7 +8,6 @@
 //! come the files changed in the checkout, as `git status` tells.
 
 use std::collections::{BTreeSet, HashMap};
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -29,11 +28,12 @@ pub type Paths = Arc<Listing>;
 pub struct Listing {
     /// Worktree-relative paths packed end to end, sorted for citation lookups.
     names: String,
-    ranges: Vec<Range<usize>>,
+    /// Each path starts at the previous path's end, or byte zero.
+    ends: Vec<usize>,
     /// Its files changed since the last commit, still there, the latest
     /// changed first.
     pub changed: Vec<Changed>,
-    /// Only listed paths with a change, by index in `ranges`.
+    /// Only listed paths with a change, by index in `ends`.
     changes: HashMap<usize, usize>,
 }
 
@@ -41,15 +41,14 @@ impl Listing {
     pub fn new(mut paths: Vec<String>, changed: Vec<Changed>) -> Self {
         paths.sort_unstable();
         let mut names = String::with_capacity(paths.iter().map(String::len).sum());
-        let mut ranges = Vec::with_capacity(paths.len());
+        let mut ends = Vec::with_capacity(paths.len());
         for path in paths {
-            let start = names.len();
             names.push_str(&path);
-            ranges.push(start..names.len());
+            ends.push(names.len());
         }
         let mut listing = Self {
             names,
-            ranges,
+            ends,
             changed,
             changes: HashMap::new(),
         };
@@ -61,14 +60,26 @@ impl Listing {
         listing
     }
 
+    fn path(&self, i: usize) -> &str {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.names[start..self.ends[i]]
+    }
+
     fn index(&self, path: &str) -> Option<usize> {
-        self.ranges
-            .binary_search_by(|range| self.names[range.clone()].cmp(path))
-            .ok()
+        let mut search = 0..self.ends.len();
+        while !search.is_empty() {
+            let mid = search.start.midpoint(search.end);
+            match self.path(mid).cmp(path) {
+                std::cmp::Ordering::Less => search.start = mid + 1,
+                std::cmp::Ordering::Greater => search.end = mid,
+                std::cmp::Ordering::Equal => return Some(mid),
+            }
+        }
+        None
     }
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.ranges.iter().map(|range| &self.names[range.clone()])
+        (0..self.ends.len()).map(|i| self.path(i))
     }
 
     /// Whether `path`, relative to the worktree, is one of its paths.
@@ -329,6 +340,23 @@ fn walk(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packed_paths_iterate_and_resolve_at_utf8_boundaries() {
+        let empty = Listing::default();
+        assert_eq!(empty.iter().len(), 0);
+        assert!(!empty.contains("a"));
+
+        let paths = ["a", "a/", "a/é", "a/猫", "z"];
+        let listing = Listing::new(paths.iter().rev().map(|p| p.to_string()).collect(), vec![]);
+        assert!(listing.iter().eq(paths));
+        for (i, path) in paths.iter().enumerate() {
+            assert_eq!(listing.index(path), Some(i));
+        }
+        for missing in ["", "a/aa", "a/猫.txt", "zz"] {
+            assert!(!listing.contains(missing));
+        }
+    }
 
     #[test]
     fn changes_only_resolve_for_listed_paths_and_keep_status_order() {
