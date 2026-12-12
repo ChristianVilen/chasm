@@ -27,7 +27,6 @@ Status is `working 3m`, `idle`, `needs you: approval`, `failed` or
 
 ```sh
 chasm agent send feature-x "Rebase on main and rerun the tests."
-chasm agent send feature-x --wait "What does parse_ref return for an empty string?"
 chasm agent send feature-x --file notes.md
 ```
 
@@ -39,17 +38,18 @@ chasm agent send feature-x --file notes.md
 - The receiver sees who sent it. When the turn that took your prompt ends,
   Chasm sends you that turn's last reply as a report: into your turn if you
   are working, else starting one. You also get a report if the agent stops
-  to wait on the user or fails. So don't wait for the reply or poll for it.
-- When another agent's message reaches you, answer in your reply and end
-  your turn: Chasm reports it back. Don't `chasm agent send` a reply or a
-  progress report.
-- `--wait` waits for the turn your prompt starts, then prints what `read`
-  prints. Exit codes: 0 done, 3 it needs the user, 4 it failed, 5 timed out
-  (`--timeout 10m` by default; `--timeout 0` waits for good), 6 another
-  agent's message reached you.
+  to wait on the user or fails. Do independent work, then end your turn.
+  Don't wait or poll. Check children only after interruptions, to recover
+  context, for a missing report or before wrapping up.
+- Answer another agent briefly in your final reply. Don't `chasm agent send`
+  a reply or progress report. If merging removes your worktree, Chasm stops
+  you and reports the merge to your parent automatically.
 - Don't message yourself.
 
-### Wait
+### Explicit waits
+
+For callers that need a blocking command, `send --wait` and `new --wait`
+wait for the prompted turn. To wait on existing turns:
 
 ```sh
 chasm agent wait feature-x               # until its turn ends
@@ -57,19 +57,17 @@ chasm agent wait feature-x bugfix-y      # until the first of them stops
 chasm agent wait feature-x bugfix-y --all
 ```
 
-Same exit codes as `send --wait`. Exit 6 means a message from another agent,
-or Chasm's report on an agent you weren't waiting on, reached you: it follows
-the command's output.
+These print what `read` prints. Exit codes are 0 done, 3 needs the user,
+4 failed, 5 timed out (`--timeout 10m` by default, `--timeout 0` waits
+indefinitely), 6 a message or another agent's report reached you and
+follows the output.
 
 ### Start an agent
 
 ```sh
-chasm agent new --branch fix-login "Fix the login redirect loop; see #123."
-chasm agent new --worktree feature-x "Write the docs for the new flag."
-chasm agent new --harness codex --wait "Review the diff on this branch."
-chasm agent new --branch fix-x <<'PROMPT'
-A longer prompt, read from stdin. The quoted delimiter keeps `code` and $VARS.
-PROMPT
+chasm agent new --branch fix-login --file fix-login.md
+chasm agent new --worktree feature-x "Document the new flag and stop before merging."
+chasm agent new --harness codex "Review the diff on this branch. Report only."
 ```
 
 `--branch` creates a worktree on a new branch (running the project's setup
@@ -77,7 +75,9 @@ hooks) and starts the agent there; `--worktree` starts it in an existing
 one; neither starts it in your worktree. Without `--harness` or `--agent` it
 runs your own harness, model and effort; it prints the new agent's address and
 what it runs, and where that came from. Start agents only when the user asks
-for them.
+for them. See `chasm skill coordinator` for dispatch examples. Include
+`chasm skill merge` and the cleanup choice in the initial implementation
+prompt unless the worker should stop earlier.
 
 ### Requests and lifecycle
 
@@ -163,8 +163,8 @@ chasm agent heartbeat rm ci
   several missed ones arrive as one; a wake missed while the computer slept
   arrives once it is awake.
 - The user sees them in the chat header and can cancel any.
-- For a wait of seconds, or one you can end yourself in the turn, stay in
-  the turn: your own background task, or `chasm agent wait`.
+- For short jobs, use your own background task. Other Chasm agents already
+  wake you with reports.
 
 ## History
 

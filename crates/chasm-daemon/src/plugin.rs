@@ -201,11 +201,21 @@ mod tests {
         assert_eq!(manifest["name"], "chasm");
         let skill = root.join("skills/chasm/SKILL.md");
         let text = fs::read_to_string(&skill).unwrap();
-        assert!(text.starts_with("---\nname: chasm\ndescription: "), "{text}");
+        assert!(
+            text.starts_with("---\nname: chasm\ndescription: "),
+            "{text}"
+        );
         assert!(text.contains("chasm terminal create"));
         assert!(text.contains("chasm agent send"));
         let coord = fs::read_to_string(root.join("skills/chasm-coordinator/SKILL.md")).unwrap();
         assert!(coord.starts_with("---\nname: chasm-coordinator\ndescription: "));
+        let (header, guide) = coord.split_once("\n---\n\n").unwrap();
+        assert!(header.contains("automatic reports"));
+        assert_eq!(guide, crate::skill::COORDINATOR);
+        assert!(guide.contains("chasm skill merge"));
+        assert!(guide.contains("chasm worktree merge --keep"));
+        assert!(!guide.contains("chasm agent wait"));
+        assert!(!guide.contains("--wait"));
 
         // An unchanged file is left alone; a changed one is put back, and a
         // skill chasm doesn't ship is removed.

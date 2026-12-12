@@ -23,7 +23,7 @@ covers running work across several agents.\n\
 pub const SKILL_MD: &str = concat!(
     "---\n",
     "name: chasm\n",
-    "description: See, message, wait on and start the other chasm agents, read \
+    "description: See, message and start other chasm agents, read \
      past sessions of any agent, wake yourself later, and run dev servers, \
      watchers and other long-running commands in terminal tabs the user can \
      see. Use when the user mentions other agents or worktrees, asks what an \
@@ -57,9 +57,9 @@ pub fn prompt_prefix(text: &str) -> &'static str {
 pub const COORDINATOR_SKILL_MD: &str = concat!(
     "---\n",
     "name: chasm-coordinator\n",
-    "description: Run work across several agents or worktrees: split it up, \
-     start an agent per piece, wait on them, review their results and merge \
-     their branches. Use when the user asks to parallelise work, dispatch or \
+    "description: Split work across agents, give workers responsibility for \
+     checks and merges, and track dependencies through automatic reports. \
+     Use when the user asks to parallelise work, dispatch or \
      coordinate agents, run phases, or merge agents' worktrees.\n",
     "---\n\n",
     include_str!("skill_coordinator.md"),

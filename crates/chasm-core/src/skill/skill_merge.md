@@ -43,7 +43,6 @@ follow the requested cleanup and use `--keep` when it is unspecified.
      `git rebase --continue`. Ask for guidance if the intended result is
      unclear.
 
-With `--keep`, report what landed. Otherwise, finish any reporting needed
-before the merge. Removal stops the worktree's agents, closes its terminals
-and deletes its branch. Chasm keeps a snapshot for 30 days and sends a merge
-report to the coordinator when one requested the merge.
+With `--keep`, briefly report what landed. Removal stops the worktree's
+agents, closes its terminals and deletes its branch. Chasm keeps a snapshot
+for 30 days and automatically reports the merge to your parent agent.
