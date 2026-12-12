@@ -525,14 +525,17 @@ fn meter_view(m: &Meter, bars: UsageMeters) -> impl IntoElement {
         })
         // The figure is the window furthest off its pace, the fullest of
         // those, in the colour its bar has too: so no bar is tinted
-        // without a figure.
+        // without its figure. Its box holds two digits, so the meters
+        // keep their places as figures change.
         .children(
             (m.levels.iter())
                 .max_by_key(|l| (l.tone, l.used_pct))
-                .filter(|l| bars == UsageMeters::Stacked && l.tone != Pace::Within)
+                .filter(|_| bars == UsageMeters::Stacked)
                 .map(|l| {
                     div()
+                        .min_w(style::r(24.))
                         .flex()
+                        .justify_end()
                         .items_baseline()
                         .text_color(l.tone.color())
                         .child(l.used_pct.to_string())

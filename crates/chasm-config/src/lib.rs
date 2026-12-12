@@ -301,9 +301,9 @@ pub enum UsageMeters {
     /// without a figure.
     #[default]
     Columns,
-    /// `stacked`: thin bars one over another, and the percentage of the
-    /// window furthest ahead of its pace, once one is ahead or nearly
-    /// spent.
+    /// `stacked`: thin bars one over another, and one percentage: that of
+    /// the window furthest ahead of its pace, or of the fullest while
+    /// none is ahead.
     Stacked,
 }
 
