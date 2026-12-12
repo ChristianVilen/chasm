@@ -427,23 +427,23 @@ impl ChatView {
             } => {
                 let (verb, body) = approval_text(tool, input, &self.dirs());
                 let always = always.as_ref().and_then(always_label).map(|label| {
+                    let (action, grant) = label;
+                    let part = || div().min_w_0().max_w(style::r(320.)).truncate();
                     let request = open.id.clone();
                     let on = enabled && !unsupported;
                     button(
                         format!("always-{}", open.id.provider),
-                        "Always allow",
+                        "",
                         Tone::Secondary,
                         on,
                     )
                     .max_w_full()
                     .child(
-                        div()
-                            .min_w_0()
-                            .max_w(style::r(320.))
-                            .truncate()
-                            .ty(style::ty::CODE)
-                            .child(SharedString::from(label)),
+                        part()
+                            .when(grant.is_some(), |d| d.flex_none())
+                            .child(action.to_owned()),
                     )
+                    .children(grant.map(|grant| part().ty(style::ty::CODE).child(grant)))
                     .when(on, |b| {
                         b.on_click(cx.listener(move |this, _, _, cx| {
                             let action = Action::ApproveAlways {
@@ -2144,24 +2144,24 @@ fn key_hint(n: usize, typing: Option<&'static str>) -> Div {
         .child("to pick")
 }
 
-/// What Always allow names: for rules, every rule it grants, each as the
-/// command or path it matches with a trailing wildcard dropped, or as its
-/// tool for a rule over all the tool's calls; for an option, its label.
+/// The button's action and optional grant. Rules name the command or
+/// path without a trailing wildcard, or the tool for all its calls.
 /// `None` for an offer of no rules, which chasmd would refuse.
-fn always_label(offer: &AlwaysOffer) -> Option<String> {
+fn always_label(offer: &AlwaysOffer) -> Option<(&str, Option<String>)> {
     match offer {
         AlwaysOffer::Rules { rules } if rules.is_empty() => None,
-        AlwaysOffer::Rules { rules } => Some(
-            rules
+        AlwaysOffer::Rules { rules } => {
+            let grant = rules
                 .iter()
                 .map(|rule| match &rule.content {
                     Some(content) => content.strip_suffix(":*").unwrap_or(content),
                     None => &rule.tool,
                 })
                 .collect::<Vec<_>>()
-                .join(", "),
-        ),
-        AlwaysOffer::Option { label, .. } => Some(label.clone()),
+                .join(", ");
+            Some(("Always allow", Some(grant)))
+        }
+        AlwaysOffer::Option { label, .. } => Some(super::rows::always_option_label(label)),
     }
 }
 
@@ -2202,6 +2202,39 @@ fn hint(text: &'static str) -> Div {
         .ty(style::ty::CAPTION)
         .text_color(style::faint())
         .child(text)
+}
+
+#[test]
+fn approval_buttons_name_the_provider_option_or_the_rules_once() {
+    let option = |label: &str| AlwaysOffer::Option {
+        option_id: "id".into(),
+        label: label.into(),
+        warning: None,
+    };
+    for label in ["Allow for this session", "Always allow", "Always"] {
+        assert_eq!(always_label(&option(label)), Some((label, None)));
+    }
+    assert_eq!(
+        always_label(&option("Always allow `git` commands")),
+        Some(("Always allow", Some("git commands".into())))
+    );
+    let rules = AlwaysOffer::Rules {
+        rules: vec![
+            chasm_model::PermissionRule {
+                tool: "Bash".into(),
+                content: Some("git:*".into()),
+            },
+            chasm_model::PermissionRule {
+                tool: "Read".into(),
+                content: None,
+            },
+        ],
+    };
+    assert_eq!(
+        always_label(&rules),
+        Some(("Always allow", Some("git, Read".into())))
+    );
+    assert_eq!(always_label(&AlwaysOffer::Rules { rules: vec![] }), None);
 }
 
 #[cfg(test)]

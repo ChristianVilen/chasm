@@ -4651,6 +4651,24 @@ fn request_line(req: &Request, resolution: Option<&Resolution>, select: Select) 
         .children(lines)
 }
 
+const ALWAYS: &str = "Always allow";
+
+/// A provider option is a complete action. Only a label that starts
+/// with "Always allow" has a grant to set separately in code type.
+pub(super) fn always_option_label(label: &str) -> (&str, Option<String>) {
+    match label.strip_prefix(ALWAYS) {
+        Some(rest) => {
+            let grant = rest.replace('`', "");
+            (
+                ALWAYS,
+                Some(grant.trim().to_owned()).filter(|s| !s.is_empty()),
+            )
+        }
+        None if label.trim().is_empty() => (ALWAYS, None),
+        None => (label, None),
+    }
+}
+
 /// How an answer that allowed calls like it from then on reads: "Always
 /// allow" and the rules it added, else those `offer` named; for an option
 /// labelled "Always allow …", the rest of its label; for another option,
@@ -4660,7 +4678,6 @@ fn always_receipt(
     offer: Option<&chasm_model::AlwaysOffer>,
     granted: &[chasm_model::PermissionRule],
 ) -> (String, Option<String>) {
-    const ALWAYS: &str = "Always allow";
     let named = |rules: &[chasm_model::PermissionRule]| {
         (!rules.is_empty()).then(|| rules.iter().map(rule_text).collect::<Vec<_>>().join(", "))
     };
@@ -4670,13 +4687,8 @@ fn always_receipt(
     match offer {
         Some(chasm_model::AlwaysOffer::Rules { rules }) => (ALWAYS.to_owned(), named(rules)),
         Some(chasm_model::AlwaysOffer::Option { label, .. }) => {
-            match label.strip_prefix(ALWAYS).map(|rest| rest.replace('`', "")) {
-                Some(rest) => (
-                    ALWAYS.to_owned(),
-                    Some(rest.trim().to_owned()).filter(|r| !r.is_empty()),
-                ),
-                None => (label.clone(), None),
-            }
+            let (action, grant) = always_option_label(label);
+            (action.to_owned(), grant)
         }
         None => (ALWAYS.to_owned(), None),
     }
