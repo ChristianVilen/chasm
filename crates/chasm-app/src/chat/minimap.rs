@@ -30,6 +30,7 @@ use gpui::{
 };
 
 use super::ChatView;
+use super::markdown::TextPart;
 use super::model::RowKey;
 use crate::icons::{Icon, icon};
 use crate::style;
@@ -186,6 +187,9 @@ pub(super) struct Minimap {
     count: usize,
     /// The tick under the pointer, of a chat short enough for previews.
     pub hovered: Option<usize>,
+    /// Flattening even the first Markdown part can copy a large code block.
+    /// Each new parse gets its own parts allocation, including reveal ticks.
+    reply_preview: Option<(std::rc::Weak<[TextPart]>, SharedString)>,
     over_rail: bool,
     over_list: bool,
     list: Option<List>,
@@ -987,22 +991,26 @@ impl ChatView {
             else {
                 return None;
             };
-            let item = &view.get(id)?.item;
-            match &item.body {
-                ItemBody::AssistantText { text, .. } => {
-                    let shown = self.reveals.shown(id, text, item.status);
-                    Some((
-                        id.clone(),
-                        shown.text.to_owned(),
-                        shown.status == ItemStatus::Streaming,
-                    ))
-                }
-                _ => None,
-            }
+            let row = view.get(id)?;
+            let ItemBody::AssistantText { text, .. } = &row.item.body else {
+                return None;
+            };
+            Some((id, text, row.text_total, row.item.status))
         });
-        let reply = reply.map(|(id, text, streaming)| {
+        let reply = reply.map(|(id, text, total, status)| {
             // As it reads, without the markup.
-            let parsed = self.markdown.get(&id, &text, streaming);
+            let parsed = self.markdown.peek(id).unwrap_or_else(|| {
+                let (text, _) = self.outputs.reply_text(id, text, total);
+                let shown = self.reveals.shown(id, text, status);
+                self.markdown
+                    .get(id, shown.text, shown.status == ItemStatus::Streaming)
+            });
+            let parts = std::rc::Rc::downgrade(&parsed.parts);
+            if let Some((previous, preview)) = &self.minimap.reply_preview
+                && previous.ptr_eq(&parts)
+            {
+                return preview.clone();
+            }
             let mut plain = String::new();
             for part in parsed.parts.iter() {
                 for t in chasm_markup_view::part_texts(parsed.block(part), part.part) {
@@ -1013,7 +1021,9 @@ impl ChatView {
                     break;
                 }
             }
-            one_line(&plain, REPLY_CHARS).into()
+            let preview = SharedString::from(one_line(&plain, REPLY_CHARS));
+            self.minimap.reply_preview = Some((parts, preview.clone()));
+            preview
         });
         Some((prompt.into(), reply))
     }
@@ -1400,6 +1410,51 @@ mod tests {
         cx.simulate_keystrokes("escape");
         frames(cx);
         assert!(!open(&chat, cx), "Esc didn't close the list");
+    }
+
+    #[gpui::test]
+    fn preview_preserves_the_loaded_reply(cx: &mut TestAppContext) {
+        use chasm_protocol::{FetchBody, FetchId};
+
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let full = "Answer 4.\n\nThis second paragraph is only in the loaded reply.";
+        let expected = "Answer 4. This second paragraph is only in the loaded reply.";
+        let total = full.len() as u64;
+        let mut rows = chat(6);
+        rows[9].text_total = Some(total);
+        let id = rows[9].item.id.clone();
+        serve(cx, rows, None);
+        frames(cx);
+        let chat = &chats[0];
+        chat.update(cx, |c, cx| {
+            c.outputs.start(
+                id.clone(),
+                super::super::output::whole_text(total),
+                FetchId(9),
+            );
+            let body = Ok(FetchBody::ItemContent {
+                text: full.into(),
+                offset: 0,
+                total,
+            });
+            c.outputs.answered(FetchId(9), &body);
+            c.invalidate(cx);
+        });
+        frames(cx);
+        chat.update(cx, |c, cx| {
+            assert_eq!(c.markdown.peek(&id).unwrap().parts.len(), 2);
+            let (_, reply) = c.turn_preview(4, cx).unwrap();
+            assert_eq!(c.markdown.peek(&id).unwrap().parts.len(), 2);
+            let reply = reply.unwrap();
+            assert_eq!(reply.as_ref(), expected);
+            let (_, again) = c.turn_preview(4, cx).unwrap();
+            assert_eq!(reply.as_ptr(), again.unwrap().as_ptr());
+            c.markdown = Default::default();
+            let (_, reply) = c.turn_preview(4, cx).unwrap();
+            assert_eq!(reply.unwrap().as_ref(), expected);
+            assert_eq!(c.markdown.peek(&id).unwrap().parts.len(), 2);
+        });
     }
 
     #[gpui::test]
