@@ -523,25 +523,27 @@ fn meter_view(m: &Meter, bars: UsageMeters) -> impl IntoElement {
                     }))
             }
         })
-        // The figure takes its window's colour, which its bar has too.
-        .when(
-            bars == UsageMeters::Stacked && m.tone != Pace::Within,
-            |d| {
-                d.child(
+        // The figure is the window furthest off its pace, the fullest of
+        // those, in the colour its bar has too: so no bar is tinted
+        // without a figure.
+        .children(
+            (m.levels.iter())
+                .max_by_key(|l| (l.tone, l.used_pct))
+                .filter(|l| bars == UsageMeters::Stacked && l.tone != Pace::Within)
+                .map(|l| {
                     div()
                         .flex()
                         .items_baseline()
-                        .text_color(m.tone.color())
-                        .child(m.used_pct.to_string())
+                        .text_color(l.tone.color())
+                        .child(l.used_pct.to_string())
                         .child(
                             div()
                                 // A unit, smaller than its figure.
                                 .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
                                 .opacity(0.7)
                                 .child("%"),
-                        ),
-                )
-            },
+                        )
+                }),
         )
 }
 
