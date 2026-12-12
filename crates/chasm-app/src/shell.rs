@@ -888,7 +888,9 @@ impl Shell {
             worktree: worktree.as_ref(),
             usage,
             plugin_problem: daemon.and_then(|d| d.plugin_problem.as_deref()),
-            jobs: jobs.as_deref(),
+            resources: jobs
+                .as_deref()
+                .map(|s| crate::resources::Latest::memory(cx).status(s.host.pressure)),
             processes_open: self.processes.is_some(),
             now_ms,
         });

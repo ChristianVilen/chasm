@@ -163,7 +163,7 @@ pub struct Inputs<'a> {
     pub usage: &'a [HarnessUsage],
     /// Why agents start without Chasm's Claude plugin, as chasmd says.
     pub plugin_problem: Option<&'a str>,
-    pub jobs: Option<&'a chasm_protocol::JobsSnapshot>,
+    pub resources: Option<crate::resources::StatusItem>,
     pub processes_open: bool,
     pub now_ms: i64,
 }
@@ -181,7 +181,7 @@ pub fn derive(i: &Inputs) -> BarState {
         pr,
         meters: meters(i.usage, i.now_ms),
         plugin_problem: i.plugin_problem.map(str::to_owned),
-        resources: i.jobs.map(crate::resources::StatusItem::of),
+        resources: i.resources.clone(),
         processes_open: i.processes_open,
     }
 }
@@ -339,27 +339,20 @@ impl Render for StatusBar {
     }
 }
 
-/// What managed jobs use: warm while one runs away,
-/// red while the Mac is short of memory. A click opens the Processes
-/// popover; hovering shows the Mac's memory and the worktrees by it.
+/// The app, service and tracked work share one entry. The warning belongs
+/// to the host, so only the icon changes under pressure.
 fn resources_item(
     item: &crate::resources::StatusItem,
     open: bool,
     cx: &mut Context<StatusBar>,
 ) -> impl IntoElement {
     use crate::icons::{Icon, icon};
-    use crate::resources::MANAGED_MEMORY_LABEL;
-    let (glyph, color) = match () {
-        _ if item.pressure => (Icon::Memory, style::fail()),
-        _ if item.hot => (Icon::Gauge, style::hot()),
-        _ => (Icon::Gauge, style::faint()),
+    use chasm_protocol::MemoryPressure;
+    let (glyph, color) = match item.pressure {
+        Some(MemoryPressure::Elevated {}) => (Icon::Warn, style::wait()),
+        Some(MemoryPressure::Critical {}) => (Icon::Warn, style::fail()),
+        _ => (Icon::Memory, style::muted()),
     };
-    let warning = if item.pressure {
-        "Memory is low · "
-    } else {
-        ""
-    };
-    let label = format!("{warning}{MANAGED_MEMORY_LABEL} {}", item.managed);
     div()
         .id("resources")
         .flex_none()
@@ -371,20 +364,16 @@ fn resources_item(
         .rounded(style::radius::R4)
         .cursor_pointer()
         .hover(|s| s.bg(style::hover()))
-        .text_color(if item.pressure {
-            style::fail()
-        } else {
-            style::muted()
-        })
+        .text_color(style::text2())
         .when(!open, |d| {
             d.tooltip_beside(|_, cx| {
                 let model = crate::resources::Latest::model(cx);
                 match crate::resources::Latest::get(cx) {
                     Some(snapshot) => cx
-                        .new(|_| crate::resources::view::StatusTip {
+                        .new(|cx| crate::resources::view::StatusTip {
                             snapshot,
                             model,
-                            app_footprint: crate::resources::app_footprint(),
+                            memory: crate::resources::Latest::memory(cx),
                         })
                         .into(),
                     None => crate::tooltip::text("Not sampled yet", cx),
@@ -394,8 +383,8 @@ fn resources_item(
         .on_click(cx.listener(|_, e: &gpui::ClickEvent, _, cx| {
             cx.emit(OpenProcesses { x: e.position().x })
         }))
-        .child(icon(glyph, style::icon::I12).text_color(color))
-        .child(SharedString::from(label))
+        .child(icon(glyph, style::icon::I13).text_color(color))
+        .child(SharedString::from(item.total.clone()))
 }
 
 fn sep() -> Div {
@@ -728,7 +717,7 @@ pub(crate) mod tests {
                 worktree: None,
                 usage: &[],
                 plugin_problem: None,
-                jobs: None,
+                resources: None,
                 processes_open: false,
                 now_ms: 0,
             })
@@ -782,7 +771,7 @@ pub(crate) mod tests {
                 worktree: worktree.as_ref(),
                 usage: &[],
                 plugin_problem: None,
-                jobs: None,
+                resources: None,
                 processes_open: false,
                 now_ms: 0,
             })

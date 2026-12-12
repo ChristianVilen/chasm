@@ -482,8 +482,10 @@ impl Shell {
         let peek = self.peek.read(cx).shown().map(|(session, _)| session);
         let peek_memory = peek.and_then(|session| {
             let jobs = crate::resources::Latest::get(cx)?;
-            let rt = crate::resources::runtime(&jobs, session)?;
-            Some(crate::fmt::bytes(rt.footprint))
+            let total = crate::resources::of_agent(&jobs, session)
+                .map(|job| job.footprint)
+                .reduce(|a, b| a + b)?;
+            Some(crate::fmt::bytes(total))
         });
         SidebarInputs {
             rev: self.sidebar_rev,

@@ -52,12 +52,19 @@ fn for_how_long(ms: i64, now_ms: i64) -> Option<String> {
 #[derive(Default)]
 pub struct Latest {
     pub jobs: Option<Rc<JobsSnapshot>>,
+    pub memory: Memory,
     pub model: Rc<SidebarModel>,
 }
 
 impl Global for Latest {}
 
 impl Latest {
+    pub fn memory(cx: &App) -> Memory {
+        cx.try_global::<Self>()
+            .map(|l| l.memory)
+            .unwrap_or_default()
+    }
+
     pub fn get(cx: &App) -> Option<Rc<JobsSnapshot>> {
         cx.try_global::<Self>().and_then(|l| l.jobs.clone())
     }
@@ -100,12 +107,64 @@ pub fn in_worktree<'a>(
         .filter(move |j| j.worktree.as_ref() == Some(&worktree))
 }
 
-/// Memory used by agents, shells, and commands Chasm manages.
-fn managed_footprint(s: &JobsSnapshot) -> u64 {
-    (s.jobs.iter())
-        .filter(|j| j.owner != JobOwner::Stray {})
-        .map(|j| j.footprint)
-        .sum()
+/// Process sums use job footprints. Each job already includes its processes.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Memory {
+    app: Option<u64>,
+    daemon: Option<u64>,
+    agents: u64,
+    terminals: u64,
+}
+
+impl Memory {
+    pub fn of(s: &JobsSnapshot, app: Option<u64>) -> Self {
+        let mut m = Self {
+            app,
+            daemon: s.daemon_footprint,
+            ..Self::default()
+        };
+        for j in &s.jobs {
+            match j.owner {
+                JobOwner::Agent { .. } => m.agents += j.footprint,
+                JobOwner::Terminal { .. } => m.terminals += j.footprint,
+                JobOwner::Stray {} => {}
+            }
+        }
+        m
+    }
+
+    fn work(self) -> u64 {
+        self.agents + self.terminals
+    }
+
+    fn overhead(self) -> Option<u64> {
+        self.app.zip(self.daemon).map(|(a, d)| a + d)
+    }
+
+    fn total(self) -> Option<u64> {
+        self.overhead().map(|n| n + self.work())
+    }
+
+    pub fn summary(self) -> MemorySummary {
+        MemorySummary {
+            app: memory_text(self.app),
+            daemon: memory_text(self.daemon),
+            overhead: memory_text(self.overhead()),
+            agents: memory_text(Some(self.agents)),
+            terminals: memory_text(Some(self.terminals)),
+            work: memory_text(Some(self.work())),
+            total: memory_text(self.total()),
+        }
+    }
+
+    pub fn status(self, pressure: Option<MemoryPressure>) -> StatusItem {
+        StatusItem {
+            total: self
+                .total()
+                .map_or_else(|| "—".into(), |n| memory_text(Some(n))),
+            pressure,
+        }
+    }
 }
 
 pub fn app_footprint() -> Option<u64> {
@@ -120,23 +179,15 @@ fn memory_text(footprint: Option<u64>) -> String {
     }
 }
 
-pub const MANAGED_MEMORY_LABEL: &str = "Agents & shells";
-
 #[derive(PartialEq, Eq)]
 pub struct MemorySummary {
     pub app: String,
     pub daemon: String,
-    pub managed: String,
-}
-
-impl MemorySummary {
-    pub fn of(s: &JobsSnapshot, app: Option<u64>) -> Self {
-        Self {
-            app: memory_text(app),
-            daemon: memory_text(s.daemon_footprint),
-            managed: memory_text(Some(managed_footprint(s))),
-        }
-    }
+    pub overhead: String,
+    pub agents: String,
+    pub terminals: String,
+    pub work: String,
+    pub total: String,
 }
 
 /// The worst runaway among `jobs`: the one furthest over its threshold.
@@ -571,22 +622,8 @@ impl Strays {
 /// What the status bar shows of the jobs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatusItem {
-    /// Memory used by managed jobs.
-    pub managed: String,
-    /// A runaway anywhere.
-    pub hot: bool,
-    /// macOS is short of memory.
-    pub pressure: bool,
-}
-
-impl StatusItem {
-    pub fn of(s: &JobsSnapshot) -> Self {
-        Self {
-            managed: memory_text(Some(managed_footprint(s))),
-            hot: s.jobs.iter().any(|j| j.runaway.is_some()),
-            pressure: under_pressure(s),
-        }
-    }
+    pub total: String,
+    pub pressure: Option<MemoryPressure>,
 }
 
 /// Why the agent's process can't be stopped now, if it can't: nothing
@@ -1024,19 +1061,35 @@ mod tests {
             .jobs
             .push(job(JobOwner::Stray {}, JobRole::Stray {}, 9, 900 * MB));
         with_cmd.daemon_footprint = Some(42 * MB);
-        let summary = MemorySummary::of(&with_cmd, Some(168 * MB));
+        let summary = Memory::of(&with_cmd, Some(168 * MB)).summary();
         assert_eq!(summary.app, "168 MB");
         assert_eq!(summary.daemon, "42 MB");
-        assert_eq!(summary.managed, "301 MB");
-        assert_eq!(StatusItem::of(&with_cmd).managed, summary.managed);
+        assert_eq!(summary.work, "301 MB");
+        assert_eq!(summary.total, "511 MB");
+        assert_eq!(
+            Memory::of(&with_cmd, Some(168 * MB)).status(None).total,
+            summary.total
+        );
     }
 
     #[test]
     fn memory_summary_distinguishes_unavailable_processes_from_no_jobs() {
-        let summary = MemorySummary::of(&snapshot(Vec::new(), None), None);
+        let summary = Memory::of(&snapshot(Vec::new(), None), None).summary();
         assert_eq!(summary.app, "Unavailable");
         assert_eq!(summary.daemon, "Unavailable");
-        assert_eq!(summary.managed, "0 B");
+        assert_eq!(summary.work, "0 B");
+        assert_eq!(summary.total, "Unavailable");
+        let s = snapshot(Vec::new(), Some(MemoryPressure::Critical {}));
+        let m = Memory::of(&s, Some(221 * MB));
+        assert_eq!(m.status(s.host.pressure).total, "—");
+        assert_eq!(m.summary().app, "221 MB");
+        let s = JobsSnapshot {
+            daemon_footprint: Some(68 * MB),
+            ..s
+        };
+        let m = Memory::of(&s, Some(221 * MB));
+        assert_eq!(m.status(s.host.pressure).total, "289 MB");
+        assert_eq!(m.status(s.host.pressure).pressure, s.host.pressure);
     }
 
     #[test]

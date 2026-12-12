@@ -19,7 +19,7 @@ use crate::actions::focus::FocusOp;
 use crate::resources::view::{self as res, Table, TableView};
 use crate::resources::{self, Chips, Latest, Ports, Strays};
 use crate::sidebar::menu::AgentProcess;
-use crate::sidebar::model::{AgentRow, ProjectGroup, SidebarModel, WorktreeGroup};
+use crate::sidebar::model::{AgentRow, SidebarModel};
 use crate::sidebar::{self};
 use crate::style;
 use crate::style::Typed as _;
@@ -36,11 +36,10 @@ pub struct Open {
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// Its worktrees' tables, in order, each drawn only as it changes.
-    tables: Vec<(WorktreeRef, Entity<TableView>)>,
+    tables: Vec<(res::Group, Entity<TableView>)>,
     /// Turns the tables' spinners without drawing the tables.
     spinners: Entity<crate::icons::Spinners>,
-    /// The app's footprint at open or at the latest jobs update.
-    app_footprint: Option<u64>,
+    pending: Option<Pending>,
     /// What its head showed when last drawn.
     head: Option<HeadKey>,
     /// The sample and index its tables were last brought up to, and
@@ -48,11 +47,21 @@ pub struct Open {
     synced: Option<(Rc<JobsSnapshot>, Rc<SidebarModel>, bool)>,
 }
 
+enum Pending {
+    Agents(Vec<(chasm_model::SessionId, Option<chasm_model::RunSeq>)>),
+    Job {
+        pid: i32,
+        start: u64,
+        command: String,
+        owner: chasm_protocol::JobOwner,
+    },
+}
+
 /// The popover's memory summary and idle-agent offer.
 #[derive(PartialEq)]
 struct HeadKey {
     memory: Option<resources::MemorySummary>,
-    pressure: bool,
+    host: chasm_protocol::Host,
     idle: usize,
     frees: String,
     can_act: bool,
@@ -73,6 +82,10 @@ impl Shell {
             .map(|s| Strays::of(s, now, self.outside_processes))
             .unwrap_or_default();
         cx.set_global(Latest {
+            memory: jobs
+                .as_ref()
+                .map(|s| resources::Memory::of(s, resources::app_footprint()))
+                .unwrap_or_default(),
             jobs: jobs.clone(),
             model: self.model.clone(),
         });
@@ -86,11 +99,6 @@ impl Shell {
         // The popover's tables draw themselves as they change; the shell
         // only for its head or which tables it lists.
         if self.processes.is_some() {
-            if let Some(open) = &mut self.processes
-                && open.scope.is_none()
-            {
-                open.app_footprint = resources::app_footprint();
-            }
             match &jobs {
                 Some(s) => {
                     redraw |= self.sync_tables(s, cx);
@@ -119,6 +127,7 @@ impl Shell {
     pub(super) fn jobs_model_changed(&mut self, cx: &mut Context<Self>) {
         let jobs = Latest::get(cx);
         cx.set_global(Latest {
+            memory: Latest::memory(cx),
             jobs,
             model: self.model.clone(),
         });
@@ -247,7 +256,7 @@ impl Shell {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.processes = Some(Open {
-            app_footprint: scope.is_none().then(resources::app_footprint).flatten(),
+            pending: None,
             scope,
             at,
             focus,
@@ -389,30 +398,79 @@ impl Shell {
             let agent_me = me.clone();
             res::Stops {
                 agent: Rc::new(move |session, run, _: &mut Window, cx: &mut gpui::App| {
-                    let _ = agent_me.update(cx, |this, cx| this.stop_agents(&[(session, run)], cx));
+                    let _ = agent_me.update(cx, |this, cx| {
+                        this.request_stop(Pending::Agents(vec![(session, run)]), cx)
+                    });
                 }),
                 job: Rc::new(
                     move |job: &chasm_protocol::Job, _: &mut Window, cx: &mut gpui::App| {
-                        let (pid, start_us, command) = (job.pid, job.start_us, job.command.clone());
-                        let _ = me.update(cx, |this, cx| this.stop_job(pid, start_us, command, cx));
+                        let _ = me.update(cx, |this, cx| {
+                            this.request_stop(
+                                Pending::Job {
+                                    pid: job.pid,
+                                    start: job.start_us,
+                                    command: job.command.clone(),
+                                    owner: job.owner.clone(),
+                                },
+                                cx,
+                            )
+                        });
                     },
                 ),
             }
         })
     }
 
-    /// The worktrees the open popover lists, in order.
-    fn popover_groups<'a>(
-        &'a self,
-        open: &Open,
-        s: &JobsSnapshot,
-    ) -> Vec<(&'a ProjectGroup, &'a WorktreeGroup)> {
-        match &open.scope {
-            Some(w) => self.model.worktree(w).into_iter().collect(),
-            None => res::by_memory(&self.model, s)
-                .into_iter()
-                .map(|(p, w, _)| (p, w))
-                .collect(),
+    fn request_stop(&mut self, pending: Pending, cx: &mut Context<Self>) {
+        if let Some(open) = &mut self.processes {
+            open.pending = Some(pending);
+            cx.notify();
+        }
+    }
+
+    fn finish_stop(&mut self, confirm: bool, cx: &mut Context<Self>) {
+        let Some(pending) = self.processes.as_mut().and_then(|o| o.pending.take()) else {
+            return;
+        };
+        cx.notify();
+        if !confirm || !self.hub.read(cx).state().can_act() {
+            return;
+        }
+        let Some(s) = Latest::get(cx) else { return };
+        match pending {
+            Pending::Job {
+                pid,
+                start,
+                command,
+                owner,
+            } => {
+                if s.jobs.iter().any(|j| {
+                    j.pid == pid
+                        && j.start_us == start
+                        && resources::stoppable(j)
+                        && j.owner == owner
+                        && j.command == command
+                }) {
+                    self.stop_job(pid, start, command, cx);
+                } else {
+                    self.notice = Some(Notice::Failed(
+                        "The selected process changed or ended.".into(),
+                    ));
+                }
+            }
+            Pending::Agents(mut ids) => {
+                if let Some(open) = &self.processes {
+                    let (now, _) = self.popover_idle(open, &s);
+                    ids.retain(|id| now.contains(id));
+                    if ids.is_empty() {
+                        self.notice = Some(Notice::Failed(
+                            "The selected agents are no longer idle.".into(),
+                        ));
+                    } else {
+                        self.stop_agents(&ids, cx);
+                    }
+                }
+            }
         }
     }
 
@@ -444,12 +502,11 @@ impl Shell {
             None => (Vec::new(), 0),
         };
         HeadKey {
-            memory: self.processes.as_ref().and_then(|open| {
-                open.scope
-                    .is_none()
-                    .then(|| resources::MemorySummary::of(s, open.app_footprint))
-            }),
-            pressure: resources::under_pressure(s),
+            memory: self
+                .processes
+                .as_ref()
+                .and_then(|open| open.scope.is_none().then(|| Latest::memory(cx).summary())),
+            host: s.host.clone(),
             idle: idle.len(),
             frees: crate::fmt::bytes(frees),
             can_act: self.hub.read(cx).state().can_act(),
@@ -470,15 +527,17 @@ impl Shell {
         }) {
             return false;
         }
-        let want: Vec<WorktreeRef> = self
-            .popover_groups(open, s)
-            .into_iter()
-            .map(|(p, g)| WorktreeRef {
-                project: p.id.clone(),
-                path: g.path.clone(),
-            })
-            .collect();
-        let heading = open.scope.is_none();
+        let mut want = res::sections(&self.model, s, open.scope.as_ref());
+        // Keep targets still between samples. New worktrees precede the outside group.
+        want.sort_by_key(|section| {
+            (
+                section.group == res::Group::Outside,
+                open.tables
+                    .iter()
+                    .position(|(g, _)| *g == section.group)
+                    .unwrap_or(usize::MAX),
+            )
+        });
         let stop = self.stop_callback(cx);
         let model = self.model.clone();
         let shell = cx.entity_id();
@@ -487,15 +546,15 @@ impl Shell {
         };
         open.synced = Some((s.clone(), model.clone(), can_act));
         let mut old = std::mem::take(&mut open.tables);
-        let changed = want.len() != old.len() || want.iter().zip(&old).any(|(w, (o, _))| w != o);
-        for w in want {
+        let changed =
+            want.len() != old.len() || want.iter().zip(&old).any(|(w, (o, _))| &w.group != o);
+        for section in want {
+            let w = section.group.clone();
             let view = match old.iter().position(|(o, _)| *o == w) {
                 Some(at) => old.swap_remove(at).1,
                 None => cx.new(|cx| TableView::new(shell, cx)),
             };
-            view.update(cx, |t, cx| {
-                t.set(s, &model, (&w, heading), stop.clone(), cx)
-            });
+            view.update(cx, |t, cx| t.set(s, &model, section, stop.clone(), cx));
             open.tables.push((w, view));
         }
         if changed {
@@ -534,9 +593,7 @@ impl Shell {
                 project,
                 group,
                 model: &self.model,
-                stop: None,
-                links: false,
-                listed: Some(self.outside_processes),
+                listed: self.outside_processes,
             })
         {
             out.push(
@@ -600,13 +657,19 @@ impl Shell {
             .on_key_down(move |e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    let _ = escape.update(cx, |this, cx| this.close_processes(cx));
+                    let _ = escape.update(cx, |this, cx| {
+                        if this.processes.as_ref().is_some_and(|o| o.pending.is_some()) {
+                            this.finish_stop(false, cx)
+                        } else {
+                            this.close_processes(cx)
+                        }
+                    });
                 }
             })
             .on_mouse_down_out(outside)
             .max_h(viewport.height - style::r(90.).to_pixels(rem))
-            .overflow_y_scroll()
-            .track_scroll(&open.scroll)
+            .max_w(viewport.width - px(16.))
+            .gap(style::r(6.))
             .occlude()
             .children(body)
             .child(
@@ -617,8 +680,7 @@ impl Shell {
                     .child(res::CPU_NOTE),
             )
             // After the tables: their spinners turn over them.
-            .child(open.spinners.clone())
-            .child(chasm_ui::scroll_edges::scroll_edges(&open.scroll));
+            .child(open.spinners.clone());
         let placed = match &open.scope {
             Some(_) => anchored().position(point(
                 style::r(self.sidebar_width + 8.).to_pixels(rem),
@@ -642,13 +704,33 @@ impl Shell {
         let me = cx.entity().downgrade();
         let can_act = self.hub.read(cx).state().can_act();
         let (idle, frees) = self.popover_idle(open, s);
-        let on_stop_idle = can_act.then(|| {
-            let idle = idle.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut gpui::App| {
-                let _ = me.update(cx, |this, cx| this.stop_agents(&idle, cx));
-            }
-        });
-        let [head, idle_line] = res::popover_head(s, (idle.len(), frees), on_close, on_stop_idle);
+        let mut body = vec![res::processes_head(on_close).into_any_element()];
+        if open.scope.is_none() {
+            body.push(
+                res::memory_summary(Latest::memory(cx).summary(), self.model.multi())
+                    .into_any_element(),
+            );
+        }
+        if open.scope.is_none() || resources::under_pressure(s) {
+            body.push(res::host(s, false).into_any_element());
+        }
+        if !idle.is_empty() {
+            body.push(
+                res::idle_line(
+                    idle.len(),
+                    frees,
+                    can_act,
+                    self.model.multi() && open.scope.is_none(),
+                    move |_, _, cx| {
+                        let _ = me.update(cx, |this, cx| {
+                            this.request_stop(Pending::Agents(idle.clone()), cx)
+                        });
+                    },
+                )
+                .into_any_element(),
+            );
+        }
+        body.push(res::columns().into_any_element());
         // Laid out at the height each last drew at, not drawn again; one
         // not drawn yet draws to find it.
         let tables = open.tables.iter().map(|(_, t)| match t.read(cx).height() {
@@ -665,14 +747,63 @@ impl Shell {
                 .child("Nothing Chasm started is running.")
                 .into_any_element()
         });
-        head.into_iter()
-            .chain(open.scope.is_none().then(|| {
-                res::memory_summary(resources::MemorySummary::of(s, open.app_footprint))
-                    .into_any_element()
-            }))
-            .chain(idle_line)
-            .chain(tables)
-            .chain(empty)
-            .collect()
+        body.push(
+            div()
+                .id("process-list")
+                .min_h_0()
+                .flex_shrink(1.)
+                .overflow_y_scroll()
+                .track_scroll(&open.scroll)
+                .children(tables)
+                .children(empty)
+                .child(chasm_ui::scroll_edges::scroll_edges(&open.scroll))
+                .into_any_element(),
+        );
+        if let Some(pending) = &open.pending {
+            let label = match pending {
+                Pending::Agents(ids) => format!(
+                    "Stop {} idle {}? Resume by sending a message.",
+                    ids.len(),
+                    if ids.len() == 1 { "agent" } else { "agents" }
+                ),
+                Pending::Job {
+                    command: cmd,
+                    owner,
+                    ..
+                } => format!(
+                    "Stop {cmd} and its children{}?",
+                    if matches!(owner, chasm_protocol::JobOwner::Stray {}) {
+                        " outside Chasm"
+                    } else {
+                        ""
+                    }
+                ),
+            };
+            let mut line = div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(style::r(6.))
+                .child(div().flex_1().min_w_0().child(label));
+            for (id, text, confirm) in [
+                ("cancel-stop", "Cancel", false),
+                ("confirm-stop", "Stop", true),
+            ] {
+                let me = cx.entity().downgrade();
+                line = line.child(
+                    crate::chat::ui::button(
+                        id,
+                        text,
+                        crate::chat::ui::Tone::Secondary,
+                        !confirm || can_act,
+                    )
+                    .on_click(move |_, _, cx| {
+                        let _ = me.update(cx, |this, cx| this.finish_stop(confirm, cx));
+                    }),
+                );
+            }
+            body.push(line.into_any_element());
+        }
+        body
     }
 }
