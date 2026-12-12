@@ -198,9 +198,9 @@ pub struct TerminalFont {
     /// tried in order, e.g. `[Iosevka, Menlo]`. The first installed one is
     /// used and the others draw what it lacks. One that isn't installed is
     /// left out with a warning, and the one used is a warning if it isn't
-    /// monospaced. Default, and when none is installed:
-    /// the first installed of [`TerminalFont::DEFAULT_STACK`]. Empty for
-    /// the default.
+    /// monospaced. With no installed choice, [`load`] tries Ghostty
+    /// then Alacritty for an installed monospaced family. Empty selects
+    /// the first installed of [`TerminalFont::DEFAULT_STACK`].
     pub family: Vec<String>,
     /// `terminal.font_size`: the size in points, from
     /// [`TerminalFont::MIN_SIZE`] to [`TerminalFont::MAX_SIZE`]. Terminals
@@ -218,7 +218,7 @@ pub struct TerminalFont {
 impl Eq for TerminalFont {}
 
 impl TerminalFont {
-    /// The families tried, in order, without `terminal.font_family`.
+    /// The families tried, in order, without a configured or inherited family.
     pub const DEFAULT_STACK: &[&str] = &["JetBrains Mono", "SF Mono", "Menlo"];
     pub const DEFAULT_SIZE: f32 = 12.;
     pub const MIN_SIZE: f32 = 6.;
@@ -630,6 +630,8 @@ impl Diagnostic {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Default,
+    Ghostty,
+    Alacritty,
     /// The file's top level.
     File,
     /// The running channel's entry under `channels`.
@@ -689,11 +691,13 @@ pub fn path(var: impl Fn(&str) -> Option<OsString>, home: &Path) -> PathBuf {
     if let Some(path) = var(CONFIG_ENV).filter(|p| !p.is_empty()) {
         return PathBuf::from(path);
     }
-    let base = var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
+    config_home(var("XDG_CONFIG_HOME"), home).join("chasm/config.yaml")
+}
+
+fn config_home(xdg: Option<OsString>, home: &Path) -> PathBuf {
+    xdg.map(PathBuf::from)
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| home.join(".config"));
-    base.join("chasm").join("config.yaml")
+        .unwrap_or_else(|| home.join(".config"))
 }
 
 /// [`path`] from this process's environment; `None` without a `HOME`.
@@ -702,13 +706,28 @@ pub fn path_from_process() -> Option<PathBuf> {
     Some(path(|name| std::env::var_os(name), Path::new(&home)))
 }
 
-/// Reads the file at `path` for `channel`. A missing file is no file.
+/// Reads the file for `channel`, resolving the terminal family from the
+/// user's terminal configs even when there is no chasm file.
 pub fn load(path: &Path, channel: &str, home: &Path) -> Parsed {
-    match fs::read_to_string(path) {
-        Ok(text) => parse(&text, channel, home),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Parsed::defaults(),
-        Err(e) => Parsed::broken(Diagnostic::error(None, None, format!("cannot read: {e}"))),
-    }
+    let xdg = config_home(std::env::var_os("XDG_CONFIG_HOME"), home);
+    load_with_fonts(path, channel, home, &xdg, &SystemFonts)
+}
+
+fn load_with_fonts(
+    path: &Path,
+    channel: &str,
+    home: &Path,
+    xdg: &Path,
+    fonts: &dyn Fonts,
+) -> Parsed {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => {
+            return Parsed::broken(Diagnostic::error(None, None, format!("cannot read: {e}")));
+        }
+    };
+    parse_inner(&text, channel, home, fonts, Some(xdg))
 }
 
 /// Reads `text` for `channel`; `home` is what `~` stands for. The fonts
@@ -720,19 +739,33 @@ pub fn parse(text: &str, channel: &str, home: &Path) -> Parsed {
 /// [`parse`], checking the fonts it names against `fonts`, which is asked
 /// only if the file names one.
 pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Fonts) -> Parsed {
+    parse_inner(text, channel, home, fonts, None)
+}
+
+fn parse_inner(
+    text: &str,
+    channel: &str,
+    home: &Path,
+    fonts: &dyn Fonts,
+    xdg: Option<&Path>,
+) -> Parsed {
     let (root, more) = match yaml::parse(text) {
         Ok(parsed) => parsed,
         Err(e) => return Parsed::broken(Diagnostic::error(e.line, None, e.message)),
     };
-    let Some(root) = root.filter(|root| !root.is_null()) else {
-        return Parsed::defaults();
-    };
-    let Kind::Map(entries) = &root.kind else {
-        return Parsed::broken(Diagnostic::error(
-            Some(root.line),
-            None,
-            format!("expected a mapping of keys, not {}", root.kind_name()),
-        ));
+    let (entries, more): (&[Entry], bool) = match root.as_ref().filter(|root| !root.is_null()) {
+        None => (&[], false),
+        Some(Node {
+            kind: Kind::Map(entries),
+            ..
+        }) => (entries, more),
+        Some(root) => {
+            return Parsed::broken(Diagnostic::error(
+                Some(root.line),
+                None,
+                format!("expected a mapping of keys, not {}", root.kind_name()),
+            ));
+        }
     };
     let mut merge = Merge {
         config: Config::default(),
@@ -758,7 +791,7 @@ pub fn parse_with_fonts(text: &str, channel: &str, home: &Path, fonts: &dyn Font
         merge.channels(&channels.value, channel);
     }
     merge.check_bindings();
-    merge.check_fonts();
+    merge.check_fonts(xdg);
     merge.check_profiles();
     // Errors first, then by line, as the banner lists them.
     merge
@@ -1446,6 +1479,8 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Source::Default => "default",
+            Source::Ghostty => "ghostty",
+            Source::Alacritty => "alacritty",
             Source::File => "file",
             Source::Channel => "channel",
         })

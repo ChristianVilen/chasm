@@ -332,7 +332,13 @@ fn the_path_follows_chasm_config_then_xdg_then_home() {
 fn a_missing_file_is_every_default() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
-        load(&dir.path().join("config.yaml"), "x", dir.path()),
+        load_with_fonts(
+            &dir.path().join("config.yaml"),
+            "x",
+            dir.path(),
+            dir.path(),
+            &NoFonts
+        ),
         Parsed::defaults()
     );
     let unreadable = load(dir.path(), "x", dir.path());
@@ -748,6 +754,163 @@ fn parse_fonts(text: &str, installed: &[&str]) -> Parsed {
         proportional: Vec::new(),
     };
     super::parse_with_fonts(text, "dev-x", Path::new(HOME), &fonts)
+}
+
+fn from_home(home: &Path) -> Parsed {
+    load_with_fonts(
+        &home.join("config.yaml"),
+        "dev-x",
+        home,
+        &home.join("xdg"),
+        &TestFonts {
+            installed: Some(names(&["Menlo", "Iosevka", "Courier New", "Helvetica"])),
+            proportional: names(&["Helvetica"]),
+        },
+    )
+}
+
+#[test]
+fn terminal_defaults_follow_ghostty_in_file_order_then_alacritty() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let ghostty = home.join("xdg/ghostty");
+    fs::create_dir_all(&ghostty).unwrap();
+    fs::write(
+        home.join("xdg/alacritty.toml"),
+        "[font]\nnormal = { family = 'Courier New' }\nsize = 19",
+    )
+    .unwrap();
+    fs::write(ghostty.join("config"), "# font-family = Menlo\nfont-family = Missing\nfont-family = Helvetica\nfont-family = \"iosevka\"\n").unwrap();
+    let config = ghostty.join("config.ghostty");
+    fs::write(&config, "font-family=Menlo").unwrap();
+    let parsed = from_home(home);
+    assert_eq!(parsed.diagnostics, []);
+    assert_eq!(parsed.source("terminal.font_family"), Source::Ghostty);
+    assert_eq!(parsed.config.unwrap().terminal.font.family, ["Iosevka"]);
+    fs::write(&config, "font-family =\nfont-family=Menlo").unwrap();
+    assert_eq!(
+        from_home(home).config.unwrap().terminal.font.family,
+        ["Menlo"]
+    );
+    fs::write(
+        &config,
+        "font-family = \"\"\nfont-family-bold=Menlo\nfont-family=Helvetica",
+    )
+    .unwrap();
+    let parsed = from_home(home);
+    assert_eq!(parsed.diagnostics, []);
+    assert_eq!(parsed.source("terminal.font_family"), Source::Alacritty);
+    let mut expected = Config::default();
+    expected.terminal.font.family = names(&["Courier New"]);
+    assert_eq!(parsed.config.unwrap(), expected);
+
+    let unlisted = TestFonts {
+        installed: None,
+        proportional: vec![],
+    };
+    assert_eq!(
+        load_with_fonts(
+            &home.join("config.yaml"),
+            "dev-x",
+            home,
+            &home.join("xdg"),
+            &unlisted
+        ),
+        Parsed::defaults()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ghostty_app_support_can_reset_the_xdg_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let support = home.join("Library/Application Support/com.mitchellh.ghostty");
+    fs::create_dir_all(&support).unwrap();
+    fs::create_dir_all(home.join("xdg/ghostty")).unwrap();
+    fs::write(home.join("xdg/ghostty/config"), "font-family=Menlo").unwrap();
+    fs::write(
+        support.join("config.ghostty"),
+        "font-family=\nfont-family=Iosevka",
+    )
+    .unwrap();
+    assert_eq!(
+        from_home(home).config.unwrap().terminal.font.family,
+        ["Iosevka"]
+    );
+}
+
+#[test]
+fn explicit_families_win_and_diagnostics_name_the_effective_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::write(
+        home.join(".alacritty.toml"),
+        "font.normal.family = 'Iosevka'",
+    )
+    .unwrap();
+    let chasm = home.join("config.yaml");
+    fs::write(&chasm, "terminal: {font_size: 15, line_height: 1.2}").unwrap();
+    let font = from_home(home).config.unwrap().terminal.font;
+    assert_eq!(font.family, ["Iosevka"]);
+    assert_eq!(font.size, 15.);
+    assert_eq!(font.line_height, 1.2);
+    fs::write(&chasm, "terminal: {font_family: Menlo}").unwrap();
+    let parsed = from_home(home);
+    assert_eq!(parsed.source("terminal.font_family"), Source::File);
+    assert_eq!(parsed.config.unwrap().terminal.font.family, ["Menlo"]);
+    fs::write(&chasm, "terminal: {font_family: Menlo}\nchannels:\n  dev-x:\n    terminal: {font_family: [Courier New, Menlo]}").unwrap();
+    let parsed = from_home(home);
+    assert_eq!(parsed.source("terminal.font_family"), Source::Channel);
+    assert_eq!(
+        parsed.config.unwrap().terminal.font.family,
+        ["Courier New", "Menlo"]
+    );
+    fs::write(&chasm, "terminal: {font_family: Missing}").unwrap();
+    let parsed = from_home(home);
+    assert_eq!(
+        rendered(&parsed),
+        [
+            "config.yaml:1: warning: terminal.font_family: font family \"Missing\" is not installed; using \"Iosevka\""
+        ]
+    );
+    assert_eq!(parsed.source("terminal.font_family"), Source::Alacritty);
+    fs::write(&chasm, "terminal: {font_family: []}").unwrap();
+    let parsed = from_home(home);
+    assert!(parsed.has_errors());
+    assert_eq!(parsed.config.unwrap().terminal.font.family, ["Iosevka"]);
+}
+
+#[test]
+fn unsuitable_external_files_silently_leave_the_stack_in_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let ghostty = home.join("xdg/ghostty/config");
+    fs::create_dir_all(&ghostty).unwrap();
+    fs::write(home.join(".alacritty.toml"), "font.normal.family = 'Menlo'").unwrap();
+    let alacritty = home.join("xdg/alacritty.toml");
+    for text in [
+        "[font.normal",
+        "font.normal.family = 3",
+        "font.normal.family = 'Missing'",
+        "font.normal.family = 'Helvetica'",
+        "[font.bold]\nfamily='Menlo'",
+    ] {
+        fs::write(&alacritty, text).unwrap();
+        assert_eq!(from_home(home), Parsed::defaults());
+    }
+    fs::remove_dir(&ghostty).unwrap();
+    fs::write(&ghostty, b"font-family=Menlo\n\xff").unwrap();
+    assert_eq!(from_home(home), Parsed::defaults());
+    fs::write(
+        &ghostty,
+        format!("font-family=Menlo\n#{}", "x".repeat(300_000)),
+    )
+    .unwrap();
+    assert_eq!(from_home(home), Parsed::defaults());
+    fs::remove_file(&ghostty).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &ghostty).unwrap();
+    assert_eq!(from_home(home), Parsed::defaults());
 }
 
 #[test]

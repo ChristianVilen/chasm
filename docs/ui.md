@@ -9,6 +9,36 @@ For the GPUI crates: `chasm-app`, `chasm-editor`, `chasm-markup-view`, `chasm-te
 - Tooltips go through chasm-app's `tooltip` module. A control that does what a command does names it with `tooltip::command(label, cmd, cx)`, which draws the key the keymap in force gives it as caps after the label; don't write a key into the label.
 - Key caps (`⇧⌘I`, `⌃F`, `esc`) take a UI role, never `.mono()`: the system font draws ⌘ ⇧ ⌥ ⌃ at its letters' size, while mono fonts draw them small and light or leave them to a fallback, so a cap's modifiers and key look mismatched.
 
+## Terminal font
+
+`terminal.font_family` in Chasm's `config.yaml` takes precedence, including
+lists and channel overrides. If no configured family is installed, Chasm
+looks for an installed monospaced family in Ghostty, then Alacritty. This
+also works without a Chasm config. The fallback stays JetBrains Mono, SF
+Mono, then Menlo. Only the family is inherited. It applies to terminals,
+code, diffs and tool output. Interface text, font sizes and line heights
+keep their own settings.
+
+With `$XDG_CONFIG_HOME` defaulting to `~/.config`, Chasm checks these files
+in order.
+
+- Ghostty appends `font-family` entries from `$XDG_CONFIG_HOME/ghostty/config`
+  and `config.ghostty`, then on macOS the same two names under
+  `~/Library/Application Support/com.mitchellh.ghostty/`. An empty
+  assignment clears earlier entries. The first usable family wins.
+- Alacritty supplies `font.normal.family` from the first existing file among
+  `$XDG_CONFIG_HOME/alacritty/alacritty.toml`, `$XDG_CONFIG_HOME/alacritty.toml`,
+  `~/.config/alacritty/alacritty.toml` and `~/.alacritty.toml`.
+
+Only direct settings in regular files up to 256 KiB count. Chasm skips
+Ghostty includes, Alacritty imports and legacy YAML. Inheritance requires
+installed font enumeration, currently available on macOS.
+
+chasmd checks at startup and whenever it reloads Chasm's config. It watches
+only the Chasm file. After editing a terminal config, save Chasm's config or
+restart chasmd to refresh open terminals. `chasm config show` reads the files
+afresh and labels an inherited family `ghostty` or `alacritty`.
+
 ## Motion
 
 What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: give the hover group (a `.group(name)` that is unique on screen, not shared by every row) a `Hover::probe(name)` child, and its revealed element `Hover::revealed(el, &name)` in place of `.invisible().group_hover(…)` (`chasm_ui::fade`). An element the app mounts on hover state takes `Hover::appearance` and `Hover::appearing`. They fade in and go at once, and ask for frames only while the pointer is on the group and the fade runs. Reduce Motion and the demo's frozen clock turn them off, so tests and screenshots see elements at once. Hover tints are GPUI hover styles and stay instant.
