@@ -1257,8 +1257,11 @@ mod tests {
         cx: &mut TestAppContext,
         mut rows: Vec<Row>,
     ) -> (Entity<Shell>, &mut VisualTestContext) {
-        cx.update(crate::shell::init);
         let (shell, cx) = mount(cx);
+        // After the mount's own editor bindings, as the app binds them: on
+        // macOS the editor's ⌃F would otherwise outrank the prefix in the
+        // composer that a jump focuses.
+        cx.update(|_, cx| crate::shell::init(cx));
         rows.push(Row::Daemon(DaemonRow {
             profiles: vec![profile_row("home", "Home"), profile_row("work", "Work")],
             phase: DaemonPhase::Ready {},
