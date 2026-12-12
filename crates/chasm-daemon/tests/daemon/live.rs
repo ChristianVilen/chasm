@@ -490,7 +490,7 @@ fn an_open_request_and_the_timeline_survive_kill9_and_a_lost_cache() {
     }
     live.start();
     assert_eq!(live.timeline(&session), before, "rebuilt from the runs");
-    assert_eq!(live.live_state(&session).open_requests, state.open_requests);
+    assert_eq!(live.live_state(&session), state);
 
     // The answer resolves it, live.
     live.sent(&session, input[2]);

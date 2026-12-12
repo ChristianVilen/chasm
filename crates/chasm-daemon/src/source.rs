@@ -18,6 +18,10 @@ use crate::spool::{self, Follower, LogEnd};
 /// directory.
 pub struct RunSource {
     pub paths: ChannelPaths,
+    #[cfg(test)]
+    pub(crate) listings: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    pub(crate) visited: std::sync::Mutex<Vec<RunSeq>>,
     /// The configuration directory each run's output reported, by the
     /// run's directory: what a run reported stays so, so it is read once.
     pub(crate) reported: std::sync::Mutex<std::collections::BTreeMap<PathBuf, PathBuf>>,
@@ -34,6 +38,10 @@ impl RunSource {
     pub fn new(paths: ChannelPaths) -> Self {
         Self {
             paths,
+            #[cfg(test)]
+            listings: Default::default(),
+            #[cfg(test)]
+            visited: Default::default(),
             reported: Default::default(),
         }
     }
@@ -41,6 +49,9 @@ impl RunSource {
     /// The session's runs, in order. Directories whose name isn't a run
     /// number are not runs of a chasm session and are left out.
     pub fn runs(&self, session: &str) -> io::Result<Vec<RunSeq>> {
+        #[cfg(test)]
+        self.listings
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = self
             .paths
             .data_dir

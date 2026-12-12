@@ -5923,6 +5923,8 @@ fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
     });
     let before = activity(&live, "the stopped row", None);
     assert!(before < stop, "{before}");
+    let timeline = live.timeline(&session_id);
+    let state = live.live_state(&session_id);
     live.kill9();
     let dir = &live.env.paths.data_dir;
     fs::remove_file(dir.join("cache.sqlite")).unwrap();
@@ -5931,6 +5933,8 @@ fn an_idle_stop_keeps_its_rows_time_across_a_restart_without_a_cache() {
     }
     live.start();
     activity(&live, "the same time after the restart", Some(before));
+    assert_eq!(live.timeline(&session_id), timeline);
+    assert_eq!(live.live_state(&session_id), state);
 }
 
 fn wall_ms() -> i64 {

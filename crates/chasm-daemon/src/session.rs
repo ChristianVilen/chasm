@@ -1519,13 +1519,8 @@ impl Actor {
             .and_then(|()| self.catch_up())
             .and_then(|()| {
                 // The run still going, if a rewind kept it.
-                let runs = self
-                    .engine
-                    .source
-                    .runs(&self.session)
-                    .map_err(|e| format!("cannot list runs: {e}"))?;
-                match runs.last() {
-                    Some(&run) if !self.cuts.skipped(run) && self.recorded_end(run)?.is_none() => {
+                match self.runs()?.next_back() {
+                    Some(run) if !self.cuts.skipped(run) && self.recorded_end(run)?.is_none() => {
                         self.written(run)
                     }
                     _ => Ok(()),
@@ -1576,6 +1571,21 @@ impl Actor {
         self.writes(Mode::Live)
     }
 
+    fn runs(&self) -> Result<impl DoubleEndedIterator<Item = RunSeq> + use<>, String> {
+        let runs = self
+            .engine
+            .source
+            .runs(&self.session)
+            .map_err(|e| format!("cannot list runs: {e}"))?
+            .into_iter();
+        #[cfg(test)]
+        let runs = {
+            let source = self.engine.source.clone();
+            runs.inspect(move |run| source.visited.lock().unwrap().push(*run))
+        };
+        Ok(runs)
+    }
+
     /// Decodes every run before `run`, finishing each with its recorded
     /// end, and starts `run`; with `end`, finishes `run` too.
     fn reach(&mut self, run: RunSeq, end: bool) -> Result<(), String> {
@@ -1592,13 +1602,8 @@ impl Actor {
                 }
                 Some(current) if !cursor.ended => self.finish(current)?,
                 _ => {
-                    let runs = self
-                        .engine
-                        .source
-                        .runs(&self.session)
-                        .map_err(|e| format!("cannot list runs: {e}"))?;
-                    let next = runs
-                        .into_iter()
+                    let next = self
+                        .runs()?
                         .find(|r| Some(*r) > cursor.run && *r <= run && !self.cuts.skipped(*r));
                     match next {
                         Some(next) => self.begin(next),
@@ -1626,22 +1631,29 @@ impl Actor {
         }
     }
 
-    /// Decodes every run whose end is recorded.
+    /// Walks the ordered runs up to the first kept run without a recorded end.
     fn catch_up(&mut self) -> Result<(), String> {
         self.load()?;
-        let runs = self
-            .engine
-            .source
-            .runs(&self.session)
-            .map_err(|e| format!("cannot list runs: {e}"))?;
-        for run in runs {
-            if self.projector().cursor().run > Some(run) || self.cuts.skipped(run) {
+        for run in self.runs()? {
+            let cursor = self.projector().cursor();
+            if cursor.run > Some(run) || self.cuts.skipped(run) {
                 continue;
             }
-            if self.recorded_end(run)?.is_none() {
+            let Some(end) = self.recorded_end(run)? else {
                 break;
+            };
+            if cursor.run != Some(run) {
+                // An unfinished checkpoint's directory may be missing.
+                if let Some(current) = cursor.run
+                    && !cursor.ended
+                {
+                    self.finish(current)?;
+                }
+                self.begin(run);
+            } else if cursor.ended {
+                continue;
             }
-            self.reach(run, true)?;
+            self.finish_recorded(run, end)?;
         }
         Ok(())
     }
@@ -1683,6 +1695,10 @@ impl Actor {
         let end = self
             .recorded_end(run)?
             .ok_or_else(|| format!("run {run} has no recorded end"))?;
+        self.finish_recorded(run, end)
+    }
+
+    fn finish_recorded(&mut self, run: RunSeq, end: End) -> Result<(), String> {
         let (tail, _) = self.read(run, None, true)?;
         // A line without its `\n` has no number: it comes after every
         // write. A rewind's cut comes before it.
@@ -2411,6 +2427,161 @@ mod tests {
             ended: false,
             state: "{}".into(),
         }
+    }
+
+    fn record_end(actor: &mut Actor, run: u32) {
+        let end = End::Exited {
+            status: Some(0),
+            signal: None,
+        };
+        seal::record_end(
+            actor.db().unwrap(),
+            SESSION,
+            &run.to_string(),
+            end,
+            None,
+            run.into(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn cold_catch_up_walks_one_listing_once() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut actor = actor(&engine);
+        for run in [10, 4, 1, 2, 8] {
+            std::fs::create_dir_all(engine.source.dir(SESSION, RunSeq(run))).unwrap();
+            record_end(&mut actor, run);
+        }
+        actor.timeline(None, 100).unwrap();
+        assert_eq!(engine.source.listings.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            *engine.source.visited.lock().unwrap(),
+            [1, 2, 4, 8, 10].map(RunSeq)
+        );
+        let cursor = actor.projector().cursor();
+        assert_eq!(cursor.run, Some(RunSeq(10)));
+        assert!(cursor.ended);
+    }
+
+    #[test]
+    fn catch_up_stops_before_an_unended_run_even_when_the_current_directory_is_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut actor = actor(&engine);
+        actor.catch_up().unwrap();
+        assert_eq!(actor.projector().cursor().run, None);
+
+        actor.written(RunSeq(1)).unwrap();
+        let current = actor.projector().cursor();
+        assert_eq!(current.run, Some(RunSeq(1)));
+        record_end(&mut actor, 1);
+        for run in [2, 3] {
+            std::fs::create_dir_all(engine.source.dir(SESSION, RunSeq(run))).unwrap();
+        }
+        record_end(&mut actor, 3);
+        actor.catch_up().unwrap();
+        assert_eq!(actor.projector().cursor(), current);
+
+        record_end(&mut actor, 2);
+        actor.catch_up().unwrap();
+        assert_eq!(actor.projector().cursor().run, Some(RunSeq(3)));
+        assert!(actor.projector().cursor().ended);
+        assert!(crate::claude_jsonl::is_recorded(actor.db().unwrap(), SESSION, "1").unwrap());
+    }
+
+    #[test]
+    fn catch_up_from_a_partial_checkpoint_matches_a_rebuild_with_a_rewind() {
+        use chasm_run::session_dir::{IdxRecord, OUT, OUT_IDX};
+
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut live = actor(&engine);
+        let db = live.db().unwrap();
+        db.execute(
+            "INSERT INTO session_rewinds (action_id, session_id, prompt_action, prompt_text, \
+             cut_run, cut_seq, after_run, files, created_at) \
+             VALUES ('01JEB6Q9X1Y2Z3A4B5C6D7E8H1', ?1, 'p', 'text', '1', 2, '2', '{\"Kept\":{}}', 2)",
+            [SESSION],
+        )
+        .unwrap();
+        let prompt = |text: &str| {
+            serde_json::json!({
+                "type": "user", "isReplay": true, "uuid": text, "message": {"content": text}
+            })
+            .to_string()
+        };
+        for run in 1..=3 {
+            let dir = engine.source.dir(SESSION, RunSeq(run));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut out = String::new();
+            let mut idx = Vec::new();
+            let mut line = |text: &str, obs_seq| {
+                out.push_str(&prompt(text));
+                out.push('\n');
+                let record = IdxRecord {
+                    out_offset: out.len() as u64,
+                    wall_ms: run.into(),
+                    mono_ns: run.into(),
+                    obs_seq,
+                };
+                idx.extend(chasm_shim_protocol::encode_msg(&record).unwrap());
+            };
+            line(&format!("line {run}"), 1);
+            if run == 1 {
+                line("cut here", 2);
+            }
+            out.push_str(&prompt(&format!("tail {run}")));
+            std::fs::write(dir.join(OUT_IDX), idx).unwrap();
+            std::fs::write(dir.join(OUT), out).unwrap();
+        }
+        record_end(&mut live, 1);
+        // Live delivery discovers run 1 and skips run 2 despite its missing end.
+        live.written(RunSeq(3)).unwrap();
+        let listings = engine.source.listings.load(Ordering::Relaxed);
+        live.written(RunSeq(3)).unwrap();
+        assert_eq!(engine.source.listings.load(Ordering::Relaxed), listings);
+        let messages = |items: &[(ItemSeq, Item)]| {
+            items
+                .iter()
+                .filter_map(|(_, item)| match &item.body {
+                    ItemBody::UserMessage { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let partial = live.timeline(None, 100).unwrap();
+        assert_eq!(messages(&partial), ["line 1", "line 3"]);
+        let cursor = live.projector().cursor();
+        assert!(!cursor.ended && cursor.offset > 0);
+
+        engine.writer.clear(SESSION).unwrap();
+        let mut resumed = actor(&engine);
+        resumed.catch_up().unwrap();
+        assert_eq!(resumed.projector().cursor().run, Some(RunSeq(1)));
+        resumed.written(RunSeq(3)).unwrap();
+        assert_eq!(resumed.timeline(None, 100).unwrap(), partial);
+        assert_eq!(resumed.projector().cursor(), cursor);
+        assert_eq!(resumed.projector().live(), live.projector().live());
+
+        let mut restored = actor(&engine);
+        restored.load().unwrap();
+        assert_eq!(restored.projector().cursor(), cursor);
+        record_end(&mut restored, 3);
+        let expected = restored.timeline(None, 100).unwrap();
+        assert_eq!(messages(&expected), ["line 1", "line 3", "tail 3"]);
+        assert!(restored.projector().cursor().ended);
+
+        engine.writer.clear(SESSION).unwrap();
+        let mut rebuilt = actor(&engine);
+        assert_eq!(rebuilt.timeline(None, 100).unwrap(), expected);
+        assert_eq!(rebuilt.projector().cursor(), restored.projector().cursor());
+        assert_eq!(rebuilt.projector().live(), restored.projector().live());
+        assert_eq!(
+            rebuilt.projector().checkpoint(),
+            restored.projector().checkpoint()
+        );
     }
 
     /// Catching up on dropped lines with the session unloaded, as a failed
