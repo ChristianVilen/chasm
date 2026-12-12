@@ -5,8 +5,8 @@
 //! under one run row, and an expanded subagent's
 //! transcript right below its row. While its turn runs, a run that ends
 //! the transcript shows its latest call on a live row of its own. Once a
-//! turn that ran tools is over, everything between its prompt and the
-//! reply that ends it folds into one run row. A skill's instructions take
+//! turn that ran tools is over, its work folds around the prompt, async
+//! questions with their context, notices and final reply. A skill's instructions take
 //! no row: they are a member of the row of the skill call or prompt they
 //! belong to. [`diff`]
 //! compares two projections by key and says how to update the GPUI list:
@@ -455,7 +455,8 @@ impl ChatModel {
         if main {
             self.ended = ended(view, self.running);
         }
-        for (at, item) in view.rows.values().enumerate() {
+        let mut items = view.rows.values().enumerate().peekable();
+        while let Some((at, item)) = items.next() {
             if main && item.item.turn != turn.0 {
                 self.flush_run(scope, depth, &mut run, false, views, shown, out);
                 match turn.0 {
@@ -504,16 +505,24 @@ impl ChatModel {
                         .next()
                         .is_none()
             });
-            // A finished turn's work folds, but for its prompt, the reply
-            // that ends it and notices, which stay in view.
+            // Codex can explain a decision in the message immediately
+            // before asking. Leave that context beside the question.
+            let explains = matches!(item.item.body, ItemBody::AssistantText { .. })
+                && items.peek().is_some_and(|(_, next)| {
+                    next.item.turn == item.item.turn
+                        && matches!(next.item.body, ItemBody::AsyncQuestions { .. })
+                });
             let its_turn = item.item.turn.filter(|_| main);
             let ended = its_turn.and_then(|t| self.ended.get(&t));
             let ends_turn = ended.is_some_and(|(end, _)| end.as_ref() == Some(&item.item.id));
             if let Some((_, true)) = ended
                 && !ends_turn
+                && !explains
                 && !matches!(
                     item.item.body,
-                    ItemBody::UserMessage { .. } | ItemBody::Notice { .. }
+                    ItemBody::UserMessage { .. }
+                        | ItemBody::Notice { .. }
+                        | ItemBody::AsyncQuestions { .. }
                 )
             {
                 if !joins {
@@ -2052,6 +2061,41 @@ mod tests {
         model.toggle(RowKey::Run(ScopeId::Main {}, main("i1")));
         let open = feed.project(&mut model);
         assert_eq!(keys(&open)[2..4], [item_key("i1"), item_key("i2")]);
+    }
+
+    #[test]
+    fn async_questions_and_their_context_stay_outside_the_work_fold() {
+        let ask = item(
+            4,
+            ItemBody::AsyncQuestions {
+                context: String::new(),
+                questions: vec![chasm_model::AsyncQuestion {
+                    id: "q".into(),
+                    title: "Which colour?".into(),
+                    options: vec!["Blue".into()],
+                }],
+            },
+        );
+        let rows = [prompt(0), text(1), tool(2), text(3), ask, text(5)]
+            .into_iter()
+            .map(|r| in_turn(1, r))
+            .collect();
+        let feed = Feed::new(rows, 6, None);
+        let mut model = ChatModel::default();
+        let rows = feed.project(&mut model);
+        let key = |n: &str| RowKey::Item(ScopeId::Main {}, ItemId::user(n));
+        let fold = RowKey::Run(ScopeId::Main {}, ItemId::user("i1"));
+        assert_eq!(
+            keys(&rows),
+            [key("i0"), fold.clone(), key("i3"), key("i4"), key("i5")]
+        );
+        assert!(rows.last().unwrap().ends_turn);
+        model.toggle(fold);
+        let open = feed.project(&mut model);
+        assert_eq!(
+            keys(&open)[2..],
+            [key("i1"), key("i2"), key("i3"), key("i4"), key("i5")]
+        );
     }
 
     /// The latest turn's fold says how long it worked; the status row

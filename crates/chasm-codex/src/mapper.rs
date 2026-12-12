@@ -813,6 +813,9 @@ impl CodexMapper {
         };
         match item["type"].as_str().unwrap_or_default() {
             kind @ ("agentMessage" | "reasoning") => {
+                if self.done_texts.contains(native) {
+                    return;
+                }
                 let ix = self.text(native, kind == "reasoning", at, out);
                 if let Some(text) = item["text"].as_str().filter(|t| !t.is_empty()) {
                     self.push_text(ix, text, at, out);
@@ -849,6 +852,32 @@ impl CodexMapper {
         match item["type"].as_str().unwrap_or_default() {
             kind @ ("agentMessage" | "reasoning") => {
                 let reasoning = kind == "reasoning";
+                // A question is actionable as soon as its item completes,
+                // even if nothing else streams before the turn ends.
+                if !reasoning && let Some(body) = crate::async_questions::message(native, item) {
+                    if !self.done_texts.insert(native.to_owned()) {
+                        return;
+                    }
+                    if origin.ended_turn.is_none() {
+                        self.ensure_turn(out);
+                        self.settle_reply(None, out);
+                    }
+                    let at_ms = self
+                        .text_ix(native)
+                        .map_or_else(|| at.at_ms(), |ix| self.texts.remove(ix).at_ms);
+                    out.push(CanonicalEvent::ItemCompleted {
+                        item: Item {
+                            id: ItemId::message_block(self.run.seq, native, 0),
+                            scope: ScopeId::Main {},
+                            parent: None,
+                            turn: origin.ended_turn.or(self.turn),
+                            status: ItemStatus::Complete,
+                            at_ms,
+                            body,
+                        },
+                    });
+                    return;
+                }
                 let text = if reasoning {
                     reasoning_text(item)
                 } else {
@@ -2768,6 +2797,50 @@ mod tests {
             })
             .collect();
         assert_eq!(inputs, [50]);
+    }
+
+    #[test]
+    fn async_questions_complete_once_and_plain_async_messages_stay_text() {
+        let mut steps = opened().to_vec();
+        steps.push(turn_start("a"));
+        let question = json!({"id":"call_1", "type":"agentMessage", "delivery":"async",
+            "text":"Context\n\nColour?\n- Blue\n- Teal\n\nNotes?",
+            "questions":[{"title":"Colour?", "options":["Blue","Teal"]},{"title":"Notes?"}]});
+        for method in [
+            "item/started",
+            "item/completed",
+            "item/started",
+            "item/completed",
+        ] {
+            steps.push((false, json!({"method":method, "params":{"item":question}})));
+        }
+        let events = feed(&steps);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::ItemCompleted {
+            item: Item { body: ItemBody::AsyncQuestions { context, questions }, .. }
+        } if context == "Context" && questions.len() == 2 && questions[1].options.is_empty()
+            && questions[1].id == r#"["request_user_input_async","call_1",1]"#))
+        );
+        steps.push((
+            false,
+            json!({"method":"item/completed", "params":{"item":{
+            "id":"other","type":"agentMessage","delivery":"async","text":"Just a note."}}}),
+        ));
+        steps.push((
+            false,
+            json!({"method":"turn/completed","params":{"turn":{"status":"completed"}}}),
+        ));
+        let bodies = feed(&steps)
+            .into_iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::ItemCompleted { item } => Some(item.body),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(matches!(bodies.as_slice(), [ItemBody::UserMessage { .. },
+            ItemBody::AsyncQuestions { .. }, ItemBody::AssistantText { text, .. }] if text == "Just a note."));
     }
 
     #[test]

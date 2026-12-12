@@ -46,7 +46,12 @@ impl Recall {
 
     /// Takes chasmd's list for the walk, in the editor's line endings.
     pub(super) fn listed_as(&mut self, prompts: Vec<String>) {
-        let prompts = prompts.into_iter().map(|p| p.replace("\r\n", "\n"));
+        // A recalled answer must not send its question ID a second time.
+        let prompts = prompts.into_iter().map(|p| {
+            chasm_codex::async_questions::display(&p)
+                .unwrap_or(p)
+                .replace("\r\n", "\n")
+        });
         self.prompts = Some(prompts.collect());
     }
 

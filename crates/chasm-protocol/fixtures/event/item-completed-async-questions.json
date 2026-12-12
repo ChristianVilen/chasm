@@ -1,0 +1,31 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "msg:1:call_color:0",
+      "scope": {
+        "Main": {}
+      },
+      "turn": {
+        "run": 1,
+        "n": 1
+      },
+      "status": "Complete",
+      "at_ms": 1764850050000,
+      "body": {
+        "AsyncQuestions": {
+          "context": "Choose a palette.",
+          "questions": [
+            {
+              "id": "[\"request_user_input_async\",\"call_color\",0]",
+              "title": "Which accent?",
+              "options": [
+                "Blue",
+                "Green"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

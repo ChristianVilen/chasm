@@ -1,0 +1,33 @@
+{"dir":"in","msg":{"method":"initialize","id":1}}
+{"dir":"out","msg":{"id":1,"result":{}}}
+{"dir":"in","msg":{"method":"initialized"}}
+{"dir":"in","msg":{"method":"skills/extraRoots/set","id":2}}
+{"dir":"out","msg":{"id":2,"result":{}}}
+{"dir":"in","msg":{"method":"model/list","id":3}}
+{"dir":"out","msg":{"id":3,"result":{"data":[]}}}
+{"dir":"in","msg":{"method":"config/read","id":4}}
+{"dir":"out","msg":{"id":4,"result":{"config":{}}}}
+{"dir":"in","msg":{"method":"thread/start","id":5}}
+{"dir":"out","msg":{"id":5,"result":{"thread":{"id":"11111111-2222-4333-8444-555555555555"},"model":"demo"}}}
+{"dir":"in","msg":{"method":"turn/start","id":6}}
+{"dir":"out","msg":{"id":6,"result":{"turn":{"id":"t1"}}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turn":{"id":"t1","status":"inProgress","items":[]}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"commandExecution","id":"cmd","command":"cat palette.txt","cwd":"/w","status":"completed","aggregatedOutput":"Teal\n","exitCode":0}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"commandExecution","id":"cmd","command":"cat palette.txt","cwd":"/w","status":"completed","aggregatedOutput":"Teal\n","exitCode":0}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"agentMessage","id":"intro","phase":"commentary","text":"The current accent is teal. Blue would match the new header."}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"agentMessage","id":"intro","phase":"commentary","text":"The current accent is teal. Blue would match the new header."}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"agentMessage","id":"call_color","phase":"final_answer","delivery":"async","text":"Which accent?\n- Teal\n- Blue\n- Green\n- Red","questions":[{"title":"Which accent?","options":["Teal","Blue","Green","Red"]}]}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"agentMessage","id":"call_color","phase":"final_answer","delivery":"async","text":"Which accent?\n- Teal\n- Blue\n- Green\n- Red","questions":[{"title":"Which accent?","options":["Teal","Blue","Green","Red"]}]}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"agentMessage","id":"last","phase":"final_answer","text":"Waiting for your choice."}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t1","item":{"type":"agentMessage","id":"last","phase":"final_answer","text":"Waiting for your choice."}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turn":{"id":"t1","status":"completed","items":[]}}}}
+{"dir":"in","msg":{"method":"turn/start","id":7}}
+{"dir":"out","msg":{"id":7,"result":{"turn":{"id":"t2"}}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turn":{"id":"t2","status":"inProgress","items":[]}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t2","item":{"type":"agentMessage","id":"call_notes","phase":"final_answer","delivery":"async","text":"Any notes?","questions":[{"title":"Any notes?"}]}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t2","item":{"type":"agentMessage","id":"call_notes","phase":"final_answer","delivery":"async","text":"Any notes?","questions":[{"title":"Any notes?"}]}}}}
+{"dir":"in","msg":{"method":"turn/steer","id":8}}
+{"dir":"out","msg":{"id":8,"result":{"turnId":"t2"}}}
+{"dir":"out","msg":{"method":"item/started","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t2","item":{"type":"agentMessage","id":"done","phase":"final_answer","text":"Updated the palette."}}}}
+{"dir":"out","msg":{"method":"item/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turnId":"t2","item":{"type":"agentMessage","id":"done","phase":"final_answer","text":"Updated the palette."}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"11111111-2222-4333-8444-555555555555","turn":{"id":"t2","status":"completed","items":[]}}}}

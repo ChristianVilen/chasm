@@ -1026,6 +1026,8 @@ fn popup_shadow() -> Vec<gpui::BoxShadow> {
 
 /// `text`'s words on one line, cut after `chars` characters.
 fn one_line(text: &str, chars: usize) -> String {
+    let reply = chasm_codex::async_questions::display(text);
+    let text = reply.as_deref().unwrap_or(text);
     let mut out = String::new();
     let mut letters = text
         .split_whitespace()

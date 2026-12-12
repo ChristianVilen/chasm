@@ -1918,6 +1918,7 @@ dependencies = [
  "futures-lite",
  "chasm-build",
  "chasm-client",
+ "chasm-codex",
  "chasm-config",
  "chasm-core",
  "chasm-editor",

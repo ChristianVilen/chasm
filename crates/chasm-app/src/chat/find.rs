@@ -519,7 +519,8 @@ impl ChatView {
                 let attachments = attachments.clone();
                 // The text the bubble draws.
                 let text = super::rows::bubble_text(text, source.as_ref()).to_owned();
-                let text = text.as_str();
+                let reply = chasm_codex::async_questions::display(&text);
+                let text = reply.as_deref().unwrap_or(&text);
                 let open = self.model.is_open(&row.key);
                 // The paragraphs as the bubble draws them, with its
                 // mentions' chips.
@@ -595,6 +596,18 @@ impl ChatView {
                     .unwrap_or_default();
                 RowText {
                     paras: RowText::numbered(0, paras),
+                    ..RowText::default()
+                }
+            }
+            ItemBody::AsyncQuestions { context, questions } => {
+                let parsed = self.markdown.get(id, context, false);
+                let mut paras = RowText::numbered(0, chasm_markup_view::doc_texts(&parsed.settled));
+                let lines = questions
+                    .iter()
+                    .flat_map(|q| std::iter::once(&q.title).chain(&q.options));
+                paras.extend(RowText::numbered(1, lines.cloned().collect()));
+                RowText {
+                    paras,
                     ..RowText::default()
                 }
             }

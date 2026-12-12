@@ -7,6 +7,14 @@ use crate::event::{Request, Resolution};
 use crate::id::{ActionId, ItemId, RequestId, ScopeId, SessionId, TaskId, TurnId};
 use crate::spool::SpoolPos;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsyncQuestion {
+    /// Provider identity of this question within its message.
+    pub id: String,
+    pub title: String,
+    pub options: Vec<String>,
+}
+
 /// One row of a transcript. See the crate docs for item granularity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -151,6 +159,12 @@ pub enum ItemBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         resume_at: Option<String>,
     },
+    /// An assistant message answered by an ordinary prompt. Its questions
+    /// do not block the turn or open a request.
+    AsyncQuestions {
+        context: String,
+        questions: Vec<AsyncQuestion>,
+    },
     Reasoning {
         text: String,
     },
@@ -226,7 +240,9 @@ impl ItemBody {
     pub fn kind(&self) -> ItemKind {
         match self {
             ItemBody::UserMessage { .. } => ItemKind::UserMessage {},
-            ItemBody::AssistantText { .. } => ItemKind::AssistantText {},
+            ItemBody::AssistantText { .. } | ItemBody::AsyncQuestions { .. } => {
+                ItemKind::AssistantText {}
+            }
             ItemBody::Reasoning { .. } => ItemKind::Reasoning {},
             ItemBody::ToolCall { tool, name, .. } => ItemKind::ToolCall {
                 tool: *tool,

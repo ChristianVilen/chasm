@@ -979,6 +979,86 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
     );
 }
 
+#[test]
+fn async_questions_take_prompts_after_completion_and_during_work() {
+    let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Choose an accent colour");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let questions = || {
+        live.timeline(&id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::AsyncQuestions { context, questions } => {
+                    assert!(context.is_empty());
+                    Some(questions)
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let first = questions();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].options, ["Teal", "Blue", "Green", "Red"]);
+    assert!(live.live_state(&id).open_requests.is_empty());
+    assert_eq!(
+        texts(&live.timeline(&id)).last().unwrap().1,
+        "Waiting for your choice."
+    );
+    send(
+        &mut app,
+        session,
+        &chasm_codex::async_questions::reply(&first[0], &first[0].options[1]),
+    );
+    wait_until("a second question while Codex runs", || {
+        questions().len() == 2
+    });
+    let second = questions().pop().unwrap();
+    assert!(second.options.is_empty());
+    assert!(live.live_state(&id).open_requests.is_empty());
+    send_as(
+        &mut app,
+        session,
+        &chasm_codex::async_questions::reply(&second, "Keep it light."),
+        SendMode::Steer,
+    );
+    wait_turn(&live, &id, RunSeq(1), 3);
+    let writes = written(&live, &id, "1");
+    let prompts = writes
+        .iter()
+        .filter(|w| matches!(w["method"].as_str(), Some("turn/start" | "turn/steer")))
+        .collect::<Vec<_>>();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[1]["method"], "turn/start");
+    assert_eq!(prompts[2]["method"], "turn/steer");
+    assert_eq!(prompts[2]["params"]["expectedTurnId"], "t2");
+    for (prompt, call, title, answer) in [
+        (prompts[1], "call_color", "Which accent?", "Blue"),
+        (prompts[2], "call_notes", "Any notes?", "Keep it light."),
+    ] {
+        let text = prompt["params"]["input"][0]["text"].as_str().unwrap();
+        let body = text
+            .strip_prefix("<send_user_message_question_reply>\n")
+            .unwrap()
+            .strip_suffix("\n</send_user_message_question_reply>")
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(body).unwrap(),
+            serde_json::json!([{
+                "questionItemId": format!("[\"request_user_input_async\",\"{call}\",0]"),
+                "question": title, "answer": answer
+            }])
+        );
+    }
+    assert_eq!(
+        texts(&live.timeline(&id)).last().unwrap().1,
+        "Updated the palette."
+    );
+}
+
 /// Codex's question for the user opens a question card, and the answer
 /// goes back by the question's ID.
 #[test]

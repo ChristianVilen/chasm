@@ -15,6 +15,7 @@
 mod activation;
 #[cfg(test)]
 mod anchoring;
+mod async_questions;
 pub mod attachments;
 mod blank;
 mod commands;
@@ -111,6 +112,8 @@ pub struct ChatView {
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
+    /// Inline answers leave the follow-up composer available while a turn runs.
+    async_answers: HashMap<String, Entity<Editor>>,
     /// Forms' open questions and own answers, until answered.
     forms: HashMap<RequestId, dock::Form>,
     /// The form question the composer answers, while it answers one: the
@@ -454,6 +457,7 @@ impl ChatView {
             model_told: None,
             editor,
             picks: HashMap::new(),
+            async_answers: HashMap::new(),
             forms: HashMap::new(),
             answering: None,
             follow_up_caret: None,
@@ -610,9 +614,10 @@ impl ChatView {
         window.focus(&focus, cx);
     }
 
-    /// The transcript or its find bar has focus, for their keys.
+    /// The transcript, an inline answer or its find bar has focus.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
-        self.selection.focus_handle(cx).is_focused(window) || self.find_focused(window, cx)
+        self.selection.focus_handle(cx).contains_focused(window, cx)
+            || self.find_focused(window, cx)
     }
 
     pub fn mode(&self) -> Mode {
@@ -636,6 +641,7 @@ impl ChatView {
             self.actions.update(cx, |a, _| a.rearm_seen(session));
         }
         self.mode = mode;
+        self.dirty |= !self.async_answers.is_empty();
         // A key's pick answers only in the chat it was made in.
         self.pick_timer = None;
         self.quote.close();
@@ -885,7 +891,8 @@ impl ChatView {
 
     /// Brings the rows and the list up to date with the topics.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.project_holding(cx);
+        let mut rows = self.project_holding(cx);
+        self.sync_async_questions(&mut rows, cx);
 
         // A reader at the main scope's "earlier messages" row keeps the
         // content below it where it is once the page arrives above it.

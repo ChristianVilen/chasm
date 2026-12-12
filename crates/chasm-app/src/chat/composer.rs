@@ -132,6 +132,7 @@ pub fn bind_fixed(cx: &mut App) {
         // Over the editor's, when the caret is on the edge row.
         KeyBinding::new("up", RecallBack, ctx),
         KeyBinding::new("down", RecallForward, ctx),
+        KeyBinding::new("enter", Send, Some("AsyncAnswer > Editor")),
     ]);
 }
 

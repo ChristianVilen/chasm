@@ -46,6 +46,8 @@ pub enum Busy {
     Rewind(SessionId),
     /// Review comments sent as a prompt ([`Actions::send_text`]).
     Comments(SessionId),
+    /// An answer sent as a prompt, independent of the composer's draft.
+    AsyncAnswer(SessionId, String),
     /// A Restore or Delete of a stashed draft, by the action that stashed
     /// it.
     Stashed(SessionId, ActionId),
@@ -67,6 +69,7 @@ impl Busy {
             | Self::Queued(s, _)
             | Self::Rewind(s)
             | Self::Comments(s)
+            | Self::AsyncAnswer(s, _)
             | Self::Stashed(s, _)
             | Self::Goal(s)
             | Self::SideChat(s) => *s,
@@ -614,17 +617,27 @@ impl Actions {
         text: String,
         cx: &mut Context<Self>,
     ) -> Option<ActionId> {
+        self.send_prompt(Busy::Comments(session), text, SendMode::Queue, cx)
+    }
+
+    pub fn send_prompt(
+        &mut self,
+        what: Busy,
+        text: String,
+        mode: SendMode,
+        cx: &mut Context<Self>,
+    ) -> Option<ActionId> {
+        let session = what.session();
         let action = Action::Send {
             session,
             text: text.clone(),
             attachments: Vec::new(),
-            mode: SendMode::Queue,
+            mode,
             consumes_draft_rev: None,
             from: None,
         };
-        let id = self.act(Busy::Comments(session), action, cx)?;
-        self.prompts
-            .add(session, id, text, Vec::new(), SendMode::Queue);
+        let id = self.act(what, action, cx)?;
+        self.prompts.add(session, id, text, Vec::new(), mode);
         Some(id)
     }
 
@@ -754,7 +767,9 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
-                Busy::Resend(session, _) | Busy::Comments(session) => {
+                Busy::Resend(session, _)
+                | Busy::Comments(session)
+                | Busy::AsyncAnswer(session, _) => {
                     self.prompts.remove(session, acked.id);
                     self.notices.insert(session, capitalized(&describe(reason)));
                 }

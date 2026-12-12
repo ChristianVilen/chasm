@@ -304,6 +304,21 @@ impl ChatView {
                 let me = cx.entity().downgrade();
                 self.text_part(item, text, row.text_total, 0, false, ix, &me, cx)
             }
+            ItemBody::AsyncQuestions { context, questions } => {
+                let mut body = div().flex().flex_col().gap(style::space::S10);
+                if !context.is_empty() {
+                    body = body.child(self.markdown(item, context, ix));
+                }
+                // The introduction uses the first selection body. The
+                // second holds each title followed by its option labels.
+                let mut select = self.select_at(ix, 1);
+                select.key.0 += 1;
+                for q in questions {
+                    body = body.child(self.async_question(q, &select, cx));
+                    select.key.1 += 1 + q.options.len();
+                }
+                body.into_any_element()
+            }
             ItemBody::Reasoning { .. } => self.thoughts(key, &[row], ix, cx),
             ItemBody::ToolCall {
                 tool: ToolKind::Skill,
@@ -1351,6 +1366,8 @@ impl ChatView {
         // A heartbeat's prompt shows the agent's own words as the body,
         // between the line that says which wake it is and the one that says
         // how to end it.
+        let reply = chasm_codex::async_questions::display(text);
+        let text = reply.as_deref().unwrap_or(text);
         let full = text;
         let (head, text, foot) = match &from {
             Some(Sender::Chasm(chasm_model::ChasmSource::Heartbeat { .. })) => {
@@ -1607,7 +1624,7 @@ impl ChatView {
     ) -> AnyElement {
         let of = CopyOf::Prompt(item.id.clone());
         let copied = self.copying(&of).is_some();
-        let source = text.to_owned();
+        let source = chasm_codex::async_questions::display(text).unwrap_or_else(|| text.to_owned());
         let copy = action_button(
             "copy-prompt",
             if copied { Icon::Check } else { Icon::Copy },

@@ -1849,7 +1849,7 @@ fn strip() -> Div {
 
 /// A request card's first line (`.appr .q`): its dot, then what the
 /// caller adds.
-fn card_heading(tone: gpui::Rgba) -> Div {
+pub(super) fn card_heading(tone: gpui::Rgba) -> Div {
     div()
         .flex()
         .items_center()
