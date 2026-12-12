@@ -626,3 +626,413 @@ fn respond_forks_its_transcript_and_logs_prompts() {
         assert!(!status.success(), "{args:?}");
     }
 }
+
+/// A respond-mode fake after `text` started its background subagents, and
+/// the frames of that turn.
+fn subagents(text: &str) -> (tempfile::TempDir, Fake, Vec<Value>) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("script-default"), "### respond\n").unwrap();
+    let (mut fake, _) = Fake::initialized(dir.path(), &[]);
+    fake.send(&prompt(text, "a"));
+    let turn = until(&fake, is_result);
+    (dir, fake, turn)
+}
+
+fn of_kind<'a>(frames: &'a [Value], want: (&str, &str)) -> Vec<&'a Value> {
+    frames.iter().filter(|f| kind(f) == want).collect()
+}
+
+/// Whether `frame` ends a turn claude started itself for a task that ended.
+fn is_relay(frame: &Value) -> bool {
+    is_result(frame) && frame["origin"]["kind"] == "task-notification"
+}
+
+#[test]
+fn respond_subagent_outlives_its_turn_and_asks_from_inside() {
+    let (_dir, mut fake, turn) = subagents("agents 0 Explore:haiku:ask");
+
+    // The launch: the call, the task, and the call's only result.
+    let call = &turn[position(&turn, |f| f["type"] == "assistant")]["message"]["content"][0];
+    assert_eq!(call["name"], "Agent");
+    assert_eq!(
+        call["input"],
+        json!({"description": "Survey the parser's callers",
+            "prompt": "List every caller of parse and say which of them pass user input.",
+            "subagent_type": "Explore", "model": "haiku", "run_in_background": true})
+    );
+    let started = of_kind(&turn, ("system", "task_started"))[0];
+    assert_eq!(started["tool_use_id"], call["id"]);
+    assert_eq!(started["task_type"], "local_agent");
+    assert_eq!(started["subagent_type"], "Explore");
+    assert_eq!(started["is_backgrounded"], true);
+    let (task, run) = (&started["task_id"], &started["run_id"]);
+    let launched = &turn[position(&turn, |f| f["tool_use_result"].is_object())];
+    assert_eq!(launched["message"]["content"][0]["tool_use_id"], call["id"]);
+    let text = launched["message"]["content"][0]["content"][0]["text"].as_str();
+    assert!(
+        text.unwrap()
+            .starts_with("Async agent launched successfully.")
+    );
+    let ack = &launched["tool_use_result"];
+    assert_eq!(ack["status"], "async_launched");
+    assert_eq!(ack["agentId"], *task);
+    assert_eq!(ack["resolvedModel"], "claude-haiku-5-5");
+    assert_eq!(turn.last().unwrap()["origin"], Value::Null);
+
+    // It works after the turn, each frame marked as its own, until it
+    // needs an approval, which names it.
+    let work = until(&fake, |f| f["type"] == "control_request");
+    let (request, nested) = work.split_last().unwrap();
+    let kinds: Vec<_> = nested.iter().map(kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("assistant", ""),
+            ("system", "task_progress"),
+            ("user", ""),
+            ("assistant", ""),
+            ("system", "task_progress"),
+        ]
+    );
+    for frame in nested.iter().filter(|f| f["type"] != "system") {
+        assert_eq!(frame["parent_tool_use_id"], call["id"]);
+        assert_eq!(frame["agent_id"], *task);
+        assert_eq!(frame["subagent_type"], "Explore");
+        assert_eq!(frame["task_description"], "Survey the parser's callers");
+    }
+    assert_eq!(nested[0]["message"]["model"], "claude-haiku-5-5");
+    assert_eq!(nested[1]["task_id"], *task);
+    assert_eq!(nested[1]["tool_use_id"], call["id"]);
+    assert_eq!(nested[1]["description"], "Reading parser.rs");
+    assert_eq!(nested[1]["last_tool_name"], "Read");
+    assert_eq!(nested[1]["usage"]["tool_uses"], 1);
+    assert_eq!(nested[4]["usage"]["tool_uses"], 2);
+    let asked = &nested[3]["message"]["content"][0];
+    assert_eq!(request["request"]["agent_id"], *task);
+    assert_eq!(request["request"]["tool_use_id"], asked["id"]);
+    assert_eq!(request["request"]["tool_name"], "Bash");
+
+    // The lead answers a prompt meanwhile.
+    fake.send(&prompt("done", "b"));
+    let reply = until(&fake, is_result);
+    assert!(reply.iter().all(|f| f["agent_id"].is_null()));
+    assert_eq!(reply.last().unwrap()["origin"], Value::Null);
+
+    // Allowed, it finishes: its report is its last message and the
+    // notification's summary, and a turn starts by itself to relay it.
+    let id = request["request_id"].as_str().unwrap();
+    let input = request["request"]["input"].clone();
+    fake.send(&control_success(id, permission_allow(input)));
+    let end = until(&fake, is_relay);
+    assert_eq!(end[0]["response"]["request_id"], id);
+    assert_eq!(end[1]["message"]["content"][0]["tool_use_id"], asked["id"]);
+    assert_eq!(end[1]["agent_id"], *task);
+    let report = &end[2]["message"]["content"][0]["text"];
+    assert_eq!(end[2]["agent_id"], *task);
+    assert_eq!(kind(&end[3]), ("system", "task_updated"));
+    assert_eq!(end[3]["patch"]["status"], "completed");
+    assert_eq!(kind(&end[4]), ("system", "task_notification"));
+    assert_eq!(end[4]["status"], "completed");
+    assert_eq!(end[4]["tool_use_id"], call["id"]);
+    assert_eq!(end[4]["summary"], *report);
+    assert_eq!(end[4]["output_file"], ack["outputFile"]);
+    assert_eq!(end[4]["usage"]["tool_uses"], 2);
+    assert_eq!(kind(&end[5]), ("system", "background_tasks_changed"));
+    assert_eq!(end[5]["tasks"], json!([]));
+    assert_eq!(kind(&end[6]), ("system", "init"));
+    assert_eq!(end[7]["parent_tool_use_id"], Value::Null);
+    assert_eq!(end[8]["origin"]["runId"], *run);
+    assert_eq!(end.len(), 9);
+
+    let (rest, status) = fake.finish();
+    assert!(rest.is_empty());
+    assert!(status.success());
+}
+
+#[test]
+fn respond_subagent_fails_within_the_turn_that_launched_it() {
+    let (_dir, fake, turn) = subagents("agents 0 general-purpose:sonnet:fail");
+    let at = position(&turn, |f| f["tool_use_result"].is_object());
+    assert_eq!(
+        turn[at]["tool_use_result"]["resolvedModel"],
+        "claude-sonnet-5-5"
+    );
+    let task = &turn[at]["tool_use_result"]["agentId"];
+
+    // The API's refusal, as a message of the subagent's, and its end,
+    // while the lead's turn carries on to its own result.
+    let end = &turn[at + 1..];
+    let kinds: Vec<_> = end.iter().map(kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            ("assistant", ""),
+            ("system", "task_updated"),
+            ("system", "task_notification"),
+            ("system", "background_tasks_changed"),
+            ("assistant", ""),
+            ("result", "success"),
+        ]
+    );
+    assert_eq!(end[0]["agent_id"], *task);
+    assert_eq!(end[0]["message"]["model"], "<synthetic>");
+    assert_eq!(end[0]["error"], "model_not_found");
+    assert_eq!(end[0]["is_api_error_message"], true);
+    assert_eq!(end[1]["patch"]["status"], "failed");
+    let error = end[1]["patch"]["error"].as_str().unwrap();
+    assert!(error.starts_with("Agent terminated early due to an API error:"));
+    assert_eq!(end[2]["status"], "failed");
+    assert_eq!(end[2]["summary"], error);
+    assert_eq!(end[2]["usage"], Value::Null);
+    assert_eq!(end[2]["task_id"], *task);
+    assert_eq!(end[4]["agent_id"], Value::Null);
+    assert_eq!(result_error(&end[5]), None);
+    assert_eq!(end[5]["origin"], Value::Null);
+
+    // The relay waits for that result.
+    let relay = until(&fake, is_relay);
+    assert_eq!(kind(&relay[0]), ("system", "init"));
+    assert_eq!(relay.last().unwrap()["origin"]["runId"], end[2]["run_id"]);
+    assert_eq!(relay.len(), 3);
+}
+
+#[test]
+fn respond_runs_subagents_of_several_types_and_models_at_once() {
+    let (_dir, mut fake, turn) =
+        subagents("agents 0 Explore:haiku general-purpose:sonnet:ask Plan:opus:hold");
+    let calls: Vec<&Value> = (of_kind(&turn, ("assistant", "")).into_iter())
+        .map(|f| &f["message"]["content"][0])
+        .filter(|block| block["name"] == "Agent")
+        .collect();
+    let started = of_kind(&turn, ("system", "task_started"));
+    let tasks: Vec<&Value> = started.iter().map(|f| &f["task_id"]).collect();
+    let types = ["Explore", "general-purpose", "Plan"];
+    let models = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"];
+    assert_eq!(calls.len(), 3);
+    assert!(tasks[0] != tasks[1] && tasks[1] != tasks[2] && tasks[0] != tasks[2]);
+    for i in 0..3 {
+        assert_eq!(calls[i]["input"]["subagent_type"], types[i]);
+        assert_eq!(started[i]["subagent_type"], types[i]);
+        assert_eq!(started[i]["tool_use_id"], calls[i]["id"]);
+    }
+    let descriptions: Vec<&Value> = started.iter().map(|f| &f["description"]).collect();
+    assert!(descriptions[0] != descriptions[1] && descriptions[1] != descriptions[2]);
+    let resolved: Vec<&Value> = (turn.iter())
+        .filter(|f| f["tool_use_result"].is_object())
+        .map(|f| &f["tool_use_result"]["resolvedModel"])
+        .collect();
+    assert_eq!(resolved, models);
+    // Each launch reports every subagent at work.
+    let listed = |frame: &Value| -> Vec<Value> {
+        let tasks = frame["tasks"].as_array().unwrap();
+        tasks.iter().map(|task| task["task_id"].clone()).collect()
+    };
+    let changed = of_kind(&turn, ("system", "background_tasks_changed"));
+    assert_eq!(changed.len(), 3);
+    assert_eq!(
+        listed(changed[2]),
+        [tasks[0], tasks[1], tasks[2]].map(Value::clone)
+    );
+
+    // They work side by side: the first to its end and its relay, the
+    // second to its request, the third into its second call.
+    let work = until(&fake, is_relay);
+    for i in 0..3 {
+        let own: Vec<&Value> = (work.iter())
+            .filter(|f| f["agent_id"] == *tasks[i] && f["type"] == "assistant")
+            .collect();
+        assert_eq!(own.len(), [3, 2, 2][i]);
+        for frame in own {
+            assert_eq!(frame["message"]["model"], models[i]);
+            assert_eq!(frame["parent_tool_use_id"], calls[i]["id"]);
+        }
+    }
+    let request = &work[position(&work, |f| f["type"] == "control_request")];
+    assert_eq!(request["request"]["agent_id"], *tasks[1]);
+    let ended = of_kind(&work, ("system", "task_notification"));
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0]["task_id"], *tasks[0]);
+    let left = of_kind(&work, ("system", "background_tasks_changed"));
+    assert_eq!(listed(left[0]), [tasks[1], tasks[2]].map(Value::clone));
+    assert_eq!(
+        work.last().unwrap()["origin"]["runId"],
+        started[0]["run_id"]
+    );
+
+    // Stopping the third: killed, reported stopped with no usage, then
+    // interrupted, and relayed like the rest.
+    let stop = json!({"subtype": "stop_task", "task_id": tasks[2]});
+    fake.send(&control_request("stop-1", stop));
+    let stopped = until(&fake, is_relay);
+    assert_eq!(kind(&stopped[0]), ("system", "task_updated"));
+    assert_eq!(stopped[0]["task_id"], *tasks[2]);
+    assert_eq!(stopped[0]["patch"]["status"], "killed");
+    assert_eq!(stopped[1]["status"], "stopped");
+    assert_eq!(stopped[1]["summary"], *descriptions[2]);
+    assert_eq!(stopped[1]["usage"], Value::Null);
+    assert_eq!(listed(&stopped[2]), [tasks[1].clone()]);
+    assert_eq!(stopped[3]["response"]["request_id"], "stop-1");
+    assert_eq!(stopped[4]["agent_id"], *tasks[2]);
+    assert_eq!(
+        stopped[4]["message"]["content"][0]["text"],
+        "[Request interrupted by user]"
+    );
+    assert_eq!(
+        stopped.last().unwrap()["origin"]["runId"],
+        started[2]["run_id"]
+    );
+
+    // Denied, the second reports that rather than its work.
+    let id = request["request_id"].as_str().unwrap();
+    let deny = json!({"behavior": "deny", "message": "no"});
+    fake.send(&control_success(id, deny));
+    let end = until(&fake, is_relay);
+    assert_eq!(end[1]["message"]["content"][0]["is_error"], true);
+    assert_eq!(end[1]["message"]["content"][0]["content"], "no");
+    let report = end[2]["message"]["content"][0]["text"].as_str().unwrap();
+    assert!(report.starts_with("I wasn't allowed"));
+    let notification = of_kind(&end, ("system", "task_notification"))[0];
+    assert_eq!(notification["status"], "completed");
+    assert_eq!(notification["summary"], report);
+    assert_eq!(end.last().unwrap()["origin"]["runId"], started[1]["run_id"]);
+}
+
+#[test]
+fn respond_relays_a_subagent_once_the_open_turn_ends() {
+    // With no model asked for, the call names none and the subagent runs
+    // on the lead's.
+    let (_dir, mut fake, turn) = subagents("agents 0 Explore::ask");
+    let call = &turn[position(&turn, |f| f["type"] == "assistant")]["message"]["content"][0];
+    assert_eq!(call["input"]["model"], Value::Null);
+    let launched = &turn[position(&turn, |f| f["tool_use_result"].is_object())];
+    assert_eq!(
+        launched["tool_use_result"]["resolvedModel"],
+        "claude-haiku-5-5"
+    );
+
+    // The subagent's request and one of the lead's are open together,
+    // and each answer goes to its own.
+    let is_request = |f: &Value| f["type"] == "control_request";
+    let allow = |fake: &mut Fake, request: &Value| {
+        let id = request["request_id"].as_str().unwrap();
+        let input = request["request"]["input"].clone();
+        fake.send(&control_success(id, permission_allow(input)));
+    };
+    let inner = until(&fake, is_request).pop().unwrap();
+    fake.send(&prompt("approval", "w"));
+    let outer = until(&fake, is_request).pop().unwrap();
+    assert_eq!(outer["request"]["agent_id"], Value::Null);
+    allow(&mut fake, &inner);
+    let end = until(&fake, |f| kind(f) == ("system", "background_tasks_changed"));
+    assert!(
+        end[1..]
+            .iter()
+            .all(|f| f["type"] == "system" || f["agent_id"].is_string())
+    );
+
+    // The subagent has ended, but the lead's turn is open: the relay
+    // waits for its end.
+    allow(&mut fake, &outer);
+    let frames = until(&fake, is_relay);
+    let own = position(&frames, is_result);
+    assert_eq!(result_error(&frames[own]), None);
+    assert_eq!(frames[own]["origin"], Value::Null);
+    assert_eq!(kind(&frames[own + 1]), ("system", "init"));
+    assert_eq!(frames.len(), own + 4);
+}
+
+#[test]
+fn respond_stopping_a_subagent_withdraws_its_request() {
+    let (_dir, mut fake, _) = subagents("agents 0 Explore:haiku:ask");
+    let request = until(&fake, |f| f["type"] == "control_request")
+        .pop()
+        .unwrap();
+    let id = request["request_id"].as_str().unwrap();
+    let stop = json!({"subtype": "stop_task", "task_id": request["request"]["agent_id"]});
+    fake.send(&control_request("stop-1", stop));
+    let stopped = until(&fake, is_relay);
+    assert_eq!(kind(&stopped[0]), ("control_cancel_request", ""));
+    assert_eq!(stopped[0]["request_id"], id);
+    assert_eq!(stopped[2]["status"], "stopped");
+
+    // An answer that crossed the stop changes nothing.
+    let input = request["request"]["input"].clone();
+    fake.send(&control_success(id, permission_allow(input)));
+    fake.send(&prompt("done", "b"));
+    let reply = until(&fake, is_result);
+    assert_eq!(kind(&reply[0]), ("system", "init"));
+    assert!(reply.iter().all(|f| f["agent_id"].is_null()));
+    let (rest, status) = fake.finish();
+    assert!(rest.is_empty());
+    assert!(status.success());
+}
+
+#[test]
+fn respond_clear_ends_the_subagents_at_work() {
+    let (_dir, mut fake, _) = subagents("agents 0 Explore:haiku:ask Plan:opus:hold");
+    let request = until(&fake, |f| f["type"] == "control_request")
+        .pop()
+        .unwrap();
+    fake.send(&prompt("/clear", "c"));
+    let cleared = until(&fake, is_result);
+    let cancel = position(&cleared, |f| f["type"] == "control_cancel_request");
+    assert_eq!(cleared[cancel]["request_id"], request["request_id"]);
+    assert!(cancel < position(&cleared, |f| f["type"] == "conversation_reset"));
+    until(&fake, |f| f["type"] == "command_lifecycle");
+
+    let (rest, status) = fake.finish();
+    assert!(rest.is_empty());
+    assert!(status.success());
+}
+
+#[test]
+fn respond_stays_for_a_subagent_when_stdin_closes() {
+    let (_dir, fake, _) = subagents("agents 20 Plan:opus");
+    let (rest, status) = fake.finish();
+    let rest = all_json(rest);
+    assert!(status.success());
+    assert_eq!(
+        of_kind(&rest, ("system", "task_notification"))[0]["status"],
+        "completed"
+    );
+    assert!(is_relay(rest.last().unwrap()));
+}
+
+/// A read error on stdin fails the process, and a write error on stdout
+/// ends it though stdin stays open.
+#[test]
+fn respond_fails_when_its_pipes_do() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("script-default"), "### respond\n").unwrap();
+
+    let mut fake = Fake::start(dir.path(), &[]);
+    fake.stdin.as_mut().unwrap().write_all(b"\xff\n").unwrap();
+    let (_, status) = fake.finish();
+    assert!(!status.success());
+
+    let mut child = Command::new(chasm_fake::locate::own_bin(
+        chasm_fake::claude::FAKE_CLAUDE_ENV,
+        env!("CARGO_BIN_EXE_fake-claude"),
+    ))
+    .env("FAKE_CLAUDE_DIR", dir.path())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .spawn()
+    .unwrap();
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(prompt("done", "a").as_bytes()).unwrap();
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > TIMEOUT {
+            child.kill().unwrap();
+            panic!("still running with its stdout closed");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(!status.success());
+}

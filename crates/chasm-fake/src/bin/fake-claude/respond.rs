@@ -51,6 +51,31 @@
 //!   list among its arguments, the other failing, then replies.
 //! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
 //!   most 600), then completes. It reads no input until then.
+//! - `agents [MS] [TYPE[:MODEL[:END]]]...`: starts a background subagent
+//!   per `TYPE` (one `general-purpose:sonnet` if none is given), each an
+//!   `Agent` call run in the background, a `local_agent` task, and
+//!   completes at once. `MODEL` is the alias the call asks for; without
+//!   one the call names no model and the subagent runs on the lead's.
+//!   Each subagent then takes a step every `MS` ms (1000 if not given,
+//!   at most 60000) whatever the lead does, in claude's frames: its own
+//!   messages, marked with the call and its agent id, a `task_progress`
+//!   after each tool call, and at its end `task_updated`,
+//!   `task_notification` (its summary the report its last message gave)
+//!   and `background_tasks_changed`. `END` is how it ends: `done` (the
+//!   default) reads a file, runs a second tool and reports; `ask` asks
+//!   to use the second tool first, the request naming the subagent, and
+//!   waits for the answer, and denied, reports that instead; `fail`
+//!   fails at its first model call, before the turn that launched it
+//!   ends; `hold` stays in its second tool call until stopped. A
+//!   `stop_task` control request for a subagent's task stops it. Once a
+//!   subagent has ended and no turn is open, a turn starts without a
+//!   prompt, as claude's does, to relay the outcome; its result's
+//!   `origin` names the task's run. When stdin closes, the process stays
+//!   until no subagent has a step left to take. Subagents take no step
+//!   while a turn reads no input. Two rules are the fake's own, for
+//!   what no capture of claude shows: stopping a subagent withdraws a
+//!   request it has open, and `/clear` ends the subagents at work
+//!   without a frame beyond withdrawing theirs.
 //! - `/clear` (or `/reset`, `/new`): drops the conversation as claude
 //!   does: `conversation_reset` under the old session id, then the rest
 //!   under a new one, whose transcript starts with the command. As
@@ -88,8 +113,10 @@
 //! other control requests are acknowledged. A prompt during an open turn,
 //! a steer, is replayed into it.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -106,6 +133,166 @@ enum Open {
     },
     /// A `work` turn's tool call.
     Work { tool: String },
+}
+
+/// How a background subagent ends.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    Done,
+    Fail,
+    Ask,
+    Hold,
+}
+
+/// What a background subagent does next.
+enum Next {
+    /// A step, then.
+    Due(Instant),
+    /// Nothing until the `can_use_tool` request of this id is answered.
+    Asked(String),
+    /// Nothing until it is stopped.
+    Held,
+}
+
+/// A background subagent: an `Agent` call that outlives its turn.
+struct Subagent {
+    /// Its task's id, which is also its agent id.
+    task: String,
+    run: String,
+    /// The lead's `Agent` call.
+    tool: String,
+    /// Its `subagent_type`.
+    kind: String,
+    /// The model its messages report.
+    model: String,
+    /// Which [`work`] it does.
+    work: usize,
+    description: &'static str,
+    /// The `output_file` its frames name; nothing is written there.
+    output: String,
+    end: End,
+    /// The time between its steps.
+    pause: Duration,
+    started: Instant,
+    /// The steps it has taken.
+    step: usize,
+    /// Its tool calls so far, the last the one in progress.
+    calls: Vec<String>,
+    /// Its request was denied.
+    denied: bool,
+    next: Next,
+}
+
+/// What a subagent reports when its request was denied.
+const DENIED: &str =
+    "I wasn't allowed to take the second step, so I stopped there. Nothing was run or changed.";
+
+/// `frame` with each field of the object `fields` set.
+fn with(mut frame: Value, fields: Value) -> Value {
+    for (key, value) in fields.as_object().unwrap() {
+        frame[key] = value.clone();
+    }
+    frame
+}
+
+impl Subagent {
+    /// A frame of its own conversation, marked as claude marks them.
+    fn frame(&self, sid: &str, kind: &str, message: Value, uuid: String) -> Value {
+        json!({"type": kind, "message": message, "parent_tool_use_id": self.tool,
+            "agent_id": self.task, "session_id": sid, "uuid": uuid,
+            "subagent_type": self.kind, "task_description": self.description})
+    }
+
+    /// A `system` frame about its task, with `fields`.
+    fn system(&self, sid: &str, subtype: &str, fields: Value) -> Value {
+        let frame = json!({"type": "system", "subtype": subtype, "task_id": self.task,
+            "run_id": self.run, "session_id": sid});
+        with(frame, fields)
+    }
+
+    /// What it has used so far, as its progress and its end report it.
+    fn usage(&self) -> Value {
+        json!({"total_tokens": 9_800 + 600 * self.step as u64, "tool_uses": self.calls.len(),
+            "duration_ms": self.started.elapsed().as_millis() as u64})
+    }
+}
+
+/// What a background subagent is asked to do.
+struct Work {
+    description: &'static str,
+    prompt: &'static str,
+    /// Its two tool calls: the tool, its input, what `task_progress` says
+    /// of the call, and its output.
+    calls: [(&'static str, Value, &'static str, &'static str); 2],
+    report: &'static str,
+}
+
+/// The work of the `n`th background subagent of a process in `cwd`.
+fn work(n: usize, cwd: &str) -> Work {
+    let read = |file: &str| json!({"file_path": format!("{cwd}/{file}")});
+    match n % 3 {
+        0 => Work {
+            description: "Survey the parser's callers",
+            prompt: "List every caller of parse and say which of them pass user input.",
+            calls: [
+                (
+                    "Read",
+                    read("parser.rs"),
+                    "Reading parser.rs",
+                    "1\tpub fn parse(input: &str) -> Result<Ast> {\n2\t    Parser::new(input).run()\n3\t}",
+                ),
+                (
+                    "Bash",
+                    json!({"command": "rg -n 'parse\\(' .",
+                    "description": "List the callers of parse"}),
+                    "Running List the callers of parse",
+                    "main.rs:41:    let ast = parse(&source)?;\nrepl.rs:17:        match parse(line) {\ntests.rs:9:    parse(\"1 + 2\").unwrap();",
+                ),
+            ],
+            report: "`parse` has three callers:\n\n- `main.rs:41` parses the file named on the command line.\n- `repl.rs:17` parses each line as it is typed.\n- `tests.rs:9` parses a fixed expression.\n\nOnly the REPL passes user input straight in.",
+        },
+        1 => Work {
+            description: "Run the lexer tests",
+            prompt: "Run the lexer's tests and report which of them fail, if any.",
+            calls: [
+                (
+                    "Read",
+                    read("lexer.rs"),
+                    "Reading lexer.rs",
+                    "1\tpub fn lex(input: &str) -> Vec<Token> {\n2\t    Lexer::new(input).collect()\n3\t}",
+                ),
+                (
+                    "Bash",
+                    json!({"command": "cargo test lexer",
+                    "description": "Run the lexer tests"}),
+                    "Running Run the lexer tests",
+                    "running 12 tests\n\ntest result: ok. 12 passed; 0 failed",
+                ),
+            ],
+            report: "All 12 lexer tests pass. None of them covers an unterminated string, which `lex` returns as one long token.",
+        },
+        _ => Work {
+            description: "Tidy the error messages",
+            prompt: "Make the parser's error messages start in lower case, and report what changed.",
+            calls: [
+                (
+                    "Read",
+                    read("error.rs"),
+                    "Reading error.rs",
+                    "1\tpub const UNEXPECTED: &str = \"Unexpected token\";",
+                ),
+                (
+                    "Edit",
+                    json!({"file_path": format!("{cwd}/error.rs"),
+                    "old_string": "\"Unexpected token\"", "new_string": "\"unexpected token\"",
+                    "replace_all": false}),
+                    "Editing error.rs",
+                    "The file error.rs has been updated successfully.",
+                ),
+            ],
+            report: "Changed one message in `error.rs`: `Unexpected token` now starts in lower case. The others already did.",
+        },
+    }
 }
 
 struct Agent<'a, W: Write> {
@@ -138,6 +325,13 @@ struct Agent<'a, W: Write> {
     /// The conversation has had a turn, so a compaction has something to
     /// summarize.
     talked: bool,
+    /// The background subagents at work, in launch order.
+    subagents: Vec<Subagent>,
+    /// How many background subagents it has launched.
+    launched: usize,
+    /// The turns owed for subagents that ended: each task's run and what
+    /// the turn says of it.
+    relays: VecDeque<(String, String)>,
 }
 
 /// How long `/compact` takes.
@@ -186,7 +380,7 @@ fn settings() -> Option<Value> {
 }
 
 /// Runs the loop for process `n` of its directory.
-pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
+pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Write) -> ! {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| {
         args.iter()
@@ -276,25 +470,63 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         context: 18_000,
         background: Vec::new(),
         talked: false,
+        subagents: Vec::new(),
+        launched: 0,
+        relays: VecDeque::new(),
     };
-    let mut line = String::new();
-    loop {
-        line.clear();
-        if stdin.read_line(&mut line).unwrap() == 0 {
-            std::process::exit(0);
-        }
-        let Ok(frame) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        match frame["type"].as_str() {
-            Some("user") => {
-                agent.log(&line);
-                agent.prompt(&frame);
+    // Lines arrive from a thread, so a subagent's step needn't wait for one.
+    // The thread is detached: one blocked in a read can't keep the process.
+    let (lines, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut stdin = stdin;
+        loop {
+            let mut line = String::new();
+            let sent = match stdin.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => lines.send(Ok(line)),
+                Err(e) => lines.send(Err(e)),
+            };
+            if sent.is_err() {
+                break;
             }
-            Some("control_request") => agent.control_request(&frame),
-            Some("control_response") => agent.control_response(&frame),
-            _ => {}
         }
+    });
+    loop {
+        // The next line, or none once a subagent's step is due.
+        let line = match agent.due() {
+            None => match read.recv() {
+                Ok(line) => Some(line),
+                Err(_) => std::process::exit(0),
+            },
+            Some(due) => {
+                let left = due.saturating_duration_since(Instant::now());
+                match read.recv_timeout(left) {
+                    Ok(line) => Some(line),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    // Stdin closed: as claude does, it stays for the
+                    // subagents at work.
+                    Err(RecvTimeoutError::Disconnected) => {
+                        std::thread::sleep(left);
+                        None
+                    }
+                }
+            }
+        };
+        let line = line.map(|line: std::io::Result<String>| line.unwrap());
+        if let Some(line) = line
+            && let Ok(frame) = serde_json::from_str::<Value>(&line)
+        {
+            match frame["type"].as_str() {
+                Some("user") => {
+                    agent.log(&line);
+                    agent.prompt(&frame);
+                }
+                Some("control_request") => agent.control_request(&frame),
+                Some("control_response") => agent.control_response(&frame),
+                _ => {}
+            }
+        }
+        agent.advance();
     }
 }
 
@@ -619,6 +851,24 @@ impl<W: Write> Agent<'_, W> {
                 self.text("Started.");
                 self.success();
             }
+            "agents" => {
+                let mut specs: Vec<&str> = text.split_whitespace().skip(1).collect();
+                let pause = match specs.first().and_then(|ms| ms.parse::<u64>().ok()) {
+                    Some(ms) => {
+                        specs.remove(0);
+                        ms.min(60_000)
+                    }
+                    None => 1_000,
+                };
+                if specs.is_empty() {
+                    specs.push("general-purpose:sonnet");
+                }
+                for spec in specs {
+                    self.launch(spec, Duration::from_millis(pause));
+                }
+                self.text("Started.");
+                self.success();
+            }
             "work" => {
                 let tool = self.tool_use("Bash", json!({"command": "cargo build --release"}));
                 self.open = Some(Open::Work { tool });
@@ -739,6 +989,12 @@ impl<W: Write> Agent<'_, W> {
     /// `/clear`: a new session takes over from the next frame on.
     fn clear(&mut self, frame: &Value, name: &str) {
         self.lifecycle(frame, "started");
+        for sub in std::mem::take(&mut self.subagents) {
+            if let Next::Asked(id) = sub.next {
+                self.emit(json!({"type": "control_cancel_request", "request_id": id}));
+            }
+        }
+        self.relays.clear();
         let n = self.next();
         let (session, conversation) = (
             format!("c1ea0000-0000-4000-8000-{n:012x}"),
@@ -765,13 +1021,7 @@ impl<W: Write> Agent<'_, W> {
     fn compact(&mut self, frame: &Value) {
         self.lifecycle(frame, "started");
         self.init();
-        let status = |fields: Value| {
-            let mut status = json!({"type": "system", "subtype": "status"});
-            for (key, value) in fields.as_object().unwrap() {
-                status[key] = value.clone();
-            }
-            status
-        };
+        let status = |fields: Value| with(json!({"type": "system", "subtype": "status"}), fields);
         let mut compacting = status(json!({"status": "compacting"}));
         compacting["session_id"] = json!(self.sid);
         self.emit(compacting);
@@ -817,6 +1067,18 @@ impl<W: Write> Agent<'_, W> {
             self.emit(json!({"type": "system", "subtype": "task_notification",
                 "task_id": task, "status": "stopped", "session_id": self.sid}));
         }
+        let mut stopped = None;
+        if request["subtype"] == "stop_task"
+            && let Some(at) = (self.subagents.iter())
+                .position(|sub| request["task_id"].as_str() == Some(&sub.task))
+        {
+            if let Next::Asked(id) = &self.subagents[at].next {
+                let cancel = json!({"type": "control_cancel_request", "request_id": id});
+                self.emit(cancel);
+            }
+            let summary = self.subagents[at].description;
+            stopped = Some(self.end(at, "stopped", summary));
+        }
         let answer = if request["subtype"] == "get_context_usage" {
             self.context_usage()
         } else if request["subtype"] == "initialize" {
@@ -843,6 +1105,13 @@ impl<W: Write> Agent<'_, W> {
         };
         self.emit(json!({"type": "control_response",
             "response": {"subtype": "success", "request_id": id, "response": answer}}));
+        if let Some(sub) = stopped {
+            let n = self.next();
+            let message = json!({"role": "user", "content": [
+                {"type": "text", "text": "[Request interrupted by user]"},
+            ]});
+            self.emit(sub.frame(&self.sid, "user", message, format!("r{n}")));
+        }
         if request["subtype"] != "interrupt" {
             return;
         }
@@ -900,6 +1169,24 @@ impl<W: Write> Agent<'_, W> {
 
     fn control_response(&mut self, frame: &Value) {
         let response = &frame["response"];
+        if let Some(at) = (self.subagents.iter())
+            .position(|sub| matches!(&sub.next, Next::Asked(id) if response["request_id"] == **id))
+        {
+            self.emit(frame.clone());
+            let answer = &response["response"];
+            if answer["behavior"] == "allow" {
+                let work = work(self.subagents[at].work, &self.cwd);
+                self.nested_result(at, work.calls[1].3, false);
+            } else {
+                let message = answer["message"].as_str().unwrap_or("Denied");
+                self.nested_result(at, message, true);
+                self.subagents[at].denied = true;
+            }
+            let sub = &mut self.subagents[at];
+            sub.step = 3;
+            sub.next = Next::Due(Instant::now() + sub.pause);
+            return;
+        }
         let Some(Open::Request {
             tool, name, then, ..
         }) = self.open.take_if(
@@ -949,7 +1236,15 @@ impl<W: Write> Agent<'_, W> {
         id
     }
 
-    fn request(&mut self, tool: String, name: &str, input: Value) {
+    /// Asks to use tool call `tool` of the tool `name`, for the subagent
+    /// `agent` if it is one's; returns the request's id.
+    fn can_use_tool(
+        &mut self,
+        tool: &str,
+        name: &str,
+        input: Value,
+        agent: Option<&str>,
+    ) -> String {
         let id = format!("req-{}", self.next());
         // A command's request offers a rule for that command, as claude's do.
         let suggestions = match input["command"].as_str() {
@@ -958,18 +1253,290 @@ impl<W: Write> Agent<'_, W> {
             ], "behavior": "allow", "destination": "localSettings"}]),
             None => json!([]),
         };
-        self.emit(
-            json!({"type": "control_request", "request_id": id, "request": {
-                "subtype": "can_use_tool", "tool_name": name, "input": input, "tool_use_id": tool,
-                "permission_suggestions": suggestions,
-            }}),
-        );
+        let mut request = json!({
+            "subtype": "can_use_tool", "tool_name": name, "input": input, "tool_use_id": tool,
+            "permission_suggestions": suggestions,
+        });
+        if let Some(agent) = agent {
+            request["agent_id"] = json!(agent);
+        }
+        self.emit(json!({"type": "control_request", "request_id": id, "request": request}));
+        id
+    }
+
+    fn request(&mut self, tool: String, name: &str, input: Value) {
+        let id = self.can_use_tool(&tool, name, input, None);
         self.open = Some(Open::Request {
             id,
             tool,
             name: name.to_owned(),
             then: None,
         });
+    }
+
+    /// Starts the background subagent `spec` names, `TYPE[:MODEL[:END]]`,
+    /// whose steps are `pause` apart.
+    fn launch(&mut self, spec: &str, pause: Duration) {
+        let mut parts = spec.split(':');
+        let kind = parts.next().unwrap_or_default();
+        let alias = parts.next().filter(|alias| !alias.is_empty());
+        let end = match parts.next() {
+            None | Some("" | "done") => End::Done,
+            Some("fail") => End::Fail,
+            Some("ask") => End::Ask,
+            Some("hold") => End::Hold,
+            Some(other) => fail(&format!("no subagent ending {other}")),
+        };
+        let work = work(self.launched, &self.cwd);
+        let mut input = json!({"description": work.description, "prompt": work.prompt,
+            "subagent_type": kind, "run_in_background": true});
+        if let Some(alias) = alias {
+            input["model"] = json!(alias);
+        }
+        let tool = self.tool_use("Agent", input);
+        let n = self.next();
+        let task = format!("a{n:016x}");
+        let output = format!(
+            "/tmp/claude-fake/{}/{}/tasks/{task}.output",
+            self.cwd.replace(['/', '.'], "-"),
+            self.sid
+        );
+        self.subagents.push(Subagent {
+            task: task.clone(),
+            run: format!("run-{n}"),
+            tool: tool.clone(),
+            kind: kind.to_owned(),
+            model: alias.map_or_else(|| self.model.clone(), resolve),
+            work: self.launched,
+            description: work.description,
+            output: output.clone(),
+            end,
+            pause,
+            started: Instant::now(),
+            step: 0,
+            calls: Vec::new(),
+            denied: false,
+            next: Next::Due(Instant::now() + pause),
+        });
+        self.launched += 1;
+        self.tasks_changed();
+        let sub = self.subagents.last().unwrap();
+        let started = sub.system(
+            &self.sid,
+            "task_started",
+            json!({"tool_use_id": tool, "description": work.description,
+                "subagent_type": kind, "is_backgrounded": true, "spawn_depth": 1,
+                "task_type": "local_agent", "prompt": work.prompt}),
+        );
+        // The call's only result: claude sends none when the subagent ends.
+        let text = format!(
+            "Async agent launched successfully. (This tool result is internal metadata \u{2014} never quote or paste any part of it, including the agentId below, into a user-facing reply.)\nagentId: {task} (internal ID - do not mention to user. Use SendMessage with to: '{task}', summary: '<5-10 word recap>' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes. You know nothing about its results until that notification arrives \u{2014} do not report, assume, or predict them; continue other work or respond to the user in the meantime.\nDo not duplicate this agent's work \u{2014} avoid working with the same files or topics it is using.\noutput_file: {output}\nDo NOT Read or tail this file via the shell tool \u{2014} it is the full subagent JSONL transcript and reading it will overflow your context. If the user asks for progress, say the agent is still running; you'll get a completion notification."
+        );
+        let launched = json!({"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": tool, "type": "tool_result",
+                "content": [{"type": "text", "text": text}]},
+        ]}, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("r{n}"),
+            "tool_use_result": {"isAsync": true, "status": "async_launched", "agentId": task,
+                "description": work.description, "resolvedModel": sub.model,
+                "prompt": work.prompt, "outputFile": output, "canReadOutputFile": true,
+                "canContinueAgent": true}});
+        self.task_frame(started);
+        self.emit(launched);
+        if end == End::Fail {
+            self.api_failure(self.subagents.len() - 1);
+        }
+    }
+
+    /// Emits a `system` frame about tasks, with the uuid claude gives each.
+    fn task_frame(&mut self, mut frame: Value) {
+        frame["uuid"] = json!(format!("s{}", self.next()));
+        self.emit(frame);
+    }
+
+    /// Reports the background subagents at work.
+    fn tasks_changed(&mut self) {
+        let tasks: Vec<Value> = (self.subagents.iter())
+            .map(|sub| {
+                json!({"task_id": sub.task, "run_id": sub.run, "task_type": "local_agent",
+                    "subagent_type": sub.kind, "description": sub.description})
+            })
+            .collect();
+        self.task_frame(
+            json!({"type": "system", "subtype": "background_tasks_changed",
+            "tasks": tasks, "session_id": self.sid}),
+        );
+    }
+
+    /// When the next step of a subagent is due, if one is.
+    fn due(&self) -> Option<Instant> {
+        let due = |sub: &Subagent| match sub.next {
+            Next::Due(at) => Some(at),
+            _ => None,
+        };
+        self.subagents.iter().filter_map(due).min()
+    }
+
+    /// Takes one step of each subagent whose step is due, in launch
+    /// order, then starts the turns owed for those that ended.
+    fn advance(&mut self) {
+        let now = Instant::now();
+        let due: Vec<String> = (self.subagents.iter())
+            .filter(|sub| matches!(sub.next, Next::Due(at) if at <= now))
+            .map(|sub| sub.task.clone())
+            .collect();
+        for task in due {
+            if let Some(at) = self.subagents.iter().position(|sub| sub.task == task) {
+                self.step(at);
+            }
+        }
+        while self.open.is_none()
+            && let Some((run, text)) = self.relays.pop_front()
+        {
+            self.init();
+            self.text(&text);
+            self.result(json!({"is_error": false, "result": text,
+                "terminal_reason": "completed",
+                "origin": {"kind": "task-notification", "producer": "session-task",
+                    "runId": run}}));
+        }
+    }
+
+    /// The next step of subagent `at`: a tool call, then its result and a
+    /// second call, then that one's result, then its report. One that
+    /// fails has no step: it failed as it was launched.
+    fn step(&mut self, at: usize) {
+        let sub = &mut self.subagents[at];
+        let (step, end, denied) = (sub.step, sub.end, sub.denied);
+        sub.step += 1;
+        let work = work(sub.work, &self.cwd);
+        match step {
+            0 => self.call(at, &work.calls[0]),
+            1 => {
+                self.nested_result(at, work.calls[0].3, false);
+                self.call(at, &work.calls[1]);
+                if end == End::Ask {
+                    let (name, input, ..) = &work.calls[1];
+                    let sub = &self.subagents[at];
+                    let (tool, task) = (sub.calls[1].clone(), sub.task.clone());
+                    let id = self.can_use_tool(&tool, name, input.clone(), Some(&task));
+                    self.subagents[at].next = Next::Asked(id);
+                    return;
+                }
+            }
+            2 if end == End::Hold => {
+                self.subagents[at].next = Next::Held;
+                return;
+            }
+            2 => self.nested_result(at, work.calls[1].3, false),
+            _ => {
+                let report = if denied { DENIED } else { work.report };
+                self.nested_assistant(at, json!([{"type": "text", "text": report}]));
+                self.end(at, "completed", report);
+                return;
+            }
+        }
+        let sub = &mut self.subagents[at];
+        sub.next = Next::Due(Instant::now() + sub.pause);
+    }
+
+    /// An assistant message of subagent `at`, which claude doesn't stream.
+    fn nested_assistant(&mut self, at: usize, content: Value) {
+        let n = self.next();
+        let sub = &self.subagents[at];
+        let message = json!({"model": sub.model, "id": format!("msg_{n}"), "type": "message",
+            "role": "assistant", "content": content,
+            "usage": {"input_tokens": 3, "cache_creation_input_tokens": 600,
+                "cache_read_input_tokens": 9_000, "output_tokens": 60}});
+        let frame = sub.frame(&self.sid, "assistant", message, format!("msg_{n}-u"));
+        self.emit(frame);
+    }
+
+    /// A tool call of subagent `at`, and the progress claude reports with
+    /// it.
+    fn call(&mut self, at: usize, call: &(&str, Value, &str, &str)) {
+        let (name, input, doing, _) = call;
+        let id = format!("toolu_{}", self.next());
+        let content = json!([{"type": "tool_use", "id": id, "name": name, "input": input}]);
+        self.nested_assistant(at, content);
+        let sub = &mut self.subagents[at];
+        sub.calls.push(id);
+        let progress = sub.system(
+            &self.sid,
+            "task_progress",
+            json!({"tool_use_id": sub.tool, "description": doing, "subagent_type": sub.kind,
+                "usage": sub.usage(), "last_tool_name": name}),
+        );
+        self.task_frame(progress);
+    }
+
+    /// The result of the last tool call of subagent `at`.
+    fn nested_result(&mut self, at: usize, output: &str, error: bool) {
+        let n = self.next();
+        let sub = &self.subagents[at];
+        let message = json!({"role": "user", "content": [
+            {"tool_use_id": sub.calls.last(), "type": "tool_result", "content": output,
+                "is_error": error},
+        ]});
+        let frame = sub.frame(&self.sid, "user", message, format!("r{n}"));
+        self.emit(frame);
+    }
+
+    /// Subagent `at` fails as claude's does when the API refuses its
+    /// model: an error for a message, then the failure with its text.
+    fn api_failure(&mut self, at: usize) {
+        let n = self.next();
+        let sub = &self.subagents[at];
+        let text = format!(
+            "There's an issue with the selected model ({}). It may not exist or you may not have access to it. Run --model to pick a different model.",
+            sub.model
+        );
+        let error = format!(
+            "Agent terminated early due to an API error: {text} (error type model_not_found, HTTP 404, request id req_{n}, model sent to the API: {})",
+            sub.model
+        );
+        let message = json!({"model": "<synthetic>", "id": format!("msg_{n}"), "type": "message",
+            "role": "assistant", "stop_reason": "stop_sequence", "stop_sequence": "",
+            "content": [{"type": "text", "text": text}],
+            "usage": {"input_tokens": 0, "output_tokens": 0}});
+        let mut frame = sub.frame(&self.sid, "assistant", message, format!("msg_{n}-u"));
+        frame["error"] = json!("model_not_found");
+        frame["request_id"] = json!(format!("req_{n}"));
+        frame["is_api_error_message"] = json!(true);
+        frame["api_error_type"] = json!("not_found_error");
+        self.emit(frame);
+        self.end(at, "failed", &error);
+    }
+
+    /// Ends subagent `at` with the notification status `status` and
+    /// `summary`, and owes the turn that relays it; returns the subagent.
+    /// Only one that completed reports its usage.
+    fn end(&mut self, at: usize, status: &str, summary: &str) -> Subagent {
+        let sub = self.subagents.remove(at);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let mut patch = json!({"status": if status == "stopped" { "killed" } else { status },
+            "end_time": now.as_millis() as u64});
+        if status == "failed" {
+            patch["error"] = json!(summary);
+        }
+        self.task_frame(sub.system(&self.sid, "task_updated", json!({"patch": patch})));
+        let mut notification = sub.system(
+            &self.sid,
+            "task_notification",
+            json!({"tool_use_id": sub.tool, "status": status, "output_file": sub.output,
+                "summary": summary}),
+        );
+        if status == "completed" {
+            notification["usage"] = sub.usage();
+        }
+        self.task_frame(notification);
+        self.tasks_changed();
+        let relay = match status {
+            "completed" => format!("The background agent finished. Its report:\n\n{summary}"),
+            "failed" => format!("The background agent failed: {summary}"),
+            _ => "The background agent was stopped before it finished.".to_owned(),
+        };
+        self.relays.push_back((sub.run.clone(), relay));
+        sub
     }
 
     /// A `Skill` call loading [`SKILL`] with `args`, its result, and the
@@ -1323,13 +1890,10 @@ impl<W: Write> Agent<'_, W> {
     /// Ends the turn with a `result` carrying `fields`.
     fn result(&mut self, fields: Value) {
         self.open = None;
-        let mut result = json!({"type": "result", "subtype": "success", "stop_reason": "end_turn",
+        let result = json!({"type": "result", "subtype": "success", "stop_reason": "end_turn",
             "num_turns": 1, "session_id": self.sid,
             "modelUsage": {self.model.clone(): {"contextWindow": WINDOW}}});
-        for (key, value) in fields.as_object().unwrap() {
-            result[key] = value.clone();
-        }
-        self.emit(result);
+        self.emit(with(result, fields));
     }
 
     /// A `TodoWrite` call of ten tasks, as many done as the second word of

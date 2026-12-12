@@ -25,6 +25,9 @@ env = {k: v for k, v in os.environ.items()
 if scenario == "todo":
     env["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = "1"
     env["CLAUDE_CODE_ENABLE_TASKS"] = os.environ.get("TODO_TASKS", "1")
+if scenario == "agent-fail":
+    # The subagent asks for Sonnet, whose every call then fails.
+    env["ANTHROPIC_DEFAULT_SONNET_MODEL"] = "claude-no-such-model"
 p = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                      stderr=open(f"{outdir}/{scenario}.stderr", "wb"), start_new_session=True)
 raw = open(f"{outdir}/{scenario}.stdout.jsonl", "wb")
@@ -60,6 +63,9 @@ def user(text):
           "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": text}})
 
 seen = []
+# The background subagents' task IDs, and the runs Claude has started a
+# turn of its own for.
+agents, relayed = set(), set()
 def answer(o):
     r = o["request"]
     rid = o["request_id"]
@@ -90,6 +96,11 @@ def wait(pred, timeout, label):
             log("EOF waiting for", label); return None
         seen.append(o)
         t, st = o.get("type"), o.get("subtype")
+        if st == "task_started" and o.get("task_type") == "local_agent":
+            agents.add(o["task_id"])
+        origin = o.get("origin") or {}
+        if t == "result" and origin.get("kind") == "task-notification":
+            relayed.add(origin.get("runId"))
         if t not in ("stream_event",):
             log("FRAME", t, st or "", json.dumps(o)[:160])
         if t == "control_request":
@@ -101,6 +112,20 @@ def drain(seconds):
     wait(lambda o: False, seconds, f"drain {seconds}s")
 
 is_result = lambda o: o.get("type") == "result"
+# A subagent's end, not that of a Bash task it ran.
+is_agent_end = lambda o: o.get("subtype") == "task_notification" and o.get("task_id") in agents
+
+def relays(n):
+    """Waits until Claude has ended n turns of its own, one per subagent that ended."""
+    if len(relayed) < n:
+        wait(lambda o: len(relayed) >= n, 300, f"{n} turns Claude starts itself")
+
+def launch(kind, task, model="haiku"):
+    """A prompt that has the lead start one background subagent and end its turn."""
+    return (f"Use the Agent tool once with run_in_background set to true, subagent_type {kind} and model "
+            f"{model}. Its task: {task}. Do not wait for it. After launching it, reply with only the word "
+            "started.")
+
 send({"type": "control_request", "request_id": "init", "request": {"subtype": "initialize"}})
 wait(lambda o: o.get("type") == "control_response", 30, "init")
 
@@ -163,6 +188,48 @@ elif scenario == "plan":
     user("Plan how to create a file hello.txt containing the word hi. Keep the plan to two lines, then exit plan mode and do it.")
     wait(is_result, 240, "result")
     drain(3)
+elif scenario == "agent-background":
+    user(launch("general-purpose", "run the Bash command `sleep 20`, then read a.txt, then read b.txt, "
+                "and report what the two files contain as a markdown list with one bullet per file, "
+                "followed by a closing paragraph of two sentences"))
+    wait(is_result, 180, "result 1")
+    user("Reply with only the word hi.")
+    wait(is_result, 120, "result 2")
+    relays(1)
+    drain(10)
+elif scenario == "agent-permission":
+    user(launch("general-purpose", "use the Edit tool to replace alpha with gamma in a.txt, then run the Bash "
+                "command `touch made-by-subagent.txt`, and report what you did in one sentence"))
+    wait(is_result, 180, "result 1")
+    relays(1)
+    drain(10)
+elif scenario == "agent-stop":
+    user(launch("general-purpose", "run the Bash command `sleep 300` and then report done"))
+    started = wait(lambda o: o.get("subtype") == "task_started" and o.get("task_type") == "local_agent",
+                   180, "task_started")
+    wait(is_result, 180, "result 1")
+    wait(lambda o: o.get("subtype") == "task_progress", 60, "the subagent's first tool call")
+    drain(3)
+    send({"type": "control_request", "request_id": "stop-1",
+          "request": {"subtype": "stop_task", "task_id": started["task_id"]}})
+    wait(is_agent_end, 60, "notification")
+    relays(1)
+    drain(10)
+elif scenario == "agent-parallel":
+    user("Make two Agent tool calls in one message, both with run_in_background set to true and model set to "
+         "haiku. The first has subagent_type Explore and this task: read a.txt and report what it contains in "
+         "one sentence. The second has subagent_type general-purpose and this task: run the Bash command "
+         "`sleep 10`, then read b.txt and report what it contains in one sentence. Do not wait for them. "
+         "After launching them, reply with only the word started.")
+    wait(is_result, 180, "result 1")
+    relays(2)
+    drain(10)
+elif scenario == "agent-fail":
+    user(launch("general-purpose", "read a.txt and report what it contains in one sentence", model="sonnet"))
+    # The subagent fails at its first model call, before the lead's turn ends.
+    wait(is_result, 180, "result 1")
+    relays(1)
+    drain(10)
 
 try:
     p.stdin.close()

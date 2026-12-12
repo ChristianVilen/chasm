@@ -193,7 +193,7 @@ fn main() {
                     }
                     std::process::exit(0);
                 }
-                "respond" => respond::run(n, &mut stdin, &mut stdout),
+                "respond" => respond::run(n, stdin, &mut stdout),
                 "hang" => loop {
                     std::thread::sleep(Duration::from_secs(60));
                 },
