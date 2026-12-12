@@ -691,26 +691,21 @@ impl Editor {
             .unwrap_or_default()
     }
 
-    /// Selects the chip a deletion from the caret would cut into, so the
-    /// deletion takes it whole: the one ending at the caret going back,
-    /// starting there going forward. With a selection, widens it over
-    /// the chips it reaches into.
-    fn select_deleted_chip(&mut self, forward: bool) {
+    /// The range to delete when a whole chip must be taken instead.
+    fn chip_deletion(&self, forward: bool) -> Option<Range<usize>> {
         let ranges = self.chip_ranges();
         if ranges.is_empty() {
-            return;
+            return None;
         }
         let selection = self.buffer.selection();
         if selection.is_empty() {
-            if let Some(range) = chips::deleted(&ranges, selection.head, forward) {
-                self.buffer.select_range(range, !forward);
-            }
+            chips::deleted(&ranges, selection.head, forward)
         } else {
             let range = selection.range();
-            let wide = chips::widen(&ranges, range.clone());
-            if wide != range {
-                self.buffer.select_range(wide, selection.reversed());
-            }
+            ranges
+                .iter()
+                .any(|chip| chip.start < range.end && range.start < chip.end)
+                .then(|| chips::widen(&ranges, range))
         }
     }
 
@@ -880,14 +875,8 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
-            return;
-        }
-        let before = self.buffer.selection();
-        self.select_deleted_chip(forward);
-        if self.buffer.selection() != before {
-            // The chip is selected: delete just it.
-            self.user_edit(window, cx, Buffer::backspace);
+        if let Some(range) = self.chip_deletion(forward) {
+            self.user_edit(window, cx, |b| b.replace_range(range, ""));
         } else {
             self.user_edit(window, cx, f);
         }
@@ -904,9 +893,11 @@ impl Editor {
         if self.read_only {
             return false;
         }
-        let (mark, stepped) = match undo {
-            true => (self.buffer.undo_mark(), self.buffer.undo()),
-            false => (self.buffer.redo_mark(), self.buffer.redo()),
+        // Finishing an unchanged composition can discard the top step.
+        // Read the mark from the transaction that actually moved.
+        let (stepped, mark) = match undo {
+            true => (self.buffer.undo(), self.buffer.redo_mark()),
+            false => (self.buffer.redo(), self.buffer.undo_mark()),
         };
         if !stepped {
             return false;
@@ -1008,12 +999,7 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.read_only && !text.is_empty() {
-            self.user_edit(window, cx, |b| {
-                b.paste(text);
-                b.mark_last(mark);
-            });
-        }
+        self.user_edit(window, cx, |b| b.paste_marked(text, mark));
     }
 
     fn show_character_palette(

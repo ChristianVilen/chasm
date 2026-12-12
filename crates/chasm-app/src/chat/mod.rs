@@ -3709,18 +3709,22 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn composer_undo_splits_typing_after_a_pause(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        cx.simulate_input("first");
-        cx.simulate_input(" second");
-        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-        assert_eq!(text(&chat, cx), "");
+        use std::time::Duration;
 
-        cx.simulate_input("first");
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(2));
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.simulate_input("f");
+        for key in ["i", "r", "s", "t"] {
+            cx.executor().advance_clock(Duration::from_millis(750));
+            cx.simulate_input(key);
+        }
+        cx.executor().advance_clock(Duration::from_secs(2));
         cx.simulate_input(" second");
         assert_eq!(text(&chat, cx), "first second");
         cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "first");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "first");
         cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "first second");
@@ -3741,8 +3745,12 @@ pub(crate) mod tests {
                 .advance_clock(std::time::Duration::from_secs(2));
         }
         editor.update_in(cx, |e, window, cx| {
+            let caret = "first に".len();
+            e.select_range(caret..caret, cx);
             e.replace_text_in_range(None, "日本", window, cx);
         });
+        cx.simulate_input("!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
         assert_eq!(text(&chat, cx), "first 日本");
         cx.simulate_keystrokes(chasm_editor::secondary!("z"));
         assert_eq!(text(&chat, cx), "first ");
@@ -3782,6 +3790,51 @@ pub(crate) mod tests {
         cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "see one\ntwo");
         assert!(chips(&chat, cx).is_empty());
+        // An unfinished composition that returns to the original text
+        // leaves the conversion as the next undo step.
+        let editor = chat.read_with(cx, |chat, _| chat.editor.clone());
+        editor.update_in(cx, |e, window, cx| {
+            use gpui::EntityInputHandler;
+            e.select_range(4..7, cx);
+            for preedit in ["x", "one"] {
+                e.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            }
+            e.undo(cx);
+        });
+        assert_eq!(text(&chat, cx), "see ");
+        assert_eq!(chips(&chat, cx), [pasted]);
+    }
+
+    #[gpui::test]
+    fn converting_a_chip_over_identical_text_undoes_only_the_chip(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, paths) = store(cx);
+        let pasted =
+            attachments::import(&paths, attachments::Pending::Text("same".into())).unwrap();
+        cx.simulate_input("same");
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        chat.update_in(cx, |chat, window, cx| {
+            let session = chat.session;
+            chat.actions.update(cx, |a, cx| {
+                a.set_attachments(session, vec![pasted.clone()], cx)
+            });
+            chat.edit_as_text(&pasted, window, cx);
+        });
+        assert!(chips(&chat, cx).is_empty());
+        assert_eq!(text(&chat, cx), "same");
+        cx.simulate_input("!");
+        assert_eq!(text(&chat, cx), "same!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "same");
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert!(chips(&chat, cx).is_empty());
+        assert_eq!(text(&chat, cx), "same");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
+        assert_eq!(chips(&chat, cx), [pasted]);
     }
 
     #[gpui::test]
@@ -3796,13 +3849,18 @@ pub(crate) mod tests {
             cx.run_until_parked();
         };
 
+        cx.simulate_input("before");
         paste(chasm_editor::secondary!("shift-v"), cx);
-        assert_eq!(text(&chat, cx), long);
+        assert_eq!(text(&chat, cx), format!("before{long}"));
         assert!(chips(&chat, cx).is_empty());
 
-        chat.update(cx, |chat, cx| {
-            chat.editor.update(cx, |e, cx| e.set_text("", cx))
-        });
+        cx.simulate_input("!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), format!("before{long}"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "before");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
         paste(chasm_editor::secondary!("v"), cx);
         assert_eq!(text(&chat, cx), "");
         assert!(matches!(
