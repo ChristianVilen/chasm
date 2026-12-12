@@ -1,5 +1,8 @@
 //! Codex's items that run something, as chasm's tool calls.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 use chasm_model::{Hunk, ToolKind, ToolOutcome};
 use serde_json::{Value, json};
 
@@ -115,17 +118,31 @@ pub fn outcome(item: &Value, streamed: &str) -> Outcome {
         }
         "fileChange" => {
             let changes = item["changes"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-            if let [change] = changes
-                && change["kind"]["type"] == "update"
-            {
-                patch = hunks(change["diff"].as_str().unwrap_or_default());
+            if let [change] = changes {
+                let diff = change["diff"].as_str().unwrap_or_default();
+                match change["kind"]["type"].as_str() {
+                    Some("update") => patch = hunks(diff),
+                    Some("delete") if !diff.is_empty() => {
+                        let mut lines: Vec<_> =
+                            diff.lines().map(|line| format!("-{line}")).collect();
+                        if !diff.ends_with('\n') {
+                            lines.push("\\ No newline at end of file".to_owned());
+                        }
+                        patch.push(Hunk {
+                            old_start: 1,
+                            new_start: 1,
+                            lines,
+                        });
+                    }
+                    _ => {}
+                }
             }
             let output = changes
                 .iter()
                 .filter_map(|c| c["path"].as_str())
                 .collect::<Vec<_>>()
                 .join("\n");
-            (!failed, output)
+            (status == "completed", output)
         }
         "mcpToolCall" => match item["error"]["message"].as_str() {
             Some(message) => (false, message.to_owned()),
@@ -153,8 +170,8 @@ pub fn outcome(item: &Value, streamed: &str) -> Outcome {
     }
 }
 
-/// A patch's changes: one new file is a write, one changed file an edit,
-/// several files a patch of them.
+/// A patch awaiting approval names every file together. On completion
+/// the mapper calls this separately for each file.
 fn file_change(changes: &Value) -> Call {
     let list = changes.as_array().map(Vec::as_slice).unwrap_or(&[]);
     match list {
@@ -181,6 +198,52 @@ fn file_change(changes: &Value) -> Call {
                 .collect::<Vec<_>>()}),
         },
     }
+}
+
+pub(crate) fn edit_path(cwd: &str, path: &str) -> String {
+    Path::new(cwd)
+        .join(path)
+        .components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Select the unified sections for successful edits. Codex uses paths
+/// relative to the thread inside its workspace, and e.g. a//other/file
+/// outside it. A basename or suffix alone can't identify the file.
+pub(crate) fn turn_files(diff: &str, paths: &[String], cwd: &str) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let mut starts = diff
+        .match_indices("diff --git ")
+        .map(|(i, _)| i)
+        .filter(|&i| i == 0 || diff.as_bytes()[i - 1] == b'\n')
+        .chain([diff.len()]);
+    let Some(mut start) = starts.next() else {
+        return files;
+    };
+    for end in starts {
+        let section = &diff[start..end];
+        start = end;
+        let mut lines = section.lines().skip_while(|line| !line.starts_with("--- "));
+        let Some(old) = lines.next().and_then(|l| l.strip_prefix("--- ")) else {
+            continue;
+        };
+        let Some(new) = lines.next().and_then(|l| l.strip_prefix("+++ ")) else {
+            continue;
+        };
+        let Some(path) = new.strip_prefix("b/").or_else(|| old.strip_prefix("a/")) else {
+            continue;
+        };
+        if !lines.next().is_some_and(|l| header(l).is_some()) {
+            continue;
+        }
+        let path = edit_path(cwd, path);
+        if paths.contains(&path) {
+            files.insert(path, section.to_owned());
+        }
+    }
+    files
 }
 
 /// The script of a command Codex runs through a login shell
@@ -230,15 +293,16 @@ fn content_text(content: &Value) -> String {
 /// The hunks of unified diff `diff`, by their `@@` headers' counts.
 pub fn hunks(diff: &str) -> Vec<Hunk> {
     let mut out = Vec::new();
-    let mut lines = diff.lines();
+    let mut lines = diff.lines().peekable();
     while let Some(line) = lines.next() {
         let Some((old_start, old_len, new_start, new_len)) = header(line) else {
             continue;
         };
         let (mut old_left, mut new_left) = (old_len, new_len);
+        // A zero-length range names the line before the insertion.
         let mut hunk = Hunk {
-            old_start,
-            new_start,
+            old_start: old_start.saturating_add(u32::from(old_len == 0)),
+            new_start: new_start.saturating_add(u32::from(new_len == 0)),
             lines: Vec::new(),
         };
         while old_left > 0 || new_left > 0 {
@@ -253,6 +317,9 @@ pub fn hunks(diff: &str) -> Vec<Hunk> {
                 }
             }
             hunk.lines.push(line.to_owned());
+        }
+        if let Some(marker) = lines.next_if(|line| line.starts_with('\\')) {
+            hunk.lines.push(marker.to_owned());
         }
         out.push(hunk);
     }
@@ -312,6 +379,23 @@ mod tests {
         assert_eq!(outcome(&item, "").patch.len(), 1);
         let two = json!([add[0], update[0]]);
         assert_eq!(file_change(&two).name, "apply_patch");
+    }
+
+    #[test]
+    fn turn_sections_match_full_paths_including_additions_and_deletions() {
+        assert_eq!(edit_path("/w", "./sub/x y"), edit_path("/w", "/w/sub/x y"));
+        let a =
+            "diff --git a/sub/x y b/sub/x y\n--- /dev/null\n+++ b/sub/x y\n@@ -0,0 +1 @@\n+new\n";
+        let b = "diff --git a//other/sub/x y b//other/sub/x y\n--- a//other/sub/x y\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n";
+        let paths = [
+            "/other/sub/x y".into(),
+            "/w/sub/x y".into(),
+            "/w/x y".into(),
+        ];
+        let files = turn_files(&format!("{a}{b}"), &paths, "/w");
+        assert_eq!(files.len(), 2);
+        assert_eq!(files["/w/sub/x y"], a);
+        assert_eq!(files["/other/sub/x y"], b);
     }
 
     #[test]

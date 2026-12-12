@@ -22,7 +22,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use chasm_markup_view::{Lookup, SyntaxColors, highlight_lookup};
-use chasm_model::{ItemBody, ItemId, ScopeId, ToolKind, ToolResult, TurnId};
+use chasm_model::{Harness, ItemBody, ItemId, ScopeId, ToolKind, ToolResult, TurnId};
 use chasm_protocol::{ItemRev, TimelineRow};
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
@@ -442,14 +442,17 @@ fn lang(path: &str) -> &str {
     }
 }
 
+/// A tool's own patch and its file's cumulative patch can both be open.
+type EditKey = (ItemId, ItemRev, Option<ItemRev>);
+
 /// Prepared edits, by item and revision.
 #[derive(Default)]
 pub(super) struct DiffCache {
-    entries: HashMap<(ItemId, ItemRev), (Prepared, u64)>,
+    entries: HashMap<EditKey, (Prepared, u64)>,
     /// Each edit's lines added and removed, kept past `entries`: a card
     /// counts all its turn's edits each time it draws. `None` for an edit
     /// with no rows to show.
-    counts: HashMap<(ItemId, ItemRev), Option<(usize, usize)>>,
+    counts: HashMap<EditKey, Option<(usize, usize)>>,
     clock: u64,
     /// Edits prepared, for tests.
     pub prepares: usize,
@@ -463,6 +466,17 @@ pub(super) struct Edit<'a> {
     pub tool: ToolKind,
     pub input: &'a Value,
     pub result: Option<&'a ToolResult>,
+    pub cumulative: Option<(ItemRev, &'a str)>,
+}
+
+impl Edit<'_> {
+    fn key(&self) -> EditKey {
+        (
+            self.id.clone(),
+            self.rev,
+            self.cumulative.map(|(rev, _)| rev),
+        )
+    }
 }
 
 impl DiffCache {
@@ -470,14 +484,15 @@ impl DiffCache {
     pub fn get(&mut self, edit: &Edit) -> &mut Prepared {
         self.clock += 1;
         let clock = self.clock;
-        let key = (edit.id.clone(), edit.rev);
+        let key = edit.key();
         if !self.entries.contains_key(&key) {
             self.prepares += 1;
             let path = edit.input.get("file_path").and_then(Value::as_str);
-            let prepared = Prepared::new(
-                path.unwrap_or(""),
-                &hunks(edit.tool, edit.input, edit.result),
-            );
+            let hunks = match edit.cumulative {
+                Some((_, diff)) => patch_hunks(&chasm_codex::tools::hunks(diff)),
+                None => hunks(edit.tool, edit.input, edit.result),
+            };
+            let prepared = Prepared::new(path.unwrap_or(""), &hunks);
             self.entries.insert(key.clone(), (prepared, clock));
             self.evict();
         }
@@ -488,7 +503,7 @@ impl DiffCache {
 
     /// `edit`'s lines added and removed, or `None` if it has no rows.
     pub fn counts(&mut self, edit: &Edit) -> Option<(usize, usize)> {
-        let key = (edit.id.clone(), edit.rev);
+        let key = edit.key();
         if let Some(counts) = self.counts.get(&key) {
             return *counts;
         }
@@ -632,8 +647,23 @@ fn header((old, new): (u32, u32), olds: usize, news: usize, out: &mut String) {
 /// `edit` as a unified diff of its file: the hunks its harness reported
 /// as they were, `\ No newline` lines and all, else its hunks with a bare
 /// `@@` for those without a position.
-fn unified_edit(edit: &Edit, path: &str, out: &mut String) {
-    out.push_str(&format!("--- a/{path}\n+++ b/{path}\n"));
+fn unified_edit(edit: &Edit, path: &str, harness: Harness, out: &mut String) {
+    if let Some((_, diff)) = edit.cumulative {
+        out.push_str(diff);
+        if !diff.ends_with('\n') {
+            out.push('\n');
+        }
+        return;
+    }
+    match (harness, edit.tool) {
+        (Harness::Codex, ToolKind::Write) => {
+            out.push_str(&format!("--- /dev/null\n+++ b/{path}\n"))
+        }
+        (Harness::Codex, _) if edit.input["kind"] == "delete" => {
+            out.push_str(&format!("--- a/{path}\n+++ /dev/null\n"));
+        }
+        _ => out.push_str(&format!("--- a/{path}\n+++ b/{path}\n")),
+    }
     match edit.result.filter(|r| !r.patch.is_empty()) {
         Some(result) => {
             for hunk in &result.patch {
@@ -680,37 +710,36 @@ fn unified(hunks: &[Hunk], out: &mut String) {
     }
 }
 
-/// `edits` as an edit each, of the files they name.
-fn edits(rows: &[TimelineRow]) -> Vec<Edit<'_>> {
-    (rows.iter())
-        .filter_map(|row| match &row.item.body {
-            ItemBody::ToolCall {
-                tool,
-                input,
-                result,
-                ..
-            } => Some(Edit {
-                id: &row.item.id,
-                rev: row.rev,
-                tool: *tool,
-                input,
-                result: result.as_ref(),
-            }),
-            _ => None,
-        })
-        .collect()
-}
-
-/// `edits` of `rows`, by the file each edited, files in the order first
-/// edited.
-fn by_file<'a, 'e>(
-    rows: &'a [TimelineRow],
-    edits: &'e [Edit<'a>],
-) -> Vec<(&'a str, Vec<&'e Edit<'a>>)> {
-    let mut files: Vec<(&str, Vec<&Edit>)> = Vec::new();
-    for (row, edit) in rows.iter().zip(edits) {
+/// Files in first-edit order. A cumulative patch replaces all the calls
+/// for its file in both the card and the diff copied from it.
+fn by_file(rows: &[TimelineRow]) -> Vec<(&str, Vec<Edit<'_>>)> {
+    let net = rows.iter().find_map(|row| match &row.item.body {
+        ItemBody::TurnDiff { files } => Some((row.rev, files)),
+        _ => None,
+    });
+    let mut files: Vec<(&str, Vec<Edit>)> = Vec::new();
+    for row in rows {
+        let ItemBody::ToolCall {
+            tool,
+            input,
+            result,
+            ..
+        } = &row.item.body
+        else {
+            continue;
+        };
         let path = edit_path(row);
+        let cumulative = net.and_then(|(rev, patches)| Some((rev, patches.get(path)?.as_str())));
+        let edit = Edit {
+            id: &row.item.id,
+            rev: row.rev,
+            tool: *tool,
+            input,
+            result: result.as_ref(),
+            cumulative,
+        };
         match files.iter_mut().find(|(p, _)| *p == path) {
+            Some(_) if cumulative.is_some() => continue,
             Some((_, e)) => e.push(edit),
             None => files.push((path, vec![edit])),
         }
@@ -746,20 +775,18 @@ impl ChatView {
         Some(FileTarget::at(root.to_str()?, cwd, path, diff))
     }
 
-    /// The edits of `members` as a unified diff, a file's edits in order,
-    /// each its own patch since each applies to the file the one before
-    /// left; only those of the file at `only` if given.
+    /// The card's unified diff, restricted to `only` if given. Without
+    /// a cumulative diff, each edit applies to what the last one left.
     fn copy_diff(&self, members: &[ItemId], only: Option<&str>, cx: &App) -> String {
         let rows = self.member_rows(members, cx);
-        let edits = edits(&rows);
         let mut out = String::new();
-        for (path, edits) in by_file(&rows, &edits) {
+        for (path, edits) in by_file(&rows) {
             if only.is_some_and(|only| only != path) {
                 continue;
             }
             let path = self.relative(path).trim_start_matches('/');
             for edit in edits {
-                unified_edit(edit, path, &mut out);
+                unified_edit(&edit, path, self.harness(), &mut out);
             }
         }
         out
@@ -779,8 +806,7 @@ impl ChatView {
         let rows = self.member_rows(members, cx);
         // The files' diff rows are paragraphs of the row's selection.
         let mut next = 0;
-        let edits = edits(&rows);
-        let files = by_file(&rows, &edits);
+        let files = by_file(&rows);
         let counts: Vec<(usize, usize)> = (files.iter())
             .map(|(_, edits)| {
                 edits.iter().fold((0, 0), |(a, d), e| {
@@ -1097,17 +1123,83 @@ mod tests {
         )]);
         let edit = Edit {
             id: &ItemId::user("e"),
+            cumulative: None,
             rev: ItemRev { epoch: 1, n: 1 },
             tool: ToolKind::Edit,
             input: &input,
             result: Some(&result),
         };
         let mut out = String::new();
-        unified_edit(&edit, "src/a.rs", &mut out);
+        unified_edit(&edit, "src/a.rs", Harness::Claude, &mut out);
         assert_eq!(
             out,
             "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,2 +3,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n"
         );
+    }
+
+    #[test]
+    fn card_counts_draws_and_copies_the_final_diff_once_per_file() {
+        let row = |pos, body| TimelineRow {
+            pos: chasm_protocol::TimelinePos(pos),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: chasm_model::Item {
+                id: ItemId::user(&pos.to_string()),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status: chasm_model::ItemStatus::Complete,
+                at_ms: 0,
+                body,
+            },
+            text_total: None,
+        };
+        let edit = |pos, path, lines: &[&str]| {
+            row(
+                pos,
+                ItemBody::ToolCall {
+                    tool: ToolKind::Edit,
+                    name: "Edit".into(),
+                    input: json!({"file_path":path}),
+                    result: Some(result(vec![reported(1, 1, lines)])),
+                    ended_ms: None,
+                    live_tail: None,
+                },
+            )
+        };
+        let first = "/other/AGENTS.md";
+        let second = "/other/docs/guide.md";
+        let a = "--- a//other/AGENTS.md\n+++ b//other/AGENTS.md\n@@ -1 +1,2 @@\n-old\n+one\n+two\n";
+        let b = format!(
+            "--- a//other/docs/guide.md\n+++ b//other/docs/guide.md\n@@ -20 +20,23 @@\n head\n+final\n{}",
+            "+line\n".repeat(21)
+        );
+        let rows = [
+            edit(1, first, &["-old", "+one", "+two"]),
+            edit(2, second, &["+draft"]),
+            edit(3, second, &["-draft", "+final"]),
+            row(
+                4,
+                ItemBody::TurnDiff {
+                    files: [(first.into(), a.into()), (second.into(), b.clone())].into(),
+                },
+            ),
+        ];
+        let mut cache = DiffCache::default();
+        let fallback = by_file(&rows[..3]);
+        assert_eq!(fallback[1].1.len(), 2);
+        assert_eq!(cache.counts(&fallback[1].1[0]), Some((1, 0)));
+        let files = by_file(&rows);
+        assert_eq!(files.len(), 2);
+        let mut out = String::new();
+        for (path, edits) in &files {
+            assert_eq!(edits.len(), 1);
+            unified_edit(&edits[0], path, Harness::Codex, &mut out);
+        }
+        assert_eq!(out, format!("{a}{b}"));
+        assert_eq!(cache.counts(&files[0].1[0]), Some((2, 1)));
+        assert_eq!(cache.counts(&files[1].1[0]), Some((22, 0)));
+        assert_eq!(numbered(cache.get(&files[1].1[0]))[1], "21+final");
+        assert_eq!(numbered(cache.get(&fallback[1].1[0])), ["1+draft"]);
     }
 
     #[test]

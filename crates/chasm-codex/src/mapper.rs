@@ -49,6 +49,12 @@ pub struct CodexMapper {
     chain: Vec<TurnId>,
     /// Codex's ID of the turn running, once it names it.
     native_turn: Option<String>,
+    /// The directory Codex uses for relative paths in a turn diff.
+    cwd: String,
+    /// Successful main-thread file changes and the latest cumulative
+    /// diff received since the last of them.
+    changed: Vec<String>,
+    turn_diff: Option<(String, i64)>,
     /// Ended turns can still receive item completions.
     ended_turns: HashMap<String, TurnId>,
     /// chasm's requests awaiting Codex's response, by their JSON IDs.
@@ -244,6 +250,9 @@ impl CodexMapper {
             turn: None,
             chain: Vec::new(),
             native_turn: None,
+            cwd: String::new(),
+            changed: Vec::new(),
+            turn_diff: None,
             ended_turns: HashMap::new(),
             calls: HashMap::new(),
             totals: Totals::default(),
@@ -300,7 +309,12 @@ impl CodexMapper {
             "skills/extraRoots/set" => Call::Skills,
             "model/list" => Call::Models,
             "config/read" => Call::Config,
-            "thread/start" | "thread/resume" | "thread/fork" => Call::Open,
+            "thread/start" | "thread/resume" | "thread/fork" => {
+                if let Some(cwd) = msg["params"]["cwd"].as_str() {
+                    self.cwd = cwd.to_owned();
+                }
+                Call::Open
+            }
             "turn/start" => self.prompt(msg, false, at_ms, out),
             "turn/steer" => self.prompt(msg, true, at_ms, out),
             "thread/settings/update" => {
@@ -502,6 +516,9 @@ impl CodexMapper {
             return self.fail("Codex opened a thread without naming it".to_owned(), out);
         };
         self.run.ensure(Some(thread), out);
+        if let Some(cwd) = result["cwd"].as_str() {
+            self.cwd = cwd.to_owned();
+        }
         out.push(CanonicalEvent::Handshake {
             stage: Handshake::Ready {
                 session: thread.to_owned(),
@@ -561,7 +578,8 @@ impl CodexMapper {
                 self.item_completed(&params["item"], &origin, at, out);
                 return true;
             }
-            if method.starts_with("item/")
+            if method == "turn/diff/updated"
+                || method.starts_with("item/")
                 || matches!(method, "turn/started" | "turn/completed" | "error")
             {
                 return true;
@@ -581,6 +599,20 @@ impl CodexMapper {
                 self.name_turn(native, out);
             }
             "turn/completed" => self.turn_completed(&params["turn"], out),
+            "turn/diff/updated" => {
+                // A native turn spanning several prompts has no separate
+                // cumulative diff for each prompt.
+                if self.chain.len() == 1
+                    && self.changed.len() > 1
+                    && self
+                        .native_turn
+                        .as_deref()
+                        .is_none_or(|id| Some(id) == native)
+                    && let Some(diff) = params["diff"].as_str()
+                {
+                    self.turn_diff = Some((diff.to_owned(), at.at_ms()));
+                }
+            }
             "item/started" => self.item_started(&params["item"], at, out),
             "item/completed" => self.item_completed(&params["item"], &Origin::MAIN, at, out),
             "item/agentMessage/delta" => self.delta(params, false, at, out),
@@ -678,8 +710,7 @@ impl CodexMapper {
             // What Codex reports that chasm reads elsewhere or has no
             // place for: the user's own message echoed, the thread's
             // status and name (its index file holds the name), Codex's
-            // hooks and MCP servers starting, accounts, and the turn's
-            // diff, which its file changes carry.
+            // hooks and MCP servers starting, and accounts.
             "thread/status/changed"
             | "thread/readState/changed"
             | "thread/name/updated"
@@ -689,7 +720,6 @@ impl CodexMapper {
             | "thread/unarchived"
             | "thread/environment/connected"
             | "thread/environment/disconnected"
-            | "turn/diff/updated"
             | "turn/plan/updated"
             | "turn/moderationMetadata"
             | "item/plan/delta"
@@ -1132,34 +1162,99 @@ impl CodexMapper {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        if let Some(turn) = origin.ended_turn {
-            out.push(CanonicalEvent::ItemCompleted {
-                item: Item {
-                    id: ItemId::tool(self.run.seq, native),
-                    scope: origin.scope.clone(),
-                    parent: origin.parent.clone(),
-                    turn: Some(turn),
-                    status: ItemStatus::Complete,
-                    at_ms: item["startedAtMs"].as_i64().unwrap_or(at.at_ms()),
-                    body: ItemBody::ToolCall {
-                        tool: call.kind,
-                        name: call.name,
-                        input: call.input,
-                        result: Some(self.tool_result(item, "", at)),
-                        ended_ms: None,
-                        live_tail: None,
-                    },
+        if origin.ended_turn.is_none() && self.tools.get(native).is_some_and(|t| t.done) {
+            return;
+        }
+        let changes = item["changes"]
+            .as_array()
+            .filter(|_| item["type"] == "fileChange");
+        let Some(changes) = changes.filter(|changes| changes.len() > 1) else {
+            let call = self.record_edit(call, item, origin);
+            return self.finish_tool(native, call, item, origin, at, out);
+        };
+        // Keep the native ID for the call its approval refers to.
+        // Additional files only become calls once the set is final.
+        for (index, change) in changes.iter().enumerate() {
+            let single = serde_json::json!({"type": "fileChange", "changes": [change],
+                "status": item["status"], "startedAtMs": item["startedAtMs"]});
+            let call =
+                self.record_edit(tools::call(&single).expect("file change"), &single, origin);
+            if index == 0 {
+                self.finish_tool(native, call, &single, origin, at, out);
+            } else {
+                let id = ItemId::patch_file(self.run.seq, native, index);
+                out.push(self.completed_tool(id, call, &single, origin, at));
+            }
+        }
+    }
+
+    /// Give relative and absolute names of the same file one identity in
+    /// the work summary, the turn diff and the files card.
+    fn record_edit(&mut self, mut call: ToolCall, item: &Value, origin: &Origin) -> ToolCall {
+        if item["type"] == "fileChange"
+            && let Some(path) = call.input["file_path"].as_str().filter(|p| !p.is_empty())
+        {
+            let path = tools::edit_path(&self.cwd, path);
+            if origin.is_main() && origin.ended_turn.is_none() && item["status"] == "completed" {
+                self.changed.push(path.clone());
+                self.turn_diff = None;
+            }
+            call.input["file_path"] = path.into();
+        }
+        call
+    }
+
+    fn completed_tool(
+        &self,
+        id: ItemId,
+        call: ToolCall,
+        item: &Value,
+        origin: &Origin,
+        at: &StdoutLine<'_>,
+    ) -> CanonicalEvent {
+        CanonicalEvent::ItemCompleted {
+            item: Item {
+                id,
+                scope: origin.scope.clone(),
+                parent: origin.parent.clone(),
+                turn: origin.ended_turn.or(self.turn),
+                status: ItemStatus::Complete,
+                at_ms: item["startedAtMs"].as_i64().unwrap_or(at.at_ms()),
+                body: ItemBody::ToolCall {
+                    tool: call.kind,
+                    name: call.name,
+                    input: call.input,
+                    result: Some(self.tool_result(item, "", at)),
+                    ended_ms: None,
+                    live_tail: None,
                 },
-            });
+            },
+        }
+    }
+
+    fn finish_tool(
+        &mut self,
+        native: &str,
+        call: ToolCall,
+        item: &Value,
+        origin: &Origin,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        if origin.ended_turn.is_some() {
+            out.push(self.completed_tool(
+                ItemId::tool(self.run.seq, native),
+                call,
+                item,
+                origin,
+                at,
+            ));
             return;
         }
         if !self.tools.contains_key(native) {
             self.tool_start(native, call.clone(), origin, at, out);
         }
         let tool = self.tools.get_mut(native).expect("started above");
-        if tool.done {
-            return;
-        }
         tool.done = true;
         let turn = self.turn;
         if tool.call != call {
@@ -1460,6 +1555,25 @@ impl CodexMapper {
         }
         // A turn's tools end with it.
         self.tools.clear();
+        if let (Some(turn), Some((diff, at_ms))) = (self.turn, self.turn_diff.take())
+            && self.chain.len() == 1
+        {
+            let files = tools::turn_files(&diff, &self.changed, &self.cwd);
+            if !files.is_empty() {
+                out.push(CanonicalEvent::ItemCompleted {
+                    item: Item {
+                        id: ItemId::turn_diff(turn),
+                        scope: ScopeId::Main {},
+                        parent: None,
+                        turn: Some(turn),
+                        status: ItemStatus::Complete,
+                        at_ms,
+                        body: ItemBody::TurnDiff { files },
+                    },
+                });
+            }
+        }
+        self.changed.clear();
         if let (Some(native), Some(turn)) = (self.native_turn.take(), self.turn) {
             self.ended_turns.insert(native, turn);
         }

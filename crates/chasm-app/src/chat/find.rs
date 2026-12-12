@@ -813,6 +813,7 @@ impl ChatView {
             }
             let edit = super::diff::Edit {
                 id: &item.id,
+                cumulative: None,
                 rev: call.rev,
                 tool: *tool,
                 input,

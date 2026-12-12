@@ -1354,7 +1354,9 @@ fn empty_body(kind: ItemKind) -> Option<ItemBody> {
         ItemKind::SkillInstructions {} => ItemBody::SkillInstructions {
             text: String::new(),
         },
-        ItemKind::Request {} | ItemKind::Notice {} | ItemKind::Raw {} => return None,
+        ItemKind::Request {} | ItemKind::Notice {} | ItemKind::TurnDiff {} | ItemKind::Raw {} => {
+            return None;
+        }
     })
 }
 

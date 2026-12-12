@@ -1,0 +1,18 @@
+{
+  "ItemCompleted": {
+    "item": {
+      "id": "diff:1:4",
+      "scope": { "Main": {} },
+      "turn": { "run": 1, "n": 4 },
+      "status": "Complete",
+      "at_ms": 1764850061000,
+      "body": {
+        "TurnDiff": {
+          "files": {
+            "/w/a": "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-before\n+after\n"
+          }
+        }
+      }
+    }
+  }
+}

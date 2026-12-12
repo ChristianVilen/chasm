@@ -217,6 +217,19 @@ fn bound_result(result: &mut Option<chasm_model::ToolResult>) {
 /// row inside a frame.
 pub(super) fn clip(mut item: Item) -> (Item, Option<u64>) {
     match &mut item.body {
+        ItemBody::TurnDiff { files } => {
+            // Drop whole sections so the card can fall back to the calls
+            // for any file that didn't fit.
+            let mut remaining = ROW_PATCH_BYTES;
+            files.retain(|path, diff| {
+                let Some(left) = remaining.checked_sub(path.len() + diff.len()) else {
+                    return false;
+                };
+                remaining = left;
+                true
+            });
+            return (item, None);
+        }
         ItemBody::ToolCall { input, result, .. } => {
             cut_strings(input);
             bound_result(result);
@@ -1621,6 +1634,23 @@ mod tests {
         let (item, total) = clip(item);
         assert_eq!(total, None);
         assert!(serde_json::to_vec(&item).unwrap().len() < 128 << 10);
+    }
+
+    #[test]
+    fn a_turn_diff_only_publishes_whole_sections() {
+        let mut item = reply("t", String::new(), chasm_model::ItemStatus::Complete);
+        item.body = ItemBody::TurnDiff {
+            files: [
+                ("a".into(), "x".repeat(ROW_PATCH_BYTES)),
+                ("b".into(), "small".into()),
+            ]
+            .into(),
+        };
+        let ItemBody::TurnDiff { files } = clip(item).0.body else {
+            unreachable!()
+        };
+        assert_eq!(files.len(), 1);
+        assert_eq!(files["b"], "small");
     }
 
     /// A live subscription opened in the same actor turn as a state change

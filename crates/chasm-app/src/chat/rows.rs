@@ -382,8 +382,10 @@ impl ChatView {
             }
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
-            // Drawn with the row of the call or prompt it belongs to.
-            ItemBody::SkillInstructions { .. } => div().into_any_element(),
+            // Drawn with the call, prompt or files card it belongs to.
+            ItemBody::SkillInstructions { .. } | ItemBody::TurnDiff { .. } => {
+                div().into_any_element()
+            }
         }
     }
 
@@ -2247,6 +2249,7 @@ impl ChatView {
         let edit = Edit {
             id: &item.id,
             rev: row.rev,
+            cumulative: None,
             tool: *tool,
             input,
             result: result.as_ref(),
@@ -4268,9 +4271,9 @@ fn work_sentence<'a>(
             ToolKind::Mcp => ("called", "MCP tool"),
             ToolKind::Other => ("performed", "other action"),
         };
-        // A file read in parts counts once.
+        // A file read or edited in parts counts once, by its full path.
         let arg = match tool {
-            ToolKind::Read => input
+            ToolKind::Read | ToolKind::Edit | ToolKind::Write => input
                 .get("file_path")
                 .and_then(|p| p.as_str())
                 .map_or_else(String::new, str::to_owned),
@@ -5888,6 +5891,20 @@ mod tests {
         assert_eq!(
             run_sentence(&refs, chasm_model::Harness::Claude),
             "Read 2 files, searched once and ran 2 commands"
+        );
+    }
+
+    #[test]
+    fn the_fold_counts_distinct_files_across_patch_calls() {
+        let rows = [
+            call(ToolKind::Edit, "Edit", "/other/AGENTS.md"),
+            call(ToolKind::Edit, "Edit", "/other/docs/AGENTS.md"),
+            call(ToolKind::Edit, "Edit", "/other/docs/AGENTS.md"),
+        ];
+        let refs: Vec<_> = rows.iter().collect();
+        assert_eq!(
+            run_sentence(&refs, chasm_model::Harness::Codex),
+            "Edited 2 files"
         );
     }
 

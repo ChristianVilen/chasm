@@ -159,7 +159,10 @@ pub(crate) fn copied(items: &[Item]) -> Vec<Item> {
     let mut out = Vec::new();
     for item in items {
         let shown = match &item.body {
-            ItemBody::Request { .. } | ItemBody::Notice { .. } | ItemBody::Raw { .. } => false,
+            ItemBody::Request { .. }
+            | ItemBody::Notice { .. }
+            | ItemBody::Raw { .. }
+            | ItemBody::TurnDiff { .. } => false,
             _ => item.status != ItemStatus::Streaming && !item.subagent_runs(),
         };
         // A subagent's items go with its row.

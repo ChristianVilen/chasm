@@ -190,6 +190,15 @@ impl ItemId {
         Self(format!("tool:{run}:{tool_use_id}"))
     }
 
+    /// Additional files of a patch whose first file has the tool's ID.
+    pub fn patch_file(run: RunSeq, tool_use_id: &str, index: usize) -> Self {
+        Self(format!("patch:{run}:{index}:{tool_use_id}"))
+    }
+
+    pub fn turn_diff(turn: TurnId) -> Self {
+        Self(format!("diff:{}:{}", turn.run, turn.n))
+    }
+
     /// The provider's tool use ID of an [`Self::tool`] item.
     pub fn tool_use_id(&self) -> Option<&str> {
         let rest = self.0.strip_prefix("tool:")?;

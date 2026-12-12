@@ -478,7 +478,7 @@ impl ChatModel {
                 let back = item.item.turn.and_then(|t| resting.remove(&t));
                 turn = (item.item.turn, back.unwrap_or_default());
             }
-            if main && is_edit(item) {
+            if main && (is_edit(item) || matches!(item.item.body, ItemBody::TurnDiff { .. })) {
                 turn.1.push(item);
             }
             // An item with nothing to show, such as a thought with only a
@@ -602,7 +602,7 @@ impl ChatModel {
         out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(turn) = *turn else { return };
-        if edits.is_empty() || Some(turn) == self.running || Some(turn) == cut {
+        if !edits.iter().any(|e| is_edit(e)) || Some(turn) == self.running || Some(turn) == cut {
             return;
         }
         let mut h = DefaultHasher::new();
@@ -814,6 +814,7 @@ pub fn is_blank(row: &TimelineRow) -> bool {
         ItemBody::AssistantText { text, .. } => finished && text.trim().is_empty(),
         ItemBody::Plan { markdown } => finished && markdown.trim().is_empty(),
         ItemBody::TodoList { todos } => todos.is_empty(),
+        ItemBody::TurnDiff { .. } => true,
         _ => false,
     }
 }
@@ -2240,6 +2241,36 @@ mod tests {
             [rows[1].item.id.clone(), rows[3].item.id.clone()]
         );
         assert_eq!(projected.last().unwrap().key, files[0].key);
+    }
+
+    #[test]
+    fn a_turn_diff_only_joins_the_files_card() {
+        let rows = vec![
+            in_turn(1, edit(1, "a", Some(ToolOutcome::Success))),
+            in_turn(1, edit(2, "b", Some(ToolOutcome::Error))),
+            in_turn(1, text(3)),
+            in_turn(
+                1,
+                item(
+                    4,
+                    ItemBody::TurnDiff {
+                        files: Default::default(),
+                    },
+                ),
+            ),
+        ];
+        let feed = Feed::new(rows.clone(), 4, None);
+        let projected = feed.project(&mut ChatModel::default());
+        let files = projected.last().unwrap();
+        assert_eq!(files.key, RowKey::Files(turn(1)));
+        assert_eq!(
+            files.members,
+            [rows[0].item.id.clone(), rows[3].item.id.clone()]
+        );
+        assert_eq!(
+            projected[projected.len() - 2].key,
+            RowKey::Item(ScopeId::Main {}, rows[2].item.id.clone())
+        );
     }
 
     #[test]

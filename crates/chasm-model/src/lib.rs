@@ -42,7 +42,7 @@
 //!   card and resolution stay in the transcript; a user message is
 //!   `user:<uuid>`; items without a provider ID are keyed by their evidence
 //!   position ([`ItemId::at`]).
-//! - File edits are tool calls; there is no separate file-change item.
+//! - File edits are tool calls. A turn may also report their combined diff.
 //!
 //! # Live state
 //!

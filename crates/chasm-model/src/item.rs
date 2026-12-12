@@ -133,6 +133,7 @@ pub enum ItemKind {
     Request {},
     Notice {},
     SkillInstructions {},
+    TurnDiff {},
     Raw {},
 }
 
@@ -229,6 +230,11 @@ pub enum ItemBody {
     SkillInstructions {
         text: String,
     },
+    /// Cumulative unified diffs by edited path. Supplements the individual
+    /// calls in the turn's files card without adding a step to the work.
+    TurnDiff {
+        files: std::collections::BTreeMap<String, String>,
+    },
     /// A frame the mapper didn't recognize, shown as is.
     Raw {
         at: SpoolPos,
@@ -254,6 +260,7 @@ impl ItemBody {
             ItemBody::Request { .. } => ItemKind::Request {},
             ItemBody::Notice { .. } => ItemKind::Notice {},
             ItemBody::SkillInstructions { .. } => ItemKind::SkillInstructions {},
+            ItemBody::TurnDiff { .. } => ItemKind::TurnDiff {},
             ItemBody::Raw { .. } => ItemKind::Raw {},
         }
     }

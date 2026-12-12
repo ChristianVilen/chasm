@@ -24,6 +24,130 @@ fn decode(seq: RunSeq, run: &Run) -> Decoded {
     golden::decode(chasm_codex::mapper(seq), run)
 }
 
+fn replay_notifications(messages: &[Value]) -> Vec<Item> {
+    let script = messages
+        .iter()
+        .map(|msg| serde_json::json!({"dir":"out", "msg":msg}).to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let run = RunSeq(1);
+    reduce(&[(run, &decode(run, &run_of(&script)))]).0
+}
+
+#[test]
+fn a_patch_replays_each_file_and_only_the_latest_turn_diff() {
+    use serde_json::json;
+    let a = "@@ -1 +1,2 @@\n-old\n+one\n+two\n";
+    let b = "@@ -1 +1,2 @@\n head\n+draft\n";
+    let change = |path, diff| json!({"path":path, "kind":{"type":"update"}, "diff":diff});
+    let patch = |id, changes| {
+        json!({"method":"item/completed", "params":{
+        "item":{"id":id, "type":"fileChange", "status":"completed", "changes":changes}}})
+    };
+    let diff = |turn, text: &str| {
+        json!({"method":"turn/diff/updated",
+        "params":{"turnId":turn, "diff":text}})
+    };
+    let both = format!(
+        "diff --git a//other/a b//other/a\n--- a//other/a\n+++ b//other/a\n{a}\
+        diff --git a//other/b b//other/b\n--- a//other/b\n+++ b//other/b\n{b}"
+    );
+    let mut messages = vec![
+        json!({"method":"turn/started","params":{"turn":{"id":"t"}}}),
+        json!({"method":"item/started","params":{"item":{
+            "id":"p","type":"fileChange","status":"inProgress","changes":[]}}}),
+        patch("p", vec![change("/other/a", a), change("/other/b", b)]),
+        diff("t", &both),
+        patch(
+            "q",
+            vec![change("/other/b", "@@ -2 +2 @@\n-draft\n+final\n")],
+        ),
+        diff("t", &both.replace("draft", "final")),
+        diff("unrelated", ""),
+        json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+    ];
+    let items = replay_notifications(&messages);
+    assert_eq!(items, replay_notifications(&messages));
+    let calls: Vec<_> = items
+        .iter()
+        .filter_map(|i| match &i.body {
+            ItemBody::ToolCall {
+                tool: ToolKind::Edit,
+                input,
+                result: Some(r),
+                ..
+            } => {
+                assert_eq!(r.outcome, ToolOutcome::Success);
+                Some((
+                    input["file_path"].as_str().unwrap(),
+                    r.patch[0].lines.last().unwrap().as_str(),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("/other/a", "+two"),
+            ("/other/b", "+draft"),
+            ("/other/b", "+final")
+        ]
+    );
+    let mut diffs = items.iter().filter_map(|i| match &i.body {
+        ItemBody::TurnDiff { files } => Some(files),
+        _ => None,
+    });
+    let files = diffs.next().unwrap();
+    assert!(diffs.next().is_none());
+    assert_eq!(files.len(), 2);
+    assert!(files["/other/b"].ends_with(" head\n+final\n"));
+
+    // Without the final update the earlier snapshot would hide the correction.
+    messages.remove(5);
+    assert!(
+        !replay_notifications(&messages)
+            .iter()
+            .any(|i| matches!(i.body, ItemBody::TurnDiff { .. }))
+    );
+}
+
+#[test]
+fn a_patch_without_a_turn_diff_keeps_each_result() {
+    for (status, outcome) in [
+        ("completed", ToolOutcome::Success),
+        ("declined", ToolOutcome::Error),
+        ("failed", ToolOutcome::Error),
+    ] {
+        let items =
+            replay_notifications(&[serde_json::json!({"method":"item/completed", "params":{
+            "item":{"id":"p","type":"fileChange","status":status,"changes":[
+                {"path":"a","kind":{"type":"add"},"diff":"new\n"},
+                {"path":"b","kind":{"type":"delete"},"diff":"old\n"}
+            ]}}})]);
+        let calls: Vec<_> = items
+            .iter()
+            .filter_map(|i| match &i.body {
+                ItemBody::ToolCall {
+                    tool,
+                    input,
+                    result: Some(r),
+                    ..
+                } => {
+                    assert_eq!(r.outcome, outcome);
+                    Some((*tool, input, r))
+                }
+                _ => None,
+            })
+            .collect();
+        let [(ToolKind::Write, added, _), (ToolKind::Edit, _, deleted)] = calls[..] else {
+            panic!("{items:?}")
+        };
+        assert_eq!(added["content"], "new\n");
+        assert_eq!(deleted.patch[0].lines, ["-old"]);
+    }
+}
+
 #[test]
 fn real_codex_recordings() {
     let recordings = check_recordings(manifest(), chasm_codex::mapper);

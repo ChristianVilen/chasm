@@ -1,0 +1,7 @@
+{
+  "ItemStarted": {
+    "id": "diff:1:4",
+    "kind": { "TurnDiff": {} },
+    "scope": { "Main": {} }
+  }
+}
