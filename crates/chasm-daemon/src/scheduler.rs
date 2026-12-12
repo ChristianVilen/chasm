@@ -965,11 +965,16 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         )
     };
     let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
-    let live = shared.engine().live(session)?;
+    let crate::session::Snapshot { live, control } = shared.engine().snapshot(session)?;
     if matches!(live.run, RunState::Ended { run: ended, .. } if ended >= seq) {
         return Ok(());
     }
     let mut writes = Vec::new();
+    if let Some((key, payload)) = control
+        && matches!(live.run, RunState::Running { run } if run == seq)
+    {
+        writes.push((format!("control:{session}:{run}:{key}"), payload));
+    }
     if driver.refuses_unsupported() {
         for open in &live.open_requests {
             if open.id.run == seq && matches!(open.req, Request::Unsupported { .. }) {

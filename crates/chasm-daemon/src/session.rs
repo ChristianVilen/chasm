@@ -131,6 +131,11 @@ fn held(record: &RecordBuf) -> usize {
 /// What catching a session up came to: why decoding failed, if it did.
 type CaughtUp = Result<(), String>;
 
+pub(crate) struct Snapshot {
+    pub live: LiveState,
+    pub control: Option<(String, Vec<u8>)>,
+}
+
 enum Msg {
     Line {
         run: RunSeq,
@@ -149,7 +154,7 @@ enum Msg {
         limit: usize,
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
-    Live(Sender<Result<LiveState, String>>),
+    Live(Sender<Result<Snapshot, String>>),
     /// Decode every run whose end is recorded, report the facts, answer
     /// whether the decoding failed, and exit if nothing keeps the actor.
     CatchUp(Sender<CaughtUp>),
@@ -622,6 +627,10 @@ impl Engine {
     /// The session's live state, with every run whose end is recorded
     /// projected first, and their transcripts captured.
     pub fn live(&self, session: &str) -> Result<LiveState, String> {
+        Ok(self.snapshot(session)?.live)
+    }
+
+    pub(crate) fn snapshot(&self, session: &str) -> Result<Snapshot, String> {
         self.ask(session, Msg::Live)?
     }
 }
@@ -803,7 +812,7 @@ impl RunIo {
 }
 
 /// What the scheduler goes by: the run, its turn, the latest turn, its
-/// handshake, the open requests and the choices the run answered.
+/// handshake, open requests, answered choices and pending control write.
 type Sched = (
     RunState,
     TurnState,
@@ -811,6 +820,7 @@ type Sched = (
     Option<chasm_model::RunHandshake>,
     Vec<chasm_model::RequestId>,
     u32,
+    Option<String>,
 );
 
 /// Decodes the writes `writes` to the current run's agent.
@@ -1111,6 +1121,7 @@ impl Actor {
             live.handshake.clone(),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             live.choices_answered,
+            self.projector().pending_control().map(|(key, _)| key),
         );
         if self.sched.as_ref() != Some(&sched) {
             // A turn's end may let the next prompt go, a handshake's step
@@ -1184,7 +1195,10 @@ impl Actor {
                     self.observe();
                     let live = self.live().into_owned();
                     self.record_close_evidence(&live);
-                    live
+                    Snapshot {
+                        live,
+                        control: self.projector().pending_control(),
+                    }
                 });
                 let _ = reply.send(live);
             }

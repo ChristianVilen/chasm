@@ -616,6 +616,76 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
 }
 
 #[test]
+fn codex_stops_only_the_selected_background_terminal() {
+    use chasm_model::TaskStatus;
+    let live =
+        Live::codex(&[include_str!("../../../chasm-codex/scenarios/terminals.ndjson").into()]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let state = || live.live_state(&id);
+    send(&mut app, session, "Start both");
+    wait_until("the idle thread's terminals and late output", || {
+        state().tasks.len() == 2 && live.timeline(&id).iter().any(|(_, item)| matches!(
+            &item.body, ItemBody::ToolCall { result: None, live_tail: Some(tail), .. } if tail == "late\n"))
+    });
+    let idle = state();
+    assert_eq!(idle.turn, TurnState::Idle {});
+    assert!(
+        idle.tasks
+            .iter()
+            .all(|t| t.backgrounded && t.status == TaskStatus::Running)
+    );
+    let server = idle
+        .tasks
+        .iter()
+        .find(|t| t.description == "server")
+        .unwrap();
+    let stop = Action::StopTask {
+        session,
+        run: RunSeq(1),
+        task: server.id.clone(),
+    };
+    done(app.act(stop.clone()));
+    wait_until("only the server stopped", || {
+        let tasks = state().tasks;
+        tasks
+            .iter()
+            .any(|t| t.id == server.id && t.status == TaskStatus::Stopped)
+            && tasks
+                .iter()
+                .any(|t| t.description == "watch" && t.status == TaskStatus::Running)
+    });
+    assert!(matches!(
+        app.act(stop),
+        ActResult::Rejected {
+            reason: Rejection::TaskNotRunning {},
+            ..
+        }
+    ));
+    send(&mut app, session, "Next");
+    wait_turn(&live, &id, RunSeq(1), 2);
+    assert!(
+        state()
+            .tasks
+            .iter()
+            .any(|t| t.description == "watch" && t.status == TaskStatus::Completed)
+    );
+    let timeline = live.timeline(&id);
+    for (command, outcome, output) in [
+        ("server", ToolOutcome::Interrupted, "starting\n"),
+        ("watch", ToolOutcome::Success, "late\nfinished\n"),
+    ] {
+        let matches: Vec<_> = timeline.iter().filter(|(_, item)| matches!(&item.body, ItemBody::ToolCall { input, .. } if input["command"] == command)).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1.turn, idle.last_turn);
+        assert!(
+            matches!(&matches[0].1.body, ItemBody::ToolCall { result: Some(r), .. } if r.outcome == outcome && r.preview == output)
+        );
+    }
+}
+
+#[test]
 fn late_items_keep_the_interrupted_turn_while_the_next_prompt_runs() {
     let live =
         Live::codex(&[include_str!("../../../chasm-codex/scenarios/stop-late.ndjson").into()]);
@@ -639,6 +709,15 @@ fn late_items_keep_the_interrupted_turn_while_the_next_prompt_runs() {
     let turn = state().last_turn.unwrap();
     done(app.act(Action::Interrupt { session, turn }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
+    wait_until(
+        "the command to be absent from Codex's terminal list",
+        || {
+            timeline().iter().any(|(_, item)| {
+                matches!(&item.body, ItemBody::ToolCall {
+            result: Some(result), .. } if result.outcome == ToolOutcome::Interrupted)
+            })
+        },
+    );
     let interrupted = timeline();
     let (check_seq, check) = interrupted
         .iter()

@@ -18,6 +18,8 @@
 {"dir":"out","msg":{"id":"stop","result":{}}}
 {"dir":"out","msg":{"method":"thread/status/changed","params":{"status":{"type":"idle"}}}}
 {"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"turn-a","status":"interrupted"}}}}
+{"dir":"in","msg":{"id":"list","method":"thread/backgroundTerminals/list"}}
+{"dir":"out","msg":{"id":"list","result":{"data":[],"nextCursor":null}}}
 {"do":"wait","file":"late-command"}
 {"dir":"out","msg":{"method":"item/completed","params":{"turnId":"turn-a","item":{"id":"check","type":"commandExecution","command":"run-checks","status":"failed","aggregatedOutput":"cleanup finished","exitCode":1}}}}
 {"dir":"in","msg":{"id":"start-b","method":"turn/start"},"match":{"params":{"input":[{"type":"text","text":"Try again"}]}}}

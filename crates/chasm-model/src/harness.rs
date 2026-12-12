@@ -79,7 +79,7 @@ impl Harness {
             },
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
-                stop_task: false,
+                stop_task: true,
                 subagent_items: true,
                 context_split: false,
                 reported_models: true,
@@ -120,7 +120,8 @@ pub struct HarnessCaps {
     /// An interrupt stops only the turn it names; without, it stops
     /// whatever turn runs when it arrives.
     pub interrupt_turn_scoped: bool,
-    /// A background task can be stopped on its own.
+    /// A background command can be stopped on its own. Subagents may
+    /// have a separate lifecycle.
     pub stop_task: bool,
     /// A subagent's own items show under it.
     pub subagent_items: bool,
@@ -327,6 +328,12 @@ pub enum RunEvidence<'a> {
 /// restored projection rebuilds one.
 pub trait RunMapper: Send {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent>;
+
+    /// A follow-up request prompted by the evidence, keyed once per run.
+    /// The write itself comes back through ordinary input evidence.
+    fn pending_control(&self) -> Option<(String, Vec<u8>)> {
+        None
+    }
 
     /// Ends the run as `outcome`, after its last evidence.
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent>;

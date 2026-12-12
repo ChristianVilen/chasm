@@ -6,7 +6,7 @@
 //! the chasm action it is for as `clientUserMessageId`, which the mapper
 //! reads back.
 
-use chasm_model::{ActionId, GoalChange};
+use chasm_model::{ActionId, GoalChange, TaskId};
 use serde_json::{Value, json};
 
 /// The ID suffixes of the handshake's requests besides the one opening
@@ -204,6 +204,33 @@ pub fn turn_action(msg: &Value) -> Option<ActionId> {
 /// which Codex hasn't named yet.
 pub fn interrupt(id: &str, thread: &str, turn: &str) -> Value {
     json!({"id": id, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}})
+}
+
+/// Without a limit Codex returns the thread's entire process store.
+pub fn list_terminals(id: &str, thread: &str) -> Value {
+    json!({"id": id, "method": "thread/backgroundTerminals/list", "params": {"threadId": thread}})
+}
+
+/// Include the item so a later command reusing a process ID has a new task.
+pub(crate) fn terminal_task(thread: &str, process: &str, item: &str) -> TaskId {
+    TaskId(format!("terminal:{thread}:{process}:{item}"))
+}
+
+/// Recheck ownership before Stop. An exited command can still be draining
+/// output after its process ID has been released for reuse.
+pub fn check_terminal(id: &str, task: &TaskId) -> Option<Value> {
+    let (thread, rest) = task.0.strip_prefix("terminal:")?.split_once(':')?;
+    let (_, item) = rest.split_once(':')?;
+    Some(list_terminals(&format!("check:{id}:{item}"), thread))
+}
+
+pub(crate) fn terminate_terminal(id: &str, task: &TaskId) -> Option<Value> {
+    let (thread, rest) = task.0.strip_prefix("terminal:")?.split_once(':')?;
+    let (process, item) = rest.split_once(':')?;
+    Some(
+        json!({"id": format!("{id}:{item}"), "method": "thread/backgroundTerminals/terminate",
+        "params": {"threadId": thread, "processId": process}}),
+    )
 }
 
 /// Switches `thread`'s model for its next turns.

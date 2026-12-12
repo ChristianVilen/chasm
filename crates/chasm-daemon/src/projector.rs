@@ -146,6 +146,10 @@ impl Projector {
         self.saved.reducer.live()
     }
 
+    pub(crate) fn pending_control(&self) -> Option<(String, Vec<u8>)> {
+        self.mapper.as_ref()?.pending_control()
+    }
+
     pub(crate) fn report(&self) -> &crate::report::Turn {
         &self.saved.report
     }

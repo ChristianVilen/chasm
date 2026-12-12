@@ -15,6 +15,9 @@ use serde_json::Value;
 use crate::tools::{self, Call as ToolCall};
 use crate::wire;
 
+mod terminals;
+use terminals::Command;
+
 /// The decision that approves every call like the one asked about for
 /// the rest of the thread, and how chasm offers it.
 pub const ACCEPT_FOR_SESSION: &str = "acceptForSession";
@@ -84,6 +87,8 @@ pub struct CodexMapper {
     plan: Vec<PlanWindow>,
     /// Tool calls by Codex's item ID.
     tools: HashMap<String, Tool>,
+    /// Command exits that raced a Stop response, awaiting its verdict.
+    stopping: std::collections::BTreeMap<String, ToolResult>,
     /// Codex's requests of chasm awaiting an answer.
     asks: Vec<RequestId>,
     /// The subagents of the run's thread, and theirs, by thread ID.
@@ -140,6 +145,9 @@ enum Call {
     SetModel { model: String },
     SetEffort { effort: String },
     Goal,
+    Terminals(Vec<String>),
+    CheckTerminal { key: String, native: String },
+    Terminate { key: String, native: String },
     Other,
 }
 
@@ -176,6 +184,7 @@ struct Text {
 struct Tool {
     call: ToolCall,
     done: bool,
+    command: Option<Command>,
     /// Output Codex streamed, up to a little past what a preview holds.
     streamed: String,
     /// The end of a command's streamed output, while it runs.
@@ -191,6 +200,23 @@ struct Totals {
 }
 
 impl RunMapper for CodexMapper {
+    fn pending_control(&self) -> Option<(String, Vec<u8>)> {
+        if let Some(stop) = self.terminal_control() {
+            return Some(stop);
+        }
+        let turn = self
+            .tools
+            .values()
+            .filter_map(|tool| match tool.command {
+                Some(Command::Pending { turn, .. }) => Some(turn),
+                _ => None,
+            })
+            .max()?;
+        let key = format!("terminals-{turn}");
+        let msg = wire::list_terminals(&key, self.run.session()?);
+        Some((key, wire::line(&msg)))
+    }
+
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
         match ev {
@@ -220,6 +246,9 @@ impl RunMapper for CodexMapper {
         let mut out = Vec::new();
         self.run.ensure(None, &mut out);
         self.settle_reply(None, &mut out);
+        for (native, result) in std::mem::take(&mut self.stopping) {
+            self.finish_terminal(&native, result, &mut out);
+        }
         out.push(CanonicalEvent::RunEnded { outcome });
         out
     }
@@ -285,6 +314,7 @@ impl CodexMapper {
             last_reply: None,
             plan: Vec::new(),
             tools: HashMap::new(),
+            stopping: Default::default(),
             asks: Vec::new(),
             agents: HashMap::new(),
             nicknames: HashMap::new(),
@@ -356,6 +386,8 @@ impl CodexMapper {
                 }
             }
             "thread/goal/set" | "thread/goal/clear" => Call::Goal,
+            "thread/backgroundTerminals/list" => self.listing_terminals(&msg["id"]),
+            "thread/backgroundTerminals/terminate" => self.stopping_terminal(msg),
             _ => Call::Other,
         };
         self.calls.insert(id, call);
@@ -461,6 +493,13 @@ impl CodexMapper {
         });
         let result = &msg["result"];
         match (call, error) {
+            (Call::Terminals(items), error) => self.terminals(items, result, error, out),
+            (Call::CheckTerminal { key, native }, error) => {
+                self.checked_terminal(key, native, result, error, out)
+            }
+            (Call::Terminate { key, native }, error) => {
+                self.terminated(key, native, result, error, out)
+            }
             (Call::Initialize, None) => out.push(CanonicalEvent::Handshake {
                 stage: Handshake::Initialized {},
             }),
@@ -608,6 +647,9 @@ impl CodexMapper {
             _ => params["turnId"].as_str(),
         };
         if let Some(turn) = native.and_then(|id| self.ended_turns.get(id)).copied() {
+            if method == "item/commandExecution/outputDelta" {
+                return self.tool_progress(method, params, true, at, out);
+            }
             if method == "item/completed" {
                 let origin = Origin {
                     ended_turn: Some(turn),
@@ -1217,6 +1259,8 @@ impl CodexMapper {
         self.tools.insert(
             native.to_owned(),
             Tool {
+                command: (origin.is_main() && call.kind == ToolKind::Bash)
+                    .then_some(Command::Started(at.at_ms())),
                 call,
                 done: false,
                 streamed: String::new(),
@@ -1236,7 +1280,7 @@ impl CodexMapper {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        if origin.ended_turn.is_none() && self.tools.get(native).is_some_and(|t| t.done) {
+        if self.tools.get(native).is_some_and(|t| t.done) {
             return;
         }
         let changes = item["changes"]
@@ -1286,6 +1330,10 @@ impl CodexMapper {
         origin: &Origin,
         at: &StdoutLine<'_>,
     ) -> CanonicalEvent {
+        let streamed = item["id"]
+            .as_str()
+            .and_then(|id| self.tools.get(id))
+            .map_or("", |t| t.streamed.as_str());
         CanonicalEvent::ItemCompleted {
             item: Item {
                 id,
@@ -1298,7 +1346,7 @@ impl CodexMapper {
                     tool: call.kind,
                     name: call.name,
                     input: call.input,
-                    result: Some(self.tool_result(item, "", at)),
+                    result: Some(self.tool_result(item, streamed, at)),
                     ended_ms: None,
                     live_tail: None,
                 },
@@ -1315,7 +1363,14 @@ impl CodexMapper {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        if origin.ended_turn.is_some() {
+        let command = self.tools.get(native).and_then(|t| t.command.as_ref());
+        let terminal = origin.is_main()
+            && matches!(
+                command,
+                Some(Command::Pending { .. } | Command::Running { .. })
+            );
+        if (origin.ended_turn.is_some() && !terminal) || matches!(command, Some(Command::Unlisted))
+        {
             out.push(self.completed_tool(
                 ItemId::tool(self.run.seq, native),
                 call,
@@ -1330,7 +1385,7 @@ impl CodexMapper {
         }
         let tool = self.tools.get_mut(native).expect("started above");
         tool.done = true;
-        let turn = self.turn;
+        let turn = origin.ended_turn.or(self.turn);
         if tool.call != call {
             tool.call = call.clone();
             out.push(CanonicalEvent::ItemCompleted {
@@ -1354,9 +1409,13 @@ impl CodexMapper {
         }
         let streamed = std::mem::take(&mut tool.streamed);
         tool.live.take();
+        let result = self.tool_result(item, &streamed, at);
+        if terminal {
+            return self.complete_terminal(native, result, out);
+        }
         out.push(CanonicalEvent::ItemResult {
             id: ItemId::tool(self.run.seq, native),
-            result: self.tool_result(item, &streamed, at),
+            result,
         });
     }
 
@@ -1612,24 +1671,7 @@ impl CodexMapper {
             _ => ItemStatus::Complete,
         };
         self.flush_text(status, out);
-        let mut open: Vec<(&String, &mut Tool)> =
-            self.tools.iter_mut().filter(|(_, t)| !t.done).collect();
-        open.sort_by_key(|(id, _)| id.as_str());
-        for (native, tool) in open {
-            tool.done = true;
-            out.push(CanonicalEvent::ItemResult {
-                id: ItemId::tool(self.run.seq, native),
-                result: ToolResult {
-                    outcome: ToolOutcome::Interrupted,
-                    preview: tool.live.take(),
-                    full: None,
-                    patch: Vec::new(),
-                    exit_code: None,
-                },
-            });
-        }
-        // A turn's tools end with it.
-        self.tools.clear();
+        self.end_tools(out);
         if let (Some(turn), Some((diff, at_ms))) = (self.turn, self.turn_diff.take())
             && self.chain.len() == 1
         {
@@ -2522,10 +2564,14 @@ mod tests {
     }
 
     /// A command that prints `a` and `b`, then what `end` sends.
-    fn printing(end: (bool, Value)) -> Vec<CanonicalEvent> {
+    fn printing(end: impl IntoIterator<Item = (bool, Value)>) -> Vec<CanonicalEvent> {
         let mut steps = opened().to_vec();
         steps.extend([
             turn_start("s"),
+            (
+                false,
+                json!({"method":"turn/started","params":{"turn":{"id":"t"}}}),
+            ),
             (
                 false,
                 json!({"method": "item/started", "params": {"threadId": "T", "turnId": "t",
@@ -2539,7 +2585,7 @@ mod tests {
                     "params": {"threadId": "T", "turnId": "t", "itemId": "c1", "delta": delta}}),
             ));
         }
-        steps.push(end);
+        steps.extend(end);
         feed(&steps)
     }
 
@@ -2622,11 +2668,11 @@ mod tests {
 
     #[test]
     fn a_running_command_reports_its_output_and_exit_code() {
-        let events = printing((
+        let events = printing([(
             false,
             json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
                 "item": command("failed", json!({"aggregatedOutput": "a\nb\n", "exitCode": 101}))}}),
-        ));
+        )]);
         let tails: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -2645,16 +2691,161 @@ mod tests {
 
     #[test]
     fn an_interrupted_command_keeps_what_it_printed() {
-        let events = printing((
-            false,
-            json!({"method": "turn/completed", "params": {"threadId": "T",
+        let events = printing([
+            (
+                false,
+                json!({"method": "turn/completed", "params": {"threadId": "T",
                 "turn": {"id": "t", "status": "interrupted"}}}),
-        ));
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"id":"list","result":{"data":[],"nextCursor":null}}),
+            ),
+        ]);
         let [result] = results(&events)[..] else {
             panic!("{events:?}");
         };
         assert_eq!(result.outcome, ToolOutcome::Interrupted);
         assert_eq!(result.preview, "a\nb\n");
+    }
+
+    #[test]
+    fn a_terminal_finishing_before_the_list_reply_is_not_resurrected() {
+        let events = printing([
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"method":"item/completed","params":{"turnId":"t","item":command("completed",json!({"exitCode":0}))}}),
+            ),
+            (
+                false,
+                json!({"id":"list","result":{"data":[{"itemId":"c1","processId":"12"}]}}),
+            ),
+        ]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::TaskUpdated { .. }))
+        );
+        let [result] = results(&events)[..] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(result.preview, "a\nb\n");
+        assert_eq!(result.exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_failed_inventory_interrupts_but_preserves_draining_output() {
+        let events = printing([
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"id":"list","error":{"message":"unsupported"}}),
+            ),
+            (
+                false,
+                json!({"method":"item/commandExecution/outputDelta","params":{"turnId":"t","itemId":"c1","delta":"last\n"}}),
+            ),
+            (
+                false,
+                json!({"method":"item/completed","params":{"turnId":"t","item":command("completed",json!({"exitCode":0}))}}),
+            ),
+        ]);
+        assert_eq!(results(&events)[0].outcome, ToolOutcome::Interrupted);
+        assert!(events.iter().any(
+            |e| matches!(e,CanonicalEvent::AgentError{message} if message.contains("unsupported"))
+        ));
+        assert!(events.iter().any(|e|matches!(e,CanonicalEvent::ItemCompleted{item:Item{body:ItemBody::ToolCall{result:Some(r),..},..}} if r.preview=="a\nb\nlast\n")));
+    }
+
+    #[test]
+    fn stop_rechecks_the_process_owner() {
+        let mut mapper = CodexMapper::new(RunSeq(1));
+        let [open, ready] = opened();
+        let task = wire::terminal_task("T", "12", "c1");
+        let check = wire::check_terminal("action", &task).unwrap();
+        for (written, msg) in [
+            open,
+            ready,
+            turn_start("s"),
+            (
+                false,
+                json!({"method":"item/started","params":{"item":command("inProgress",json!({}))}}),
+            ),
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"id":"list","result":{"data":[{"itemId":"c1","processId":"12"}]}}),
+            ),
+            (true, check.clone()),
+            (
+                false,
+                json!({"id":check["id"],"result":{"data":[{"itemId":"other","processId":"12"}]}}),
+            ),
+        ] {
+            if written {
+                mapper.written(&msg, 0, &mut Vec::new())
+            } else {
+                mapper.out(&StdoutLine::new(0, &wire::line(&msg), 0), &mut Vec::new())
+            }
+        }
+        assert!(mapper.pending_control().is_none());
+    }
+
+    #[test]
+    fn terminal_exit_can_precede_the_stop_response() {
+        let task = wire::terminal_task("T", "12", "c1");
+        for (stopped, code, outcome, status) in [
+            (true, -1, ToolOutcome::Interrupted, TaskStatus::Stopped),
+            (false, -1, ToolOutcome::Error, TaskStatus::Failed),
+            (true, 0, ToolOutcome::Success, TaskStatus::Completed),
+        ] {
+            let events = printing([
+                (
+                    false,
+                    json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+                ),
+                (true, wire::list_terminals("list", "T")),
+                (
+                    false,
+                    json!({"id":"list","result":{"data":[{"itemId":"c1","processId":"12"}]}}),
+                ),
+                (true, wire::terminate_terminal("stop", &task).unwrap()),
+                (true, wire::terminate_terminal("second", &task).unwrap()),
+                (
+                    false,
+                    json!({"method":"item/completed","params":{"turnId":"t","item":command("completed",json!({"exitCode":code}))}}),
+                ),
+                (
+                    false,
+                    json!({"id":"second:c1","result":{"terminated":false}}),
+                ),
+                (
+                    false,
+                    json!({"id":"stop:c1","result":{"terminated":stopped}}),
+                ),
+            ]);
+            let [result] = results(&events)[..] else {
+                panic!("{events:?}")
+            };
+            assert_eq!(result.outcome, outcome);
+            assert!(events.iter().any(
+                |e| matches!(e, CanonicalEvent::TaskUpdated { task } if task.status == status)
+            ));
+        }
     }
 
     #[test]

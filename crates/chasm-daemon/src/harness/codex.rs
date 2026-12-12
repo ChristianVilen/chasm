@@ -359,8 +359,8 @@ impl HarnessDriver for Codex {
         )))
     }
 
-    fn stop_task(&self, _intent: &str, _task: &TaskId) -> Option<Vec<u8>> {
-        None
+    fn stop_task(&self, intent: &str, task: &TaskId) -> Option<Vec<u8>> {
+        Some(wire::line(&wire::check_terminal(&rpc_id(intent), task)?))
     }
 
     fn goal(
@@ -925,6 +925,20 @@ mod tests {
     }
 
     const THREAD: &str = "01a24def-bd19-7ba1-b239-cfdfe316bbf7";
+
+    #[test]
+    fn stopping_a_terminal_checks_who_owns_the_process_id_first() {
+        let task = TaskId("terminal:T:1234:one".into());
+        let request = Codex.stop_task("stop", &task).unwrap();
+        let msg = &parse(&request)[0];
+        assert_eq!(msg["method"], "thread/backgroundTerminals/list");
+        assert_eq!(msg["params"]["threadId"], "T");
+        assert!(
+            Codex
+                .stop_task("stop", &TaskId("subagent".into()))
+                .is_none()
+        );
+    }
 
     #[test]
     fn the_handshake_initializes_then_opens_the_thread_once_per_run() {
