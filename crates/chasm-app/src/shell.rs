@@ -190,11 +190,11 @@ enum PendingSheet {
     /// Cleanup of the project's worktrees, else of every project's.
     Cleanup(Option<ProjectId>),
     /// Rewinding `session` to before one of its `prompts`, starting at
-    /// `selected`.
+    /// `to` or the current position.
     Rewind {
         session: SessionId,
         prompts: Vec<crate::rewind::Prompt>,
-        selected: usize,
+        to: Option<ItemId>,
     },
     /// Deleting a past session from History.
     DeleteHistory(Box<HistoryHit>),
@@ -2407,9 +2407,9 @@ impl Shell {
             PendingSheet::Rewind {
                 session,
                 prompts,
-                selected,
+                to,
             } => {
-                let view = cx.new(|cx| Rewind::new(session, prompts, selected, window, cx));
+                let view = cx.new(|cx| Rewind::new(session, prompts, to.as_ref(), window, cx));
                 let sub = cx.subscribe_in(&view, window, |this, _, _: &RewindEvent, _, cx| {
                     this.sheet = None;
                     this.focus_selected = true;

@@ -1697,7 +1697,9 @@ impl ChatView {
                 .when(busy, |d| d.opacity(0.45).cursor_default())
                 .when(!busy, |d| {
                     d.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(super::RewindRequested { to: to.clone() })
+                        cx.emit(super::RewindRequested {
+                            to: Some(to.clone()),
+                        })
                     }))
                 })
         });

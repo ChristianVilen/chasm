@@ -254,7 +254,7 @@ impl Shell {
                 };
                 this.pending_sheet = Some(PendingSheet::Rewind {
                     session,
-                    selected: crate::rewind::start_at(&prompts, &rewind.to),
+                    to: rewind.to.clone(),
                     prompts,
                 });
                 cx.notify();

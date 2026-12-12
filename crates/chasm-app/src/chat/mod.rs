@@ -332,9 +332,9 @@ pub struct ForkRequested {
 
 impl EventEmitter<ForkRequested> for ChatView {}
 
-/// The user asked to rewind the session to before its prompt `to`.
+/// Open Rewind at a specific prompt, or at the current position.
 pub struct RewindRequested {
-    pub to: chasm_model::ItemId,
+    pub to: Option<chasm_model::ItemId>,
 }
 
 impl EventEmitter<RewindRequested> for ChatView {}

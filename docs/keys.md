@@ -89,7 +89,8 @@ at the model's highest and lowest levels. If the current level is unknown,
 choose one with ⌥⌘E first.
 
 While the agent is idle, press Esc twice within half a second to list the
-session's prompts with the latest selected. Press ↵ to rewind, or ⇥ to
+session's prompts with **(current)** selected. Press ↑ once to select the
+latest prompt, then ↑ again for older prompts. Press ↵ to rewind, or ⇥ to
 toggle **Also restore files** before confirming. ⇧↵ rewinds and restores
 files in one step unless another session shares the worktree and the box
 is unchecked. In that case ⇧↵ checks the box and shows a warning. Press ↵

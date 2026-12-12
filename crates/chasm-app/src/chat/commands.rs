@@ -1,5 +1,5 @@
 //! What the window's session commands ask of the chat that shows the
-//! session: its latest reply to fork from, its latest prompt to edit from,
+//! session: its latest reply to fork from, its prompts to rewind to,
 //! stopping its turn, focusing its composer and opening the composer's
 //! menus. Each says why it can't, in a sentence a palette row shows.
 
@@ -82,17 +82,6 @@ impl ChatView {
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
         let any = (view.into_iter().flat_map(|v| v.rows.values().rev())).any(is_rewindable);
         (!any).then_some("No prompt of this session can be edited from.")
-    }
-
-    /// The latest prompt of the main conversation that the session can be
-    /// rewound to before, as its "Edit from here" offers.
-    pub fn rewind_point(&self, cx: &App) -> Result<ItemId, &'static str> {
-        self.rewind_eligible(cx)?;
-        let view = self.view(self.hub.read(cx), &ScopeId::Main {});
-        (view.into_iter().flat_map(|v| v.rows.values().rev()))
-            .find(|r| is_rewindable(r))
-            .map(|r| r.item.id.clone())
-            .ok_or("No prompt of this session can be edited from.")
     }
 
     /// The prompts of the main conversation that the session can be

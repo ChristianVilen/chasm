@@ -121,9 +121,10 @@ fn prompt_label(text: &str, attachments: usize) -> SharedString {
     }
 }
 
-/// Where the list starts: at `to` among `prompts`, else at the latest.
-pub fn start_at(prompts: &[Prompt], to: &ItemId) -> usize {
-    (prompts.iter().rposition(|p| p.id == *to)).unwrap_or(prompts.len().saturating_sub(1))
+/// Open at the requested prompt if present, otherwise at (current).
+fn start_at(prompts: &[Prompt], to: Option<&ItemId>) -> usize {
+    to.and_then(|id| prompts.iter().rposition(|p| p.id == *id))
+        .unwrap_or(prompts.len())
 }
 
 /// What the sheet asks of the shell: either way, to close it.
@@ -145,6 +146,7 @@ pub struct Rewind {
     session: SessionId,
     /// Oldest first.
     prompts: Vec<Prompt>,
+    /// The row after the last prompt is (current).
     selected: usize,
     /// Whether rewinding restores the files too.
     files: bool,
@@ -173,11 +175,11 @@ impl Focusable for Rewind {
 }
 
 impl Rewind {
-    /// The sheet over `prompts`, which aren't empty, at `selected`.
+    /// The sheet over `prompts`, which aren't empty, at `to` or (current).
     pub fn new(
         session: SessionId,
         prompts: Vec<Prompt>,
-        selected: usize,
+        to: Option<&ItemId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -189,7 +191,7 @@ impl Rewind {
         cx.observe(&hub, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let selected = selected.min(prompts.len().saturating_sub(1));
+        let selected = start_at(&prompts, to);
         let scroll = UniformListScrollHandle::new();
         scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
         let mut this = Self {
@@ -221,7 +223,7 @@ impl Rewind {
     }
 
     fn preview_pending(&self) -> bool {
-        matches!(self.preview(), None | Some(Preview::Checking(_)))
+        self.chosen().is_some() && matches!(self.preview(), None | Some(Preview::Checking(_)))
     }
 
     /// The chosen prompt's preview, when it can go ahead.
@@ -309,7 +311,7 @@ impl Rewind {
     }
 
     fn select(&mut self, at: usize, cx: &mut Context<Self>) {
-        if self.rewinding.is_some() || at >= self.prompts.len() || at == self.selected {
+        if self.rewinding.is_some() || at > self.prompts.len() || at == self.selected {
             return;
         }
         self.selected = at;
@@ -323,7 +325,7 @@ impl Rewind {
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let at = self.selected.saturating_add_signed(by);
-        self.select(at.min(self.prompts.len().saturating_sub(1)), cx);
+        self.select(at.min(self.prompts.len()), cx);
     }
 
     /// A digit picks that prompt, counting from the oldest.
@@ -334,7 +336,9 @@ impl Rewind {
         }
         if let Some(n @ 1..=9) = key.key.parse::<usize>().ok().filter(|_| key.key.len() == 1) {
             cx.stop_propagation();
-            self.select(n - 1, cx);
+            if n <= self.prompts.len() {
+                self.select(n - 1, cx);
+            }
         }
     }
 
@@ -400,7 +404,7 @@ impl Rewind {
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let count = self.prompts.len();
+        let count = self.prompts.len() + 1;
         div()
             .debug_selector(|| "rewind-list".into())
             .px(style::r(4.))
@@ -427,7 +431,7 @@ impl Rewind {
     }
 
     fn prompt_row(&self, at: usize, now: i64, cx: &mut Context<Self>) -> AnyElement {
-        let prompt = &self.prompts[at];
+        let prompt = self.prompts.get(at);
         let selected = at == self.selected;
         div()
             .w_full()
@@ -455,7 +459,7 @@ impl Rewind {
                             .ty(style::ty::CAPTION.mono())
                             .text_color(style::faint())
                             .child(SharedString::new_static(
-                                DIGITS.get(at).copied().unwrap_or(""),
+                                prompt.and_then(|_| DIGITS.get(at)).copied().unwrap_or(""),
                             )),
                     )
                     .child(
@@ -469,20 +473,22 @@ impl Rewind {
                             } else {
                                 style::text()
                             })
-                            .child(prompt.label.clone()),
+                            .child(prompt.map_or_else(|| "(current)".into(), |p| p.label.clone())),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
-                            .child(SharedString::from(
-                                match crate::sidebar::ago(prompt.at_ms, now) {
-                                    ago if ago == "now" => ago,
-                                    ago => format!("{ago} ago"),
-                                },
-                            )),
-                    ),
+                    .when_some(prompt, |row, prompt| {
+                        row.child(
+                            div()
+                                .flex_none()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::faint())
+                                .child(SharedString::from(
+                                    match crate::sidebar::ago(prompt.at_ms, now) {
+                                        ago if ago == "now" => ago,
+                                        ago => format!("{ago} ago"),
+                                    },
+                                )),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -679,21 +685,29 @@ impl Render for Rewind {
                 .flex_col()
                 .gap(px(12.))
                 .child(title("Rewind", ""))
-                .child(div().debug_selector(|| "rewind-removed".into()).child(note(
-                    &format!(
-                        "The chat goes back to before the chosen prompt, which returns to the \
-                         composer: {} {} go.",
-                        plural(after, "prompt", "prompts"),
-                        if after == 1 {
-                            "and its reply"
-                        } else {
-                            "and their replies"
-                        }
-                    ),
-                    style::muted(),
-                )))
+                .when(self.chosen().is_none(), |col| {
+                    col.child(note(
+                        "Press ↑ to select the latest prompt or choose a prompt from the list.",
+                        style::muted(),
+                    ))
+                })
+                .when(self.chosen().is_some(), |col| {
+                    col.child(div().debug_selector(|| "rewind-removed".into()).child(note(
+                        &format!(
+                            "The chat goes back to before the chosen prompt, which returns to the \
+                             composer: {} {} go.",
+                            plural(after, "prompt", "prompts"),
+                            if after == 1 {
+                                "and its reply"
+                            } else {
+                                "and their replies"
+                            }
+                        ),
+                        style::muted(),
+                    )))
+                })
                 .child(self.list(cx))
-                .child(body)
+                .when(self.chosen().is_some(), |col| col.child(body))
                 .child(foot),
         )
         .on_key_down(cx.listener(Self::digit_key))
@@ -758,6 +772,14 @@ mod tests {
     }
 
     fn mount(cx: &mut TestAppContext, prompts: usize) -> (Entity<Rewind>, &mut VisualTestContext) {
+        mount_at(cx, prompts, Some(prompt(prompts).id))
+    }
+
+    fn mount_at(
+        cx: &mut TestAppContext,
+        prompts: usize,
+        to: Option<ItemId>,
+    ) -> (Entity<Rewind>, &mut VisualTestContext) {
         cx.update(|cx| {
             SyncHub::init_offline(cx);
             init(cx);
@@ -766,7 +788,7 @@ mod tests {
             Rewind::new(
                 format!("{:026}", 1).parse().unwrap(),
                 (1..=prompts).map(prompt).collect(),
-                prompts - 1,
+                to.as_ref(),
                 window,
                 cx,
             )
@@ -817,6 +839,27 @@ mod tests {
         });
         frames(cx);
         assert!(!shows(cx, "rewind-confirm"));
+    }
+
+    #[gpui::test]
+    fn current_is_idle_and_one_up_selects_the_latest_prompt(cx: &mut TestAppContext) {
+        let (sheet, cx) = mount_at(cx, 3, None);
+        frames(cx);
+        assert!(!shows(cx, "rewind-confirm"));
+        assert!(!shows(cx, "rewind-removed"));
+        cx.simulate_keystrokes("down enter shift-enter");
+        sheet.read_with(cx, |s, _| {
+            assert!(s.chosen().is_none());
+            assert!(s.preview_timer.is_none());
+            assert!(s.previews.is_empty());
+            assert!(s.rewinding.is_none());
+        });
+        cx.simulate_keystrokes("up");
+        assert_eq!(sheet.read_with(cx, |s, _| s.selected), 2);
+        cx.simulate_keystrokes("4");
+        assert_eq!(sheet.read_with(cx, |s, _| s.selected), 2);
+        cx.simulate_keystrokes("down");
+        assert!(sheet.read_with(cx, |s, _| s.chosen().is_none()));
     }
 
     /// The keys move through the prompts, the latest first chosen; each
@@ -967,8 +1010,9 @@ mod tests {
     #[test]
     fn the_list_starts_at_the_prompt_asked_for() {
         let prompts: Vec<Prompt> = (1..=3).map(prompt).collect();
-        assert_eq!(start_at(&prompts, &prompts[0].id), 0);
-        assert_eq!(start_at(&prompts, &prompt(9).id), 2);
+        assert_eq!(start_at(&prompts, Some(&prompts[0].id)), 0);
+        assert_eq!(start_at(&prompts, Some(&prompt(9).id)), 3);
+        assert_eq!(start_at(&prompts, None), 3);
     }
 
     #[test]

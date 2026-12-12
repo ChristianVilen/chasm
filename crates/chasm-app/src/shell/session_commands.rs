@@ -208,7 +208,7 @@ impl Shell {
                 if let (Ok(session), Some(prompts)) = (session, prompts) {
                     self.pending_sheet = Some(PendingSheet::Rewind {
                         session,
-                        selected: prompts.len() - 1,
+                        to: None,
                         prompts,
                     });
                     cx.notify();

@@ -46,13 +46,13 @@ impl ChatView {
         }
         let now = Instant::now();
         let second = (self.esc.at.take()).is_some_and(|at| now.duration_since(at) <= DOUBLE_ESC);
+        if self.rewind_blocked(cx).is_some() {
+            return;
+        }
         if second {
-            let Ok(to) = self.rewind_point(cx) else {
-                return;
-            };
             cx.stop_propagation();
-            cx.emit(RewindRequested { to });
-        } else if self.rewind_blocked(cx).is_none() {
+            cx.emit(RewindRequested { to: None });
+        } else {
             self.esc = EscPair {
                 at: Some(now),
                 fresh: true,
@@ -86,15 +86,13 @@ mod tests {
     use super::super::tests::{live, mount_split, reply, serve_live, serve_timeline};
     use super::*;
 
+    type Requests = Rc<RefCell<Vec<Option<ItemId>>>>;
+
     /// The first chat, its composer focused, with two prompts sent and
     /// replied to; and the rewinds it asks for.
     fn two_prompts(
         cx: &mut TestAppContext,
-    ) -> (
-        Entity<ChatView>,
-        Rc<RefCell<Vec<ItemId>>>,
-        &mut VisualTestContext,
-    ) {
+    ) -> (Entity<ChatView>, Requests, &mut VisualTestContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -123,7 +121,7 @@ mod tests {
             let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         });
-        let asked = Rc::<RefCell<Vec<ItemId>>>::default();
+        let asked = Requests::default();
         let into = asked.clone();
         cx.update(|_, cx| {
             cx.subscribe(&chat, move |_, r: &RewindRequested, _| {
@@ -135,12 +133,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn esc_esc_asks_to_rewind_to_the_latest_prompt(cx: &mut TestAppContext) {
+    fn esc_esc_opens_rewind_at_the_current_position(cx: &mut TestAppContext) {
         let (_chat, asked, cx) = two_prompts(cx);
         cx.simulate_keystrokes("escape");
         assert!(asked.borrow().is_empty(), "one Esc rewound");
         cx.simulate_keystrokes("escape");
-        assert_eq!(*asked.borrow(), vec![ItemId::user("i3")]);
+        assert_eq!(*asked.borrow(), vec![None]);
     }
 
     #[gpui::test]
@@ -186,11 +184,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn rewind_blocked_and_point_match_rewind_prompts(cx: &mut TestAppContext) {
+    fn rewind_blocked_matches_rewind_prompts(cx: &mut TestAppContext) {
         let (chat, _asked, cx) = two_prompts(cx);
         chat.read_with(cx, |chat, cx| {
             assert_eq!(chat.rewind_blocked(cx), None);
-            assert_eq!(chat.rewind_point(cx), Ok(ItemId::user("i3")));
             let prompts = chat.rewind_prompts(cx).unwrap();
             assert_eq!(prompts.len(), 2);
             assert_eq!(prompts[0].label, "first");
@@ -199,7 +196,7 @@ mod tests {
         serve_timeline(cx, 1, Vec::new());
         chat.read_with(cx, |chat, cx| {
             assert!(chat.rewind_blocked(cx).is_some());
-            assert_eq!(chat.rewind_point(cx).err(), chat.rewind_blocked(cx));
+            assert_eq!(chat.rewind_prompts(cx).err(), chat.rewind_blocked(cx));
         });
     }
 }
