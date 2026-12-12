@@ -125,6 +125,8 @@ struct Agent<'a, W: Write> {
     prompt: Option<Value>,
     /// Whether the last rate limit status was `rejected`.
     rejected: bool,
+    mcp_fixture: bool,
+    authenticated: bool,
     /// Input tokens of the next model call.
     context: u64,
     /// The model turns report.
@@ -271,6 +273,8 @@ pub fn run(n: usize, stdin: &mut impl BufRead, stdout: &mut impl Write) -> ! {
         open: None,
         prompt: None,
         rejected: false,
+        mcp_fixture: false,
+        authenticated: false,
         model: start_model(),
         mode: "default".to_owned(),
         effort: None,
@@ -363,6 +367,7 @@ impl<W: Write> Agent<'_, W> {
                 _ => {}
             }
         }
+        self.mcp_fixture |= text == "MCP fixture";
         self.record(frame);
         // A typed skill echoes as claude records it.
         let typed =
@@ -821,6 +826,33 @@ impl<W: Write> Agent<'_, W> {
         }
         let answer = if request["subtype"] == "get_context_usage" {
             self.context_usage()
+        } else if request["subtype"] == "mcp_status" && !self.mcp_fixture {
+            json!({"mcpServers":[]})
+        } else if request["subtype"] == "mcp_status" {
+            json!({"mcpServers":[
+                {"name":"calendar","status":if self.authenticated {"connected"} else {"needs-auth"},"config":{"type":"http","headers":{"Authorization":"private-fixture"}}},
+                {"name":"notes","status":"pending"},
+                {"name":"search","status":"failed","error":"private-fixture"}
+            ]})
+        } else if request["subtype"] == "mcp_authenticate" && request["serverName"] == "calendar" {
+            if self.authenticated {
+                json!({"requiresUserAction":false})
+            } else {
+                self.authenticated = true;
+                json!({"authUrl":"https://login.example.invalid/oauth?state=private-fixture","requiresUserAction":true})
+            }
+        } else if request["subtype"] == "mcp_oauth_callback_url" {
+            assert_eq!(request["serverName"], "calendar");
+            assert!(
+                request["callbackUrl"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("code="))
+            );
+            self.authenticated = false;
+            json!({})
+        } else if request["subtype"] == "mcp_reconnect" && request["serverName"] == "calendar" {
+            self.authenticated = true;
+            json!({})
         } else if request["subtype"] == "initialize" {
             let mut answer = commands();
             if self.fast {

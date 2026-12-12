@@ -5,6 +5,8 @@ use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::Redaction;
 use serde_json::{Map, Value};
 
+type PrivateReply = (Option<String>, chasm_shim_protocol::PrivateLine);
+
 /// Takes stdout in pieces and gives back its complete lines, each cut down
 /// by the rule it matches. Bytes of a line that isn't complete wait for its
 /// end, so nothing of a line is spooled before it can be judged. A line
@@ -12,6 +14,7 @@ use serde_json::{Map, Value};
 /// [`MAX_LINE`](chasm_run::lines::MAX_LINE), is spooled as a [`withheld`]
 /// note instead. A blank one holds nothing and passes.
 pub(crate) struct Redactor {
+    pub(crate) private: Vec<PrivateReply>,
     rules: Vec<Redaction>,
     splitter: LineSplitter,
 }
@@ -23,6 +26,7 @@ impl Redactor {
 
     fn with_splitter(rules: &[Redaction], splitter: LineSplitter) -> Self {
         Self {
+            private: Vec::new(),
             rules: rules.to_vec(),
             splitter,
         }
@@ -37,15 +41,16 @@ impl Redactor {
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         let rules = &self.rules;
-        self.splitter
-            .push(bytes, |_, record| out.extend(judge(rules, record)));
+        self.splitter.push(bytes, |_, record| {
+            out.extend(judge(rules, record, &mut self.private))
+        });
         out
     }
 
     /// What is left at the end of the output: a last line with no newline.
     pub(crate) fn finish(&mut self) -> Vec<u8> {
         let out = match self.splitter.tail() {
-            Some((_, record)) => judge(&self.rules, record),
+            Some((_, record)) => judge(&self.rules, record, &mut self.private),
             None => Vec::new(),
         };
         self.splitter = LineSplitter::at(self.splitter.next());
@@ -54,10 +59,13 @@ impl Redactor {
 }
 
 /// `record` as it is to be spooled.
-fn judge(rules: &[Redaction], record: Record<'_>) -> Vec<u8> {
+fn judge(rules: &[Redaction], record: Record<'_>, private: &mut Vec<PrivateReply>) -> Vec<u8> {
     let line = match record {
         Record::Line(line) => line,
-        Record::Oversized { len, terminated } => return withheld(len, "too long", terminated),
+        Record::Oversized { len, terminated } => {
+            // No request ID is available to correlate this line.
+            return withheld(len, "too long", terminated);
+        }
     };
     let body = line.strip_suffix(b"\n").unwrap_or(line);
     let newline = line.ends_with(b"\n");
@@ -76,6 +84,26 @@ fn judge(rules: &[Redaction], record: Record<'_>) -> Vec<u8> {
             return withheld(line.len() as u64, kind, newline);
         }
     };
+    // Never let a delayed control reply fall through to the spool, even
+    // after timeout or controller replacement. Notifications may carry
+    // sensitive error details as well.
+    let id = if msg["type"] == "control_response" {
+        msg["response"]["request_id"].as_str()
+    } else {
+        msg["id"].as_str()
+    };
+    if id.is_some_and(|s| s.starts_with(chasm_shim_protocol::PRIVATE_PREFIX))
+        || matches!(
+            msg["method"].as_str(),
+            Some("mcpServer/startupStatus/updated" | "mcpServer/oauthLogin/completed")
+        )
+    {
+        private.push((
+            id.map(str::to_owned),
+            chasm_shim_protocol::PrivateLine(body.to_vec()),
+        ));
+        return Vec::new();
+    }
     let Some(rule) = rules.iter().find(|r| msg.pointer(&r.when).is_some()) else {
         return line.to_vec();
     };
@@ -165,6 +193,36 @@ mod tests {
             "{}\n",
             serde_json::json!({"id": "c", "result": {"config": config, "origins": {"/home/u": 1}}})
         )
+    }
+
+    #[test]
+    fn uninspectable_private_output_is_withheld() {
+        let mut r = Redactor::with_splitter(&[], LineSplitter::with_max(0, 32));
+        let out = r.feed(b"{\"id\":\"chasm-private-1\",\"result\":\"secret\"}\n");
+        assert!(!String::from_utf8_lossy(&out).contains("secret"));
+        assert!(r.private.is_empty());
+    }
+
+    #[test]
+    fn private_lines_and_late_errors_never_reach_the_spool() {
+        let mut r = Redactor::new(&[]);
+        let input = concat!(
+            r#"{"type":"control_response","response":{"request_id":"chasm-private-a","error":"secret"}}"#,
+            "\n",
+            r#"{"id":"chasm-private-b","result":{"authorizationUrl":"secret"}}"#,
+            "\n",
+            r#"{"method":"mcpServer/oauthLogin/completed","params":{"error":"secret"}}"#,
+            "\n",
+            r#"{"id":"normal","result":{"text":"chasm-private-b"}}"#,
+            "\n"
+        );
+        let out: Vec<_> = input.as_bytes().chunks(3).flat_map(|b| r.feed(b)).collect();
+        assert_eq!(r.private.len(), 3);
+        assert!(!format!("{:?}", r.private).contains("secret"));
+        assert_eq!(
+            String::from_utf8(out).unwrap().trim(),
+            input.lines().last().unwrap()
+        );
     }
 
     #[test]

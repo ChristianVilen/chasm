@@ -147,6 +147,7 @@ impl Publisher {
                 resume_blocked: None,
                 heartbeats: Vec::new(),
                 speed: Default::default(),
+                mcp: Vec::new(),
                 catalog: None,
             },
             timeline: BTreeMap::new(),

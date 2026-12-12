@@ -159,6 +159,159 @@ fn texts(items: &[(u64, Item)]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[test]
+fn codex_mcp_startup_before_discovery_survives_a_failed_list() {
+    use chasm_protocol::{FetchReq, McpStatus, Topic};
+    let mut script = scripts("unsupported").remove(0);
+    script.push_str(r#"
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"failed","failureReason":"reauthenticationRequired"}}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"child","name":"docs","status":"ready"}}}
+{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"}}
+{"dir":"out","msg":{"id":"a","error":{"code":-32601,"message":"unavailable"}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    let request = FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: None,
+        callback: None,
+    };
+    assert!(app.fetch(request).is_err());
+    app.wait("startup", |a| {
+        a.live(handle).is_some_and(|s| !s.mcp.is_empty())
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    assert_eq!(rows.first().map(|r| r.status), Some(McpStatus::NeedsSignIn));
+}
+
+#[test]
+fn codex_mcp_refresh_orders_notifications_and_rejects_non_browser_urls() {
+    use chasm_protocol::{FetchReq, McpStatus, Topic};
+    let mut script = scripts("unsupported").remove(0);
+    script.push_str(r#"
+{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"starting"}}}
+{"dir":"out","msg":{"id":"a","result":{"data":[{"name":"docs","runtimeStatus":"connected"},{"name":"search","runtimeStatus":"failed","authStatus":"notLoggedIn"},{"name":"wiki","runtimeStatus":"authenticationRequired","authStatus":"oAuth"}],"nextCursor":"more"}}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"wiki","status":"ready"}}}
+{"dir":"in","msg":{"id":"b","method":"mcpServerStatus/list"}}
+{"dir":"out","msg":{"id":"b","result":{"data":[{"name":"web","runtimeStatus":"authenticationRequired","authStatus":"notLoggedIn"}]}}}
+{"dir":"in","msg":{"id":"c","method":"mcpServer/oauth/login"}}
+{"dir":"out","msg":{"id":"c","result":{"authorizationUrl":"file:///tmp/fixture"}}}
+{"dir":"in","msg":{"id":"d","method":"mcpServerStatus/list"}}
+{"do":"exit","code":0}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    app.fetch(request(None)).unwrap();
+    app.wait("list", |a| a.live(handle).is_some_and(|s| s.mcp.len() == 4));
+    let rows = app.live(handle).unwrap().mcp;
+    let unsafe_url = app.fetch(request(Some(rows[2].key.clone())));
+    let start = std::time::Instant::now();
+    let closed = app.fetch(request(None));
+    let elapsed = start.elapsed();
+    assert!(
+        rows[0].status == McpStatus::Connected
+            && rows[1].status == McpStatus::Failed
+            && rows[3].status == McpStatus::Connected
+            && rows[3].can_sign_in
+            && unsafe_url.is_err()
+            && closed.is_err()
+            && elapsed.as_secs() < 10,
+        "{rows:?} {unsafe_url:?} {closed:?} {elapsed:?}"
+    );
+}
+
+#[test]
+fn codex_mcp_follows_all_distinct_pages() {
+    use chasm_protocol::FetchReq;
+    let mut script = scripts("unsupported").remove(0);
+    for i in 0..21 {
+        let id = i.to_string();
+        script.push_str(&format!("\n{}\n{}\n",
+            serde_json::json!({"dir":"in","msg":{"id":id,"method":"mcpServerStatus/list"}}),
+            serde_json::json!({"dir":"out","msg":{"id":id,"result":{"data":[{"name":id,"runtimeStatus":"connected"}],"nextCursor":(i<20).then(||(i+1).to_string())}}})));
+    }
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    app.fetch(FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: None,
+        callback: None,
+    })
+    .unwrap();
+}
+
+#[test]
+fn codex_mcp_scopes_status_and_sign_in_to_the_thread_and_environment() {
+    use chasm_protocol::{FetchBody, FetchReq, McpStatus, Topic};
+    let mut script = scripts("unsupported").remove(0);
+    script.push_str(r#"
+{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"},"match":{"params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","detail":"toolsAndAuthOnly"}}}
+{"dir":"out","msg":{"id":"a","result":{"data":[{"name":"docs","runtimeStatus":"connected","authStatus":"notLoggedIn"}],"nextCursor":"page2"}}}
+{"dir":"in","msg":{"id":"b","method":"mcpServerStatus/list"},"match":{"params":{"cursor":"page2"}}}
+{"dir":"out","msg":{"id":"b","result":{"data":[{"name":"docs","environmentId":"remote","runtimeStatus":"authenticationRequired","authStatus":"notLoggedIn","httpUrl":"private-fixture"}]}}}
+{"dir":"in","msg":{"id":"c","method":"mcpServer/oauth/login"},"match":{"params":{"name":"docs","environmentId":"remote","threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}
+{"dir":"out","msg":{"id":"c","result":{"authorizationUrl":"https://example.invalid/?state=private-fixture","loginId":"login"}}}
+{"do":"wait","file":"complete"}
+{"dir":"out","msg":{"method":"mcpServer/oauthLogin/completed","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","loginId":"login","success":false,"error":"private-fixture"}}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"failed","error":"private-fixture"}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    app.fetch(request(None)).unwrap();
+    app.wait("MCP pages", |a| {
+        a.live(handle).is_some_and(|s| s.mcp.len() == 2)
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    assert_eq!(rows[0].status, McpStatus::Connected);
+    assert_eq!(rows[1].status, McpStatus::NeedsSignIn);
+    let Ok(FetchBody::Mcp {
+        browser: Some(browser),
+        callback_expected: false,
+    }) = app.fetch(request(Some(rows[1].key.clone())))
+    else {
+        panic!("no sign-in")
+    };
+    assert!(browser.as_str().contains("private-fixture"));
+    fs::write(live.codex_dir().join("complete"), "").unwrap();
+    app.wait("MCP notifications", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.mcp[0].status == McpStatus::Failed && s.mcp[1].sign_in_failed)
+    });
+    let out =
+        fs::read_to_string(live.dir(&session.to_string(), "1").join(session_dir::OUT)).unwrap();
+    assert!(!out.contains("private-fixture"));
+}
+
 fn args(live: &Live, n: usize) -> Vec<String> {
     live.codex_record(n)["args"]
         .as_array()

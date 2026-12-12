@@ -9,6 +9,15 @@ use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchReq {
+    /// Refresh the run's MCP servers, or begin a sign-in for one of them.
+    /// Unlike actions, a fetch is never replayed on reconnect.
+    Mcp {
+        session: SessionId,
+        run: crate::RunSeq,
+        sign_in: Option<crate::McpKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        callback: Option<crate::BrowserAuth>,
+    },
     /// A chunk of an item's full content (a tool output beyond its preview),
     /// starting `offset` UTF-8 bytes in, at most `max` bytes, cut at a
     /// character boundary.
@@ -169,6 +178,12 @@ pub enum FetchReq {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchBody {
+    /// Status is published on Live. Only the requester gets a browser URL.
+    Mcp {
+        browser: Option<crate::BrowserAuth>,
+        #[serde(default, skip_serializing_if = "is_false")]
+        callback_expected: bool,
+    },
     ItemContent {
         text: String,
         offset: u64,

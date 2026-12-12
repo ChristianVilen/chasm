@@ -13,6 +13,18 @@ pub enum ShimKind {
     Pty,
 }
 
+/// Reserved response IDs are private even when the requesting connection is gone.
+pub const PRIVATE_PREFIX: &str = "chasm-private-";
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateLine(#[serde(with = "serde_bytes")] pub Vec<u8>);
+
+impl std::fmt::Debug for PrivateLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private>")
+    }
+}
+
 /// A message from a client (chasmd or the UI) to a shim.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
@@ -80,6 +92,8 @@ pub enum Request {
     /// PTY: find `query` in the lines `GetRows` serves, answered by
     /// [`Event::Found`]. Needs [`Features::FIND`].
     Find(FindQuery),
+    /// Controller only, without logging or replay.
+    Private(PrivateLine),
 }
 
 /// The longest [`FindQuery::query`] a shim searches for, in bytes.
@@ -323,6 +337,8 @@ pub enum Event {
     },
     /// PTY: answer to [`Request::Find`]. Needs [`Features::FIND`].
     Found(Found),
+    /// Unspooled response or provider notification for the controller.
+    Private(PrivateLine),
 }
 
 /// Where a [`Request::Find`]'s query matched: every match in primary

@@ -4974,6 +4974,97 @@ fn a_run_is_asked_once_for_the_commands_live_lists() {
 }
 
 #[test]
+fn claude_mcp_status_and_login_are_private() {
+    use chasm_protocol::McpStatus;
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(
+        app.act(send(session, "MCP fixture", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("Claude to answer", || {
+        live.live_state(&session.to_string())
+            .last_turn_end
+            .is_some()
+    });
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    assert_eq!(
+        app.fetch(request(None)),
+        Ok(FetchBody::Mcp {
+            browser: None,
+            callback_expected: false
+        })
+    );
+    app.wait("Claude's MCP list", |a| {
+        a.live(handle).is_some_and(|s| s.mcp.len() == 3)
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    assert_eq!(
+        rows.iter().map(|r| r.status).collect::<Vec<_>>(),
+        [
+            McpStatus::NeedsSignIn,
+            McpStatus::Connecting,
+            McpStatus::Failed
+        ]
+    );
+    assert!(app.fetch(request(Some(rows[1].key.clone()))).is_err());
+    let Ok(FetchBody::Mcp {
+        browser: Some(browser),
+        callback_expected: true,
+    }) = app.fetch(request(Some(rows[0].key.clone())))
+    else {
+        panic!("missing browser handoff")
+    };
+    assert!(browser.as_str().contains("private-fixture"));
+    assert!(!format!("{browser:?}{rows:?}").contains("private-fixture"));
+    let callback = |key| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: Some(key),
+        callback: Some(
+            chasm_protocol::BrowserAuth::try_from(
+                "http://127.0.0.1:7777/callback?code=private-fixture".to_owned(),
+            )
+            .unwrap(),
+        ),
+    };
+    assert!(app.fetch(callback(rows[1].key.clone())).is_err());
+    let redirect = callback(rows[0].key.clone());
+    assert!(!format!("{redirect:?}").contains("private-fixture"));
+    assert!(app.fetch(redirect.clone()).is_ok());
+    assert!(app.fetch(redirect).is_err());
+    assert_eq!(
+        app.fetch(request(Some(rows[0].key.clone()))),
+        Ok(FetchBody::Mcp {
+            browser: None,
+            callback_expected: false
+        })
+    );
+    app.wait("silent login to reconnect", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.mcp[0].status == McpStatus::Connecting)
+    });
+    let results = app.fetch_all(vec![request(None), request(None)]);
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    app.wait("Claude connected", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.mcp[0].status == McpStatus::Connected)
+    });
+    for file in [IN_LOG, session_dir::OUT] {
+        let bytes = fs::read(live.dir(&session.to_string(), "1").join(file)).unwrap();
+        let data = String::from_utf8_lossy(&bytes);
+        assert!(!data.contains("private-fixture") && !data.contains("chasm-private-"));
+    }
+}
+
+#[test]
 fn a_model_choice_applies_from_the_next_turn() {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let mut s = String::new();

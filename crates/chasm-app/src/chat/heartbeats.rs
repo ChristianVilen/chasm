@@ -116,7 +116,7 @@ pub(crate) fn live(beats: &[Heartbeat]) -> (Vec<&Heartbeat>, Vec<&Heartbeat>) {
     (wakes, repeats)
 }
 
-fn button(id: impl Into<ElementId>, label: &'static str) -> gpui::Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, label: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .flex_none()

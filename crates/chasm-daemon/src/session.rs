@@ -137,6 +137,7 @@ pub(crate) struct Snapshot {
 }
 
 enum Msg {
+    Mcp(RunSeq, Vec<chasm_protocol::McpServer>),
     Line {
         run: RunSeq,
         offset: u64,
@@ -422,6 +423,10 @@ impl Engine {
             .is_some_and(|(tx, _)| tx.send(msg).is_ok())
     }
 
+    pub(crate) fn mcp(&self, session: &str, run: RunSeq, servers: Vec<chasm_protocol::McpServer>) {
+        self.tell(session, Msg::Mcp(run, servers));
+    }
+
     /// Subscribes `conn` to a session topic. A session with no runs has
     /// nothing to show.
     pub fn subscribe(&self, session: &str, conn: Arc<Conn>, sub: SubId, topic: Topic) {
@@ -444,6 +449,7 @@ impl Engine {
                     resume_blocked: None,
                     heartbeats: Vec::new(),
                     speed: Default::default(),
+                    mcp: Vec::new(),
                     catalog: None,
                 }),
             },
@@ -1200,6 +1206,7 @@ impl Actor {
             } => {
                 let _ = reply.send(self.timeline(after, limit));
             }
+            Msg::Mcp(run, servers) => self.publish.mcp = Some((run, servers)),
             Msg::Live(reply) => {
                 let live = self.catch_up().map(|()| {
                     self.observe();

@@ -34,6 +34,7 @@ mod heartbeats;
 mod latch;
 pub mod launch;
 mod markdown;
+mod mcp;
 mod mentions;
 mod meta;
 pub mod minimap;
@@ -146,6 +147,7 @@ pub struct ChatView {
     agent_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
+    mcp: mcp::Panel,
     /// The room a popover has in the window, as of the last frame.
     room: gpui::Pixels,
     /// Whether the pointer is on a header mark, which toggles the popover.
@@ -558,6 +560,7 @@ impl ChatView {
             model_menu: false,
             agent_menu: false,
             heartbeat_menu: false,
+            mcp: Default::default(),
             room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,
             foot_room: foot::Room::default(),
@@ -654,6 +657,7 @@ impl ChatView {
         };
         if facts != self.facts {
             self.facts = facts;
+            self.sync_mcp(cx);
             self.choices_changed(completion::Kind::File, cx);
             cx.notify();
         }
@@ -750,6 +754,7 @@ impl ChatView {
             self.actions.update(cx, |a, _| a.rearm_seen(session));
         }
         self.mode = mode;
+        self.sync_mcp(cx);
         self.dirty |= !self.async_answers.is_empty();
         // A key's pick answers only in the chat it was made in.
         self.pick_timer = None;
@@ -765,6 +770,7 @@ impl ChatView {
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_mcp(cx);
         self.unreconciled = true;
         let live = self.live_snapshot(cx).map(|mut live| {
             let session = self.session;
@@ -2200,6 +2206,7 @@ pub(crate) mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             speed: Default::default(),
+            mcp: Vec::new(),
             catalog: None,
         }
     }

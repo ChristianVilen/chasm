@@ -1760,6 +1760,7 @@ impl ChatView {
                 harness,
                 false,
                 self.model_pill(settable, false, cx),
+                self.mcp_indicator(cx),
                 [
                     self.mode_pill(settable, squeeze, cx),
                     self.effort_pill(settable, squeeze, cx),
@@ -1971,6 +1972,7 @@ impl ChatView {
                     self.harness(),
                     true,
                     self.model_pill(false, true, cx),
+                    None,
                     [
                         self.mode_pill(false, squeeze, cx),
                         self.effort_pill(false, squeeze, cx),
@@ -2345,6 +2347,7 @@ fn foot(
     harness: Harness,
     inert: bool,
     model: Option<AnyElement>,
+    mcp: Option<AnyElement>,
     settings: [Option<AnyElement>; 3],
     hint: Option<AnyElement>,
     action: AnyElement,
@@ -2374,6 +2377,7 @@ fn foot(
                 .children(settings.into_iter().flatten())
                 .child(room),
         )
+        .children(mcp)
         .children(state.and_then(|s| meta::context_ring(s, harness, inert)))
         .children(hint)
         .child(action)

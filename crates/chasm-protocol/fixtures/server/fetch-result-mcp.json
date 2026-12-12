@@ -1,0 +1,12 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "Mcp": {
+          "browser": "https://login.example.invalid/"
+        }
+      }
+    }
+  }
+}
