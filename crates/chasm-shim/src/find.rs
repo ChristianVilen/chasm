@@ -2,13 +2,11 @@
 //! primary screen's scrollback and (unless the alternate screen is
 //! active) its viewport.
 //!
-//! Each logical line, its soft-wrapped rows joined, is read into a string
-//! with a map from byte offsets back to cells, so a match may run across
-//! wrapped rows but never across a line break. Wide characters count once;
-//! their spacer cells are skipped. Blanks after a line's last text are
-//! left out, so they don't match.
+//! A match may span soft-wrapped rows but never a line break. Skipping
+//! spacer cells counts each wide character once. Blanks after a line's
+//! last text are left out, so they don't match.
 
-use alacritty_terminal::grid::{Dimensions, Grid};
+use alacritty_terminal::grid::{Dimensions, Grid, Row};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::TermMode;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -64,6 +62,15 @@ pub fn find(core: &Core, query: &FindQuery, compiled: &Result<Regex, String>) ->
     Event::Found(found)
 }
 
+/// Cells contributing text, with their original columns.
+fn cells(row: &Row<Cell>) -> impl Iterator<Item = (usize, &Cell)> {
+    row.into_iter().enumerate().filter(|(_, cell)| {
+        !cell
+            .flags
+            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+    })
+}
+
 /// Every match of `regex` in `grid`, whose oldest scrollback line is
 /// numbered `start`, but in its viewport when `history_only`. Returns
 /// whether some were left out.
@@ -84,30 +91,14 @@ fn search(
     let mut out = std::collections::VecDeque::new();
     let mut truncated = false;
     let mut text = String::new();
-    // Each character's first byte and cell: (byte, line, col, cols wide).
-    let mut map: Vec<(usize, u64, u16, u16)> = Vec::new();
     let mut line = -history;
     while line < bottom {
         text.clear();
-        map.clear();
+        let first = line;
         // One logical line: rows until one that doesn't wrap.
         loop {
             let row = &grid[Line(line)];
-            let n = abs(line);
-            for c in 0..cols {
-                let cell = &row[Column(c)];
-                if cell
-                    .flags
-                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                {
-                    continue;
-                }
-                let wide = if cell.flags.contains(Flags::WIDE_CHAR) {
-                    2
-                } else {
-                    1
-                };
-                map.push((text.len(), n, c as u16, wide));
+            for (_, cell) in cells(row) {
                 text.push(cell.c);
                 for &z in cell.zerowidth().unwrap_or_default() {
                     text.push(z);
@@ -119,19 +110,35 @@ fn search(
                 break;
             }
         }
-        // Blanks past the text aren't part of the line.
-        let end = text.trim_end_matches(' ').len();
-        text.truncate(end);
-        while map.last().is_some_and(|&(b, ..)| b >= end) {
-            map.pop();
-        }
-        for m in regex.find_iter(&text) {
+
+        // Match endpoints arrive in order. Walk the cells only as far as
+        // needed, keeping the current cell for matches within its combining
+        // marks. Even a single line can wrap through the entire history.
+        let mut positions = (first..line)
+            .flat_map(|l| cells(&grid[Line(l)]).map(move |(col, cell)| (l, col, cell)))
+            .scan(0usize, |end, (l, col, cell)| {
+                *end += cell.c.len_utf8();
+                for z in cell.zerowidth().unwrap_or_default() {
+                    *end += z.len_utf8();
+                }
+                let width = if cell.flags.contains(Flags::WIDE_CHAR) {
+                    2
+                } else {
+                    1
+                };
+                Some((*end, (abs(l), col as u16, width)))
+            })
+            .peekable();
+        let mut at = |byte: usize| {
+            while positions.next_if(|&(end, _)| end <= byte).is_some() {}
+            positions.peek().expect("match is within the line").1
+        };
+        for m in regex.find_iter(text.trim_end_matches(' ')) {
             if m.is_empty() {
                 continue;
             }
-            let at = |byte: usize| map[map.partition_point(|&(b, ..)| b <= byte) - 1];
-            let (_, start_line, start_col, _) = at(m.start());
-            let (_, end_line, last_col, wide) = at(m.end() - 1);
+            let (start_line, start_col, _) = at(m.start());
+            let (end_line, last_col, wide) = at(m.end() - 1);
             if out.len() == MAX_MATCHES {
                 out.pop_front();
                 truncated = true;
@@ -247,6 +254,38 @@ mod tests {
             panic!("{:?}", found.matches)
         };
         assert_eq!((m.start_col, m.end_col), (3, 6));
+    }
+
+    #[test]
+    fn matches_can_share_a_cell_and_cross_wide_character_padding() {
+        let mut core = Core::new(4, 3);
+        // The wide character wraps, leaving padding in the last column.
+        feed(&mut core, "abe\u{301}日x".as_bytes());
+        let found = run(&core, "e|\u{301}日|x", true, true);
+        let spans: Vec<_> = found
+            .matches
+            .iter()
+            .map(|m| (m.start_line, m.start_col, m.end_line, m.end_col))
+            .collect();
+        assert_eq!(spans, [(0, 2, 0, 3), (0, 2, 1, 2), (1, 2, 1, 3)]);
+    }
+
+    #[test]
+    fn a_long_wrapped_line_keeps_absolute_positions_after_eviction() {
+        let mut core = Core::with_history(64, 3, 1_000);
+        let text = "x".repeat(64 * 2_000 + 62) + "needle";
+        feed(&mut core, text.as_bytes());
+        assert!(core.history_start() > 0);
+        let found = run(&core, "needle$", true, true);
+        assert_eq!(
+            found.matches,
+            [FindMatch {
+                start_line: 2_000,
+                start_col: 62,
+                end_line: 2_001,
+                end_col: 4,
+            }]
+        );
     }
 
     #[test]
