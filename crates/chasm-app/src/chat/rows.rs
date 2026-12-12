@@ -3410,7 +3410,7 @@ fn read_range(input: &serde_json::Value) -> String {
     match (start, number("limit").filter(|n| *n > 0)) {
         (start, Some(limit)) => {
             let start = start.unwrap_or(1);
-            format!(":{start}–{}", start + limit - 1)
+            format!(":{start}–{}", start.saturating_add(limit - 1))
         }
         (Some(start), None) if start > 1 => format!(":{start}–"),
         _ => String::new(),
@@ -5930,6 +5930,17 @@ mod tests {
         assert!(no_input(&serde_json::Value::Null));
         assert!(no_input(&serde_json::json!({})));
         assert!(!no_input(&command));
+    }
+
+    #[test]
+    fn read_ranges_saturate_at_the_last_line_number() {
+        for (offset, limit) in [(1, u64::MAX), (u64::MAX, 1), (u64::MAX, 2)] {
+            let input = serde_json::json!({"file_path": "a.rs", "offset": offset, "limit": limit});
+            assert_eq!(
+                tool_arg(ToolKind::Read, &input, &[]),
+                format!("a.rs:{offset}–{}", u64::MAX)
+            );
+        }
     }
 
     /// A path reads from the session's directory, and a read in part says
