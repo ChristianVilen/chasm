@@ -261,7 +261,7 @@ fn cancel_and_reject(cx: &mut TestAppContext, start: Start) {
     assert_ne!(first, second);
     let reason = Rejection::NotFound {};
     ack(cx, second, ActResult::Rejected { reason });
-    shell.update(cx, |shell, cx| shell.new_agent(AgentIntent::Chat, cx));
+    shell.update(cx, |shell, cx| shell.new_agent(cx));
     let plain = sent(cx, start);
     assert_ne!(plain, second);
     navigate(&shell, cx, 1);
@@ -320,10 +320,10 @@ fn history_keeps_a_covered_chat_from_spending_the_request(cx: &mut TestAppContex
 
 fn busy_retry(cx: &mut TestAppContext, intent: AgentIntent) {
     let (shell, cx) = shown(cx, Start::Loose);
-    shell.update(cx, |shell, cx| shell.new_agent(intent, cx));
+    shell.update(cx, |shell, cx| shell.new_agent_with_intent(intent, cx));
     let launch = sent(cx, Start::Loose);
     let assign = ask_profile(&shell, cx, launch, "enter").unwrap();
-    shell.update(cx, |shell, cx| shell.new_agent(AgentIntent::Chat, cx));
+    shell.update(cx, |shell, cx| shell.new_agent(cx));
     let other = sent(cx, Start::Loose);
     assert_ne!(other, launch);
     ack(cx, assign, done(None));
@@ -408,5 +408,16 @@ fn an_unselected_worktree_uses_a_listed_git_project(cx: &mut TestAppContext) {
     ];
     index(cx, false, rows);
     request(&shell, cx);
-    shell.read_with(cx, |shell, _| assert!(shell.ops.creating_in(&repo())));
+    let (_, action) = last_acted(cx, |a| {
+        matches!(a, Action::Layout(LayoutAction::Place { .. }))
+    })
+    .expect("requested placement");
+    assert!(matches!(
+        action,
+        Action::Layout(LayoutAction::Place {
+            target,
+            resource: PlaceResource::Agent { .. },
+            ..
+        }) if target == workspace::target(&repo())
+    ));
 }

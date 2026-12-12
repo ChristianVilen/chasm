@@ -1660,7 +1660,7 @@ impl Shell {
             }
             SidebarEvent::ToggleFocus => self.toggle_focus(cx),
             SidebarEvent::ShowAllProjects => self.set_focused(false, cx),
-            SidebarEvent::NewAgent => self.new_agent(AgentIntent::Chat, cx),
+            SidebarEvent::NewAgent => self.new_agent(cx),
             // It needs the window, so it is taken where it arrives.
             SidebarEvent::OpenProject
             | SidebarEvent::SelectProject(_)
@@ -2019,7 +2019,11 @@ impl Shell {
     /// Starts an agent in a new tab of the selected worktree, or of the
     /// default one when none is. Outside every worktree, it starts where
     /// the shown agent works.
-    fn new_agent(&mut self, intent: AgentIntent, cx: &mut Context<Self>) {
+    fn new_agent(&mut self, cx: &mut Context<Self>) {
+        self.new_agent_with_intent(AgentIntent::Chat, cx);
+    }
+
+    fn new_agent_with_intent(&mut self, intent: AgentIntent, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         if !self.hub.read(cx).state().can_act() || self.new_agent.is_some() || self.modal_open() {
             return;
@@ -2140,7 +2144,7 @@ impl Shell {
         {
             return;
         }
-        self.new_agent(AgentIntent::NewWorktree, cx);
+        self.new_agent_with_intent(AgentIntent::NewWorktree, cx);
     }
 
     fn cleanup_event(
@@ -3256,9 +3260,7 @@ impl Shell {
                         }))
                     }))
                     .child(button("empty-new-agent", "New Agent").when(can_act, |b| {
-                        b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.new_agent(AgentIntent::Chat, cx)
-                        }))
+                        b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_agent(cx)))
                     })),
             )
             .children(self.recent_sessions(&worktree.project, cx))
@@ -3799,7 +3801,7 @@ pub(crate) mod tests {
                 .sidebar_agent_target(None, super::AgentIntent::Chat, cx)
                 .unwrap();
             assert_eq!(candidate.project.as_ref(), Some(&target.project));
-            shell.new_agent(super::AgentIntent::Chat, cx);
+            shell.new_agent(cx);
         });
         hub.read_with(cx, |hub, _| {
             assert!(hub.acted().iter().any(|(_, action)| matches!(

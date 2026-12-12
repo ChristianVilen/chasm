@@ -242,7 +242,7 @@ impl Shell {
                     self.new_shell(worktree, cx);
                 }
             }
-            Cmd::NewAgentTab => self.new_agent(AgentIntent::Chat, cx),
+            Cmd::NewAgentTab => self.new_agent(cx),
             Cmd::ReopenSideChat => self.reopen_last_side_chat(cx),
             Cmd::NewWorktree => self.new_worktree(window, cx),
             Cmd::ArchiveSession
