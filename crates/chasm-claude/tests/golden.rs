@@ -320,3 +320,54 @@ fn resumed_runs_share_a_session() {
         assert_eq!(prompts, [Some(RunSeq(1)), Some(RunSeq(2))]);
     }
 }
+
+/// Frames of a background subagent out of order: the launch's
+/// acknowledgement after the subagent's end, and its notification before
+/// its terminal update. It still leaves one report, holding its report,
+/// and the acknowledgement is never the launch item's result.
+#[test]
+fn a_background_subagent_s_frames_out_of_order_leave_one_report() {
+    let path = manifest().join("fixtures/claude/2.1.325/stdio/agent-background.stdout.jsonl");
+    let text = fs::read_to_string(path).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let find = |lines: &[&str], pred: &dyn Fn(&serde_json::Value) -> bool| {
+        (lines.iter())
+            .position(|l| pred(&serde_json::from_str(l).unwrap()))
+            .unwrap()
+    };
+    let ack = find(&lines, &|f| {
+        f["tool_use_result"]["status"] == "async_launched"
+    });
+    let ack = lines.remove(ack);
+    let notified = find(&lines, &|f| {
+        f["subtype"] == "task_notification" && f["usage"].is_object()
+    });
+    let updated = find(&lines, &|f| {
+        f["subtype"] == "task_updated" && f["patch"]["status"] == "completed"
+    });
+    lines.swap(notified, updated);
+    lines.insert(notified.max(updated) + 1, ack);
+    let stdout = (lines.join("\n") + "\n").into_bytes();
+
+    let run = RunSeq(1);
+    let decoded = decode(run, &stdout, &EXITED, usize::MAX);
+    let (items, _) = reduce(&[(run, &stdout, &decoded)]);
+    let reports: Vec<_> = (items.iter())
+        .filter_map(|i| match &i.body {
+            chasm_model::ItemBody::SubagentReport { text, model, .. } => Some((text, model)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reports.len(), 1);
+    let (report, model) = reports[0];
+    assert!(report.as_deref().unwrap().starts_with("- **a.txt:**"));
+    // The late acknowledgement still names the model it resolved to.
+    assert_eq!(model.as_deref(), Some("claude-haiku-5-5"));
+    let result = (items.iter())
+        .find_map(|i| match &i.body {
+            chasm_model::ItemBody::Subagent { result, .. } => result.as_ref(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(result.preview, "");
+}

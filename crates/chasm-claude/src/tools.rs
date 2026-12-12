@@ -2,8 +2,8 @@
 
 use chasm_model::preview;
 use chasm_model::{
-    Hunk, ItemBody, ItemKind, Question, QuestionOption, Todo, TodoOp, TodoStatus, ToolKind,
-    ToolOutcome, ToolResult,
+    AgentInfo, FileStat, Hunk, ItemBody, ItemKind, Question, QuestionOption, StepKind, Todo,
+    TodoOp, TodoStatus, ToolKind, ToolOutcome, ToolResult,
 };
 use serde_json::Value;
 
@@ -23,7 +23,12 @@ pub fn body(name: &str, input: &Value) -> ItemBody {
             prompt: text("prompt").unwrap_or_default(),
             result: None,
             ended_ms: None,
-            agent: Default::default(),
+            agent: AgentInfo {
+                requested_model: text("model").filter(|m| !m.is_empty()),
+                agent_type: text("subagent_type").filter(|t| !t.is_empty()),
+                background: input["run_in_background"] == true,
+                ..Default::default()
+            },
         },
         "TodoWrite" if let Some(todos) = todos(&input["todos"]) => ItemBody::TodoList { todos },
         "ExitPlanMode" if let Some(markdown) = text("plan") => ItemBody::Plan { markdown },
@@ -68,6 +73,92 @@ pub fn tool_kind(name: &str) -> ToolKind {
         _ => ToolKind::Other,
     }
 }
+
+/// The kind of step a subagent's call of tool `name` is, for its
+/// task's tape.
+pub fn step_kind(name: &str) -> StepKind {
+    match name {
+        "Read" | "NotebookRead" | "WebFetch" => StepKind::Read,
+        "Grep" | "Glob" | "LS" | "WebSearch" | "ToolSearch" => StepKind::Search,
+        "Bash" | "BashOutput" | "KillShell" | "KillBash" | "Monitor" => StepKind::Command,
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => StepKind::Edit,
+        _ => StepKind::Other,
+    }
+}
+
+/// The lines an `Edit`, `MultiEdit` or `Write` call's input changes in
+/// its file, or `None` for another tool or input without a path. An
+/// `Edit` with `replace_all` counts one replacement, and a `Write` its
+/// whole content as added: the input doesn't say how many places matched
+/// or what the file held.
+pub fn edit_stat(name: &str, input: &Value) -> Option<FileStat> {
+    let path = input["file_path"].as_str().filter(|p| !p.is_empty())?;
+    fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+        v[key].as_str().unwrap_or_default()
+    }
+    let edits = match name {
+        "Edit" => vec![input],
+        "MultiEdit" => input["edits"].as_array()?.iter().collect(),
+        "Write" => {
+            let added = text(input, "content").lines().count();
+            return Some(FileStat {
+                path: path.to_owned(),
+                added: u32::try_from(added).unwrap_or(u32::MAX),
+                removed: 0,
+            });
+        }
+        _ => return None,
+    };
+    let (mut added, mut removed) = (0u32, 0u32);
+    for edit in edits {
+        let (a, r) = changed_lines(text(edit, "old_string"), text(edit, "new_string"));
+        added = added.saturating_add(a);
+        removed = removed.saturating_add(r);
+    }
+    Some(FileStat {
+        path: path.to_owned(),
+        added,
+        removed,
+    })
+}
+
+/// Lines added and removed going from `old` to `new`: those outside a
+/// longest common subsequence of their lines. Past [`DIFF_CELLS`], the
+/// lines between their common start and end count whole.
+fn changed_lines(old: &str, new: &str) -> (u32, u32) {
+    let old: Vec<&str> = old.lines().collect();
+    let new: Vec<&str> = new.lines().collect();
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let (old, new) = (&old[head..], &new[head..]);
+    let tail = (old.iter().rev())
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (old, new) = (&old[..old.len() - tail], &new[..new.len() - tail]);
+    let common = if old.len().saturating_mul(new.len()) <= DIFF_CELLS {
+        let mut row = vec![0usize; new.len() + 1];
+        for a in old {
+            let mut diagonal = 0;
+            for (j, b) in new.iter().enumerate() {
+                let above = row[j + 1];
+                row[j + 1] = if a == b {
+                    diagonal + 1
+                } else {
+                    above.max(row[j])
+                };
+                diagonal = above;
+            }
+        }
+        row[new.len()]
+    } else {
+        0
+    };
+    let count = |n: usize| u32::try_from(n - common).unwrap_or(u32::MAX);
+    (count(new.len()), count(old.len()))
+}
+
+/// The most line pairs [`changed_lines`] compares one by one.
+const DIFF_CELLS: usize = 1 << 20;
 
 /// `TodoWrite`'s `todos`, or `None` if they aren't the shape it takes.
 fn todos(list: &Value) -> Option<Vec<Todo>> {
@@ -311,6 +402,46 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_subagent_call_keeps_its_type_model_and_background_flag() {
+        let input = json!({"description": "d", "prompt": "p", "subagent_type": "Explore",
+            "model": "haiku", "run_in_background": true});
+        let ItemBody::Subagent { agent, .. } = body("Agent", &input) else {
+            panic!("not a subagent");
+        };
+        assert_eq!(agent.agent_type.as_deref(), Some("Explore"));
+        assert_eq!(agent.requested_model.as_deref(), Some("haiku"));
+        assert!(agent.background);
+        let ItemBody::Subagent { agent, .. } = body("Task", &json!({"prompt": "p"})) else {
+            panic!("not a subagent");
+        };
+        assert!(agent.is_empty());
+    }
+
+    #[test]
+    fn an_edit_counts_only_the_lines_it_changes() {
+        let edit = |old: &str, new: &str| {
+            let input = json!({"file_path": "f", "old_string": old, "new_string": new});
+            let stat = edit_stat("Edit", &input).unwrap();
+            (stat.added, stat.removed)
+        };
+        assert_eq!(edit("a\nsame\nb", "A\nsame\nB"), (2, 2));
+        assert_eq!(edit("alpha", "gamma"), (1, 1));
+        assert_eq!(edit("x\ny", "x\nnew\ny"), (1, 0));
+        assert_eq!(edit("same", "same"), (0, 0));
+        let multi = json!({"file_path": "f", "edits": [
+            {"old_string": "a", "new_string": "b"},
+            {"old_string": "c\nd", "new_string": ""},
+        ]});
+        let stat = edit_stat("MultiEdit", &multi).unwrap();
+        assert_eq!((stat.added, stat.removed), (1, 3));
+        let write = json!({"file_path": "f", "content": "1\n2\n3\n"});
+        let stat = edit_stat("Write", &write).unwrap();
+        assert_eq!((stat.added, stat.removed), (3, 0));
+        assert_eq!(edit_stat("Read", &json!({"file_path": "f"})), None);
+        assert_eq!(edit_stat("Edit", &json!({"old_string": "a"})), None);
+    }
 
     #[test]
     fn a_failed_command_s_exit_code_leads_its_output() {

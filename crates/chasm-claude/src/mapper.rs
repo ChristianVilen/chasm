@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use chasm_claude_rpc::protocol::{result_aborted, result_error};
 use chasm_model::{
-    AlwaysOffer, CanonicalEvent, Delta, Harness, Item, ItemBody, ItemId, ItemKind, ItemStatus,
-    Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, Request, RequestId, ResetCause,
-    Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine,
-    TaskId, TaskKind, TaskState, TaskStatus, ToolOutcome, TurnCause, TurnId, TurnOutcome,
-    UsageSnapshot,
+    AgentInfo, AlwaysOffer, CanonicalEvent, Delta, FileStat, Harness, Hunk, Item, ItemBody, ItemId,
+    ItemKind, ItemStatus, Notice, PermissionRule, PlanSpan, PlanWindow, RateLimitInfo, Request,
+    RequestId, ResetCause, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker,
+    ScopeId, StdoutLine, StepState, SubagentStats, TaskId, TaskKind, TaskProgress, TaskState,
+    TaskStatus, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -62,6 +62,9 @@ pub struct Mapper {
     /// A task whose completion was reported while no turn was open: Claude
     /// starts a turn of its own to report it.
     woken_by: Option<TaskId>,
+    /// Background subagents that ended, in order, whose turns Claude has
+    /// yet to start: it starts one for each, once no turn is open.
+    relays: VecDeque<TaskId>,
     /// User messages Claude started or echoed: it can echo one twice.
     prompts: HashSet<String>,
     /// User message echoes and final assistant frames seen, by `uuid`.
@@ -79,6 +82,14 @@ pub struct Mapper {
     tools: HashMap<String, ToolResultState>,
     /// The task each tool call started, by `tool_use_id`.
     tool_tasks: HashMap<String, TaskId>,
+    /// `Agent` (or `Task`) calls, by `tool_use_id`.
+    subagent_calls: HashSet<String>,
+    /// Subagents' tool calls told as steps under way, by `tool_use_id`,
+    /// with their subagent's task.
+    steps: HashMap<String, TaskId>,
+    /// What subagents' edit calls change, by `tool_use_id`, until their
+    /// results say whether they applied.
+    edits: HashMap<String, FileStat>,
     tasks: BTreeMap<TaskId, Task>,
     /// Open blocking requests by provider ID.
     requests: HashMap<String, Asked>,
@@ -126,6 +137,9 @@ struct TodoCall {
 #[derive(Debug)]
 struct Task {
     state: TaskState,
+    /// The files a subagent's applied edits changed, in the order first
+    /// changed.
+    files: Vec<FileStat>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,6 +209,7 @@ impl Mapper {
             turn: None,
             turns: 0,
             woken_by: None,
+            relays: VecDeque::new(),
             prompts: HashSet::new(),
             finals: HashSet::new(),
             blocks: HashMap::new(),
@@ -203,6 +218,9 @@ impl Mapper {
             open: HashMap::new(),
             tools: HashMap::new(),
             tool_tasks: HashMap::new(),
+            subagent_calls: HashSet::new(),
+            steps: HashMap::new(),
+            edits: HashMap::new(),
             tasks: BTreeMap::new(),
             requests: HashMap::new(),
             efforts: HashMap::new(),
@@ -425,15 +443,32 @@ impl Mapper {
             "task_notification" => {
                 let status = frame["status"].as_str();
                 self.task_status(frame, status, out);
-                // Claude reports what finished on its own; a stopped task
-                // was stopped by the host, which already knows.
-                if self.turn.is_none()
-                    && matches!(status, Some("completed" | "failed"))
-                    && let Some(id) = frame["task_id"].as_str()
-                {
-                    self.woken_by = Some(TaskId(id.to_owned()));
+                self.subagent_reported(frame, out);
+                // Claude starts a turn for what finished on its own; a
+                // stopped task was stopped by the host, which already
+                // knows. A background subagent gets a turn however it
+                // ended, once no turn is open. The tasks of a subagent's
+                // own calls get none.
+                let task = (frame["task_id"].as_str())
+                    .and_then(|id| self.tasks.get(&TaskId(id.to_owned())));
+                match task {
+                    Some(task) if task.state.parent.is_some() => {}
+                    Some(task) if task.state.kind == TaskKind::Subagent => {
+                        if task.state.backgrounded && !self.relays.contains(&task.state.id) {
+                            self.relays.push_back(task.state.id.clone());
+                        }
+                    }
+                    _ => {
+                        if self.turn.is_none()
+                            && matches!(status, Some("completed" | "failed"))
+                            && let Some(id) = frame["task_id"].as_str()
+                        {
+                            self.woken_by = Some(TaskId(id.to_owned()));
+                        }
+                    }
                 }
             }
+            "task_progress" => self.task_progress(frame, out),
             // A git command of the agent's changed the repository.
             "vcs_state_changed" => {
                 let Some(kind) = frame["kind"].as_str() else {
@@ -540,12 +575,10 @@ impl Mapper {
                     note(format!("{name} didn't install"), true, error, out);
                 }
             }
-            // Progress and the background task list repeat what the task
-            // frames say; a denied tool call's result tells of it; a retry
+            // The background task list repeats what the task frames say; a denied tool call's result tells of it; a retry
             // shows as the turn running on; the rest is transient state or
             // for other hosts.
-            "task_progress"
-            | "background_tasks_changed"
+            "background_tasks_changed"
             | "thinking_tokens"
             | "session_state_changed"
             | "hook_started"
@@ -762,6 +795,12 @@ impl Mapper {
                     let name = block["name"].as_str().unwrap_or_default();
                     let body = tools::body(name, &block["input"]);
                     self.note_tool(tool_id, accepts_result(&body));
+                    if matches!(body, ItemBody::Subagent { .. }) {
+                        self.subagent_calls.insert(tool_id.to_owned());
+                    }
+                    if let ScopeId::Agent { task } = &scope {
+                        self.step_started(task, tool_id, name, &block["input"], out);
+                    }
                     if parent.is_none() && name == "Skill" {
                         self.skill_calls.insert(tool_id.to_owned());
                     }
@@ -826,6 +865,9 @@ impl Mapper {
                             self.todo_calls.entry(tool_id.to_owned()).or_default();
                         }
                         let kind = tools::kind(name);
+                        if kind == (ItemKind::Subagent {}) {
+                            self.subagent_calls.insert(tool_id.to_owned());
+                        }
                         // Its result can come before its final frame.
                         let takes_result =
                             matches!(kind, ItemKind::ToolCall { .. } | ItemKind::Subagent {});
@@ -1011,7 +1053,8 @@ impl Mapper {
                         .filter(|rules| !rules.is_empty())
                         .map(|rules| AlwaysOffer::Rules { rules }),
                     options: None,
-                    subagent: None,
+                    // A subagent's own call names the subagent's task.
+                    subagent: text(&request["agent_id"]).map(TaskId),
                 },
             ),
             _ => (
@@ -1164,12 +1207,14 @@ impl Mapper {
             .get_mut(tool_id)
             .filter(|state| **state != ToolResultState::NoResult)
         else {
+            // A subagent's such call still ends its step.
+            if self.steps.contains_key(tool_id) {
+                let (result, _) = tools::result(block);
+                self.step_ended(tool_id, result.outcome, &[], out);
+            }
             return;
         };
         *state = ToolResultState::Received;
-        if frame["parent_tool_use_id"].is_null() {
-            self.ensure_turn(out);
-        }
         let (mut result, cut) = tools::result(block);
         let kind = frame["tool_result_meta"]
             .as_array()
@@ -1192,6 +1237,18 @@ impl Mapper {
             if frame["parent_tool_use_id"].is_null() && self.skill_calls.contains(tool_id) {
                 self.skill_loaded.push_back(tool_id.to_owned());
             }
+        }
+        self.step_ended(tool_id, result.outcome, &result.patch, out);
+        let subagent = self.subagent_calls.contains(tool_id);
+        if subagent && self.launched(tool_id, applied, &result) {
+            self.subagent_launched(tool_id, applied, &result, out);
+            return;
+        }
+        if frame["parent_tool_use_id"].is_null() {
+            self.ensure_turn(out);
+        }
+        if subagent {
+            self.subagent_result(tool_id, applied, out);
         }
         // A foreground task ends with its call.
         if let Some(task) = self
@@ -1318,9 +1375,10 @@ impl Mapper {
             item: tool_id.map(|id| ItemId::tool(self.run.seq, id)),
             started_ms: None,
             backgrounded: frame["is_backgrounded"] == true,
-            parent: None,
+            // A subagent's own call's task names the subagent's.
+            parent: text(&frame["parent_task_id"]).map(TaskId),
             model: None,
-            agent_type: None,
+            agent_type: text(&frame["subagent_type"]),
             progress: Default::default(),
             tape: Default::default(),
         };
@@ -1328,6 +1386,7 @@ impl Mapper {
             id.clone(),
             Task {
                 state: state.clone(),
+                files: Vec::new(),
             },
         );
         // The reducer links the subagent item to its task.
@@ -1359,12 +1418,220 @@ impl Mapper {
         }
     }
 
+    /// What a running task says it is doing: what it does now, the tool
+    /// it used last, and its tool calls and tokens so far.
+    fn task_progress(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {
+        let Some(task) = text(&frame["task_id"]).map(TaskId) else {
+            return;
+        };
+        let usage = &frame["usage"];
+        let progress = TaskProgress {
+            activity: text(&frame["description"]),
+            tool: text(&frame["last_tool_name"]),
+            steps: count(&usage["tool_uses"]),
+            tokens: usage["total_tokens"].as_u64(),
+        };
+        if !progress.is_empty() {
+            out.push(CanonicalEvent::TaskProgress { task, progress });
+        }
+    }
+
+    /// What a subagent's task notification tells of its end: the report
+    /// a completed one gave, or the error a failed one ended with, and
+    /// what its work came to. A stopped one's `summary` is only its
+    /// description.
+    fn subagent_reported(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {
+        let Some(id) = text(&frame["task_id"]).map(TaskId) else {
+            return;
+        };
+        let Some(task) = (self.tasks.get(&id)).filter(|t| t.state.kind == TaskKind::Subagent)
+        else {
+            return;
+        };
+        if let Some(item) = task.state.item.clone()
+            && let Some(file) = text(&frame["output_file"])
+        {
+            let agent = AgentInfo {
+                output_file: Some(file),
+                ..Default::default()
+            };
+            out.push(CanonicalEvent::SubagentInfo { id: item, agent });
+        }
+        let text = match frame["status"].as_str() {
+            Some("completed" | "failed") => text(&frame["summary"]),
+            _ => None,
+        };
+        let usage = &frame["usage"];
+        let stats = SubagentStats {
+            duration_ms: usage["duration_ms"].as_i64(),
+            steps: count(&usage["tool_uses"]),
+            tokens: usage["total_tokens"].as_u64(),
+            files: task.files.clone(),
+            ..Default::default()
+        };
+        if text.is_some() || !stats.is_empty() {
+            out.push(CanonicalEvent::SubagentReported {
+                task: id,
+                text,
+                stats,
+            });
+        }
+    }
+
+    /// Whether `result` of `Agent` call `tool_id` only acknowledges a
+    /// launch into the background: it says so, or, with nothing to say
+    /// either way, the call's task runs in the background.
+    fn launched(&self, tool_id: &str, applied: &Value, result: &ToolResult) -> bool {
+        let background = (self.tool_tasks.get(tool_id))
+            .and_then(|task| self.tasks.get(task))
+            .is_some_and(|task| task.state.kind == TaskKind::Subagent && task.state.backgrounded);
+        result.outcome == ToolOutcome::Success
+            && (applied["status"] == "async_launched"
+                || applied["isAsync"] == true
+                || (applied.is_null() && background))
+    }
+
+    /// The subagent's model, type, ID and output file, as `Agent` call
+    /// result `applied` tells them.
+    fn launch_info(applied: &Value) -> AgentInfo {
+        AgentInfo {
+            model: text(&applied["resolvedModel"]),
+            agent_type: text(&applied["agentType"]),
+            agent_id: text(&applied["agentId"]),
+            output_file: text(&applied["outputFile"]),
+            ..Default::default()
+        }
+    }
+
+    /// A background launch's acknowledgement goes to the subagent's launch
+    /// details instead of being its call's result, so that its task's end
+    /// makes its report.
+    fn subagent_launched(
+        &mut self,
+        tool_id: &str,
+        applied: &Value,
+        result: &ToolResult,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let agent = AgentInfo {
+            background: true,
+            launch_ack: Some(result.preview.clone()),
+            ..Self::launch_info(applied)
+        };
+        let id = ItemId::tool(self.run.seq, tool_id);
+        out.push(CanonicalEvent::SubagentInfo { id, agent });
+    }
+
+    /// What the result of `Agent` call `tool_id`, a subagent that reports
+    /// in it, tells of the subagent: its model, type and ID, and what its
+    /// work came to.
+    fn subagent_result(&mut self, tool_id: &str, applied: &Value, out: &mut Vec<CanonicalEvent>) {
+        let agent = Self::launch_info(applied);
+        if !agent.is_empty() {
+            let id = ItemId::tool(self.run.seq, tool_id);
+            out.push(CanonicalEvent::SubagentInfo { id, agent });
+        }
+        let task = (self.tool_tasks.get(tool_id).cloned())
+            .or_else(|| text(&applied["agentId"]).map(TaskId));
+        let Some(task) = task else {
+            return;
+        };
+        let stats = SubagentStats {
+            duration_ms: applied["totalDurationMs"].as_i64(),
+            steps: count(&applied["totalToolUseCount"]),
+            tokens: applied["totalTokens"].as_u64(),
+            files: (self.tasks.get(&task)).map_or_else(Vec::new, |t| t.files.clone()),
+            ..Default::default()
+        };
+        if !stats.is_empty() {
+            out.push(CanonicalEvent::SubagentReported {
+                task,
+                text: None,
+                stats,
+            });
+        }
+    }
+
+    /// Tells subagent call `tool_id` of `task` as a step under way, unless
+    /// its result has come.
+    fn step_started(
+        &mut self,
+        task: &TaskId,
+        tool_id: &str,
+        name: &str,
+        input: &Value,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        if self.steps.contains_key(tool_id)
+            || self.tools.get(tool_id) == Some(&ToolResultState::Received)
+        {
+            return;
+        }
+        if let Some(stat) = tools::edit_stat(name, input) {
+            self.edits.insert(tool_id.to_owned(), stat);
+        }
+        self.steps.insert(tool_id.to_owned(), task.clone());
+        out.push(CanonicalEvent::TaskStep {
+            task: task.clone(),
+            step: ItemId::tool(self.run.seq, tool_id),
+            kind: Some(tools::step_kind(name)),
+            state: StepState::Running,
+        });
+    }
+
+    /// Tells the end of subagent call `tool_id`, if it was told as a step,
+    /// and counts the files an edit it applied changed: by the `patch` its
+    /// result reports, else by its input.
+    fn step_ended(
+        &mut self,
+        tool_id: &str,
+        outcome: ToolOutcome,
+        patch: &[Hunk],
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let Some(task) = self.steps.remove(tool_id) else {
+            return;
+        };
+        let edit = self.edits.remove(tool_id);
+        if outcome == ToolOutcome::Success
+            && let Some(mut edit) = edit
+            && let Some(slot) = self.tasks.get_mut(&task)
+        {
+            if !patch.is_empty() {
+                let lines = patch.iter().flat_map(|hunk| &hunk.lines);
+                let (added, removed) =
+                    lines.fold((0u32, 0u32), |(a, r), line| match line.as_bytes().first() {
+                        Some(b'+') => (a.saturating_add(1), r),
+                        Some(b'-') => (a, r.saturating_add(1)),
+                        _ => (a, r),
+                    });
+                (edit.added, edit.removed) = (added, removed);
+            }
+            match slot.files.iter_mut().find(|f| f.path == edit.path) {
+                Some(file) => {
+                    file.added = file.added.saturating_add(edit.added);
+                    file.removed = file.removed.saturating_add(edit.removed);
+                }
+                None => slot.files.push(edit),
+            }
+        }
+        out.push(CanonicalEvent::TaskStep {
+            task,
+            step: ItemId::tool(self.run.seq, tool_id),
+            kind: None,
+            state: match outcome {
+                ToolOutcome::Success => StepState::Done,
+                _ => StepState::Failed,
+            },
+        });
+    }
+
     /// Starts a turn for main-scope output that arrives with none open:
     /// Claude woke up for a finished background task, or continued after a
     /// resume.
     fn ensure_turn(&mut self, out: &mut Vec<CanonicalEvent>) {
         if self.turn.is_none() {
-            let cause = match self.woken_by.take() {
+            let cause = match self.woken_by.take().or_else(|| self.relays.pop_front()) {
                 Some(task) => TurnCause::Task { task },
                 None => TurnCause::Resume {},
             };
@@ -1597,6 +1864,11 @@ fn text(value: &Value) -> Option<String> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
+}
+
+/// A count Claude reports, if it is one.
+fn count(value: &Value) -> Option<u32> {
+    value.as_u64().and_then(|n| u32::try_from(n).ok())
 }
 
 /// Shows `text` as a note, a warning if `warn`, with `detail` on demand.

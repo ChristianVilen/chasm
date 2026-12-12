@@ -1,8 +1,8 @@
 use serde_json::json;
 
 use chasm_model::{
-    AgentCommand, CommandKind, CommandSource, Hunk, SpoolFile, SpoolPos, Todo, TodoOp, TodoStatus,
-    ToolKind,
+    AgentCommand, CommandKind, CommandSource, Hunk, SpoolFile, SpoolPos, StepKind, Todo, TodoOp,
+    TodoStatus, ToolKind,
 };
 
 use super::*;
@@ -1851,5 +1851,179 @@ fn a_compact_command_shows_its_compaction_alone_and_a_failure_says_why() {
             "compacted".into(),
             "end".into(),
         ]
+    );
+}
+
+/// The frames of background subagent `task`'s launch by call `call`,
+/// acknowledged with `ack` as its `tool_use_result`.
+fn background_launch(call: &str, task: &str, ack: Value) -> Vec<Value> {
+    let mut result = tool_result(call, json!("Async agent launched successfully."), None);
+    result["tool_use_result"] = ack;
+    vec![
+        tool_use(&format!("m-{call}"), call, "Agent", None),
+        json!({"type": "system", "subtype": "task_started", "task_id": task,
+            "tool_use_id": call, "task_type": "local_agent", "description": "look",
+            "is_backgrounded": true}),
+        result,
+    ]
+}
+
+fn notified(task: &str, call: &str, status: &str) -> Value {
+    json!({"type": "system", "subtype": "task_notification", "task_id": task,
+        "tool_use_id": call, "status": status, "summary": "said"})
+}
+
+#[test]
+fn a_background_launch_is_acknowledged_as_launch_details_not_a_result() {
+    let ack = json!({"status": "async_launched", "agentId": "a1",
+        "resolvedModel": "claude-haiku-5-5", "outputFile": "/tmp/a1.output"});
+    for ack in [ack, Value::Null] {
+        let mut frames = vec![init("claude-haiku-5-5"), prompt("u1", "go")];
+        frames.extend(background_launch("toolu_a", "a1", ack.clone()));
+        let events = decode(&frames);
+        assert!(
+            !(events.iter()).any(|e| matches!(e, CanonicalEvent::ItemResult { .. })),
+            "{ack}"
+        );
+        let agent = (events.iter())
+            .find_map(|e| match e {
+                CanonicalEvent::SubagentInfo { agent, .. } => Some(agent),
+                _ => None,
+            })
+            .unwrap();
+        assert!(agent.background);
+        assert_eq!(
+            agent.launch_ack.as_deref(),
+            Some("Async agent launched successfully.")
+        );
+        if !ack.is_null() {
+            assert_eq!(agent.model.as_deref(), Some("claude-haiku-5-5"));
+            assert_eq!(agent.agent_id.as_deref(), Some("a1"));
+            assert_eq!(agent.output_file.as_deref(), Some("/tmp/a1.output"));
+        }
+    }
+}
+
+#[test]
+fn each_background_subagent_that_ends_gets_the_next_turn_claude_starts() {
+    let mut frames = vec![init("claude-haiku-5-5"), prompt("u1", "go")];
+    frames.extend(background_launch(
+        "toolu_a",
+        "a1",
+        json!({"status": "async_launched"}),
+    ));
+    frames.extend(background_launch(
+        "toolu_b",
+        "b1",
+        json!({"status": "async_launched"}),
+    ));
+    // Both end before the launching turn does.
+    frames.extend([
+        notified("a1", "toolu_a", "failed"),
+        notified("b1", "toolu_b", "stopped"),
+        result(0.1, 1),
+    ]);
+    for n in 2..4 {
+        frames.extend([
+            init("claude-haiku-5-5"),
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+                "id": format!("relay-{n}"), "content": [{"type": "text", "text": "ok"}]}}),
+            result(0.2, 1),
+        ]);
+    }
+    let causes: Vec<_> = (decode(&frames).into_iter())
+        .filter_map(|e| match e {
+            CanonicalEvent::TurnStarted { cause, .. } => Some(cause),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        causes[1..],
+        [
+            TurnCause::Task {
+                task: TaskId("a1".into())
+            },
+            TurnCause::Task {
+                task: TaskId("b1".into())
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_subagent_s_steps_end_with_their_results_and_its_edits_count() {
+    let mut frames = vec![init("claude-haiku-5-5"), prompt("u1", "go")];
+    frames.extend(background_launch(
+        "toolu_a",
+        "a1",
+        json!({"status": "async_launched"}),
+    ));
+    let call = |tool: &str, name: &str, input: Value| {
+        json!({"type": "assistant", "parent_tool_use_id": "toolu_a", "agent_id": "a1",
+            "uuid": format!("u-{tool}"), "message": {"id": format!("m-{tool}"), "content": [
+                {"type": "tool_use", "id": tool, "name": name, "input": input}]}})
+    };
+    let todos = json!({"todos": [{"content": "x", "status": "pending", "activeForm": "x"}]});
+    let edit = |old: &str, new: &str| {
+        json!({"file_path": "a.txt", "old_string": old,
+        "new_string": new})
+    };
+    let mut failed = tool_result("t-fail", json!("no"), Some("toolu_a"));
+    failed["message"]["content"][0]["is_error"] = json!(true);
+    frames.extend([
+        call("t-todo", "TodoWrite", todos),
+        tool_result("t-todo", json!("ok"), Some("toolu_a")),
+        call("t-edit", "Edit", edit("a\nb", "a\nc")),
+        tool_result("t-edit", json!("ok"), Some("toolu_a")),
+        call("t-fail", "Edit", edit("x", "y")),
+        failed,
+        call("t-more", "Edit", edit("c", "d\ne")),
+        tool_result("t-more", json!("ok"), Some("toolu_a")),
+        json!({"type": "system", "subtype": "task_notification", "task_id": "a1",
+            "tool_use_id": "toolu_a", "status": "completed", "summary": "done",
+            "usage": {"total_tokens": 5, "tool_uses": 4, "duration_ms": 9}}),
+    ]);
+    let events = decode(&frames);
+    let steps: Vec<_> = (events.iter())
+        .filter_map(|e| match e {
+            CanonicalEvent::TaskStep {
+                step, kind, state, ..
+            } => Some((step.to_string(), *kind, *state)),
+            _ => None,
+        })
+        .collect();
+    let step = |tool: &str| format!("tool:1:{tool}");
+    assert_eq!(
+        steps,
+        [
+            (step("t-todo"), Some(StepKind::Other), StepState::Running),
+            (step("t-todo"), None, StepState::Done),
+            (step("t-edit"), Some(StepKind::Edit), StepState::Running),
+            (step("t-edit"), None, StepState::Done),
+            (step("t-fail"), Some(StepKind::Edit), StepState::Running),
+            (step("t-fail"), None, StepState::Failed),
+            (step("t-more"), Some(StepKind::Edit), StepState::Running),
+            (step("t-more"), None, StepState::Done),
+        ]
+    );
+    let (text, stats) = (events.iter())
+        .find_map(|e| match e {
+            CanonicalEvent::SubagentReported { text, stats, .. } => Some((text, stats)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(text.as_deref(), Some("done"));
+    assert_eq!(
+        (stats.tokens, stats.steps, stats.duration_ms),
+        (Some(5), Some(4), Some(9))
+    );
+    // The failed edit changed nothing; the two applied to one file add up.
+    assert_eq!(
+        stats.files,
+        [FileStat {
+            path: "a.txt".into(),
+            added: 3,
+            removed: 2
+        }]
     );
 }
