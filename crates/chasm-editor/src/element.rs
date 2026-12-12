@@ -24,8 +24,7 @@ struct LayoutKey {
     style: EditorStyle,
     marked: Option<Range<usize>>,
     read_only: bool,
-    /// Which chips show, by [`Editor::set_chips`] call; 0 for none.
-    chips: u64,
+    shaping_epoch: u64,
 }
 
 impl LayoutKey {
@@ -36,7 +35,7 @@ impl LayoutKey {
             style: editor.style.clone(),
             marked: editor.buffer.marked(),
             read_only: editor.read_only,
-            chips: editor.current_chips().map_or(0, |c| c.epoch),
+            shaping_epoch: editor.shaping_epoch,
         }
     }
 }
@@ -785,7 +784,7 @@ mod tests {
             style: EditorStyle::default(),
             marked: None,
             read_only: false,
-            chips: 0,
+            shaping_epoch: 0,
         }
     }
 
@@ -797,7 +796,7 @@ mod tests {
             |key| key.wrap_width += px(1.),
             |key| key.marked = Some(0..1),
             |key| key.read_only = true,
-            |key| key.chips += 1,
+            |key| key.shaping_epoch += 1,
             |key| key.style.font_size += px(1.),
             |key| key.style.line_height += px(1.),
             |key| key.style.padding_top += px(1.),
@@ -809,6 +808,40 @@ mod tests {
             change(&mut changed);
             assert!(original != changed);
         }
+    }
+
+    #[gpui::test]
+    fn late_command_emphasis_invalidates_layout(cx: &mut gpui::TestAppContext) {
+        let editor = cx.new(|cx| Editor::new("/help", cx));
+        editor.update(cx, |editor, cx| {
+            let key = |editor: &Editor| LayoutKey::new(editor, px(400.));
+            let plain = key(editor);
+            editor.set_emphasis(vec![(0..5, gpui::red())], cx);
+            let emphasized = key(editor);
+            assert!(plain != emphasized);
+
+            editor.set_emphasis(vec![(0..5, gpui::blue())], cx);
+            let recolored = key(editor);
+            assert!(emphasized != recolored);
+            editor.set_emphasis(vec![(0..5, gpui::blue())], cx);
+            editor.select_range(1..3, cx);
+            editor.scroll_y = px(10.);
+            editor.set_decorations(vec![(1..3, gpui::red())], cx);
+            assert!(recolored == key(editor));
+
+            editor.set_emphasis(vec![], cx);
+            let cleared = key(editor);
+            assert!(recolored != cleared);
+            editor.set_emphasis(vec![], cx);
+            assert!(cleared == key(editor));
+            assert_eq!(plain.revision, cleared.revision);
+
+            editor.set_emphasis(vec![(0..5, gpui::red())], cx);
+            editor.set_text("plain", cx);
+            let edited = key(editor);
+            editor.set_emphasis(vec![], cx);
+            assert!(edited == key(editor));
+        });
     }
 
     #[test]

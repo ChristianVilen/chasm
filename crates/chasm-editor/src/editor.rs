@@ -358,8 +358,8 @@ pub struct Editor {
     /// [`Editor::set_emphasis`].
     pub(crate) emphasis: Option<Decorations>,
     chips: Option<Chips>,
-    /// Counts [`Editor::set_chips`] calls, which tells chip sets apart.
-    chips_epoch: u64,
+    /// Changes to chips or emphasis can reshape lines without editing text.
+    pub(crate) shaping_epoch: u64,
     /// Builds a chip's tooltip from its text.
     chip_tip: Option<ChipTip>,
     /// Where the caret was when changes were last reported.
@@ -377,7 +377,6 @@ pub(crate) struct Chips {
     pub(crate) list: Vec<Chip>,
     /// The buffer revision the chips are for; they show only on it.
     revision: u64,
-    pub(crate) epoch: u64,
 }
 
 /// Pills behind ranges of the text; see [`Editor::set_decorations`].
@@ -432,7 +431,7 @@ impl Editor {
             decorations: None,
             emphasis: None,
             chips: None,
-            chips_epoch: 0,
+            shaping_epoch: 0,
             chip_tip: None,
             reported_head: 0,
             reveal: None,
@@ -613,10 +612,10 @@ impl Editor {
     /// only while the text is unchanged: set them again after an edit.
     pub fn set_emphasis(&mut self, ranges: Vec<(Range<usize>, Hsla)>, cx: &mut Context<Self>) {
         let revision = self.buffer.revision();
-        let same = self.emphasis.as_ref().map(|d| (&d.ranges, d.revision));
-        if same == Some((&ranges, revision)) || (ranges.is_empty() && self.emphasis.is_none()) {
+        if self.emphasis() == ranges {
             return;
         }
+        self.shaping_epoch += 1;
         self.emphasis = (!ranges.is_empty()).then_some(Decorations { ranges, revision });
         cx.notify();
     }
@@ -639,18 +638,13 @@ impl Editor {
     pub fn set_chips(&mut self, chips: Vec<Chip>, cx: &mut Context<Self>) {
         let revision = self.buffer.revision();
         let chips = chips::valid(self.buffer.text(), chips);
-        let same = self
-            .chips
-            .as_ref()
-            .is_some_and(|c| c.revision == revision && c.list == chips);
-        if same || (chips.is_empty() && self.chips.is_none()) {
+        if self.chips() == chips {
             return;
         }
-        self.chips_epoch += 1;
+        self.shaping_epoch += 1;
         self.chips = (!chips.is_empty()).then_some(Chips {
             list: chips,
             revision,
-            epoch: self.chips_epoch,
         });
         // A caret placed before the chips came may be inside one.
         let selection = self.buffer.selection();
