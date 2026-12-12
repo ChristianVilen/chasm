@@ -197,6 +197,8 @@ pub struct ChatView {
     rows: Vec<Row>,
     /// The prompts on their way that `rows` shows as user messages.
     sent: Vec<Pending>,
+    /// Only steers awaiting pickup. A timer hides the clock until it fires.
+    steer_clocks: HashMap<ItemId, Option<gpui::Task<()>>>,
     /// What `rows`' status row shows.
     status: Option<model::Status>,
     /// What `rows` holds prompts back for, besides `Live`.
@@ -503,6 +505,7 @@ impl ChatView {
             model: ChatModel::default(),
             rows: Vec::new(),
             sent: Vec::new(),
+            steer_clocks: HashMap::new(),
             status: None,
             gate_shown: Gate::default(),
             list,
@@ -719,6 +722,11 @@ impl ChatView {
                 )
             };
             let new_turn = self.live_shown.as_ref().map(tail) != live.as_ref().map(tail);
+            if self.live_shown.as_ref().map(|l| &l.state.pending_steers)
+                != live.as_ref().map(|l| &l.state.pending_steers)
+            {
+                self.sync_steer_clocks(live.as_ref().map_or(&[], |l| &l.state.pending_steers), cx);
+            }
             self.live_shown = live;
             if new_commands {
                 self.choices_changed(completion::Kind::Command, cx);
@@ -731,6 +739,37 @@ impl ChatView {
             cx.notify();
         }
         self.tell_model(cx);
+    }
+
+    fn sync_steer_clocks(&mut self, pending: &[chasm_model::PendingSteer], cx: &mut Context<Self>) {
+        let mut previous = std::mem::take(&mut self.steer_clocks);
+        for steer in pending {
+            let id = ItemId::for_action(steer.action);
+            let timer = previous.remove(&id).unwrap_or_else(|| {
+                let elapsed = crate::sidebar::now_ms()
+                    .saturating_sub(steer.since_ms)
+                    .max(0);
+                let delay = 250 - elapsed;
+                if delay <= 0 {
+                    return None;
+                }
+                let wait = cx
+                    .background_executor()
+                    .timer(std::time::Duration::from_millis(delay as u64));
+                let id = id.clone();
+                Some(cx.spawn(async move |this, cx| {
+                    wait.await;
+                    this.update(cx, |chat, cx| {
+                        if let Some(timer) = chat.steer_clocks.get_mut(&id) {
+                            *timer = None;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }))
+            });
+            self.steer_clocks.insert(id, timer);
+        }
     }
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
@@ -3605,6 +3644,59 @@ pub(crate) mod tests {
             status.contains(&copy.center()),
             "{copy:?} not in {status:?}"
         );
+    }
+
+    #[gpui::test]
+    fn steer_clock_skips_fast_pickup_and_clears_without_moving_the_bubble(cx: &mut TestAppContext) {
+        use std::time::Duration;
+        let mut l = running_live();
+        let (chats, cx) = mount_split(cx);
+        serve_live(
+            cx,
+            vec![(1, l.clone()), (2, live(1, "")), (3, live(1, ""))],
+            0,
+        );
+        let action = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mut row = reply(1, "", ItemStatus::Complete);
+        row.item.id = ItemId::for_action(action);
+        row.item.body = ItemBody::UserMessage {
+            text: "Make it teal.".into(),
+            attachments: vec![],
+            action: Some(action),
+            source: None,
+        };
+        serve_timeline(cx, 1, vec![row]);
+        let layout = |cx: &mut VisualTestContext, ms| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            chats[0].update(cx, |_, cx| cx.notify());
+            cx.update(|window, _| window.refresh());
+            find::tests::frames(cx);
+            (
+                cx.debug_bounds("prompt-bubble").unwrap(),
+                cx.debug_bounds("steer-clock").is_some(),
+            )
+        };
+        // Keep the full delay on the test executor's clock.
+        l.state.pending_steers.push(chasm_model::PendingSteer {
+            action,
+            turn: chasm_model::TurnId {
+                run: chasm_model::RunSeq(1),
+                n: 2,
+            },
+            since_ms: i64::MAX,
+        });
+        serve_live(cx, vec![(1, l.clone())], 1);
+        let (bubble, clock) = layout(cx, 0);
+        assert!(!clock);
+        assert_eq!(layout(cx, 171), (bubble, false));
+        serve_live(cx, vec![(1, running_live())], 2);
+        assert_eq!(layout(cx, 250), (bubble, false));
+
+        serve_live(cx, vec![(1, l)], 3);
+        assert_eq!(layout(cx, 249), (bubble, false));
+        assert_eq!(layout(cx, 1), (bubble, true));
+        serve_live(cx, vec![(1, running_live())], 4);
+        assert_eq!(layout(cx, 0), (bubble, false));
     }
 
     /// Enter on an idle session shows the prompt in the transcript at once,

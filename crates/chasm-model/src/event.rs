@@ -30,6 +30,15 @@ pub enum CanonicalEvent {
         turn: TurnId,
         native: String,
     },
+    /// The harness reports separately when it takes up this steer.
+    SteerPending {
+        turn: TurnId,
+        action: ActionId,
+    },
+    /// The harness recorded the user message, beyond accepting the write.
+    UserMessageRecorded {
+        action: ActionId,
+    },
     ItemStarted {
         id: ItemId,
         kind: ItemKind,
@@ -247,8 +256,8 @@ pub enum TurnCause {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
-    /// A prompt sent into the running turn. Provisional until a real steer is
-    /// captured: it may turn out to join the running turn instead.
+    /// A prompt sent into the running turn. Only harnesses with a separate
+    /// pickup signal also report [`CanonicalEvent::SteerPending`].
     Steer {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,

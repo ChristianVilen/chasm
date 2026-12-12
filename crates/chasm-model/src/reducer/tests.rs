@@ -384,6 +384,66 @@ fn a_turn_error_stays_with_the_live_state_until_the_next_turn() {
 }
 
 #[test]
+fn pending_steers_clear_independently_on_pickup_refusal_and_turn_end() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let steer = |f: &mut Fold, n, action| {
+        f.ev(turn_started(
+            1,
+            n,
+            TurnCause::Steer {
+                action: Some(action),
+            },
+        ));
+        f.ev(CanonicalEvent::SteerPending {
+            turn: turn(1, n),
+            action,
+        });
+    };
+    let a = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+    let b = "01ARZ3NDEKTSV4RRFFQ69G5FAW".parse().unwrap();
+    let c = "01ARZ3NDEKTSV4RRFFQ69G5FAX".parse().unwrap();
+    steer(&mut f, 2, a);
+    steer(&mut f, 3, b);
+    steer(&mut f, 4, c);
+    // Resume from a checkpoint between writing the steers and their echoes.
+    let checkpoint = serde_json::to_string(&f.state).unwrap();
+    f.state = serde_json::from_str(&checkpoint).unwrap();
+    let pending = |f: &Fold| {
+        f.live()
+            .pending_steers
+            .iter()
+            .map(|p| p.action)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pending(&f), [a, b, c]);
+    f.ev(turn_ended(
+        1,
+        3,
+        TurnOutcome::Error {
+            message: "no".into(),
+        },
+    ));
+    assert_eq!(pending(&f), [a, c]);
+    for _ in 0..2 {
+        assert!(
+            f.ev(CanonicalEvent::UserMessageRecorded { action: a })
+                .is_empty()
+        );
+        assert_eq!(pending(&f), [c]);
+    }
+    for n in [1, 2, 4] {
+        f.ev(turn_ended(1, n, TurnOutcome::Interrupted {}));
+    }
+    assert!(pending(&f).is_empty());
+    f.ev(turn_started(1, 5, prompt()));
+    steer(&mut f, 6, a);
+    f.ev(run_ended());
+    assert!(pending(&f).is_empty());
+}
+
+#[test]
 fn steer_supersedes_the_running_turn() {
     let mut f = Fold::new();
     f.ev(run_started(1));

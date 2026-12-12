@@ -379,6 +379,9 @@ impl CodexMapper {
             },
         };
         let turn = self.start_turn(cause, out);
+        if steer && let Some(action) = action {
+            out.push(CanonicalEvent::SteerPending { turn, action });
+        }
         let text = msg["params"]["input"]
             .as_array()
             .into_iter()
@@ -654,6 +657,18 @@ impl CodexMapper {
                     out.push(CanonicalEvent::Todos {
                         op: TodoOp::Replace { todos },
                     });
+                }
+            }
+            // The steer RPC only acknowledges receipt. Codex echoes
+            // clientUserMessageId as clientId when it takes the input.
+            "item/started" | "item/completed" if params["item"]["type"] == "userMessage" => {
+                if native.is_some()
+                    && native == self.native_turn.as_deref()
+                    && let Some(action) = params["item"]["clientId"]
+                        .as_str()
+                        .and_then(|id| id.parse().ok())
+                {
+                    out.push(CanonicalEvent::UserMessageRecorded { action });
                 }
             }
             "item/started" => self.item_started(&params["item"], at, out),
@@ -2600,6 +2615,62 @@ mod tests {
             json!({"method": "turn/completed", "params": {"threadId": "T", "turn": {"id": "t", "status": "completed"}}}),
         ));
         assert_eq!(ends(&feed(&steps)), [TurnOutcome::Completed {}]);
+    }
+
+    #[test]
+    fn steer_pickup_is_the_matching_user_item_not_the_rpc_response() {
+        let [open, opened] = opened();
+        let action = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let echo = |thread: &str, turn: &str| {
+            (
+                false,
+                json!({
+                    "method": "item/started", "params": {"threadId": thread, "turnId": turn,
+                        "item": {"id": "u", "type": "userMessage", "clientId": action}}
+                }),
+            )
+        };
+        let mut steps = vec![
+            open,
+            opened,
+            turn_start("a"),
+            (false, json!({"id":"a","result":{"turn":{"id":"t"}}})),
+            (
+                true,
+                wire::steer(
+                    "s",
+                    "T",
+                    "t",
+                    action,
+                    vec![json!({"type":"text","text":"more"})],
+                ),
+            ),
+            (false, json!({"id":"s","result":{"turnId":"t"}})),
+            echo("child", "t"),
+            echo("T", "other"),
+        ];
+        let before = feed(&steps);
+        assert!(
+            before.iter().any(
+                |e| matches!(e, CanonicalEvent::SteerPending { action: a, .. } if *a == action)
+            )
+        );
+        assert!(
+            before
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::ItemCompleted { item }
+            if item.id == ItemId::for_action(action) && item.status == ItemStatus::Complete))
+        );
+        assert!(
+            !before
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::UserMessageRecorded { .. }))
+        );
+        steps.push(echo("T", "t"));
+        assert_eq!(
+            &feed(&steps)[before.len()..],
+            &[CanonicalEvent::UserMessageRecorded { action }]
+        );
     }
 
     #[test]

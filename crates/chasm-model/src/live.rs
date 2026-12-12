@@ -6,6 +6,14 @@ use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
 use crate::item::TodoStatus;
 
+/// A steer awaiting its harness's user message echo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSteer {
+    pub turn: TurnId,
+    pub action: crate::ActionId,
+    pub since_ms: i64,
+}
+
 /// What the reducer knows about a session apart from its items: what gates
 /// scheduling and what the session pane shows beside the transcript.
 ///
@@ -21,6 +29,8 @@ pub struct LiveState {
     pub run: RunState,
     #[serde(default)]
     pub turn: TurnState,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_steers: Vec<PendingSteer>,
     /// The latest turn to start, running or not: what marking the session
     /// seen covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]

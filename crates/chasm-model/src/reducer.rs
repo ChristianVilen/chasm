@@ -291,6 +291,7 @@ impl State {
                         self.replaced.push((replaced, self.live.native_turn.take()));
                     } else {
                         self.replaced.clear();
+                        self.live.pending_steers.clear();
                     }
                     self.live.turn = TurnState::Running {
                         turn,
@@ -304,6 +305,18 @@ impl State {
                     self.live.last_turn_end = None;
                     self.live.native_turn = None;
                 }
+            }
+            CanonicalEvent::SteerPending { turn, action } => {
+                if self.current_turn() == Some(turn) {
+                    self.live.pending_steers.push(crate::PendingSteer {
+                        turn,
+                        action,
+                        since_ms: ev.at_ms,
+                    });
+                }
+            }
+            CanonicalEvent::UserMessageRecorded { action } => {
+                self.live.pending_steers.retain(|p| p.action != action);
             }
             CanonicalEvent::TurnNamed { turn, native } => {
                 if matches!(self.live.turn, TurnState::Running { turn: t, .. } if t == turn) {
@@ -749,6 +762,7 @@ impl State {
         self.live.turn = TurnState::Idle {};
         self.live.native_turn = None;
         self.replaced.clear();
+        self.live.pending_steers.clear();
         self.live.tasks.clear();
         // A new process starts in the agent's own mode and effort.
         self.live.mode = None;
@@ -781,6 +795,7 @@ impl State {
         if turn > current || turn.run != current.run {
             return;
         }
+        self.live.pending_steers.retain(|p| p.turn != turn);
         // A turn ending while an older one it superseded still runs is a
         // refused steer: the older turn goes on, and what the steer left open
         // belongs to it.
@@ -1217,6 +1232,7 @@ impl State {
         self.live.turn = TurnState::Idle {};
         self.live.native_turn = None;
         self.replaced.clear();
+        self.live.pending_steers.clear();
     }
 
     fn interrupt_streaming(

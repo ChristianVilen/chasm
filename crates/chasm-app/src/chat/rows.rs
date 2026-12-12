@@ -181,6 +181,11 @@ impl ChatView {
                         window,
                         cx,
                     );
+                    if p.mode == chasm_protocol::SendMode::Steer
+                        && self.harness() == chasm_model::Harness::Codex
+                    {
+                        return frame(&row, user);
+                    }
                     return frame(&row, div().opacity(0.7).child(user).into_any_element());
                 }
                 let Some(view) = view else {
@@ -1433,7 +1438,22 @@ impl ChatView {
                 false => line.mt(style::r(6.)),
             }
         };
+        let waiting = matches!(key, RowKey::Item(ScopeId::Main {}, id) if self.steer_clocks.get(id).is_some_and(Option::is_none));
+        let clock = || {
+            div()
+                .id("steer-clock")
+                .debug_selector(|| "steer-clock".to_owned())
+                .absolute()
+                .left(style::r(-23.))
+                .bottom(style::r(11.))
+                .size(style::icon::I14)
+                .child(icon(Icon::Clock, style::icon::I14).text_color(style::muted()))
+                .tooltip_beside(|_, cx| crate::tooltip::text("Waiting for Codex", cx))
+        };
         let bubble = prompt_bubble(kind)
+            .debug_selector(|| "prompt-bubble".to_owned())
+            .relative()
+            .children(waiting.then(clock))
             .children(head.map(|head| aside(head, true)))
             .children(body)
             .children(foot.map(|foot| aside(foot, false)))
@@ -1539,7 +1559,17 @@ impl ChatView {
             .items_end()
             .gap(style::space::S6)
             .children(sender)
-            .children(thumbnails)
+            .children(thumbnails.map(|chips| {
+                if waiting && full.is_empty() {
+                    div()
+                        .relative()
+                        .child(chips)
+                        .child(clock())
+                        .into_any_element()
+                } else {
+                    chips
+                }
+            }))
             .children(pasted)
             .children(bubble)
             .children(skill)
@@ -1683,7 +1713,11 @@ impl ChatView {
             .when(!copied, |d| Hover::revealed(d, group))
             .child(copy)
             .children(edit)
-            .child(action_time(item.at_ms))
+            // The clock occupies the timestamp's space without moving the actions.
+            .child(action_time(item.at_ms).when(
+                self.steer_clocks.get(&item.id).is_some_and(Option::is_none),
+                |d| d.invisible(),
+            ))
             .into_any_element()
     }
 

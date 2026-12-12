@@ -420,7 +420,9 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         // Context snapshots may describe earlier turns. Quota, settings
         // and capabilities can describe the account or provider.
         // The projector accounts for run ends separately.
-        RateLimit { .. }
+        SteerPending { .. }
+        | UserMessageRecorded { .. }
+        | RateLimit { .. }
         | Context { .. }
         | ContextSplit { .. }
         | Commands { .. }
