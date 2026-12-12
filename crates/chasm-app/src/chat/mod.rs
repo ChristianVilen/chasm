@@ -225,9 +225,8 @@ pub struct ChatView {
     /// For thoughts, and for their block still streaming.
     markup_thought: Rc<MarkupStyle>,
     markup_thought_plain: Rc<MarkupStyle>,
-    /// The worktree and the listing of its files (by address) the markup
-    /// styles link cited files by.
-    links_for: Option<(String, String, usize)>,
+    /// The workspace and optional source listing used by the markup styles.
+    links_for: Option<file_links::LinkContext>,
     /// The text zoom the markup styles and row heights are for.
     zoom: f32,
     /// Content's mono family the markup styles are for.
@@ -287,7 +286,7 @@ pub struct FocusRequested;
 impl EventEmitter<FocusRequested> for ChatView {}
 
 pub use file_links::OpenFile;
-pub(crate) use file_links::local_document_link;
+pub(crate) use file_links::local_document_links;
 pub use file_mention::OpenMentioned;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use side_chat::SideChatRequested;

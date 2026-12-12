@@ -127,11 +127,14 @@ pub struct MarkupStyle {
     pub file_links: Option<FileLinks>,
     /// Resolves explicit link destinations left over after web, mail and
     /// source-file links.
-    pub explicit_link: Option<fn(&str) -> Option<Link>>,
+    pub explicit_link: Option<ExplicitLink>,
 }
 
 /// The link to the file `text` cites, if it cites one that exists.
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
+
+/// A fallback for explicit destinations in the context of the rendered document.
+pub type ExplicitLink = Rc<dyn Fn(&str) -> Option<Link>>;
 
 /// The strip above a code block that names its language, with a rule
 /// under it in `code_border`'s color.
@@ -1066,13 +1069,14 @@ impl<'a> Renderer<'a> {
     fn segments(&self, spans: &[Span]) -> Vec<Segment> {
         let style = self.style;
         let files = style.file_links.as_ref();
+        let explicit = style.explicit_link.as_ref();
         let mut segments = Vec::new();
         for span in spans {
             let link = match span.link.as_deref() {
                 Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
                 Some(url) => files
                     .and_then(|files| files(url, false))
-                    .or_else(|| style.explicit_link.and_then(|resolve| resolve(url))),
+                    .or_else(|| explicit.and_then(|resolve| resolve(url))),
                 None if span.style.code => files.and_then(|files| files(&span.text, false)),
                 None => None,
             };
@@ -1646,9 +1650,15 @@ mod tests {
                     }))
                 })
         }));
+        style.explicit_link = Some(std::rc::Rc::new(|target| match target {
+            "docs/plan.md" => Some(Link::Url("file:///docs/plan.md".into())),
+            "src/missing.rs" => None,
+            _ => panic!("unexpected fallback for {target}"),
+        }));
         style.link_underline = true;
         let text = "See src/a.rs:4, src/b.rs and `justfile` or [it](src/a.rs#L2), \
-                    [missing](src/missing.rs), [web](https://x.y) 🎉.";
+                    [missing](src/missing.rs), [web](https://x.y) 🎉. \
+                    docs/plan.md and `docs/plan.md` or [Plan](docs/plan.md)";
         let doc = markup::github::parse(text);
         let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
             panic!("a paragraph");
@@ -1656,6 +1666,9 @@ mod tests {
         let segments = super::Renderer::new(&style, None).segments(spans);
         let missing = segments.iter().find(|s| s.text == "missing").unwrap();
         assert!(missing.color.is_none() && !missing.underline);
+        let plan = segments.iter().find(|s| s.text == "Plan").unwrap();
+        assert_eq!(plan.color, Some(style.link_color));
+        assert!(plan.underline);
         let linked: Vec<(&str, Option<&str>)> = segments
             .iter()
             .filter_map(|s| {
@@ -1673,6 +1686,7 @@ mod tests {
                 ("justfile", Some("justfile")),
                 ("it", Some("src/a.rs")),
                 ("web", None),
+                ("Plan", None),
             ]
         );
         let joined: String = segments.iter().map(|s| s.text.as_ref()).collect();

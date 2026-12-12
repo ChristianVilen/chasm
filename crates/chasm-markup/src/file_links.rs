@@ -240,6 +240,22 @@ fn looks_like_file(path: &str) -> bool {
     })
 }
 
+/// A relative link destination suitable for joining directly to a workspace
+/// directory. Decode before checking for schemes, roots and parent components.
+pub fn relative_link_path(target: &str) -> Option<String> {
+    let path = percent_decode(target)?;
+    if path.is_empty()
+        || path.starts_with(['/', '~'])
+        || path.ends_with('/')
+        || path.contains([':', '\\', '?', '#'])
+        || path.contains(char::is_control)
+        || path.split('/').any(|part| part == "..")
+    {
+        return None;
+    }
+    Some(path)
+}
+
 /// `text` with its `%XX` escapes decoded, if they are valid UTF-8.
 fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();

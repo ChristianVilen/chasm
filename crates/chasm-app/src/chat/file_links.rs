@@ -4,13 +4,13 @@
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
 //! read off the main thread and kept, so checking a citation is a lookup.
-//! Explicit absolute links to HTML and Markdown can open local documents directly.
+//! Explicit HTML and Markdown links can also open unindexed documents.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chasm_markup_view::FileLinks;
+use chasm_markup_view::{ExplicitLink, FileLinks, MarkupStyle};
 use chasm_protocol::WorktreeRef;
 use chasm_ui::inline_text::{Link, LinkAction};
 use gpui::{Context, SharedString};
@@ -32,22 +32,51 @@ pub struct OpenFile {
 
 impl gpui::EventEmitter<OpenFile> for ChatView {}
 
-pub(crate) fn local_document_link(target: &str) -> Option<Link> {
-    let path = Path::new(target);
-    let ext = path.extension()?;
-    let document = ["html", "htm", "md", "markdown"]
-        .iter()
-        .any(|suffix| ext.eq_ignore_ascii_case(suffix));
-    if !path.is_absolute() || target.starts_with("//") || !document {
+#[derive(PartialEq)]
+pub(super) struct LinkContext {
+    workspace: (PathBuf, String),
+    /// Address of the file listing held by the citation resolver.
+    listing: Option<usize>,
+}
+
+pub(crate) fn local_document_links(workspace: Option<(PathBuf, String)>) -> ExplicitLink {
+    Rc::new(move |target| local_document_link(target, workspace.as_ref()))
+}
+
+fn local_document_link(target: &str, workspace: Option<&(PathBuf, String)>) -> Option<Link> {
+    if target.starts_with("//") {
         return None;
     }
-    let url = url::Url::from_file_path(path).ok()?;
-    let path = path.to_owned();
+    let (path, fallback) = if Path::new(target).is_absolute() {
+        (PathBuf::from(target), None)
+    } else {
+        let (root, inside) = workspace?;
+        if !root.is_absolute() {
+            return None;
+        }
+        let path = file_links::relative_link_path(target)?;
+        // As for citations, try the session directory before the worktree root.
+        (
+            root.join(inside).join(&path),
+            (!inside.is_empty()).then(|| root.join(path)),
+        )
+    };
+    let ext = path.extension()?;
+    if !["html", "htm", "md", "markdown"]
+        .iter()
+        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+    {
+        return None;
+    }
     let target: SharedString = target.to_owned().into();
     Some(Link::Action(Rc::new(LinkAction {
         target: target.clone(),
         open: Box::new(move |_, cx| {
-            if path.is_file() {
+            if let Some(path) = std::iter::once(&path)
+                .chain(&fallback)
+                .find(|p| p.is_file())
+                && let Ok(url) = url::Url::from_file_path(path)
+            {
                 crate::dev_control::open_url(url.as_str(), cx);
             }
         }),
@@ -60,42 +89,37 @@ impl ChatView {
     /// files are listed now, if that changed since they last did, or
     /// `restyle` asks for new styles anyway.
     pub(super) fn style_links(&mut self, restyle: bool, cx: &mut Context<Self>) -> bool {
-        let found = self.cited_files(cx);
-        let key = (found.as_ref()).map(|(w, inside, paths)| {
-            (w.path.clone(), inside.clone(), Arc::as_ptr(paths) as usize)
+        let worktree = self.facts.as_ref().and_then(|f| f.worktree.as_ref());
+        let paths = worktree.and_then(|(w, _)| {
+            FileIndex::global(cx).update(cx, |index, cx| index.paths(Path::new(&w.path), cx))
+        });
+        let key = self.files_root().map(|workspace| LinkContext {
+            workspace,
+            listing: paths.as_ref().map(|p| Arc::as_ptr(p) as usize),
         });
         if !restyle && key == self.links_for {
             return false;
         }
         self.links_for = key;
-        let links =
-            found.map(|(worktree, inside, paths)| self.file_links(worktree, inside, paths, cx));
-        let styled = |streaming_tail: bool| {
-            let mut markup = style::chat_markup(!streaming_tail, self.zoom);
+        let workspace = self.links_for.as_ref().map(|key| key.workspace.clone());
+        let links = match (worktree, &workspace, paths) {
+            (Some((w, _)), Some((_, inside)), Some(paths)) => {
+                Some(self.file_links(w.clone(), inside.clone(), paths, cx))
+            }
+            _ => None,
+        };
+        let documents = local_document_links(workspace);
+        let styled = |mut markup: MarkupStyle| {
             markup.file_links = links.clone();
+            markup.explicit_link = Some(documents.clone());
             Rc::new(markup)
         };
-        let thought = |streaming_tail: bool| {
-            let mut markup = style::thought_markup(!streaming_tail, self.zoom);
-            markup.file_links = links.clone();
-            Rc::new(markup)
-        };
-        self.markup = styled(false);
-        self.markup_plain = styled(true);
-        self.markup_thought = thought(false);
-        self.markup_thought_plain = thought(true);
+        self.markup = styled(style::chat_markup(true, self.zoom));
+        self.markup_plain = styled(style::chat_markup(false, self.zoom));
+        self.markup_thought = styled(style::thought_markup(true, self.zoom));
+        self.markup_thought_plain = styled(style::thought_markup(false, self.zoom));
         self.markup_prompt = Rc::new(style::prompt_markup(self.zoom));
         true
-    }
-
-    /// The worktree the session is in, the directory under it the agent
-    /// works in, and the worktree's files, once read.
-    fn cited_files(&self, cx: &mut Context<Self>) -> Option<(WorktreeRef, String, Paths)> {
-        let worktree = self.facts.as_ref()?.worktree.as_ref()?.0.clone();
-        let (_, inside) = self.files_root()?;
-        let index = FileIndex::global(cx);
-        let paths = index.update(cx, |index, cx| index.paths(Path::new(&worktree.path), cx))?;
-        Some((worktree, inside, paths))
     }
 
     fn file_links(
@@ -134,14 +158,24 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{facts, mount_split};
+    use super::*;
+    use chasm_protocol::ProjectId;
     use gpui::{Context, Modifiers, Render, TestAppContext, Window, point, px};
 
-    struct Reply(markup::Document);
+    struct Reply(markup::Document, Rc<MarkupStyle>);
 
     impl Render for Reply {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
-            chasm_markup_view::render(&self.0, &crate::style::chat_markup(true, 1.), "reply", None)
+            chasm_markup_view::render(&self.0, &self.1, "reply", None)
         }
+    }
+
+    fn click_first(markdown: &str, style: Rc<MarkupStyle>, cx: &mut TestAppContext) {
+        let (_, window) = cx.add_window_view(|_, _| Reply(markup::github::parse(markdown), style));
+        let at = point(px(16.), px(8.));
+        window.simulate_mouse_move(at, None, Modifiers::none());
+        window.simulate_click(at, Modifiers::none());
     }
 
     fn click_document_link(filename: &str, cx: &mut TestAppContext) {
@@ -149,10 +183,7 @@ mod tests {
         let path = dir.path().join(filename);
         std::fs::File::create(&path).unwrap();
         let markdown = format!("[Live test runbook]({})", path.display());
-        let (_, window) = cx.add_window_view(|_, _| Reply(markup::github::parse(&markdown)));
-        let at = point(px(16.), px(8.));
-        window.simulate_mouse_move(at, None, Modifiers::none());
-        window.simulate_click(at, Modifiers::none());
+        click_first(&markdown, Rc::new(style::chat_markup(true, 1.)), cx);
         assert_eq!(cx.opened_url(), Some(format!("file://{}", path.display())));
     }
 
@@ -164,5 +195,95 @@ mod tests {
     #[gpui::test]
     fn opens_an_absolute_markdown_link_without_a_source_index(cx: &mut TestAppContext) {
         click_document_link("README.md", cx);
+    }
+
+    #[gpui::test]
+    fn explicit_links_open_ignored_symlinked_documents_in_the_session(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let cwd = root.join("sub");
+        let docs = dir.path().join("shared");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(docs.join("audit")).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        std::fs::write(root.join(".gitignore"), "notes\nplans\n").unwrap();
+        std::fs::write(root.join("README.md"), "").unwrap();
+        std::os::unix::fs::symlink(&docs, cwd.join("plans")).unwrap();
+        std::os::unix::fs::symlink(&docs, root.join("notes")).unwrap();
+        std::fs::write(docs.join("audit/plan.md"), "").unwrap();
+        std::fs::write(docs.join("original.md"), "").unwrap();
+        assert_eq!(crate::files::list(&root), [".gitignore", "README.md"]);
+
+        let (pending, indexed) = {
+            let (chats, cx) = mount_split(cx);
+            let chat = &chats[0];
+            let pending = chat.update(cx, |chat, cx| {
+                let mut session = facts(chasm_model::Harness::Codex, cwd.display().to_string());
+                session.worktree = Some((
+                    WorktreeRef {
+                        project: ProjectId("repo".into()),
+                        path: root.display().to_string(),
+                    },
+                    None,
+                ));
+                chat.facts = Some(session);
+                chat.style_links(false, cx);
+                chat.markup.clone()
+            });
+            cx.run_until_parked();
+            let indexed = chat.update(cx, |chat, cx| {
+                chat.style_links(false, cx);
+                chat.markup.clone()
+            });
+            (pending, indexed)
+        };
+        assert!(pending.file_links.is_none());
+        let files = indexed.file_links.as_ref().unwrap();
+        assert!(files("README.md:4", true).is_some());
+        assert!(files("notes/original.md", false).is_none());
+        click_first("[Implementation plan](plans/audit/plan.md)", pending, cx);
+        assert_eq!(
+            cx.opened_url(),
+            Some(format!("file://{}/plans/audit/plan.md", cwd.display()))
+        );
+        click_first("[Original audit](notes/original.md)", indexed, cx);
+        assert_eq!(
+            cx.opened_url(),
+            Some(format!("file://{}/notes/original.md", root.display()))
+        );
+    }
+
+    #[test]
+    fn relative_document_links_require_a_workspace_and_safe_targets() {
+        assert!(local_document_links(None)("notes/a.md").is_none());
+        let link = local_document_links(Some(("/repo".into(), "sub".into())));
+        for target in ["./a.MARKDOWN", "notes/b.htm", "report%20one.HTML"] {
+            assert!(link(target).is_some(), "{target}");
+        }
+        for target in [
+            "../escape.md",
+            "notes/../../escape.md",
+            "%2e%2e/escape.md",
+            "%2fetc/x.md",
+            "//host/a.md",
+            "https://example.org/a.md",
+            "file:///tmp/a.md",
+            "javascript:a.md",
+            "a.md?other.md",
+            "#a.md",
+            "~/a.md",
+            r"..\a.md",
+            "a.sh",
+            "a.md:42",
+        ] {
+            assert!(link(target).is_none(), "{target}");
+        }
     }
 }
