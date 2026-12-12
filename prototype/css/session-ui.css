@@ -222,3 +222,71 @@
 /* a removal that failed: which step's kind, why, and the step's output */
 .rmd .d.fail { color: var(--fail); }
 .rmd pre.rmlog { max-height: 132px; overflow: auto; margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--muted); font: 11px/1.5 var(--mono); white-space: pre-wrap; }
+
+/* ⌘K: search past sessions */
+#ssdlg { align-items: flex-start; padding-top: 11vh; }
+.sss { width: 820px; max-width: calc(100vw - 48px); padding: 0; gap: 0; overflow: hidden; }
+.sss .ssin { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px; color: var(--faint); border-bottom: 1px solid var(--border); }
+.sss .ssin input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; font-size: 15px; }
+.sss .ssin input::placeholder { color: var(--faint); }
+.sss #ssHead { padding: 0 6px; }
+.sss .sssec { padding: 9px 12px 5px; color: var(--faint); font-size: 11px; }
+.sss .sslist { max-height: 60vh; overflow: auto; padding: 0 6px 6px; display: flex; flex-direction: column; gap: 1px; }
+.sss .ssnone { padding: 18px 14px; color: var(--faint); font-size: 12.5px; }
+.sss .ssrow { display: flex; align-items: flex-start; gap: 10px; padding: 7px 12px; border-radius: 7px; cursor: pointer; }
+.sss .ssrow:hover { background: var(--hover); } .sss .ssrow.on { background: var(--sel); }
+.sss .ssrow .ic { flex: none; width: 16px; padding-top: 2px; display: flex; justify-content: center; }
+.sss .ssrow .b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sss .ssrow .t, .sss .ssrow .m, .sss .ssrow .sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sss .ssrow .t { color: var(--text); font-size: 13px; } .sss .ssrow .t.none { color: var(--faint); }
+.sss .ssrow .m { display: flex; gap: 6px; color: var(--faint); font-size: 11px; } .sss .ssrow .m .h { color: var(--muted); } .sss .ssrow .m .mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.sss .ssrow .sn { color: var(--muted); font-size: 12px; } .sss .ssrow .sn b.u { color: var(--accent); } .sss .ssrow .sn b.a { color: var(--run); }
+.sss .ssrow .ago { flex: none; padding-top: 2px; color: var(--faint); font-size: 11px; }
+.sss mark { background: none; color: var(--strong); font-weight: 600; }
+.sss .pfoot { border-top: 1px solid var(--border); }
+#q { cursor: text; }
+
+/* History: past sessions over the panes */
+.pane-col { position: relative; }
+.histpage { display: none; position: absolute; inset: 0; z-index: 9; flex-direction: column; background: var(--bg); }
+.histpage.on { display: flex; }
+.hihead { display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 18px; border-bottom: 1px solid var(--border); }
+.hihead h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); }
+.hisearch { flex: 1; max-width: 520px; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel); color: var(--faint); }
+.hisearch:focus-within { border-color: var(--accent); }
+.hisearch input { flex: 1; min-width: 0; background: none; border: 0; outline: none; color: var(--text); font: inherit; font-size: 13px; }
+.hiesc { display: flex; align-items: center; gap: 6px; color: var(--faint); font-size: 11px; background: none; border: 0; cursor: pointer; }
+.hichips { display: flex; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.hichip { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 12px; background: none; color: var(--muted); font-size: 12px; cursor: pointer; }
+.hichip.on { color: var(--text); border-color: var(--accent); }
+.hiclear { background: none; border: 0; color: var(--accent); font-size: 12px; cursor: pointer; }
+.hichips .sp { flex: 1; } .hichips .higl { color: var(--faint); font-size: 11.5px; }
+.hibody { flex: 1; min-height: 0; display: flex; }
+.hilist { width: 44%; min-width: 320px; max-width: 520px; overflow: auto; padding: 0 6px 10px; border-right: 1px solid var(--border); }
+.hisec { padding: 12px 12px 5px; color: var(--faint); font-size: 11px; }
+.hirow { display: flex; align-items: flex-start; gap: 10px; padding: 7px 12px; border-radius: 7px; cursor: pointer; }
+.hirow:hover { background: var(--hover); } .hirow.on { background: var(--sel); }
+.hirow .ic { flex: none; width: 16px; padding-top: 2px; display: flex; justify-content: center; }
+.hirow .b { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hirow .t, .hirow .m, .hirow .sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hirow .t { color: var(--text); font-size: 13px; }
+.hirow .m { display: flex; gap: 6px; color: var(--faint); font-size: 11px; } .hirow .m .mono { font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.hirow .sn { color: var(--muted); font-size: 12px; } .hirow .sn b.u { color: var(--accent); } .hirow .sn b.a { color: var(--run); }
+.hirow .ago { flex: none; padding-top: 2px; color: var(--faint); font-size: 11px; }
+.histpage mark { background: none; color: var(--strong); font-weight: 600; }
+.hinote { padding: 14px 12px; color: var(--faint); font-size: 12px; } .hinote.mid { margin: auto; }
+.hiprev { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.hiph { padding: 16px 22px 12px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.hipt { font-size: 15px; font-weight: 600; color: var(--strong); }
+.hipm { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; } .hipm .mono { font-size: 11.5px; }
+.hipa { display: flex; gap: 8px; margin-top: 4px; }
+.hipc { flex: 1; overflow: auto; padding: 8px 22px 22px; display: flex; flex-direction: column; gap: 12px; font-size: 13px; }
+.hipc .himu { align-self: flex-end; max-width: 80%; padding: 8px 12px; border-radius: 10px; background: var(--panel2); color: var(--text); white-space: pre-wrap; }
+.hipc .hima { color: var(--text2); line-height: 1.55; }
+.hdd .hdblk { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 7px; }
+.hdd .hdh { display: flex; align-items: center; gap: 6px; color: var(--wait); font-size: 12.5px; }
+.hdd .hdblk .mono { color: var(--muted); font-size: 11.5px; word-break: break-all; }
+#histBtn.on { color: var(--strong); background: var(--sel); }
+
+/* an opened subagent's transcript, under its row */
+.subin { display: flex; flex-direction: column; gap: 18px; margin: -6px 0 0 7px; padding: 6px 0 4px 14px; border-left: 1px solid var(--border); }

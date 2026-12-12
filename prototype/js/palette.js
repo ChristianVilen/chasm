@@ -41,7 +41,7 @@ const CMDS = [
   { id: 'next-attention', t: 'Next agent that needs you', g: 'Agents', kw: 'attention waiting approval finished', run: nextAttention, why: () => SESSIONS.some(s => live(s) && !s.draft && !s.snooze && attnRank(s) < 2) ? '' : 'No agent is waiting or finished unread' },
   { id: 'rename-session', t: 'Rename session', g: 'Agents', kw: 'title name agent', run: () => renameSession(), why: () => current() ? '' : 'No session is shown to rename.' },
   { id: 'copy-debug-info', t: 'Copy session debug info', g: 'Agents', kw: 'bug report diagnostics ids paths transcript', run: () => copyDebugInfo(), why: () => S.offline ? "chasmd isn't connected; it knows the session's details." : current() ? '' : 'No session is shown.' },
-  { id: 'search', t: 'Search past sessions', g: 'Agents', kw: 'history resume continue transcript', run: () => document.querySelector('[data-act="hist"]').click() },
+  { id: 'search', t: 'Search past sessions', g: 'Agents', kw: 'history resume continue transcript', run: openSearch },
   { id: 'stop-process', t: 'Stop process…', g: 'App', kw: 'kill job server port memory cpu', run: () => palSub('stop'), keep: true, why: () => S.offline ? "chasmd isn't connected; nothing can be stopped now." : palJobs().length ? '' : 'Nothing chasm can stop is running.' },
   { id: 'open-port', t: 'Open port…', g: 'App', kw: 'browser localhost server url', run: () => palSub('open'), keep: true, why: () => palJobs().some(j => j.ports.length) ? '' : 'Nothing listens on a port.' },
   { id: 'show-processes', t: 'Show processes', g: 'App', kw: 'memory cpu resources', run: () => openProcs() },

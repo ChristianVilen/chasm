@@ -10,8 +10,8 @@ function closeFind(quiet) { S.find = null; $('findbar').classList.remove('on'); 
 // folded turns that hold a match open, so every hit can be reached
 function runFind(step) {
   const s = current(); if (!s || !S.find) return;
-  const q = S.find.q.toLowerCase(), list = S.sub && S.sub.sid === s.id ? null : s;
-  if (q && !step && list) turnsOf(s).forEach((idx, ti) => { if (idx.some(i => findText(s.msgs[i]).toLowerCase().includes(q))) S.open[`fold:${s.id}:${ti}`] = true; });
+  const q = S.find.q.toLowerCase();
+  if (q && !step) turnsOf(s).forEach((idx, ti) => { if (idx.some(i => findText(s.msgs[i]).toLowerCase().includes(q))) S.open[`fold:${s.id}:${ti}`] = true; });
   S.find.i = step ? S.find.i + step : 0; S.find.go = true; renderMain(true);
 }
 function applyFind() {

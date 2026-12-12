@@ -73,9 +73,9 @@ function treeHtml(q) {
   S.pickItems = items; return h;
 }
 function jump(pid) {
-  S.hist = false;
+  hiHide();
   $('pick').classList.remove('on');
-  saveDraft(); S.proj[S.profile] = pid; S.q = $('q').value = ''; S.sub = null; if (S.find) closeFind(true);
+  saveDraft(); S.proj[S.profile] = pid; S.q = $('q').value = ''; if (S.find) closeFind(true);
   const ss = profSessions().filter(s => wtOf(s).project === pid && !s.draft && !s.hidden).sort(byRecency);
   S.sel[S.profile] = (ss.find(s => s.id === S.lastSel[pid]) || ss[0] || {}).id; S.fopen[pid] = true;
   loadDraft(); render();
@@ -135,4 +135,4 @@ function nextAttention() {
   if (!list.length) return toast('Nothing needs you', 'No agent is waiting, failed, limited or finished unread');
   const i = list.indexOf(current()); goSession(list[(i + 1) % list.length]);
 }
-function setProfile(k) { saveDraft(); S.profMenu = false; S.profile = k; S.q = $('q').value = ''; S.sub = null; if (S.find) closeFind(true); loadDraft(); render(); }
+function setProfile(k) { saveDraft(); S.profMenu = false; S.profile = k; S.q = $('q').value = ''; if (S.find) closeFind(true); loadDraft(); render(); }

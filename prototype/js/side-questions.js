@@ -20,7 +20,7 @@ function btwClose(s) {
   if (b.qa.some(x => x.a)) offerUndo('Side question closed', () => { s.btw = b; });
 }
 function renderBtw() {
-  const s = current(), el = $('btw'), b = s && !S.sub && s.btw;
+  const s = current(), el = $('btw'), b = s && s.btw;
   if (!b) { el.innerHTML = ''; el.dataset.sig = ''; return; }
   // the main chat re-renders as its agent streams; the aside only when it changes, so its scroll and input hold
   const sig = s.id + ':' + b.qa.map(x => x.a ? 1 : 0).join('');

@@ -5,7 +5,7 @@
 // The reply the selection starts in, and the selection clipped to it: a triple-click selects a paragraph up to the
 // start of whatever follows, and a drag can run past the reply's end.
 function quoteRange() {
-  const sel = getSelection(); if (!sel.rangeCount || sel.isCollapsed || S.sub) return null;
+  const sel = getSelection(); if (!sel.rangeCount || sel.isCollapsed) return null;
   const r = sel.getRangeAt(0).cloneRange(), n = r.startContainer, a = (n.nodeType === 3 ? n.parentElement : n).closest('#conv .asst');
   if (!a) return null;
   if (!a.contains(r.endContainer)) r.setEnd(a, a.childNodes.length);

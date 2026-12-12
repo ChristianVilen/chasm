@@ -1,3 +1,5 @@
+// the turn holding message i: its prompt and everything after it until the next
+const turnOfIdx = (s, i) => turnsOf(s).find(t => t.includes(i)) || [];
 // ---------- turn minimap ----------
 // Orca's rail: a centred stack of ticks at an 11px pitch with no gaps, so the pointer is always on one. One tick per
 // prompt up to 20; past that 20 ticks sample the chat and hovering the rail opens a filterable list of every prompt

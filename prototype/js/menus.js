@@ -20,6 +20,8 @@ function attnText(x) {
 }
 function menuHtml(m) {
   const s = SESSIONS.find(x => x.id === m.arg), row = (a, t, r = '') => `<button class="mrow" data-mact="${a}"><span class="t">${t}</span>${r ? `<span class="r">${r}</span>` : ''}</button>`, dis = (t, r) => `<div class="mrow dis"><span class="t">${t}</span><span class="r">${r}</span></div>`;
+  if (m.kind === 'hist') return hiMenu(s);
+  if (m.kind === 'hiFilter') return hiFilterMenu(m.arg);
   if (m.kind === 'selq') return row('quoteSel', 'Quote in reply', '&gt;') + row('copySel', 'Copy', '⌘C');
   if (m.kind === 'elsewhere') return waitingElsewhere().map(([p, l]) => `<div class="mh">${esc(p.name)}</div>` + l.map(x => `<button class="mrow tall" data-mact="go" data-v="${x.id}"><span class="tic">${statusIcon(x)}</span><span class="t">${esc(x.title)}<small>${attnText(x)}</small></span><span class="r">${fmtAgo(x.ago)}</span></button>`).join('')).join('<hr>');
   if (m.kind === 'needs') return `<div class="mh">Waiting on you in ${esc(PROJECTS.find(p => p.id === m.arg).name)}</div>` + waitingIn(m.arg).map(x => { const lm = lastMsg(x); return `<button class="mrow tall" data-mact="go" data-v="${x.id}"><span class="tic">${statusIcon(x)}</span><span class="t">${esc(x.title)}<small>${attnText(x)}</small></span><span class="r">${fmtAgo(x.ago)}</span></button>`; }).join('');
@@ -81,7 +83,6 @@ function menuHtml(m) {
       + (w.main ? dis('Remove worktree…', 'main') : row('wtRemove', 'Remove worktree…'));
   }
   if (m.kind === 'hbeats') return hbPopHtml(s);
-  if (m.kind === 'subs') { const c = current(); return '<div class="mh">Subagents in this turn</div>' + turnOfIdx(c, S.sub.i).filter(i => c.msgs[i].sub).map(i => `<button class="mrow" data-mact="sub" data-v="${i}"><span class="tic">${mi(MI.cdone, 13)}</span><span class="t">${esc(c.msgs[i].sub.title)}</span><span class="r">${fmtMs(c.msgs[i].ms)}</span></button>`).join(''); }
   if (m.kind === 'archived') return '<div class="mh">Restore an archived session</div>' + archivedList().map(x => `<button class="mrow" data-mact="restore" data-v="${x.id}"><span class="t">${esc(x.title)}</span><span class="r">${fmtAgo((Date.now() - x.archived) / 60e3)}</span></button>`).join('');
   return sessionMenu(s, row, dis);
 }
@@ -118,6 +119,8 @@ function closeMenu() { S.menu = null; $('menu').classList.remove('on'); }
 function menuAct(act, v) {
   const m = S.menu, s = m && SESSIONS.find(x => x.id === m.arg); closeMenu();
   if (act === 'go') return select(v);
+  if (act === 'hist') return hiAct(v, s);
+  if (act === 'hiFilter') return hiSetFilter(v);
   if (act === 'hbStop') {
     const h = s.hbeats.find(x => x.name === v);
     if (h && h.once) { wakeCancel(s, v); if (s.hbeats.length) openMenu('hbeats', s.id, document.querySelector('#mhead [data-act=hbMenu]')); return; }
@@ -137,7 +140,6 @@ function menuAct(act, v) {
   if (act === 'handover') return handOver(s, v);
   if (act === 'effort') return setEffort(s, v);
   if (act === 'modeDef') { S.modeDef[s.harness] = v; return; }
-  if (act === 'sub') { S.sub.i = +v; S.subKey = null; return renderMain(); }
   if (act === 'restore') return restoreArchived(SESSIONS.find(x => x.id === v));
   if (act === 'snooze') return snooze(s, v);
   if (act === 'wake') { s.snooze = null; return renderList(); }

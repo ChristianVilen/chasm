@@ -18,9 +18,9 @@ function select(id) {
   saveDraft(); hidePeek(); closeMenu();
   if (prev && prev !== nx) { prev.seen = prev.msgs.length; prev.newAt = null; }
   if (nx && nx.hidden) nx.hidden = false;
-  if (nx && nx !== prev) { nx.newAt = nx.seen !== undefined && nx.seen < nx.msgs.length ? nx.seen : null; S.toNew = nx.newAt !== null; S.rewind = null; S.qpick = null; S.detached = false; S.sub = null; S.stashOpen = false; S.bgOpen = false; if (S.find) closeFind(true); }
+  if (nx && nx !== prev) { nx.newAt = nx.seen !== undefined && nx.seen < nx.msgs.length ? nx.seen : null; S.toNew = nx.newAt !== null; S.rewind = null; S.qpick = null; S.detached = false;  S.stashOpen = false; S.bgOpen = false; if (S.find) closeFind(true); }
   $('pick').classList.remove('on'); S.sel[S.profile] = id;
-  if (nx) { const w = wtOf(nx), W = fitChat(w), i = chatWin(W, nx.id); if (i >= 0) setWin(W, i); } const ss = SESSIONS.find(s => s.id === id); if (ss) { ss.done = false; if (live(ss)) S.hist = false; const pid = wtOf(ss).project; if (projOf(wtOf(ss)).profile === S.profile) { S.proj[S.profile] = pid; S.lastSel[pid] = id; S.fopen[pid] = true; } } else if (wtSel(id)) { const pid = wtSel(id).project; S.hist = false; S.proj[S.profile] = pid; S.fopen[pid] = true; } loadDraft(); renderChrome(); renderList(); renderMain(); }
+  if (nx) { const w = wtOf(nx), W = fitChat(w), i = chatWin(W, nx.id); if (i >= 0) setWin(W, i); } const ss = SESSIONS.find(s => s.id === id); if (ss) { ss.done = false; hiHide(); const pid = wtOf(ss).project; if (projOf(wtOf(ss)).profile === S.profile) { S.proj[S.profile] = pid; S.lastSel[pid] = id; S.fopen[pid] = true; } } else if (wtSel(id)) { const pid = wtSel(id).project; hiHide(); S.proj[S.profile] = pid; S.fopen[pid] = true; } loadDraft(); renderChrome(); renderList(); renderMain(); }
 function newAdhoc(wtId) {
   const cur = current();
   let w = WORKTREES.find(x => x.id === wtId) || (cur && wtOf(cur));

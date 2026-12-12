@@ -1,8 +1,8 @@
 // ---------- events ----------
 document.addEventListener('click', e => {
-  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sub],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
+  const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
-  if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'subMenu' || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
+  if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
   if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
   const d = t.dataset;
   if (d.mact) return menuAct(d.mact, d.v);
@@ -11,7 +11,6 @@ document.addEventListener('click', e => {
   if (d.archive) return archive(SESSIONS.find(x => x.id === d.archive));
   if (d.wake) { SESSIONS.find(x => x.id === d.wake).snooze = null; return renderList(); }
   if (d.dclose) return closeDraft(SESSIONS.find(x => x.id === d.dclose));
-  if (d.sub) { hidePeek(); S.sub = { sid: current().id, i: +d.sub }; S.subKey = null; return renderMain(); }
   if (d.term) { const w = WORKTREES.find(x => x.id === d.term); return toast('Opening terminal', `cd ${pathOf(w)}  # ${S.profile} profile environment`); }
   if (d.rm) return openRemove(d.rm);
   if (d.ftoggle) { S.fopen[d.ftoggle] = !fOpen(d.ftoggle); return renderList(); }
@@ -41,7 +40,7 @@ document.addEventListener('click', e => {
   if ('tool' in d) { S.open['tool:' + d.tool] = t.parentElement.classList.toggle('open'); return; }
   const s = current();
   ({
-    hist: () => { S.hist = !S.hist; renderList(); },
+    hist: () => S.hist ? closeHistory() : openHistory(),
     allProf: () => { S.allProf = !S.allProf; renderList(); },
     autoAllProf: () => { S.autoAllProf = !S.autoAllProf; renderAutos(); },
     focus: () => setFocus(!focused()),
@@ -80,7 +79,7 @@ document.addEventListener('click', e => {
     autoPause: () => { const a = autoNamed(d.v); a.paused = !a.paused; renderAutos(); renderChrome(); toast(`${a.paused ? 'Paused' : 'Resumed'} ${a.name}`, a.paused ? 'Slots while paused are not recorded or caught up' : `Next run ${whenAt(a.next)}`); },
     autoRun: () => autoRunNow(autoNamed(d.v)),
     autoGo: () => { const x = SESSIONS.find(y => y.id === d.v); closeAutos(); goSession(x); },
-    subBack: closeSub, subMenu: () => openMenu('subs', s.id, t), modelMenu: () => openMenu('model', s.id, t), handoverMenu: () => openMenu('handover', s.id, t), locMenu: () => openMenu('wt', wtOf(s).id, t), modeMenu: () => openMenu('mode', s.id, t), effortMenu: () => openMenu('effort', s.id, t),
+    modelMenu: () => openMenu('model', s.id, t), handoverMenu: () => openMenu('handover', s.id, t), locMenu: () => openMenu('wt', wtOf(s).id, t), modeMenu: () => openMenu('mode', s.id, t), effortMenu: () => openMenu('effort', s.id, t),
     findPrev: () => runFind(-1), findNext: () => runFind(1), findClose: () => closeFind(),
     quote: () => quoteSel(),
     copymsg: () => toast('Copied the reply', 'As Markdown'),
@@ -100,6 +99,5 @@ $('q').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefa
 document.addEventListener('change', e => { if (e.target.id === 'rmBr' && S.rm) { S.rm.br = e.target.checked; return renderRemove(); } if ('draftwt' in e.target.dataset) { current().wt = e.target.value; renderList(); renderMain(); $('input').focus(); } });
 $('lQ').addEventListener('input', () => { L.i = 0; NP.err = null; renderLauncher(); });
 $('pickQ').addEventListener('input', () => { S.pickI = 0; renderPicker(); });
-$('q').addEventListener('input', e => { S.q = e.target.value.trim(); renderList(); });
 // the pointer moves the profile menu's highlight, so the keys and the mouse never show two rows lit
 $('profArea').addEventListener('mousemove', e => { const r = e.target.closest('[data-pi]'); if (r && +r.dataset.pi !== S.profI) { S.profI = +r.dataset.pi; renderChrome(); } });

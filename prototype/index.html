@@ -38,16 +38,21 @@
       <div class="phead" id="projHead" data-act="pick"></div>
       <div class="search">
         <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2 12.5 12.5"/></svg>
-        <input id="q" placeholder="Jump to a project or search sessions" autocomplete="off" spellcheck="false">
+        <input id="q" placeholder="Search sessions" autocomplete="off" spellcheck="false">
         <kbd>⌘K</kbd>
       </div>
       <div class="filters" id="filters"></div>
       <div class="list" id="list"></div>
       <div class="undo" id="undo"></div>
-      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Past sessions: transcripts with no running agent"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button></div>
+      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button></div>
     </div>
     <!-- the worktree's windows as tabs, over the current window's split tree; an agent's chat is a pane in its own window -->
     <div class="pane-col">
+    <div class="histpage" id="histPage">
+      <div class="hihead"><h1>History</h1><div class="hisearch"><svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2 12.5 12.5"/></svg><input id="hiq" placeholder="Search titles, folders and messages" autocomplete="off" spellcheck="false"></div><button class="hiesc" data-hiclose="1"><kbd>esc</kbd>close</button></div>
+      <div class="hichips" id="hiChips"></div>
+      <div class="hibody"><div class="hilist" id="hiList"></div><div class="hiprev" id="hiPrev"></div></div>
+    </div>
     <div class="wtabs" id="wtabs"></div>
     <div class="offbar"></div>
     <div class="cfgban" id="cfgban"></div>
@@ -113,6 +118,12 @@
 <div class="scrim" id="cleandlg"><div class="modal autos cln" id="clBody"></div></div>
 <div class="scrim" id="rrdlg"><div class="modal rmd" id="rrBody"></div></div>
 <div class="scrim" id="rwdlg"><div class="modal rmd" id="rwBody"></div></div>
+<div class="scrim" id="ssdlg"><div class="modal sss">
+  <div class="ssin"><svg viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2 12.5 12.5"/></svg><input id="ssq" autocomplete="off" spellcheck="false"><button class="aptog" id="ssAll" title="Include the other profiles">All profiles</button></div>
+  <div id="ssHead"></div><div class="sslist" id="ssList"></div>
+  <div class="pfoot"><span class="kh"><kbd>↑</kbd><kbd>↓</kbd>choose</span><span class="kh"><kbd>↵</kbd>continue</span><span class="kh end"><kbd>esc</kbd>close</span></div>
+</div></div>
+<div class="scrim" id="hddlg"><div class="modal rmd hdd" id="hdBody"></div></div>
 <div class="scrim" id="rmdlg"><div class="modal rmd" id="rmBody"></div></div>
 <div class="scrim" id="autodlg"><div class="modal autos" id="autoBody"></div></div>
 <div class="toast" id="toast"></div>
@@ -131,8 +142,9 @@
 <script src="js/processes.js"></script>
 <script src="js/automations.js"></script>
 <script src="js/chat.js"></script>
-<script src="js/subagents.js"></script>
 <script src="js/worktree-setup.js"></script>
+<script src="js/session-search.js"></script>
+<script src="js/history.js"></script>
 <script src="js/find.js"></script>
 <script src="js/minimap.js"></script>
 <script src="js/menus.js"></script>

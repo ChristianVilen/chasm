@@ -213,7 +213,13 @@ function msgHtml(s, m, i, canRewind) {
   if (m.compact) return `<div class="cdiv">${mi(MI.compact, 12)}Context compacted · ${kTok(m.compact[0])} → ${kTok(m.compact[1])} tokens</div>`;
   // agy's subagents work in conversations of their own, which chasm reads from agy's records
   if (m.sub && !caps(s).subItems) return agySubHtml(s, m, i);
-  if (m.sub) return `<div class="subrow" data-sub="${i}" title="Open the subagent's transcript">${mi(MI.agent, 13)}<span class="role">${esc(m.sub.role)}</span><span class="t">${esc(m.sub.title)}</span><span class="d">Done in ${fmtMs(m.ms)}</span><span class="open">Open transcript${mi(MI.chev, 11)}</span></div>`;
+  // a subagent's transcript opens under its row, indented, and closes from the row again
+  if (m.sub) {
+    const key = 'sub:' + s.id + ':' + i, open = !!S.open[key], ps = { ...s, id: s.id + '~' + i, msgs: m.sub.msgs, state: 'idle', pending: '', steps: [], queue: [], newAt: null, sub: true, setup: null };
+    if (open && S.open['fold:' + ps.id + ':0'] === undefined) S.open['fold:' + ps.id + ':0'] = true;
+    return `<div class="subrow ${open ? 'on' : ''}" data-copen="${key}">${mi(MI.agent, 13)}<span class="role">agent</span><span class="t">${esc(m.sub.title)}</span><span class="d">done in ${fmtMs(m.ms)}</span><span class="open">${open ? 'Close transcript' : `Open transcript${mi(MI.chev, 11)}`}</span></div>`
+      + (open ? `<div class="subin">${convHtml(ps)}</div>` : '');
+  }
   if (m.think) { const key = 'think:' + s.id + ':' + i; return `<div class="thought"><div class="h" data-copen="${key}">${mi(MI.chev, 11, S.open[key] ? 'o' : '')}<span>Thought</span></div>${S.open[key] ? `<div class="b">${esc(m.think)}</div>` : ''}</div>`; }
   if (m.todo) return todoHtml(s, m, i);
   if (m.wake) return wakeSetHtml(s, m);
@@ -313,7 +319,6 @@ function renderMain(keepScroll) {
   const ew = !s && wtSel(S.sel[S.profile] || '');
   if (ew && !winsOf(ew).list.length) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bs">${esc(noGit(ew) ? projOf(ew).path : ew.name)} has no windows.</div><div class="bbtns"><button class="btn" data-act="emptyShell" ${S.offline ? "disabled" : ""}>New Shell</button><button class="btn" data-act="emptyAgent" ${S.offline ? "disabled" : ""}>New Agent</button></div></div>`; return; }
   if (!s) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bic">${mi(MI.spark, 18)}</div><div class="bt">No session selected</div><div class="kline"><kbd>⌘K</kbd>to search<span>·</span><kbd>⌃T</kbd>for a new agent<span>·</span><kbd>⌃F</kbd><kbd>c</kbd>for a terminal</div></div>`; return; }
-  if (S.sub && S.sub.sid === s.id) return renderSub(s, s.msgs[S.sub.i]);
   $('composer').style.display = '';
   const w = wtOf(s), p = projOf(w), keep = S.mainId === s.id && (S.detached || keepScroll) ? c.scrollTop : null, k = waitOf(s);
   const stl = s.stopping ? 'Stopping…' : s.starting ? 'Starting the agent…' : s.setup ? 'Setting up the worktree' : k === 'ask' ? 'Waiting for your answer' : k === 'limited' ? `Usage limit · resets at ${s.reset}` : k === 'failed' ? (s.off ? 'Stopped unexpectedly' : lastMsg(s).signin ? 'agy is signed out' : 'Last turn failed') : k === 'off' ? (s.off.why === 'crash' ? 'Exited · ' + (s.off.sig || 'crashed') : 'Not running') : k === 'stopped' ? 'Stopped' : k === 'bg' ? `Idle · ${s.bg.cmd} running` : stText[s.state];

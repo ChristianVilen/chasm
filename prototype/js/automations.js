@@ -156,31 +156,10 @@ function sessionRow(s, level, ctx, snip) {
     <div class="sbody"><div class="stitle">${hl(s.title)}</div>${ctxLine}${snip ? `<div class="snip">${snip}</div>` : ''}</div>
     ${k !== S.profile ? pdot(k) : ''}${autoMark(s)}<span class="time">${fmtAgo(s.ago)}</span>${hb(s)}</div>`;
 }
-// Search and History cover the current profile; "All profiles" adds the others, each row marked with its profile's
+// History covers the current profile; "All profiles" adds the others, each row marked with its profile's
 // colour. Opening one switches to its profile.
 const allProf = () => multi() && S.allProf;
 const allProfBtn = () => multi() ? `<button class="aptog ${S.allProf ? 'on' : ''}" data-act="allProf" title="${S.allProf ? `Show only ${esc(PROFILES[S.profile].label)}` : 'Include the other profiles'}">All profiles</button>` : '';
-function searchHtml(all) {
-  const q = S.q.toLowerCase(), hits = []; let h = '';
-  for (const s of all) {
-    let snip = '';
-    // a snippet says whose words matched, or which hidden field did
-    for (const m of s.msgs) {
-      const t = m.user || m.md || (m.tool && m.out) || '';
-      const i = t.toLowerCase().indexOf(q);
-      if (i < 0) continue;
-      const a = Math.max(0, i - 18), who = m.src ? '<b class="who k">chasm:</b> ' : m.user !== undefined ? '<b class="who u">You:</b> ' : m.md !== undefined ? `<b class="who a">${hshort(s.harness)}:</b> ` : `<span class="who k">${esc(m.tool)} output:</span> `;
-      snip = who + (a ? '…' : '') + hl(t.slice(a, i + 60).replace(/\s+/g, ' ')); break;
-    }
-    if (!snip && !s.title.toLowerCase().includes(q) && wtOf(s).name.toLowerCase().includes(q)) snip = `<span class="who k">Branch:</span> <span class="mono">${hl(wtOf(s).name)}</span>`;
-    if (snip || fz(s.title + ' ' + projOf(wtOf(s)).name + ' ' + wtOf(s).name, q, false)) hits.push([s, snip]);
-  }
-  const jumps = WORKTREES.filter(w => !w.deleted && projOf(w).profile === S.profile && fz(projOf(w).name + ' ' + w.name, q)).slice(0, 5);
-  const where = !multi() ? '' : allProf() ? 'in every profile' : `in ${PROFILES[S.profile].label} only`;
-  if (jumps.length) h += '<div class="sec">New session in</div>' + jumps.map(w => `<div class="srow l0" data-adhoc="${w.id}"><span class="jplus">${PLUS}</span><div class="sbody"><div class="stitle">${hl(projOf(w).name)} › <span class="mono">${hl(w.name)}</span></div></div>${prBadge(w)}</div>`).join('');
-  h += `<div class="sec">${hits.length} result${hits.length === 1 ? '' : 's'} <span class="n">${where}</span>${allProfBtn()}</div>`;
-  return h + (hits.sort((a, b) => byRecency(a[0], b[0])).map(([s, snip]) => sessionRow(s, 0, true, snip)).join('') || (jumps.length ? '' : '<div class="empty">No sessions match.</div>'));
-}
 
 // Focus: every project is one row with a pip per agent; only the current project unfolds, into worktrees and their agents.
 // selecting an agent unfolds its project; only a click on the header folds it again
@@ -270,18 +249,11 @@ function vFocus(all, projs) {
 }
 
 // History: every past session in the profile, newest first, in place of the agent list.
-function histHtml(all) {
-  const past = all.filter(s => !live(s)).sort((a, b) => a.ago - b.ago);
-  const sec = (title, list) => list.length ? `<div class="sec">${title} <span class="n">${list.length}</span></div>` + list.map(s => sessionRow(s, 0, true)).join('') : '';
-  return (multi() ? `<div class="sec">${allProf() ? 'Every profile' : PROFILES[S.profile].label}${allProfBtn()}</div>` : '') + (sec('Today', past.filter(s => s.ago < 1440)) + sec('This week', past.filter(s => s.ago >= 1440 && s.ago < 10080)) + sec('This month', past.filter(s => s.ago >= 10080 && s.ago < 43200)) + sec('Older', past.filter(s => s.ago >= 43200)) || '<div class="empty">No past sessions.</div>');
-}
 function listHtml() {
   const all = profSessions(), projs = PROJECTS.filter(p => p.profile === S.profile), wide = allProf() ? SESSIONS.filter(s => !s.draft || profOf(s) === S.profile) : all;
   S.winIds = []; S.rowOn = null;
-  $('histBtn').innerHTML = S.hist ? `${svg('', 10, '<path d="M6.5 2 3.5 5l3 3"/>')}Back to agents` : `History<span class="cn">${all.filter(s => !live(s)).length}</span>`;
+  $('histBtn').innerHTML = `History<span class="cn">${all.filter(s => !live(s)).length}</span>`; $('histBtn').classList.toggle('on', !!S.hist);
   const nArchived = archivedList().length; $('archivedBtn').hidden = !nArchived; $('archivedBtn').innerHTML = `${mi(MI.check, 12)}Archived<span class="cn">${nArchived}</span>`;
-  if (S.q) return searchHtml(wide);
-  if (S.hist) return histHtml(wide);
   // a snoozed agent comes back early once it asks for something new
   all.forEach(s => { if (s.snooze && needsYou(s) && s.msgs.length > s.snooze.n) s.snooze = null; });
   const shown = all.filter(s => !s.snooze);

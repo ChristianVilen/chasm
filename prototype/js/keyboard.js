@@ -49,9 +49,8 @@ document.addEventListener('keydown', e => {
     s.stash.unshift({ t: v, at: Date.now() }); $('input').value = ''; S.drafts[s.id] = ''; composing(); renderComposer(); return toast('Stashed', 'Find it under Stash above the composer');
   }
   if (mod && e.key === 'z' && !typing && S.undo && !S.undo.btn) { e.preventDefault(); return undo(); }
-  if (e.key === 'Escape' && S.sub && !typing) return closeSub();
   if (mod && e.key === 't') { e.preventDefault(); return newAgent(); } // a blank session in this worktree; new-agent-in asks where
-  if (mod && e.key === 'k') { e.preventDefault(); $('q').focus(); $('q').select(); return; }
+  if (mod && e.key === 'k') { e.preventDefault(); return openSearch(); }
   if (mod && e.key === 'n') { e.preventDefault(); return newWorktreeDraft(); } // flips a blank session's location to a new worktree; no dialog
   if (mod && e.key === 'j') { e.preventDefault(); return openPicker(); }
   if ((e.altKey || (e.metaKey && !e.ctrlKey && !e.shiftKey)) && /^Digit[1-9]$/.test(e.code) && S.winIds[e.code[5] - 1]) { e.preventDefault(); return selectRow(S.winIds[e.code[5] - 1]); }

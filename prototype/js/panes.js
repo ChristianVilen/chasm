@@ -122,7 +122,7 @@ function paneActs(id) {
   return chip + pbtn('splitR', MI.splitR, 'Open a terminal to the right (⌘D)') + pbtn('splitD', MI.splitD, 'Open a terminal below (⇧⌘D)')
     + (n > 1 ? pbtn('zoom', L.zoom ? MI.unzoom : MI.zoom, L.zoom ? 'Show every pane again (⌃⌘Z)' : 'Zoom this pane (⌃⌘Z)') : '')
     // an agent's only pane closes with its window, from the tab
-    + (TERMS[id] ? pbtn('close', MI.x, 'Close this terminal (⌘W, or ⌃D at an empty prompt)') : n > 1 ? pbtn('close', MI.x, 'Close this pane (⌘W)') : '');
+    + (TERMS[id] ? pbtn('close', MI.x, 'Close this terminal (⌘W)') : n > 1 ? pbtn('close', MI.x, 'Close this pane (⌘W)') : '');
 }
 // another agent's chat preview is repainted when its agent changes, and every second while it works
 const APREV = {};
@@ -138,8 +138,8 @@ function apComposer(s) {
 }
 function apPaint(sid) {
   const s = SESSIONS.find(x => x.id === sid), el = APREV[sid]; if (!s || !el) return;
-  const key = `${s.msgs.length}|${s.state}|${s.title}|${waitOf(s)}|${s.state === 'running' ? Math.floor(Date.now() / 1000) : ''}|${S.drafts[s.id] || ''}`; if (el.key === key) return; el.key = key;
-  el.innerHTML = `<div class="mhead"><div class="hrow"><h1>${esc(s.title)}</h1></div><div class="crumbs"><span class="stlabel ${s.state} k-${waitOf(s)}">${statusIcon(s)}${stText[s.state] || ''}</span><span class="sep"></span><span class="cr">${hbHtml(s.harness)}${hname(s.harness)}<span class="dim">${esc(mname(s.harness, s.model))}</span></span><span class="sep"></span><span class="cr loc">${locHtml(wtOf(s))}</span>${prBadge(wtOf(s))}</div></div>`
+  const key = `${s.msgs.length}|${s.state}|${s.title}|${waitOf(s)}|${s.state === 'running' ? Math.floor(Date.now() / 1000) : ''}|${S.drafts[s.id] || ''}|${paneActs('a:' + sid)}`; if (el.key === key) return; el.key = key;
+  el.innerHTML = `<div class="mhead"><div class="hrow"><h1>${esc(s.title)}</h1><span class="sp"></span><span class="pane-acts">${paneActs('a:' + sid)}</span></div><div class="crumbs"><span class="stlabel ${s.state} k-${waitOf(s)}">${statusIcon(s)}${stText[s.state] || ''}</span><span class="sep"></span><span class="cr">${hbHtml(s.harness)}${hname(s.harness)}<span class="dim">${esc(mname(s.harness, s.model))}</span></span><span class="sep"></span><span class="cr loc">${locHtml(wtOf(s))}</span>${prBadge(wtOf(s))}</div></div>`
     + `<div class="conv">${s.msgs.length ? `<div class="col">${convHtml(s)}</div>` : `<div class="blank"><div class="bt">New session</div><div class="bs">Move here to write its first message.</div></div>`}</div>`
     + apComposer(s);
   const c = el.querySelector('.conv'); requestAnimationFrame(() => { c.scrollTop = c.scrollHeight; });
