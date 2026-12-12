@@ -12,7 +12,8 @@
 //! are every item up to it in its final form, apart from items that may
 //! still change, which the checkpointed state holds.
 
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -179,12 +180,15 @@ pub fn checkpoint(conn: &Connection, session: &str) -> rusqlite::Result<Option<C
     .optional()
 }
 
-/// Up to `limit` committed items of `session` after `after`, in order.
+/// A forward page, with the actor's newer rows taking precedence. The first
+/// item always fits so a reader can advance past an oversized message.
 pub fn items(
     conn: &Connection,
     session: &str,
     after: Option<ItemSeq>,
     limit: usize,
+    max_bytes: usize,
+    mut newer: BTreeMap<ItemSeq, &Item>,
 ) -> Result<Vec<(ItemSeq, Item)>, String> {
     let mut stmt = conn
         .prepare_cached(
@@ -193,25 +197,37 @@ pub fn items(
         )
         .map_err(|e| e.to_string())?;
     let after = after.map_or(-1, |s| s.0 as i64);
-    decode_rows(&mut stmt, params![session, after, limit as i64])
-}
-
-fn decode_rows(
-    stmt: &mut rusqlite::CachedStatement<'_>,
-    params: impl rusqlite::Params,
-) -> Result<Vec<(ItemSeq, Item)>, String> {
     let rows = stmt
-        .query_map(params, |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })
+        .query(params![session, after, limit as i64])
         .map_err(|e| e.to_string())?;
-    let mut items = Vec::new();
-    for row in rows {
-        let (seq, json) = row.map_err(|e| e.to_string())?;
-        let item = serde_json::from_str(&json).map_err(|e| format!("item {seq}: {e}"))?;
-        items.push((ItemSeq(seq as u64), item));
+    let mut committed = ItemRows(rows);
+    let mut cached = committed.next_row()?;
+    let mut remaining = max_bytes;
+    let mut page = Vec::new();
+    while page.len() < limit {
+        let cached_seq = cached.as_ref().map(|row| row.seq);
+        let next = newer.first_key_value().map(|(&seq, _)| seq);
+        let Some(seq) = cached_seq.into_iter().chain(next).min() else {
+            break;
+        };
+        let item = match newer.remove(&seq) {
+            Some(item) => Cow::Borrowed(item),
+            None => Cow::Owned(cached.as_ref().unwrap().decode()?),
+        };
+        let bytes = chasm_protocol::wire::json_len(&*item).unwrap_or(0);
+        if bytes > remaining && !page.is_empty() {
+            break;
+        }
+        page.push((seq, item.into_owned()));
+        remaining = remaining.saturating_sub(bytes);
+        if remaining == 0 {
+            break;
+        }
+        if cached_seq == Some(seq) {
+            cached = committed.next_row()?;
+        }
     }
-    Ok(items)
+    Ok(page)
 }
 
 /// Read committed items of one scope before `before`, newest first.
@@ -221,7 +237,7 @@ pub fn scope_items<T>(
     session: &str,
     scope: &ScopeId,
     before: Option<ItemSeq>,
-    read: impl FnOnce(ScopeItems<'_>) -> Result<T, String>,
+    read: impl FnOnce(ItemRows<'_>) -> Result<T, String>,
 ) -> Result<T, String> {
     let mut stmt = conn
         .prepare_cached(
@@ -234,31 +250,31 @@ pub fn scope_items<T>(
     let rows = stmt
         .query(params![session, scope_key(scope), before])
         .map_err(|e| e.to_string())?;
-    read(ScopeItems(rows))
+    read(ItemRows(rows))
 }
 
-pub struct ScopeItems<'a>(rusqlite::Rows<'a>);
+pub struct ItemRows<'a>(rusqlite::Rows<'a>);
 
 /// A window can compare positions without decoding a shadowed or older item.
-pub struct ScopeItem<'a> {
+pub struct ItemRow<'a> {
     pub seq: ItemSeq,
     row: &'a rusqlite::Row<'a>,
 }
 
-impl ScopeItems<'_> {
-    pub fn next_row(&mut self) -> Result<Option<ScopeItem<'_>>, String> {
+impl ItemRows<'_> {
+    pub fn next_row(&mut self) -> Result<Option<ItemRow<'_>>, String> {
         let Some(row) = self.0.next().map_err(|e| e.to_string())? else {
             return Ok(None);
         };
         let seq = row.get::<_, i64>(0).map_err(|e| e.to_string())?;
-        Ok(Some(ScopeItem {
+        Ok(Some(ItemRow {
             seq: ItemSeq(seq as u64),
             row,
         }))
     }
 }
 
-impl ScopeItem<'_> {
+impl ItemRow<'_> {
     pub fn decode(&self) -> Result<Item, String> {
         let value = self.row.get_ref(1).map_err(|e| e.to_string())?;
         let json = value.as_str().map_err(|e| e.to_string())?;
@@ -273,7 +289,15 @@ pub fn item(conn: &Connection, session: &str, id: &str) -> Result<Option<(ItemSe
             "SELECT seq, item FROM timeline_items WHERE session_id = ?1 AND item_id = ?2",
         )
         .map_err(|e| e.to_string())?;
-    Ok(decode_rows(&mut stmt, params![session, id])?.pop())
+    let rows = stmt
+        .query(params![session, id])
+        .map_err(|e| e.to_string())?;
+    let mut rows = ItemRows(rows);
+    let mut found = None;
+    while let Some(row) = rows.next_row()? {
+        found = Some((row.seq, row.decode()?));
+    }
+    Ok(found)
 }
 
 /// Committed items of `session` by scope key, and the highest ordinal.
@@ -551,7 +575,7 @@ mod tests {
         let reader = open_reader(&path).unwrap();
         assert_eq!(checkpoint(&reader, "S").unwrap(), Some(at));
         assert_eq!(checkpoint(&reader, "T").unwrap(), None);
-        let got = items(&reader, "S", None, 10).unwrap();
+        let got = items(&reader, "S", None, 10, usize::MAX, BTreeMap::new()).unwrap();
         assert_eq!(
             got,
             [
@@ -561,7 +585,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            items(&reader, "S", Some(ItemSeq(0)), 1).unwrap(),
+            items(
+                &reader,
+                "S",
+                Some(ItemSeq(0)),
+                1,
+                usize::MAX,
+                BTreeMap::new()
+            )
+            .unwrap(),
             [(ItemSeq(1), item(9))]
         );
         drop((reader, writer));
@@ -571,7 +603,48 @@ mod tests {
         drop(same);
         let other = open(&path, "2").unwrap();
         assert!(checkpoint(&other, "S").unwrap().is_none());
-        assert!(items(&other, "S", None, 10).unwrap().is_empty());
+        assert!(
+            items(&other, "S", None, 10, usize::MAX, BTreeMap::new())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn forward_pages_skip_shadowed_rows_and_stop_decoding_at_the_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = open(&tmp.path().join(CACHE_FILE), "1").unwrap();
+        let first = item(0);
+        let second = item(1);
+        let third = item(2);
+        let bytes = |item: &Item| serde_json::to_vec(item).unwrap().len();
+        // Invalid JSON makes any attempt to decode these rows fail.
+        db.execute_batch(
+            "INSERT INTO timeline_items VALUES
+                ('S', 0, 'old', '', 'invalid'), ('S', 3, 'later', '', 'invalid')",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO timeline_items VALUES ('S', 2, 'two', '', ?1)",
+            [serde_json::to_string(&third).unwrap()],
+        )
+        .unwrap();
+        let read = |limit, budget| {
+            let newer = BTreeMap::from([(ItemSeq(0), &first), (ItemSeq(1), &second)]);
+            items(&db, "S", None, limit, budget, newer)
+        };
+        assert!(read(0, 0).unwrap().is_empty());
+        assert_eq!(read(4, 0).unwrap(), [(ItemSeq(0), item(0))]);
+        let two = bytes(&first) + bytes(&second);
+        assert_eq!(read(4, two - 1).unwrap().len(), 1);
+        let all = [
+            (ItemSeq(0), item(0)),
+            (ItemSeq(1), item(1)),
+            (ItemSeq(2), item(2)),
+        ];
+        assert_eq!(read(3, usize::MAX).unwrap(), all);
+        assert_eq!(read(4, two + bytes(&third)).unwrap(), all);
+        assert!(read(4, usize::MAX).is_err());
     }
 
     #[test]

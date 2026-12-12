@@ -2132,9 +2132,6 @@ impl Actor {
         self.commit();
         self.cache()?;
         let cache = self.cache.as_ref().unwrap();
-        let mut items: BTreeMap<ItemSeq, Item> = cache::items(cache, &self.session, after, limit)?
-            .into_iter()
-            .collect();
         // What isn't committed yet: items final since the last commit and
         // items that may still change.
         let newer = self
@@ -2142,22 +2139,10 @@ impl Actor {
             .iter()
             .flat_map(|c| c.rows.iter().map(|(seq, item)| (*seq, item)))
             .chain(self.pending.iter().map(|(seq, item)| (*seq, item)))
-            .chain(self.projector().open_items());
-        for (seq, item) in newer {
-            if after.is_none_or(|after| seq > after) {
-                items.insert(seq, item.clone());
-            }
-        }
-        let mut page = Vec::new();
-        let mut bytes = 0;
-        for (seq, item) in items.into_iter().take(limit) {
-            bytes += serde_json::to_string(&item).map_or(0, |s| s.len());
-            if bytes > PAGE_BYTES && !page.is_empty() {
-                break;
-            }
-            page.push((seq, item));
-        }
-        Ok(page)
+            .chain(self.projector().open_items())
+            .filter(|(seq, _)| after.is_none_or(|after| *seq > after))
+            .collect();
+        cache::items(cache, &self.session, after, limit, PAGE_BYTES, newer)
     }
 }
 
