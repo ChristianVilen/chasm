@@ -298,6 +298,31 @@ fn inspect(app: &mut App, worktree: WorktreeRef) -> chasm_protocol::WorktreeInsp
 }
 
 #[test]
+fn changes_reject_a_clone_in_a_locked_checkout() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("worker", false)));
+    let dir = fx.path("worker");
+    git(&fx.root, &["worktree", "lock", dir.to_str().unwrap()]);
+    fs::rename(&dir, fx.dir.join("saved")).unwrap();
+    git(
+        &fx.root,
+        &["clone", "-qb", "worker", ".", dir.to_str().unwrap()],
+    );
+    fs::write(dir.join("README"), "foreign\n").unwrap();
+    let result = app.fetch(FetchReq::Changes {
+        worktree: fx.worktree("worker"),
+        scope: chasm_protocol::ChangeScope::Branch {},
+        turns_of: None,
+        ignore_whitespace: false,
+    });
+    assert!(
+        matches!(result, Err(chasm_protocol::FetchError::NotFound {})),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
     let fx = Fixture::new(30_000);
     let mut app = App::new(&fx.live);
@@ -339,7 +364,7 @@ fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
     let stat = row(&app).unwrap().diff.unwrap();
     assert_eq!((stat.files, stat.added, stat.deleted), (1, 2, 0));
     let Ok(FetchBody::Changes { changes }) = app.fetch(FetchReq::Changes {
-        worktree: worker,
+        worktree: worker.clone(),
         scope: chasm_protocol::ChangeScope::Branch {},
         turns_of: None,
         ignore_whitespace: false,
@@ -348,6 +373,31 @@ fn nested_worktree_stats_and_branch_changes_exclude_the_base_branch() {
     };
     assert_eq!(changes.files.len(), 1);
     assert_eq!(changes.files[0].path, "worker");
+
+    // A failed config lookup falls back to main. Repairing its external
+    // symlink target need not produce a checkout event.
+    let config = fx.dir.join("external.yaml");
+    fs::write(&config, "main_branch: [\n").unwrap();
+    fs::remove_file(dir.join(".workmux.yaml")).unwrap();
+    std::os::unix::fs::symlink(&config, dir.join(".workmux.yaml")).unwrap();
+    let patch = |app: &mut App| {
+        let Ok(FetchBody::ChangedFile { patch }) = app.fetch(FetchReq::ChangedFile {
+            worktree: worker.clone(),
+            scope: chasm_protocol::ChangeScope::Branch {},
+            path: "parent".into(),
+            old_path: None,
+            ignore_whitespace: false,
+        }) else {
+            panic!("no patch")
+        };
+        patch
+    };
+    assert!(matches!(
+        patch(&mut app),
+        chasm_protocol::FilePatch::Hunks { .. }
+    ));
+    fs::write(&config, "main_branch: main\n").unwrap();
+    assert_eq!(patch(&mut app), chasm_protocol::FilePatch::Unchanged {});
 }
 
 #[test]

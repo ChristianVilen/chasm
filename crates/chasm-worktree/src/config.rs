@@ -207,13 +207,8 @@ pub fn load(lookup: &Lookup<'_>) -> Result<Config, ConfigError> {
         Some(path) => read(path)?,
         None => RawConfig::default(),
     };
-    let found = find_project(lookup.start, lookup.worktree_root).or_else(|| {
-        PROJECT_FILES
-            .iter()
-            .map(|name| lookup.main_root.join(name))
-            .find(|p| p.is_file())
-            .map(|file| (file, PathBuf::new()))
-    });
+    let found = find_project(lookup.start, lookup.worktree_root)
+        .or_else(|| project_path(lookup.main_root).map(|file| (file, PathBuf::new())));
     let (project, project_file, rel_dir) = match found {
         Some((file, rel)) => (read(&file)?, Some(file), rel),
         None => (RawConfig::default(), None, PathBuf::new()),
@@ -337,8 +332,8 @@ fn env_var<'a>(env: &'a [(OsString, OsString)], name: &str) -> Option<&'a OsStri
     env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v)
 }
 
-/// The global config file, if one exists.
-fn global_path(env: &[(OsString, OsString)]) -> Option<PathBuf> {
+/// The active global configuration file, in lookup precedence order.
+pub fn global_path(env: &[(OsString, OsString)]) -> Option<PathBuf> {
     let in_dir = |dir: PathBuf| {
         ["config.yaml", "config.yml"]
             .iter()
@@ -357,6 +352,14 @@ fn global_path(env: &[(OsString, OsString)]) -> Option<PathBuf> {
         .and_then(|home| in_dir(home.join(".config")))
 }
 
+/// The active project file directly in this directory.
+pub fn project_path(dir: &Path) -> Option<PathBuf> {
+    PROJECT_FILES
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
+
 /// The nearest project config from `start` up to `root`, and its
 /// directory relative to `root`.
 fn find_project(start: &Path, root: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -364,11 +367,7 @@ fn find_project(start: &Path, root: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut dir = start.to_path_buf();
     let mut rel = rel.to_path_buf();
     loop {
-        if let Some(file) = PROJECT_FILES
-            .iter()
-            .map(|name| dir.join(name))
-            .find(|p| p.is_file())
-        {
+        if let Some(file) = project_path(&dir) {
             return Some((file, rel));
         }
         if dir == root || !dir.pop() {

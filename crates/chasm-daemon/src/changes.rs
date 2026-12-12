@@ -182,7 +182,7 @@ pub(crate) fn fetch(
                 let steps = shared.steps.count(&dir);
                 let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
                 settled(find, |found| {
-                    let (from, to) = match found {
+                    let Ends { from, to, .. } = match found {
                         Err(unavailable) => {
                             return Ok(Changes {
                                 unavailable: Some(unavailable),
@@ -290,7 +290,7 @@ pub(crate) fn fetch(
             let steps = shared.steps.count(&dir);
             let find = || ends(shared, &tools, (&catalog, at), scope, deadline, steps);
             let patch = settled(find, |found| {
-                let (from, to) = found.map_err(internal)?;
+                let Ends { from, to, .. } = found.map_err(internal)?;
                 changes::patch(
                     &tools,
                     &dir,
@@ -421,8 +421,8 @@ fn cached_patch(
         let dir = catalog.worktrees[at].path.clone();
         let steps = shared.steps.count(&dir);
         let find = || ends(shared, tools, (&catalog, at), scope, deadline, steps);
-        let (diff, ended) = settled(find, |found| {
-            let (from, to) = found.map_err(internal)?;
+        let (diff, ended, fallback) = settled(find, |found| {
+            let Ends { from, to, fallback } = found.map_err(internal)?;
             let ended = matches!(to, End::Tree(_));
             changes::scope_diff(
                 tools,
@@ -432,9 +432,16 @@ fn cached_patch(
                 whitespace(ignore_whitespace),
                 deadline,
             )
-            .map(|diff| (diff, ended))
+            .map(|diff| (diff, ended, fallback))
             .map_err(internal)
         })?;
+        // A temporary target lookup failure can clear without a watch
+        // event. Serve this patch but never reuse the fallback diff.
+        if fallback {
+            return Ok(file
+                .and_then(|(path, old)| diff.as_ref()?.patch(path, old))
+                .map(file_patch));
+        }
         slot.keep(
             &mut read,
             Read {
@@ -470,7 +477,15 @@ fn whitespace(ignore: bool) -> changes::Whitespace {
 }
 
 /// Where a scope starts and ends, or why it can't be compared.
-type Found = Result<(String, End), String>;
+type Found = Result<Ends, String>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Ends {
+    from: String,
+    to: End,
+    /// The branch target lookup failed, so this comparison cannot be cached.
+    fallback: bool,
+}
 
 /// What `read` makes of the ends `find` finds. Read up to the files now,
 /// they are found again after, and read again if they moved: a turn that
@@ -485,7 +500,7 @@ fn settled<T>(
     mut read: impl FnMut(Found) -> Result<T, FetchError>,
 ) -> Result<T, FetchError> {
     let found = find()?;
-    let live = matches!(found, Ok((_, End::Live)));
+    let live = matches!(found, Ok(Ends { to: End::Live, .. }));
     let out = read(found.clone())?;
     if !live {
         return Ok(out);
@@ -540,6 +555,9 @@ fn checkout(
     let at = (catalog.worktrees.iter())
         .position(|w| w.path == dir && !w.bare)
         .ok_or(FetchError::NotFound {})?;
+    if !crate::publish::catalog::checks_out(&dir, &catalog.project.git_dir) {
+        return Err(FetchError::NotFound {});
+    }
     Ok((catalog, at))
 }
 
@@ -568,7 +586,7 @@ fn ends(
     // The files now, while a rewind or undo puts some back, are neither
     // before nor after it; nor, read as one began or ended, are they known
     // to be either.
-    if matches!(found, Ok((_, End::Live)))
+    if matches!(found, Ok(Ends { to: End::Live, .. }))
         && (shared.steps.count(dir) != steps
             || crate::rewind::stepping_in(&shared.db(), dir)
                 .map_err(|e| internal(e.to_string()))?)
@@ -594,7 +612,7 @@ fn ends_in(
         ChangeScope::Branch {} | ChangeScope::Uncommitted {} => {
             let uncommitted = matches!(scope, ChangeScope::Uncommitted {});
             let target = if uncommitted {
-                None
+                Ok(None)
             } else {
                 chasm_worktree::land::target_by(
                     tools,
@@ -604,10 +622,16 @@ fn ends_in(
                     Some(deadline),
                 )
             };
+            let fallback = target.is_err();
+            let target = target.ok().flatten();
             let from =
                 changes::base_in(tools, catalog, at, uncommitted, target.as_deref(), deadline)
                     .map_err(internal)?;
-            Ok(Ok((from, End::Live)))
+            Ok(Ok(Ends {
+                from,
+                to: End::Live,
+                fallback,
+            }))
         }
         ChangeScope::Turn { session, prompt } => {
             let session = session.to_string();
@@ -653,7 +677,11 @@ fn ends_in(
                     Err(why) => return Ok(Err(why)),
                 },
             };
-            Ok(Ok((from, to)))
+            Ok(Ok(Ends {
+                from,
+                to,
+                fallback: false,
+            }))
         }
     }
 }
@@ -724,15 +752,23 @@ mod tests {
 
     use chasm_catalog::changes::End;
 
-    use super::{Pool, WORKERS, plain, settled};
+    use super::{Ends, Pool, WORKERS, plain, settled};
 
     /// A turn read up to the files now while the next one started is read
     /// again between its checkpoints; one still the latest is read once.
     /// Files read as a rewind started putting some back aren't shown.
     #[test]
     fn a_turn_that_ended_while_read_is_read_again_between_its_checkpoints() {
-        let live = Ok(("before".to_owned(), End::Live));
-        let ended = Ok(("before".to_owned(), End::Tree("next".to_owned())));
+        let live = Ok(Ends {
+            from: "before".to_owned(),
+            to: End::Live,
+            fallback: false,
+        });
+        let ended = Ok(Ends {
+            from: "before".to_owned(),
+            to: End::Tree("next".to_owned()),
+            fallback: false,
+        });
         let mut found = vec![ended.clone(), live.clone()];
         let mut reads = Vec::new();
         let out = settled(

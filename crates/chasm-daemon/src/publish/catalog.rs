@@ -26,18 +26,19 @@
 //! requests.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_catalog::{Catalog, Tools, Worktree};
+use chasm_catalog::{Catalog, DiffRead, DiffRequest, Tools, Worktree};
 use chasm_protocol::{DiffStat, ProjectId, ProjectKind, ProjectRow, WorktreeRow};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::global::{GlobalMsg, WorktreeDiffs};
-use crate::watch::Watches;
+use crate::watch::{RETRY, Stamp, Watches};
 
 /// Time for reading one worktree's diff stat.
 const DIFF_TIMEOUT: Duration = Duration::from_secs(2);
@@ -388,7 +389,7 @@ fn listing<'a>(listed: &'a HashMap<PathBuf, Listed>, path: &Path) -> Option<&'a 
 
 /// Whether `worktree` is a checkout of the repository at `git_dir`: its
 /// `.git` is that directory, or a `gitdir:` file pointing into it.
-fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
+pub(crate) fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
     let dot_git = worktree.join(".git");
     let target = match std::fs::read_to_string(&dot_git) {
         Ok(text) => match text.strip_prefix("gitdir:") {
@@ -412,46 +413,267 @@ struct Followed {
     project: ProjectId,
     generation: u64,
     catalog: Catalog,
-    /// The watcher's change counts of its worktrees as they were taken
-    /// before the last read; `None` until it is read.
-    stamps: Option<Vec<Option<u64>>>,
+    previous: Option<Snapshot>,
+    fresh: bool,
+    cache: Vec<Checkout>,
     read_at: Instant,
+    retry: Option<Instant>,
+    needs_reload: bool,
+}
+
+#[derive(Default)]
+struct Checkout {
+    reload: Option<Reload>,
+    basis: Option<chasm_catalog::DiffBasis>,
+    target: Option<String>,
+    retry_stat: bool,
+    retry_target: bool,
+}
+
+struct Reload {
+    oid: Vec<u8>,
+    branch: String,
+    after: Instant,
+}
+
+#[derive(PartialEq)]
+struct Snapshot {
+    stamps: Vec<Option<Stamp>>,
+    configs: Vec<ConfigStamp>,
+}
+
+#[derive(PartialEq)]
+struct ConfigStamp {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    identity: Option<(u64, u64, i64, i64)>,
+}
+
+impl Snapshot {
+    fn take(
+        catalog: &Catalog,
+        tools: &Tools,
+        watches: &Arc<Watches>,
+        previous: Option<&Self>,
+    ) -> Self {
+        // Global files and project symlink targets can be outside the
+        // watched roots. The main checkout's config is a fallback for all.
+        let configs = chasm_worktree::config::global_path(&tools.env)
+            .into_iter()
+            .chain(
+                catalog
+                    .worktrees
+                    .iter()
+                    .filter_map(|w| chasm_worktree::config::project_path(&w.path)),
+            )
+            .map(|path| {
+                let meta = path.metadata().ok();
+                ConfigStamp {
+                    path,
+                    modified: meta.as_ref().and_then(|m| m.modified().ok()),
+                    identity: meta.map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())),
+                }
+            })
+            .collect();
+        // A linked checkout's Changes panel may have cached a patch
+        // using a config outside its watch. Wake it before sampling stamps.
+        let config_changed = previous.is_some_and(|old| old.configs != configs);
+        let stamps = catalog
+            .worktrees
+            .iter()
+            .map(|w| {
+                if w.bare || w.prunable.is_some() {
+                    return None;
+                }
+                if config_changed {
+                    watches.changed(&w.path);
+                }
+                watches.diff_stamp(tools, &w.path).ok()
+            })
+            .collect();
+        Self { stamps, configs }
+    }
 }
 
 impl Followed {
-    /// The change counts of the project's checkouts, watching them from
-    /// now. A checkout that can't be watched has none.
-    fn stamp(&self, tools: &Tools, watches: &Arc<Watches>) -> Vec<Option<u64>> {
-        (self.catalog.worktrees.iter())
-            .map(|w| {
-                (!w.bare && w.path.is_dir())
-                    .then(|| watches.stamp(tools, &w.path).ok())
-                    .flatten()
-            })
-            .collect()
+    fn due(&self, tools: &Tools, watches: &Arc<Watches>) -> Option<Snapshot> {
+        if !self.fresh && self.read_at.elapsed() < REREAD {
+            return None;
+        }
+        let retry = self.retry.is_some_and(|at| Instant::now() >= at);
+        if retry {
+            // A failed target lookup can recover without a filesystem event.
+            for (tree, cached) in self.catalog.worktrees.iter().zip(&self.cache) {
+                if cached.retry_target {
+                    watches.target_retry(&tree.path);
+                }
+            }
+        }
+        let snapshot = Snapshot::take(&self.catalog, tools, watches, self.previous.as_ref());
+        (self.fresh || self.previous.as_ref() != Some(&snapshot) || retry).then_some(snapshot)
     }
 
-    /// Whether the project is due a read: it was loaded again, or a file
-    /// of one of its worktrees changed and the last read isn't just done.
-    fn due(&self, tools: &Tools, watches: &Arc<Watches>) -> bool {
-        match &self.stamps {
-            None => true,
-            Some(read) => self.read_at.elapsed() >= REREAD && *read != self.stamp(tools, watches),
+    fn read(&mut self, tools: &Tools, snapshot: Snapshot) -> GlobalMsg {
+        // Only acknowledge observations taken before git runs. A change
+        // during the read must still differ on the next poll.
+        let previous = &self.previous;
+        let current = &snapshot;
+        let trees = &self.catalog.worktrees;
+        let missing = trees
+            .iter()
+            .zip(&current.stamps)
+            .any(|(w, s)| !w.bare && w.prunable.is_none() && s.is_none());
+        let retry = self.retry.is_some_and(|at| Instant::now() >= at);
+        // Losing or gaining coverage changes the stamp. Between transitions
+        // poll missing watches on the retry interval, not on unrelated edits.
+        let shared = self.fresh
+            || self.needs_reload
+            || (missing && retry)
+            || previous.as_ref().is_none_or(|old| {
+                old.configs != current.configs
+                    || old
+                        .stamps
+                        .iter()
+                        .zip(&current.stamps)
+                        .any(|(a, b)| a.map(|s| s.shared) != b.map(|s| s.shared))
+            });
+        let mut selected = Vec::new();
+        for (i, (w, cached)) in trees.iter().zip(&mut self.cache).enumerate() {
+            let changed = !shared
+                && previous
+                    .as_ref()
+                    .is_some_and(|old| old.stamps[i] != current.stamps[i]);
+            if w.bare
+                || w.prunable.is_some()
+                || !(shared || changed || (retry && (cached.retry_stat || cached.retry_target)))
+            {
+                continue;
+            }
+            // Resolve once for both the displayed target and the stat. A failed
+            // lookup uses the main HEAD fallback until both can be read again.
+            if shared || cached.retry_target {
+                let target = chasm_worktree::land::target_by(
+                    tools,
+                    &self.catalog.project,
+                    w,
+                    None,
+                    Some(Instant::now() + DIFF_TIMEOUT),
+                );
+                cached.retry_target = target.is_err();
+                cached.target = target.ok().flatten();
+                cached.basis = None;
+            }
+            selected.push(DiffRequest {
+                index: i,
+                target: cached.target.clone(),
+                previous: cached.basis.take(),
+            });
+        }
+        let stats = self.catalog.diff_stats_for(tools, DIFF_TIMEOUT, &selected);
+        self.previous = Some(snapshot);
+        self.fresh = false;
+        self.needs_reload = false;
+        let now = Instant::now();
+        for (request, stat) in selected.iter().zip(&stats) {
+            let reload = &mut self.cache[request.index].reload;
+            if let DiffRead::HeadChanged { oid, branch } = stat {
+                if reload
+                    .as_ref()
+                    .is_none_or(|r| now >= r.after || r.oid != *oid || r.branch != *branch)
+                {
+                    *reload = Some(Reload {
+                        oid: oid.clone(),
+                        branch: branch.clone(),
+                        after: now + RETRY,
+                    });
+                    self.needs_reload = true;
+                }
+            } else {
+                *reload = None;
+            }
+        }
+        if self.needs_reload {
+            self.read_at = Instant::now();
+            self.retry = Some(self.read_at + RETRY);
+            return GlobalMsg::Reload(self.catalog.project.root.clone());
+        }
+        let mut diffs = Vec::with_capacity(selected.len());
+        for (request, stat) in selected.into_iter().zip(stats) {
+            let w = &trees[request.index];
+            let cached = &mut self.cache[request.index];
+            cached.retry_stat = matches!(
+                stat,
+                DiffRead::Failed | DiffRead::WrongCheckout | DiffRead::HeadChanged { .. }
+            );
+            if matches!(stat, DiffRead::WrongCheckout | DiffRead::HeadChanged { .. }) {
+                cached.target = None;
+                cached.retry_target = true;
+            }
+            let stat = match stat {
+                DiffRead::Ready(stat, basis) => {
+                    cached.basis = Some(basis);
+                    Some(stat)
+                }
+                _ => None,
+            };
+            let stat3 = |s: chasm_catalog::DiffStat| DiffStat {
+                files: s.files,
+                added: s.added,
+                deleted: s.deleted,
+            };
+            diffs.push(WorktreeDiffs {
+                path: w.path.to_string_lossy().into_owned(),
+                diff: stat.map(|s| stat3(s.branch)),
+                uncommitted: stat.map(|s| stat3(s.uncommitted)),
+                commits: stat.map_or(0, |s| s.commits),
+                base: cached.target.clone(),
+            });
+        }
+        self.read_at = Instant::now();
+        if retry {
+            self.retry = None;
+        }
+        if missing || self.cache.iter().any(|c| c.retry_stat || c.retry_target) {
+            self.retry.get_or_insert(self.read_at + RETRY);
+        }
+        GlobalMsg::Diffs {
+            project: self.project.clone(),
+            generation: self.generation,
+            diffs,
         }
     }
 }
 
 /// Follows the project of a load, read from its latest.
 fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectId, u64, Catalog)) {
-    let fresh = Followed {
+    let mut fresh = Followed {
         project,
         generation,
+        cache: catalog
+            .worktrees
+            .iter()
+            .map(|_| Checkout::default())
+            .collect(),
         catalog,
-        stamps: None,
+        previous: None,
+        fresh: true,
+        retry: None,
+        needs_reload: false,
         read_at: Instant::now(),
     };
     match followed.iter_mut().find(|f| f.project == fresh.project) {
-        Some(entry) => *entry = fresh,
+        Some(entry) => {
+            // A reload can return the very same listing. Keep the deadline
+            // for each mismatched HEAD, but read all stats for the new generation.
+            if entry.catalog == fresh.catalog {
+                for (new, old) in fresh.cache.iter_mut().zip(&mut entry.cache) {
+                    new.reload = old.reload.take();
+                }
+            }
+            // Config changes outside watched roots must survive a catalog reload.
+            fresh.previous = entry.previous.take();
+            *entry = fresh;
+        }
         None => followed.push(fresh),
     }
 }
@@ -476,7 +698,11 @@ fn spawn_diffs(
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
-            let Some(at) = followed.iter().position(|f| f.due(&tools, &watches)) else {
+            watches.cleanup();
+            let Some((entry, snapshot)) = followed
+                .iter_mut()
+                .find_map(|f| f.due(&tools, &watches).map(|snapshot| (f, snapshot)))
+            else {
                 match rx.recv_timeout(FOLLOW) {
                     Ok(load) => queue(&mut followed, load),
                     Err(RecvTimeoutError::Timeout) => {}
@@ -484,46 +710,7 @@ fn spawn_diffs(
                 }
                 continue;
             };
-            let entry = &mut followed[at];
-            // Taken before git runs, so an edit during the read is read
-            // again.
-            entry.stamps = Some(entry.stamp(&tools, &watches));
-            entry.read_at = Instant::now();
-            let catalog = &entry.catalog;
-            let targets: Vec<_> = catalog
-                .worktrees
-                .iter()
-                .map(|w| chasm_worktree::land::base(&tools, &catalog.project, w))
-                .collect();
-            let stats = catalog.diff_stats(&tools, DIFF_TIMEOUT, &targets);
-            let diffs = catalog
-                .worktrees
-                .iter()
-                .zip(stats)
-                .zip(targets)
-                .filter(|((w, _), _)| !w.bare)
-                .map(|((w, stat), base)| {
-                    let stat3 = |s: chasm_catalog::DiffStat| DiffStat {
-                        files: s.files,
-                        added: s.added,
-                        deleted: s.deleted,
-                    };
-                    WorktreeDiffs {
-                        path: w.path.to_string_lossy().into_owned(),
-                        diff: stat.map(|s| stat3(s.branch)),
-                        uncommitted: stat.map(|s| stat3(s.uncommitted)),
-                        commits: stat.map_or(0, |s| s.commits),
-                        base,
-                    }
-                })
-                .collect();
-            let msg = GlobalMsg::Diffs {
-                project: entry.project.clone(),
-                generation: entry.generation,
-                diffs,
-            };
-            entry.read_at = Instant::now();
-            if global.send(msg).is_err() {
+            if global.send(entry.read(&tools, snapshot)).is_err() {
                 return;
             }
         }
@@ -662,7 +849,9 @@ fn register(
         .is_ok_and(|c| crate::folder::is_home(&crate::profile::canonical(&c.project.root)));
     match loaded {
         Ok(catalog) if !at_home => registered(db, config, catalog),
-        Ok(_) | Err(chasm_catalog::CatalogError::NotARepository { .. }) if open && path.is_dir() => {
+        Ok(_) | Err(chasm_catalog::CatalogError::NotARepository { .. })
+            if open && path.is_dir() =>
+        {
             let row = new_folder(db, config, &dir, ProjectKind::Folder)?;
             let worktree = folder_worktree(&row);
             Ok((row, vec![worktree], None))
@@ -818,6 +1007,412 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn replaced_checkout_does_not_reload() {
+        replaced_checkout("main", false);
+    }
+
+    #[test]
+    fn replaced_checkout_with_matching_head_has_no_stats() {
+        replaced_checkout("topic", false);
+    }
+
+    #[test]
+    fn replaced_checkout_during_read() {
+        replaced_checkout("topic", true);
+    }
+
+    fn replaced_checkout(branch: &str, swap: bool) {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let root = dir.join("main");
+        let path = dir.join("topic");
+        let mut tools = Tools::inherit();
+        tools
+            .env
+            .retain(|(key, _)| key != "XDG_CONFIG_HOME" && key != "HOME");
+        tools
+            .env
+            .push(("HOME".into(), dir.clone().into_os_string()));
+        let git = |args: &[&str]| {
+            assert!(
+                tools
+                    .command(Path::new("git"))
+                    .current_dir(&dir)
+                    .args(["-c", "user.name=test", "-c", "user.email=t@example.org"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&["init", "-q", "-b", "main", "main"]);
+        fs::write(root.join("tracked"), "start\n").unwrap();
+        git(&["-C", "main", "add", "tracked"]);
+        git(&["-C", "main", "commit", "-qm", "start"]);
+        git(&[
+            "-C", "main", "worktree", "add", "--lock", "-qb", "topic", "../topic",
+        ]);
+        let catalog = Catalog::load(&tools, &root).unwrap();
+        fs::rename(&path, dir.join("saved")).unwrap();
+        git(&["clone", "-q", "-b", branch, "main", "topic"]);
+        fs::write(path.join("tracked"), "foreign\n").unwrap();
+        fs::write(root.join("tracked"), "healthy\n").unwrap();
+        if swap {
+            use std::os::unix::fs::PermissionsExt;
+            fs::rename(&path, dir.join("clone")).unwrap();
+            fs::rename(dir.join("saved"), &path).unwrap();
+            tools.git = dir.join("swap-git");
+            fs::write(
+                &tools.git,
+                r#"#!/bin/sh
+if test "$3" = "$HOME/topic" && test "$4" = rev-parse; then
+    git "$@" && mv "$HOME/topic" "$HOME/saved" && mv "$HOME/clone" "$HOME/topic"
+    exit $?
+fi
+exec git "$@"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&tools.git, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let watches = Arc::new(Watches::default());
+        let mut followed = Vec::new();
+        let loaded = Catalog::load(&tools, &root).unwrap();
+        assert_eq!(catalog, loaded);
+        queue(&mut followed, (ProjectId("p".into()), 1, loaded));
+        let entry = &mut followed[0];
+        let read = |entry: &mut Followed, tools: &Tools| {
+            entry.read_at -= REREAD;
+            let snapshot = entry.due(tools, &watches).unwrap();
+            let GlobalMsg::Diffs { diffs, .. } = entry.read(tools, snapshot) else {
+                panic!("unexpected reload");
+            };
+            diffs
+        };
+        let diffs = read(entry, &tools);
+        assert_eq!(diffs[0].uncommitted.as_ref().unwrap().added, 1);
+        assert!(diffs[1].diff.is_none());
+        assert!(diffs[1].base.is_none());
+        assert!(entry.retry.is_some());
+        tools.git = "git".into();
+        // Let the watcher observe the clone even when the swap happened
+        // after the first snapshot. A retry must still reject it.
+        entry.retry = Some(Instant::now());
+        let retry = read(entry, &tools);
+        let linked = |w: &&WorktreeDiffs| w.path == path.to_str().unwrap();
+        assert!(retry.iter().find(linked).unwrap().diff.is_none());
+        assert!(entry.retry.is_some());
+        fs::rename(&path, dir.join("clone")).unwrap();
+        fs::create_dir(&path).unwrap();
+        entry.retry = Some(Instant::now());
+        let empty = read(entry, &tools);
+        assert!(empty.iter().find(linked).unwrap().base.is_none());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(dir.join("saved"), &path).unwrap();
+        let restored = read(entry, &tools);
+        assert_eq!(
+            restored
+                .iter()
+                .find(linked)
+                .unwrap()
+                .uncommitted
+                .as_ref()
+                .unwrap()
+                .added,
+            0
+        );
+    }
+
+    #[test]
+    fn incremental_diff_reads_one_of_eight_checkouts() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let root = dir.join("main");
+        fs::create_dir(&root).unwrap();
+        let mut tools = Tools::inherit();
+        tools
+            .env
+            .retain(|(key, _)| key != "XDG_CONFIG_HOME" && key != "HOME");
+        tools
+            .env
+            .push(("HOME".into(), dir.clone().into_os_string()));
+        let git = |path: &Path, args: &[&str]| {
+            assert!(
+                tools
+                    .command(Path::new("git"))
+                    .current_dir(path)
+                    .args(["-c", "user.name=test", "-c", "user.email=t@example.org"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join("tracked"), "start\n").unwrap();
+        git(&root, &["add", "tracked"]);
+        git(&root, &["commit", "-qm", "start"]);
+        for i in 1..8 {
+            let branch = format!("topic{i}");
+            let path = dir.join(&branch);
+            git(
+                &root,
+                &["worktree", "add", "-qb", &branch, path.to_str().unwrap()],
+            );
+            fs::write(path.join("tracked"), "start\ncommit\n").unwrap();
+            git(&path, &["commit", "-qam", &branch]);
+        }
+
+        git(&root, &["branch", "external", "topic4"]);
+        let config = dir.join("external.yml");
+        std::os::unix::fs::symlink(&config, root.join(".workmux.yaml")).unwrap();
+        fs::write(root.join(".git/info/exclude"), ".workmux.yaml\n").unwrap();
+        let catalog = Catalog::load(&tools, &root).unwrap();
+        let log = dir.join("calls");
+        let wrapper = dir.join("count-git");
+        fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+if test -f "$HOME/fail"; then exit 2; fi
+case "$*" in *branch.topic4.workmux-base*) if test -f "$HOME/fail-target"; then sleep 3; touch "$HOME/stalled"; exit 2; fi;; esac
+exec git "$@"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut counted = tools.clone();
+        counted.git = wrapper;
+        let mut followed = Vec::new();
+        let project = ProjectId("p".into());
+        queue(&mut followed, (project.clone(), 1, catalog.clone()));
+        let entry = &mut followed[0];
+        let watches = Arc::new(Watches::default());
+        let read = |entry: &mut Followed, snapshot, generation| {
+            let GlobalMsg::Diffs {
+                generation: actual,
+                diffs,
+                ..
+            } = entry.read(&counted, snapshot)
+            else {
+                panic!("unexpected reload");
+            };
+            assert_eq!(actual, generation);
+            diffs
+        };
+        let snapshot = || Snapshot::take(&catalog, &counted, &watches, None);
+        let initial = read(entry, snapshot(), 1);
+        assert_eq!(initial.len(), 8);
+        assert!(initial.iter().all(|w| w.diff.is_some()));
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.matches("--git-path index").count(), 8);
+        assert_eq!(calls.matches("config --local --get").count(), 7);
+        assert_eq!(calls.matches("merge-base ").count(), 7);
+        eprintln!("full refresh: {} Git calls", calls.lines().count());
+        fs::write(&log, "").unwrap();
+        entry.read_at -= REREAD;
+        assert!(entry.due(&counted, &watches).is_none());
+        assert_eq!(fs::read_to_string(&log).unwrap(), "");
+        let path = dir.join("topic4");
+        let edit = |contents: &str| {
+            let seen = watches.stamp(&counted, &path).unwrap();
+            fs::write(path.join("tracked"), contents).unwrap();
+            watches.ask((1, 1));
+            let moved = watches
+                .wait(
+                    &counted,
+                    &path,
+                    seen,
+                    Duration::from_secs(5),
+                    (1, 1),
+                    || false,
+                )
+                .unwrap();
+            assert_ne!(seen, moved);
+        };
+        edit("start\ncommit\nedit\n");
+        let changed = entry.due(&counted, &watches).unwrap();
+        let updated = read(entry, changed, 1);
+        assert_eq!(updated.len(), 1);
+        let w = &updated[0];
+        assert_eq!(w.path, path.to_str().unwrap());
+        assert_eq!(w.base.as_deref(), Some("main"));
+        assert_eq!(w.commits, 1);
+        assert_eq!(w.diff.as_ref().unwrap().added, 2);
+        assert_eq!(w.uncommitted.as_ref().unwrap().added, 1);
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 5, "{calls}");
+        assert_eq!(calls.matches("check-ignore").count(), 1);
+        fs::write(&log, "").unwrap();
+        assert!(
+            calls
+                .lines()
+                .all(|line| line.contains(path.to_str().unwrap()))
+        );
+        assert_eq!(calls.matches("diff --numstat").count(), 2);
+        assert_eq!(calls.matches("--git-path index").count(), 1);
+        assert_eq!(calls.matches("ls-files").count(), 1);
+
+        // A second edit after the poll but before publication remains due.
+        edit("another\n");
+        let before = snapshot();
+        edit("last\n");
+        read(entry, before, 1);
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 4, "{calls}");
+        fs::write(&log, "").unwrap();
+        entry.read_at -= REREAD;
+        let pending = entry.due(&counted, &watches).unwrap();
+        fs::write(dir.join("fail"), "").unwrap();
+        assert!(read(entry, pending, 1)[0].diff.is_none());
+        fs::remove_file(dir.join("fail")).unwrap();
+        entry.retry = Some(Instant::now());
+        entry.read_at -= REREAD;
+        let retry = entry.due(&counted, &watches).unwrap();
+        assert!(read(entry, retry, 1)[0].diff.is_some());
+
+        let retry_calls = fs::read_to_string(&log).unwrap();
+        fs::write(&config, "main_branch: main\n").unwrap();
+        read(entry, snapshot(), 1);
+        let seen = watches.stamp(&counted, &path).unwrap();
+        fs::write(&config, "main_branch: external\n").unwrap();
+        entry.read_at -= REREAD;
+        let config_change = entry.due(&counted, &watches).unwrap();
+        assert_ne!(seen, watches.stamp(&counted, &path).unwrap());
+        fs::write(dir.join("fail-target"), "").unwrap();
+        let fallback = &read(entry, config_change, 1)[4];
+        assert!(!dir.join("stalled").exists());
+        assert_eq!(fallback.base, None);
+        assert_eq!(fallback.commits, 1);
+        assert!(entry.retry.is_some());
+        fs::remove_file(dir.join("fail-target")).unwrap();
+        let seen = watches.stamp(&counted, &path).unwrap();
+        entry.retry = Some(Instant::now());
+        entry.read_at -= REREAD;
+        let retry = entry.due(&counted, &watches).unwrap();
+        let recovered = read(entry, retry, 1);
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].base.as_deref(), Some("external"));
+        assert_eq!(recovered[0].commits, 0);
+        assert_eq!(recovered[0].diff, recovered[0].uncommitted);
+        assert_ne!(seen, watches.stamp(&counted, &path).unwrap());
+
+        // The target moves without a checkout HEAD or config change.
+        let seen = watches.stamp(&counted, &path).unwrap();
+        git(&root, &["branch", "-f", "external", "main"]);
+        watches.ask((3, 1));
+        let moved = watches
+            .wait(
+                &counted,
+                &path,
+                seen,
+                Duration::from_secs(5),
+                (3, 1),
+                || false,
+            )
+            .unwrap();
+        assert_ne!(moved, seen);
+        entry.read_at -= REREAD;
+        let changed = entry.due(&counted, &watches).unwrap();
+        let moved = &read(entry, changed, 1)[4];
+        assert_eq!(moved.base.as_deref(), Some("external"));
+        assert_eq!(moved.commits, 1);
+        assert_ne!(moved.diff, moved.uncommitted);
+        let mut missing = snapshot();
+        missing.stamps[2] = None;
+        assert_eq!(read(entry, missing, 1).len(), 8);
+        assert!(entry.retry.is_some());
+        fs::write(&log, "").unwrap();
+        let mut edited = snapshot();
+        edited
+            .stamps
+            .clone_from(&entry.previous.as_ref().unwrap().stamps);
+        edited.stamps[4].as_mut().unwrap().moved += 1;
+        read(entry, edited, 1);
+        let calls = fs::read_to_string(&log).unwrap();
+        eprintln!(
+            "edit with missing watcher: {} Git calls",
+            calls.lines().count()
+        );
+        assert_eq!(calls.lines().count(), 4);
+        assert_eq!(read(entry, snapshot(), 1).len(), 8);
+        git(&root, &["config", "branch.topic4.workmux-base", "topic2"]);
+        watches.ask((2, 1));
+        watches
+            .wait(
+                &counted,
+                &root,
+                entry.previous.as_ref().unwrap().stamps[0].unwrap().moved,
+                Duration::from_secs(5),
+                (2, 1),
+                || false,
+            )
+            .unwrap();
+        let refreshed = read(entry, snapshot(), 1);
+        assert_eq!(refreshed.len(), 8);
+        assert_eq!(
+            refreshed
+                .iter()
+                .find(|w| w.path == path.to_str().unwrap())
+                .unwrap()
+                .base
+                .as_deref(),
+            Some("topic2")
+        );
+
+        git(&path, &["commit", "-qam", "new head"]);
+        watches.ask((2, 2));
+        let seen = entry.previous.as_ref().unwrap().stamps[4].unwrap();
+        let moved = watches
+            .wait(
+                &counted,
+                &path,
+                seen.moved,
+                Duration::from_secs(5),
+                (2, 2),
+                || false,
+            )
+            .unwrap();
+        assert_ne!(moved, seen.moved);
+        assert!(matches!(
+            entry.read(&counted, snapshot()),
+            GlobalMsg::Reload(_)
+        ));
+        queue(
+            &mut followed,
+            (project.clone(), 2, Catalog::load(&tools, &root).unwrap()),
+        );
+        assert_eq!(read(&mut followed[0], snapshot(), 2).len(), 8);
+        queue(&mut followed, (project.clone(), 3, catalog.clone()));
+        assert!(matches!(
+            followed[0].read(&counted, snapshot()),
+            GlobalMsg::Reload(_)
+        ));
+        queue(&mut followed, (project, 4, catalog.clone()));
+        let stale = read(&mut followed[0], snapshot(), 4);
+        assert!(stale[0].diff.is_some());
+        assert!(stale[4].diff.is_none());
+        assert!(followed[0].retry.is_some());
+        git(&path, &["commit", "--allow-empty", "-qm", "another head"]);
+        let mut next = snapshot();
+        next.stamps[4].as_mut().unwrap().shared += 1;
+        assert!(matches!(
+            followed[0].read(&counted, next),
+            GlobalMsg::Reload(_)
+        ));
+        assert!(!retry_calls.contains("config --local"));
+        let seen = watches.stamp(&counted, &path).unwrap();
+        fs::write(&config, "main_branch: main\n").unwrap();
+        queue(&mut followed, (ProjectId("p".into()), 5, catalog.clone()));
+        assert!(followed[0].due(&counted, &watches).is_some());
+        assert_ne!(seen, watches.stamp(&counted, &path).unwrap());
+    }
 
     #[test]
     fn a_listed_worktree_holds_only_paths_with_no_repository_between() {

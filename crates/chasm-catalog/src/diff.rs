@@ -17,6 +17,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,6 +56,34 @@ pub struct WorktreeStat {
     pub commits: u64,
 }
 
+/// The part of a stat fixed by the checkout HEAD and target. Reuse only
+/// within one catalog load and while the repository's refs and config
+/// remain unchanged.
+#[derive(Clone, Debug)]
+pub struct DiffBasis {
+    head: String,
+    target: Option<String>,
+    base: String,
+    commits: u64,
+}
+
+/// One checkout's catalog index, resolved local target and reusable stat inputs.
+pub struct DiffRequest {
+    pub index: usize,
+    pub target: Option<String>,
+    pub previous: Option<DiffBasis>,
+}
+
+/// Whether to retry a stat, wait for a checkout, or reload the catalog.
+#[derive(Debug)]
+pub enum DiffRead {
+    Ready(WorktreeStat, DiffBasis),
+    Unavailable,
+    WrongCheckout,
+    HeadChanged { oid: Vec<u8>, branch: String },
+    Failed,
+}
+
 impl Catalog {
     /// The diff stats of each worktree, aligned with `worktrees`. A worktree
     /// gets `None` when it is bare, prunable, or unborn, when its base can't
@@ -70,20 +99,42 @@ impl Catalog {
         timeout: Duration,
         targets: &[Option<String>],
     ) -> Vec<Option<WorktreeStat>> {
+        let all: Vec<_> = (0..self.worktrees.len())
+            .map(|index| DiffRequest {
+                index,
+                target: targets.get(index).cloned().flatten(),
+                previous: None,
+            })
+            .collect();
+        self.diff_stats_for(tools, timeout, &all)
+            .into_iter()
+            .map(|result| match result {
+                DiffRead::Ready(stat, _) => Some(stat),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Like [`Self::diff_stats`], in the order of the requested catalog
+    /// indices. A previous successful read can supply its [`DiffBasis`].
+    pub fn diff_stats_for(
+        &self,
+        tools: &Tools,
+        timeout: Duration,
+        selected: &[DiffRequest],
+    ) -> Vec<DiffRead> {
         let next = AtomicUsize::new(0);
-        let stats: Vec<_> = self.worktrees.iter().map(|_| OnceLock::new()).collect();
-        let workers = self.worktrees.len().min(DIFF_WORKERS);
+        let stats: Vec<_> = selected.iter().map(|_| OnceLock::new()).collect();
+        let workers = selected.len().min(DIFF_WORKERS);
         let work = || {
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(worktree) = self.worktrees.get(i) else {
+                let Some(request) = selected.get(i) else {
                     return;
                 };
-                let stat = Instant::now().checked_add(timeout).and_then(|deadline| {
-                    let target = targets.get(i).and_then(Option::as_deref);
-                    let base = self.diff_base(tools, i, target, deadline).ok()?;
-                    diff_stat(tools, worktree, &base, deadline).ok()
-                });
+                let stat = Instant::now()
+                    .checked_add(timeout)
+                    .and_then(|deadline| diff_stat(tools, self, request, deadline).ok());
                 let _ = stats[i].set(stat);
             }
         };
@@ -96,26 +147,104 @@ impl Catalog {
         });
         stats
             .into_iter()
-            .map(|stat| stat.into_inner().flatten())
+            .map(|stat| stat.into_inner().flatten().unwrap_or(DiffRead::Failed))
             .collect()
     }
 }
 
 fn diff_stat(
     tools: &Tools,
-    worktree: &Worktree,
-    base: &str,
+    catalog: &Catalog,
+    request: &DiffRequest,
     deadline: Instant,
-) -> Result<WorktreeStat, String> {
-    let live = Live::new(tools, &worktree.path, &[], deadline)?;
+) -> Result<DiffRead, String> {
+    let worktree = catalog
+        .worktrees
+        .get(request.index)
+        .ok_or("unknown checkout")?;
+    let git_dir = &catalog.project.git_dir;
+    if worktree.bare || worktree.prunable.is_some() {
+        return Ok(DiffRead::Unavailable);
+    }
+    let identity = || {
+        worktree
+            .path
+            .join(".git")
+            .metadata()
+            .map(|m| (m.dev(), m.ino()))
+            .map_err(|e| e.to_string())
+    };
+    let Ok(before) = identity() else {
+        return Ok(DiffRead::WrongCheckout);
+    };
+    // Ask for HEAD alongside the index. The ref can move between the
+    // catalog listing and the first watch, without a HEAD log event.
+    let output = git(
+        tools,
+        &worktree.path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-prefix",
+            "--git-common-dir",
+            "--git-path",
+            "index",
+            "--revs-only",
+            "HEAD",
+            "--symbolic-full-name",
+            "HEAD",
+        ],
+        &[],
+        deadline,
+    )?;
+    // A locked worktree can remain listed after another repository takes
+    // its place. Require a checkout root and the catalog's common directory
+    // before interpreting HEAD, even when both repositories share a commit.
+    let Some(output) = output
+        .strip_prefix(b"\n")
+        .and_then(|s| s.strip_prefix(git_dir.as_os_str().as_bytes()))
+        .and_then(|s| s.strip_prefix(b"\n"))
+    else {
+        return Ok(DiffRead::WrongCheckout);
+    };
+    let mut fields = trim_newline(output).rsplitn(3, |&b| b == b'\n');
+    let branch = fields.next().map(String::from_utf8_lossy);
+    let oid = fields.next();
+    let changed = || DiffRead::HeadChanged {
+        oid: oid.unwrap_or_default().to_vec(),
+        branch: branch.as_deref().unwrap_or_default().to_owned(),
+    };
+    let Some(head) = commit(worktree) else {
+        return Ok(
+            if !oid.is_some_and(|s| is_oid(&String::from_utf8_lossy(s))) {
+                DiffRead::Unavailable
+            } else {
+                changed()
+            },
+        );
+    };
+    if oid != Some(head.as_bytes())
+        || branch.as_deref() != Some(worktree.branch.as_deref().unwrap_or("HEAD"))
+    {
+        return Ok(changed());
+    }
+    let index = fields.next().ok_or("missing index path")?;
+    let previous = request
+        .previous
+        .as_ref()
+        .filter(|b| b.head == head && b.target == request.target);
+    let base = match previous {
+        Some(basis) => basis.base.clone(),
+        None => catalog.diff_base(tools, request.index, request.target.as_deref(), deadline)?,
+    };
+    let live = Live::from_index(tools, &worktree.path, &[], deadline, index)?;
     // A checkout that never finished, or was made with `--no-checkout`,
     // lacks every file of its HEAD; that is no change the branch made. An
     // empty index is a checkout's only when HEAD has files.
     if live.unpopulated
-        && git(tools, &worktree.path, &["ls-tree", "HEAD"], &[], deadline)
-            .is_ok_and(|files| !files.is_empty())
+        && !git(tools, &worktree.path, &["ls-tree", "HEAD"], &[], deadline)?.is_empty()
     {
-        return Err("the worktree isn't checked out".into());
+        return Ok(DiffRead::Unavailable);
     }
     let env = live.env();
     let numstat = |from: &str| {
@@ -142,10 +271,11 @@ fn diff_stat(
         )?;
         parse_numstat(&out)
     };
-    let branch = numstat(base)?;
-    let head = commit(worktree).ok_or("unborn HEAD")?;
+    let branch = numstat(&base)?;
     let (uncommitted, commits) = if base == head {
         (branch, 0)
+    } else if let Some(basis) = previous {
+        (numstat(head)?, basis.commits)
     } else {
         let count = git(
             tools,
@@ -159,11 +289,23 @@ fn diff_stat(
             .map_err(|_| "rev-list printed no count".to_owned())?;
         (numstat(head)?, commits)
     };
-    Ok(WorktreeStat {
-        branch,
-        uncommitted,
-        commits,
-    })
+    // Each Git process resolves the checkout path independently.
+    if identity().ok() != Some(before) {
+        return Ok(DiffRead::WrongCheckout);
+    }
+    Ok(DiffRead::Ready(
+        WorktreeStat {
+            branch,
+            uncommitted,
+            commits,
+        },
+        DiffBasis {
+            head: head.to_owned(),
+            target: request.target.clone(),
+            base,
+            commits,
+        },
+    ))
 }
 
 impl Catalog {
@@ -234,6 +376,16 @@ impl Live {
             &[],
             deadline,
         )?;
+        Self::from_index(tools, dir, pathspecs, deadline, trim_newline(&index))
+    }
+
+    fn from_index(
+        tools: &Tools,
+        dir: &Path,
+        pathspecs: &[&str],
+        deadline: Instant,
+        index: &[u8],
+    ) -> Result<Self, String> {
         let scratch = tempfile::Builder::new()
             .prefix("chasm-diff-")
             .tempdir()
@@ -243,10 +395,7 @@ impl Live {
             scratch,
             unpopulated: false,
         };
-        copy_index(
-            Path::new(OsStr::from_bytes(trim_newline(&index))),
-            &live.index,
-        )?;
+        copy_index(Path::new(OsStr::from_bytes(index)), &live.index)?;
         live.unpopulated = index_entries(&live.index) == Some(0);
         // `git diff` and `git add` take the index lock, `git diff` to refresh
         // stat-only changes even with optional locks off. On a private copy, a

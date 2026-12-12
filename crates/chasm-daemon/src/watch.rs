@@ -17,6 +17,7 @@ const QUIET: Duration = Duration::from_millis(300);
 const SETTLE: Duration = Duration::from_secs(2);
 /// How long a worktree stays watched with no one waiting.
 const LINGER: Duration = Duration::from_secs(60);
+pub(crate) const RETRY: Duration = Duration::from_secs(30);
 
 /// A wait as its client asked it: the connection and its request.
 pub(crate) type Asked = (u64, u32);
@@ -30,12 +31,37 @@ struct State {
     /// Counts the changes seen in every worktree, from when chasmd started:
     /// a worktree watched again starts past what was answered before.
     clock: u64,
+    next_sweep: Instant,
+    #[cfg(test)]
+    examined: usize,
     watched: HashMap<PathBuf, Watch>,
+    failed: HashMap<PathBuf, FailedWatch>,
     /// The waits asked and not yet ended.
     asked: HashSet<Asked>,
 }
 
+#[derive(PartialEq, Eq, Clone, Copy)]
+struct Directory {
+    top: (u64, u64),
+    git: Option<(u64, u64)>,
+}
+
+struct FailedWatch {
+    directory: Directory,
+    retry_at: Instant,
+    error: String,
+}
+
+/// A new watch advances both counts, including after an observation gap.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Stamp {
+    pub moved: u64,
+    pub shared: u64,
+}
+
 struct Watch {
+    directory: Directory,
+    shared: u64,
     /// The `clock` at its last change.
     moved: u64,
     /// When it last changed.
@@ -52,7 +78,11 @@ impl Default for Watches {
         Self {
             state: Mutex::new(State {
                 clock: start,
+                next_sweep: Instant::now(),
+                #[cfg(test)]
+                examined: 0,
                 watched: HashMap::new(),
+                failed: HashMap::new(),
                 asked: HashSet::new(),
             }),
             moved: Condvar::new(),
@@ -88,37 +118,9 @@ impl Watches {
         asked: Asked,
         gone: impl Fn() -> bool,
     ) -> Result<u64, String> {
-        // Dropping a watcher waits for its thread, which may be waiting
-        // for the lock to report a change: done unlocked.
-        let stale = self.sweep();
-        drop(stale);
-        // Taken as it is found, so no sweep comes between.
+        self.cleanup();
+        self.acquire(tools, top, true)?;
         let mut state = self.state.lock().unwrap();
-        if let Some(watch) = state.watched.get_mut(top) {
-            watch.waiters += 1;
-        } else {
-            drop(state);
-            let watcher = self.watcher(tools, top)?;
-            state = self.state.lock().unwrap();
-            if let Some(watch) = state.watched.get_mut(top) {
-                // Another waiter watched it meanwhile: this watcher goes,
-                // unlocked.
-                watch.waiters += 1;
-                drop(state);
-                drop(watcher);
-                state = self.state.lock().unwrap();
-            } else {
-                state.clock += 1;
-                let watch = Watch {
-                    moved: state.clock,
-                    at: Instant::now(),
-                    waiters: 1,
-                    idle_since: Instant::now(),
-                    _watcher: watcher,
-                };
-                state.watched.insert(top.to_owned(), watch);
-            }
-        }
         let until = Instant::now() + limit;
         let mut first: Option<Instant> = None;
         let moved = loop {
@@ -156,41 +158,122 @@ impl Watches {
     /// what was read after the count was taken is current for as long as
     /// the count is the same.
     pub(crate) fn stamp(self: &Arc<Self>, tools: &Tools, top: &Path) -> Result<u64, String> {
-        let stale = self.sweep();
-        drop(stale);
-        {
+        self.cleanup();
+        self.diff_stamp(tools, top).map(|s| s.moved)
+    }
+
+    pub(crate) fn diff_stamp(self: &Arc<Self>, tools: &Tools, top: &Path) -> Result<Stamp, String> {
+        self.acquire(tools, top, false)
+    }
+
+    /// Pin a waiter's watch before releasing the lock. A deleted and
+    /// recreated directory needs a new native watch even at the same path.
+    fn acquire(self: &Arc<Self>, tools: &Tools, top: &Path, waiter: bool) -> Result<Stamp, String> {
+        self.acquire_with(top, waiter, || self.watcher(tools, top))
+    }
+
+    fn acquire_with(
+        &self,
+        top: &Path,
+        waiter: bool,
+        mut register: impl FnMut() -> Result<notify::RecommendedWatcher, String>,
+    ) -> Result<Stamp, String> {
+        use std::os::unix::fs::MetadataExt;
+        let identity = || {
+            let id = |m: std::fs::Metadata| (m.dev(), m.ino());
+            top.metadata()
+                .map(|m| Directory {
+                    top: id(m),
+                    git: top.join(".git").metadata().ok().map(id),
+                })
+                .map_err(|e| format!("cannot watch {}: {e}", top.display()))
+        };
+        let directory = identity()?;
+        let mut replacement = None;
+        loop {
             let mut state = self.state.lock().unwrap();
-            if let Some(watch) = state.watched.get_mut(top) {
+            if let Some(watch) = state.watched.get_mut(top)
+                && watch.directory == directory
+            {
                 watch.idle_since = Instant::now();
-                return Ok(watch.moved);
+                watch.waiters += usize::from(waiter);
+                return Ok(Stamp {
+                    moved: watch.moved,
+                    shared: watch.shared,
+                });
             }
-        }
-        let watcher = self.watcher(tools, top)?;
-        let mut state = self.state.lock().unwrap();
-        if let Some(watch) = state.watched.get(top) {
-            let moved = watch.moved;
+            if let Some(watcher) = replacement {
+                state.failed.remove(top);
+                state.clock += 1;
+                let moved = state.clock;
+                let waiters = state.watched.get(top).map_or(0, |w| w.waiters) + usize::from(waiter);
+                let old = state.watched.insert(
+                    top.to_owned(),
+                    Watch {
+                        directory,
+                        moved,
+                        shared: moved,
+                        at: Instant::now(),
+                        waiters,
+                        idle_since: Instant::now(),
+                        _watcher: watcher,
+                    },
+                );
+                self.moved.notify_all();
+                // Dropping a watcher joins a thread that may need the lock.
+                drop(state);
+                drop(old);
+                return Ok(Stamp {
+                    moved,
+                    shared: moved,
+                });
+            }
+            if let Some(failure) = state.failed.get(top)
+                && failure.directory == directory
+                && Instant::now() < failure.retry_at
+            {
+                return Err(failure.error.clone());
+            }
             drop(state);
-            drop(watcher);
-            return Ok(moved);
+            let result = register();
+            if identity()? != directory {
+                return Err(format!(
+                    "directory changed while watching {}",
+                    top.display()
+                ));
+            }
+            replacement = Some(result.inspect_err(|error| {
+                self.state.lock().unwrap().failed.insert(
+                    top.to_owned(),
+                    FailedWatch {
+                        directory,
+                        retry_at: Instant::now() + RETRY,
+                        error: error.clone(),
+                    },
+                );
+            })?);
         }
-        state.clock += 1;
-        let moved = state.clock;
-        state.watched.insert(
-            top.to_owned(),
-            Watch {
-                moved,
-                at: Instant::now(),
-                waiters: 0,
-                idle_since: Instant::now(),
-                _watcher: watcher,
-            },
-        );
-        Ok(moved)
+    }
+
+    /// Called once per diff polling pass, even when no checkout is followed.
+    pub(crate) fn cleanup(&self) {
+        drop(self.sweep());
     }
 
     /// Takes out the watches no one waited on for [`LINGER`].
     fn sweep(&self) -> Vec<Watch> {
         let mut state = self.state.lock().unwrap();
+        let now = Instant::now();
+        if now < state.next_sweep {
+            return Vec::new();
+        }
+        // Polling every checkout pays for at most one scan per second.
+        state.next_sweep = now + Duration::from_secs(1);
+        state.failed.retain(|_, failure| now < failure.retry_at);
+        #[cfg(test)]
+        {
+            state.examined += state.watched.len();
+        }
         let stale: Vec<PathBuf> = (state.watched.iter())
             .filter(|(_, w)| w.waiters == 0 && w.idle_since.elapsed() >= LINGER)
             .map(|(top, _)| top.clone())
@@ -205,23 +288,36 @@ impl Watches {
         tools: &Tools,
         top: &Path,
     ) -> Result<notify::RecommendedWatcher, String> {
-        let linked = linked_git_dir(top);
+        let linked =
+            linked_git_dir(top).map_err(|e| format!("cannot watch {}: {e}", top.display()))?;
         let common = linked.as_ref().map(|l| l.common.clone());
         let (weak, at): (Weak<Self>, _) = (Arc::downgrade(self), top.to_owned());
         let mut ignored = Ignored::new(tools, top);
         let mut watcher =
             notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let counts = match &event {
-                    // A change it may have missed is one.
-                    Err(_) => true,
-                    Ok(event) if event.need_rescan() => true,
-                    Ok(event) if matches!(event.kind, EventKind::Access(_)) => false,
-                    Ok(event) => (event.paths.iter())
-                        .filter(|p| counts(p, &at, linked.as_ref()))
-                        .any(|p| !ignored.is(p)),
+                let change = match event {
+                    Err(_) => Change::Shared,
+                    Ok(event) if event.need_rescan() => Change::Shared,
+                    Ok(event) if matches!(event.kind, EventKind::Access(_)) => Change::None,
+                    Ok(event) if event.paths.is_empty() => Change::Shared,
+                    Ok(event) => event
+                        .paths
+                        .iter()
+                        .map(|p| match classify(p, &at, linked.as_ref()) {
+                            Change::Local if ignored.is(p) => Change::None,
+                            change => change,
+                        })
+                        .max()
+                        .unwrap_or(Change::Shared),
                 };
-                if let (true, Some(watches)) = (counts, weak.upgrade()) {
-                    watches.changed(&at);
+                if change >= Change::Index {
+                    // A force-added path may no longer be ignored.
+                    ignored.known.clear();
+                }
+                if change != Change::None
+                    && let Some(watches) = weak.upgrade()
+                {
+                    watches.record(&at, change);
                 }
             })
             .map_err(|e| format!("cannot watch {}: {e}", top.display()))?;
@@ -240,11 +336,23 @@ impl Watches {
 
     /// Counts a change in the worktree at `top`, as its files moving does.
     pub(crate) fn changed(&self, top: &Path) {
+        self.record(top, Change::Shared);
+    }
+
+    /// Wake the checkout's Changes panel without invalidating sibling stats.
+    pub(crate) fn target_retry(&self, top: &Path) {
+        self.record(top, Change::Local);
+    }
+
+    fn record(&self, top: &Path, change: Change) {
         let mut state = self.state.lock().unwrap();
         state.clock += 1;
         let clock = state.clock;
         if let Some(watch) = state.watched.get_mut(top) {
             watch.moved = clock;
+            if change == Change::Shared {
+                watch.shared = clock;
+            }
             watch.at = Instant::now();
             self.moved.notify_all();
         }
@@ -344,42 +452,81 @@ struct Linked {
     common: PathBuf,
 }
 
-fn linked_git_dir(top: &Path) -> Option<Linked> {
-    let text = std::fs::read_to_string(top.join(".git")).ok()?;
-    let own = top
-        .join(text.strip_prefix("gitdir:")?.trim())
-        .canonicalize()
-        .ok()?;
-    let common = std::fs::read_to_string(own.join("commondir")).ok()?;
-    let common = own.join(common.trim()).canonicalize().ok()?;
-    Some(Linked { own, common })
+fn linked_git_dir(top: &Path) -> std::io::Result<Option<Linked>> {
+    let dot_git = top.join(".git");
+    if dot_git.is_dir() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(dot_git)?;
+    let dir = text
+        .strip_prefix("gitdir:")
+        .ok_or_else(|| std::io::Error::other("invalid gitfile"))?;
+    let own = top.join(dir.trim()).canonicalize()?;
+    let common = match std::fs::read_to_string(own.join("commondir")) {
+        Ok(path) => own.join(path.trim()).canonicalize()?,
+        // A separate git directory or a submodule has no commondir.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && own.join("objects").is_dir() => {
+            own.clone()
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(Some(Linked { own, common }))
 }
 
-/// Whether a change at `path` changes what the worktree at `top`, with
-/// git directories `linked` if it is a linked worktree, compares: any
-/// file but those in git's directories other than an index, HEAD, the
-/// branches and `info/exclude`.
-fn counts(path: &Path, top: &Path, linked: Option<&Linked>) -> bool {
-    let git = |rel: &Path| {
-        ["index", "HEAD", "packed-refs", "info/exclude"]
-            .iter()
-            .any(|name| rel == Path::new(name))
-            || rel.starts_with("refs/heads")
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    None,
+    Local,
+    Index,
+    Shared,
+}
+
+/// Only an index belongs exclusively to its checkout. Linked watchers
+/// also see the main checkout's index through the common directory.
+fn classify(path: &Path, top: &Path, linked: Option<&Linked>) -> Change {
+    let git = |rel: &Path, own: bool| {
+        if own && rel == Path::new("index") {
+            Change::Index
+        } else if [
+            "HEAD",
+            "packed-refs",
+            "config",
+            "config.worktree",
+            "info/exclude",
+            "info/attributes",
+            "shallow",
+        ]
+        .iter()
+        .any(|name| rel == Path::new(name))
+            || rel.starts_with("refs")
+            || rel.starts_with("reftable")
+        {
+            Change::Shared
+        } else {
+            Change::None
+        }
     };
     if let Some(linked) = linked {
-        for dir in [&linked.own, &linked.common] {
-            if let Ok(rel) = path.strip_prefix(dir) {
-                return git(rel);
-            }
+        if let Ok(rel) = path.strip_prefix(&linked.own) {
+            return git(rel, true);
+        }
+        if let Ok(rel) = path.strip_prefix(&linked.common) {
+            return git(rel, false);
         }
     }
     let Ok(rel) = path.strip_prefix(top) else {
-        return false;
+        return Change::None;
     };
     let mut parts = rel.components();
     match parts.next() {
-        Some(Component::Normal(first)) if first == ".git" => git(parts.as_path()),
-        _ => true,
+        Some(Component::Normal(first)) if first == ".git" => git(parts.as_path(), true),
+        _ if [".workmux.yaml", ".workmux.yml"]
+            .iter()
+            .any(|name| rel == Path::new(name)) =>
+        {
+            Change::Shared
+        }
+        _ => Change::Local,
     }
 }
 
@@ -390,7 +537,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use super::{Linked, Tools, Watches, counts};
+    use super::{Change, Linked, Tools, Watches, classify};
 
     #[test]
     fn a_change_counts_unless_it_is_in_git_s_directories_but_an_index_head_or_branch() {
@@ -413,17 +560,232 @@ mod tests {
             ("/repo/.git/worktrees/w/logs/HEAD", false),
             ("/repo/.git/HEAD", true),
             ("/repo/.git/refs/heads/feature/x", true),
-            ("/repo/.git/refs/tags/v1", false),
+            ("/repo/.git/refs/tags/v1", true),
             ("/repo/.git/info/exclude", true),
             ("/repo/.git/objects/ab/cd", false),
             ("/elsewhere/a", false),
         ] {
             assert_eq!(
-                counts(Path::new(path), Path::new("/w"), Some(&linked)),
+                classify(Path::new(path), Path::new("/w"), Some(&linked)) != Change::None,
                 expected,
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn failed_registration_backs_off_per_directory() {
+        let (_tmp, top) = repo();
+        let path = top.join("checkout");
+        fs::create_dir_all(path.join(".git")).unwrap();
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let mut attempts = 0;
+        for _ in 0..120 {
+            let result = watches.acquire_with(&path, false, || {
+                attempts += 1;
+                Err("recursive watch failed".into())
+            });
+            assert_eq!(result.unwrap_err(), "recursive watch failed");
+            watches.diff_stamp(&tools, &top).unwrap();
+        }
+        assert_eq!(attempts, 1);
+        watches
+            .state
+            .lock()
+            .unwrap()
+            .failed
+            .get_mut(&path)
+            .unwrap()
+            .retry_at -= super::RETRY;
+        let first = watches.diff_stamp(&tools, &path).unwrap();
+        fs::rename(&path, top.join("old")).unwrap();
+        fs::create_dir_all(path.join(".git")).unwrap();
+        assert!(
+            watches
+                .acquire_with(&path, false, || Err("failed".into()))
+                .is_err()
+        );
+        fs::rename(&path, top.join("another")).unwrap();
+        fs::create_dir_all(path.join(".git")).unwrap();
+        assert!(watches.diff_stamp(&tools, &path).unwrap().shared > first.shared);
+    }
+
+    #[test]
+    fn watches_rebound_git_metadata() {
+        let (_tmp, top) = repo();
+        let path = top.join("checkout");
+        fs::create_dir_all(path.join(".git")).unwrap();
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        watches.diff_stamp(&tools, &path).unwrap();
+        fs::rename(path.join(".git"), top.join("old")).unwrap();
+        fs::write(path.join(".git"), "gitdir: ../.git\n").unwrap();
+        let mut registered = false;
+        watches
+            .acquire_with(&path, false, || {
+                registered = true;
+                watches.watcher(&tools, &path)
+            })
+            .unwrap();
+        assert!(registered);
+    }
+
+    #[test]
+    fn watches_a_recreated_checkout() {
+        let (_tmp, top) = repo();
+        let path = top.join("checkout");
+        fs::create_dir_all(path.join(".git")).unwrap();
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let first = watches.stamp(&tools, &path).unwrap();
+        fs::rename(&path, top.join("old")).unwrap();
+        assert!(watches.stamp(&tools, &path).is_err());
+        fs::create_dir_all(path.join(".git")).unwrap();
+        let seen = watches.stamp(&tools, &path).unwrap();
+        assert!(watches.diff_stamp(&tools, &path).unwrap().shared > first);
+        fs::write(path.join("new"), "edit").unwrap();
+        let moved = wait_in_thread(&watches, &path, seen, Duration::from_secs(2), (1, 1))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_ne!(seen, moved);
+    }
+
+    #[test]
+    fn tracks_edits_after_force_adding_an_ignored_file() {
+        let (_tmp, top) = repo();
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let path = top.join("a.log");
+        let first = watches.stamp(&tools, &top).unwrap();
+        fs::write(&path, "ignored").unwrap();
+        fs::write(top.join("barrier"), "barrier").unwrap();
+        let wait = |seen| {
+            wait_in_thread(&watches, &top, seen, Duration::from_secs(2), (1, 1))
+                .join()
+                .unwrap()
+                .unwrap()
+        };
+        let before = wait(first);
+        assert!(
+            std::process::Command::new("git")
+                .current_dir(&top)
+                .args(["add", "-f", "a.log"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let staged = wait(before);
+        assert_ne!(before, staged);
+        fs::write(&path, "tracked").unwrap();
+        assert_ne!(staged, wait(staged));
+    }
+
+    #[test]
+    fn only_checkout_files_and_its_own_index_are_local() {
+        let linked = Linked {
+            own: "/repo/.git/worktrees/w".into(),
+            common: "/repo/.git".into(),
+        };
+        let change = |path: &str| classify(Path::new(path), Path::new("/w"), Some(&linked));
+        assert_eq!(change("/w/src/lib.rs"), Change::Local);
+        assert_eq!(change("/repo/.git/worktrees/w/index"), Change::Index);
+        assert_eq!(change("/repo/.git/index"), Change::None);
+        for path in [
+            "/w/.workmux.yml",
+            "/w/.workmux.yaml",
+            "/repo/.git/config",
+            "/repo/.git/worktrees/w/config.worktree",
+            "/repo/.git/worktrees/w/HEAD",
+            "/repo/.git/HEAD",
+            "/repo/.git/packed-refs",
+            "/repo/.git/refs/remotes/origin/HEAD",
+            "/repo/.git/refs/heads/main",
+        ] {
+            assert_eq!(change(path), Change::Shared, "{path}");
+        }
+    }
+
+    #[test]
+    fn watches_a_separate_git_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let top = tmp.path().canonicalize().unwrap().join("checkout");
+        let external = top.with_file_name("git");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q", "--separate-git-dir"])
+                .arg(&external)
+                .arg(&top)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let first = watches.diff_stamp(&tools, &top).unwrap();
+        fs::write(external.join("config"), "[core]\n").unwrap();
+        watches.ask((1, 1));
+        watches
+            .wait(
+                &tools,
+                &top,
+                first.moved,
+                Duration::from_secs(2),
+                (1, 1),
+                || false,
+            )
+            .unwrap();
+        assert_ne!(
+            first.shared,
+            watches.diff_stamp(&tools, &top).unwrap().shared
+        );
+    }
+
+    #[test]
+    fn idle_poll_scans_once_and_lingers_past_waiters() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tools = Tools::inherit();
+        let watches = Arc::new(Watches::default());
+        let mut paths = Vec::new();
+        for n in [8, 32] {
+            while paths.len() < n {
+                let path = tmp.path().join(paths.len().to_string());
+                fs::create_dir_all(path.join(".git")).unwrap();
+                watches.stamp(&tools, &path).unwrap();
+                paths.push(path);
+            }
+            {
+                let mut state = watches.state.lock().unwrap();
+                state.next_sweep = std::time::Instant::now();
+                state.examined = 0;
+            }
+            watches.cleanup();
+            for path in &paths {
+                watches.state.lock().unwrap().next_sweep = std::time::Instant::now();
+                watches.diff_stamp(&tools, path).unwrap();
+            }
+            assert_eq!(watches.state.lock().unwrap().examined, n);
+        }
+        let first = watches.diff_stamp(&tools, &paths[0]).unwrap();
+        {
+            let mut state = watches.state.lock().unwrap();
+            state.next_sweep = std::time::Instant::now();
+            for path in &paths[..2] {
+                state.watched.get_mut(path).unwrap().idle_since -= super::LINGER;
+            }
+            state.watched.get_mut(&paths[1]).unwrap().waiters = 1;
+        }
+        assert_eq!(watches.sweep().len(), 1);
+        assert!(
+            watches
+                .state
+                .lock()
+                .unwrap()
+                .watched
+                .contains_key(&paths[1])
+        );
+        assert!(watches.diff_stamp(&tools, &paths[0]).unwrap().shared > first.shared);
     }
 
     /// A repository at a new temporary directory ignoring `target/` and

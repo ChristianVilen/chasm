@@ -523,6 +523,8 @@ pub fn target(
     into: Option<&str>,
 ) -> Option<String> {
     target_by(tools, project, worktree, into, None)
+        .ok()
+        .flatten()
 }
 
 /// Like [`target`], bounding Git lookups by the caller's deadline.
@@ -532,10 +534,12 @@ pub fn target_by(
     worktree: &Worktree,
     into: Option<&str>,
     deadline: Option<Instant>,
-) -> Option<String> {
-    let branch = worktree.branch_name()?;
+) -> Result<Option<String>, String> {
+    let Some(branch) = worktree.branch_name() else {
+        return Ok(None);
+    };
     if worktree.path == project.root {
-        return None;
+        return Ok(None);
     }
     let readable = !worktree.bare && worktree.prunable.is_none();
     let dir = if readable {
@@ -549,8 +553,8 @@ pub fn target_by(
         main_root: &project.root,
         env: &tools.env,
     })
-    .ok()?;
-    target_branch_by(tools, project, &config, branch, into, deadline).ok()
+    .map_err(|e| e.to_string())?;
+    target_branch_by(tools, project, &config, branch, into, deadline).map(Some)
 }
 
 /// The files in conflict in `dir` if a rebase stopped there, else none.

@@ -104,7 +104,7 @@ impl Fixture {
     fn catalog_calls(&self) -> usize {
         fs::read_to_string(&self.log).map_or(0, |log| {
             log.lines()
-                .filter(|l| l.contains("--git-common-dir") || l.contains("worktree list"))
+                .filter(|l| l.ends_with("--git-common-dir") || l.contains("worktree list"))
                 .count()
         })
     }
@@ -248,12 +248,12 @@ fn asking_for_a_listed_worktrees_project_lists_nothing_again() {
     };
     // The diff stat of a worktree reads its index's path.
     let diff_stats = |dir: &Path| {
-        let needle = format!(
-            "-C {} rev-parse --path-format=absolute --git-path index",
-            dir.display()
-        );
-        fs::read_to_string(&fx.log)
-            .map_or(0, |log| log.lines().filter(|l| l.contains(&needle)).count())
+        let needle = format!("-C {} rev-parse ", dir.display());
+        fs::read_to_string(&fx.log).map_or(0, |log| {
+            log.lines()
+                .filter(|l| l.contains(&needle) && l.contains("--git-path index"))
+                .count()
+        })
     };
     // The fixture's own loads have had their stats read.
     wait_until("the fixture's diff stats", || diff_stats(&fx.roots[1]) == 1);
