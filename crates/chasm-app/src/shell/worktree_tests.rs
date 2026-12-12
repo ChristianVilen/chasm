@@ -353,6 +353,230 @@ fn a_late_placement_keeps_the_form_open_across_tabs(cx: &mut TestAppContext) {
     switch_tabs_before_result(cx, true);
 }
 
+fn send_worktree(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Shell>,
+    &mut VisualTestContext,
+    ActionId,
+    WorktreeLayout,
+) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    let (placed, layout) = placement(cx);
+    facts(cx);
+    ack(cx, launch, done(Some(placed)));
+    check_form(&shell, cx, 2, true);
+    cx.update(|window, cx| {
+        Actions::global(cx).update(cx, |a, cx| {
+            a.edited(id(2), "  fix it  ", cx);
+            a.set_attachments(
+                id(2),
+                vec![chasm_model::Attachment::Image {
+                    blob: "a".repeat(64).parse().unwrap(),
+                    media_type: "image/png".into(),
+                    width: 1,
+                    height: 1,
+                    bytes: 1,
+                    name: None,
+                }],
+                cx,
+            );
+        });
+        shell
+            .read(cx)
+            .selected_chat()
+            .unwrap()
+            .read(cx)
+            .composer_focus(cx)
+            .unwrap()
+            .focus(window, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (op, _) = last_acted(cx, |a| {
+        matches!(a, Action::CreateWorktree { prompt: Some(text), attachments, .. }
+        if text == "fix it" && attachments.len() == 1)
+    })
+    .unwrap();
+    (shell, cx, op, layout)
+}
+
+fn send_and_switch(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, ActionId) {
+    let (shell, cx, op, mut layout) = send_worktree(cx);
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().downgrade());
+    layout.rev = LayoutRev(3);
+    layout
+        .open_window(
+            id(12),
+            id(13),
+            Binding::Agent { session: id(1) },
+            None,
+            true,
+        )
+        .unwrap();
+    workspace(cx, layout);
+    serve_chats(cx);
+    check_form(&shell, cx, 1, false);
+    assert!(chat.upgrade().is_none());
+    (shell, cx, op)
+}
+
+fn worktree_created() -> ActResult {
+    done(Some(Created::Worktree {
+        path: "/other".into(),
+        session: Some(id(3)),
+        existing: false,
+    }))
+}
+
+fn saved(rev: u64) -> ActResult {
+    ActResult::Done {
+        created: None,
+        draft_rev: Some(chasm_protocol::DraftRev(rev)),
+    }
+}
+
+#[gpui::test]
+fn a_worktree_sent_before_switching_tabs_discards_the_saved_source(cx: &mut TestAppContext) {
+    let (shell, cx, op) = send_and_switch(cx);
+    let (save, _) = last_acted(cx, |a| matches!(a, Action::SetDraft { .. })).unwrap();
+    ack(cx, op, worktree_created());
+    ack(cx, save, saved(2));
+    let (clear, _) = last_acted(cx, |a| {
+        matches!(a, Action::SetDraft { session, text, attachments, base_rev }
+        if *session == id(2) && text.is_empty() && attachments.is_empty() && base_rev.0 == 2)
+    })
+    .expect("clear the sent draft");
+    let archive =
+        |a: &Action| matches!(a, Action::Archive { session, force: false } if *session == id(2));
+    assert!(last_acted(cx, archive).is_none());
+    ack(cx, clear, saved(3));
+    assert!(last_acted(cx, archive).is_some());
+    check_form(&shell, cx, 1, false);
+}
+
+#[gpui::test]
+fn a_launch_in_the_selected_chat_shows_the_new_agent(cx: &mut TestAppContext) {
+    let (shell, cx, op, _) = send_worktree(cx);
+    ack(cx, op, worktree_created());
+    check_form(&shell, cx, 3, false);
+}
+
+#[gpui::test]
+fn a_launch_reply_before_the_next_frame_respects_navigation(cx: &mut TestAppContext) {
+    let (shell, cx, op, _) = send_worktree(cx);
+    shell.update(cx, |shell, cx| {
+        shell.show_loose(Selection::Agent(id(1)), cx);
+        shell.hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id: op,
+                    result: worktree_created(),
+                }],
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    check_form(&shell, cx, 1, false);
+}
+
+#[gpui::test]
+fn launch_progress_consumes_the_draft_once_even_offscreen(cx: &mut TestAppContext) {
+    use chasm_protocol::{WorktreeOpKind, WorktreeOpRow, WorktreeOpState};
+    let (shell, cx, op) = send_and_switch(cx);
+    let row = Row::WorktreeOp(Box::new(WorktreeOpRow {
+        id: op,
+        kind: WorktreeOpKind::Create,
+        project: repo().project,
+        path: "/other".into(),
+        branch: Some("fix".into()),
+        steps: vec!["Run hook".into()],
+        step: 0,
+        state: WorktreeOpState::Running {},
+        attempt: op,
+        session: Some(id(3)),
+        can_continue: false,
+        log: vec![],
+        log_truncated: false,
+        started_ms: 0,
+    }));
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, false, 2, vec![row]), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        Actions::global(cx).update(cx, |a, cx| {
+            assert!(a.draft(id(2)).unwrap().is_blank());
+            a.edited(id(2), "next", cx);
+        })
+    });
+    ack(cx, op, worktree_created());
+    check_draft(cx, "next", 0);
+    check_form(&shell, cx, 1, false);
+}
+
+fn check_draft(cx: &mut VisualTestContext, text: &str, images: usize) {
+    cx.update(|_, cx| {
+        let actions = Actions::global(cx);
+        let draft = actions.read(cx).draft(id(2)).unwrap();
+        assert_eq!(draft.text(), text);
+        assert_eq!(draft.attachments().len(), images);
+    });
+    assert!(last_acted(cx, |a| matches!(a, Action::Archive { .. })).is_none());
+}
+
+#[gpui::test]
+fn a_launch_leaves_an_edited_draft_alone(cx: &mut TestAppContext) {
+    let (_shell, cx, op) = send_and_switch(cx);
+    cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.edited(id(2), "next", cx)));
+    ack(cx, op, worktree_created());
+    check_draft(cx, "next", 1);
+}
+
+#[gpui::test]
+fn a_launch_respects_an_attachment_change_alone(cx: &mut TestAppContext) {
+    let (_shell, cx, op) = send_and_switch(cx);
+    cx.update(|_, cx| Actions::global(cx).update(cx, |a, cx| a.set_attachments(id(2), vec![], cx)));
+    ack(cx, op, worktree_created());
+    check_draft(cx, "  fix it  ", 0);
+}
+
+#[gpui::test]
+fn a_stopped_launch_preserves_the_whole_draft(cx: &mut TestAppContext) {
+    let (_shell, cx, op) = send_and_switch(cx);
+    let reason = Rejection::WorktreeFailed(chasm_protocol::WorktreeFailure {
+        stage: chasm_protocol::WorktreeStage::Stopped,
+        message: "stopped".into(),
+        exit_code: None,
+        output: String::new(),
+        truncated: false,
+    });
+    ack(cx, op, ActResult::Rejected { reason });
+    check_draft(cx, "  fix it  ", 1);
+}
+
+#[gpui::test]
+fn a_rejected_launch_leaves_the_form_ready_to_retry(cx: &mut TestAppContext) {
+    let (shell, cx, op, _) = send_worktree(cx);
+    ack(
+        cx,
+        op,
+        ActResult::Rejected {
+            reason: Rejection::WorktreeBusy {},
+        },
+    );
+    check_draft(cx, "  fix it  ", 1);
+    check_form(&shell, cx, 2, true);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let (retry, _) = last_acted(cx, |a| matches!(a, Action::CreateWorktree { .. })).unwrap();
+    assert_ne!(retry, op);
+}
+
 #[gpui::test]
 fn choosing_an_existing_worktree_dismisses_the_form_before_placement(cx: &mut TestAppContext) {
     let (shell, cx, launch) = begin(cx, Start::Placed);

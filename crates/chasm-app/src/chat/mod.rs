@@ -394,7 +394,10 @@ impl ChatView {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
             this.goal_acked(acked, cx);
-            this.launch_acked(acked, cx);
+        })
+        .detach();
+        cx.subscribe(&actions, |this, _, finished, cx| {
+            this.launch_finished(finished, cx)
         })
         .detach();
         // Mentioned paths' chips show what the paths are once known.
@@ -566,7 +569,6 @@ impl ChatView {
             cx.notify();
         }
         self.tell_model(cx);
-        self.launch_progress(cx);
     }
 
     /// Emits [`ModelChanged`] if the model's name changed since it last

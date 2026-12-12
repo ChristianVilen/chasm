@@ -12,12 +12,11 @@
 //! The branch field also takes `#123` or a pull request's URL, which start
 //! the agent on that pull request instead.
 
-use chasm_client::View;
 use chasm_editor::{Editor, EditorEvent, EditorStyle};
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    ActResult, Action, Checks, Created, FetchBody, FetchError, FetchId, FetchReq, Key,
-    OpenPullRequest, ProjectId, Rejection, Row, WorktreeOpRow, WorktreeRef, WorktreeStage,
+    Action, Checks, FetchBody, FetchError, FetchId, FetchReq, OpenPullRequest, ProjectId,
+    WorktreeRef,
 };
 use chasm_ui::menu::MenuTrigger as _;
 use chasm_ui::tip::Beside as _;
@@ -29,6 +28,7 @@ use gpui::{
 use super::facts::{Place, ProjectWorktree};
 use super::ui::text_button;
 use super::{ChatView, Mode};
+use crate::actions::worktree::{self, Outcome};
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -1231,7 +1231,9 @@ impl ChatView {
             model: facts.model.clone().filter(|_| !onto_pull),
             effort: facts.effort.clone().filter(|_| !onto_pull),
         };
-        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        let id = self
+            .actions
+            .update(cx, |a, cx| a.launch_worktree(self.session, action, cx));
         self.set_launch_op(Some(id), cx);
         if let Some(new) = &mut self.launch.new {
             new.naming = naming;
@@ -1257,101 +1259,43 @@ impl ChatView {
         cx.notify();
     }
 
-    /// The operation's row, once the index has it.
-    fn launch_op(&self, id: ActionId, cx: &App) -> Option<WorktreeOpRow> {
-        match self.hub.read(cx).view(&self.index.lease) {
-            Some((View::Index(rows), _)) => match rows.get(&Key::WorktreeOp { id }) {
-                Some(Row::WorktreeOp(row)) => Some((**row).clone()),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// Hands over to the agent's chat once the operation made its session:
-    /// this blank one, its prompt now the agent's, goes.
-    pub(super) fn launch_progress(&mut self, cx: &mut Context<Self>) {
-        let Some(op) = self.launch.new.as_ref().and_then(|n| n.op) else {
+    pub(super) fn launch_finished(
+        &mut self,
+        finished: &worktree::Finished,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(new) = self
+            .launch
+            .new
+            .as_ref()
+            .filter(|n| n.op == Some(finished.id))
+        else {
             return;
         };
-        if let Some(session) = self.launch_op(op, cx).and_then(|r| r.session) {
-            self.launched(session, cx);
-        }
-    }
-
-    pub(super) fn launch_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
-        let Some(op) = self.launch.new.as_ref().and_then(|n| n.op) else {
-            return;
-        };
-        if acked.id != op {
-            return;
-        }
-        if let Some(session) = self.launch_op(op, cx).and_then(|r| r.session) {
-            return self.launched(session, cx);
-        }
-        let failed = |this: &mut Self, why: String, cx: &mut Context<Self>| {
-            this.set_launch_op(None, cx);
-            if let Some(new) = &mut this.launch.new {
-                new.error = Some(why);
-            }
-            cx.notify();
-        };
-        match &acked.result {
-            ActResult::Done {
-                created:
-                    Some(Created::Worktree {
-                        session: Some(session),
-                        ..
-                    }),
-                ..
-            } => self.launched(*session, cx),
-            // A worktree had the pull request's branch already.
-            ActResult::Done {
-                created: Some(Created::Worktree { path, .. }),
-                ..
-            } => {
-                let at = self.project_id().map(|project| WorktreeRef {
-                    project,
-                    path: path.clone(),
-                });
-                self.dismiss_worktree_form(cx);
-                if let Some(at) = at {
-                    cx.emit(WorktreeChosen(at));
-                }
-                cx.notify();
-            }
-            ActResult::Done { .. } => failed(self, "Nothing was started.".into(), cx),
-            // Stopped while naming, as asked.
-            ActResult::Rejected {
-                reason: Rejection::WorktreeFailed(failure),
-            } if failure.stage == WorktreeStage::Stopped
-                && self.launch.new.as_ref().is_some_and(|n| n.stopping) =>
-            {
-                self.set_launch_op(None, cx);
-                cx.notify();
-            }
-            ActResult::Rejected {
-                reason: Rejection::WorktreeFailed(failure),
-            } => failed(self, failure.message.clone(), cx),
-            ActResult::Rejected { reason } => {
-                failed(self, crate::actions::draft::describe(reason), cx)
-            }
-        }
-    }
-
-    fn launched(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let stopping = new.stopping;
         self.set_launch_op(None, cx);
-        self.dismiss_worktree_form(cx);
-        // Its prompt went with the worktree; the blank session closes.
-        let own = self.session;
-        self.actions.update(cx, |a, cx| {
-            a.edited(own, "", cx);
-            a.set_attachments(own, Vec::new(), cx);
-        });
-        // Archive discards the blank session once chasmd has the empty draft.
-        self.actions
-            .update(cx, |a, cx| a.archive_once_saved(own, cx));
-        cx.emit(WorktreeStarted(session));
+        match &finished.outcome {
+            Outcome::Started(session) => {
+                self.dismiss_worktree_form(cx);
+                cx.emit(WorktreeStarted(*session));
+            }
+            Outcome::Existing(path) => {
+                self.dismiss_worktree_form(cx);
+                if let Some(project) = self.project_id() {
+                    cx.emit(WorktreeChosen(WorktreeRef {
+                        project,
+                        path: path.clone(),
+                    }));
+                }
+            }
+            Outcome::Failed { message, stopped } => {
+                if !(stopping && *stopped)
+                    && let Some(new) = &mut self.launch.new
+                {
+                    new.error = Some(message.clone());
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1405,7 +1349,9 @@ impl ChatView {
             )
             .child(project)
             .child(div().text_color(style::faint()).child("›"));
-        let row = new.op.and_then(|op| self.launch_op(op, cx));
+        let row = new
+            .op
+            .and_then(|op| worktree::operation(self.hub.read(cx), &self.index.lease, op));
         let body = if new.op.is_some() && row.is_none() && new.naming {
             let label = if new.stopping {
                 "Stopping…"

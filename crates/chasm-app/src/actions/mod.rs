@@ -12,6 +12,7 @@
 pub mod draft;
 pub mod focus;
 pub mod prompts;
+pub mod worktree;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -116,6 +117,7 @@ pub struct Actions {
     /// Ends the undo offer when its time is up.
     undo_timer: Option<Task<()>>,
     imports: HashMap<SessionId, Imports>,
+    launches: HashMap<ActionId, worktree::Launch>,
     /// Sessions to archive once their emptied draft is saved.
     archive_when_saved: HashSet<SessionId>,
 }
@@ -157,6 +159,7 @@ impl Actions {
                 focus: FocusActions::default(),
                 undo_timer: None,
                 imports: HashMap::new(),
+                launches: HashMap::new(),
                 archive_when_saved: HashSet::new(),
             }
         });
@@ -749,6 +752,7 @@ impl Actions {
     }
 
     fn acked(&mut self, acked: &Acked, cx: &mut Context<Self>) {
+        self.finish_launch(acked.id, Some(&acked.result), cx);
         if let Some(sent) = self.discarding.as_mut().filter(|d| **d == Some(acked.id)) {
             *sent = None;
             return;
@@ -801,35 +805,6 @@ impl Actions {
         }
         self.poll(cx);
         cx.notify();
-    }
-
-    /// Sends `Archive` once chasmd has the empty draft so it discards the
-    /// blank session. This outlives the chat that asks.
-    pub fn archive_once_saved(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        self.archive_when_saved.insert(session);
-        self.archive_saved(cx);
-    }
-
-    fn archive_saved(&mut self, cx: &mut Context<Self>) {
-        let saved: Vec<SessionId> = self
-            .archive_when_saved
-            .iter()
-            .copied()
-            .filter(|s| {
-                self.drafts
-                    .get(s)
-                    .is_none_or(|d| d.is_blank() && !d.unsaved())
-            })
-            .collect();
-        for session in saved {
-            self.archive_when_saved.remove(&session);
-            self.hub.update(cx, |hub, _| {
-                hub.act(Action::Archive {
-                    session,
-                    force: false,
-                })
-            });
-        }
     }
 
     /// Saves the drafts that are due, and arms the timer for the next.

@@ -283,14 +283,29 @@ impl Shell {
             },
         )
         .detach();
-        cx.subscribe(&chat, |this, _, chosen: &chat::WorktreeChosen, cx| {
-            this.place_agent(chosen.0.clone(), cx);
-        })
+        // Navigation can precede the frame that drops the old chat.
+        let still_selected = move |shell: &Self, chat: &Entity<ChatView>| {
+            shell.selected() == Some(Selection::Agent(session))
+                && shell.selected_chat() == Some(chat)
+        };
+        cx.subscribe(
+            &chat,
+            move |this, chat, chosen: &chat::WorktreeChosen, cx| {
+                if still_selected(this, &chat) {
+                    this.place_agent(chosen.0.clone(), cx);
+                }
+            },
+        )
         .detach();
-        cx.subscribe(&chat, |this, _, started: &chat::WorktreeStarted, cx| {
-            this.show(Selection::Agent(started.0), cx);
-            this.focus_selected = true;
-        })
+        cx.subscribe(
+            &chat,
+            move |this, chat, started: &chat::WorktreeStarted, cx| {
+                if still_selected(this, &chat) {
+                    this.show(Selection::Agent(started.0), cx);
+                    this.focus_selected = true;
+                }
+            },
+        )
         .detach();
         cx.subscribe(&chat, |this, _, show: &chat::ShowSession, cx| {
             this.show(Selection::Agent(show.0), cx);

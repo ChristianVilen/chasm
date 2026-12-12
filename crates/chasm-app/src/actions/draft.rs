@@ -73,7 +73,7 @@ impl Body {
         }
     }
 
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.text.is_empty() && self.attachments.is_empty()
     }
 
@@ -154,6 +154,21 @@ impl DraftMachine {
 
     pub fn attachments(&self) -> &[Attachment] {
         &self.body.attachments
+    }
+
+    pub(super) fn body(&self) -> &Body {
+        &self.body
+    }
+
+    /// A worktree took this prompt while the composer could be reopened
+    /// and edited. Clear both parts together, leaving any later draft alone.
+    pub(super) fn clear_if_unchanged(&mut self, sent: &Body, now: Instant) -> bool {
+        if self.body != *sent || self.conflict.is_some() || self.sending() {
+            return false;
+        }
+        self.body = Body::default();
+        self.changed(now);
+        true
     }
 
     /// Whether it has nothing to send.
