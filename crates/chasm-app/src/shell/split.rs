@@ -38,6 +38,28 @@ use crate::workspace::{self, Selection};
 /// either side.
 const GRAB: f32 = 9.;
 
+/// The showcase shell's cursor line distinguishes editing from a returned prompt.
+fn terminal_target(mounted: &super::Mounted, cx: &gpui::App) -> Option<&'static str> {
+    let view = mounted.pane.read(cx).view().read(cx);
+    if !view.is_live() {
+        return None;
+    }
+    let screen = view.screen()?;
+    let row = usize::from(screen.cursor.row);
+    let line = screen.row_text(row);
+    if line.ends_with("❯ echo Chasm  ready") {
+        Some("terminal-input")
+    } else if line.ends_with('❯') {
+        if row > 0 && screen.row_text(row - 1) == "Chasm ready" {
+            Some("terminal-output")
+        } else {
+            Some("terminal-ready")
+        }
+    } else {
+        None
+    }
+}
+
 /// The tab on screen: the selected worktree's active window, as the
 /// revision of its record has it.
 #[derive(Clone, Debug)]
@@ -996,6 +1018,16 @@ impl Shell {
                         // The pane paints its own padding: see `terminal_padding`.
                         // A cached view: output in another pane doesn't repaint this one.
                         .child(self.pane_replay.child(mounted.pane.clone()))
+                        .when(
+                            crate::dev_control::targets_enabled()
+                                && ended.is_none()
+                                && at.as_ref().is_none_or(|a| a.selected),
+                            |d| {
+                                d.when_some(terminal_target(mounted, cx), |d, id| {
+                                    d.child(crate::dev_control::target(id))
+                                })
+                            },
+                        )
                         // Other panes' screens recede while there are some.
                         .with_spring(
                             SharedString::from(format!("screen-{id}")),

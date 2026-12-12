@@ -3269,6 +3269,8 @@ impl Shell {
         tabs::render(
             tabs::Props {
                 tabs: tabs.unwrap_or_default(),
+                shell_target: crate::dev_control::targets_enabled()
+                    .then(|| format!("new-shell-{}", crate::paths::basename(&worktree.path))),
                 can_act: self.hub.read(cx).state().can_act(),
                 renaming,
                 popup,

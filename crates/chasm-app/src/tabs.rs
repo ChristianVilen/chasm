@@ -50,6 +50,7 @@ pub enum TabEvent {
 
 pub struct Props {
     pub tabs: Vec<Tab>,
+    pub shell_target: Option<String>,
     pub can_act: bool,
     /// The tab being renamed and its editor.
     pub renaming: Option<(WindowId, AnyElement)>,
@@ -100,6 +101,9 @@ pub fn render(
         let on_event = on_event.clone();
         div()
             .id(id)
+            .when_some(props.shell_target, |d, target| {
+                d.child(crate::dev_control::target(target))
+            })
             .group(id)
             .flex_none()
             .flex()
