@@ -1112,9 +1112,33 @@ impl Shell {
         });
         // A label that names one subagent opens it.
         let opens = status.opens.clone().zip(chat.cloned());
+        // In a narrow pane the status gives way last, its quieter second
+        // part before its first: a part that does not shrink but is capped
+        // at its row's width gives way only once the others are gone.
+        let words = div()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S7)
+            .child(
+                div()
+                    .flex_none()
+                    .max_w_full()
+                    .truncate()
+                    .child(SharedString::from(status.text)),
+            )
+            .children(status.also.map(|also| {
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .ml(style::space::S4)
+                    .text_color(style::faint())
+                    .child(SharedString::from(also))
+            }));
         let status = div()
             .id(SharedString::from(format!("header-status-{id}")))
             .flex_none()
+            .max_w_full()
             .flex()
             .items_center()
             .gap(style::space::S7)
@@ -1124,13 +1148,7 @@ impl Shell {
                 style::ty::LABEL,
                 cx,
             ))
-            .child(SharedString::from(status.text))
-            .children(status.also.map(|also| {
-                div()
-                    .ml(style::space::S4)
-                    .text_color(style::faint())
-                    .child(SharedString::from(also))
-            }))
+            .child(words)
             .when_some(opens, |d, (task, chat)| {
                 d.px(style::space::S4)
                     .mx(-style::space::S4)
@@ -1150,7 +1168,9 @@ impl Shell {
             let model = chat.and_then(|c| c.read(cx).model_name(cx));
             div()
                 .id(SharedString::from(format!("header-harness-{id}")))
-                .flex_none()
+                .min_w_0()
+                .flex_shrink(100.)
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(style::space::S6)
@@ -1171,8 +1191,15 @@ impl Shell {
                     style::ty::LABEL,
                     cx,
                 ))
-                .child(div().flex_none().child(a.harness.display_name()))
-                .children(model.map(|m| div().text_color(style::faint()).child(m)))
+                .child(div().min_w_0().truncate().child(a.harness.display_name()))
+                .children(model.map(|m| {
+                    div()
+                        .min_w_0()
+                        .flex_shrink(100.)
+                        .truncate()
+                        .text_color(style::faint())
+                        .child(m)
+                }))
         });
         // An agent that bypasses permissions, or will, says so beside it.
         let bypass = chat.and_then(|c| {
@@ -1206,8 +1233,8 @@ impl Shell {
                     ),
             )
         });
-        // The place gives way first in a narrow pane. In a worktree, it
-        // opens the worktree's menu.
+        // The place gives way first in a narrow pane, then the harness. In a
+        // worktree, it opens the worktree's menu.
         let worktree = agent.and_then(|a| a.worktree.clone());
         // The project is in the row's LABEL, the branch in mono: the
         // branch shares the project's baseline, the chevron centres on its
@@ -1238,13 +1265,17 @@ impl Shell {
                 div()
                     .id(SharedString::from(format!("header-place-{id}")))
                     .min_w_0()
+                    .flex_shrink(10000.)
                     .flex()
                     .items_center()
                     .gap(style::space::S6)
                     .overflow_hidden()
+                    // The project gives way last, once the branches are gone.
                     .child(
                         div()
                             .flex_none()
+                            .max_w_full()
+                            .truncate()
                             .child(SharedString::from(project.to_owned())),
                     )
                     .child(chevron())

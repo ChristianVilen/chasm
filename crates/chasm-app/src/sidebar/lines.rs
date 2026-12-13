@@ -62,14 +62,15 @@ pub(super) fn time_label(text: String, color: Rgba) -> Div {
         .child(SharedString::from(text))
 }
 
-/// An agent line's time slot: right-aligned in a minimum width, so a
-/// ticking clock moves neither its digits nor where the title is cut.
+/// A time right-aligned in a minimum width, so a ticking clock moves
+/// neither its digits nor where the title beside it is cut.
+fn slotted(label: Div) -> Div {
+    label.min_w(style::r(25.)).flex().justify_end()
+}
+
+/// An agent line's time slot.
 pub(super) fn time_slot(id: SharedString, slot: clock::Slot) -> Stateful<Div> {
-    let label = time_label(slot.text, slot.color)
-        .id(id)
-        .min_w(style::r(25.))
-        .flex()
-        .justify_end();
+    let label = slotted(time_label(slot.text, slot.color)).id(id);
     match slot.tip {
         Some(tip) => {
             let tip = SharedString::from(tip);
@@ -333,14 +334,18 @@ pub(super) fn agent_line(
                 .child(tail)
                 .children(actions),
         )
-        .children(row.and_then(|r| subagent_rows(r, cx)))
+        .children(row.and_then(|r| subagent_rows(r, GUIDE, cx)))
 }
+
+/// Where an agent line's subagent guide stands: under its status glyph,
+/// past the number and the gap after it.
+pub(super) const GUIDE: f32 = 26.;
 
 /// A session's subagents at work, a row each under its line along a
 /// rail: glyph, title, and how long it has worked, or "approve" while it
 /// waits on the user. A click shows the session with that subagent open,
 /// or just the session where the subagent has no transcript to open.
-pub(super) fn subagent_rows(row: &AgentRow, cx: &Ctx) -> Option<Div> {
+pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div> {
     if row.subagents.is_empty() {
         return None;
     }
@@ -361,7 +366,8 @@ pub(super) fn subagent_rows(row: &AgentRow, cx: &Ctx) -> Option<Div> {
             false => {
                 (s.started_ms).map(|ms| time_label(clock::run_time(cx.now_ms - ms), style::faint()))
             }
-        };
+        }
+        .map(slotted);
         let tip = SharedString::from(match title == name {
             true => name.clone(),
             false => format!("{title}, {name}"),
@@ -390,7 +396,8 @@ pub(super) fn subagent_rows(row: &AgentRow, cx: &Ctx) -> Option<Div> {
             .ty(style::ty::CAPTION)
             .text_color(style::muted())
             .cursor_pointer()
-            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            // A wash, which shows on the session's hover and selection fills.
+            .hover(|s| s.bg(style::wash()).text_color(style::text()))
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
             .on_click(move |_: &ClickEvent, window, cx| {
                 cx.stop_propagation();
@@ -418,10 +425,10 @@ pub(super) fn subagent_rows(row: &AgentRow, cx: &Ctx) -> Option<Div> {
             .flex()
             .flex_col()
             .mt(style::r(3.))
-            .ml(style::r(26.))
+            .ml(style::r(guide))
             .pl(style::r(9.))
             .border_l_1()
-            .border_color(style::border())
+            .border_color(style::stripe())
             .children(rows),
         cx.props.peek,
     ))
