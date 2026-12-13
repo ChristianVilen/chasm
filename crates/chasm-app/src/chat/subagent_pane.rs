@@ -1,47 +1,130 @@
 //! The agent pane: the open subagent's own transcript beside the lead's
 //! conversation, read-only, within the chat. Beside it where the chat is
-//! wide enough, over its right side where it isn't.
+//! wide enough, over it where it isn't.
+//!
+//! Above its list: a tab per subagent of the session, then the open one's
+//! header. Its list: the lead's brief where a prompt would be, the
+//! subagent's scope as the transcript draws a scope ([`ChatView::render_row_of`]),
+//! and an end that says how it ended, with its report, the files it
+//! changed and its launch details. The list has its own selection and
+//! follows its tail while the agent works.
+
+#[cfg(test)]
+#[path = "subagent_pane_tests.rs"]
+mod tests;
 
 use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use chasm_model::ItemBody;
+use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
+use chasm_ui::selectable::{Scroller, TextSelection};
 use gpui::{
-    AnyElement, Context, Div, Pixels, ScrollHandle, SharedString, Stateful, Window, canvas, div,
-    prelude::*, px, relative,
+    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _,
+    FollowMode, ListAlignment, ListOffset, ListState, Pixels, SharedString, Stateful, Window,
+    canvas, div, list, prelude::*, px, relative,
 };
 
 use super::ChatView;
+use super::model::{self, Row};
+use super::output::{Output, whole_text};
+use super::reveal::Shown;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent, TapeForm};
 
 /// What the pane keeps between frames.
-#[derive(Default)]
 pub(super) struct State {
     /// The chat's width as last painted, which decides where the pane
     /// goes.
     width: Rc<Cell<Option<Pixels>>>,
-    scroll: ScrollHandle,
+    /// The brief, then one item per row of `rows`, then the end.
+    list: ListState,
+    selection: Entity<TextSelection>,
+    /// The open subagent's scope as the list shows it.
+    rows: Vec<Row>,
+    /// What the brief and the end were last measured showing.
+    slots: (u64, u64),
+    /// The scope or the rows' fold changed since `rows` was projected.
+    dirty: bool,
+    /// Another agent opened: the list starts over.
+    fresh: bool,
+    /// The list follows the agent's tail until it is known whether the
+    /// agent still works.
+    undecided: bool,
+    /// The last press in the chat landed in the pane.
+    pressed: bool,
+    /// The list's rows are being drawn, so their text is selected in
+    /// the pane's selection.
+    drawing: bool,
+    brief_open: bool,
+    launch_open: bool,
 }
 
 impl State {
-    /// Readies the pane for another agent: at the top of its transcript.
+    pub(super) fn new(cx: &mut Context<ChatView>) -> Self {
+        let list = ListState::new(0, ListAlignment::Bottom, px(600.));
+        list.set_follow_mode(FollowMode::Tail);
+        let selection = cx.new(|cx| {
+            let mut selection = TextSelection::new(cx);
+            selection.set_scroller(Some(Scroller::List(list.clone())));
+            selection
+        });
+        cx.observe(&selection, |_, _, cx| cx.notify()).detach();
+        Self {
+            width: Rc::default(),
+            list,
+            selection,
+            rows: Vec::new(),
+            slots: (0, 0),
+            dirty: false,
+            fresh: false,
+            undecided: false,
+            pressed: false,
+            drawing: false,
+            brief_open: false,
+            launch_open: false,
+        }
+    }
+
+    /// Readies the pane for another agent: its list starts over.
     pub(super) fn opened(&mut self) {
-        self.scroll = ScrollHandle::new();
+        self.fresh = true;
+        self.dirty = true;
+        self.brief_open = false;
+        self.launch_open = false;
+    }
+
+    /// The open agent's scope changed.
+    pub(super) fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The rows the pane shows, for what the transcript keeps of them.
+    pub(super) fn rows(&self) -> &[Row] {
+        &self.rows
     }
 }
 
 /// The chat's width from which the pane goes beside the conversation
 /// rather than over it.
 const BESIDE_FROM: Pixels = px(760.);
-/// The share of the chat's width the pane takes beside the conversation,
-/// and over it.
+/// The share of the chat's width the pane takes beside the conversation.
 const SHARE: f32 = 0.45;
-const OVER_SHARE: f32 = 0.9;
 /// The ticks the wide tape shows before the chat's width is known.
 const COMPACT_FALLBACK: usize = subagents::COMPACT_TICKS;
+/// The room the header's counts take beside the wide tape.
+const COUNTS_ROOM: Pixels = px(220.);
+/// The lines of the brief shown until it is opened.
+const BRIEF_LINES: usize = 4;
+/// The characters of the brief shown until it is opened.
+const BRIEF_CHARS: usize = 320;
 
 impl ChatView {
     /// `lead`, the lead's conversation with its dock and composer, with
@@ -54,18 +137,30 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let width = self.agent_pane.width.clone();
+        let view = cx.entity_id();
+        // A new width can move the pane and refit its tape; the next frame
+        // draws with it.
         let measure = canvas(
-            move |bounds, _, _| width.set(Some(bounds.size.width)),
+            move |bounds, window, _| {
+                let w = bounds.size.width;
+                if width
+                    .replace(Some(w))
+                    .is_none_or(|was| (was - w).abs() >= px(1.))
+                {
+                    window.on_next_frame(move |_, cx| cx.notify(view));
+                }
+            },
             |_, _, _, _| {},
         )
         .absolute()
         .size_full();
         let beside = (self.agent_pane.width.get()).is_none_or(|w| w >= BESIDE_FROM);
-        let share = if beside { SHARE } else { OVER_SHARE };
-        // The header's inner width, which the wide tape fills.
+        let share = if beside { SHARE } else { 1. };
+        // The header's inner width, which the wide tape shares with the
+        // counts.
         let rem = window.rem_size();
         let inner = (self.agent_pane.width.get())
-            .map(|w| w * share - style::space::S16.to_pixels(rem) * 2.);
+            .map(|w| w * share - style::column::GUTTER.to_pixels(rem) * 2. - COUNTS_ROOM);
         let fit = inner.map_or(COMPACT_FALLBACK, |w| subagents::tape::wide_fit(w, rem));
         let Some(pane) = self.subagent_pane(fit, cx) else {
             return div()
@@ -75,145 +170,540 @@ impl ChatView {
                 .child(lead)
                 .into_any_element();
         };
-        let pane = pane.w(relative(share));
+        let pressed = cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, _, _| {
+            this.agent_pane.pressed = false;
+        });
         if beside {
             div()
                 .size_full()
                 .relative()
+                .capture_any_mouse_down(pressed)
                 .flex()
                 .child(measure)
                 .child(div().flex_1().min_w_0().h_full().child(lead))
                 .child(
-                    pane.flex_none()
+                    pane.w(relative(share))
+                        .flex_none()
                         .h_full()
                         .border_l_1()
                         .border_color(style::border()),
                 )
                 .into_any_element()
         } else {
+            // Too narrow to share: over the conversation, whole.
             div()
                 .size_full()
                 .relative()
+                .capture_any_mouse_down(pressed)
                 .child(measure)
-                .child(lead)
-                .child(
-                    pane.absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .border_l_1()
-                        .border_color(style::border())
-                        .shadow_lg(),
-                )
+                // Laid out but not painted: its spinners draw over what
+                // covers them.
+                .child(div().size_full().invisible().child(lead))
+                .child(pane.absolute().inset_0())
                 .into_any_element()
         }
     }
 
-    /// The pane of the open subagent: its header, its tape `fit` ticks
-    /// wide, then its transcript as plain lines.
+    /// The pane of the open subagent: its tabs and header, its tape `fit`
+    /// ticks wide, then its list.
     fn subagent_pane(&mut self, fit: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let task = self.subagent_open()?.clone();
         let agent = self.open_agent(cx);
-        let header = self.subagent_pane_header(&task, agent.as_ref(), fit, cx);
-        let lines: Vec<AnyElement> = self
-            .agent_scope(cx)
-            .into_iter()
-            .flat_map(|view| view.rows.values())
-            .filter_map(|row| transcript_line(&row.item.body))
-            .map(|line| {
-                div()
-                    .ty(style::ty::BODY)
-                    .text_color(style::text())
-                    .child(SharedString::from(line))
-                    .into_any_element()
-            })
-            .collect();
-        let body = div()
-            .id("agent-pane-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.agent_pane.scroll)
-            .flex()
-            .flex_col()
-            .gap(style::space::S8)
-            .p(style::space::S16)
-            .when(lines.is_empty(), |d| {
-                d.child(
-                    div()
-                        .ty(style::ty::CAPTION)
-                        .text_color(style::faint())
-                        .child("Nothing to show yet"),
-                )
-            })
-            .children(lines);
+        let lead = self.lead_name(cx);
+        self.measure_slots(agent.as_ref(), &lead, cx);
+        let tabs = self.subagent_pane_tabs(&task, cx);
+        let header = self.subagent_pane_header(&task, agent.as_ref(), &lead, fit, cx);
+        let count = self.agent_pane.rows.len() + 2;
+        let body = list(
+            self.agent_pane.list.clone(),
+            cx.processor(move |this, ix: usize, window, cx| {
+                this.agent_pane.drawing = true;
+                let item = this.render_pane_item(ix, count, window, cx);
+                this.agent_pane.drawing = false;
+                item
+            }),
+        )
+        .size_full()
+        .pb(style::space::S16);
         Some(
             div()
                 .id("agent-pane")
+                // Capture runs from the chat's root in, so a press here
+                // lands after the root's has cleared it.
+                .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                    this.agent_pane.pressed = true;
+                }))
                 .bg(style::bg())
                 .flex()
                 .flex_col()
                 .occlude()
+                .child(tabs)
                 .child(header)
-                .child(body),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(
+                            chasm_ui::selectable::area(&self.agent_pane.selection, cx)
+                                .size_full()
+                                .child(body),
+                        )
+                        .child(chasm_ui::scroll_edges::scroll_edges(&self.agent_pane.list)),
+                ),
         )
+    }
+
+    /// The lead's name as its subagents' brief and report name it.
+    fn lead_name(&self, cx: &App) -> String {
+        (self.model_name(cx)).unwrap_or_else(|| self.harness().display_name().into())
+    }
+
+    /// Item `ix` of the pane's list of `count`: the brief, a row of the
+    /// agent's scope, or the end.
+    fn render_pane_item(
+        &mut self,
+        ix: usize,
+        count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if ix == 0 || ix + 1 == count {
+            let agent = self.open_agent(cx);
+            let lead = self.lead_name(cx);
+            return match ix {
+                0 => self.pane_brief(agent.as_ref(), &lead, cx),
+                _ => self.pane_end(agent.as_ref(), &lead, ix, cx),
+            };
+        }
+        match self.agent_pane.rows.get(ix - 1).cloned() {
+            Some(row) => self.render_row_of(row, ix, window, cx),
+            None => div().into_any_element(),
+        }
+    }
+
+    /// Brings the pane's rows up to date with the open agent's scope:
+    /// projected as the transcript projects a scope, its replies split
+    /// into their parts, and the list patched to match.
+    pub(super) fn sync_subagent_pane(&mut self, cx: &mut Context<Self>) {
+        self.agent_pane.dirty = false;
+        // The lead's calls are the transcript's to track; the pane's are
+        // those of the scope it shows now.
+        (self.model.streaming_calls).retain(|_, scope| *scope == ScopeId::Main {});
+        let Some(task) = self.subagent_open().cloned() else {
+            if !self.agent_pane.rows.is_empty() {
+                self.agent_pane.rows.clear();
+                self.agent_pane.list.reset(0);
+            }
+            return;
+        };
+        let scope = ScopeId::Agent { task: task.clone() };
+        // Read before the hub is borrowed for the projection.
+        let live = self.open_agent(cx).map(|a| a.is_live());
+        let view = self.agent_scope(cx);
+        let rows = self.model.project_scope(&scope, view);
+        // The pane's replies show whole as they come; the transcript's
+        // reveal keeps to the lead's.
+        let (markdown, outputs) = (&mut self.markdown, &self.outputs);
+        let rows = model::split(rows, |_, _, id| {
+            let Some(reply) = view
+                .and_then(|v| v.get(id))
+                .and_then(|r| super::Reply::new(r, outputs))
+            else {
+                return Vec::new();
+            };
+            let shown = Shown {
+                text: reply.text,
+                status: reply.status,
+            };
+            reply.versions(markdown, &shown)
+        });
+        let pane = &mut self.agent_pane;
+        if std::mem::take(&mut pane.fresh) {
+            pane.list.reset(rows.len() + 2);
+            pane.selection.update(cx, |s, cx| s.reset(cx));
+            pane.slots = (0, 0);
+            pane.list.set_follow_mode(FollowMode::Tail);
+            pane.undecided = true;
+        }
+        // A finished agent reads from its brief; one at work from what it
+        // does now. Until the agent is known it follows, and a reader who
+        // has scrolled since keeps their place.
+        if let Some(live) = live
+            && std::mem::take(&mut pane.undecided)
+            && !live
+            && pane.list.is_following_tail()
+        {
+            pane.list.set_follow_mode(FollowMode::Normal);
+            pane.list.scroll_to(ListOffset::default());
+        }
+        // A reader at the "earlier messages" row keeps the row below it
+        // where it is once the page arrives above it.
+        let top = pane.list.logical_scroll_top();
+        let below_older = match pane.rows.get(top.item_ix.wrapping_sub(1)) {
+            Some(Row {
+                key: model::RowKey::Older(_),
+                ..
+            }) if !pane.list.is_following_tail() => {
+                pane.rows.get(top.item_ix).map(|r| r.key.clone())
+            }
+            _ => None,
+        };
+        let patch = model::diff(&pane.rows, &rows);
+        let old_end = pane.rows.len() + 1;
+        // Rows that go or move take their keys' text with them, and the
+        // end moves with every splice.
+        let moved =
+            (patch.splices.iter()).any(|s| s.count < s.old.len() || s.old.end < pane.rows.len());
+        if moved {
+            pane.selection.update(cx, |s, cx| s.reset(cx));
+        } else if !patch.splices.is_empty() {
+            pane.selection
+                .update(cx, |s, _| s.forget_body(old_end * 2..old_end * 2 + 2));
+        }
+        for splice in &patch.splices {
+            pane.list
+                .splice(splice.old.start + 1..splice.old.end + 1, splice.count);
+        }
+        for range in &patch.remeasure {
+            let range = range.start + 1..range.end + 1;
+            pane.selection
+                .update(cx, |s, _| s.forget_body(range.start * 2..range.end * 2));
+            pane.list.remeasure_items(range);
+        }
+        if let Some(key) = below_older
+            && let Some(ix) = rows.iter().position(|r| r.key == key)
+            && ix > 0
+            && !matches!(rows[ix - 1].key, model::RowKey::Older(_))
+        {
+            pane.list.scroll_to(ListOffset {
+                item_ix: ix + 1,
+                offset_in_item: px(0.),
+            });
+        }
+        pane.rows = rows;
+    }
+
+    /// Remeasures the brief and the end where what they show changed.
+    fn measure_slots(&mut self, agent: Option<&Subagent>, lead: &str, cx: &mut App) {
+        let brief = {
+            let mut h = DefaultHasher::new();
+            (agent.map(|a| (&a.prompt, a.started_ms)), lead).hash(&mut h);
+            self.agent_pane.brief_open.hash(&mut h);
+            h.finish()
+        };
+        let report = agent.and_then(|a| self.pane_shown_report(a, cx));
+        let end = {
+            let mut h = DefaultHasher::new();
+            agent
+                .map(|a| {
+                    (
+                        a.phase,
+                        report,
+                        a.stats
+                            .files
+                            .iter()
+                            .map(|f| (&f.path, f.added, f.removed))
+                            .collect::<Vec<_>>(),
+                        a.stats.file_count(),
+                        a.stats.more_files.map(|m| (m.files, m.added, m.removed)),
+                        (a.started_ms, a.background, &a.task),
+                        &a.agent_id,
+                        &a.agent_type,
+                        &a.model,
+                        &a.output_file,
+                        a.ended_ms,
+                    )
+                })
+                .hash(&mut h);
+            (lead, self.agent_pane.launch_open).hash(&mut h);
+            h.finish()
+        };
+        let pane = &mut self.agent_pane;
+        let end_ix = pane.rows.len() + 1;
+        if pane.slots.0 != brief {
+            pane.selection.update(cx, |s, _| s.forget_body(0..2));
+            pane.list.remeasure_items(0..1);
+        }
+        if pane.slots.1 != end {
+            pane.selection
+                .update(cx, |s, _| s.forget_body(end_ix * 2..end_ix * 2 + 2));
+            pane.list.remeasure_items(end_ix..end_ix + 1);
+        }
+        pane.slots = (brief, end);
+    }
+
+    /// The selection the rows being drawn register their text with.
+    pub(super) fn row_selection(&self) -> &Entity<TextSelection> {
+        if self.agent_pane.drawing {
+            &self.agent_pane.selection
+        } else {
+            &self.selection
+        }
+    }
+
+    /// The agent pane's rows are being drawn.
+    pub(super) fn agent_pane_drawing(&self) -> bool {
+        self.agent_pane.drawing
+    }
+
+    /// The selection of the surface last pressed: the pane's or the
+    /// transcript's. A press drags only the selection it lands in.
+    pub(super) fn pressed_selection(&self) -> &Entity<TextSelection> {
+        if self.agent_pane.pressed && self.agent_open.is_some() {
+            &self.agent_pane.selection
+        } else {
+            &self.selection
+        }
+    }
+
+    /// The pane's text holds the focus.
+    pub(super) fn agent_pane_focused(&self, window: &Window, cx: &App) -> bool {
+        self.agent_open.is_some()
+            && (self.agent_pane.selection.focus_handle(cx)).contains_focused(window, cx)
+    }
+
+    /// Loads the page before the open agent's first row once its "earlier
+    /// messages" row is in view.
+    pub(super) fn load_pane_older_in_view(&mut self, cx: &mut Context<Self>) {
+        let Some(Row {
+            key: model::RowKey::Older(scope),
+            ..
+        }) = self.agent_pane.rows.first()
+        else {
+            return;
+        };
+        let scope = scope.clone();
+        let list = &self.agent_pane.list;
+        let fits = list.max_offset_for_scrollbar().y <= px(0.);
+        let in_view = list.item_is_above_viewport(1) == Some(false)
+            && list.item_is_below_viewport(1) == Some(false);
+        if fits || in_view {
+            self.load_older(&scope, cx);
+        }
+    }
+
+    /// Remeasures the pane's row of call `call`; whether it shows one.
+    pub(super) fn agent_pane_remeasure(&self, call: &chasm_model::ItemId) -> bool {
+        let shown = (self.agent_pane.rows.iter()).position(|row| match &row.key {
+            model::RowKey::Item(_, id) => id == call,
+            _ => row.members.contains(call),
+        });
+        if let Some(ix) = shown {
+            self.agent_pane.list.remeasure_items(ix + 1..ix + 2);
+        }
+        shown.is_some()
+    }
+
+    /// A tab per subagent of the session that has a transcript to show,
+    /// and the pane's close.
+    fn subagent_pane_tabs(&self, open: &TaskId, cx: &mut Context<Self>) -> Div {
+        let mut agents = self.session_subagents(cx);
+        agents.retain(|a| a.openable && a.task.is_some());
+        // The open one has a tab even when nothing in view lists it.
+        if !agents.iter().any(|a| a.task.as_ref() == Some(open))
+            && let Some(agent) = self.open_agent(cx)
+        {
+            agents.push(agent);
+        }
+        let tabs = agents.into_iter().filter_map(|agent| {
+            let task = agent.task.clone()?;
+            let on = task == *open;
+            let key = task.0.clone();
+            Some(
+                div()
+                    .id(SharedString::from(format!("agent-pane-tab-{key}")))
+                    .debug_selector({
+                        let key = key.clone();
+                        move || format!("agent-pane-tab-{key}")
+                    })
+                    .when(crate::dev_control::targets_enabled(), |d| {
+                        d.child(crate::dev_control::target(format!(
+                            "subagent-pane-tab-{key}"
+                        )))
+                    })
+                    .flex()
+                    .flex_shrink(1.)
+                    .min_w(style::r(54.))
+                    .max_w(style::r(168.))
+                    .items_center()
+                    .gap(style::space::S6)
+                    .h_full()
+                    .px(style::space::S10)
+                    .border_b_2()
+                    .border_color(if on {
+                        style::accent()
+                    } else {
+                        style::alpha(style::accent(), 0.)
+                    })
+                    .ty(style::ty::LABEL)
+                    .text_color(if on { style::strong() } else { style::muted() })
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(style::text()))
+                    .tooltip({
+                        let title = SharedString::from(agent.title.clone());
+                        move |_, cx| crate::tooltip::text(title.clone(), cx)
+                    })
+                    .child(phase_glyph(agent.phase))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(SharedString::from(agent.title.clone())),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.open_subagent(task.clone(), cx)),
+                    ),
+            )
+        });
+        let close = div()
+            .id("agent-pane-close")
+            .debug_selector(|| "agent-pane-close".to_owned())
+            .when(crate::dev_control::targets_enabled(), |d| {
+                d.child(crate::dev_control::target("subagent-pane-close"))
+            })
+            .flex_none()
+            .ml_auto()
+            .p(style::space::S6)
+            .rounded(style::radius::R4)
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()))
+            .tooltip(|_, cx| crate::tooltip::text("Close the agent's pane", cx))
+            .child(icon(Icon::X, style::icon::I13).text_color(style::faint()))
+            .on_click(cx.listener(|this, _, window, cx| this.close_subagent(window, cx)));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(style::height::H32)
+            .pr(style::space::S6)
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .children(tabs),
+            )
+            .child(close)
     }
 
     fn subagent_pane_header(
         &self,
-        task: &chasm_model::TaskId,
+        task: &TaskId,
         agent: Option<&Subagent>,
+        lead: &str,
         fit: usize,
         cx: &mut Context<Self>,
     ) -> Div {
         let now = crate::sidebar::now_ms();
-        let name = agent.map_or_else(|| subagents::FALLBACK_NAME.to_owned(), Subagent::name);
         let title = agent.map(|a| a.title.clone()).unwrap_or_default();
-        let phase = agent.map(|a| a.phase);
-        let facts = [
-            phase.map(subagents::phase_word).map(str::to_owned),
-            agent.and_then(|a| a.elapsed_text(now)),
-            agent.and_then(Subagent::step_count).map(|n| match n {
-                1 => "1 step".to_owned(),
-                n => format!("{n} steps"),
-            }),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
         let stop = self.can_stop_subagent(task, cx).then(|| {
             let task = task.clone();
-            div()
-                .id("agent-pane-stop")
-                .flex_none()
-                .px(style::space::S6)
-                .rounded(style::radius::R4)
-                .cursor_pointer()
-                .hover(|s| s.bg(style::hover()))
-                .ty(style::ty::CAPTION)
-                .text_color(style::muted())
-                .child("Stop")
-                .on_click(cx.listener(move |this, _, _, cx| this.stop_subagent(&task, cx)))
+            crate::chat::ui::button(
+                "agent-pane-stop",
+                "",
+                crate::chat::ui::Tone::Secondary,
+                true,
+            )
+            .debug_selector(|| "agent-pane-stop".to_owned())
+            .when(crate::dev_control::targets_enabled(), |d| {
+                d.child(crate::dev_control::target("subagent-pane-stop"))
+            })
+            .child(
+                div()
+                    .size(style::r(8.))
+                    .rounded(style::r(1.5))
+                    .bg(style::text()),
+            )
+            .child("Stop")
+            .on_click(cx.listener(move |this, _, _, cx| this.stop_subagent(&task, cx)))
         });
-        let close = div()
-            .id("agent-pane-close")
-            .flex_none()
-            .p(style::space::S4)
-            .rounded(style::radius::R4)
-            .cursor_pointer()
-            .hover(|s| s.bg(style::hover()))
-            .child(icon(Icon::X, style::icon::I13).text_color(style::faint()))
-            .on_click(cx.listener(|this, _, window, cx| this.close_subagent(window, cx)));
+        let state = agent.map(|agent| {
+            div()
+                .debug_selector(|| "agent-pane-state".to_owned())
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(style::space::S6)
+                .text_color(subagents::phase_color(agent.phase))
+                .child(phase_glyph(agent.phase))
+                .child(match agent.started_ms.filter(|_| agent.is_live()) {
+                    // It counts up while it works.
+                    Some(_) => {
+                        let agent = agent.clone();
+                        div()
+                            .with_animation(
+                                ElementId::Name(format!("agent-pane-clock-{}", task.0).into()),
+                                gpui::Animation::new(std::time::Duration::from_secs(1))
+                                    .repeat()
+                                    .with_max_fps(1.),
+                                move |el, _| {
+                                    let now = crate::sidebar::now_ms();
+                                    el.child(SharedString::from(state_text(&agent, now)))
+                                },
+                            )
+                            .into_any_element()
+                    }
+                    None => SharedString::from(state_text(agent, now)).into_any_element(),
+                })
+        });
+        let model = agent.map(Subagent::name);
+        // "general-purpose" is what an agent is unless told otherwise.
+        let kind = agent
+            .and_then(|a| a.agent_type.clone())
+            .filter(|t| !t.trim().is_empty() && t != "general-purpose");
+        let crumbs = div()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .ty(style::ty::CAPTION)
+            .text_color(style::muted())
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .children(state)
+            .children(model.map(|m| div().flex_none().child(SharedString::from(m))))
+            .children(kind.map(type_chip))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(style::faint())
+                    .child(SharedString::from(format!("for {lead}"))),
+            );
         let tape = agent
             .filter(|a| a.tape.total() > 0)
             .map(|a| subagents::step_tape("agent-pane-tape", &a.tape, TapeForm::Wide { fit }, cx));
+        let counts = agent.map(counts).unwrap_or_default();
+        let figures = (tape.is_some() || !counts.is_empty()).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S12)
+                .child(div().flex_1().min_w_0().overflow_hidden().children(tape))
+                .child(
+                    div()
+                        .debug_selector(|| "agent-pane-counts".to_owned())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .children(counts),
+                )
+        });
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .gap(style::space::S4)
-            .px(style::space::S16)
+            .gap(style::space::S6)
+            .px(style::column::GUTTER)
             .py(style::space::S10)
             .border_b_1()
             .border_color(style::border())
@@ -222,6 +712,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .gap(style::space::S8)
+                    .min_h(style::height::H26)
                     .child(
                         div()
                             .flex_1()
@@ -229,49 +720,541 @@ impl ChatView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .ty(style::ty::LABEL)
+                            .ty(style::ty::UI)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(style::strong())
+                            .debug_selector(|| "agent-pane-title".to_owned())
                             .child(SharedString::from(title)),
                     )
-                    .children(stop)
-                    .child(close),
+                    .children(stop),
             )
+            .child(crumbs)
+            .children(figures)
+    }
+
+    /// The lead's brief, where a prompt would be: clipped until opened.
+    fn pane_brief(
+        &mut self,
+        agent: Option<&Subagent>,
+        lead: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some((agent, brief)) = agent.and_then(|a| Some((a, a.prompt.as_deref()?.trim())))
+        else {
+            return div().h(style::space::S16).into_any_element();
+        };
+        if brief.is_empty() {
+            return div().h(style::space::S16).into_any_element();
+        }
+        let now = crate::sidebar::now_ms();
+        let clipped = clip(brief);
+        let open = self.agent_pane.brief_open;
+        let shown = match (&clipped, open) {
+            (Some(clipped), false) => clipped.as_str(),
+            _ => brief,
+        };
+        let label = match agent.started_ms {
+            Some(at) => format!("{lead}'s brief, {}", super::heartbeats::clock(at, now)),
+            None => format!("{lead}'s brief"),
+        };
+        let doc = self.prompt_docs.get(shown);
+        let text = chasm_markup_view::render(
+            &doc,
+            &self.markup_prompt,
+            ElementId::Name("agent-brief".into()),
+            Some(self.select_body(0, 0)),
+        );
+        let more = clipped.is_some().then(|| {
+            div()
+                .id("agent-pane-brief")
+                .debug_selector(|| "agent-pane-brief".to_owned())
+                .when(crate::dev_control::targets_enabled(), |d| {
+                    d.child(crate::dev_control::target("subagent-pane-brief"))
+                })
+                .mt(style::r(3.))
+                .ty(style::ty::LABEL)
+                .text_color(style::accent())
+                .cursor_pointer()
+                .child(if open { "Show less" } else { "Show all" })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.dragged(cx) {
+                        this.agent_pane.brief_open ^= true;
+                        cx.notify();
+                    }
+                }))
+        });
+        div()
+            .w_full()
+            .px(style::column::GUTTER)
+            .pt(style::space::S16)
+            .flex()
+            .flex_col()
+            .items_end()
+            .debug_selector(|| "agent-pane-brief-text".to_owned())
+            .gap(style::space::S4)
+            .child(
+                div()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .child(SharedString::from(label)),
+            )
+            .child(
+                super::rows::prompt_bubble(super::rows::Bubble::User)
+                    .max_w(relative(0.92))
+                    .child(text)
+                    .children(more),
+            )
+            .into_any_element()
+    }
+
+    /// What follows its transcript: how it ended, its report where the
+    /// transcript doesn't end with it, the files it changed, and its
+    /// launch details.
+    fn pane_end(
+        &mut self,
+        agent: Option<&Subagent>,
+        lead: &str,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(agent) = agent else {
+            return div().into_any_element();
+        };
+        let now = crate::sidebar::now_ms();
+        let note = end_note(agent, lead, now);
+        if !agent.is_live()
+            && let Some((id, full)) = self.report_source(agent, cx)
+            && self.outputs.get(&id, &full).is_none()
+        {
+            self.load_output(id, full, cx);
+        }
+        let key = agent.report.clone().or_else(|| agent.launch.clone());
+        let report = self.pane_shown_report(agent, cx).map(|text| {
+            let body = match &key {
+                // The report reads as the lead's replies do.
+                Some(id) => {
+                    let styles = (self.markup.clone(), self.markup_plain.clone());
+                    self.markdown_body(id, false, &text, ix, styles)
+                        .into_any_element()
+                }
+                None => chasm_markup_view::render(
+                    &self.prompt_docs.get(&text),
+                    &self.markup,
+                    ElementId::Name("agent-report".into()),
+                    Some(self.select_body(ix, 0)),
+                )
+                .into_any_element(),
+            };
+            div()
+                .debug_selector(|| "agent-pane-report".to_owned())
+                .child(body)
+        });
+        let files = (!agent.is_live()).then(|| changed_files(agent)).flatten();
+        let open = self.agent_pane.launch_open;
+        let launch = div()
+            .id("agent-pane-launch")
+            .when(crate::dev_control::targets_enabled(), |d| {
+                d.child(crate::dev_control::target("subagent-pane-launch"))
+            })
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .ty(style::ty::LABEL)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.text_color(style::text()))
+            .child(crate::chat::ui::chevron(open, style::icon::I12))
+            .child("Launch details")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.dragged(cx) {
+                    this.agent_pane.launch_open ^= true;
+                    cx.notify();
+                }
+            }));
+        let details = open.then(|| launch_details(agent, lead, now));
+        div()
+            .w_full()
+            .px(style::column::GUTTER)
+            .pt(style::space::S16)
+            .flex()
+            .flex_col()
+            .gap(style::space::S12)
+            .children(note.map(|(text, color)| divider(text, color)))
+            .children(report)
+            .children(files)
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(style::space::S8)
-                    .ty(style::ty::CAPTION)
-                    .text_color(phase.map_or(style::muted(), subagents::phase_color))
-                    .child(SharedString::from(name))
-                    .child(
-                        div()
-                            .text_color(style::muted())
-                            .child(SharedString::from(facts)),
-                    ),
+                    .flex_col()
+                    .gap(style::space::S6)
+                    .child(launch)
+                    .children(details),
             )
-            .children(tape)
+            .into_any_element()
+    }
+
+    /// Where the whole of `agent`'s report is read from when the lead's
+    /// timeline holds only its start: its report item, or a foreground
+    /// launch's result. `None` when the timeline holds it whole or doesn't
+    /// hold the item loaded.
+    fn report_source(&self, agent: &Subagent, cx: &App) -> Option<(ItemId, SpoolPos)> {
+        let hub = self.hub.read(cx);
+        let view = self.view(hub, &ScopeId::Main {})?;
+        if let Some(row) = agent.report.as_ref().and_then(|id| view.get(id)) {
+            return (row
+                .text_total
+                .map(|total| (row.item.id.clone(), whole_text(total))))
+            .filter(|_| matches!(row.item.body, ItemBody::SubagentReport { .. }));
+        }
+        let row = view.get(agent.launch.as_ref()?)?;
+        match &row.item.body {
+            ItemBody::Subagent {
+                result: Some(result),
+                agent: info,
+                ..
+            } if !info.background => result.full.clone().map(|full| (row.item.id.clone(), full)),
+            _ => None,
+        }
+    }
+
+    /// `agent`'s report as far as it is read: the whole text once
+    /// [`Self::report_source`] has been read, else what the timeline
+    /// holds.
+    fn pane_report(&self, agent: &Subagent, cx: &App) -> Option<String> {
+        let whole = self.report_source(agent, cx).and_then(|(id, full)| {
+            match self.outputs.get(&id, &full) {
+                Some(Output::Loaded(text)) => Some(text.to_owned()),
+                _ => None,
+            }
+        });
+        whole.or_else(|| agent.report_text.clone())
+    }
+
+    /// The report the pane's end shows: none while the agent works, or
+    /// when its transcript ends saying it.
+    fn pane_shown_report(&self, agent: &Subagent, cx: &App) -> Option<String> {
+        if agent.is_live() {
+            return None;
+        }
+        let text = self.pane_report(agent, cx)?.trim().to_owned();
+        (!text.is_empty() && !self.pane_ends_with(&text, cx)).then_some(text)
+    }
+
+    /// Remeasures every item, as when the type's metrics change.
+    pub(super) fn remeasure_pane(&self) {
+        self.agent_pane.list.remeasure();
+    }
+
+    /// Whether the agent's transcript, as loaded, ends with `report`: its
+    /// last message, read whole, is the report.
+    fn pane_ends_with(&self, report: &str, cx: &App) -> bool {
+        let scope = match self.subagent_open() {
+            Some(task) => ScopeId::Agent { task: task.clone() },
+            None => return false,
+        };
+        let hub = self.hub.read(cx);
+        let Some(view) = self.view(hub, &scope) else {
+            return false;
+        };
+        (view.rows.values().rev())
+            .find_map(|row| match &row.item.body {
+                ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
+                    Some(self.outputs.reply_text(&row.item.id, text, row.text_total))
+                }
+                _ => None,
+            })
+            .is_some_and(|(last, cut)| cut.is_none() && last.trim() == report)
     }
 }
 
-/// One line of a subagent's transcript, plainly: what it said, and each
-/// tool it called with what it called it on.
-fn transcript_line(body: &ItemBody) -> Option<String> {
-    match body {
-        ItemBody::AssistantText { text, .. } => {
-            let text = text.trim();
-            (!text.is_empty()).then(|| text.to_owned())
-        }
-        ItemBody::ToolCall { name, input, .. } => {
-            let on = ["command", "file_path", "path", "pattern", "url", "query"]
-                .iter()
-                .find_map(|k| input[*k].as_str());
-            Some(match on {
-                Some(on) => format!("{name} {}", on.lines().next().unwrap_or_default()),
-                None => name.clone(),
-            })
-        }
-        ItemBody::UserMessage { text, .. } => Some(text.trim().to_owned()),
-        _ => None,
+/// How the header says where `agent` is: "Working 2m 14s", "Finished in
+/// 3m 05s".
+fn state_text(agent: &Subagent, now: i64) -> String {
+    match (agent.phase, agent.elapsed_text(now)) {
+        (SubagentPhase::Finished, Some(e)) => format!("Finished in {e}"),
+        (SubagentPhase::Failed, Some(e)) => format!("Failed after {e}"),
+        (SubagentPhase::Stopped, Some(e)) => format!("Stopped after {e}"),
+        (phase, Some(e)) if phase.is_live() => format!("{} {e}", subagents::phase_word(phase)),
+        (phase, _) => subagents::phase_word(phase).to_owned(),
     }
+}
+
+/// The note under `agent`'s transcript, and its colour: how it ended, or
+/// what it waits on; none while it works.
+fn end_note(agent: &Subagent, lead: &str, now: i64) -> Option<(String, gpui::Rgba)> {
+    let at = agent.ended_ms.map(|ms| super::heartbeats::clock(ms, now));
+    let (word, color) = match agent.phase {
+        SubagentPhase::Starting => return Some(("Starting up".to_owned(), style::faint())),
+        SubagentPhase::NeedsApproval => {
+            return Some(("Waiting for your approval".to_owned(), style::wait()));
+        }
+        SubagentPhase::Working => return None,
+        // Its report reached the lead.
+        SubagentPhase::Finished if agent.report.is_some() => {
+            (format!("Reported to {lead}"), style::faint())
+        }
+        SubagentPhase::Finished => ("Finished".to_owned(), style::faint()),
+        SubagentPhase::Failed => ("Failed".to_owned(), style::fail()),
+        SubagentPhase::Stopped => ("Stopped".to_owned(), style::wait()),
+    };
+    Some(match at {
+        Some(at) => (format!("{word} at {at}"), color),
+        None => (word, color),
+    })
+}
+
+/// `brief` cut to what shows until it is opened, if it is longer.
+fn clip(brief: &str) -> Option<String> {
+    let mut end = brief.len();
+    if let Some((at, _)) = brief.match_indices('\n').nth(BRIEF_LINES - 1) {
+        end = at;
+    }
+    if let Some((at, _)) = brief.char_indices().nth(BRIEF_CHARS) {
+        end = end.min(at);
+    }
+    (end < brief.len()).then(|| format!("{}…", brief[..end].trim_end()))
+}
+
+/// The glyph of an agent in `phase`.
+fn phase_glyph(phase: SubagentPhase) -> AnyElement {
+    let color = subagents::phase_color(phase);
+    let glyph = match phase {
+        SubagentPhase::Starting | SubagentPhase::Working => {
+            return crate::chat::ui::spinner(style::icon::I12, color);
+        }
+        SubagentPhase::NeedsApproval => Icon::StatusApproval,
+        SubagentPhase::Finished => Icon::StatusDone,
+        SubagentPhase::Failed => Icon::StatusFailed,
+        SubagentPhase::Stopped => Icon::StatusStopped,
+    };
+    icon(glyph, style::icon::I12)
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
+}
+
+/// The agent's type, as a chip.
+fn type_chip(kind: String) -> Div {
+    div()
+        .flex_none()
+        .px(style::space::S6)
+        .rounded(style::radius::R4)
+        .border_1()
+        .border_color(style::border())
+        .ty(style::ty::MICRO)
+        .text_color(style::muted())
+        .child(SharedString::from(kind.to_lowercase()))
+}
+
+/// "N steps", "N files +a −d", "N tokens", each where known.
+fn counts(agent: &Subagent) -> Vec<AnyElement> {
+    let figure = |n: String, what: &str| {
+        div()
+            .flex_none()
+            .flex()
+            .gap(style::space::S4)
+            .child(
+                div()
+                    .text_color(style::text2())
+                    .child(SharedString::from(n)),
+            )
+            .child(SharedString::from(what.to_owned()))
+            .into_any_element()
+    };
+    let mut out = Vec::new();
+    if let Some(n) = agent.step_count() {
+        out.push(figure(n.to_string(), if n == 1 { "step" } else { "steps" }));
+    }
+    if let Some(n) = agent.stats.file_count() {
+        out.push(figure(n.to_string(), if n == 1 { "file" } else { "files" }));
+        if let Some(lines) = agent.stats.lines() {
+            out.push(line_counts(lines).into_any_element());
+        }
+    }
+    if let Some(n) = agent.tokens {
+        out.push(figure(tokens(n), "tokens"));
+    }
+    out
+}
+
+/// A token count as the header writes it: "860", "34.0k", "1.2M".
+fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", n as f64 / 1e3),
+        _ => format!("{:.1}M", n as f64 / 1e6),
+    }
+}
+
+/// "+a −d" in the run and fail colours.
+fn line_counts((added, removed): (u32, u32)) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(style::space::S4)
+        .ty(style::ty::CAPTION.mono())
+        .child(div().text_color(style::run()).child(format!("+{added}")))
+        .child(div().text_color(style::fail()).child(format!("−{removed}")))
+}
+
+/// A note across the column between two rules.
+fn divider(text: String, color: gpui::Rgba) -> Div {
+    let rule = || div().flex_1().h(px(1.)).bg(style::border());
+    div()
+        .debug_selector(|| "agent-pane-note".to_owned())
+        .flex()
+        .items_center()
+        .gap(style::space::S12)
+        .ty(style::ty::CAPTION)
+        .text_color(color)
+        .child(rule())
+        .child(SharedString::from(text))
+        .child(rule())
+}
+
+/// The files the agent changed, with their lines, where it said.
+fn changed_files(agent: &Subagent) -> Option<Div> {
+    let count = agent.stats.file_count()?;
+    let head = div()
+        .debug_selector(|| "agent-pane-files".to_owned())
+        .flex()
+        .items_center()
+        .gap(style::space::S8)
+        .h(style::height::H30)
+        .px(style::space::S10)
+        .bg(style::panel())
+        .text_color(style::text2())
+        .child(SharedString::from(crate::fmt::plural(
+            count as usize,
+            "file changed",
+            "files changed",
+        )))
+        .child(div().flex_1())
+        .children(agent.stats.lines().map(line_counts));
+    let file = |path: &str, lines: (u32, u32)| {
+        let (dir, base) = match path.rsplit_once('/') {
+            Some((dir, base)) => (dir, base),
+            None => ("", path),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .h(style::height::H28)
+            .px(style::space::S10)
+            .border_t_1()
+            .border_color(style::border())
+            .child(
+                icon(Icon::File, style::icon::I12)
+                    .flex_none()
+                    .text_color(style::faint()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(style::text())
+                    .child(SharedString::from(base.to_owned())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::faint())
+                    .child(SharedString::from(dir.to_owned())),
+            )
+            .child(line_counts(lines))
+    };
+    let more = agent.stats.more_files.map(|more| {
+        div()
+            .flex()
+            .items_center()
+            .gap(style::space::S8)
+            .h(style::height::H28)
+            .px(style::space::S10)
+            .border_t_1()
+            .border_color(style::border())
+            .text_color(style::muted())
+            .child(SharedString::from(format!(
+                "and {}",
+                crate::fmt::plural(more.files as usize, "more file", "more files")
+            )))
+            .child(div().flex_1())
+            .child(line_counts((more.added, more.removed)))
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(style::border())
+            .rounded(style::radius::R8)
+            .overflow_hidden()
+            .ty(style::ty::LABEL)
+            .child(head)
+            .children((agent.stats.files.iter()).map(|f| file(&f.path, (f.added, f.removed))))
+            .children(more),
+    )
+}
+
+/// What the agent was launched as: its ids, type, model, start and
+/// transcript file, each where known.
+fn launch_details(agent: &Subagent, lead: &str, now: i64) -> Div {
+    let started = agent.started_ms.map(|ms| {
+        let place = if agent.background {
+            "in the background"
+        } else {
+            "in the foreground"
+        };
+        format!("{}, by {lead}, {place}", super::heartbeats::clock(ms, now))
+    });
+    let rows = [
+        ("Agent ID", agent.agent_id.clone(), true),
+        ("Task", agent.task.as_ref().map(|t| t.0.clone()), true),
+        ("Type", agent.agent_type.clone(), true),
+        ("Model", agent.model.clone(), true),
+        ("Started", started, false),
+        ("Transcript", agent.output_file.clone(), true),
+    ];
+    let rows = (rows.into_iter())
+        .filter_map(|(k, v, mono)| Some((k, v.filter(|v| !v.is_empty())?, mono)))
+        .enumerate()
+        .map(|(ix, (k, v, mono))| {
+            div()
+                .flex()
+                .gap(style::space::S10)
+                .px(style::space::S10)
+                .py(style::space::S5)
+                .when(ix > 0, |d| d.border_t_1().border_color(style::border()))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(style::r(76.))
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .child(k),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .ty(if mono {
+                            style::ty::CAPTION.mono()
+                        } else {
+                            style::ty::CAPTION
+                        })
+                        .text_color(style::text2())
+                        .child(SharedString::from(v)),
+                )
+        });
+    div()
+        .flex()
+        .flex_col()
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R8)
+        .children(rows)
 }

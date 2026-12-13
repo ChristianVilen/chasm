@@ -95,12 +95,24 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let me = cx.entity().downgrade();
         let Some(row) = self.rows.get(ix).cloned() else {
             return div().into_any_element();
         };
+        self.render_row_of(row, ix, window, cx)
+    }
+
+    /// `row`, drawn as item `ix` of the list it is in: the transcript's,
+    /// or the agent pane's while that draws.
+    pub(super) fn render_row_of(
+        &mut self,
+        row: Row,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let me = cx.entity().downgrade();
         // A prompt drawn here sets the text it was typed as.
-        (self.selection).update(cx, |s, _| s.set_source(ix * 2, None));
+        (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, None));
         let content = match &row.key {
             RowKey::Older(ScopeId::Main {}) => {
                 // Drawn means measured or near the viewport; the page loads
@@ -108,9 +120,12 @@ impl ChatView {
                 cx.defer_in(window, |this, _, cx| this.load_older_in_view(cx));
                 faint_line("Loading earlier messages…").into_any_element()
             }
-            RowKey::Pending(ScopeId::Main {}) => faint_line("Loading messages…").into_any_element(),
-            // Only the main transcript is projected.
-            RowKey::Older(_) | RowKey::Pending(_) => div().into_any_element(),
+            // The agent pane's scope.
+            RowKey::Older(_) => {
+                cx.defer_in(window, |this, _, cx| this.load_pane_older_in_view(cx));
+                faint_line("Loading earlier messages…").into_any_element()
+            }
+            RowKey::Pending(_) => faint_line("Loading messages…").into_any_element(),
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             // Drawn in its prompt's row.
             RowKey::Skill(..) => div().into_any_element(),
@@ -419,10 +434,13 @@ impl ChatView {
             && !self.is_side_chat()
             && item.status == ItemStatus::Complete
             && item.scope == (ScopeId::Main {});
-        let actions = (self.mode == super::Mode::Active && !text.is_empty()).then(|| {
-            let rewind = rewindable.then(|| item.id.clone());
-            self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
-        });
+        // The agent pane only reads.
+        let actions =
+            (self.mode == super::Mode::Active && !self.agent_pane_drawing() && !text.is_empty())
+                .then(|| {
+                    let rewind = rewindable.then(|| item.id.clone());
+                    self.prompt_actions(item, rewind, text, &group_name("prompt", key), cx)
+                });
         let sender = source.map(|source| match source {
             chasm_model::PromptSource::Agent { session } => Sender::Agent(*session),
             chasm_model::PromptSource::Chasm { reason } => Sender::Chasm(reason.clone()),
@@ -1259,7 +1277,7 @@ impl ChatView {
         let body = (!full.is_empty()).then(|| {
             // Copying the whole prompt copies it as typed.
             let source = SharedString::from(shown.clone());
-            (self.selection).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
+            (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, Some(source)));
             let doc = self.prompt_docs.get(&shown);
             let decorations = self.prompt_decorations(&doc, cx);
             chasm_markup_view::render_decorated(
@@ -1747,9 +1765,9 @@ impl ChatView {
 
     /// Body `part` of row `ix` of the transcript's selection, numbered so
     /// bodies key in reading order.
-    fn select_body(&self, ix: usize, part: usize) -> SelectBody {
+    pub(super) fn select_body(&self, ix: usize, part: usize) -> SelectBody {
         SelectBody {
-            state: self.selection.clone(),
+            state: self.row_selection().clone(),
             body: ix * 2 + part,
             color: chasm_ui::theme::Palette::dark().selection,
             registry: None,
@@ -1770,7 +1788,7 @@ impl ChatView {
     /// Whether the press now ending was a drag, which a click on a header
     /// then doesn't fold.
     pub(super) fn dragged(&self, cx: &App) -> bool {
-        self.selection.read(cx).moved()
+        self.pressed_selection().read(cx).moved()
     }
 
     pub(super) fn markdown(&mut self, item: &Item, text: &str, ix: usize) -> AnyElement {
@@ -1783,7 +1801,7 @@ impl ChatView {
     /// `text` as Markdown under cache key `id`, styled `(settled, tail)`:
     /// the settled blocks, then, while `streaming`, the last chunk as the
     /// tail, which is still being written.
-    fn markdown_body(
+    pub(super) fn markdown_body(
         &mut self,
         id: &chasm_model::ItemId,
         streaming: bool,
@@ -2140,6 +2158,8 @@ impl ChatView {
             _ => false,
         }) {
             self.list.remeasure_items(ix..ix + 1);
+            cx.notify();
+        } else if self.agent_pane_remeasure(&call) {
             cx.notify();
         }
     }

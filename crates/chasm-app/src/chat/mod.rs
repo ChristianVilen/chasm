@@ -649,7 +649,7 @@ impl ChatView {
             reports_expanded: HashSet::new(),
             agent_cards: subagent_cards::State::default(),
             agent_dock: subagent_dock::State::default(),
-            agent_pane: subagent_pane::State::default(),
+            agent_pane: subagent_pane::State::new(cx),
             draft_pasted: None,
             draft_pasted_selection,
             draft_pasted_scroll,
@@ -755,6 +755,7 @@ impl ChatView {
     /// The transcript, an inline answer or its find bar has focus.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
+            || self.agent_pane_focused(window, cx)
             || self.find_focused(window, cx)
     }
 
@@ -1079,6 +1080,7 @@ impl ChatView {
         if self.agent_open.take().is_none() {
             return;
         }
+        self.agent_pane.invalidate();
         if self.mode == Mode::Active {
             self.focus_composer(window, cx);
         }
@@ -1090,15 +1092,26 @@ impl ChatView {
         self.agent_open.as_ref().map(|open| &open.task)
     }
 
-    /// Holds `topic` for the pane: a change to it draws the chat again
-    /// without projecting the lead's rows anew.
+    /// Holds `topic` for the pane: a change to it projects the pane's
+    /// rows anew, not the lead's.
     fn hold_quietly(hub: &Entity<SyncHub>, topic: Topic, cx: &mut Context<Self>) -> Held {
         let lease = hub.update(cx, |hub, cx| hub.acquire(topic, cx));
-        let observe = cx.subscribe(lease.cell(), |_, _, _, cx| cx.notify());
+        let observe = cx.subscribe(lease.cell(), |this, _, _, cx| {
+            this.agent_pane.invalidate();
+            cx.notify();
+        });
         Held {
             lease,
             _observe: observe,
         }
+    }
+
+    /// The lease on `scope`: the transcript's, or the agent pane's.
+    fn held(&self, scope: &ScopeId) -> Option<&Held> {
+        self.scopes.get(scope).or_else(|| {
+            let open = self.agent_open.as_ref()?;
+            matches!(scope, ScopeId::Agent { task } if *task == open.task).then_some(&open.scope)
+        })
     }
 
     /// The open subagent's own transcript, as far as it is loaded.
@@ -1278,7 +1291,7 @@ impl ChatView {
     }
 
     fn view<'a>(&self, hub: &'a SyncHub, scope: &ScopeId) -> Option<&'a TimelineView> {
-        match hub.view(&self.scopes.get(scope)?.lease)? {
+        match hub.view(&self.held(scope)?.lease)? {
             (View::Timeline(view), _) => Some(view),
             _ => None,
         }
@@ -1383,6 +1396,8 @@ impl ChatView {
     /// Brings the rows and the list up to date with the topics.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut rows = self.project_rows(cx);
+        // The pane syncs before the live tails, which serve its rows too.
+        self.sync_subagent_pane(cx);
         self.sync_async_questions(&mut rows, cx);
         self.sync_live_tails(cx);
 
@@ -1449,7 +1464,8 @@ impl ChatView {
         // Wells go with their cards: a collapsed run or subagent takes its
         // calls' cards, and their scroll positions, with it.
         // A live row's card is its call's.
-        let cards: Vec<RowKey> = (self.rows.iter())
+        let all_rows = || self.rows.iter().chain(self.agent_pane.rows());
+        let cards: Vec<RowKey> = all_rows()
             .filter_map(|r| match &r.key {
                 RowKey::Live(scope, _) => {
                     (r.members.first()).map(|id| RowKey::Item(scope.clone(), id.clone()))
@@ -1457,12 +1473,12 @@ impl ChatView {
                 _ => None,
             })
             .collect();
-        let open: HashSet<&RowKey> = (self.rows.iter().map(|r| &r.key))
+        let open: HashSet<&RowKey> = (all_rows().map(|r| &r.key))
             .chain(&cards)
             .filter(|k| self.model.is_open(k) || matches!(k, RowKey::Files(_)))
             .collect();
         // A skill's instructions open on their own, in a row that may not.
-        let shown: HashSet<&RowKey> = self.rows.iter().map(|r| &r.key).collect();
+        let shown: HashSet<&RowKey> = all_rows().map(|r| &r.key).collect();
         // A prompt that comes back keeps its chip open and can read it again.
         for ((key, _), preview) in &mut self.pasted {
             if !shown.contains(key) {
@@ -1488,9 +1504,7 @@ impl ChatView {
         });
         // Outputs go with their calls, drawn on their own rows or as a run's
         // members: a lone call is a run of one.
-        let items: HashSet<&chasm_model::ItemId> = self
-            .rows
-            .iter()
+        let items: HashSet<&chasm_model::ItemId> = all_rows()
             .flat_map(|r| match &r.key {
                 RowKey::Item(_, id) => std::slice::from_ref(id),
                 RowKey::Run(..) | RowKey::Explored(..) | RowKey::Live(..) => r.members.as_slice(),
@@ -1712,7 +1726,7 @@ impl ChatView {
 
     /// Asks for the page above a scope's shown rows.
     fn load_older(&mut self, scope: &ScopeId, cx: &mut Context<Self>) {
-        if let Some(held) = self.scopes.get(scope) {
+        if let Some(held) = self.held(scope) {
             self.hub.update(cx, |hub, _| hub.load_older(&held.lease));
         }
     }
@@ -1933,6 +1947,9 @@ impl Render for ChatView {
         if self.dirty {
             self.dirty = false;
             self.sync(window, cx);
+        } else if self.agent_pane.is_dirty() {
+            self.sync_subagent_pane(cx);
+            self.sync_live_tails(cx);
         }
         // Sync can wake a stalled reply or remove the last animation.
         if self.reveals.needs_frame(now) {
@@ -1945,6 +1962,7 @@ impl Render for ChatView {
         self.mono = mono;
         if self.style_links(restyle, cx) && restyle {
             self.list.remeasure();
+            self.remeasure_pane();
         }
         let end = style::r(32.);
         let transcript = ListBounce::new(

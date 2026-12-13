@@ -379,23 +379,17 @@ impl ChatModel {
             }
             out.push((foot, Kind::Other));
         }
-        let mut prev: Option<(Kind, u8)> = None;
-        for (row, kind) in out.iter_mut() {
-            row.gap = match prev {
-                None => Gap::Top,
-                Some((Kind::Step, depth)) if *kind == Kind::Step && depth == row.depth => {
-                    Gap::Tight
-                }
-                Some(_) if *kind == Kind::User => Gap::Turn,
-                Some(_) => Gap::Normal,
-            };
-            prev = Some((*kind, row.depth));
-            let mut h = DefaultHasher::new();
-            row.ver.hash(&mut h);
-            row.gap.hash(&mut h);
-            row.ver = h.finish();
-        }
-        out.into_iter().map(|(row, _)| row).collect()
+        spaced(out)
+    }
+
+    /// The rows of `scope` alone, as the transcript of its own view: at
+    /// depth 0, folded as [`Self::project`] folds that scope, with no
+    /// prompts or status row after it. `view` is the scope's view if it is
+    /// subscribed.
+    pub fn project_scope(&mut self, scope: &ScopeId, view: Option<&TimelineView>) -> Vec<Row> {
+        let mut out = Vec::new();
+        self.scope(scope, 0, view, &mut out);
+        spaced(out)
     }
 
     /// Notes the scope's lowest shown position; a lower one than before
@@ -1052,6 +1046,26 @@ impl Patch {
         }
         patch
     }
+}
+
+/// `out`'s rows with the gaps between them, each row's version covering
+/// its gap.
+fn spaced(mut out: Vec<(Row, Kind)>) -> Vec<Row> {
+    let mut prev: Option<(Kind, u8)> = None;
+    for (row, kind) in out.iter_mut() {
+        row.gap = match prev {
+            None => Gap::Top,
+            Some((Kind::Step, depth)) if *kind == Kind::Step && depth == row.depth => Gap::Tight,
+            Some(_) if *kind == Kind::User => Gap::Turn,
+            Some(_) => Gap::Normal,
+        };
+        prev = Some((*kind, row.depth));
+        let mut h = DefaultHasher::new();
+        row.ver.hash(&mut h);
+        row.gap.hash(&mut h);
+        row.ver = h.finish();
+    }
+    out.into_iter().map(|(row, _)| row).collect()
 }
 
 /// Matches rows by key, in order: every row in both lists stays, and only

@@ -1,0 +1,524 @@
+//! The agent pane: what it lists of an agent's scope, how it says where
+//! the agent is, and how it keeps an agent through its end.
+
+use chasm_model::{ItemBody, ScopeId, TaskId};
+use chasm_protocol::TimelineRow;
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use serde_json::json;
+
+use super::super::ChatView;
+use super::super::model::RowKey;
+use super::super::tests::{live, mount, serve_live, serve_scope, serve_timeline, session};
+use super::{end_note, state_text};
+use crate::subagents::fixtures::{self, NOW_MS, Scene, State, one, task_id, three};
+use crate::sync::SyncHub;
+
+/// A mounted chat of session 1 showing `scene`.
+fn shown<'a>(
+    cx: &'a mut TestAppContext,
+    scene: &Scene,
+) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+    let (host, cx) = mount(cx);
+    let chat = cx.update(|_, cx| host.read(cx).left.clone());
+    serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
+    serve_timeline(cx, 1, scene.rows.clone());
+    serve_timeline(cx, 2, Vec::new());
+    (chat, cx)
+}
+
+fn open(chat: &Entity<ChatView>, task: &TaskId, cx: &mut VisualTestContext) {
+    let task = task.clone();
+    chat.update(cx, |chat, cx| chat.open_subagent(task, cx));
+    frames(cx);
+}
+
+/// Draws until nothing is left to do.
+fn frames(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+    }
+    cx.run_until_parked();
+}
+
+fn holders(cx: &mut VisualTestContext, task: &TaskId) -> usize {
+    let topic = super::super::timeline(session(1), ScopeId::Agent { task: task.clone() });
+    cx.update(|_, cx| SyncHub::global(cx).read(cx).holders(&topic))
+}
+
+/// The pane's rows, by key.
+fn pane_rows(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<RowKey> {
+    chat.read_with(cx, |chat, _| {
+        (chat.agent_pane.rows.iter())
+            .map(|r| r.key.clone())
+            .collect()
+    })
+}
+
+fn shows(cx: &mut VisualTestContext, selector: &'static str) -> bool {
+    cx.debug_bounds(selector).is_some()
+}
+
+/// Item `k` of subagent `n`'s scope, from the JSON the Claude mapper's
+/// goldens hold.
+fn scoped(n: &str, k: u64, body: serde_json::Value) -> TimelineRow {
+    let item = serde_json::from_value(json!({
+        "id": format!("agent:{n}:{k}"),
+        "scope": {"Agent": {"task": task_id(n)}},
+        "status": "Complete",
+        "at_ms": fixtures::STARTED_MS + 1_000 * k as i64,
+        "body": body,
+    }))
+    .unwrap();
+    fixtures::row(k, item)
+}
+
+fn said(n: &str, k: u64, text: &str) -> TimelineRow {
+    scoped(n, k, json!({"AssistantText": {"text": text}}))
+}
+
+fn read(n: &str, k: u64, path: &str) -> TimelineRow {
+    scoped(
+        n,
+        k,
+        json!({"ToolCall": {
+            "tool": "Read", "name": "Read", "input": {"file_path": path},
+            "result": {"outcome": "Success", "preview": "1\tfn main() {}"},
+        }}),
+    )
+}
+
+/// Subagent `n`'s scope: it says what it will do, reads three files,
+/// then says what it found.
+fn work(n: &str) -> Vec<TimelineRow> {
+    vec![
+        said(n, 1, "I'll read the spec first."),
+        read(n, 2, "src/a.rs"),
+        read(n, 3, "src/b.rs"),
+        read(n, 4, "src/c.rs"),
+        said(n, 5, "The card builds every option in one place."),
+    ]
+}
+
+/// The scope's rows as the pane folds them: messages on rows of their
+/// own, the reads between them on one run row.
+fn folded(n: &str) -> Vec<RowKey> {
+    let id = |k: u64| -> chasm_model::ItemId {
+        serde_json::from_value(json!(format!("agent:{n}:{k}"))).unwrap()
+    };
+    let scope = ScopeId::Agent { task: task_id(n) };
+    vec![
+        RowKey::Item(scope.clone(), id(1)),
+        RowKey::Run(scope.clone(), id(2)),
+        RowKey::Item(scope, id(5)),
+    ]
+}
+
+#[gpui::test]
+fn a_live_agent_shows_its_scope_folded_and_follows_what_comes(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let scope = ScopeId::Agent { task: a.clone() };
+    serve_scope(cx, 1, scope.clone(), 400, work("a")[..1].to_vec());
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("a")[..1].to_vec());
+    let following = chat.read_with(cx, |chat, _| chat.agent_pane.list.is_following_tail());
+    assert!(following, "it follows the agent at work");
+
+    // More arrives: the pane projects anew, the transcript doesn't.
+    let before = chat.read_with(cx, |chat, _| chat.full_projections);
+    serve_scope(cx, 1, scope, 401, work("a"));
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("a"));
+    assert_eq!(chat.read_with(cx, |chat, _| chat.full_projections), before);
+    let lead_rows = chat.read_with(cx, |chat, _| {
+        (chat.rows.iter()).any(|r| matches!(&r.key, RowKey::Item(ScopeId::Agent { .. }, _)))
+    });
+    assert!(!lead_rows, "the lead's transcript keeps to its own scope");
+    assert!(shows(cx, "agent-pane-title"));
+    assert!(shows(cx, "agent-pane-brief-text"));
+    assert!(shows(cx, "agent-pane-stop"));
+    // At work, it has no end yet.
+    assert!(!shows(cx, "agent-pane-note"));
+}
+
+#[gpui::test]
+fn a_finished_agent_keeps_its_rows_and_shows_its_report_and_files(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+
+    let finished = one(State::Finished);
+    serve_live(cx, vec![(1, finished.snapshot())], 1);
+    serve_scope(cx, 1, ScopeId::Main {}, 300, finished.rows.clone());
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("a"));
+    // The report says more than its last message, so it shows.
+    chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
+    frames(cx);
+    assert!(shows(cx, "agent-pane-note"));
+    assert!(shows(cx, "agent-pane-report"));
+    assert!(shows(cx, "agent-pane-files"));
+    assert!(!shows(cx, "agent-pane-stop"), "no stop once it ended");
+
+    // The next run: its task and launch gone, the pane still holds it.
+    let later = finished.next_run();
+    serve_live(cx, vec![(1, later.snapshot())], 2);
+    serve_scope(cx, 1, ScopeId::Main {}, 301, Vec::new());
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("a"));
+    assert_eq!(holders(cx, &a), 1);
+    assert!(shows(cx, "agent-pane-title"));
+}
+
+#[gpui::test]
+fn a_report_its_transcript_ends_with_shows_once(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let mut rows = work("a");
+    rows.push(said(
+        "a",
+        6,
+        "Redesigned the question cards.\n\nThe picker now shares one card.",
+    ));
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, rows);
+    frames(cx);
+    chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
+    frames(cx);
+    assert!(shows(cx, "agent-pane-note"));
+    assert!(!shows(cx, "agent-pane-report"));
+}
+
+#[gpui::test]
+fn the_header_says_where_each_agent_is(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let lead = fixtures::LEAD;
+    let mut seen = Vec::new();
+    for (seq, state) in (1..).zip(State::ALL) {
+        let scene = one(state);
+        serve_live(cx, vec![(1, scene.snapshot())], seq);
+        serve_scope(
+            cx,
+            1,
+            ScopeId::Main {},
+            300 + seq as u32,
+            scene.rows.clone(),
+        );
+        // Starting, it has no task yet: only its launch tells of it.
+        let agent = chat
+            .read_with(cx, |chat, cx| chat.session_subagents(cx).pop())
+            .unwrap_or_else(|| panic!("{state:?}"));
+        let note = end_note(&agent, lead, NOW_MS).map(|(text, _)| text);
+        // The clock's time of day depends on the zone the test runs in.
+        let note = note.map(|n| n.split(" at ").next().unwrap().to_owned());
+        seen.push((state_text(&agent, NOW_MS), note));
+    }
+    let note = |s: &str| Some(s.to_owned());
+    assert_eq!(
+        seen,
+        vec![
+            ("Starting 2m 30s".into(), note("Starting up")),
+            ("Working 2m 30s".into(), None),
+            (
+                "Needs approval 2m 30s".into(),
+                note("Waiting for your approval")
+            ),
+            ("Finished in 2m 00s".into(), note("Reported to Fable 5.2")),
+            ("Failed after 2m 00s".into(), note("Failed")),
+            ("Stopped after 2m 00s".into(), note("Stopped")),
+        ]
+    );
+    // Each it can be opened in draws.
+    for (seq, state) in (10..)
+        .zip(State::ALL)
+        .filter(|(_, s)| *s != State::Starting)
+    {
+        let scene = one(state);
+        serve_live(cx, vec![(1, scene.snapshot())], seq);
+        serve_scope(
+            cx,
+            1,
+            ScopeId::Main {},
+            300 + seq as u32,
+            scene.rows.clone(),
+        );
+        open(&chat, &task_id("a"), cx);
+        assert!(shows(cx, "agent-pane-state"), "{state:?}");
+    }
+}
+
+#[gpui::test]
+fn the_header_shows_an_agent_whose_launch_is_not_loaded(cx: &mut TestAppContext) {
+    let scene = one(State::Working).launch_unloaded();
+    let (chat, cx) = shown(cx, &scene);
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let agent = chat.read_with(cx, |chat, cx| chat.open_agent(cx)).unwrap();
+    assert_eq!(agent.title, "Implement redesigned question cards");
+    assert!(shows(cx, "agent-pane-title"));
+    assert!(shows(cx, "agent-pane-state"));
+}
+
+#[gpui::test]
+fn switching_tabs_shows_the_other_agent_and_lets_the_first_go(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three());
+    let (a, b) = (task_id("a"), task_id("b"));
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("a"));
+
+    // Clicking b's tab.
+    let tab = cx
+        .debug_bounds("agent-pane-tab-task-b")
+        .expect("a tab for every agent")
+        .center();
+    cx.simulate_click(tab, gpui::Modifiers::none());
+    frames(cx);
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.subagent_open().cloned()),
+        Some(b.clone())
+    );
+    assert_eq!((holders(cx, &a), holders(cx, &b)), (0, 1));
+    serve_scope(cx, 1, ScopeId::Agent { task: b.clone() }, 401, work("b"));
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("b"));
+}
+
+#[gpui::test]
+fn closing_gives_the_composer_focus(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    open(&chat, &task_id("a"), cx);
+    let close = cx
+        .debug_bounds("agent-pane-close")
+        .expect("a close")
+        .center();
+    cx.simulate_click(close, gpui::Modifiers::none());
+    frames(cx);
+    assert_eq!(
+        chat.read_with(cx, |chat, _| chat.subagent_open().cloned()),
+        None
+    );
+    assert!(pane_rows(&chat, cx).is_empty());
+    let focused = cx.update(|window, cx| {
+        let composer = chat.read(cx).editor.read(cx).focus_handle(cx);
+        composer.is_focused(window)
+    });
+    assert!(focused);
+}
+
+#[gpui::test]
+fn every_surface_opens_the_same_agent(cx: &mut TestAppContext) {
+    let scene = one(State::Working);
+    let (chat, cx) = shown(cx, &scene);
+    // The handoff card opens its launch's agent, the dock row its row's,
+    // the sidebar its summary's.
+    let (card, dock) = chat.read_with(cx, |chat, cx| {
+        let launch = chat
+            .main_rows(cx)
+            .find(|r| matches!(r.item.body, chasm_model::ItemBody::Subagent { .. }))
+            .map(|r| r.item.clone())
+            .unwrap();
+        let card = chat.launched_subagent(&launch, cx).and_then(|a| a.task);
+        let dock = (chat.session_subagents(cx).into_iter())
+            .find(|a| a.is_live())
+            .and_then(|a| a.task);
+        (card, dock)
+    });
+    let side = scene
+        .summary(session(1))
+        .subagents
+        .first()
+        .map(|s| s.task.clone());
+    assert_eq!(card, Some(task_id("a")));
+    assert_eq!(dock, card);
+    assert_eq!(side, card);
+    for task in [card, dock, side].into_iter().flatten() {
+        open(&chat, &task, cx);
+        let shown = chat.read_with(cx, |chat, cx| chat.open_agent(cx).map(|a| a.title));
+        assert_eq!(
+            shown.as_deref(),
+            Some("Implement redesigned question cards")
+        );
+    }
+}
+
+/// One foreground agent, finished: its result, cut short in the timeline,
+/// is its report, and it has no report item.
+fn foreground(preview: &str, full: &str) -> (Scene, chasm_model::ItemId, chasm_model::SpoolPos) {
+    let mut scene = one(State::Finished);
+    // A foreground agent's stats ride on its launch, not a report item.
+    let stats = (scene.rows.iter())
+        .find_map(|r| match &r.item.body {
+            ItemBody::SubagentReport { stats, .. } => Some(stats.clone()),
+            _ => None,
+        })
+        .unwrap();
+    scene
+        .rows
+        .retain(|r| !matches!(r.item.body, ItemBody::SubagentReport { .. }));
+    let pos = chasm_model::SpoolPos {
+        run: chasm_model::RunSeq(1),
+        file: chasm_model::SpoolFile::Out,
+        offset: 0,
+        len: full.len() as u64,
+    };
+    let launch = (scene.rows.iter_mut())
+        .find(|r| matches!(r.item.body, ItemBody::Subagent { .. }))
+        .unwrap();
+    let ItemBody::Subagent {
+        result: Some(result),
+        agent,
+        ..
+    } = &mut launch.item.body
+    else {
+        unreachable!()
+    };
+    agent.background = false;
+    agent.report = None;
+    *agent.stats = stats;
+    result.preview = preview.into();
+    result.full = Some(pos.clone());
+    let id = launch.item.id.clone();
+    for t in &mut scene.live.tasks {
+        t.backgrounded = false;
+    }
+    (scene, id, pos)
+}
+
+fn report_text(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<String> {
+    let a = task_id("a");
+    chat.read_with(cx, |chat, cx| {
+        let agent = chat.find_subagent(&a, cx)?;
+        chat.pane_report(&agent, cx)
+    })
+}
+
+#[gpui::test]
+fn a_foreground_agents_result_shows_whole_with_its_stats(cx: &mut TestAppContext) {
+    let whole = "Redesigned the question cards.\n\nThe picker now shares one card, \
+                 and the old dialog is gone.";
+    let (scene, id, full) = foreground("Redesigned the question cards.", whole);
+    let (chat, cx) = shown(cx, &scene);
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+    chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
+    frames(cx);
+
+    // The preview shows while the whole result is read.
+    assert!(shows(cx, "agent-pane-report"));
+    assert!(shows(cx, "agent-pane-files"));
+    let asked = chat.read_with(cx, |c, _| {
+        c.outputs.get(&id, &full) == Some(super::super::output::Output::Loading)
+    });
+    assert!(asked, "it reads the whole result");
+    assert_eq!(
+        report_text(&chat, cx).as_deref(),
+        Some("Redesigned the question cards.")
+    );
+
+    chat.update(cx, |c, cx| {
+        use chasm_protocol::{FetchBody, FetchId};
+        c.outputs.start(id.clone(), full.clone(), FetchId(9));
+        c.outputs.answered(
+            FetchId(9),
+            &Ok(FetchBody::ItemContent {
+                text: whole.into(),
+                offset: 0,
+                total: whole.len() as u64,
+            }),
+        );
+        c.invalidate(cx);
+    });
+    frames(cx);
+    assert_eq!(report_text(&chat, cx).as_deref(), Some(whole));
+    assert!(shows(cx, "agent-pane-report"));
+    // Its stats come from the agent, as for one in the background.
+    assert!(shows(cx, "agent-pane-counts"));
+}
+
+#[gpui::test]
+fn a_report_that_says_more_than_the_last_message_shows(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let mut rows = work("a");
+    // The report opens with it, and goes on.
+    rows.push(said("a", 6, "Redesigned the question cards."));
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, rows);
+    frames(cx);
+    chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
+    frames(cx);
+    assert!(shows(cx, "agent-pane-report"));
+}
+
+#[gpui::test]
+fn a_pane_opened_before_its_agent_is_known_reads_from_the_brief_once_it_ended(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = mount(cx);
+    let chat = cx.update(|_, cx| host.read(cx).left.clone());
+    let a = task_id("a");
+    let scope = ScopeId::Agent { task: a.clone() };
+    open(&chat, &a, cx);
+    assert_eq!(pane_rows(&chat, cx), vec![RowKey::Pending(scope.clone())]);
+    let following = chat.read_with(cx, |chat, _| chat.agent_pane.list.is_following_tail());
+    assert!(following, "it follows until it is known");
+
+    let scene = one(State::Finished);
+    serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
+    serve_timeline(cx, 1, scene.rows.clone());
+    serve_scope(cx, 1, scope, 400, work("a"));
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), folded("a"));
+    let following = chat.read_with(cx, |chat, _| chat.agent_pane.list.is_following_tail());
+    assert!(!following, "a finished agent reads from its brief");
+}
+
+#[gpui::test]
+fn a_drag_in_one_surface_leaves_the_others_clicks_alone(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+    let in_pane = cx.debug_bounds("agent-pane-title").unwrap().center();
+    let in_lead = gpui::point(in_pane.x - gpui::px(600.), in_pane.y);
+    let pane_pressed = |chat: &Entity<ChatView>, cx: &mut VisualTestContext| {
+        chat.read_with(cx, |c, _| c.pressed_selection() == &c.agent_pane.selection)
+    };
+
+    // A drag in the pane's text...
+    let text = cx.debug_bounds("agent-pane-brief-text").unwrap();
+    cx.simulate_mouse_down(
+        text.origin,
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_move(
+        text.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        text.center(),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    assert!(pane_pressed(&chat, cx));
+    let dragged = chat.read_with(cx, |c, cx| c.dragged(cx));
+    assert!(dragged, "the pane's drag is a drag");
+
+    // ...doesn't make the next press in the lead's transcript one.
+    cx.simulate_mouse_down(in_lead, gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_up(in_lead, gpui::MouseButton::Left, gpui::Modifiers::none());
+    assert!(!pane_pressed(&chat, cx));
+    let dragged = chat.read_with(cx, |c, cx| c.dragged(cx));
+    assert!(!dragged, "a click in the lead is a click");
+}
