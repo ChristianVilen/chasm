@@ -68,7 +68,6 @@ pub enum SidebarEvent {
     Select(Selection),
     /// A session's subagent: the session, with the subagent open in its
     /// chat's agent pane.
-    #[allow(dead_code)]
     OpenSubagent(crate::subagents::OpenSubagent),
     /// A worktree's line: its active tab or its empty state.
     SelectWorktree(WorktreeRef),

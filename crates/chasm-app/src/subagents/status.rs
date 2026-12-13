@@ -5,7 +5,7 @@
 //! the session reads as it would without any.
 
 use chasm_model::{Harness, LiveState, TaskId, TurnState};
-use chasm_protocol::{SessionStatus, SessionSummary, SubagentSummary, TurnClock};
+use chasm_protocol::{SessionStatus, SubagentSummary, TurnClock};
 
 use super::display_name;
 
@@ -78,17 +78,6 @@ impl Crew {
             lead_busy: matches!(live.turn, TurnState::Running { .. }),
             members: members(&SubagentSummary::all(live), harness),
         }
-    }
-
-    /// The crew of any session, from its row in the `Index` alone.
-    #[allow(dead_code)]
-    pub fn of_summary(summary: &SessionSummary) -> Self {
-        Self::of_parts(
-            lead_name(summary.model.as_deref(), summary.harness),
-            lead_busy(&summary.status, summary.clock.as_ref()),
-            &summary.subagents,
-            summary.harness,
-        )
     }
 
     /// The crew of a session of `harness` whose lead is `lead`, busy or
@@ -164,19 +153,6 @@ impl Crew {
             true => "1 agent",
             false => &member.name,
         }
-    }
-
-    /// Whether the session's glyph shows it at work: its lead or a
-    /// subagent is.
-    #[allow(dead_code)]
-    pub fn running(&self) -> bool {
-        self.lead_busy || !self.members.is_empty()
-    }
-
-    /// Whether a subagent waits on the user's approval.
-    #[allow(dead_code)]
-    pub fn needs_approval(&self) -> bool {
-        self.members.iter().any(|m| m.needs_approval)
     }
 }
 

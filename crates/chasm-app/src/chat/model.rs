@@ -308,19 +308,14 @@ impl ChatModel {
         self.running = turn;
     }
 
-    /// The rows of the main transcript. `views` gives a scope's view if it
-    /// is subscribed. `tail` ends the main transcript. A subagent's own
+    /// The rows of the main transcript. `main` is its view, if it is
+    /// subscribed. `tail` ends the main transcript. A subagent's own
     /// transcript shows in the agent pane, not among these.
-    pub fn project<'a>(
-        &mut self,
-        views: impl Fn(&ScopeId) -> Option<&'a TimelineView>,
-        tail: &Tail,
-    ) -> Vec<Row> {
+    pub fn project(&mut self, main: Option<&TimelineView>, tail: &Tail) -> Vec<Row> {
         let mut out = Vec::new();
         self.streaming_calls.clear();
-        self.scope(&ScopeId::Main {}, 0, views(&ScopeId::Main {}), &mut out);
+        self.scope(&ScopeId::Main {}, 0, main, &mut out);
         self.reveal = None;
-        let main = views(&ScopeId::Main {});
         for (id, ver) in &tail.prompts {
             if main.is_some_and(|v| v.get(id).is_some()) {
                 continue;
@@ -1240,7 +1235,7 @@ mod tests {
 
         fn project_with(&self, model: &mut ChatModel, tail: &Tail) -> Vec<Row> {
             let view = self.view();
-            model.project(|scope| (*scope == ScopeId::Main {}).then_some(view), tail)
+            model.project(Some(view), tail)
         }
     }
 

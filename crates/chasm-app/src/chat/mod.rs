@@ -203,8 +203,8 @@ pub struct ChatView {
     rechecking: bool,
     /// `None` until the `Index` lists the session.
     facts: Option<Facts>,
-    /// The main scope and each expanded subagent's.
-    scopes: HashMap<ScopeId, Held>,
+    /// The lease on the main transcript.
+    main: Held,
     model: ChatModel,
     /// What the list shows, row for row.
     rows: Vec<Row>,
@@ -270,12 +270,7 @@ pub struct ChatView {
     agents_folded: bool,
     /// The subagent report items shown whole.
     reports_expanded: HashSet<ItemId>,
-    /// What the subagent cards, the agents dock and the agent pane keep
-    /// of their own between frames.
-    #[allow(dead_code)]
-    agent_cards: subagent_cards::State,
-    #[allow(dead_code)]
-    agent_dock: subagent_dock::State,
+    /// What the agent pane keeps of its own between frames.
     agent_pane: subagent_pane::State,
     /// The composer's pasted text shown under its chip.
     draft_pasted: Option<attachments::TextPreview>,
@@ -608,7 +603,7 @@ impl ChatView {
             default_asked: None,
             rechecking: false,
             facts: None,
-            scopes: HashMap::from([(ScopeId::Main {}, main)]),
+            main,
             model: ChatModel::default(),
             rows: Vec::new(),
             sent: Vec::new(),
@@ -647,8 +642,6 @@ impl ChatView {
             agent_open: None,
             agents_folded: false,
             reports_expanded: HashSet::new(),
-            agent_cards: subagent_cards::State::default(),
-            agent_dock: subagent_dock::State::default(),
             agent_pane: subagent_pane::State::new(cx),
             draft_pasted: None,
             draft_pasted_selection,
@@ -1108,22 +1101,17 @@ impl ChatView {
 
     /// The lease on `scope`: the transcript's, or the agent pane's.
     fn held(&self, scope: &ScopeId) -> Option<&Held> {
-        self.scopes.get(scope).or_else(|| {
-            let open = self.agent_open.as_ref()?;
-            matches!(scope, ScopeId::Agent { task } if *task == open.task).then_some(&open.scope)
-        })
+        match scope {
+            ScopeId::Main {} => Some(&self.main),
+            ScopeId::Agent { task } => (self.agent_open.as_ref())
+                .filter(|open| open.task == *task)
+                .map(|open| &open.scope),
+        }
     }
 
     /// The open subagent's own transcript, as far as it is loaded.
     pub(super) fn agent_scope<'a>(&self, cx: &'a App) -> Option<&'a TimelineView> {
-        match self
-            .hub
-            .read(cx)
-            .view(&self.agent_open.as_ref()?.scope.lease)?
-        {
-            (View::Timeline(view), _) => Some(view),
-            _ => None,
-        }
+        timeline_view(self.hub.read(cx), &self.agent_open.as_ref()?.scope)
     }
 
     /// The open subagent as what is in view says now, else as it was last
@@ -1210,10 +1198,9 @@ impl ChatView {
 
     /// What the session is doing counting its subagents, for the pane's
     /// header; `None` while no subagent works, when it reads as before.
-    #[allow(dead_code)]
     pub fn subagent_status(&self, cx: &App) -> Option<crate::subagents::Status> {
         let live = self.live_ref(cx)?;
-        let lead = (self.model_name(cx)).unwrap_or_else(|| self.harness().display_name().into());
+        let lead = self.lead_name(cx);
         crate::subagents::Crew::of_live(&live.state, &lead, self.harness())
             .named_in(self.harness(), self.display_models(cx))
             .status()
@@ -1224,29 +1211,33 @@ impl ChatView {
     /// holds the session, the agent is shown at work, and no stop of it
     /// is on its way.
     pub(super) fn can_stop_subagent(&self, task: &chasm_model::TaskId, cx: &App) -> bool {
-        let Some(live) = self.live_ref(cx) else {
-            return false;
-        };
+        self.stop_subagent_action(task, cx).is_some()
+    }
+
+    /// The action that stops subagent `task`, where [`Self::can_stop_subagent`]
+    /// holds.
+    fn stop_subagent_action(
+        &self,
+        task: &chasm_model::TaskId,
+        cx: &App,
+    ) -> Option<chasm_protocol::Action> {
+        let live = self.live_ref(cx)?;
         let unsupported =
             (live.state.open_requests.iter()).any(|r| matches!(r.req, Request::Unsupported { .. }));
-        self.mode == Mode::Active
+        let allowed = self.mode == Mode::Active
             && !unsupported
             && self.hub.read(cx).state().can_act()
             && !crate::subagents::stopping(self.actions.read(cx), self.session, task)
-            && self.find_subagent(task, cx).is_some_and(|a| a.is_live())
-            && crate::subagents::stop_action(self.session, self.harness(), &live.state, task)
-                .is_some()
+            && self.find_subagent(task, cx).is_some_and(|a| a.is_live());
+        allowed
+            .then(|| crate::subagents::stop_action(self.session, self.harness(), &live.state, task))
+            .flatten()
     }
 
     /// Stops subagent `task`, as its run and task stand when asked, where
     /// [`Self::can_stop_subagent`] allows it.
     pub(super) fn stop_subagent(&mut self, task: &chasm_model::TaskId, cx: &mut Context<Self>) {
-        if !self.can_stop_subagent(task, cx) {
-            return;
-        }
-        let Some(action) = (self.live_ref(cx)).and_then(|l| {
-            crate::subagents::stop_action(self.session, self.harness(), &l.state, task)
-        }) else {
+        let Some(action) = self.stop_subagent_action(task, cx) else {
             return;
         };
         let actions = self.actions.clone();
@@ -1304,10 +1295,7 @@ impl ChatView {
     }
 
     fn view<'a>(&self, hub: &'a SyncHub, scope: &ScopeId) -> Option<&'a TimelineView> {
-        match hub.view(&self.held(scope)?.lease)? {
-            (View::Timeline(view), _) => Some(view),
-            _ => None,
-        }
+        timeline_view(hub, self.held(scope)?)
     }
 
     fn apply_patch(&mut self, patch: model::Patch, cx: &mut Context<Self>) {
@@ -1562,13 +1550,8 @@ impl ChatView {
         let tail = self.tail(cx);
         let hub = self.hub.clone();
         let hub_ref = hub.read(cx);
-        let views: HashMap<&ScopeId, &TimelineView> = self
-            .scopes
-            .keys()
-            .filter_map(|s| Some((s, self.view(hub_ref, s)?)))
-            .collect();
-        let rows = self.model.project(|s| views.get(s).copied(), &tail);
-        drop(views);
+        let main = timeline_view(hub_ref, &self.main);
+        let rows = self.model.project(main, &tail);
         let rows = self.with_children(rows, cx);
         let rows = self.with_subagents(rows, cx);
         self.split_text(rows, cx)
@@ -1608,6 +1591,8 @@ impl ChatView {
     /// from beyond its item too: where its agent is, and whether it opens.
     fn with_subagents(&self, mut rows: Vec<Row>, cx: &App) -> Vec<Row> {
         let hub = self.hub.read(cx);
+        // Joined once for every card, and only if there is one.
+        let mut agents: Option<Vec<crate::subagents::Subagent>> = None;
         for row in &mut rows {
             let RowKey::Item(scope, id) = &row.key else {
                 continue;
@@ -1615,14 +1600,16 @@ impl ChatView {
             let Some(item) = self.view(hub, scope).and_then(|v| v.get(id)) else {
                 continue;
             };
-            let agent = match &item.item.body {
-                ItemBody::Subagent { .. } => self.launched_subagent(&item.item, cx),
+            let is_card: Box<dyn Fn(&crate::subagents::Subagent) -> bool> = match &item.item.body {
+                ItemBody::Subagent { .. } => Box::new(|a| a.launch.as_ref() == Some(&item.item.id)),
                 ItemBody::SubagentReport { task, .. } => {
                     row.ver = model::rehash(row.ver, self.report_shape(item));
-                    self.find_subagent(task, cx)
+                    Box::new(|a| a.task.as_ref() == Some(task))
                 }
                 _ => continue,
             };
+            let agents = agents.get_or_insert_with(|| self.session_subagents(cx));
+            let agent = agents.iter().find(|a| is_card(a));
             if let Some(agent) = agent {
                 row.ver = model::rehash(
                     row.ver,
@@ -1692,8 +1679,8 @@ impl ChatView {
     /// to a streaming reply lays out only its last part.
     fn split_text(&mut self, rows: Vec<Row>, cx: &mut Context<Self>) -> Vec<Row> {
         let hub = self.hub.read(cx);
-        let (scopes, markdown, reveals, outputs) = (
-            &self.scopes,
+        let (main, markdown, reveals, outputs) = (
+            &self.main,
             &mut self.markdown,
             &mut self.reveals,
             &self.outputs,
@@ -1708,9 +1695,9 @@ impl ChatView {
         // when it completes.
         let mut stale = Vec::new();
         let rows = model::split(rows, |ix, scope, id| {
-            let row = match scopes.get(scope).and_then(|s| hub.view(&s.lease)) {
-                Some((View::Timeline(view), _)) => view.get(id),
-                _ => None,
+            let row = match scope {
+                ScopeId::Main {} => timeline_view(hub, main).and_then(|view| view.get(id)),
+                ScopeId::Agent { .. } => None,
             };
             let Some(row) = row else { return Vec::new() };
             let Some(reply) = Reply::new(row, outputs) else {
@@ -1882,6 +1869,14 @@ impl ChatView {
         )
         .absolute()
         .size_0()
+    }
+}
+
+/// The timeline `held` has in `hub`, as far as it is loaded.
+fn timeline_view<'a>(hub: &'a SyncHub, held: &Held) -> Option<&'a TimelineView> {
+    match hub.view(&held.lease)? {
+        (View::Timeline(view), _) => Some(view),
+        _ => None,
     }
 }
 

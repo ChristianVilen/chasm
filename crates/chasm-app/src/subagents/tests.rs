@@ -17,12 +17,22 @@ fn all(scene: &Scene) -> Vec<Subagent> {
 /// What a status says: its text, what follows quieter, and its tone.
 type Said = Option<(String, Option<String>, Tone)>;
 
+/// The crew of a session from its `Index` row alone.
+fn of_row(summary: &chasm_protocol::SessionSummary) -> Crew {
+    Crew::of_parts(
+        super::status::lead_name(summary.model.as_deref(), summary.harness),
+        super::status::lead_busy(&summary.status, summary.clock.as_ref()),
+        &summary.subagents,
+        summary.harness,
+    )
+}
+
 /// What the status says, from live state and from the `Index` row alone.
 fn said(scene: &Scene) -> [Said; 2] {
     let of = |s: Option<Status>| s.map(|s| (s.text, s.also, s.tone));
     [
         of(Crew::of_live(&scene.live, LEAD, Harness::Claude).status()),
-        of(Crew::of_summary(&scene.summary(session())).status()),
+        of(of_row(&scene.summary(session())).status()),
     ]
 }
 
@@ -139,10 +149,9 @@ fn a_session_with_no_subagent_reads_as_before() {
     ));
     let crew = Crew::of_live(&scene.live, LEAD, Harness::Claude);
     assert_eq!(crew.status(), None);
-    assert!(!crew.running());
     let summary = scene.summary(session());
     assert!(summary.subagents.is_empty());
-    assert_eq!(Crew::of_summary(&summary).status(), None);
+    assert_eq!(of_row(&summary).status(), None);
 }
 
 #[test]
@@ -321,16 +330,6 @@ fn three_list_in_the_order_they_started() {
     assert_eq!(names, ["Sonnet 5.5", "Haiku 5.5", "Agent"]);
     assert!(all(&scene).iter().all(Subagent::is_live));
     assert!(!all(&one(State::Finished))[0].is_live());
-}
-
-#[test]
-fn a_summary_entry_makes_an_agent() {
-    let summary = three().summary(session());
-    let agents: Vec<Subagent> = summary.subagents.iter().map(Subagent::of_summary).collect();
-    assert_eq!(agents.len(), 3);
-    assert_eq!(agents[1].phase, SubagentPhase::NeedsApproval);
-    assert_eq!(agents[2].name(), FALLBACK_NAME);
-    assert!(agents.iter().all(|a| a.openable));
 }
 
 #[test]

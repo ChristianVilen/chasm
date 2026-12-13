@@ -357,17 +357,20 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
             "" => name.clone(),
             title => title.to_owned(),
         };
-        let (glyph, color) = match s.needs_approval {
-            true => (Icon::StatusApproval, style::wait()),
-            false => (Icon::StatusRunning, style::run()),
+        let (glyph, color, end) = match s.needs_approval {
+            true => (
+                Icon::StatusApproval,
+                style::wait(),
+                Some(time_label("approve".into(), style::wait())),
+            ),
+            false => (
+                Icon::StatusRunning,
+                style::run(),
+                (s.started_ms)
+                    .map(|ms| time_label(clock::run_time(cx.now_ms - ms), style::faint())),
+            ),
         };
-        let end = match s.needs_approval {
-            true => Some(time_label("approve".into(), style::wait())),
-            false => {
-                (s.started_ms).map(|ms| time_label(clock::run_time(cx.now_ms - ms), style::faint()))
-            }
-        }
-        .map(slotted);
+        let end = end.map(slotted);
         let tip = SharedString::from(match title == name {
             true => name.clone(),
             false => format!("{title}, {name}"),
@@ -383,9 +386,7 @@ pub(super) fn subagent_rows(row: &AgentRow, guide: f32, cx: &Ctx) -> Option<Div>
             .id(id.clone())
             .debug_selector(move || id.to_string())
             .relative()
-            .when(crate::dev_control::targets_enabled(), |d| {
-                d.child(crate::dev_control::target(target))
-            })
+            .children(crate::dev_control::maybe_target(|| target))
             .flex()
             .items_center()
             .gap(style::r(7.))

@@ -18,21 +18,14 @@ use gpui::{
 use super::ChatView;
 use super::model::RowKey;
 use super::output::{Output, whole_text};
-use crate::icons::{Icon, icon, status_icon};
+use super::ui;
+use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent};
 
 /// The most of a report its gist shows, in bytes.
 const GIST_MAX: usize = 280;
-
-/// The kind of agent Claude runs when none is asked for, which its chip
-/// leaves unsaid.
-const DEFAULT_KIND: &str = "general-purpose";
-
-/// What the cards keep between frames.
-#[derive(Default)]
-pub(super) struct State {}
 
 /// What a handoff card says of its subagent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,10 +48,7 @@ impl Handoff {
         Self {
             name: agent.name(),
             title: agent.title.clone(),
-            kind: (agent.agent_type.as_deref())
-                .map(str::trim)
-                .filter(|k| !k.is_empty() && *k != DEFAULT_KIND)
-                .map(str::to_lowercase),
+            kind: agent.kind(),
             phase: agent.phase,
             since_ms: agent.started_ms.filter(|_| live),
             took: (!live).then(|| agent.elapsed_text(0)).flatten(),
@@ -151,8 +141,10 @@ impl Report {
 /// How far a subagent that didn't finish got, by `steps` and the files it
 /// had changed, where either is known.
 fn left_behind(steps: Option<u32>, files: Option<u32>) -> Option<String> {
-    let steps = steps.filter(|n| *n > 0).map(|n| plural(n, "step"));
-    let files = files.map(|n| plural(n, "file"));
+    let steps = steps
+        .filter(|n| *n > 0)
+        .map(|n| crate::fmt::plural(n as usize, "step", "steps"));
+    let files = files.map(|n| crate::fmt::plural(n as usize, "file", "files"));
     Some(match (steps, files) {
         (Some(steps), Some(files)) => {
             format!("It was {steps} in and had edited {files}.")
@@ -161,13 +153,6 @@ fn left_behind(steps: Option<u32>, files: Option<u32>) -> Option<String> {
         (None, Some(files)) => format!("It had edited {files}."),
         (None, None) => return None,
     })
-}
-
-fn plural(n: u32, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
-    }
 }
 
 /// The gist of report `text`: its first paragraph that isn't a heading,
@@ -238,15 +223,20 @@ fn is_heading(p: &str) -> bool {
 /// at most one space: `- `, `* `, `+ `, `1. `, `1) `.
 fn after_marker(line: &str) -> Option<&str> {
     let line = line.strip_prefix(' ').unwrap_or(line);
+    strip_bullet(line).or_else(|| {
+        let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let digits = line.len() - number.len();
+        ((1..=9).contains(&digits))
+            .then(|| number.strip_prefix(". ").or(number.strip_prefix(") ")))
+            .flatten()
+    })
+}
+
+/// What follows a `- `, `* ` or `+ ` that `line` opens with.
+fn strip_bullet(line: &str) -> Option<&str> {
     match line.as_bytes() {
         [b'-' | b'*' | b'+', b' ', ..] => Some(&line[2..]),
-        _ => {
-            let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
-            let digits = line.len() - number.len();
-            ((1..=9).contains(&digits))
-                .then(|| number.strip_prefix(". ").or(number.strip_prefix(") ")))
-                .flatten()
-        }
+        _ => None,
     }
 }
 
@@ -271,10 +261,7 @@ fn items(list: &str) -> Vec<String> {
             continue;
         }
         let line = line.trim();
-        let line = match line.as_bytes() {
-            [b'-' | b'*' | b'+', b' ', ..] => &line[2..],
-            _ => line,
-        };
+        let line = strip_bullet(line).unwrap_or(line);
         match items.last_mut() {
             Some(item) => {
                 item.push(' ');
@@ -384,13 +371,13 @@ impl ChatView {
                             .child(SharedString::from(facts.name.clone())),
                     ),
             )
-            .child(separator())
+            .child(ui::separator())
             .child(
                 super::rows::ellipsis(facts.title.clone())
                     .flex_1()
                     .text_color(style::text2()),
             )
-            .children(facts.kind.clone().map(kind_chip))
+            .children(facts.kind.clone().map(ui::kind_chip))
             .child(phase_label(facts.phase))
             .children(tail)
             .when_some(target(opens.as_ref(), "subagent-handoff"), |d, t| {
@@ -434,7 +421,6 @@ impl ChatView {
     /// read whole, it is fetched whole.
     pub(super) fn subagent_report(
         &mut self,
-        _key: &RowKey,
         row: &TimelineRow,
         ix: usize,
         cx: &mut Context<Self>,
@@ -488,7 +474,7 @@ impl ChatView {
             .children(
                 facts
                     .lines
-                    .map(|(a, d)| lines_stat(a, d).ty(style::ty::CAPTION.mono()).flex_none()),
+                    .map(|lines| ui::change_counts(lines, style::space::S6)),
             )
             .children(facts.took.clone().map(|took| {
                 div()
@@ -719,42 +705,14 @@ fn target(task: Option<&chasm_model::TaskId>, name: &str) -> Option<impl IntoEle
 /// A subagent's phase as a glyph and a word, in its colour.
 fn phase_label(phase: SubagentPhase) -> Div {
     let color = subagents::phase_color(phase);
-    let glyph = match phase {
-        SubagentPhase::Starting | SubagentPhase::Working => Icon::StatusRunning,
-        SubagentPhase::NeedsApproval => Icon::StatusApproval,
-        SubagentPhase::Finished => Icon::StatusDone,
-        SubagentPhase::Failed => Icon::StatusFailed,
-        SubagentPhase::Stopped => Icon::StatusStopped,
-    };
     div()
         .flex_none()
         .flex()
         .items_center()
         .gap(style::space::S7)
         .text_color(color)
-        .child(status_icon(glyph, style::icon::I12, color))
+        .child(subagents::phase_glyph(phase))
         .child(subagents::phase_word(phase))
-}
-
-/// The thin rule between a handoff's addressee and its task.
-fn separator() -> Div {
-    div()
-        .flex_none()
-        .w(style::border::HAIRLINE)
-        .h(style::space::S10)
-        .bg(style::edge())
-}
-
-/// The chip naming a subagent's kind.
-fn kind_chip(kind: String) -> Div {
-    div()
-        .flex_none()
-        .px(style::r(5.))
-        .rounded(style::radius::R4)
-        .bg(style::panel2())
-        .ty(style::ty::MICRO.mono())
-        .text_color(style::muted())
-        .child(SharedString::from(kind))
 }
 
 /// "+42 −7", in the colours of what was added and removed.
@@ -801,7 +759,10 @@ fn file_chips(
             div()
                 .ty(style::ty::CAPTION)
                 .text_color(style::faint())
-                .child(format!("{} more", plural(more.files, "file")))
+                .child(format!(
+                    "{} more",
+                    crate::fmt::plural(more.files as usize, "file", "files")
+                ))
                 .into_any_element(),
         );
     }

@@ -584,6 +584,11 @@ pub fn targets_enabled() -> bool {
     cfg!(debug_assertions) && enabled()
 }
 
+/// [`target`] for the control named by `id()`, where targets are drawn.
+pub fn maybe_target<S: Into<SharedString>>(id: impl FnOnce() -> S) -> Option<impl IntoElement> {
+    targets_enabled().then(|| target(id()))
+}
+
 /// An absolute child of the control named by `id`. Its hitbox blocks
 /// nothing and sees the same clipping and occluding overlays as the control.
 pub fn target(id: impl Into<SharedString>) -> impl IntoElement {

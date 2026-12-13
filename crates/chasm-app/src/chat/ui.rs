@@ -141,6 +141,38 @@ pub fn chevron(open: bool, size: gpui::Rems) -> gpui::Svg {
     .text_color(style::faint())
 }
 
+/// The thin rule between the parts of a line.
+pub fn separator() -> Div {
+    div()
+        .flex_none()
+        .w(style::border::HAIRLINE)
+        .h(style::space::S10)
+        .bg(style::edge())
+}
+
+/// The chip naming a subagent's kind.
+pub fn kind_chip(kind: String) -> Div {
+    div()
+        .flex_none()
+        .px(style::r(5.))
+        .rounded(style::radius::R4)
+        .bg(style::panel2())
+        .ty(style::ty::MICRO.mono())
+        .text_color(style::muted())
+        .child(SharedString::from(kind))
+}
+
+/// "+3 −1" in the card's mono figures (`.cds`), `gap` apart.
+pub fn change_counts<T: std::fmt::Display>((added, removed): (T, T), gap: gpui::Rems) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .gap(gap)
+        .ty(style::ty::CAPTION.mono())
+        .child(div().text_color(style::run()).child(format!("+{added}")))
+        .child(div().text_color(style::fail()).child(format!("−{removed}")))
+}
+
 /// A status dot with a soft halo, as an open request's (`.st.approval`).
 pub fn halo_dot(color: Rgba) -> Div {
     div()

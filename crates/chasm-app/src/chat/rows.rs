@@ -418,7 +418,7 @@ impl ChatView {
             }
             ItemBody::Notice { notice } => notice_row(notice, None, self.select_at(ix, 0)),
             ItemBody::Raw { preview, .. } => self.render_raw(preview, ix),
-            ItemBody::SubagentReport { .. } => self.subagent_report(key, row, ix, cx),
+            ItemBody::SubagentReport { .. } => self.subagent_report(row, ix, cx),
             // Drawn with the call, prompt or files card it belongs to.
             ItemBody::SkillInstructions { .. } | ItemBody::TurnDiff { .. } => {
                 div().into_any_element()
@@ -5230,7 +5230,7 @@ fn notice_glyph(notice: &Notice) -> Option<AnyElement> {
 
 /// A hairline across the transcript with `text` in `color` at its middle,
 /// after `glyph` and before `action`; hovering the text shows `tip`.
-pub(super) fn divider(
+fn divider(
     text: String,
     color: Rgba,
     glyph: Option<AnyElement>,

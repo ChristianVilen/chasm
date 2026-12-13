@@ -829,7 +829,7 @@ impl ChatView {
             .bg(style::panel())
             .text_color(style::text2())
             .child(format!("{n} changed file{}", if n == 1 { "" } else { "s" }))
-            .child(change_counts(total))
+            .child(ui::change_counts(total, style::space::S6))
             .child(div().flex_1())
             .child(
                 div()
@@ -945,7 +945,7 @@ impl ChatView {
                             .child(dir.to_owned()),
                     )
                     .child(copy)
-                    .child(change_counts(counts[i])),
+                    .child(ui::change_counts(counts[i], style::space::S6)),
             );
             if open {
                 let mut body = Vec::new();
@@ -993,17 +993,6 @@ fn file_well(path: &str) -> Well {
     let mut h = std::hash::DefaultHasher::new();
     std::hash::Hash::hash(path, &mut h);
     Well::File(std::hash::Hasher::finish(&h))
-}
-
-/// "+3 −1" in the card's mono figures (`.cds`).
-fn change_counts((added, removed): (usize, usize)) -> gpui::Div {
-    div()
-        .flex()
-        .flex_none()
-        .gap(style::space::S6)
-        .ty(style::ty::CAPTION.mono())
-        .child(div().text_color(style::run()).child(format!("+{added}")))
-        .child(div().text_color(style::fail()).child(format!("−{removed}")))
 }
 
 fn transparent() -> Rgba {

@@ -2,8 +2,7 @@
 //! cards, dock and pane, the header, the tabs and the sidebar.
 //!
 //! A subagent is its task ([`TaskId`]). What is known of one is spread
-//! over its launch item, its task in [`LiveState`], its report item and,
-//! for a session that isn't open, its [`SubagentSummary`];
+//! over its launch item, its task in [`LiveState`] and its report item;
 //! [`Subagent`] puts them together, taking each fact from the freshest
 //! source that has it. Any of them may be missing: the launch item may be
 //! on a page of the timeline that isn't loaded, the task gone with its
@@ -20,13 +19,18 @@ use chasm_model::{
     SubagentPhase, SubagentStats, TaskId, TaskKind, TaskState, TaskStatus,
 };
 use chasm_protocol::TimelineRow;
-use chasm_protocol::{Action, SessionId, SubagentSummary};
+use chasm_protocol::{Action, SessionId};
+use gpui::{AnyElement, IntoElement as _, Styled as _};
 
 pub use status::{Crew, Status};
 pub use tape::{TapeForm, step_tape};
 
 /// What a subagent is called where no model is known.
 pub const FALLBACK_NAME: &str = "Agent";
+
+/// The kind of agent Claude runs when none is asked for, which its chip
+/// leaves unsaid.
+const DEFAULT_KIND: &str = "general-purpose";
 
 /// The ticks the compact step tape shows at most.
 pub const COMPACT_TICKS: usize = 21;
@@ -123,7 +127,39 @@ impl Tape {
     }
 }
 
+/// What a launch item says of its subagent.
+#[derive(Clone, Copy)]
+struct LaunchBody<'a> {
+    description: &'a String,
+    prompt: &'a String,
+    result: &'a Option<chasm_model::ToolResult>,
+    ended_ms: &'a Option<i64>,
+    agent: &'a chasm_model::AgentInfo,
+}
+
+/// What a report item says of its subagent.
+#[derive(Clone, Copy)]
+struct ReportBody<'a> {
+    launch: &'a Option<ItemId>,
+    title: &'a String,
+    model: &'a Option<String>,
+    agent_type: &'a Option<String>,
+    outcome: &'a chasm_model::SubagentOutcome,
+    text: &'a Option<String>,
+    stats: &'a chasm_model::SubagentStats,
+    output_file: &'a Option<String>,
+}
+
 impl Subagent {
+    /// Its kind of agent, where one other than the default is known, as
+    /// its chip says it.
+    pub fn kind(&self) -> Option<String> {
+        (self.agent_type.as_deref())
+            .map(str::trim)
+            .filter(|k| !k.is_empty() && *k != DEFAULT_KIND)
+            .map(str::to_lowercase)
+    }
+
     /// Its model as people say it, else [`FALLBACK_NAME`].
     pub fn name(&self) -> String {
         match &self.model_name {
@@ -182,36 +218,6 @@ impl Subagent {
         }
     }
 
-    /// A subagent of a session that isn't open, as its row in the
-    /// `Index` tells.
-    #[allow(dead_code)]
-    pub fn of_summary(summary: &SubagentSummary) -> Self {
-        Self {
-            task: Some(summary.task.clone()),
-            launch: summary.item.clone(),
-            report: None,
-            title: summary.title.clone(),
-            prompt: None,
-            agent_type: None,
-            model: summary.model.clone(),
-            model_name: None,
-            phase: summary.phase(),
-            background: false,
-            activity: None,
-            tool: None,
-            steps: None,
-            tape: Tape::default(),
-            tokens: None,
-            started_ms: summary.started_ms,
-            ended_ms: None,
-            stats: SubagentStats::default(),
-            report_text: None,
-            agent_id: None,
-            output_file: None,
-            openable: summary.item.is_some(),
-        }
-    }
-
     /// One from its parts, of which at least one is there.
     fn assemble(parts: &Parts<'_>, live: Option<&LiveState>) -> Option<Self> {
         let task_id = parts.task_id.clone();
@@ -235,7 +241,13 @@ impl Subagent {
                 },
                 item,
             )) => (
-                Some((description, prompt, result, ended_ms, agent)),
+                Some(LaunchBody {
+                    description,
+                    prompt,
+                    result,
+                    ended_ms,
+                    agent,
+                }),
                 Some(item),
             ),
             _ => (None, None),
@@ -251,7 +263,7 @@ impl Subagent {
                 stats,
                 output_file,
                 ..
-            }) => Some((
+            }) => Some(ReportBody {
                 launch,
                 title,
                 model,
@@ -260,16 +272,16 @@ impl Subagent {
                 text,
                 stats,
                 output_file,
-            )),
+            }),
             _ => None,
         };
-        let agent = launch_body.map(|b| b.4);
+        let agent = launch_body.map(|b| b.agent);
         // Where it is: its report says how it ended, whatever an older
         // snapshot of the rest says; then its launch item, then its task.
         // A launch item not yet told its task knows less than the task.
         let told = launch_item
             .is_some_and(|i| matches!(&i.body, ItemBody::Subagent { task: Some(_), .. }));
-        let phase = (report_body.map(|r| SubagentPhase::from(*r.4)))
+        let phase = (report_body.map(|r| SubagentPhase::from(*r.outcome)))
             .or_else(|| {
                 (told || task.is_none())
                     .then(|| launch_item.and_then(|item| item.subagent_phase(live_or_empty)))
@@ -279,8 +291,8 @@ impl Subagent {
             .unwrap_or(SubagentPhase::Working);
         let title = [
             task.map(|t| t.description.as_str()),
-            launch_body.map(|b| b.0.as_str()),
-            report_body.map(|r| r.1.as_str()),
+            launch_body.map(|b| b.description.as_str()),
+            report_body.map(|r| r.title.as_str()),
         ]
         .into_iter()
         .flatten()
@@ -294,17 +306,17 @@ impl Subagent {
             m.map(str::trim).filter(|m| !m.is_empty())
         }
         let model = named(agent.and_then(|a| a.model.as_deref()))
-            .or_else(|| named(report_body.and_then(|r| r.2.as_deref())))
+            .or_else(|| named(report_body.and_then(|r| r.model.as_deref())))
             .or_else(|| named(task.and_then(|t| t.model.as_deref())))
             .or_else(|| named(agent.and_then(|a| a.requested_model.as_deref())))
             .map(str::to_owned);
         let agent_type = (agent.and_then(|a| a.agent_type.as_deref()))
-            .or_else(|| report_body.and_then(|r| r.3.as_deref()))
+            .or_else(|| report_body.and_then(|r| r.agent_type.as_deref()))
             .or_else(|| task.and_then(|t| t.agent_type.as_deref()))
             .map(str::to_owned);
         let mut stats = agent.map(|a| (*a.stats).clone()).unwrap_or_default();
         if let Some(r) = report_body {
-            stats.merge(r.6.clone());
+            stats.merge(r.stats.clone());
         }
         // The tape: the live task's while it works, else the whole one an
         // item keeps, else what the ended task kept.
@@ -321,23 +333,28 @@ impl Subagent {
             .chain(stats.steps)
             .max();
         let report_text = match (report_body, launch_body) {
-            (Some(r), _) => r.5.clone(),
+            (Some(r), _) => r.text.clone(),
             // One that reports in its result; a background launch's result
             // is its acknowledgement, never its report.
-            (None, Some((_, _, Some(result), _, agent))) if !agent.background => {
-                Some(result.preview.clone())
-            }
+            (
+                None,
+                Some(LaunchBody {
+                    result: Some(result),
+                    agent,
+                    ..
+                }),
+            ) if !agent.background => Some(result.preview.clone()),
             _ => None,
         }
         .filter(|t| !t.trim().is_empty());
         let started_ms = (task.and_then(|t| t.started_ms)).or(launch_item.map(|i| i.at_ms));
-        let ended_ms = (launch_body.and_then(|b| *b.3))
+        let ended_ms = (launch_body.and_then(|b| *b.ended_ms))
             .or(report.map(|r| r.at_ms))
             .filter(|_| !phase.is_live());
         // Its report, once made, says which launch is its own
         // ([`Parts::claims`]); before that its task does.
         let launch_id = (launch.map(|i| i.id.clone())).or_else(|| match report_body {
-            Some(r) => r.0.clone(),
+            Some(r) => r.launch.clone(),
             None => task.and_then(|t| t.item.clone()),
         });
         let launched = launch_id.is_some() || task.is_some_and(|t| t.item.is_some());
@@ -348,7 +365,7 @@ impl Subagent {
             report: (report.map(|r| r.id.clone())).or_else(|| agent.and_then(|a| a.report.clone())),
             title,
             prompt: launch_body
-                .map(|b| b.1.trim().to_owned())
+                .map(|b| b.prompt.trim().to_owned())
                 .filter(|p| !p.is_empty()),
             agent_type,
             model,
@@ -365,7 +382,7 @@ impl Subagent {
             report_text,
             agent_id: agent.and_then(|a| a.agent_id.clone()),
             output_file: (agent.and_then(|a| a.output_file.clone()))
-                .or_else(|| report_body.and_then(|r| r.7.clone())),
+                .or_else(|| report_body.and_then(|r| r.output_file.clone())),
             stats,
         })
     }
@@ -436,6 +453,27 @@ pub fn phase_color(phase: SubagentPhase) -> gpui::Rgba {
         SubagentPhase::Finished => crate::style::muted(),
         SubagentPhase::Failed => crate::style::fail(),
     }
+}
+
+/// The glyph of an agent in `phase`, in the phase's colour; a working one
+/// turns.
+pub fn phase_glyph(phase: SubagentPhase) -> AnyElement {
+    use crate::icons::{Icon, icon, status_icon};
+    use crate::style::icon::I12;
+    let color = phase_color(phase);
+    let glyph = match phase {
+        SubagentPhase::Starting | SubagentPhase::Working => {
+            return status_icon(Icon::StatusRunning, I12, color);
+        }
+        SubagentPhase::NeedsApproval => Icon::StatusApproval,
+        SubagentPhase::Finished => Icon::StatusDone,
+        SubagentPhase::Failed => Icon::StatusFailed,
+        SubagentPhase::Stopped => Icon::StatusStopped,
+    };
+    icon(glyph, I12)
+        .flex_none()
+        .text_color(color)
+        .into_any_element()
 }
 
 /// The session's subagents, from its live state and `main`, the loaded

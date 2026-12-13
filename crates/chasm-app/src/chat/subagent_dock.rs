@@ -4,17 +4,13 @@
 
 use chasm_model::{OpenRequest, Request, RequestId, SubagentPhase};
 use chasm_ui::fade::Hover;
-use gpui::{AnyElement, Context, Rgba, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, Context, Rgba, SharedString, div, prelude::*};
 
 use super::ChatView;
-use crate::icons::{Icon, icon, status_icon};
+use super::ui;
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent, TapeForm};
-
-/// What the dock keeps between frames.
-#[derive(Default)]
-pub(super) struct State {}
 
 /// The header's counts of `live`, each in its colour: those waiting on
 /// the user first, then those at work ("1 needs approval", "2 need
@@ -60,16 +56,6 @@ pub(super) fn doing(agent: &Subagent, asks: Option<&OpenRequest>) -> (String, Op
     }
 }
 
-/// The glyph a live subagent's row starts with.
-fn glyph(phase: SubagentPhase) -> AnyElement {
-    match phase {
-        SubagentPhase::NeedsApproval => {
-            status_icon(Icon::StatusApproval, style::icon::I12, style::wait())
-        }
-        _ => status_icon(Icon::StatusRunning, style::icon::I12, style::run()),
-    }
-}
-
 impl ChatView {
     /// The task an approval's asker was given, at the right of the card's
     /// heading; a click opens the agent where it can be opened.
@@ -79,29 +65,22 @@ impl ChatView {
         agent: Subagent,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let link = div()
-            .id(SharedString::from(format!("asker-{}", request.provider)))
-            .debug_selector(|| "approval-asker".into())
-            .min_w_0()
-            .max_w(style::r(260.))
-            .mt(style::r(3.))
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted())
-            .child(SharedString::from(match agent.title.trim() {
-                "" if agent.openable => format!("Open {}", agent.name()),
-                _ => agent.title.clone(),
-            }));
+        let link = super::rows::ellipsis(match agent.title.trim() {
+            "" if agent.openable => format!("Open {}", agent.name()),
+            _ => agent.title.clone(),
+        })
+        .id(SharedString::from(format!("asker-{}", request.provider)))
+        .debug_selector(|| "approval-asker".into())
+        .max_w(style::r(260.))
+        .mt(style::r(3.))
+        .ty(style::ty::CAPTION)
+        .text_color(style::muted());
         match agent.task.clone().filter(|_| agent.openable) {
             Some(task) => {
                 let tip = SharedString::from(format!("Open {}", agent.name()));
                 let target = format!("subagent-approval-open-{}", task.0);
                 link.relative()
-                    .when(crate::dev_control::targets_enabled(), |d| {
-                        d.child(crate::dev_control::target(target))
-                    })
+                    .children(crate::dev_control::maybe_target(|| target))
                     .cursor_pointer()
                     .hover(|s| s.text_color(style::text()))
                     .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
@@ -115,7 +94,7 @@ impl ChatView {
     }
 
     /// The agents dock, while a subagent of the session hasn't ended.
-    pub(super) fn subagent_dock(&self, _window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn subagent_dock(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let mut live = self.session_subagents(cx);
         live.retain(Subagent::is_live);
         if live.is_empty() {
@@ -155,22 +134,10 @@ impl ChatView {
                         .group_hover(head_group, |s| {
                             s.bg(style::hover()).text_color(style::muted())
                         })
-                        .child(
-                            icon(
-                                if folded {
-                                    Icon::ChevronRight
-                                } else {
-                                    Icon::ChevronDown
-                                },
-                                style::icon::I12,
-                            )
-                            .text_color(style::faint()),
-                        ),
+                        .child(ui::chevron(!folded, style::icon::I12)),
                 )
                 .relative()
-                .when(crate::dev_control::targets_enabled(), |d| {
-                    d.child(crate::dev_control::target("subagent-dock-fold"))
-                })
+                .children(crate::dev_control::maybe_target(|| "subagent-dock-fold"))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_agents_folded(cx)));
         let requests = self.live_ref(cx).map(|l| &l.state.open_requests[..]);
         let rows = (!folded).then(|| {
@@ -275,11 +242,10 @@ impl ChatView {
                         super::dock::elapsed(&format!("agent-{}-{key}", self.session), since)
                     })),
             )
-            .when(stoppable && crate::dev_control::targets_enabled(), |d| {
-                d.child(crate::dev_control::target(format!(
-                    "subagent-dock-stop-{key}"
-                )))
-            })
+            .children(
+                crate::dev_control::maybe_target(|| format!("subagent-dock-stop-{key}"))
+                    .filter(|_| stoppable),
+            )
             .children(stop);
         div()
             .id(group.clone())
@@ -289,11 +255,9 @@ impl ChatView {
             })
             .group(group.clone())
             .relative()
-            .when(crate::dev_control::targets_enabled(), |d| {
-                d.child(crate::dev_control::target(format!(
-                    "subagent-dock-row-{key}"
-                )))
-            })
+            .children(crate::dev_control::maybe_target(|| {
+                format!("subagent-dock-row-{key}")
+            }))
             .flex()
             .items_center()
             .gap(style::space::S8)
@@ -314,7 +278,7 @@ impl ChatView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(glyph(agent.phase)),
+                    .child(subagents::phase_glyph(agent.phase)),
             )
             // The title takes its width up to a third of the row, and what
             // the agent does takes the rest, so a row in a narrow chat

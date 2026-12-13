@@ -21,7 +21,7 @@ use std::rc::Rc;
 use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
 use chasm_ui::selectable::{Scroller, TextSelection};
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _,
+    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EntityId, Focusable as _,
     FollowMode, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
     Window, canvas, div, list, prelude::*, px, relative,
 };
@@ -30,6 +30,7 @@ use super::ChatView;
 use super::model::{self, Row};
 use super::output::{Output, whole_text};
 use super::reveal::Shown;
+use super::ui;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -153,20 +154,7 @@ impl ChatView {
         let view = cx.entity_id();
         // A new width can move the pane and refit its tape; the next frame
         // draws with it.
-        let measure = canvas(
-            move |bounds, window, _| {
-                let w = bounds.size.width;
-                if width
-                    .replace(Some(w))
-                    .is_none_or(|was| (was - w).abs() >= px(1.))
-                {
-                    window.on_next_frame(move |_, cx| cx.notify(view));
-                }
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let measure = measure_width(width, view);
         let beside = (self.agent_pane.width.get()).is_none_or(|w| w >= BESIDE_FROM);
         let share = if beside { SHARE } else { 1. };
         let rem = window.rem_size();
@@ -265,7 +253,7 @@ impl ChatView {
     }
 
     /// The lead's name as its subagents' brief and report name it.
-    fn lead_name(&self, cx: &App) -> String {
+    pub(super) fn lead_name(&self, cx: &App) -> String {
         (self.model_name(cx)).unwrap_or_else(|| self.harness().display_name().into())
     }
 
@@ -312,11 +300,8 @@ impl ChatView {
         let agent = self.open_agent(cx);
         let live = agent.as_ref().map(Subagent::is_live);
         // The report read whole decides which message it repeats.
-        if let Some(a) = agent.as_ref().filter(|a| !a.is_live())
-            && let Some((id, full)) = self.report_source(a, cx)
-            && self.outputs.get(&id, &full).is_none()
-        {
-            self.load_output(id, full, cx);
+        if let Some(a) = &agent {
+            self.load_ended_report(a, cx);
         }
         // The message its report repeats shows as the report, after the
         // note saying it reached the lead.
@@ -558,11 +543,9 @@ impl ChatView {
                         let key = key.clone();
                         move || format!("agent-pane-tab-{key}")
                     })
-                    .when(crate::dev_control::targets_enabled(), |d| {
-                        d.child(crate::dev_control::target(format!(
-                            "subagent-pane-tab-{key}"
-                        )))
-                    })
+                    .children(crate::dev_control::maybe_target(|| {
+                        format!("subagent-pane-tab-{key}")
+                    }))
                     // The window's tabs': a cell, the open one on the
                     // pane's ground under an accent edge. It keeps its
                     // width as the others give theirs up, down to a few
@@ -596,15 +579,8 @@ impl ChatView {
                         let title = SharedString::from(agent.title.clone());
                         move |_, cx| crate::tooltip::text(title.clone(), cx)
                     })
-                    .child(phase_glyph(agent.phase))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(SharedString::from(agent.title.clone())),
-                    )
+                    .child(subagents::phase_glyph(agent.phase))
+                    .child(super::rows::ellipsis(agent.title.clone()))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.open_subagent(task.clone(), cx)),
                     ),
@@ -613,9 +589,7 @@ impl ChatView {
         let close = div()
             .id("agent-pane-close")
             .debug_selector(|| "agent-pane-close".to_owned())
-            .when(crate::dev_control::targets_enabled(), |d| {
-                d.child(crate::dev_control::target("subagent-pane-close"))
-            })
+            .children(crate::dev_control::maybe_target(|| "subagent-pane-close"))
             .group("agent-pane-close")
             .flex_none()
             .ml_auto()
@@ -680,9 +654,7 @@ impl ChatView {
                 true,
             )
             .debug_selector(|| "agent-pane-stop".to_owned())
-            .when(crate::dev_control::targets_enabled(), |d| {
-                d.child(crate::dev_control::target("subagent-pane-stop"))
-            })
+            .children(crate::dev_control::maybe_target(|| "subagent-pane-stop"))
             .child(
                 div()
                     .size(style::r(8.))
@@ -706,7 +678,7 @@ impl ChatView {
                 .items_center()
                 .gap(style::r(7.))
                 .text_color(words)
-                .child(phase_glyph(agent.phase))
+                .child(subagents::phase_glyph(agent.phase))
                 .child(match agent.started_ms.filter(|_| agent.is_live()) {
                     // It counts up while it works.
                     Some(_) => {
@@ -727,10 +699,7 @@ impl ChatView {
                     None => SharedString::from(state_text(agent, now)).into_any_element(),
                 })
         });
-        // "general-purpose" is what an agent is unless told otherwise.
-        let kind = agent
-            .and_then(|a| a.agent_type.clone())
-            .filter(|t| !t.trim().is_empty() && t != "general-purpose");
+        let kind = agent.and_then(Subagent::kind);
         let model = agent.map(|a| {
             div()
                 .flex_none()
@@ -743,7 +712,7 @@ impl ChatView {
                     cx,
                 ))
                 .child(SharedString::from(a.name()))
-                .children(kind.map(type_chip))
+                .children(kind.map(ui::kind_chip))
         });
         let crumbs = div()
             .flex()
@@ -757,7 +726,7 @@ impl ChatView {
                 state
                     .into_iter()
                     .chain(model)
-                    .flat_map(|part| [part, separator()]),
+                    .flat_map(|part| [part, ui::separator()]),
             )
             .child(
                 div()
@@ -770,20 +739,7 @@ impl ChatView {
         let tape = agent.filter(|a| a.tape.total() > 0).map(|a| {
             let width = self.agent_pane.tape_width.clone();
             let view = cx.entity_id();
-            let measure = canvas(
-                move |bounds, window, _| {
-                    let w = bounds.size.width;
-                    if width
-                        .replace(Some(w))
-                        .is_none_or(|was| (was - w).abs() >= px(1.))
-                    {
-                        window.on_next_frame(move |_, cx| cx.notify(view));
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_full();
+            let measure = measure_width(width, view);
             div()
                 .relative()
                 .flex_1()
@@ -908,9 +864,7 @@ impl ChatView {
             div()
                 .id("agent-pane-brief")
                 .debug_selector(|| "agent-pane-brief".to_owned())
-                .when(crate::dev_control::targets_enabled(), |d| {
-                    d.child(crate::dev_control::target("subagent-pane-brief"))
-                })
+                .children(crate::dev_control::maybe_target(|| "subagent-pane-brief"))
                 .mt(style::r(3.))
                 .ty(style::ty::LABEL)
                 .text_color(style::accent())
@@ -961,12 +915,7 @@ impl ChatView {
         };
         let now = crate::sidebar::now_ms();
         let note = end_note(agent, lead, now);
-        if !agent.is_live()
-            && let Some((id, full)) = self.report_source(agent, cx)
-            && self.outputs.get(&id, &full).is_none()
-        {
-            self.load_output(id, full, cx);
-        }
+        self.load_ended_report(agent, cx);
         let key = agent.report.clone().or_else(|| agent.launch.clone());
         let report = self.pane_shown_report(agent, cx).map(|text| {
             let body = match &key {
@@ -995,9 +944,7 @@ impl ChatView {
         let open = self.agent_pane.launch_open;
         let launch = div()
             .id("agent-pane-launch")
-            .when(crate::dev_control::targets_enabled(), |d| {
-                d.child(crate::dev_control::target("subagent-pane-launch"))
-            })
+            .children(crate::dev_control::maybe_target(|| "subagent-pane-launch"))
             .flex()
             .items_center()
             .gap(style::space::S6)
@@ -1034,6 +981,17 @@ impl ChatView {
                     .children(details),
             )
             .into_any_element()
+    }
+
+    /// Asks for the whole report of `agent` once it has ended, unless it
+    /// is loaded or on its way.
+    fn load_ended_report(&mut self, agent: &Subagent, cx: &mut Context<Self>) {
+        if !agent.is_live()
+            && let Some((id, full)) = self.report_source(agent, cx)
+            && self.outputs.get(&id, &full).is_none()
+        {
+            self.load_output(id, full, cx);
+        }
     }
 
     /// Where the whole of `agent`'s report is read from when the lead's
@@ -1183,45 +1141,6 @@ fn clip(brief: &str) -> Option<String> {
     (end < brief.len()).then(|| brief[..end].trim_end().to_owned())
 }
 
-/// The glyph of an agent in `phase`.
-fn phase_glyph(phase: SubagentPhase) -> AnyElement {
-    let color = subagents::phase_color(phase);
-    let glyph = match phase {
-        SubagentPhase::Starting | SubagentPhase::Working => {
-            return crate::chat::ui::spinner(style::icon::I12, color);
-        }
-        SubagentPhase::NeedsApproval => Icon::StatusApproval,
-        SubagentPhase::Finished => Icon::StatusDone,
-        SubagentPhase::Failed => Icon::StatusFailed,
-        SubagentPhase::Stopped => Icon::StatusStopped,
-    };
-    icon(glyph, style::icon::I12)
-        .flex_none()
-        .text_color(color)
-        .into_any_element()
-}
-
-/// The agent's type, as a chip.
-fn type_chip(kind: String) -> Div {
-    div()
-        .flex_none()
-        .px(style::r(5.))
-        .rounded(style::radius::R4)
-        .bg(style::panel2())
-        .ty(style::ty::MICRO.mono())
-        .text_color(style::muted())
-        .child(SharedString::from(kind.to_lowercase()))
-}
-
-/// The rule between the header's crumbs.
-fn separator() -> Div {
-    div()
-        .flex_none()
-        .w(style::border::HAIRLINE)
-        .h(style::space::S10)
-        .bg(style::edge())
-}
-
 /// "N steps", "N files +a −d", "N tokens", each where known.
 fn counts(agent: &Subagent) -> Vec<AnyElement> {
     let figure = |n: String, what: &str| {
@@ -1263,15 +1182,28 @@ fn tokens(n: u64) -> String {
     }
 }
 
+/// An invisible layer over its parent that keeps its width in `slot` and
+/// draws `view` again, a frame later, when that changes.
+fn measure_width(slot: Rc<Cell<Option<Pixels>>>, view: EntityId) -> impl IntoElement {
+    canvas(
+        move |bounds, window, _| {
+            let w = bounds.size.width;
+            if slot
+                .replace(Some(w))
+                .is_none_or(|was| (was - w).abs() >= px(1.))
+            {
+                window.on_next_frame(move |_, cx| cx.notify(view));
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
 /// "+a −d" in the run and fail colours.
-fn line_counts((added, removed): (u32, u32)) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .gap(style::space::S4)
-        .ty(style::ty::CAPTION.mono())
-        .child(div().text_color(style::run()).child(format!("+{added}")))
-        .child(div().text_color(style::fail()).child(format!("−{removed}")))
+fn line_counts(lines: (u32, u32)) -> Div {
+    ui::change_counts(lines, style::space::S4)
 }
 
 /// A note across the column between two rules.
@@ -1335,15 +1267,10 @@ fn changed_files(agent: &Subagent, dirs: &[String]) -> Option<Div> {
                     .child(SharedString::from(base.to_owned())),
             )
             .child(
-                div()
+                super::rows::ellipsis(dir.to_owned())
                     .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
                     .ty(style::ty::CAPTION.mono())
-                    .text_color(style::faint())
-                    .child(SharedString::from(dir.to_owned())),
+                    .text_color(style::faint()),
             )
             .child(line_counts(lines))
     };
