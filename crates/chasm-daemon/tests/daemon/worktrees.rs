@@ -63,15 +63,13 @@ struct Fixture {
 }
 
 /// Stands in for `claude` naming a branch: logs its last argument, the
-/// task, waits for `name-release` beside it if `name-gate` is there, and
-/// answers what `name` beside it holds.
+/// task, waits while `name-gate` exists and answers what `name` holds.
+/// Removing the fixture directory also releases a cancelled namer.
 const NAMER: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 for last; do :; done
 printf '%s\n' "$last" >> "$dir/named"
-if [ -e "$dir/name-gate" ]; then
-  while [ ! -e "$dir/name-release" ]; do sleep 0.05; done
-fi
+while [ -e "$dir/name-gate" ]; do sleep 0.05; done
 cat "$dir/name"
 "#;
 
@@ -1188,7 +1186,7 @@ fn a_stop_while_naming_starts_nothing() {
     }));
     assert_eq!(failure(app.ack(id)).stage, WorktreeStage::Stopped);
     assert_eq!(git(&fx.root, &["branch", "--list"]), "* main");
-    fs::write(fx.dir.join("name-release"), "").unwrap();
+    fs::remove_file(fx.dir.join("name-gate")).unwrap();
 }
 
 #[test]
@@ -1231,7 +1229,7 @@ fn an_unnamed_worktree_is_named_from_its_prompt_before_the_agent_starts() {
     assert_eq!(fx.run_of(session), None);
     assert_eq!(git(&wt, &["branch", "--show-current"]), temporary);
 
-    fs::write(fx.dir.join("name-release"), "").unwrap();
+    fs::remove_file(fx.dir.join("name-gate")).unwrap();
     let (path, made) = created(&app.act(Action::RetryWorktreeOp {
         op: id,
         attempt: id,

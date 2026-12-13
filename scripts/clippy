@@ -11,4 +11,5 @@ export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ
 # An environment variable, so that a `--target-dir` argument still wins.
 CARGO_TARGET_DIR="$(cd "$(dirname "$0")/.." && pwd)/target/clippy"
 export CARGO_TARGET_DIR
-exec cargo clippy "$@"
+# Clippy never runs SQLite, so skip optimizing the bundled C code.
+exec cargo clippy --config profile.dev.package.libsqlite3-sys.opt-level=0 "$@"
