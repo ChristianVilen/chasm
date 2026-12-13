@@ -793,6 +793,11 @@ impl Shell {
             cx,
         );
         self.workspace_changed(cx);
+        // This pick is already visible. Back can follow it before chasmd
+        // acknowledges the selection.
+        if !selected && !self.switch_pending() {
+            self.navigation.observe(self.selected(), false);
+        }
     }
 
     /// Opens a new shell beside `pane`, after it along `axis`.

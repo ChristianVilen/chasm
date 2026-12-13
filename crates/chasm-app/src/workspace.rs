@@ -387,6 +387,21 @@ fn selects(action: &LayoutAction) -> bool {
     )
 }
 
+/// An active placement can arrive separately from the worktree selection
+/// that brings it on screen.
+pub fn changes_selection(action: &LayoutAction) -> bool {
+    use chasm_protocol::layout::Placement;
+    selects(action)
+        || matches!(
+            action,
+            LayoutAction::OpenAgent { .. }
+                | LayoutAction::Place {
+                    at: Placement::NewTab { activate: true, .. } | Placement::Split { .. },
+                    ..
+                }
+        )
+}
+
 /// A layout target for `worktree`, its revision filled in when it is sent.
 pub fn target(worktree: &WorktreeRef) -> LayoutTarget {
     LayoutTarget {
@@ -551,6 +566,16 @@ impl LayoutOps {
                 .filter(|(r, _)| *r == record)
                 .find_map(|(_, q)| pick(q))
         })
+    }
+
+    /// A pane and its worktree can be selected in separate records.
+    /// Until both settle, the window may show an intermediate selection.
+    pub fn selecting(&self) -> bool {
+        self.sent
+            .values()
+            .map(|(_, q)| q)
+            .chain(self.queued.values().flatten())
+            .any(|q| changes_selection(&q.action))
     }
 
     /// Drops the selections waiting to go, a newer pick having replaced

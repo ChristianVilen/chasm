@@ -2688,7 +2688,7 @@ mod tests {
         });
         assert!(focused, "the search field has the keys");
 
-        cx.simulate_keystrokes("cmd-1 alt-cmd-2 cmd-t cmd-] ctrl-f");
+        cx.simulate_keystrokes("cmd-1 alt-cmd-2 cmd-t alt-cmd-] ctrl-f");
         let seen = host.read_with(cx, |host, _| host.seen.clone());
         assert_eq!(
             seen,

@@ -17,6 +17,7 @@ mod former;
 mod keys;
 mod marks;
 pub(crate) mod merge;
+mod navigation;
 mod open_close;
 mod popup;
 mod prefix_mode;
@@ -426,6 +427,7 @@ pub struct Shell {
     terminal_size: TerminalSize,
     /// Where the user was in each project, kept in the `ui_state`.
     visits: Visits,
+    navigation: navigation::Navigation,
     /// The project the user is in, as last noted in [`Self::visits`].
     visiting: Option<ProjectId>,
     /// The past sessions a worktree without tabs offers to continue.
@@ -733,6 +735,7 @@ impl Shell {
             usage_meters: Default::default(),
             terminal_size: TerminalSize::default(),
             visits: Visits::default(),
+            navigation: navigation::Navigation::default(),
             visiting: None,
             recent: None,
             project_drop: None,
@@ -1164,6 +1167,7 @@ impl Shell {
             }
             if reprofiled {
                 self.visiting = None;
+                self.navigation = navigation::Navigation::default();
             }
         }
         // The sizes are the person's, not the profile's: a profile switch
@@ -1339,6 +1343,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.notice = None;
+        if workspace::changes_selection(&action) {
+            self.navigation.cancel();
+        }
         self.ops.push_with_intent(action, intent);
         self.send_layout(cx);
     }
@@ -1360,6 +1367,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         self.notice = None;
+        self.navigation.cancel();
         self.ops.push_showing(action, selection);
         self.send_layout(cx);
     }
@@ -1485,24 +1493,7 @@ impl Shell {
                 self.show_loose(selection, cx);
                 return;
             }
-            // The pane shown takes focus again now; another once it shows.
-            let shown = self.loose.is_none() && self.place.as_ref() == Some(&place);
-            self.leave_loose(cx);
-            // Sent even when it shows already: a selection on its way
-            // may be about to move away from it.
-            self.layout(
-                LayoutAction::SelectPane {
-                    target: workspace::target(&place.worktree),
-                    window: place.window,
-                    pane: place.pane,
-                },
-                cx,
-            );
-            self.select_worktree_showing(place.worktree, Some(selection), cx);
-            if shown {
-                self.focus_selected = true;
-            }
-            cx.notify();
+            self.show_place(place, Some(selection), cx);
             return;
         }
         // A side chat shows beside its parent, as chasmd places it. One
@@ -1544,6 +1535,27 @@ impl Shell {
         self.select_worktree_showing(worktree, Some(selection), cx);
     }
 
+    /// Selects an existing pane. Only an explicit open may fall back to
+    /// showing the resource by itself if its worktree disappears.
+    fn show_place(&mut self, place: Place, fallback: Option<Selection>, cx: &mut Context<Self>) {
+        let shown = self.loose.is_none() && self.place.as_ref() == Some(&place);
+        self.leave_loose(cx);
+        // Even when it shows already, a selection on its way may move away.
+        self.layout(
+            LayoutAction::SelectPane {
+                target: workspace::target(&place.worktree),
+                window: place.window,
+                pane: place.pane,
+            },
+            cx,
+        );
+        self.select_worktree_showing(place.worktree, fallback, cx);
+        if shown {
+            self.focus_selected = true;
+        }
+        cx.notify();
+    }
+
     /// Whether the sidebar has a row for `selection`.
     fn listed(&self, selection: Selection) -> bool {
         match selection {
@@ -1575,6 +1587,7 @@ impl Shell {
     /// Notes where the user is now in [`Self::visits`], once the window
     /// knows its profile's projects and what it shows.
     fn note_visit(&mut self) {
+        self.note_navigation();
         if !self.workspace_loaded || !self.loaded || self.switch_pending() {
             return;
         }
@@ -2570,6 +2583,9 @@ impl Shell {
             // Not tried again after a conflict either.
             self.ops.supersede_selections();
         }
+        if outcome.is_some() {
+            self.skip_closed_target(cx);
+        }
         // A pick shown before chasmd had it gives way to chasmd's record,
         // which may have moved on since, or never taken it.
         if picking(self) != picked {
@@ -2627,6 +2643,7 @@ impl Shell {
                 }
             }
             self.send_layout(cx);
+            self.note_navigation();
             cx.notify();
             return;
         }

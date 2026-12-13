@@ -81,6 +81,10 @@ pub enum Cmd {
     Line(u8),
     /// The pane next to the selected one that way; it doesn't wrap.
     Focus(Direction),
+    /// Retrace visits to chats and terminals in this profile.
+    Navigate {
+        forward: bool,
+    },
     /// The next or previous pane, wrapping.
     Cycle {
         forward: bool,
@@ -419,7 +423,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             .needs(Needs::Panes),
             row(
                 &["next-pane", "prev-pane"],
-                &["⌘]", "⌘["],
+                &["⌥⌘]", "⌥⌘["],
                 "next / previous pane",
             )
             .needs(Needs::Panes),
@@ -442,6 +446,11 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
     (
         "Windows",
         &[
+            row(
+                &["navigate-back", "navigate-forward"],
+                &["⌘[", "⌘]"],
+                "back / forward",
+            ),
             row(&["new-agent-tab"], &["⌘T"], "agent window"),
             row(&["new-shell-tab"], &["⌥⌘T"], "shell window"),
             row(&["reopen-side-chat"], &["⇧⌘T"], "reopen side chat"),

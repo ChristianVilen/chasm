@@ -94,6 +94,18 @@ impl Shell {
             return why(CHASMD_AWAY);
         }
         match cmd {
+            Cmd::Navigate { forward } => {
+                if self.switch_pending() || (self.all.multi() && self.profile.is_none()) {
+                    return why("Waiting for the active profile.");
+                }
+                self.navigation_target(forward, cx).is_none().then(|| {
+                    if forward {
+                        "No next chat or terminal.".into()
+                    } else {
+                        "No previous chat or terminal.".into()
+                    }
+                })
+            }
             Cmd::NewShellTab if self.selected_worktree().is_none() => {
                 why("No worktree is selected")
             }

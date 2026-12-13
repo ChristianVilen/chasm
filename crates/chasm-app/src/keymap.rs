@@ -512,6 +512,8 @@ impl Cmd {
             "focus-down" => Focus(Down),
             "focus-up" => Focus(Up),
             "focus-right" => Focus(Right),
+            "navigate-back" => Navigate { forward: false },
+            "navigate-forward" => Navigate { forward: true },
             "next-pane" => Cycle { forward: true },
             "prev-pane" => Cycle { forward: false },
             "toggle-zoom" => ToggleZoom,
@@ -959,6 +961,26 @@ mod tests {
     }
 
     #[test]
+    fn navigation_can_give_brackets_back_to_panes_and_the_editor() {
+        let map = configured(
+            "keys:\n  direct:\n    'cmd-[': prev-pane\n    'cmd-]': none\n    cmd-e: navigate-back\n    cmd-y: navigate-forward\n",
+        );
+        assert_eq!(
+            map.direct_command(&ks("cmd-[")),
+            Some(Cmd::Cycle { forward: false })
+        );
+        assert_eq!(map.direct_command(&ks("cmd-]")), None);
+        assert_eq!(
+            map.shortcut(Cmd::Navigate { forward: false }).as_deref(),
+            Some("⌘E")
+        );
+        assert_eq!(
+            map.shortcut(Cmd::Navigate { forward: true }).as_deref(),
+            Some("⌘Y")
+        );
+    }
+
+    #[test]
     fn direct_keys_are_found_by_what_was_typed() {
         let keymap = Keymap::default();
         assert_eq!(keymap.direct_command(&ks("cmd-/")), Some(Cmd::ShowKeys));
@@ -1257,9 +1279,18 @@ mod tests {
         for (key, _) in keys {
             vcx.simulate_keystrokes(key);
         }
+        vcx.simulate_keystrokes("cmd-[ cmd-] alt-cmd-[ alt-cmd-] shift-cmd-[ shift-cmd-]");
         vcx.simulate_keystrokes("k alt-up alt-down enter alt-enter");
         view.read_with(vcx, |view, _| {
-            let want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
+            let mut want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
+            want.extend([
+                Cmd::Navigate { forward: false },
+                Cmd::Navigate { forward: true },
+                Cmd::Cycle { forward: false },
+                Cmd::Cycle { forward: true },
+                Cmd::StepTab { forward: false },
+                Cmd::StepTab { forward: true },
+            ]);
             assert_eq!(view.ran, want);
             assert_eq!(view.typed, ["k", "up", "down", "enter", "enter"]);
         });

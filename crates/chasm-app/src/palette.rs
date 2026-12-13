@@ -207,6 +207,18 @@ const SPECS: &[Spec] = &[
         Group::Windows,
         "tree switch tab jump",
     ),
+    spec(
+        "navigate-back",
+        "Back",
+        Group::Windows,
+        "history previous chat terminal",
+    ),
+    spec(
+        "navigate-forward",
+        "Forward",
+        Group::Windows,
+        "history next chat terminal",
+    ),
     spec("next-tab", "Next window", Group::Windows, "tab"),
     spec("prev-tab", "Previous window", Group::Windows, "tab"),
     spec(

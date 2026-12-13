@@ -138,6 +138,17 @@ typed again. Neither can ⌘C, ⌘V, ⌘X, ⌘A, ⌘Z or ⇧⌘Z.
 The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q,
 ⌥⌘D, ⌃⌘D, ⇧⌘/ and the screenshot keys.
 
+### Back and Forward
+
+| Key | Command |
+|---|---|
+| ⌘[ | `navigate-back` |
+| ⌘] | `navigate-forward` |
+
+Back and Forward retrace visits to chats and terminals across worktrees and
+projects. Closed panes are skipped. Visiting a new destination after going
+back clears the forward path. Switching profiles clears the window's history.
+
 ### Panes
 
 | Key | Command |
@@ -158,8 +169,8 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 | ⌃⌘L | `focus-right` |
 | ⌃⌘→ | `focus-right` |
 | ⌥⌘→ | `focus-right` |
-| ⌘] | `next-pane` |
-| ⌘[ | `prev-pane` |
+| ⌥⌘] | `next-pane` |
+| ⌥⌘[ | `prev-pane` |
 | ⌥⇧⌘← | `swap-left` |
 | ⌥⇧⌘↓ | `swap-down` |
 | ⌥⇧⌘↑ | `swap-up` |

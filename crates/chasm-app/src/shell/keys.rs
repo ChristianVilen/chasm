@@ -307,6 +307,7 @@ impl Shell {
             Cmd::NewAgentIn => self.open_chooser(chooser::Mode::Projects(Opens::Agent), window, cx),
             Cmd::ChooseWindow => self.open_chooser(chooser::Mode::Windows, window, cx),
             Cmd::SwitchProject => self.open_chooser(chooser::Mode::Switch, window, cx),
+            Cmd::Navigate { forward } => self.navigate(forward, cx),
             Cmd::LastProject => {
                 if let Some(project) = self.last_project(cx) {
                     self.switch_project(project, cx);
