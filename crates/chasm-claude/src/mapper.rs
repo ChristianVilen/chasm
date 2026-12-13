@@ -85,11 +85,9 @@ pub struct Mapper {
     /// `Agent` (or `Task`) calls, by `tool_use_id`.
     subagent_calls: HashSet<String>,
     /// Subagents' tool calls told as steps under way, by `tool_use_id`,
-    /// with their subagent's task.
-    steps: HashMap<String, TaskId>,
-    /// What subagents' edit calls change, by `tool_use_id`, until their
-    /// results say whether they applied.
-    edits: HashMap<String, FileStat>,
+    /// with their subagent's task and, for an edit call, what it changes
+    /// until its result says whether it applied.
+    steps: HashMap<String, (TaskId, Option<FileStat>)>,
     tasks: BTreeMap<TaskId, Task>,
     /// Open blocking requests by provider ID.
     requests: HashMap<String, Asked>,
@@ -220,7 +218,6 @@ impl Mapper {
             tool_tasks: HashMap::new(),
             subagent_calls: HashSet::new(),
             steps: HashMap::new(),
-            edits: HashMap::new(),
             tasks: BTreeMap::new(),
             requests: HashMap::new(),
             efforts: HashMap::new(),
@@ -1191,12 +1188,13 @@ impl Mapper {
         } else {
             &Value::Null
         };
+        let (mut result, cut) = tools::result(block);
         if frame["parent_tool_use_id"].is_null()
             && let Some(call) = self.todo_calls.get_mut(tool_id)
         {
-            let (result, _) = tools::result(block);
             call.result = Some(
-                (result.outcome == ToolOutcome::Success).then(|| (applied.clone(), result.preview)),
+                (result.outcome == ToolOutcome::Success)
+                    .then(|| (applied.clone(), result.preview.clone())),
             );
             self.apply_todo_call(tool_id, out);
         }
@@ -1209,13 +1207,11 @@ impl Mapper {
         else {
             // A subagent's such call still ends its step.
             if self.steps.contains_key(tool_id) {
-                let (result, _) = tools::result(block);
                 self.step_ended(tool_id, result.outcome, &[], out);
             }
             return;
         };
         *state = ToolResultState::Received;
-        let (mut result, cut) = tools::result(block);
         let kind = frame["tool_result_meta"]
             .as_array()
             .into_iter()
@@ -1469,12 +1465,18 @@ impl Mapper {
             files: task.files.clone(),
             ..Default::default()
         };
+        Self::report(id, text, stats, out);
+    }
+
+    /// Tells what a subagent's report holds, unless it holds nothing.
+    fn report(
+        task: TaskId,
+        text: Option<String>,
+        stats: SubagentStats,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         if text.is_some() || !stats.is_empty() {
-            out.push(CanonicalEvent::SubagentReported {
-                task: id,
-                text,
-                stats,
-            });
+            out.push(CanonicalEvent::SubagentReported { task, text, stats });
         }
     }
 
@@ -1543,13 +1545,7 @@ impl Mapper {
             files: (self.tasks.get(&task)).map_or_else(Vec::new, |t| t.files.clone()),
             ..Default::default()
         };
-        if !stats.is_empty() {
-            out.push(CanonicalEvent::SubagentReported {
-                task,
-                text: None,
-                stats,
-            });
-        }
+        Self::report(task, None, stats, out);
     }
 
     /// Tells subagent call `tool_id` of `task` as a step under way, unless
@@ -1567,10 +1563,8 @@ impl Mapper {
         {
             return;
         }
-        if let Some(stat) = tools::edit_stat(name, input) {
-            self.edits.insert(tool_id.to_owned(), stat);
-        }
-        self.steps.insert(tool_id.to_owned(), task.clone());
+        let edit = tools::edit_stat(name, input);
+        self.steps.insert(tool_id.to_owned(), (task.clone(), edit));
         out.push(CanonicalEvent::TaskStep {
             task: task.clone(),
             step: ItemId::tool(self.run.seq, tool_id),
@@ -1589,10 +1583,9 @@ impl Mapper {
         patch: &[Hunk],
         out: &mut Vec<CanonicalEvent>,
     ) {
-        let Some(task) = self.steps.remove(tool_id) else {
+        let Some((task, edit)) = self.steps.remove(tool_id) else {
             return;
         };
-        let edit = self.edits.remove(tool_id);
         if outcome == ToolOutcome::Success
             && let Some(mut edit) = edit
             && let Some(slot) = self.tasks.get_mut(&task)
