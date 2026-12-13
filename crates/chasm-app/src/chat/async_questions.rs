@@ -39,7 +39,7 @@ pub(super) enum AsyncState {
     Open,
     /// Answered, with the reply not yet in the transcript.
     Sending(String),
-    /// Settled by a reply in the transcript, with its answer.
+    /// The transcript shows the reply, locally or from the agent.
     Answered(String),
     /// A regular follow-up moved the conversation on first.
     Skipped,
@@ -135,6 +135,14 @@ impl ChatView {
         self.async_keyed = newest.filter(|q| self.can_answer_async(q, cx));
         if self.async_states.is_empty() {
             return;
+        }
+        // Collapse with the local answer bubble. Only the echo retires the
+        // editor above, so a rejection can reopen it with its draft intact.
+        // Queued or recoverable prompts without a bubble stay in Sending.
+        for reply in self.sent.iter().filter_map(|p| replies(&p.text)).flatten() {
+            if let Some(state @ AsyncState::Sending(_)) = self.async_states.get_mut(&reply.id) {
+                *state = AsyncState::Answered(reply.answer);
+            }
         }
         let Some(view) = self.view(hub.read(cx), &ScopeId::Main {}) else {
             return;
@@ -592,7 +600,7 @@ mod tests {
     use super::*;
     use crate::chat::{
         find::tests::frames,
-        tests::{live, mount_split, reply as row, serve_live, serve_timeline},
+        tests::{live, mount_split, reply as row, scope_delta, serve_live, serve_timeline},
     };
     use chasm_model::ItemStatus;
     use gpui::{
@@ -679,6 +687,30 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_picker_collapses_with_the_answer_bubble_before_the_echo(cx: &mut TestAppContext) {
+        let q = question("q");
+        let (chat, cx) = mount_question(&q, cx);
+        let at = cx.debug_bounds("async-option").unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        cx.run_until_parked();
+        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
+        assert!(cx.debug_bounds("async-option").is_none());
+        let id = chat.read_with(cx, |chat, _| chat.sent[0].id);
+
+        let mut echo = prompt(3, reply(&q, "Blue"));
+        echo.item.id = chasm_model::ItemId::for_action(id);
+        if let ItemBody::UserMessage { action, .. } = &mut echo.item.body {
+            *action = Some(id);
+        }
+        let op = chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(echo)));
+        scope_delta(cx, 1, ScopeId::Main {}, 201, 1, op);
+        frames(cx);
+        assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
+        assert!(cx.debug_bounds("async-option").is_none());
+        chat.read_with(cx, |chat, _| assert!(!chat.async_answers.contains_key("q")));
+    }
+
+    #[gpui::test]
     fn freeform_keeps_the_draft_and_sends_only_once(cx: &mut TestAppContext) {
         let q = question("q");
         let (chat, cx) = mount_question(&q, cx);
@@ -687,7 +719,8 @@ mod tests {
         cx.update(|window, cx| assert!(chat.read(cx).transcript_focused(window, cx)));
         cx.simulate_keystrokes("r e d enter");
         frames(cx);
-        chat.update(cx, |chat, cx| {
+        assert!(cx.debug_bounds("async-answer").is_none());
+        let id = chat.update(cx, |chat, cx| {
             chat.answer_async(&q, Some(0), cx);
             assert_eq!(chat.editor.read(cx).text(), "draft");
             let prompts = &chat.actions.read(cx).prompts;
@@ -695,6 +728,26 @@ mod tests {
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].mode, SendMode::Queue);
             assert_eq!(sent[0].text, reply(&q, "red"));
+            sent[0].id
+        });
+        let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id: id,
+                    result: chasm_protocol::ActResult::Rejected {
+                        reason: chasm_protocol::Rejection::RunUnavailable {},
+                    },
+                }],
+                cx,
+            );
+        });
+        frames(cx);
+        assert!(cx.debug_bounds("prompt-bubble").is_none());
+        assert!(cx.debug_bounds("async-answer").is_some());
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.async_answers["q"].read(cx).text(), "red");
+            assert!(chat.can_answer_async(&q, cx));
         });
     }
 
@@ -807,7 +860,7 @@ mod tests {
         frames(cx);
         assert_eq!(sent(&chat, cx), [reply(&q, "Green")]);
         chat.read_with(cx, |chat, _| {
-            assert_eq!(chat.async_states["q"], AsyncState::Sending("Green".into()));
+            assert_eq!(chat.async_states["q"], AsyncState::Answered("Green".into()));
         });
     }
 
