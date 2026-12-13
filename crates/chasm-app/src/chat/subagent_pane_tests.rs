@@ -187,10 +187,13 @@ fn a_report_its_transcript_ends_with_shows_once(cx: &mut TestAppContext) {
     ));
     serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, rows);
     frames(cx);
+    // The message leaves the transcript and shows as the report, under
+    // the note saying it reached the lead.
+    assert_eq!(pane_rows(&chat, cx), folded("a"));
     chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
     frames(cx);
     assert!(shows(cx, "agent-pane-note"));
-    assert!(!shows(cx, "agent-pane-report"));
+    assert!(shows(cx, "agent-pane-report"));
 }
 
 #[gpui::test]
@@ -284,9 +287,22 @@ fn switching_tabs_shows_the_other_agent_and_lets_the_first_go(cx: &mut TestAppCo
         Some(b.clone())
     );
     assert_eq!((holders(cx, &a), holders(cx, &b)), (0, 1));
+    // The list starts over: its brief and end, and none of a's rows.
+    let count = |chat: &Entity<ChatView>, cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, _| {
+            (
+                chat.agent_pane.list.item_count(),
+                chat.agent_pane.rows().len() + 2,
+            )
+        })
+    };
+    let (items, rows) = count(&chat, cx);
+    assert_eq!(items, rows);
     serve_scope(cx, 1, ScopeId::Agent { task: b.clone() }, 401, work("b"));
     frames(cx);
     assert_eq!(pane_rows(&chat, cx), folded("b"));
+    let (items, rows) = count(&chat, cx);
+    assert_eq!(items, rows);
 }
 
 #[gpui::test]
@@ -521,4 +537,54 @@ fn a_drag_in_one_surface_leaves_the_others_clicks_alone(cx: &mut TestAppContext)
     assert!(!pane_pressed(&chat, cx));
     let dragged = chat.read_with(cx, |c, cx| c.dragged(cx));
     assert!(!dragged, "a click in the lead is a click");
+}
+
+#[gpui::test]
+fn a_call_still_running_when_its_agent_ended_shows_cut_off(cx: &mut TestAppContext) {
+    use super::super::rows::ToolState;
+    let state = |chat: &Entity<ChatView>, cx: &mut VisualTestContext| {
+        chat.update(cx, |chat, _| {
+            chat.agent_pane.drawing = true;
+            let state = chat.call_state(chasm_model::ItemStatus::Streaming, None);
+            chat.agent_pane.drawing = false;
+            state
+        })
+    };
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+    assert_eq!(state(&chat, cx), ToolState::Running);
+
+    let failed = one(State::Failed);
+    serve_live(cx, vec![(1, failed.snapshot())], 1);
+    serve_scope(cx, 1, ScopeId::Main {}, 300, failed.rows.clone());
+    frames(cx);
+    assert_eq!(state(&chat, cx), ToolState::Interrupted);
+    // The lead's own calls are not the pane's to judge.
+    let lead = chat.read_with(cx, |chat, _| {
+        chat.call_state(chasm_model::ItemStatus::Streaming, None)
+    });
+    assert_eq!(lead, ToolState::Running);
+}
+
+#[gpui::test]
+fn an_agent_that_ends_in_the_live_state_alone_cuts_its_calls_off(cx: &mut TestAppContext) {
+    use super::super::rows::ToolState;
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+
+    serve_live(cx, vec![(1, one(State::Failed).snapshot())], 1);
+    frames(cx);
+    let state = chat.update(cx, |chat, _| {
+        chat.agent_pane.drawing = true;
+        let state = chat.call_state(chasm_model::ItemStatus::Streaming, None);
+        chat.agent_pane.drawing = false;
+        state
+    });
+    assert_eq!(state, ToolState::Interrupted);
 }

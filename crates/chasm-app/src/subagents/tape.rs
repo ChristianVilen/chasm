@@ -95,7 +95,14 @@ pub fn step_tape(id: impl Into<ElementId>, tape: &Tape, form: TapeForm, cx: &App
             .justify_end()
             .w(style::r(COMPACT_TICKS as f32 * (TICK + GAP) - GAP))
             .into_any_element(),
-        TapeForm::Wide { .. } => row.w_full().min_w_0().justify_end().into_any_element(),
+        // As wide as its ticks from the left of the room it has, and cut
+        // at its oldest end if that room is short.
+        TapeForm::Wide { .. } => row
+            .flex_shrink(1.)
+            .min_w_0()
+            .max_w_full()
+            .justify_end()
+            .into_any_element(),
     }
 }
 

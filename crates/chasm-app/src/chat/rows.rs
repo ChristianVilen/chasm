@@ -340,7 +340,10 @@ impl ChatView {
                 tool: ToolKind::Skill,
                 ..
             } => match super::skill::Skill::of_call(row, member) {
-                Some(skill) => {
+                Some(mut skill) => {
+                    if self.calls_cut() && skill.state == super::skill::State::Loading {
+                        skill.state = super::skill::State::Interrupted;
+                    }
                     let select = self.select_at(ix, 0);
                     self.skill_line(&skill, key, key, select, cx)
                 }
@@ -755,7 +758,7 @@ impl ChatView {
         else {
             return div().into_any_element();
         };
-        let state = tool_state(item.status, result.as_ref());
+        let state = self.call_state(item.status, result.as_ref());
         let running = state == ToolState::Running;
         let outcome = match state {
             ToolState::Failed => Some(
@@ -2190,7 +2193,7 @@ impl ChatView {
             return self.agents_line(key, row, cx);
         }
         let dirs = self.dirs();
-        let state = tool_state(item.status, result.as_ref());
+        let state = self.call_state(item.status, result.as_ref());
         let patch = Patch::of(&item.body);
         let summary = patch.as_ref().map(|p| p.summary(state));
         // Its input still streams in, so it hasn't started running.
@@ -2510,7 +2513,7 @@ impl ChatView {
         let open = self.model.is_open(key);
         let dirs = self.dirs();
         // A fold sums up the subagents it holds too.
-        let sentence = run_sentence(members, self.harness());
+        let sentence = run_sentence(members, self.harness(), self.calls_cut());
         // Thoughts in the run show only when it opens.
         let members: Vec<&TimelineRow> = (members.iter().copied())
             .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
@@ -2519,7 +2522,9 @@ impl ChatView {
         let states: Vec<ToolState> = members
             .iter()
             .map(|m| match &m.item.body {
-                ItemBody::ToolCall { result, .. } => tool_state(m.item.status, result.as_ref()),
+                ItemBody::ToolCall { result, .. } => {
+                    self.call_state(m.item.status, result.as_ref())
+                }
                 _ => ToolState::Done,
             })
             .collect();
@@ -2550,7 +2555,7 @@ impl ChatView {
                             .child(format!("Worked for {}", super::dock::duration(ms / 1000))),
                     )
                     .child(dotted(ellipsis(lowercase_first(&sentence)), style::faint()).min_w_0()),
-                (None, [one]) => line.child(what_call_did(one, &dirs)),
+                (None, [one]) => line.child(what_call_did(one, states[0], &dirs)),
                 (None, _) => line.child(ellipsis(sentence)),
             };
             return fold_header(open, cx.listener(toggle(key)))
@@ -2731,28 +2736,22 @@ fn ticking(id: ElementId, since_ms: i64, label: impl Fn(i64) -> String + 'static
 
 /// What a finished call did, as a run of it alone names it: a verb, then
 /// its argument in code.
-fn what_call_did(row: &TimelineRow, dirs: &[String]) -> Div {
+fn what_call_did(row: &TimelineRow, state: ToolState, dirs: &[String]) -> Div {
     let ItemBody::ToolCall {
-        tool,
-        name,
-        input,
-        result,
-        ..
+        tool, name, input, ..
     } = &row.item.body
     else {
         return div();
     };
     let failed = row.item.status == ItemStatus::Interrupted
-        || result
-            .as_ref()
-            .is_some_and(|r| r.outcome != ToolOutcome::Success);
+        || matches!(state, ToolState::Failed | ToolState::Interrupted);
     if *tool == ToolKind::Agents {
         return div()
             .min_w_0()
             .child(ellipsis(agents_call(name, input, false)));
     }
     if let Some(patch) = Patch::of(&row.item.body) {
-        return div().child(patch.summary(tool_state(row.item.status, result.as_ref())));
+        return div().child(patch.summary(state));
     }
     step_line(
         done_verb(*tool, name, failed),
@@ -4086,7 +4085,9 @@ pub(super) enum Well {
 
 /// "Read 2 files, searched once and ran 3 commands", for a session of
 /// `harness`.
-fn run_sentence(members: &[&TimelineRow], harness: chasm_model::Harness) -> String {
+/// `cut` where the calls still open will never finish, their agent
+/// having ended.
+fn run_sentence(members: &[&TimelineRow], harness: chasm_model::Harness, cut: bool) -> String {
     let agents: Vec<&str> = (members.iter())
         .filter_map(|m| match &m.item.body {
             ItemBody::Subagent { description, .. } => Some(description.as_str()),
@@ -4112,7 +4113,7 @@ fn run_sentence(members: &[&TimelineRow], harness: chasm_model::Harness) -> Stri
         let failed = m.item.status == ItemStatus::Interrupted
             || result
                 .as_ref()
-                .is_some_and(|r| r.outcome != ToolOutcome::Success);
+                .map_or(cut, |r| r.outcome != ToolOutcome::Success);
         Some((*tool, name.as_str(), input, failed))
     });
     work_sentence(calls, &agents, started)
@@ -5929,7 +5930,7 @@ mod tests {
         ];
         let refs: Vec<&TimelineRow> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs, chasm_model::Harness::Claude),
+            run_sentence(&refs, chasm_model::Harness::Claude, false),
             "Read 2 files, searched once and ran 2 commands"
         );
     }
@@ -5943,7 +5944,7 @@ mod tests {
         ];
         let refs: Vec<_> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs, chasm_model::Harness::Codex),
+            run_sentence(&refs, chasm_model::Harness::Codex, false),
             "Edited 2 files"
         );
     }
@@ -5972,7 +5973,7 @@ mod tests {
         ];
         let refs: Vec<&TimelineRow> = rows.iter().collect();
         assert_eq!(
-            run_sentence(&refs, chasm_model::Harness::Claude),
+            run_sentence(&refs, chasm_model::Harness::Claude, false),
             "Edited 1 file and tried to edit 2 files"
         );
     }

@@ -1144,6 +1144,10 @@ impl ChatView {
         if let Some(now) = self.find_subagent(&task, cx)
             && let Some(open) = &mut self.agent_open
         {
+            // The pane draws an ended agent's open calls as cut off.
+            if open.last.as_ref().map(crate::subagents::Subagent::is_live) != Some(now.is_live()) {
+                self.agent_pane.invalidate();
+            }
             open.last = Some(now);
         }
     }
