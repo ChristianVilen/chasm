@@ -39,11 +39,13 @@ impl State {
         out: &mut Vec<ItemChange>,
     ) {
         if let Some(item_id) = &task.item
-            && !self.reported_apart(item_id, &task.id)
             && let Some(open) = self.open.iter_mut().find(|o| &o.item.id == item_id)
             && let ItemBody::Subagent {
-                task: slot @ None, ..
+                task: slot @ None,
+                result,
+                ..
             } = &mut open.item.body
+            && !(result.is_some() && self.reports.contains_key(&task.id))
         {
             *slot = Some(task.id.clone());
             out.push(open.upsert());
@@ -53,44 +55,7 @@ impl State {
         // ended as it says.
         let settled = self.reports.contains_key(&id);
         match self.live.tasks.iter_mut().find(|t| t.id == task.id) {
-            Some(slot) => {
-                let status = if settled { slot.status } else { task.status };
-                let description = if task.description.is_empty() {
-                    std::mem::take(&mut slot.description)
-                } else {
-                    task.description.clone()
-                };
-                let item = task.item.clone().or_else(|| slot.item.take());
-                let started_ms = slot.started_ms.or(task.started_ms);
-                let parent = task.parent.clone().or_else(|| slot.parent.take());
-                let model = task.model.clone().or_else(|| slot.model.take());
-                let agent_type = task.agent_type.clone().or_else(|| slot.agent_type.take());
-                let mut progress = std::mem::take(&mut slot.progress);
-                // An ended task's progress is its last.
-                if slot.status == TaskStatus::Running || status == TaskStatus::Running {
-                    progress.merge(task.progress.clone());
-                }
-                let tape = std::mem::take(&mut slot.tape);
-                // What made its report stays what it was.
-                let (kind, backgrounded) = match settled {
-                    true => (slot.kind, slot.backgrounded),
-                    false => (task.kind, task.backgrounded),
-                };
-                *slot = TaskState {
-                    kind,
-                    backgrounded,
-                    description,
-                    status,
-                    item,
-                    started_ms,
-                    parent,
-                    model,
-                    agent_type,
-                    progress,
-                    tape,
-                    ..task
-                };
-            }
+            Some(slot) => slot.merge(task, settled),
             None => {
                 let mut progress = TaskProgress::default();
                 progress.merge(task.progress.clone());
@@ -107,11 +72,7 @@ impl State {
             self.name_task(&launch, out);
             // A launch item its task names only now, its report made.
             if self.end_reported(ix) {
-                if self.open[ix].is_streaming() {
-                    out.push(self.open[ix].upsert());
-                } else {
-                    self.close(ix, out);
-                }
+                self.close_if_complete(ix, out);
             }
         }
         let task = self.live.task(&id).expect("just kept").clone();
@@ -166,12 +127,7 @@ impl State {
             }
             self.keep_stats(ix);
             finish(&mut self.open[ix].item, ev.at_ms);
-            // One still streaming closes on its completion.
-            if self.open[ix].is_streaming() {
-                out.push(self.open[ix].upsert());
-            } else {
-                self.close(ix, out);
-            }
+            self.close_if_complete(ix, out);
             return;
         }
         if task.kind != TaskKind::Subagent {
@@ -213,12 +169,7 @@ impl State {
             }
             launch_id = Some(open.item.id.clone());
             end_as(&mut open.item, outcome, &report, ev.at_ms);
-            // One still streaming closes on its completion.
-            if open.is_streaming() {
-                out.push(open.upsert());
-            } else {
-                self.close(ix, out);
-            }
+            self.close_if_complete(ix, out);
         }
         let mut stats = SubagentStats {
             duration_ms: task.started_ms.map(|start| (ev.at_ms - start).max(0)),
@@ -258,6 +209,16 @@ impl State {
         self.reports.insert(id, open);
     }
 
+    /// Closes open item `ix`, unless it still streams, which closes on
+    /// its completion and is only upserted.
+    fn close_if_complete(&mut self, ix: usize, out: &mut Vec<ItemChange>) {
+        if self.open[ix].is_streaming() {
+            out.push(self.open[ix].upsert());
+        } else {
+            self.close(ix, out);
+        }
+    }
+
     /// Where the open launch item of subagent `task` is.
     fn launch_of(&self, task: &TaskId) -> Option<usize> {
         self.open.iter().position(
@@ -280,11 +241,8 @@ impl State {
         };
         let mut stats = self.reported.remove(task).unwrap_or_default().stats;
         stats.merge((*agent.stats).clone());
-        if let Some(task) = self.live.tasks.iter().find(|t| &t.id == task) {
-            stats.merge(SubagentStats {
-                tape: task.tape.clone(),
-                ..SubagentStats::default()
-            });
+        if let Some(task) = self.live.task(task) {
+            stats.merge_tape(&task.tape);
         }
         let changed = *agent.stats != stats;
         *agent.stats = stats;
@@ -356,9 +314,7 @@ impl State {
             title.clone_from(description);
             changed = true;
         }
-        changed |= name_model(report_model, agent);
-        changed |= fill(agent_type, &agent.agent_type);
-        changed |= fill(output_file, &agent.output_file);
+        changed |= name_report(report_model, agent_type, output_file, agent);
         if changed {
             out.push(report.upsert());
         }
@@ -391,8 +347,7 @@ impl State {
     }
 
     pub(super) fn task_progress(&mut self, task: &TaskId, progress: TaskProgress) {
-        let running =
-            (self.live.tasks.iter_mut()).find(|t| &t.id == task && t.status == TaskStatus::Running);
+        let running = self.live.running_task_mut(task);
         if let Some(slot) = running {
             slot.progress.merge(progress);
         }
@@ -416,8 +371,7 @@ impl State {
             StepState::Running if asked => StepState::Waiting,
             state => state,
         };
-        let running =
-            (self.live.tasks.iter_mut()).find(|t| &t.id == task && t.status == TaskStatus::Running);
+        let running = self.live.running_task_mut(task);
         let Some(slot) = running else {
             return;
         };
@@ -471,8 +425,7 @@ impl State {
         let Some(at) = self.steps.get(task).and_then(|steps| steps.get(item)) else {
             return;
         };
-        let running =
-            (self.live.tasks.iter_mut()).find(|t| &t.id == task && t.status == TaskStatus::Running);
+        let running = self.live.running_task_mut(task);
         if let Some(slot) = running
             && slot.tape.get(at.nth).is_some_and(|s| s.state == from)
         {
@@ -497,10 +450,7 @@ impl State {
                 ..
             } = &mut open.item.body
         {
-            let mut merged = agent.clone();
-            merged.merge(newer);
-            if *agent != merged {
-                *agent = merged;
+            if agent.merge(newer) {
                 out.push(open.upsert());
                 self.name_task(id, out);
             }
@@ -523,10 +473,7 @@ impl State {
         else {
             return;
         };
-        let mut changed = name_model(model, &newer);
-        changed |= fill(agent_type, &newer.agent_type);
-        changed |= fill(output_file, &newer.output_file);
-        if !changed {
+        if !name_report(model, agent_type, output_file, &newer) {
             return;
         }
         if let Some(slot) = self.live.tasks.iter_mut().find(|t| &t.id == task) {
@@ -547,9 +494,7 @@ impl State {
                 return;
             };
             let mut changed = fill(text, &new.text);
-            let before = stats.clone();
-            stats.merge(new.stats);
-            changed |= *stats != before;
+            changed |= stats.merge(new.stats);
             if changed {
                 out.push(report.upsert());
             }
@@ -587,12 +532,9 @@ impl State {
                 ended_ms: None,
                 ..
             } = &mut self.open[ix].item.body
+                && agent.stats.merge(new.stats)
             {
-                let before = agent.stats.clone();
-                agent.stats.merge(new.stats);
-                if agent.stats != before {
-                    out.push(self.open[ix].upsert());
-                }
+                out.push(self.open[ix].upsert());
             }
             return;
         }
@@ -642,10 +584,6 @@ impl State {
     }
 }
 
-/// Whether `item` is a subagent acknowledged as launched into the
-/// background ([`AgentInfo::launch_ack`]).
-/// Makes `slot` what `new` tells, if it tells anything else. Whether it
-/// did.
 /// Names in `slot` the model `agent` tells of: the one it ran, else the
 /// one it was asked to run where none is named, which tells less.
 /// Whether that changed it.
@@ -665,6 +603,8 @@ fn name_model(slot: &mut Option<String>, agent: &AgentInfo) -> bool {
     true
 }
 
+/// Makes `slot` what `new` tells, if it tells anything else. Whether it
+/// did.
 fn fill(slot: &mut Option<String>, new: &Option<String>) -> bool {
     if new.is_none() || slot == new {
         return false;
@@ -673,6 +613,22 @@ fn fill(slot: &mut Option<String>, new: &Option<String>) -> bool {
     true
 }
 
+/// Makes a report's `model`, `agent_type` and `output_file` what `agent`
+/// tells of its subagent. Whether that changed any.
+fn name_report(
+    model: &mut Option<String>,
+    agent_type: &mut Option<String>,
+    output_file: &mut Option<String>,
+    agent: &AgentInfo,
+) -> bool {
+    let mut changed = name_model(model, agent);
+    changed |= fill(agent_type, &agent.agent_type);
+    changed |= fill(output_file, &agent.output_file);
+    changed
+}
+
+/// Whether `item` is a subagent acknowledged as launched into the
+/// background ([`AgentInfo::launch_ack`]).
 pub(super) fn launched_in_background(item: &Item) -> bool {
     matches!(
         &item.body,

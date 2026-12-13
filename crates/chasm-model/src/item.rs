@@ -230,18 +230,34 @@ impl SubagentStats {
 
     /// Takes what `newer` tells; what it leaves out stays. Its files
     /// are told whole, the listed and the left out together, and its
-    /// tape only where it counts more steps than the one kept.
-    pub fn merge(&mut self, newer: Self) {
-        self.duration_ms = newer.duration_ms.or(self.duration_ms);
-        self.steps = newer.steps.or(self.steps);
-        self.tokens = newer.tokens.or(self.tokens);
-        if !newer.files.is_empty() || newer.more_files.is_some() {
+    /// tape only where it counts more steps than the one kept. Whether
+    /// that changed anything.
+    pub fn merge(&mut self, newer: Self) -> bool {
+        let mut changed = take_changed(&mut self.duration_ms, newer.duration_ms);
+        changed |= take_changed(&mut self.steps, newer.steps);
+        changed |= take_changed(&mut self.tokens, newer.tokens);
+        if (!newer.files.is_empty() || newer.more_files.is_some())
+            && (self.files != newer.files || self.more_files != newer.more_files)
+        {
             self.files = newer.files;
             self.more_files = newer.more_files;
+            changed = true;
         }
         if newer.tape.total() > self.tape.total() {
             self.tape = newer.tape;
+            changed = true;
         }
+        changed
+    }
+
+    /// Takes `tape` if it counts more steps than the one kept, cloning it
+    /// only then. Whether it did.
+    pub fn merge_tape(&mut self, tape: &StepTape) -> bool {
+        let newer = tape.total() > self.tape.total();
+        if newer {
+            self.tape = tape.clone();
+        }
+        newer
     }
 
     /// The files it changed, listed or not; `None` when none is known.
@@ -607,25 +623,39 @@ impl AgentInfo {
 
     /// Takes what `newer` tells; what it leaves out stays, and a flag
     /// once set stays set. [`Self::report`] isn't `newer`'s to tell.
-    pub fn merge(&mut self, newer: Self) {
-        fn take<T>(slot: &mut Option<T>, newer: Option<T>) {
-            if newer.is_some() {
-                *slot = newer;
-            }
-        }
-        take(&mut self.model, newer.model);
-        take(&mut self.effort, newer.effort);
-        take(&mut self.requested_model, newer.requested_model);
-        take(&mut self.agent_type, newer.agent_type);
-        self.background |= newer.background;
-        take(&mut self.agent_id, newer.agent_id);
-        take(&mut self.output_file, newer.output_file);
-        take(&mut self.launch_ack, newer.launch_ack);
-        self.stats.merge(*newer.stats);
-        self.closed |= newer.closed;
-        take(&mut self.call, newer.call);
-        self.detached |= newer.detached;
+    /// Whether that changed anything.
+    pub fn merge(&mut self, newer: Self) -> bool {
+        let mut changed = take_changed(&mut self.model, newer.model);
+        changed |= take_changed(&mut self.effort, newer.effort);
+        changed |= take_changed(&mut self.requested_model, newer.requested_model);
+        changed |= take_changed(&mut self.agent_type, newer.agent_type);
+        changed |= set_flag(&mut self.background, newer.background);
+        changed |= take_changed(&mut self.agent_id, newer.agent_id);
+        changed |= take_changed(&mut self.output_file, newer.output_file);
+        changed |= take_changed(&mut self.launch_ack, newer.launch_ack);
+        changed |= self.stats.merge(*newer.stats);
+        changed |= set_flag(&mut self.closed, newer.closed);
+        changed |= take_changed(&mut self.call, newer.call);
+        changed |= set_flag(&mut self.detached, newer.detached);
+        changed
     }
+}
+
+/// Makes `slot` what `newer` tells, if it tells anything else. Whether it
+/// did.
+fn take_changed<T: PartialEq>(slot: &mut Option<T>, newer: Option<T>) -> bool {
+    if newer.is_none() || *slot == newer {
+        return false;
+    }
+    *slot = newer;
+    true
+}
+
+/// Sets `slot` if `set` is. Whether that changed it.
+fn set_flag(slot: &mut bool, set: bool) -> bool {
+    let changed = set && !*slot;
+    *slot |= set;
+    changed
 }
 
 /// Tool families the UI renders differently. Anything else is `Other`; the
@@ -1049,10 +1079,10 @@ mod subagent_tests {
             ..AgentInfo::default()
         };
         let before = info.clone();
-        info.merge(AgentInfo::default());
+        assert!(!info.merge(AgentInfo::default()));
         assert_eq!(info, before);
 
-        info.merge(AgentInfo {
+        assert!(info.merge(AgentInfo {
             agent_type: Some("Explore".into()),
             launch_ack: Some("launched".into()),
             stats: Box::new(SubagentStats {
@@ -1063,7 +1093,7 @@ mod subagent_tests {
             // Not the newer's to tell.
             report: Some(ItemId::tool(RunSeq(1), "forged")),
             ..AgentInfo::default()
-        });
+        }));
         assert_eq!(
             info,
             AgentInfo {

@@ -129,9 +129,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::{CanonicalEvent, Delta, Resolution, RunOutcome, TurnOutcome};
 use crate::id::TaskId;
 use crate::id::{AtKind, ItemId, RunSeq, ScopeId, TurnId};
-use crate::item::{
-    Item, ItemBody, ItemKind, ItemStatus, Notice, SubagentStats, ToolOutcome, ToolResult,
-};
+use crate::item::{Item, ItemBody, ItemKind, ItemStatus, Notice, ToolOutcome, ToolResult};
 use crate::live::{
     LiveState, OpenRequest, PlanUsage, RateLimitEpisode, RateLimitInfo, RunState,
     STEP_TAPE_ENDED_MAX, StepState, TaskStatus, TurnEnd, TurnState, WorkClock,
@@ -1128,17 +1126,13 @@ impl State {
                         ) => {
                             // What the completion leaves out of the agent
                             // stays as it was told before.
-                            let mut merged = agent.clone();
-                            merged.merge(new_agent);
-                            if *description == new_description
-                                && *prompt == new_prompt
-                                && *agent == merged
+                            let changed = agent.merge(new_agent);
+                            if !changed && *description == new_description && *prompt == new_prompt
                             {
                                 return;
                             }
                             *description = new_description;
                             *prompt = new_prompt;
-                            *agent = merged;
                         }
                         _ => return,
                     }
@@ -1289,10 +1283,7 @@ impl State {
                 && agent.report.is_none()
                 && let Some(task) = self.live.tasks.iter().find(|t| &t.id == task)
             {
-                agent.stats.merge(SubagentStats {
-                    tape: task.tape.clone(),
-                    ..SubagentStats::default()
-                });
+                agent.stats.merge_tape(&task.tape);
             }
             if open.is_streaming() {
                 open.item.status = ItemStatus::Interrupted;

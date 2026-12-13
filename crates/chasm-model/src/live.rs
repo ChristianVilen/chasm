@@ -917,6 +917,31 @@ impl TaskState {
         }
     }
 
+    /// Takes what `newer`, an update of the same task, tells; what it
+    /// leaves out stays, and its tape is the reducer's alone. Of a
+    /// `settled` task, one whose report told how it ended, the status
+    /// and what made the report stay what they were.
+    pub fn merge(&mut self, newer: Self, settled: bool) {
+        let status = if settled { self.status } else { newer.status };
+        // An ended task's progress is its last.
+        if self.status == TaskStatus::Running || status == TaskStatus::Running {
+            self.progress.merge(newer.progress);
+        }
+        if !newer.description.is_empty() {
+            self.description = newer.description;
+        }
+        self.item = newer.item.or(self.item.take());
+        self.started_ms = self.started_ms.or(newer.started_ms);
+        self.parent = newer.parent.or(self.parent.take());
+        self.model = newer.model.or(self.model.take());
+        self.agent_type = newer.agent_type.or(self.agent_type.take());
+        if !settled {
+            self.kind = newer.kind;
+            self.backgrounded = newer.backgrounded;
+        }
+        self.status = status;
+    }
+
     /// The steps it has taken as its tape is to be shown
     /// ([`StepTape::marks`]): of one at work in `live`, the current
     /// step, waiting where an approval of its own is open.
@@ -952,6 +977,11 @@ impl LiveState {
     /// reported one.
     pub fn task(&self, id: &TaskId) -> Option<&TaskState> {
         self.tasks.iter().find(|t| &t.id == id)
+    }
+
+    /// The task with this ID if it still runs.
+    pub(crate) fn running_task_mut(&mut self, id: &TaskId) -> Option<&mut TaskState> {
+        (self.tasks.iter_mut()).find(|t| &t.id == id && t.status == TaskStatus::Running)
     }
 
     /// The agent's own subagents at work ([`TaskState::is_own_subagent`]),

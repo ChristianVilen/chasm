@@ -5,7 +5,7 @@ use serde_json::json;
 use super::*;
 use crate::event::{PermissionRule, Request, RunOutcome, TurnCause};
 use crate::id::{RequestId, TaskId};
-use crate::item::{AgentInfo, ToolKind};
+use crate::item::{AgentInfo, SubagentStats, ToolKind};
 use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskProgress, TaskState};
 use crate::spool::SpoolFile;
 
