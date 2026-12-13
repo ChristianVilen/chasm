@@ -281,6 +281,16 @@ impl SessionFacts {
             self.causes
                 .retain(|c| c.attention.reason != (AttentionReason::TurnCompleted {}));
         }
+        let open = open_questions(live, control);
+        if open.len() < live.pending_questions.len() {
+            let inline = format!("inline:{session}:");
+            self.causes.retain(|c| {
+                c.attention
+                    .cause_id
+                    .strip_prefix(&inline)
+                    .is_none_or(|id| open.iter().any(|q| q.id == id))
+            });
+        }
         // A draft of attachments alone shows its first.
         self.draft_preview = control.draft.as_ref().and_then(|d| {
             let line = d.text.lines().find(|l| !l.trim().is_empty());
@@ -401,6 +411,23 @@ fn background(live: &LiveState) -> Option<String> {
 fn booted_ms() -> Option<i64> {
     static BOOTED: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
     *BOOTED.get_or_init(|| chasm_run::procs::boot_time_us().map(|us| (us / 1000) as i64))
+}
+
+/// The inline questions of `live` still open once the prompts on their way
+/// that the transcript doesn't show yet, queued or in the outbox, reach it.
+/// They follow everything in it, so the chat's question cards read them
+/// the same way. A context command never becomes a user message.
+fn open_questions(live: &LiveState, control: &Control) -> Vec<chasm_model::PendingQuestion> {
+    let mut open = live.pending_questions.clone();
+    let queued = control.queued.iter().map(|p| p.text.as_str());
+    let unwritten = control.unwritten.iter().map(String::as_str);
+    // Only Codex asks inline questions.
+    for text in unwritten.chain(queued) {
+        if chasm_model::Harness::Codex.context_command(text).is_none() {
+            chasm_model::async_questions::settle(&mut open, text);
+        }
+    }
+    open
 }
 
 /// What in `live` could draw attention, most pressing first: open
@@ -1579,6 +1606,49 @@ mod tests {
         assert_eq!(question.reason, AttentionReason::Question {});
         assert_eq!(question.rank, AttentionRank::NeedsYou);
         assert_eq!(question.cause_ms, 42);
+    }
+
+    #[test]
+    fn prompts_on_their_way_settle_inline_questions_as_the_transcript_will() {
+        let mut live = LiveState::default();
+        let asked = |id: &str| chasm_model::PendingQuestion {
+            id: id.into(),
+            asked_ms: 42,
+        };
+        live.pending_questions = vec![asked("a"), asked("b")];
+        let question = |id: &str| chasm_model::AsyncQuestion {
+            id: id.into(),
+            title: "Which?".into(),
+            options: Vec::new(),
+        };
+        let open = |queued: &[&str], unwritten: &[&str]| {
+            let control = Control {
+                queued: (queued.iter())
+                    .map(|text| chasm_protocol::QueuedPrompt {
+                        action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
+                        text: (*text).into(),
+                        attachments: Vec::new(),
+                        mode: chasm_protocol::SendMode::Queue,
+                        queued_ms: 400,
+                    })
+                    .collect(),
+                unwritten: unwritten.iter().map(|t| (*t).into()).collect(),
+                ..Control::default()
+            };
+            SessionFacts::from_live(&session(), &live, 0)
+                .with_control(&session(), &live, &control)
+                .in_force_at(0)
+                .map(|a| a.cause_id.rsplit(':').next().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let reply = |id: &str| chasm_model::async_questions::reply(&question(id), "yes");
+        assert_eq!(open(&[], &[]), ["a", "b"]);
+        assert_eq!(open(&[&reply("a")], &[]), ["b"]);
+        assert_eq!(open(&[], &[&reply("b")]), ["a"]);
+        assert_eq!(open(&[&reply("a")], &[&reply("b")]), Vec::<String>::new());
+        assert_eq!(open(&["never mind"], &[]), Vec::<String>::new());
+        assert_eq!(open(&[], &["never mind"]), Vec::<String>::new());
+        assert_eq!(open(&["/compact"], &[]), ["a", "b"]);
     }
 
     #[test]

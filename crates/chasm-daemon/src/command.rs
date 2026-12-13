@@ -99,6 +99,9 @@ pub struct Control {
     pub draft: Option<Draft>,
     /// Prompts not yet written, in the order they go out.
     pub queued: Vec<QueuedPrompt>,
+    /// The texts of prompts in the outbox not written, oldest first: on
+    /// their way, or needing the user to send them again.
+    pub unwritten: Vec<String>,
     /// Drafts set aside, newest first.
     pub stash: Vec<StashedDraft>,
     /// The latest turn the user has seen.
@@ -238,10 +241,16 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         .query_map([session], |r| queued_at(r, 0))?
         .filter_map(Result::transpose)
         .collect::<rusqlite::Result<_>>()?;
+    let mut stmt =
+        db.prepare_cached(&format!("{UNWRITTEN} AND o.session_id = ?1 ORDER BY o.seq"))?;
+    let unwritten = stmt
+        .query_map([session], |r| r.get(1))?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(Control {
         speed: speed_selection(db, session)?,
         draft,
         queued,
+        unwritten,
         stash: stash(db, session)?,
         seen: seen(db, session)?,
         stopped: crate::stop::stopped_runs(db, session)?,
@@ -251,6 +260,11 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         titles: titles(db, session)?,
     })
 }
+
+/// The session and text of each prompt in the outbox not written.
+const UNWRITTEN: &str = "SELECT o.session_id, p.text FROM outbox o \
+     JOIN prompts p ON p.intent_id = o.intent_id \
+     WHERE o.retired_by IS NULL AND o.status <> 'written'";
 
 /// A queued prompt from `action_id`, `text`, `mode`, `queued_at` and
 /// `attachments` of `row`, from column `at` on; none if its action ID
@@ -322,6 +336,10 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
             Ok(())
         },
     )?;
+    each(&format!("{UNWRITTEN} ORDER BY o.seq"), &mut |c, r| {
+        c.unwritten.push(r.get(1)?);
+        Ok(())
+    })?;
     each(
         "SELECT session_id, run, turn FROM seen_marks",
         &mut |c, r| {
@@ -2593,6 +2611,23 @@ mod tests {
             )
             .unwrap();
         }
+        // Prompts in the outbox, one of them written.
+        for (n, status) in [(1, "written"), (2, "pending"), (3, "uncertain")] {
+            let action = ActionId(ulid::Ulid::generate()).to_string();
+            let intent = format!("dispatch:{busy}:1:{action}");
+            crate::outbox::enqueue(&db, &intent, busy, "1", "user", b"x", 0).unwrap();
+            db.execute(
+                "INSERT INTO prompts (action_id, session_id, text, mode, status, queued_at, \
+                 run, intent_id) VALUES (?1, ?2, ?3, 'queue', 'dispatched', 0, '1', ?4)",
+                params![action, busy, format!("sent {n}"), intent],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE outbox SET status = ?1 WHERE intent_id = ?2",
+                params![status, intent],
+            )
+            .unwrap();
+        }
         let controls = index_controls(&db).unwrap();
         assert_eq!(controls.len(), ids.len());
         for id in &ids {
@@ -2610,6 +2645,7 @@ mod tests {
         assert!(controls[&ids[2]].draft.is_some() && controls[&ids[2]].seen.is_some());
         let busy = &controls[busy];
         assert_eq!(busy.queued.len(), 3);
+        assert_eq!(busy.unwritten, ["sent 2", "sent 3"]);
         assert_eq!(busy.resuming, [chasm_model::RunSeq(1)]);
         assert_eq!(busy.resume_blocked.as_deref(), Some("blocked"));
     }

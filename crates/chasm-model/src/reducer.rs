@@ -308,12 +308,7 @@ impl State {
                     asked_ms: item.at_ms,
                 }));
             }
-            ItemBody::UserMessage { text, .. } if !pending.is_empty() => {
-                match crate::async_questions::replies(text) {
-                    Some(batch) => pending.retain(|q| !batch.iter().any(|r| r.id == q.id)),
-                    None => pending.clear(),
-                }
-            }
+            ItemBody::UserMessage { text, .. } => crate::async_questions::settle(pending, text),
             _ => {}
         }
     }

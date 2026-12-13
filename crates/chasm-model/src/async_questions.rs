@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::AsyncQuestion;
+use crate::{AsyncQuestion, PendingQuestion};
 
 const START: &str = "<send_user_message_question_reply>";
 const END: &str = "</send_user_message_question_reply>";
@@ -44,6 +44,19 @@ pub fn replies(text: &str) -> Option<Vec<Reply>> {
             })
         })
         .collect()
+}
+
+/// Leaves the questions in `open` that a user message `text` doesn't
+/// settle: a structured reply settles only its own questions, and any
+/// other message moves past them all.
+pub fn settle(open: &mut Vec<PendingQuestion>, text: &str) {
+    if open.is_empty() {
+        return;
+    }
+    match replies(text) {
+        Some(batch) => open.retain(|q| !batch.iter().any(|r| r.id == q.id)),
+        None => open.clear(),
+    }
 }
 
 pub fn display(text: &str) -> Option<String> {

@@ -1702,6 +1702,73 @@ fn async_questions_take_prompts_after_completion_and_during_work() {
     );
 }
 
+/// A reply chasmd still holds answers the question for the index as soon as
+/// it is sent: queued behind a running turn, it may reach the transcript
+/// only much later.
+#[test]
+fn a_held_reply_answers_an_inline_question_at_once() {
+    use chasm_protocol::{AttentionReason, SessionStatus, Topic};
+
+    let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let attention = |app: &App| {
+        let row = app.summary(index, session)?;
+        Some((row.status, row.effective_attention?.reason))
+    };
+    let questions = || {
+        live.timeline(&id)
+            .into_iter()
+            .filter_map(|(_, item)| match item.body {
+                ItemBody::AsyncQuestions { questions, .. } => Some(questions),
+                _ => None,
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    send(&mut app, session, "Choose an accent colour");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    let first = questions().pop().unwrap();
+    send(
+        &mut app,
+        session,
+        &chasm_model::async_questions::reply(&first, &first.options[1]),
+    );
+    wait_until("a second question while Codex runs", || {
+        questions().len() == 2
+    });
+    app.wait("the question while working", |app| {
+        attention(app) == Some((SessionStatus::Working {}, AttentionReason::Question {}))
+    });
+    // Codex's scripted turn waits for a steer, so a queued reply stays held.
+    let second = questions().pop().unwrap();
+    let held = send_as(
+        &mut app,
+        session,
+        &chasm_model::async_questions::reply(&second, "Keep it light."),
+        SendMode::Queue,
+    );
+    app.wait("the question answered by the held reply", |app| {
+        app.summary(index, session).is_some_and(|s| s.queued == 1) && attention(app).is_none()
+    });
+    assert_eq!(live.live_state(&id).pending_questions.len(), 1);
+    assert!(matches!(
+        app.summary(index, session).unwrap().status,
+        SessionStatus::Working {}
+    ));
+    done(app.act(Action::SendQueuedNow {
+        session,
+        prompt: held,
+    }));
+    wait_turn(&live, &id, RunSeq(1), 3);
+    assert!(live.live_state(&id).pending_questions.is_empty());
+    app.wait("only the unread completion", |app| {
+        attention(app).is_some_and(|(_, reason)| reason == AttentionReason::TurnCompleted {})
+    });
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .current_dir(dir)
@@ -1851,6 +1918,48 @@ fn a_question_codex_asks_is_answered() {
         texts(&live.timeline(&session_id)).last().unwrap().1,
         "Teal."
     );
+}
+
+/// Answering Codex's question takes it off the index at once, while the
+/// turn it paused goes on.
+#[test]
+fn an_answered_codex_question_leaves_the_index_at_once() {
+    use chasm_protocol::{AttentionReason, SessionStatus, Topic};
+
+    let mut script = scripts("question").remove(0);
+    let end = script.find("serverRequest/resolved").unwrap();
+    script.truncate(script[..end].rfind('\n').unwrap() + 1);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app, false);
+    let session_id = session.to_string();
+    send(&mut app, session, "Ask me which colour.");
+    let open = wait_request(&live, &session_id);
+    let Request::Question { questions } = &open.req else {
+        panic!("{open:?}");
+    };
+    app.wait("the question in the index", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == (SessionStatus::Blocked {})
+                && s.effective_attention
+                    .is_some_and(|a| a.reason == AttentionReason::Question {})
+        })
+    });
+    done(app.act(Action::Answer {
+        session,
+        request: open.id.clone(),
+        answers: vec![chasm_protocol::QuestionAnswer {
+            question: questions[0].question.clone(),
+            labels: vec!["Teal".into()],
+            text: None,
+        }],
+    }));
+    app.wait("the turn working on", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            s.status == (SessionStatus::Working {}) && s.effective_attention.is_none()
+        })
+    });
 }
 
 /// Denying Codex's question answers none of its questions.
