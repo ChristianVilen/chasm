@@ -1,0 +1,17 @@
+{
+  "Fetch": {
+    "req": 15,
+    "what": {
+      "Interaction": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "request": {
+          "run": 1,
+          "provider": "interaction-example"
+        },
+        "decision": {
+          "Choose": "continue"
+        }
+      }
+    }
+  }
+}

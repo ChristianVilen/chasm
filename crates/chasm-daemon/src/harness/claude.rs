@@ -84,6 +84,34 @@ impl HarnessDriver for Claude {
         vec![RESULT_KEY.to_owned()]
     }
 
+    fn redactions(&self) -> Vec<chasm_run::session_dir::Redaction> {
+        // An initialize response can repeat outstanding requests, including
+        // their OAuth URLs. Keep only the initialization data chasm consumes.
+        [
+            "/response/pending_user_dialog_requests",
+            "/response/pending_elicitation_requests",
+            "/response/response/pending_user_dialog_requests",
+            "/response/response/pending_elicitation_requests",
+        ]
+        .map(|field| chasm_run::session_dir::Redaction {
+            when: field.into(),
+            keep: vec![
+                "/type".into(),
+                "/response/request_id".into(),
+                "/response/subtype".into(),
+                "/response/response/commands".into(),
+                "/response/response/user_output_styles_dir".into(),
+                "/response/response/agents".into(),
+                "/response/response/models".into(),
+                "/response/response/fast_mode_state".into(),
+                "/response/response/fast_mode_disabled_reason".into(),
+                "/response/response/current_permission_mode".into(),
+                "/response/response/model".into(),
+            ],
+        })
+        .into()
+    }
+
     fn mapper(&self, run: RunSeq) -> Box<dyn RunMapper> {
         Box::new(chasm_claude::Mapper::new(run))
     }
@@ -136,8 +164,12 @@ impl HarnessDriver for Claude {
     /// takes one at any point of a run. Its `get_settings` after it
     /// answers with the effort the run starts on, which Claude reports
     /// nowhere else.
-    fn list_commands(&self, intent: &str) -> Option<Vec<u8>> {
-        let mut payload = control_request(intent, json!({"subtype": "initialize"}));
+    fn list_commands(&self, intent: &str, interactions: bool) -> Option<Vec<u8>> {
+        let mut init = json!({"subtype":"initialize"});
+        if interactions {
+            init["supportedDialogKinds"] = json!(chasm_shim_protocol::CLAUDE_DIALOGS);
+        }
+        let mut payload = control_request(intent, init);
         payload.extend(get_settings(intent));
         Some(payload)
     }
@@ -877,6 +909,15 @@ mod tests {
             assert_eq!(requests[1]["request"]["subtype"], "initialize");
             assert_ne!(requests[0]["request_id"], requests[1]["request_id"]);
         }
+    }
+
+    #[test]
+    fn interaction_speed_probes_do_not_declare_new_dialogs() {
+        assert!(
+            !String::from_utf8(read_speed("i"))
+                .unwrap()
+                .contains("supportedDialogKinds")
+        );
     }
 
     #[test]

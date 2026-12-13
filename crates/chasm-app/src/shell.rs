@@ -2865,10 +2865,11 @@ impl Shell {
                     .map_or_else(|| self.focus.clone(), |s| s.focus.clone()),
             },
             Some(Selection::Agent(_)) => match self.selected_chat() {
-                // A press in the transcript keeps focus there, for copying.
+                // Leave focus where the user clicked to select or edit text.
                 Some(chat)
                     if chat.read(cx).transcript_focused(window, cx)
-                        || chat.read(cx).launch_field_focused(window, cx) =>
+                        || chat.read(cx).launch_field_focused(window, cx)
+                        || chat.read(cx).interaction_field_focused(window, cx) =>
                 {
                     self.focus_selected = false;
                     return;

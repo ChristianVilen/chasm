@@ -48,6 +48,15 @@ pub struct McpServer {
 #[serde(try_from = "String")]
 pub struct BrowserAuth(String);
 
+fn loopback(url: &url::Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain("localhost")) => true,
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
 impl TryFrom<String> for BrowserAuth {
     type Error = &'static str;
 
@@ -57,12 +66,7 @@ impl TryFrom<String> for BrowserAuth {
             return Err(INVALID);
         }
         let url = url::Url::parse(&raw).map_err(|_| INVALID)?;
-        let local = match url.host() {
-            Some(url::Host::Domain("localhost")) => true,
-            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-            _ => false,
-        };
+        let local = loopback(&url);
         if !url.username().is_empty()
             || url.password().is_some()
             || !(url.scheme() == "https" || (url.scheme() == "http" && local))
@@ -74,9 +78,16 @@ impl TryFrom<String> for BrowserAuth {
 }
 
 impl BrowserAuth {
+    pub fn origin(&self) -> String {
+        url::Url::parse(&self.0)
+            .expect("validated browser destination")
+            .origin()
+            .ascii_serialization()
+    }
+
     pub fn is_callback(&self) -> bool {
         url::Url::parse(&self.0).is_ok_and(|url| {
-            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            loopback(&url)
                 && url.query_pairs().any(|(key, value)| {
                     matches!(key.as_ref(), "code" | "error") && !value.is_empty()
                 })

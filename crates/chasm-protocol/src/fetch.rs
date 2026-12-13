@@ -9,6 +9,12 @@ use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchReq {
+    /// Never replayed or stored in action history.
+    Interaction {
+        session: SessionId,
+        request: chasm_model::RequestId,
+        decision: crate::interaction::Decision,
+    },
     /// Refresh the run's MCP servers, or begin a sign-in for one of them.
     /// Unlike actions, a fetch is never replayed on reconnect.
     Mcp {
@@ -178,6 +184,10 @@ pub enum FetchReq {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchBody {
+    Interaction {
+        prompt: Option<Box<crate::interaction::Prompt>>,
+        browser: Option<crate::BrowserAuth>,
+    },
     /// Status is published on Live. Only the requester gets a browser URL.
     Mcp {
         browser: Option<crate::BrowserAuth>,

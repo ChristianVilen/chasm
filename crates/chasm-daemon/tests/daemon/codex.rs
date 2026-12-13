@@ -1621,6 +1621,197 @@ fn a_question_codex_asks_can_be_denied() {
 }
 
 #[test]
+fn codex_interaction_permissions_are_retired_on_disconnect_or_withdrawal() {
+    use chasm_protocol::{
+        FetchBody, FetchReq,
+        interaction::{Decision, Kind},
+    };
+    for disconnect in [true, false] {
+        let mut script = scripts("unsupported")
+            .remove(0)
+            .lines()
+            .take_while(|line| !line.contains("mcpServer/futureThing/request"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        script.push_str(r#"
+{"dir":"out","msg":{"id":"grant","method":"item/permissions/requestApproval","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","turnId":"01a24e00-0000-7000-8000-000000000001","reason":"Read the fixture","permissions":{"fileSystem":{"read":["/fixture"]}}}}}
+{"do":"wait","file":"proceed"}
+"#);
+        if disconnect {
+            script.push_str("{\"do\":\"exit\",\"code\":1}\n");
+        } else {
+            script.push_str(r#"{"dir":"out","msg":{"method":"serverRequest/resolved","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","requestId":"grant"}}}
+"#);
+        }
+        let live = Live::codex(&[script]);
+        let mut app = App::new(&live);
+        let session = new_session(&live, &mut app, false);
+        let id = session.to_string();
+        send(&mut app, session, "Read it.");
+        let open = wait_request(&live, &id);
+        let fetch = |decision| FetchReq::Interaction {
+            session,
+            request: open.id.clone(),
+            decision,
+        };
+        let Ok(FetchBody::Interaction {
+            prompt: Some(prompt),
+            ..
+        }) = app.fetch(fetch(Decision::Inspect))
+        else {
+            panic!("missing permission prompt")
+        };
+        assert!(matches!(prompt.kind, Kind::Permissions));
+        assert!(matches!(
+            app.act(Action::Approve {
+                session,
+                request: open.id.clone()
+            }),
+            ActResult::Rejected { .. }
+        ));
+        fs::write(live.codex_dir().join("proceed"), "").unwrap();
+        wait_until("permission request to expire", || {
+            live.live_state(&id).open_requests.is_empty()
+        });
+        assert!(app.fetch(fetch(Decision::Allow)).is_err());
+    }
+}
+
+#[test]
+fn codex_interaction_interrupt_refuses_pending_permissions_first() {
+    let mut script = scripts("unsupported")
+        .remove(0)
+        .lines()
+        .take_while(|line| !line.contains("mcpServer/futureThing/request"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    script.push_str(r#"
+{"dir":"out","msg":{"id":"grant","method":"item/permissions/requestApproval","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","turnId":"01a24e00-0000-7000-8000-000000000001","permissions":{"network":{"enabled":true}}}}}
+{"dir":"in","msg":{"id":"grant"},"match":{"result":{"permissions":{},"scope":"turn"}}}
+{"dir":"in","msg":{"id":"chasm-int","method":"turn/interrupt"}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","turn":{"id":"01a24e00-0000-7000-8000-000000000001","status":"interrupted","items":[],"error":null}}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Read it.");
+    let _ = wait_request(&live, &id);
+    let TurnState::Running { turn, .. } = live.live_state(&id).turn else {
+        panic!()
+    };
+    done(app.act(Action::Interrupt { session, turn }));
+    wait_turn(&live, &id, RunSeq(1), 1);
+    assert!(live.live_state(&id).open_requests.is_empty());
+    assert!(
+        fs::read_to_string(live.dir(&id, "1").join(session_dir::OUT))
+            .unwrap()
+            .contains("turn/completed")
+    );
+}
+
+#[test]
+fn codex_interaction_sends_only_explicit_permission_grants() {
+    use chasm_protocol::{FetchReq, interaction::Decision};
+    use serde_json::json;
+    let profile = json!({"network":{"enabled":true},"fileSystem":{
+        "read":["/fixture"],"write":null,
+        "entries":[{"path":{"type":"path","path":"/fixture"},"access":"read"}]
+    }});
+    for (decision, scope, granted) in [
+        (Decision::Allow, "turn", profile.clone()),
+        (Decision::AllowSession, "session", profile.clone()),
+        (Decision::Decline, "turn", json!({})),
+        (Decision::Cancel, "turn", json!({})),
+    ] {
+        let script = scripts("unsupported").remove(0).lines().map(|line| {
+            if line.contains("doesn't serve") {
+                return json!({"dir":"in","msg":{"id":7},"match":{"result":{"permissions":granted,"scope":scope}}}).to_string();
+            }
+            if line.contains("mcpServer/futureThing/request") {
+                let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+                row["msg"]["method"] = json!("item/permissions/requestApproval");
+                row["msg"]["params"]["permissions"] = profile.clone();
+                return row.to_string();
+            }
+            line.to_owned()
+        }).collect::<Vec<_>>().join("\n");
+        let live = Live::codex(&[script]);
+        let mut app = App::new(&live);
+        let session = new_session(&live, &mut app, false);
+        let id = session.to_string();
+        send(&mut app, session, "Read it.");
+        let request = wait_request(&live, &id).id;
+        app.fetch(FetchReq::Interaction {
+            session,
+            request,
+            decision,
+        })
+        .unwrap();
+        wait_turn(&live, &id, RunSeq(1), 1);
+        assert!(live.live_state(&id).open_requests.is_empty());
+        assert_eq!(texts(&live.timeline(&id)).last().unwrap().1, "Teal.");
+    }
+}
+
+#[test]
+fn codex_interaction_survives_daemon_restart_and_never_replays_a_form_answer() {
+    use chasm_protocol::{
+        FetchBody, FetchReq,
+        interaction::{Decision, Kind},
+    };
+    use serde_json::json;
+    let script=scripts("unsupported").remove(0).lines().map(|line|{
+        if line.contains("doesn't serve"){
+            return json!({"dir":"in","msg":{"id":7},"match":{"result":{"action":"accept","content":{"colour":"private-response"}}}}).to_string();
+        }
+        line.replace("mcpServer/futureThing/request","mcpServer/elicitation/request").replace("Which colour?","private-question")
+    }).collect::<Vec<_>>().join("\n");
+    let mut live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Ask me which colour.");
+    let open = wait_request(&live, &id);
+    assert!(matches!(open.req, Request::Interactive {}));
+    let fetch = |decision| FetchReq::Interaction {
+        session,
+        request: open.id.clone(),
+        decision,
+    };
+    let Ok(FetchBody::Interaction {
+        prompt: Some(prompt),
+        ..
+    }) = app.fetch(fetch(Decision::Inspect))
+    else {
+        panic!("missing form")
+    };
+    assert!(matches!(prompt.kind, Kind::Form(_)));
+    assert!(app.fetch(fetch(Decision::Allow)).is_err());
+    assert!(
+        app.fetch(fetch(Decision::Submit(json!({"colour":true}))))
+            .is_err()
+    );
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    assert_eq!(wait_request(&live, &id).id, open.id);
+    let submit = fetch(Decision::Submit(json!({"colour":"private-response"})));
+    assert!(!format!("{submit:?}").contains("private-response"));
+    app.fetch(submit.clone()).unwrap();
+    wait_turn(&live, &id, RunSeq(1), 1);
+    assert!(app.fetch(submit).is_err());
+    assert!(live.live_state(&id).open_requests.is_empty());
+    assert_eq!(texts(&live.timeline(&id)).last().unwrap().1, "Teal.");
+    for file in [IN_LOG, session_dir::OUT, "err.bin"] {
+        let bytes = fs::read(live.dir(&id, "1").join(file)).unwrap();
+        let data = String::from_utf8_lossy(&bytes);
+        assert!(!data.contains("private-question") && !data.contains("private-response"));
+    }
+}
+
+#[test]
 fn a_request_chasm_does_not_serve_is_refused() {
     let live = Live::codex(&scripts("unsupported"));
     let mut app = App::new(&live);

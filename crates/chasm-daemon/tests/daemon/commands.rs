@@ -4974,6 +4974,204 @@ fn a_run_is_asked_once_for_the_commands_live_lists() {
 }
 
 #[test]
+fn claude_interaction_dialog_and_form_are_typed_and_private() {
+    use chasm_protocol::interaction::{Decision, Kind};
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script=[
+        format!(">>> {}",user_line(u,"test it")),system_init(),replay(u,"test it"),
+        r#"{"type":"control_response","response":{"request_id":"chasm-example","subtype":"success","pending_elicitation_requests":[{"url":"private-form"}],"response":{"user_output_styles_dir":"/fixture/output-styles"}}}"#.into(),
+        r#"{"type":"control_response","response":{"request_id":"chasm-test","subtype":"error","error":"unavailable","pending_user_dialog_requests":[{"payload":"private-form"}]}}"#.into(),
+        r#"{"type":"control_request","request_id":"other","request":{"subtype":"request_user_dialog","dialog_kind":"unknown","payload":{}}}"#.into(),
+        r#"{"type":"control_request","request_id":"resume","request":{"subtype":"request_user_dialog","dialog_kind":"resume_return","payload":{"sessionAgeMinutes":30,"estimatedTokens":200000,"hasPrecomputedSummary":true}}}"#.into(),
+        r#">>> {"type":"control_response","response":{"request_id":"resume","subtype":"success","response":{"behavior":"completed","result":"continue"}}}"#.into(),
+        r#"{"type":"control_request","request_id":"fallback","request":{"subtype":"request_user_dialog","dialog_kind":"refusal_fallback_prompt","payload":{"originalModel":"model-a","fallbackModel":"model-b","guidanceText":"private-guidance"}}}"#.into(),
+        r#">>> {"type":"control_response","response":{"request_id":"fallback","subtype":"success","response":{"behavior":"completed","result":"retry_fallback"}}}"#.into(),
+        r#"{"type":"control_request","request_id":"form","request":{"subtype":"elicitation","mcp_server_name":"docs","message":"private-form","requested_schema":{"type":"object","properties":{"pick":{"type":"boolean"}},"required":["pick"]}}}"#.into(),
+        r#">>> {"type":"control_response","response":{"request_id":"form","subtype":"success","response":{"action":"accept","content":{"pick":false}}}}"#.into(),
+        r#"{"type":"control_response","response":{"request_id":"form","subtype":"success","response":{"action":"accept","content":{"pick":false}}}}"#.into(),
+        result(),"### eof".into()
+    ].join("\n");
+    let live = Live::new(&[&script]);
+    let (id, run) = live.new_session();
+    let session = id.parse().unwrap();
+    let mut app = App::new(&live);
+    assert_eq!(
+        app.act(send(session, "test it", SendMode::Queue)),
+        done(None)
+    );
+    let current = || {
+        live.live_state(&id)
+            .open_requests
+            .first()
+            .map(|r| r.id.clone())
+    };
+    wait_until("resume prompt", || current().is_some());
+    let first = current().unwrap();
+    let fetch = |decision| FetchReq::Interaction {
+        session,
+        request: first.clone(),
+        decision,
+    };
+    let Ok(FetchBody::Interaction {
+        prompt: Some(prompt),
+        ..
+    }) = app.fetch(fetch(Decision::Inspect))
+    else {
+        panic!("missing resume prompt")
+    };
+    assert!(matches!(prompt.kind, Kind::Dialog(_)));
+    assert!(
+        app.fetch(fetch(Decision::Choose("unexpected".into())))
+            .is_err()
+    );
+    app.fetch(fetch(Decision::Choose("continue".into())))
+        .unwrap();
+    wait_until("fallback prompt", || {
+        current().is_some_and(|id| id != first)
+    });
+    let fallback = current().unwrap();
+    let choose = |decision| FetchReq::Interaction {
+        session,
+        request: fallback.clone(),
+        decision,
+    };
+    let Ok(FetchBody::Interaction {
+        prompt: Some(prompt),
+        ..
+    }) = app.fetch(choose(Decision::Inspect))
+    else {
+        panic!("missing fallback prompt")
+    };
+    for text in ["model-a", "model-b", "private-guidance"] {
+        assert!(prompt.message.contains(text));
+    }
+    assert!(
+        app.fetch(choose(Decision::Choose("continue".into())))
+            .is_err()
+    );
+    app.fetch(choose(Decision::Choose("retry_fallback".into())))
+        .unwrap();
+    wait_until("form prompt", || current().is_some_and(|id| id != fallback));
+    app.fetch(FetchReq::Interaction {
+        session,
+        request: current().unwrap(),
+        decision: Decision::Submit(serde_json::json!({"pick":false})),
+    })
+    .unwrap();
+    wait_until("submitted", || live.live_state(&id).last_turn_end.is_some());
+    for file in [IN_LOG, session_dir::OUT, "err.bin"] {
+        let bytes = fs::read(live.dir(&id, &run).join(file)).unwrap();
+        let data = String::from_utf8_lossy(&bytes);
+        assert!(
+            !data.contains("private-form")
+                && !data.contains("pick")
+                && !data.contains("private-guidance")
+                && !data.contains("retry_fallback")
+        );
+        if file == session_dir::OUT {
+            assert!(data.contains("/fixture/output-styles"));
+        }
+    }
+}
+
+#[test]
+fn claude_interaction_does_not_wait_for_mcp_status() {
+    use chasm_protocol::interaction::Decision;
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script=[
+        format!(">>> {}",user_line(u,"test it")),system_init(),replay(u,"test it"),
+        r#">>> {"type":"control_request","request_id":"poll","request":{"subtype":"mcp_status","liveReply":true}}"#.into(),
+        r#"{"type":"control_request","request_id":"private","request":{"subtype":"elicitation","mcp_server_name":"docs","message":"Continue?"}}"#.into(),
+        r#">>> {"type":"control_response","response":{"request_id":"private","subtype":"success","response":{"action":"decline"}}}"#.into(),
+        r#"{"type":"control_response","response":{"request_id":"poll","subtype":"success","response":{"mcpServers":[]}}}"#.into(),
+        result(),"### eof".into()
+    ].join("\n");
+    let live = Live::new(&[&script]);
+    let (id, _) = live.new_session();
+    let session = id.parse().unwrap();
+    let mut app = App::new(&live);
+    assert_eq!(
+        app.act(send(session, "test it", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("running", || {
+        matches!(
+            live.live_state(&id).turn,
+            chasm_model::TurnState::Running { .. }
+        )
+    });
+    let poll = app.ask(FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: None,
+        callback: None,
+    });
+    wait_until("private request", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+    let request = live.live_state(&id).open_requests[0].id.clone();
+    let answer = app.ask(FetchReq::Interaction {
+        session,
+        request,
+        decision: Decision::Decline,
+    });
+    assert!(app.answers(&[poll, answer]).iter().all(Result::is_ok));
+}
+
+#[test]
+fn claude_interaction_open_is_private_and_cancel_is_not_acceptance() {
+    use chasm_protocol::interaction::Decision;
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script=[
+        format!(">>> {}",user_line(u,"test it")),system_init(),replay(u,"test it"),
+        r#"{"type":"control_request","request_id":"auth","request":{"subtype":"elicitation","mcp_server_name":"docs","mode":"url","elicitation_id":"e","message":"private-url","url":"https://login.example.invalid/?state=private-url"}}"#.into(),
+        r#">>> {"type":"control_response","response":{"request_id":"auth","subtype":"success","response":{"action":"cancel"}}}"#.into(),
+        result(),"### eof".into()
+    ].join("\n");
+    let live = Live::new(&[&script]);
+    let (id, run) = live.new_session();
+    let session = id.parse().unwrap();
+    let mut app = App::new(&live);
+    assert_eq!(
+        app.act(send(session, "test it", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("URL prompt", || {
+        !live.live_state(&id).open_requests.is_empty()
+    });
+    let request = live.live_state(&id).open_requests[0].id.clone();
+    let fetch = |decision| FetchReq::Interaction {
+        session,
+        request: request.clone(),
+        decision,
+    };
+    let Ok(FetchBody::Interaction {
+        prompt: Some(prompt),
+        browser: None,
+    }) = app.fetch(fetch(Decision::Inspect))
+    else {
+        panic!("missing browser prompt")
+    };
+    assert_eq!(prompt.message, "https://login.example.invalid");
+    assert!(app.fetch(fetch(Decision::Allow)).is_err());
+    let Ok(FetchBody::Interaction {
+        browser: Some(browser),
+        ..
+    }) = app.fetch(fetch(Decision::Open))
+    else {
+        panic!("missing handoff")
+    };
+    assert!(browser.as_str().contains("private-url"));
+    app.fetch(fetch(Decision::Cancel)).unwrap();
+    wait_until("cancelled", || live.live_state(&id).last_turn_end.is_some());
+    assert!(app.fetch(fetch(Decision::Open)).is_err());
+    for file in [IN_LOG, session_dir::OUT, "err.bin"] {
+        let bytes = fs::read(live.dir(&id, &run).join(file)).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("private-url"));
+    }
+}
+
+#[test]
 fn claude_mcp_status_and_login_are_private() {
     use chasm_protocol::McpStatus;
     let live = Live::new(&["### respond"]);

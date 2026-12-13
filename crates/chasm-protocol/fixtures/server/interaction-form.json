@@ -1,0 +1,20 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "Interaction": {
+          "prompt": {
+            "title": "Example",
+            "message": "Review",
+            "detail": null,
+            "kind": {
+              "Form": []
+            }
+          },
+          "browser": null
+        }
+      }
+    }
+  }
+}

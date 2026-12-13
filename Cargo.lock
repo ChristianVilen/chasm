@@ -2159,6 +2159,7 @@ dependencies = [
 name = "chasm-protocol"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "chasm-config",
  "chasm-model",
  "chasm-shim-protocol",

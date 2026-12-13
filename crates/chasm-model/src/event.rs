@@ -359,6 +359,8 @@ pub enum Delta {
 /// What a blocking request asks for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
+    /// The shim holds the request and its response outside durable evidence.
+    Interactive {},
     /// Permission to run a tool.
     Approval {
         tool: String,
@@ -384,6 +386,43 @@ pub enum Request {
         subtype: String,
         raw: RawJson,
     },
+}
+
+impl CanonicalEvent {
+    /// Only the shim-issued handle and disposition belong in history.
+    pub fn interaction(run: RunSeq, frame: &serde_json::Value) -> Option<Self> {
+        if frame["chasm_withheld"]["error"] == "too long"
+            && let Some(len) = frame["chasm_withheld"]["bytes"].as_u64()
+        {
+            return Some(Self::Noted {
+                notice: crate::Notice::Note {
+                    text: format!(
+                        "Skipped a {len}-byte line of the agent's output, too long to read"
+                    ),
+                    warn: true,
+                    detail: None,
+                },
+            });
+        }
+        let provider = frame["chasm_interaction"].as_str()?.to_owned();
+        let id = RequestId { run, provider };
+        let how = match frame["outcome"].as_str()? {
+            "open" => {
+                return Some(Self::RequestOpened {
+                    id,
+                    req: Request::Interactive {},
+                });
+            }
+            "accept" => Resolution::Answered { action: None },
+            "decline" => Resolution::Denied {
+                action: None,
+                message: None,
+            },
+            "cancel" => Resolution::Cancelled {},
+            _ => return None,
+        };
+        Some(Self::RequestResolved { id, how })
+    }
 }
 
 /// The options of a permission request that allow or reject the call

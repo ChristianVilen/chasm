@@ -4520,6 +4520,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
     let method = match req {
         Request::Unsupported { subtype, .. } => subtype.clone(),
         Request::Approval { tool, .. } => tool.clone(),
+        Request::Interactive {} => "Private request".to_owned(),
         Request::Question { .. } => "question".to_owned(),
     };
     let what = match method.as_str() {
@@ -4603,6 +4604,7 @@ fn request_line(
         Request::Question { questions } => {
             questions_summary(questions.iter().map(|q| q.question.as_str()))
         }
+        Request::Interactive {} => "Private request".to_owned(),
         Request::Unsupported { subtype, .. } => subtype.clone(),
     };
     let whats = match (req, resolution) {
@@ -4630,7 +4632,7 @@ fn request_line(
         Some((_, granted)) => vec![granted.clone().unwrap_or_else(|| whats.concat())],
         None => whats,
     };
-    let question = matches!(req, Request::Question { .. });
+    let question = matches!(req, Request::Question { .. } | Request::Interactive {});
     let glyph = || -> (AnyElement, _) {
         match resolution {
             None => {

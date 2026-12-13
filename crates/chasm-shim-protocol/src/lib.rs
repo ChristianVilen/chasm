@@ -36,7 +36,7 @@ mod messages;
 pub mod packed;
 mod screen;
 
-pub use features::{Features, Gated, write_gated};
+pub use features::{CLAUDE_DIALOGS, Features, Gated, write_gated};
 pub use framing::{Error, MAX_FRAME_LEN, decode_msg, encode_msg, read_msg, write_msg};
 pub use messages::*;
 pub use screen::{OutOfSync, Screen};

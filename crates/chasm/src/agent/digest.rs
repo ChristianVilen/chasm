@@ -309,6 +309,9 @@ fn request_text(n: usize, request: &OpenRequest) -> String {
                 }
             }
         }
+        Request::Interactive {} => {
+            let _ = writeln!(out, "[{n}] private request — answer in chasm");
+        }
         Request::Unsupported { subtype, .. } => {
             let _ = writeln!(
                 out,

@@ -67,6 +67,7 @@ pub mod ctl;
 mod fetch;
 mod impact;
 mod index;
+pub mod interaction;
 mod jobs;
 pub mod layout;
 mod live;
@@ -99,4 +100,4 @@ pub use topic::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 84;
+pub const PROTOCOL: u16 = 85;

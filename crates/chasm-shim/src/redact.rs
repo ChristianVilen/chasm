@@ -1,11 +1,95 @@
-//! Cuts stdout lines down before they are spooled (see
-//! [`Intent::redact`](chasm_run::session_dir::Intent::redact)).
+//! Protects private provider messages before they reach the spool.
 
 use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::Redaction;
 use serde_json::{Map, Value};
 
 type PrivateReply = (Option<String>, chasm_shim_protocol::PrivateLine);
+
+/// Claude's streaming input error can quote the offending stdin line.
+/// Only buffer a JSON candidate following that diagnostic. Ordinary stderr
+/// passes through as it arrives, even without a newline or valid UTF-8.
+#[derive(Default)]
+pub(crate) struct ClaudeInputError {
+    matched: usize,
+    candidate: Vec<u8>,
+    depth: usize,
+    quoted: bool,
+    escaped: bool,
+}
+
+impl ClaudeInputError {
+    pub(crate) fn feed(&mut self, bytes: &[u8], eof: bool) -> Vec<u8> {
+        const PREFIX: &[u8] = b"Error parsing streaming input line: ";
+        let mut out = Vec::with_capacity(bytes.len());
+        for &byte in bytes {
+            if self.matched == PREFIX.len() {
+                if byte != b'\n' && (byte == b'{' || !self.candidate.is_empty()) {
+                    self.candidate.push(byte);
+                    // Find the closing brace without parsing the whole
+                    // buffered object again for every read.
+                    match byte {
+                        _ if self.escaped => self.escaped = false,
+                        b'\\' if self.quoted => self.escaped = true,
+                        b'"' => self.quoted = !self.quoted,
+                        b'{' if !self.quoted => self.depth += 1,
+                        b'}' if !self.quoted => self.depth -= 1,
+                        _ => {}
+                    }
+                    if self.depth == 0 || self.candidate.len() == chasm_shim_protocol::MAX_WRITE {
+                        self.flush(&mut out);
+                    }
+                    continue;
+                }
+                self.flush(&mut out);
+            }
+            out.push(byte);
+            // Only the first byte of the prefix is an uppercase E.
+            if byte == PREFIX[self.matched] {
+                self.matched += 1;
+            } else {
+                self.matched = usize::from(byte == PREFIX[0]);
+            }
+        }
+        if eof {
+            self.flush(&mut out);
+        }
+        out
+    }
+
+    fn flush(&mut self, out: &mut Vec<u8>) {
+        if self.depth == 0
+            && !self.candidate.is_empty()
+            && let Ok(frame) = serde_json::from_slice(&self.candidate)
+            && private_claude_input(&frame)
+        {
+            out.extend_from_slice(b"[private input]");
+        } else {
+            out.extend_from_slice(&self.candidate);
+        }
+        *self = Self::default();
+    }
+}
+
+fn private_claude_input(frame: &Value) -> bool {
+    match frame["type"].as_str() {
+        Some("control_request") => {
+            frame["request_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(chasm_shim_protocol::PRIVATE_PREFIX))
+                && frame["request"]["subtype"] == "mcp_oauth_callback_url"
+                && frame["request"]["callbackUrl"].is_string()
+        }
+        Some("control_response") => {
+            let reply = &frame["response"]["response"];
+            frame["response"]["request_id"].is_string()
+                && frame["response"]["subtype"] == "success"
+                && reply["action"] == "accept"
+                && reply["content"].is_object()
+        }
+        _ => false,
+    }
+}
 
 /// Takes stdout in pieces and gives back its complete lines, each cut down
 /// by the rule it matches. Bytes of a line that isn't complete wait for its
@@ -15,6 +99,7 @@ type PrivateReply = (Option<String>, chasm_shim_protocol::PrivateLine);
 /// note instead. A blank one holds nothing and passes.
 pub(crate) struct Redactor {
     pub(crate) private: Vec<PrivateReply>,
+    pub(crate) interactions: Interactions,
     rules: Vec<Redaction>,
     splitter: LineSplitter,
 }
@@ -27,6 +112,7 @@ impl Redactor {
     fn with_splitter(rules: &[Redaction], splitter: LineSplitter) -> Self {
         Self {
             private: Vec::new(),
+            interactions: Default::default(),
             rules: rules.to_vec(),
             splitter,
         }
@@ -42,7 +128,12 @@ impl Redactor {
         let mut out = Vec::new();
         let rules = &self.rules;
         self.splitter.push(bytes, |_, record| {
-            out.extend(judge(rules, record, &mut self.private))
+            out.extend(judge(
+                rules,
+                record,
+                &mut self.private,
+                &mut self.interactions,
+            ))
         });
         out
     }
@@ -50,7 +141,12 @@ impl Redactor {
     /// What is left at the end of the output: a last line with no newline.
     pub(crate) fn finish(&mut self) -> Vec<u8> {
         let out = match self.splitter.tail() {
-            Some((_, record)) => judge(&self.rules, record, &mut self.private),
+            Some((_, record)) => judge(
+                &self.rules,
+                record,
+                &mut self.private,
+                &mut self.interactions,
+            ),
             None => Vec::new(),
         };
         self.splitter = LineSplitter::at(self.splitter.next());
@@ -58,8 +154,225 @@ impl Redactor {
     }
 }
 
+/// The shim outlives controller connections. Only an opaque handle is
+/// spooled, so reconnecting can recover the question but never replay consent.
+#[derive(Default)]
+pub(crate) struct Interactions {
+    pub pending: std::collections::BTreeMap<String, Value>,
+    pub refusals: Vec<u8>,
+    pub delivering: std::collections::BTreeMap<String, String>,
+    user_message: Option<String>,
+}
+
+pub(crate) fn marker(handle: &str, outcome: &str) -> Vec<u8> {
+    format!(
+        "{}\n",
+        serde_json::json!({"chasm_interaction":handle,"outcome":outcome})
+    )
+    .into_bytes()
+}
+
+use chasm_run::interaction::{Cancellation, cancel};
+
+impl Interactions {
+    fn retire(&mut self, matches: impl FnMut(&Value) -> bool) -> Vec<u8> {
+        self.resolve("cancel", matches)
+    }
+
+    fn resolve(&mut self, outcome: &str, mut matches: impl FnMut(&Value) -> bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.pending.retain(|handle, msg| {
+            if !matches(msg) {
+                return true;
+            }
+            out.extend(marker(handle, outcome));
+            false
+        });
+        out
+    }
+
+    /// Codex can wait for answers before processing turn/interrupt.
+    /// Keep provider IDs out of the outbox and the durable stdin log.
+    pub(crate) fn interrupt(&mut self, payload: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let mut replies = Vec::new();
+        let mut markers = Vec::new();
+        if !self.pending.is_empty() || payload.windows(6).any(|s| s == br#""user""#) {
+            for line in payload.split(|b| *b == b'\n') {
+                let Ok(msg) = serde_json::from_slice::<Value>(line) else {
+                    continue;
+                };
+                if msg["type"] == "user" {
+                    self.user_message = msg["uuid"].as_str().map(str::to_owned);
+                }
+                if msg["type"] == "control_request" && msg["request"]["subtype"] == "interrupt" {
+                    let targets = &msg["request"]["for_user_message_uuids"];
+                    if targets.is_null()
+                        || targets.as_array().is_some_and(|ids| {
+                            ids.iter().any(|id| {
+                                id.is_string() && id.as_str() == self.user_message.as_deref()
+                            })
+                        })
+                    {
+                        markers.extend(self.retire(|old| old.get("request_id").is_some()));
+                    }
+                }
+                if msg["method"] != "turn/interrupt" {
+                    continue;
+                }
+                let p = &msg["params"];
+                markers.extend(self.retire(|old| {
+                    let target = &old["params"];
+                    if old.get("id").is_some()
+                        && target["threadId"] == p["threadId"]
+                        && (target["turnId"].is_null() || target["turnId"] == p["turnId"])
+                    {
+                        replies.extend(
+                            format!("{}\n", cancel(old, Cancellation::Interrupted)).as_bytes(),
+                        );
+                        return true;
+                    }
+                    false
+                }));
+            }
+        }
+        (replies, markers)
+    }
+
+    pub(crate) fn disconnect(&mut self) -> Vec<u8> {
+        self.retire(|_| true)
+    }
+
+    fn capture(&mut self, msg: &Value, line: &[u8], supported: bool) -> Option<Vec<u8>> {
+        let method = msg["method"].as_str();
+        let kind = msg["type"].as_str();
+        let req = &msg["request"];
+        let response = &msg["response"]["response"];
+        // Providers can echo private requests or answers. Only the shim emits markers.
+        if msg.get("chasm_interaction").is_some()
+            || (kind == Some("control_request")
+                && (req["subtype"] == "mcp_oauth_callback_url"
+                    || msg["request_id"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with(chasm_shim_protocol::PRIVATE_PREFIX))))
+            || (msg.get("id").is_some()
+                && (matches!(
+                    msg["result"]["action"].as_str(),
+                    Some("accept" | "decline" | "cancel")
+                ) || (msg["result"]["permissions"].is_object()
+                    && msg["result"]["scope"].is_string())))
+        {
+            return Some(vec![]);
+        }
+        if kind == Some("control_response")
+            && (response.get("action").is_some()
+                || matches!(
+                    response["behavior"].as_str(),
+                    Some("completed" | "cancelled")
+                ))
+        {
+            let outcome = match response["action"].as_str() {
+                Some("accept") => "accept",
+                Some("decline") => "decline",
+                _ if response["behavior"] == "completed" => "accept",
+                _ => "cancel",
+            };
+            return Some(self.resolve(outcome, |old| {
+                old.get("request_id").is_some()
+                    && old["request_id"] == msg["response"]["request_id"]
+            }));
+        }
+        // Other attached clients can declare their own dialogs. Even a
+        // cancellation from us would settle one of their requests.
+        if kind == Some("control_request")
+            && req["subtype"] == "request_user_dialog"
+            && !req["dialog_kind"]
+                .as_str()
+                .is_some_and(|k| chasm_shim_protocol::CLAUDE_DIALOGS.contains(&k))
+        {
+            return Some(vec![]);
+        }
+        let claude = kind == Some("control_request")
+            && matches!(
+                req["subtype"].as_str(),
+                Some("elicitation" | "request_user_dialog")
+            );
+        if claude
+            || matches!(
+                method,
+                Some("mcpServer/elicitation/request" | "item/permissions/requestApproval")
+            )
+        {
+            let field = if claude { "request_id" } else { "id" };
+            let id = &msg[field];
+            if !(id.is_string() || (!claude && id.is_i64())) {
+                return Some(vec![]);
+            }
+            let mut out = self.retire(|old| old[field] == *id);
+            if !supported || self.pending.len() >= 64 {
+                self.refusals
+                    .extend(format!("{}\n", cancel(msg, Cancellation::NonInteractive)).as_bytes());
+                return Some(out);
+            }
+            // Keep only enough of an oversized request to allow cancellation.
+            let request = if line.len() <= 1024 * 1024 {
+                msg.clone()
+            } else if claude {
+                serde_json::json!({"type":kind,"request_id":id,"request":{"subtype":req["subtype"]}})
+            } else {
+                serde_json::json!({"method":method,"id":id,"params":{"threadId":msg["params"]["threadId"],"turnId":msg["params"]["turnId"]}})
+            };
+            let handle = format!(
+                "interaction-{}",
+                chasm_run::session_dir::new_run_token().expect("random interaction id")
+            );
+            out.extend(marker(&handle, "open"));
+            self.pending.insert(handle, request);
+            return Some(out);
+        }
+        let params = &msg["params"];
+        if kind == Some("system") && msg["subtype"] == "elicitation_complete" {
+            return Some(self.retire(|old| {
+                msg["elicitation_id"].is_string()
+                    && msg["mcp_server_name"].is_string()
+                    && old["request"]["mode"] == "url"
+                    && old["request"]["elicitation_id"] == msg["elicitation_id"]
+                    && old["request"]["mcp_server_name"] == msg["mcp_server_name"]
+            }));
+        }
+        let mut closed = match (kind, method) {
+            (Some("control_cancel_request"), _) => self
+                .retire(|v| v.get("request_id").is_some() && v["request_id"] == msg["request_id"]),
+            (_, Some("serverRequest/resolved")) => {
+                self.retire(|v| v.get("id").is_some() && v["id"] == params["requestId"])
+            }
+            (Some("result"), _) => {
+                self.user_message = None;
+                self.retire(|v| v.get("request_id").is_some())
+            }
+            (_, Some("turn/completed")) => self.retire(|v| {
+                v["params"]["threadId"] == params["threadId"]
+                    && v["params"]["turnId"].is_string()
+                    && v["params"]["turnId"] == params["turn"]["id"]
+            }),
+            _ => return None,
+        };
+        if closed.is_empty() {
+            return None;
+        }
+        if kind != Some("control_cancel_request") && method != Some("serverRequest/resolved") {
+            closed.extend(line);
+        }
+        Some(closed)
+    }
+}
+
 /// `record` as it is to be spooled.
-fn judge(rules: &[Redaction], record: Record<'_>, private: &mut Vec<PrivateReply>) -> Vec<u8> {
+fn judge(
+    rules: &[Redaction],
+    record: Record<'_>,
+    private: &mut Vec<PrivateReply>,
+    interactions: &mut Interactions,
+) -> Vec<u8> {
     let line = match record {
         Record::Line(line) => line,
         Record::Oversized { len, terminated } => {
@@ -103,6 +416,9 @@ fn judge(rules: &[Redaction], record: Record<'_>, private: &mut Vec<PrivateReply
             chasm_shim_protocol::PrivateLine(body.to_vec()),
         ));
         return Vec::new();
+    }
+    if let Some(replacement) = interactions.capture(&msg, line, !rules.is_empty()) {
+        return replacement;
     }
     let Some(rule) = rules.iter().find(|r| msg.pointer(&r.when).is_some()) else {
         return line.to_vec();
@@ -173,6 +489,70 @@ fn keep(to: &mut Value, from: &Value, pointer: &str) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn interaction_claude_interrupt_respects_the_user_message() {
+        let mut r = Redactor::new(&rules());
+        let state = &mut r.interactions;
+        state.interrupt(br#"{"type":"user","uuid":"turn"}"#);
+        r.feed(b"{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"elicitation\"}}\n");
+        let state = &mut r.interactions;
+        state.interrupt(br#"{"type":"control_request","request":{"subtype":"interrupt","for_user_message_uuids":["other"]}}"#);
+        assert_eq!(state.pending.len(), 1);
+        state.interrupt(br#"{"type":"control_request","request":{"subtype":"interrupt","for_user_message_uuids":["turn"]}}"#);
+        assert!(state.pending.is_empty());
+    }
+
+    #[test]
+    fn interaction_without_negotiable_feature_does_not_open_an_unanswerable_card() {
+        let mut r = Redactor::new(&[]);
+        let out=r.feed(b"{\"type\":\"control_request\",\"request_id\":\"r\",\"request\":{\"subtype\":\"elicitation\",\"url\":\"SECRET\"}}\n");
+        assert!(out.is_empty(), "{out:?}");
+        assert!(!r.interactions.refusals.is_empty());
+    }
+
+    #[test]
+    fn stderr_preserves_other_control_messages() {
+        let ordinary = concat!(
+            r#"Error parsing streaming input line: {"type":"control_response","response":{"request_id":"r","subtype":"error","response":{"action":"accept","content":{}}}}"#,
+            "\n",
+            r#"Error parsing streaming input line: {"type":"control_request","request_id":"other","request":{"subtype":"mcp_oauth_callback_url","callbackUrl":"unrelated"}}"#,
+            "\n",
+        );
+        assert_eq!(
+            ClaudeInputError::default().feed(ordinary.as_bytes(), true),
+            ordinary.as_bytes()
+        );
+    }
+
+    #[test]
+    fn stderr_exposes_complete_ordinary_input_without_waiting_for_newline() {
+        let line = br#"Error parsing streaming input line: {"type":"user"}"#;
+        assert_eq!(ClaudeInputError::default().feed(line, false), line);
+    }
+
+    #[test]
+    fn stderr_preserves_diagnostics_across_every_read_boundary() {
+        let ordinary = concat!(
+            "startup warning\nFailed to deserialize JSONRPCMessage: expected value at line 1 column 1\n",
+            "Error parsing streaming input line: {\"type\":\"user\"}: TypeError\n",
+            "Error parsing streaming input line: {bad json\n",
+            "Error parsing streaming input line (type=control_response, 71 chars): Error\n",
+            "Error parsing streaming input line: "
+        );
+        let form = r#"{"type":"control_response","response":{"request_id":"r","subtype":"success","response":{"action":"accept","content":{"name":"private-}\"fixture{"}}}}"#;
+        let input = format!("{ordinary}{form}: TypeError: unexpected response");
+        let expected = format!("{ordinary}[private input]: TypeError: unexpected response");
+        for split in 0..=input.len() {
+            let mut err = ClaudeInputError::default();
+            let mut out = err.feed(&input.as_bytes()[..split], false);
+            out.extend(err.feed(&input.as_bytes()[split..], true));
+            assert_eq!(out, expected.as_bytes(), "split at {split}");
+        }
+        let mut err = ClaudeInputError::default();
+        let raw = b"\xff warning: https://example.invalid/?state=unrelated";
+        assert_eq!(err.feed(raw, false), raw);
+    }
+
     fn rules() -> Vec<Redaction> {
         vec![Redaction {
             when: "/result/config".into(),
@@ -193,6 +573,109 @@ mod tests {
             "{}\n",
             serde_json::json!({"id": "c", "result": {"config": config, "origins": {"/home/u": 1}}})
         )
+    }
+
+    #[test]
+    fn private_handles_expire_on_replacement_withdrawal_and_turn_end() {
+        let mut r = Redactor::new(&rules());
+        let input = concat!(
+            r#"{"type":"control_request","request_id":"a","request":{"subtype":"elicitation","message":"SECRET"}}"#,
+            "\n",
+            r#"{"method":"item/permissions/requestApproval","id":7,"params":{"threadId":"t","turnId":"u","reason":"SECRET"}}"#,
+            "\n",
+            r#"{"method":"mcpServer/elicitation/request","id":7,"params":{"threadId":"t","turnId":"u","url":"SECRET"}}"#,
+            "\n",
+            r#"{"type":"control_cancel_request","request_id":"a"}"#,
+            "\n",
+            r#"{"type":"control_response","response":{"request_id":"a","response":{"action":"accept","content":{"value":"SECRET"}}}}"#,
+            "\n",
+            r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u"}}}"#,
+            "\n"
+        );
+        let out: Vec<_> = input.as_bytes().chunks(4).flat_map(|b| r.feed(b)).collect();
+        let data = String::from_utf8(out).unwrap();
+        assert!(!data.contains("SECRET"));
+        let lines: Vec<Value> = data
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for (start, end) in [(0, 4), (1, 2), (3, 5)] {
+            assert_eq!(lines[start]["outcome"], "open");
+            assert_eq!(lines[end]["outcome"], "cancel");
+            assert_eq!(
+                lines[start]["chasm_interaction"],
+                lines[end]["chasm_interaction"]
+            );
+        }
+        assert_ne!(lines[1]["chasm_interaction"], lines[3]["chasm_interaction"]);
+        assert!(r.interactions.pending.is_empty());
+    }
+
+    #[test]
+    fn private_echoes_are_never_spooled() {
+        let mut r = Redactor::new(&rules());
+        let out=r.feed(br#"{"type":"control_request","request_id":"chasm-private-1","request":{"subtype":"mcp_oauth_callback_url","callbackUrl":"http://localhost/cb?code=SECRET"}}
+{"id":7,"result":{"action":"accept","content":{"token":"SECRET"}}}
+{"type":"control_response","response":{"request_id":"chasm-private-2","response":{"action":"accept"}}}
+"#);
+        assert!(out.is_empty(), "{:?}", String::from_utf8_lossy(&out));
+        assert_eq!(r.private.len(), 1);
+    }
+
+    #[test]
+    fn interaction_echo_retires_the_private_request() {
+        let mut r = Redactor::new(&rules());
+        r.feed(
+            br#"{"type":"control_request","request_id":"a","request":{"subtype":"elicitation"}}
+"#,
+        );
+        let out=r.feed(br#"{"type":"control_response","response":{"request_id":"a","subtype":"success","response":{"action":"accept","content":{"secret":"private"}}}}
+"#);
+        assert!(r.interactions.pending.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out).unwrap()["outcome"],
+            "accept"
+        );
+        assert!(!String::from_utf8_lossy(&out).contains("private"));
+    }
+
+    #[test]
+    fn unrelated_completions_leave_private_requests_open() {
+        let mut r = Redactor::new(&rules());
+        r.feed(br#"{"method":"mcpServer/elicitation/request","id":7,"params":{"threadId":"t","turnId":null}}
+{"type":"control_request","request_id":"a","request":{"subtype":"elicitation","mcp_server_name":"docs","mode":"url"}}
+{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"other"}}}
+{"type":"system","subtype":"elicitation_complete","mcp_server_name":"docs"}
+"#);
+        assert_eq!(r.interactions.pending.len(), 2);
+    }
+
+    #[test]
+    fn large_interactions_can_still_be_cancelled() {
+        let mut r = Redactor::new(&rules());
+        let mut count = 0;
+        for id in 0..66 {
+            let message = if id == 0 {
+                "x".repeat(1024 * 1024)
+            } else {
+                String::new()
+            };
+            let msg = serde_json::json!({"method":"mcpServer/elicitation/request","id":id,"params":{"message":message}});
+            let line = r.feed(format!("{msg}\n").as_bytes());
+            if !line.is_empty() {
+                count += 1;
+            }
+        }
+        assert!(r.interactions.pending.len() <= 64);
+        assert_eq!(count, 64);
+        assert_eq!(
+            r.interactions
+                .refusals
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count(),
+            2
+        );
     }
 
     #[test]

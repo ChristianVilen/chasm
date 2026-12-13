@@ -199,7 +199,7 @@ pub(crate) trait HarnessDriver: Sync {
     /// The write asking a running agent for the slash commands, skills
     /// and agents a prompt can name, for a harness that reports them only
     /// when asked; `None` otherwise.
-    fn list_commands(&self, _intent: &str) -> Option<Vec<u8>> {
+    fn list_commands(&self, _intent: &str, _interactions: bool) -> Option<Vec<u8>> {
         None
     }
 

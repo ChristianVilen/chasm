@@ -11,12 +11,17 @@ use serde_json::{Value, json};
 
 use crate::{Shared, live::Link, sink::RunKey};
 
+mod interactive;
+
+pub(crate) const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) use interactive::interaction;
+
 type Servers = BTreeMap<McpKey, McpServer>;
 
 #[derive(Default)]
 pub(crate) struct Controls {
     serial: Mutex<()>,
-    pending: Mutex<Option<(String, mpsc::Sender<Value>)>>,
+    pending: Mutex<BTreeMap<String, mpsc::Sender<Value>>>,
     state: Mutex<State>,
 }
 
@@ -43,7 +48,7 @@ fn failed() -> FetchError {
 
 impl Controls {
     pub fn disconnected(&self, shared: &Shared, key: &RunKey) {
-        self.pending.lock().unwrap().take();
+        self.pending.lock().unwrap().clear();
         let mut state = self.state.lock().unwrap();
         if !state.servers.is_empty()
             && let Some(run) = crate::source::parse_run(&key.1)
@@ -62,7 +67,7 @@ impl Controls {
             .or_else(|| frame["response"]["request_id"].as_str())
         {
             let mut pending = self.pending.lock().unwrap();
-            if let Some((_, tx)) = pending.take_if(|(want, _)| want == id) {
+            if let Some(tx) = pending.remove(id) {
                 // The socket reader sees responses and notifications in
                 // order. Only changes after a server's page can supersede it.
                 if let Some(rows) = frame["result"]["data"].as_array() {
@@ -85,19 +90,52 @@ impl Controls {
         }
     }
 
-    fn call(&self, link: &Arc<Link>, mut request: Value) -> Result<Value, FetchError> {
+    fn call(&self, link: &Arc<Link>, request: Value) -> Result<Value, FetchError> {
+        self.call_while_connected(link, request, || false)
+    }
+
+    fn call_while_connected(
+        &self,
+        link: &Arc<Link>,
+        mut request: Value,
+        disconnected: impl Fn() -> bool,
+    ) -> Result<Value, FetchError> {
         let id = format!("{PRIVATE_PREFIX}{}", ulid::Ulid::generate());
         let claude = request["type"] == "control_request";
         request[if claude { "request_id" } else { "id" }] = json!(id);
         let mut bytes = request.to_string().into_bytes();
         bytes.push(b'\n');
         let (tx, rx) = mpsc::channel();
-        *self.pending.lock().unwrap() = Some((id, tx));
+        self.pending.lock().unwrap().insert(id.clone(), tx);
         let sent = link.writer().send(&Request::Private(PrivateLine(bytes)));
-        let reply = sent
-            .then(|| rx.recv_timeout(Duration::from_secs(30)).ok())
-            .flatten();
-        self.pending.lock().unwrap().take();
+        let reply = if !sent {
+            None
+        } else if let Some(handle) = request["chasm_interaction"]
+            .as_str()
+            .filter(|_| request.get("reply").is_some())
+        {
+            // A live shim controller can outlast the client that clicked.
+            // Revoke only that client's undelivered RPC, leaving the prompt open.
+            let deadline = std::time::Instant::now() + RPC_TIMEOUT;
+            loop {
+                match rx.recv_timeout(Duration::from_millis(10)) {
+                    Ok(frame) => break Some(frame),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if disconnected() || std::time::Instant::now() >= deadline {
+                            let revoke = json!({"id":id,"chasm_interaction":handle,"revoke":true});
+                            link.writer().send(&Request::Private(PrivateLine(
+                                revoke.to_string().into_bytes(),
+                            )));
+                            break None;
+                        }
+                    }
+                }
+            }
+        } else {
+            rx.recv_timeout(RPC_TIMEOUT).ok()
+        };
+        self.pending.lock().unwrap().remove(&id);
         let mut frame = reply.ok_or_else(failed)?;
         if claude && frame["response"]["subtype"] == "success" {
             Ok(frame["response"]["response"].take())

@@ -432,6 +432,21 @@ impl<W: Write> Agent<'_, W> {
                 let tool = self.tool_use("ExitPlanMode", input.clone());
                 self.request(tool, "ExitPlanMode", input);
             }
+            "mcp-form" | "mcp-url" => {
+                let tool=self.tool_use("mcp__docs__publish",json!({}));
+                let id=format!("req-{}",self.next());
+                let request=if word=="mcp-url"{
+                    json!({"subtype":"elicitation","mcp_server_name":"docs","mode":"url","elicitation_id":"fixture","message":"Sign in to docs","url":"https://login.example.invalid/authorize?state=demo-private-state"})
+                }else{
+                    json!({"subtype":"elicitation","mcp_server_name":"docs","mode":"form","message":"Where should the guide be published?",
+                        "requested_schema":{"type":"object","properties":{
+                            "audience":{"title":"Audience","type":"string","oneOf":[{"const":"team","title":"Team members"},{"const":"public","title":"Everyone"}]},
+                            "note":{"title":"Publication note","type":"string","maxLength":80}
+                        },"required":["audience"]}})
+                };
+                self.emit(json!({"type":"control_request","request_id":id,"request":request}));
+                self.open=Some(Open::Request{id,tool,name:word.into(),then:None});
+            }
             "question" => {
                 let input = json!({"questions": [{
                     "question": "Which database should the cache use?",
@@ -965,6 +980,21 @@ impl<W: Write> Agent<'_, W> {
         // As claude does, which tells the reader how it was answered.
         self.emit(frame.clone());
         let answer = &response["response"];
+        if matches!(name.as_str(), "mcp-form" | "mcp-url") {
+            let accepted = answer["action"] == "accept";
+            self.tool_result(
+                &tool,
+                if accepted { "Accepted" } else { "Skipped" },
+                !accepted,
+            );
+            self.text(if accepted {
+                "Request accepted."
+            } else {
+                "Request skipped."
+            });
+            self.success();
+            return;
+        }
         if answer["behavior"] == "allow" && name == "ExitPlanMode" {
             self.mode = "default".to_owned();
             self.emit(

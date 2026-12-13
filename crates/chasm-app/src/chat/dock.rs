@@ -467,6 +467,9 @@ impl ChatView {
             && matches!(&open.req, Request::Approval { tool, .. } if tool == "ExitPlanMode");
         let deny = self.deny_button(&open.id, plan, enabled, cx);
         match &open.req {
+            Request::Interactive {} => self
+                .interaction_card(card, &open.id, enabled, cx)
+                .into_any_element(),
             Request::Approval {
                 tool,
                 input,

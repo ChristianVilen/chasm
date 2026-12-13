@@ -27,6 +27,7 @@ pub(super) struct Panel {
 
 impl ChatView {
     pub(super) fn sync_mcp(&mut self, cx: &mut Context<Self>) {
+        self.sync_interactions(cx);
         let run = self
             .live_ref(cx)
             .and_then(|l| {
@@ -583,10 +584,9 @@ pub(crate) fn url_handoff(url: &BrowserAuth, _cx: &gpui::App) -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if !simulate {
-            _cx.open_url(url.as_str());
-        }
-        true
+        // The headless platform has no browser handler.
+        let _ = url;
+        simulate
     }
 }
 

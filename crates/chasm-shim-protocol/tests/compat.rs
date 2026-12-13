@@ -5,8 +5,8 @@
 mod legacy;
 mod samples;
 
-use ciborium::Value;
 use chasm_shim_protocol::*;
+use ciborium::Value;
 use serde::{Deserialize, Serialize};
 
 /// `Request` as a newer peer might define it, with an added optional field.
@@ -307,7 +307,7 @@ fn gate_never_sends_a_legacy_peer_what_it_cannot_read() {
     }
     // Every feature gates at least one sample, so the sweep covers each,
     // but those that change what a message does rather than gate one.
-    let behavioral = Features::CLAIM_GEOMETRY;
+    let behavioral = Features(Features::CLAIM_GEOMETRY.0 | Features::INTERACTIONS.0);
     assert_eq!(Features(gated.0 | behavioral.0), Features::ALL);
     assert!(gated.intersection(behavioral).is_empty());
 }

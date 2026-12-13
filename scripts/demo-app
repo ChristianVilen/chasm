@@ -118,6 +118,9 @@ Any of them also answers `tasks N [run|wait]`, which records a list of
 ten tasks with N done; `run` keeps the turn working, and a `tasks N`
 sent to it then records the list again; `wait` asks for an approval,
 and sent to a working turn, allowing it keeps the turn working.
+`mcp-form` and `mcp-url` ask for a publication audience with an optional
+note and a browser handoff on an invalid example domain. Browser launches are simulated
+under --control.
 `form` asks a form of three questions, the second taking any number of
 answers. `context P` completes with the context P percent full; every
 reply fills it a little more. `subagent S` runs a subagent for S

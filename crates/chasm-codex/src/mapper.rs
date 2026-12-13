@@ -423,6 +423,10 @@ impl CodexMapper {
         }
         self.run.ensure(None, out);
         let known = match serde_json::from_slice::<Value>(text) {
+            Ok(msg) if let Some(ev) = CanonicalEvent::interaction(self.run.seq, &msg) => {
+                out.push(ev);
+                true
+            }
             Ok(msg) if msg["method"].is_string() && msg.get("id").is_some() => {
                 self.request(&msg, at, out)
             }

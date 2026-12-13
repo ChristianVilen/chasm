@@ -524,7 +524,9 @@ fn request_reason(req: &chasm_model::Request) -> AttentionReason {
         chasm_model::Request::Approval { tool, .. } => {
             AttentionReason::Approval { tool: tool.clone() }
         }
-        chasm_model::Request::Question { .. } => AttentionReason::Question {},
+        chasm_model::Request::Interactive {} | chasm_model::Request::Question { .. } => {
+            AttentionReason::Question {}
+        }
         chasm_model::Request::Unsupported { subtype, .. } => AttentionReason::UnsupportedRequest {
             subtype: subtype.clone(),
         },
@@ -534,6 +536,7 @@ fn request_reason(req: &chasm_model::Request) -> AttentionReason {
 fn request_line(req: &chasm_model::Request) -> String {
     match req {
         chasm_model::Request::Approval { tool, .. } => format!("approve {tool}"),
+        chasm_model::Request::Interactive {} => "a private request in chasm".to_owned(),
         chasm_model::Request::Question { questions } => questions
             .first()
             .map_or_else(|| "a question".to_owned(), |q| q.question.clone()),
@@ -1013,6 +1016,24 @@ fn handle(
         ClientMsg::Fetch {
             req,
             what:
+                FetchReq::Interaction {
+                    session,
+                    request,
+                    decision,
+                },
+        } => {
+            let shared = shared.clone();
+            let client = conn.clone();
+            let expires = std::time::SystemTime::now() + crate::mcp::RPC_TIMEOUT;
+            spawn_fetch("chasmd-interaction", conn, req, move || {
+                crate::mcp::interaction(&shared, session, request, decision, expires, || {
+                    client.is_closed()
+                })
+            });
+        }
+        ClientMsg::Fetch {
+            req,
+            what:
                 FetchReq::Mcp {
                     session,
                     run,
@@ -1133,6 +1154,7 @@ fn handle(
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::Branches { .. }
+                | FetchReq::Interaction { .. }
                 | FetchReq::Mcp { .. }
                 | FetchReq::RewindPreview { .. }
                 | FetchReq::SessionInfo { .. }

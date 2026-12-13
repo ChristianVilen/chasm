@@ -392,7 +392,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         frames: false,
         session_id: Some(session.to_owned()),
         run_id: Some(run.to_owned()),
-        features: Features(Features::SIGNAL_FOREGROUND.0 | Features::PRIVATE_RPC.0),
+        features: Features(
+            Features::SIGNAL_FOREGROUND.0 | Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0,
+        ),
     };
     write_msg(&mut stream, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
     // Read exactly the handshake frame. The follower buffers all later

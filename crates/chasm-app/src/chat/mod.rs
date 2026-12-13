@@ -31,6 +31,7 @@ pub mod find;
 mod foot;
 mod goal;
 mod heartbeats;
+mod interaction;
 mod latch;
 pub mod launch;
 mod markdown;
@@ -120,6 +121,7 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Optional feedback for each open Claude approval, separate from the composer.
     denial_feedback: HashMap<RequestId, Entity<Editor>>,
+    interactions: HashMap<RequestId, interaction::Card>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
     /// Where each inline question stands, as the rows last showed it.
@@ -467,7 +469,13 @@ impl ChatView {
         })
         .detach();
         // Repainted when it can act again.
-        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.observe(&hub, |this, hub, cx| {
+            if !hub.read(cx).state().connected() {
+                this.interactions.clear();
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
@@ -549,6 +557,7 @@ impl ChatView {
             editor,
             picks: HashMap::new(),
             denial_feedback: HashMap::new(),
+            interactions: HashMap::new(),
             async_answers: HashMap::new(),
             async_states: HashMap::new(),
             async_keyed: None,

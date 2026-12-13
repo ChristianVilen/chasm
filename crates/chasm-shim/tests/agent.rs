@@ -1255,6 +1255,350 @@ read -r end"#].map(String::from).to_vec();
     );
 }
 
+fn interaction_pipe(script: &str) -> (Session, Client) {
+    let rule = session_dir::Redaction {
+        when: "/result/config".into(),
+        keep: vec![],
+    };
+    let mut s = Session::launch_redacting(
+        vec!["/bin/sh".into(), "-c".into(), script.into()],
+        BTreeMap::new(),
+        None,
+        None,
+        vec![rule],
+    );
+    s.wait_for_socket();
+    let mut hello = s.hello(Role::Controller, 1);
+    let Request::Hello { features, .. } = &mut hello else {
+        unreachable!()
+    };
+    *features = Features::ALL;
+    let mut client = Client::connect(&s.socket, &hello);
+    client.next().unwrap();
+    (s, client)
+}
+
+#[test]
+fn interaction_queued_grant_can_be_revoked_without_retiring_the_request() {
+    use serde_json::{Value, json};
+    let (mut s, mut client) = interaction_pipe(
+        r#"printf '{"id":7,"method":"item/permissions/requestApproval"}\n'
+while [ ! -f drain ]; do sleep 0.02; done
+read -r block
+read -r reply
+printf '%s\n' "$reply" > received"#,
+    );
+    wait_until("open", || !s.out().is_empty());
+    let open: Value = serde_json::from_slice(&s.out()).unwrap();
+    client.write(1, &format!("{}\n", "x".repeat(512 * 1024)));
+    let grant = json!({"id":"chasm-private-blocked","chasm_interaction":open["chasm_interaction"],"reply":{"id":7,"result":{"permissions":{"network":{"enabled":true}},"scope":"session"}},"outcome":"accept","expires_us":u64::MAX});
+    let revoke = json!({"id":"chasm-private-blocked","chasm_interaction":open["chasm_interaction"],"revoke":true});
+    for frame in [grant, revoke] {
+        client.send(&Request::Private(chasm_shim_protocol::PrivateLine(
+            frame.to_string().into_bytes(),
+        )));
+    }
+    client.write(2, "sentinel\n");
+    while !matches!(client.next().unwrap(), Event::WriteAck { req_id: 2, .. }) {}
+    fs::write(s.tmp.path().join("drain"), "").unwrap();
+    s.wait_exit();
+    assert_eq!(
+        fs::read_to_string(s.tmp.path().join("received")).unwrap(),
+        "sentinel\n"
+    );
+}
+
+#[test]
+fn interaction_overflow_is_refused_even_under_stdin_pressure() {
+    let (mut s, mut client) = interaction_pipe(
+        r#"while [ ! -f start ]; do sleep 0.02; done
+i=0
+while [ $i -lt 65 ]; do
+printf '{"id":%d,"method":"item/permissions/requestApproval"}\n' "$i"
+i=$((i+1))
+done
+while [ ! -f drain ]; do sleep 0.02; done
+cat > received"#,
+    );
+    for (i, len) in [3 << 20, 3 << 20, (2 << 20) - 3].into_iter().enumerate() {
+        client.write(i as u128 + 1, &"x".repeat(len));
+        assert!(matches!(
+            client.next().unwrap(),
+            Event::WriteAck {
+                state: WriteState::Accepted,
+                ..
+            }
+        ));
+    }
+    fs::write(s.tmp.path().join("start"), "").unwrap();
+    wait_until("open", || {
+        s.out().iter().filter(|b| **b == b'\n').count() == 64
+    });
+    fs::write(s.tmp.path().join("drain"), "").unwrap();
+    wait_until("stdin", || {
+        fs::metadata(s.tmp.path().join("received")).is_ok_and(|m| m.len() > (8 << 20) - 3)
+    });
+    assert!(
+        fs::read_to_string(s.tmp.path().join("received"))
+            .unwrap()
+            .contains("permissions")
+    );
+    // SAFETY: no preconditions.
+    unsafe { libc::kill(s.child().pid, libc::SIGKILL) };
+    s.wait_exit();
+}
+
+#[test]
+fn interaction_open_precedes_interrupt() {
+    let (mut s, mut client) = interaction_pipe(
+        r#"printf '{"id":7,"method":"item/permissions/requestApproval","params":{"threadId":"t","turnId":"u"}}\n'
+read -r first
+read -r second"#,
+    );
+    wait_until("open", || !s.out().is_empty());
+    client.write(
+        1,
+        "{\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"t\",\"turnId\":\"u\"}}\n",
+    );
+    s.wait_exit();
+    let out = String::from_utf8(s.out()).unwrap();
+    assert!(
+        out.find("open").unwrap() < out.find("cancel").unwrap(),
+        "{out}"
+    );
+}
+
+#[test]
+fn interaction_withdrawal_while_the_pipe_is_full_prevents_delivery() {
+    use serde_json::{Value, json};
+    let rule = session_dir::Redaction {
+        when: "/config".into(),
+        keep: vec![],
+    };
+    let argv = [
+        "/bin/sh",
+        "-c",
+        r#"printf '{"id":7,"method":"item/permissions/requestApproval"}\n'
+while [ ! -f withdraw ]; do sleep 0.02; done
+printf '{"method":"serverRequest/resolved","params":{"requestId":7}}\n'
+while [ ! -f drain ]; do sleep 0.02; done
+cat > received"#,
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, vec![rule]);
+    s.wait_for_socket();
+    wait_until("open", || !s.out().is_empty());
+    let open: Value = serde_json::from_slice(&s.out()).unwrap();
+    let mut hello = s.hello(Role::Controller, 1);
+    let Request::Hello { features, .. } = &mut hello else {
+        unreachable!()
+    };
+    *features = Features::ALL;
+    let mut client = Client::connect(&s.socket, &hello);
+    client.next().unwrap();
+    let msg = json!({"id":"chasm-private-blocked","chasm_interaction":open["chasm_interaction"],"reply":{"id":7,"result":{"action":"accept","content":{"text":"x".repeat(512*1024)}}},"outcome":"accept","expires_us":u64::MAX});
+    client.send(&Request::Private(chasm_shim_protocol::PrivateLine(
+        msg.to_string().into_bytes(),
+    )));
+    std::thread::sleep(Duration::from_millis(150));
+    fs::write(s.tmp.path().join("withdraw"), "").unwrap();
+    wait_until("withdrawal", || {
+        s.out().iter().filter(|&&b| b == b'\n').count() >= 2
+    });
+    fs::write(s.tmp.path().join("drain"), "").unwrap();
+    let Some(Event::Private(line)) = client.next() else {
+        panic!()
+    };
+    assert!(!serde_json::from_slice::<Value>(&line.0).unwrap()["result"].is_object());
+    assert!(String::from_utf8_lossy(&s.out()).contains("cancel"));
+}
+
+#[test]
+fn interaction_feature_requires_redaction() {
+    let s = Session::start(vec!["/bin/cat".into()], BTreeMap::new());
+    let mut hello = s.hello(Role::Controller, 1);
+    let Request::Hello { features, .. } = &mut hello else {
+        unreachable!()
+    };
+    *features = Features::ALL;
+    let mut client = Client::connect(&s.socket, &hello);
+    let Some(Event::HelloAck { features, .. }) = client.next() else {
+        panic!()
+    };
+    assert!(!features.contains(Features::INTERACTIONS));
+}
+
+#[test]
+fn interaction_unnegotiated_fails_promptly() {
+    let s = Session::start(vec!["/bin/cat".into()], BTreeMap::new());
+    let mut hello = s.hello(Role::Controller, 1);
+    let Request::Hello { features, .. } = &mut hello else {
+        unreachable!()
+    };
+    *features = Features::PRIVATE_RPC;
+    let mut client = Client::connect(&s.socket, &hello);
+    client.next().unwrap();
+    client
+        .stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let msg = serde_json::json!({"id":"chasm-private-test","chasm_interaction":"a"});
+    client.send(&Request::Private(chasm_shim_protocol::PrivateLine(
+        msg.to_string().into_bytes(),
+    )));
+    let Some(Event::Private(line)) = client.next() else {
+        panic!()
+    };
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&line.0).unwrap()["error"],
+        true
+    );
+}
+
+#[test]
+fn interaction_eof_retires_pending_after_truncated_line() {
+    let rule = session_dir::Redaction {
+        when: "/config".into(),
+        keep: vec![],
+    };
+    let argv = ["/bin/sh","-c", r#"printf '{"id":7,"method":"item/permissions/requestApproval"}\n{"truncated"'; exec 1>&-; read -r answer"#].map(String::from).to_vec();
+    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, vec![rule]);
+    s.wait_for_socket();
+    wait_until("withheld", || {
+        String::from_utf8_lossy(&s.out()).contains("withheld")
+    });
+    let out = String::from_utf8(s.out()).unwrap();
+    let records: Vec<serde_json::Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[2]["outcome"], "cancel");
+}
+
+#[test]
+fn claude_parse_error_keeps_diagnostics_without_echoing_the_private_callback() {
+    let rule = session_dir::Redaction {
+        when: "/response/pending_elicitation_requests".into(),
+        keep: vec![],
+    };
+    check_callback_stderr(vec![rule]);
+    check_callback_stderr(vec![]);
+    check_callback_stderr(vec![session_dir::Redaction {
+        when: "/result/config".into(),
+        keep: vec![],
+    }]);
+}
+
+fn check_callback_stderr(rules: Vec<session_dir::Redaction>) {
+    use chasm_shim_protocol::PrivateLine;
+    let argv = [
+        "/bin/sh",
+        "-c",
+        r#"printf 'Error parsing streaming input line (type=user, 18 chars): SyntaxError\n' >&2
+IFS= read -r callback
+printf 'Error parsing streaming input line: %s: TypeError: invalid input\n' "$callback" >&2
+printf 'connection closed' >&2"#,
+    ]
+    .map(String::from)
+    .to_vec();
+    let codex = rules.iter().any(|r| r.when == "/result/config");
+    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, rules);
+    s.wait_for_socket();
+    let mut hello = s.hello(Role::Controller, 1);
+    let Request::Hello { features, .. } = &mut hello else {
+        unreachable!()
+    };
+    *features = Features::ALL;
+    let mut client = Client::connect(&s.socket, &hello);
+    client.next().unwrap();
+    let callback = serde_json::json!({
+        "type":"control_request", "request_id":"chasm-private-fixture",
+        "request":{"subtype":"mcp_oauth_callback_url","serverName":"docs",
+            "callbackUrl":"http://127.0.0.1:7777/cb?code=private-fixture&state=state-fixture"}
+    });
+    client.send(&Request::Private(PrivateLine(
+        format!("{callback}\n").into_bytes(),
+    )));
+    s.wait_exit();
+    if codex {
+        assert!(
+            fs::read_to_string(s.dir().join("err.bin"))
+                .unwrap()
+                .contains(&callback.to_string())
+        );
+        return;
+    }
+    assert_eq!(
+        fs::read_to_string(s.dir().join("err.bin")).unwrap(),
+        concat!(
+            "Error parsing streaming input line (type=user, 18 chars): SyntaxError\n",
+            "Error parsing streaming input line: [private input]: TypeError: invalid input\n",
+            "connection closed",
+        )
+    );
+}
+
+#[test]
+fn interaction_private_writes_reject_expired_and_invalid_settlements() {
+    use chasm_shim_protocol::PrivateLine;
+    use serde_json::{Value, json};
+    let rule = session_dir::Redaction {
+        when: "/config".into(),
+        keep: vec![],
+    };
+    let argv = [
+        "/bin/sh",
+        "-c",
+        r#"printf 'startup diagnostic\n' >&2
+printf '{"id":7,"method":"item/permissions/requestApproval"}\n'
+printf 'warning: failed to load workspace settings\n' >&2
+read -r answer
+printf '{"method":"received"}\n'
+printf 'error: MCP server disconnected\n' >&2
+read -r end"#,
+    ]
+    .map(String::from)
+    .to_vec();
+    let mut s = Session::launch_redacting(argv, BTreeMap::new(), None, None, vec![rule]);
+    wait_until("pending", || {
+        fs::read(s.dir().join("out.bin")).is_ok_and(|v| !v.is_empty())
+    });
+    let open: Value = serde_json::from_slice(&s.out()).unwrap();
+    let mut hello = s.hello(Role::Controller, 1);
+    let Request::Hello { features, .. } = &mut hello else {
+        unreachable!()
+    };
+    *features = Features::ALL;
+    let mut client = Client::connect(&s.socket, &hello);
+    client.next().unwrap();
+    let send = |client: &mut Client, reply: Value, expires: u64| {
+        let msg = json!({"id":"chasm-private-test","chasm_interaction":open["chasm_interaction"],"reply":reply,"outcome":"accept","expires_us":expires});
+        client.send(&Request::Private(PrivateLine(msg.to_string().into_bytes())));
+        let Some(Event::Private(line)) = client.next() else {
+            panic!("no reply")
+        };
+        serde_json::from_slice::<Value>(&line.0).unwrap()["result"].is_object()
+    };
+    let grant = json!({"id":7,"result":{"permissions":{"network":{"enabled":true}}}});
+    let invalid = send(&mut client, Value::Null, u64::MAX);
+    let expired = send(&mut client, grant.clone(), 1);
+    let valid = send(&mut client, grant, u64::MAX);
+    assert_eq!((expired, invalid, valid), (false, false, true));
+    client.write(1, "end\n");
+    s.wait_exit();
+    let out = String::from_utf8(s.out()).unwrap();
+    assert!(
+        out.find("accept").unwrap() < out.find("received").unwrap(),
+        "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(s.dir().join("err.bin")).unwrap(),
+        "startup diagnostic\nwarning: failed to load workspace settings\nerror: MCP server disconnected\n"
+    );
+}
+
 #[test]
 fn redacted_output_never_reaches_the_spool() {
     let rule = session_dir::Redaction {
