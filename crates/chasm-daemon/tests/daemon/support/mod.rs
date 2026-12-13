@@ -10,7 +10,7 @@ use std::io::{self, BufReader};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -253,7 +253,7 @@ impl Env {
         run: &str,
         max_file: Option<u64>,
     ) -> Shim {
-        let mut command = Command::new(shim_bin());
+        let mut command = chasm_fake::locate::channel_command(shim_bin());
         command
             .arg(mode)
             .arg(&dir)
@@ -316,7 +316,7 @@ impl Env {
             .append(true)
             .open(self.chasmd_log())
             .unwrap();
-        Command::new(chasm_fake::locate::own_bin(
+        chasm_fake::locate::channel_command(chasm_fake::locate::own_bin(
             "CHASM_TEST_CHASMD_BIN",
             env!("CARGO_BIN_EXE_chasmd"),
         ))

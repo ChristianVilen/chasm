@@ -27,10 +27,10 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use clap::Subcommand;
 use chasm_config::CONFIG_ENV;
 use chasm_core::channel::{CHANNEL_ENV, ChannelPaths};
 use chasm_core::daemon::{self, LAUNCH_AGENT_ENV};
+use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum LaunchAgent {
@@ -345,7 +345,9 @@ mod tests {
         assert!(plist.contains("<key>CHASM_CHANNEL</key>\n    <string>pkg-1</string>"));
         assert!(plist.contains("<key>CHASM_LAUNCH_AGENT</key>\n    <string>1</string>"));
         assert!(plist.contains("<key>XDG_CONFIG_HOME</key>\n    <string>/Users/u/.xdg</string>"));
-        assert!(plist.contains("<key>CHASM_CONFIG</key>\n    <string>/Users/u/chasm.yaml</string>"));
+        assert!(
+            plist.contains("<key>CHASM_CONFIG</key>\n    <string>/Users/u/chasm.yaml</string>")
+        );
         // A relative one is ignored, as the config file's lookup ignores it.
         let plist = render(
             &paths,
@@ -357,16 +359,20 @@ mod tests {
         );
         assert!(!plist.contains("XDG_CONFIG_HOME"));
         assert!(!plist.contains("CHASM_CONFIG"));
-        assert!(plist.contains(
-            "<string>/Users/u/Library/Application Support/chasm/pkg-1/chasmd.log</string>"
-        ));
+        assert!(plist.contains(&format!(
+            "<string>{}/chasmd.log</string>",
+            paths.data_dir.display()
+        )));
     }
 
     #[test]
     fn the_config_file_is_taken_absolute_and_only_when_set() {
         let cwd = || Ok(PathBuf::from("/Users/u/src"));
         let file = |v: &str| config_file(Some(v.into()), cwd).unwrap();
-        assert_eq!(file("/etc/chasm.yaml").unwrap(), Path::new("/etc/chasm.yaml"));
+        assert_eq!(
+            file("/etc/chasm.yaml").unwrap(),
+            Path::new("/etc/chasm.yaml")
+        );
         assert_eq!(
             file("conf/chasm.yaml").unwrap(),
             Path::new("/Users/u/src/conf/chasm.yaml")

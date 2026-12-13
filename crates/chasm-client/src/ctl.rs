@@ -64,7 +64,10 @@ impl Session {
     /// Connects and says `Hello`; the first request follows it without
     /// waiting for the welcome.
     pub fn connect(paths: &ChannelPaths) -> io::Result<Self> {
-        let path = paths.socket_path(SOCKET).map_err(io::Error::other)?;
+        let path = paths
+            .connection_paths()?
+            .socket_path(SOCKET)
+            .map_err(io::Error::other)?;
         let stream = UnixStream::connect(path)?;
         // macOS refuses socket options once the peer has closed the connection.
         let closed = |e: io::Error| match e.kind() {

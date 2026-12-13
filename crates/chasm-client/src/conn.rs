@@ -99,6 +99,7 @@ pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upg
     };
     let stream = UnixStream::connect(
         paths
+            .connection_paths()?
             .socket_path(daemon::SOCKET)
             .map_err(io::Error::other)?,
     )?;
@@ -278,17 +279,17 @@ fn wait_child(mut child: Child, started: &Mutex<Started>) {
 
 impl Connector for ChannelConnector {
     fn connect(&mut self) -> io::Result<UnixStream> {
+        let paths = self.paths.connection_paths()?;
         // Without the runtime directory no chasmd listens, and one that
         // won't start chasmd has no reason to make it.
-        if !self.spawn && !self.paths.runtime_dir.exists() {
+        if !self.spawn && !paths.runtime_dir.exists() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("no runtime directory {}", self.paths.runtime_dir.display()),
+                format!("no runtime directory {}", paths.runtime_dir.display()),
             ));
         }
-        self.paths.ensure_runtime_dir()?;
-        let path = self
-            .paths
+        paths.ensure_runtime_dir()?;
+        let path = paths
             .socket_path(daemon::SOCKET)
             .map_err(io::Error::other)?;
         match UnixStream::connect(&path) {

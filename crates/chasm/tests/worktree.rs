@@ -42,13 +42,21 @@ impl Chasm {
             vars: vec![
                 (
                     "CHASMD_BIN",
-                    chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN")
-                        .into(),
+                    chasm_fake::locate::cargo_bin(
+                        "chasm-daemon",
+                        "chasmd",
+                        "CHASM_TEST_CHASMD_BIN",
+                    )
+                    .into(),
                 ),
                 (
                     "CHASM_SHIM_BIN",
-                    chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
-                        .into(),
+                    chasm_fake::locate::cargo_bin(
+                        "chasm-shim",
+                        "chasm-shim",
+                        "CHASM_TEST_SHIM_BIN",
+                    )
+                    .into(),
                 ),
             ],
             home,
@@ -62,7 +70,7 @@ impl Chasm {
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut cmd = Command::new(chasm_bin());
+        let mut cmd = chasm_fake::locate::channel_command(chasm_bin());
         cmd.args(args)
             .current_dir(dir)
             .env("CHASM_CHANNEL", &self.channel)
@@ -471,7 +479,12 @@ fn list_and_path_describe_the_worktrees() {
         chasm.ok(&["worktree", "path", "main"]).trim(),
         chasm.repo.to_str().unwrap()
     );
-    assert!(!chasm.run(&["worktree", "path", "nonesuch"]).status.success());
+    assert!(
+        !chasm
+            .run(&["worktree", "path", "nonesuch"])
+            .status
+            .success()
+    );
 }
 
 #[test]

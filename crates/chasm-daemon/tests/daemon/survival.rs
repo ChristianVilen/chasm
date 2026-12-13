@@ -41,7 +41,7 @@ use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chasm_client::ctl::{RunState, Status};
@@ -369,7 +369,7 @@ impl Pty {
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
         let process = Reaped(
-            Command::new(shim_bin())
+            chasm_fake::locate::channel_command(shim_bin())
                 .arg("--pty")
                 .arg(&dir)
                 .stdin(Stdio::null())

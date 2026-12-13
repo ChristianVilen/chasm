@@ -97,10 +97,7 @@ impl Startup {
             return Err(format!("{INTENT} has no run_token"));
         }
         let channel = Channel::parse(&intent.channel).map_err(|e| e.to_string())?;
-        // Only the runtime directory is used, which doesn't depend on the home.
-        let home = std::env::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        // SAFETY: no preconditions.
-        let paths = ChannelPaths::new(channel, &home, unsafe { libc::geteuid() });
+        let paths = ChannelPaths::for_channel(channel).map_err(|e| e.to_string())?;
         let socket_path = paths
             .shim_socket_path(&intent.session_id, &intent.run_id)
             .map_err(|e| e.to_string())?;

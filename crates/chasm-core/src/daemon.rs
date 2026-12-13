@@ -19,6 +19,13 @@ use crate::channel::{CHANNEL_ENV, ChannelPaths};
 pub const LOCK_FILE: &str = "chasmd.lock";
 /// chasmd's socket in the channel's runtime directory.
 pub const SOCKET: &str = "chasmd.sock";
+pub const TMP_PREFIX: &str = "chasmd.";
+pub const TMP_SUFFIX: &str = ".tmp.sock";
+
+pub fn temporary_socket(pid: u32) -> String {
+    format!("{TMP_PREFIX}{pid}{TMP_SUFFIX}")
+}
+
 /// chasmd's log in the channel's data directory, appended to by every chasmd
 /// started here.
 pub const LOG_FILE: &str = "chasmd.log";
@@ -43,6 +50,32 @@ pub struct DaemonLock {
 }
 
 impl DaemonLock {
+    /// A shell and desktop launcher can have different runtime environments.
+    /// Publish the selected directory in the inode shared by both.
+    #[cfg(target_os = "linux")]
+    pub fn record_runtime(&self, runtime: &Self, dir: &Path) -> io::Result<()> {
+        runtime.write_hint(&lock_identity(&self._file.metadata()?))?;
+        self.write_hint(dir.as_os_str().as_encoded_bytes())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_hint(&self, bytes: &[u8]) -> io::Result<()> {
+        use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+        let meta = self._file.metadata()?;
+        if !meta.is_file() || meta.nlink() != 1 || meta.uid() != rustix::process::geteuid().as_raw()
+        {
+            return Err(io::Error::other("unsafe chasmd.lock"));
+        }
+        if meta.mode() & 0o077 != 0 {
+            self._file
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        // An empty hint is ignored until publication. Never expose a new
+        // path with a suffix left by a longer one.
+        self._file.set_len(0)?;
+        self._file.write_all_at(bytes, 0)
+    }
+
     /// Takes the lock without waiting; `None` if another chasmd holds it.
     pub fn try_acquire(data_dir: &Path) -> io::Result<Option<Self>> {
         let file = OpenOptions::new()
@@ -50,6 +83,11 @@ impl DaemonLock {
             .write(true)
             .create(true)
             .truncate(false)
+            .custom_flags(if cfg!(target_os = "linux") {
+                libc::O_NOFOLLOW
+            } else {
+                0
+            })
             .mode(0o600)
             .open(data_dir.join(LOCK_FILE))?;
         match file.try_lock() {
@@ -58,6 +96,15 @@ impl DaemonLock {
             Err(fs::TryLockError::Error(e)) => Err(e),
         }
     }
+}
+
+/// The runtime lock identifies the persistent lock it serves. A different
+/// data home may reuse the same channel and runtime directory after shutdown.
+#[cfg(target_os = "linux")]
+pub(crate) fn lock_identity(meta: &fs::Metadata) -> [u8; 16] {
+    use std::os::unix::fs::MetadataExt;
+    let id = (u128::from(meta.dev()) << 64) | u128::from(meta.ino());
+    id.to_le_bytes()
 }
 
 /// Whether no chasmd holds the channel's lock. Taken and released at once.
@@ -143,6 +190,8 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
             io::Error::new(e.kind(), format!("cannot open {}: {e}", log_path.display()))
         })?;
     let mut command = Command::new(&chasmd);
+    #[cfg(target_os = "linux")]
+    command.envs(paths.channel_env());
     command
         .env(CHANNEL_ENV, paths.channel.as_str())
         // Started from a chasm terminal, chasmd would otherwise carry that

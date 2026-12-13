@@ -807,7 +807,9 @@ isolation() {
     CHASM_DEMO_CLOCK="$1/clock" CHASM_CHANNEL="$CHASM_CHANNEL"
   )
   if $linux; then
-    iso+=(XDG_RUNTIME_DIR="$1/tmp" XDG_CACHE_HOME="$1/home/.cache" XDG_DATA_HOME="$1/home/.local/share")
+    # Leave XDG_RUNTIME_DIR unset. demo_linux.py claims the fallback
+    # runtime directory before launch so reap can discover every fixture.
+    iso+=(XDG_CACHE_HOME="$1/home/.cache" XDG_DATA_HOME="$1/home/.local/share")
   else
     iso+=(DEMO_DATA_ROOT="$data_root")
   fi

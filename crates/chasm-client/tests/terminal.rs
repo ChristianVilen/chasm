@@ -78,7 +78,7 @@ impl Shell {
             direnv_keys: Vec::new(),
         };
         session_dir::write_json_atomic(&dir, INTENT, &intent).unwrap();
-        let shim = Command::new(shim_bin())
+        let shim = chasm_fake::locate::channel_command(shim_bin())
             .arg("--pty")
             .arg(&dir)
             .stdin(Stdio::null())

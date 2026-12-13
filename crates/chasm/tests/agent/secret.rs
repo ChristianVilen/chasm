@@ -33,7 +33,6 @@ fn secret_usage_never_repeats_a_value() {
 fn secret_stdout_and_failure_codes() {
     use std::{os::unix::net::UnixListener, process::Stdio};
     let chasm = Chasm::prepare("secret-result", 0);
-    fs::create_dir_all(chasm.socket.parent().unwrap()).unwrap();
     let listener = UnixListener::bind(&chasm.socket).unwrap();
     for (reply, code, stdout) in [
         (Reply::Path("/tmp/fixture".into()), 0, "/tmp/fixture\n"),
@@ -221,7 +220,8 @@ fn secret_echo_is_ordinary_tool_output() {
     let chasm = Chasm::start("secret-echo", 1);
     consumer(&chasm, r#"cat "$path""#);
     assert!(
-        chasm.ok(&["ctl", "timeline", &ids(&chasm)[0]])
+        chasm
+            .ok(&["ctl", "timeline", &ids(&chasm)[0]])
             .contains(SENTINEL.trim())
     );
 }
@@ -245,7 +245,8 @@ fn secret_decline_and_duplicate_have_distinct_exits() {
     assert_eq!(out.status.code(), Some(3));
     assert!(out.stdout.is_empty());
     assert!(
-        chasm.ok(&["agent", "read", "proj"])
+        chasm
+            .ok(&["agent", "read", "proj"])
             .contains("approval: Bash")
     );
 }

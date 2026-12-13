@@ -17,8 +17,7 @@ use chasm_core::daemon::LAUNCH_AGENT_ENV;
 use chasm_daemon::{Daemon, StartError};
 
 const ALREADY_RUNNING: u8 = 3;
-/// The directory, under the channel's data directory, of chasmd's
-/// temporary files.
+/// The directory of chasmd's temporary files.
 const SCRATCH_DIR: &str = "tmp";
 /// Overrides a `demo-*` chasmd's idle timeout, in seconds.
 const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
@@ -45,7 +44,12 @@ fn main() -> ExitCode {
         }
     };
     let channel = paths.channel.clone();
-    let scratch = paths.data_dir.join(SCRATCH_DIR);
+    let scratch = if cfg!(target_os = "linux") {
+        &paths.runtime_dir
+    } else {
+        &paths.data_dir
+    }
+    .join(SCRATCH_DIR);
     let daemon = match Daemon::start(paths) {
         Ok(daemon) => daemon,
         Err(e @ StartError::AlreadyRunning) => {

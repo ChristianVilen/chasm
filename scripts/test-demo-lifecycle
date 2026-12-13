@@ -195,7 +195,7 @@ def lifecycle(tmp):
         manifest = state / "demo.env"
         ready = manifest.read_text()
         assert f"channel={name}\nscenario=showcase\n" in ready
-        assert (state / "home/Library/Application Support/chasm" / name).is_dir()
+        assert (state / "home/.local/share/chasm" / name).is_dir()
         assert (state / "bin/.channel").read_text().strip() == name
         assert not (state / "bin/chasm-app").exists()
         assert not (state / "fake/claude/play").exists()

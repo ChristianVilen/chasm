@@ -83,7 +83,7 @@ impl Session {
             unsafe { libc::geteuid() },
         );
         let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
-        let shim = Command::new(chasm_fake::locate::own_bin(
+        let shim = chasm_fake::locate::channel_command(chasm_fake::locate::own_bin(
             "CHASM_TEST_SHIM_BIN",
             env!("CARGO_BIN_EXE_chasm-shim"),
         ))

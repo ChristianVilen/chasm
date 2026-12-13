@@ -27,17 +27,19 @@ fn assert_quiet(out: &Output, home: &Path, channel: &str) {
     for word in ["panicked", "Broken pipe", "Error"] {
         assert!(!stderr.contains(word), "{}", text(out));
     }
-    let crashes = home
-        .join("Library/Application Support/chasm")
-        .join(channel)
-        .join("crashes");
+    let crashes = chasm_core::channel::ChannelPaths::new(
+        chasm_core::channel::Channel::parse(channel).unwrap(),
+        home,
+        0,
+    )
+    .crashes_dir();
     assert!(!crashes.exists(), "a crash report in {}", crashes.display());
 }
 
 #[test]
 fn printing_to_a_closed_stdout_ends_chasm_quietly() {
     let home = tempfile::tempdir().unwrap();
-    let mut cmd = Command::new(chasm_bin());
+    let mut cmd = chasm_fake::locate::channel_command(chasm_bin());
     cmd.arg("skill")
         .env("HOME", home.path())
         .env("CHASM_CHANNEL", "test-closed-stdout");

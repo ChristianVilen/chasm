@@ -59,6 +59,10 @@ pub use chasm_core::{SESSION_ENV, WORKTREE_ENV};
 /// admits. Anything else chasmd has, such as the variables of the terminal
 /// or agent session it was started from, stays out.
 const INHERITED: &[&str] = &[
+    #[cfg(target_os = "linux")]
+    "XDG_DATA_HOME",
+    #[cfg(target_os = "linux")]
+    "XDG_RUNTIME_DIR",
     "HOME",
     "USER",
     "LOGNAME",
@@ -145,7 +149,7 @@ pub(crate) fn shell_inherits(key: &str) -> bool {
 /// the agent runs in no terminal multiplexer pane whose status workmux
 /// hooks could set.
 /// Variables chasmd doesn't take are skipped whatever their encoding; one
-/// it takes that isn't UTF-8 is an error.
+/// it takes that isn't UTF-8 is an error, except optional XDG roots.
 pub(crate) fn child_env(
     profile: &Profile,
     run_token: Option<&str>,
@@ -159,6 +163,12 @@ pub(crate) fn child_env(
         let admitted =
             INHERITED.contains(&key) || key.starts_with("LC_") || (!configured && provider(key));
         if !admitted {
+            continue;
+        }
+        if cfg!(target_os = "linux")
+            && matches!(key, "XDG_DATA_HOME" | "XDG_RUNTIME_DIR")
+            && value.to_str().is_none()
+        {
             continue;
         }
         let value = value
@@ -266,6 +276,12 @@ pub(crate) fn managed_env(
         chasm_core::channel::CHANNEL_ENV.to_owned(),
         paths.channel.to_string(),
     );
+    // The shim and nested CLI calls must use chasmd's roots even when
+    // a profile or direnv supplies a different environment.
+    #[cfg(target_os = "linux")]
+    for (key, root) in paths.channel_env() {
+        env.insert(key.to_owned(), root.to_owned());
+    }
     if let Some(worktree) = worktree {
         env.insert(WORKTREE_ENV.to_owned(), worktree.to_owned());
     }
@@ -897,9 +913,11 @@ mod tests {
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
         use std::os::unix::ffi::OsStringExt;
         let latin1 = || OsString::from_vec(vec![0xe9]);
-        let parent = parent
-            .into_iter()
-            .chain([(OsString::from("OTHER"), latin1()), (latin1(), latin1())]);
+        let parent = parent.into_iter().chain([
+            (OsString::from("OTHER"), latin1()),
+            (latin1(), latin1()),
+            (OsString::from("XDG_RUNTIME_DIR"), latin1()),
+        ]);
         let parent: Vec<_> = parent.collect();
         let untokened =
             child_env(&Profile::implicit(), None, parent.clone(), shell_inherits).unwrap();

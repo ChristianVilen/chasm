@@ -22,6 +22,7 @@ fn registry(paths: ChannelPaths) -> Arc<Registry> {
 
 fn setup() -> (tempfile::TempDir, Arc<Registry>) {
     let temp = tempfile::tempdir().unwrap();
+    fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let mut paths = ChannelPaths::new(
         Channel::parse("test-secret").unwrap(),
         temp.path(),

@@ -246,11 +246,13 @@ def report(sessions, now):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-dir", type=Path, default=Path.home() / "Library/Application Support/chasm/stable",
+    parser.add_argument("--data-dir", type=Path,
                         help="channel directory containing chasm.sqlite and sessions/ (default: stable)")
     args = parser.parse_args()
     cmd = ["cargo", "run", "--quiet", "--locked", "-p", "chasm-daemon", "--example",
-           "compaction-evidence", "--", str(args.data_dir.resolve())]
+           "compaction-evidence", "--"]
+    if args.data_dir:
+        cmd.append(str(args.data_dir.resolve()))
     result = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE)
     if result.returncode:
         raise SystemExit(result.returncode)

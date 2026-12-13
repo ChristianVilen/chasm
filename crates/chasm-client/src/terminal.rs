@@ -129,9 +129,9 @@ pub struct ShimSocket(pub ChannelPaths);
 
 impl ShimConnector for ShimSocket {
     fn connect(&mut self, target: &Target) -> io::Result<UnixStream> {
-        self.0.ensure_shim_socket_dir()?;
-        let path = self
-            .0
+        let paths = self.0.connection_paths()?;
+        paths.ensure_shim_socket_dir()?;
+        let path = paths
             .shim_socket_path(&target.session_id, &target.run_id)
             .map_err(io::Error::other)?;
         UnixStream::connect(path)

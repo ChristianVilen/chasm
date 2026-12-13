@@ -1,7 +1,7 @@
 use std::process::{Command, Output};
 
 fn ctl_channel(channel: Option<&str>) -> Output {
-    let mut cmd = Command::new(chasm_bin());
+    let mut cmd = chasm_fake::locate::channel_command(chasm_bin());
     cmd.args(["ctl", "channel"]);
     match channel {
         Some(channel) => cmd.env("CHASM_CHANNEL", channel),
@@ -17,10 +17,12 @@ fn prints_overridden_channel_and_paths() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let uid = current_uid();
     assert!(stdout.contains("channel=test-ctl\n"), "{stdout}");
-    assert!(
-        stdout.contains("/Library/Application Support/chasm/test-ctl\n"),
-        "{stdout}"
-    );
+    let suffix = if cfg!(target_os = "linux") {
+        "/.local/share/chasm/test-ctl\n"
+    } else {
+        "/Library/Application Support/chasm/test-ctl\n"
+    };
+    assert!(stdout.contains(suffix), "{stdout}");
     assert!(
         stdout.contains(&format!("runtime_dir=/tmp/chasm-{uid}/test-ctl\n")),
         "{stdout}"
@@ -51,9 +53,13 @@ fn rejects_invalid_channel() {
 /// Ends what runs on test channel `channel` of data home `home` and
 /// removes its runtime directory when dropped, even if the test fails.
 fn ended(channel: &str, home: &std::path::Path) -> chasm_run::procs::ChannelGuard {
+    chasm_run::procs::ChannelGuard::new(paths(channel, home))
+}
+
+fn paths(channel: &str, home: &std::path::Path) -> chasm_core::channel::ChannelPaths {
     let uid = current_uid().parse().unwrap();
     let channel = chasm_core::channel::Channel::parse(channel).unwrap();
-    chasm_run::procs::ChannelGuard::new(chasm_core::channel::ChannelPaths::new(channel, home, uid))
+    chasm_core::channel::ChannelPaths::new(channel, home, uid)
 }
 
 fn current_uid() -> String {
@@ -64,12 +70,12 @@ fn current_uid() -> String {
 #[test]
 fn status_and_stop_without_chasmd() {
     let channel = format!("test-ctl-none-{}", std::process::id());
-    let home = std::env::temp_dir().join(&channel);
+    let home = tempfile::tempdir().unwrap();
     let run = |sub: &str| {
-        Command::new(chasm_bin())
+        chasm_fake::locate::channel_command(chasm_bin())
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
-            .env("HOME", &home)
+            .env("HOME", home.path())
             .output()
             .unwrap()
     };
@@ -103,7 +109,7 @@ fn start_status_and_stop_a_live_chasmd() {
     .unwrap();
     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
     let run = |sub: &str| {
-        let out = Command::new(chasm_bin())
+        let out = chasm_fake::locate::channel_command(chasm_bin())
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
             .env("CHASMD_BIN", &wrapper)
@@ -143,17 +149,14 @@ fn start_waits_out_a_chasmd_that_still_holds_the_lock() {
     let channel = format!("test-ctl-held-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let _end = ended(&channel, home.path());
-    let data_dir = home
-        .path()
-        .join("Library/Application Support/chasm")
-        .join(&channel);
+    let data_dir = paths(&channel, home.path()).data_dir;
     std::fs::create_dir_all(&data_dir).unwrap();
     // A chasmd that has unlinked its socket and not yet let go of the lock.
     let lock = chasm_core::daemon::DaemonLock::try_acquire(&data_dir)
         .unwrap()
         .unwrap();
     let ctl = |sub: &str| {
-        Command::new(chasm_bin())
+        chasm_fake::locate::channel_command(chasm_bin())
             .args(["ctl", sub])
             .env("CHASM_CHANNEL", &channel)
             .env("CHASMD_BIN", &chasmd)
@@ -229,21 +232,13 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
     let channel = format!("test-ctl-old-{}", std::process::id());
     let home = tempfile::tempdir().unwrap();
     let _end = ended(&channel, home.path());
-    let data_dir = home
-        .path()
-        .join("Library/Application Support/chasm")
-        .join(&channel);
+    let paths = paths(&channel, home.path());
+    let data_dir = paths.data_dir.clone();
     std::fs::create_dir_all(&data_dir).unwrap();
-    let uid = current_uid().parse().unwrap();
-    let paths = chasm_core::channel::ChannelPaths::new(
-        chasm_core::channel::Channel::parse(&channel).unwrap(),
-        home.path(),
-        uid,
-    );
     let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let old = old_chasmd(paths.clone(), &data_dir);
     let ctl = |args: &[&str]| {
-        let out = Command::new(chasm_bin())
+        let out = chasm_fake::locate::channel_command(chasm_bin())
             .arg("ctl")
             .args(args)
             .env("CHASM_CHANNEL", &channel)
@@ -316,15 +311,41 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
     let shim = chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN");
     let channel = format!("test-ctl-restart-{}", std::process::id());
-    let home = tempfile::tempdir().unwrap();
-    let _end = ended(&channel, home.path());
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let data = home.path().join("data");
+    let runtime = home.path().join("runtime");
+    std::fs::create_dir(&runtime).unwrap();
+    std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut expected = paths(&channel, home.path());
+    if cfg!(target_os = "linux") {
+        expected.data_dir = data.join("chasm").join(&channel);
+        expected.runtime_dir = runtime.join("chasm").join(&channel);
+    }
+    let end = chasm_run::procs::ChannelGuard::new(expected.clone());
     // An agent that never answers, so its run stays as it started.
     let claude = home.path().join("claude");
-    std::fs::write(&claude, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    std::fs::write(
+        &claude,
+        format!(
+            "#!/bin/sh\n'{}' ctl channel > \"$HOME/child-paths\"\nexec sleep 600\n",
+            chasm_bin().display()
+        ),
+    )
+    .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let ctl = |args: &[&str]| {
-        Command::new(chasm_bin())
-            .arg("ctl")
+        let mut cmd = Command::new(chasm_bin());
+        cmd.env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("XDG_CONFIG_HOME", home.path().join("config"))
+            .env("XDG_DATA_HOME", &data)
+            .env("XDG_RUNTIME_DIR", &runtime);
+        if args == ["status"] || args == ["restart"] {
+            cmd.env_remove("XDG_RUNTIME_DIR")
+                .env("SHELL", "/bin/sh")
+                .env("TERM", "xterm");
+        }
+        cmd.arg("ctl")
             .args(args)
             .env("CHASM_CHANNEL", &channel)
             .env("CHASMD_BIN", &chasmd)
@@ -364,10 +385,25 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
             std::thread::sleep(Duration::from_millis(50));
         }
     };
+    let layout = run(&["channel"]);
+    assert!(layout.contains(&format!("data_dir={}\n", expected.data_dir.display())));
+    assert!(layout.contains(&format!("runtime_dir={}\n", expected.runtime_dir.display())));
     assert!(run(&["start"]).contains("epoch=1\n"));
     run(&["session", "new", "--cwd", home.path().to_str().unwrap()]);
     let child = attached();
     guard.child = Some(child.clone());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(home.path().join("child-paths"))
+        .as_deref()
+        .ok()
+        != Some(&layout)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "nested CLI did not report {layout}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
 
     let restarted = run(&["restart"]);
     assert!(restarted.contains("epoch=2\nphase=ready\n"), "{restarted}");
@@ -378,6 +414,17 @@ fn restart_brings_up_a_new_chasmd_that_keeps_the_runs() {
     // With nothing running, restart starts one.
     assert!(run(&["restart"]).contains("epoch=3\n"));
     drop(guard);
+    let session = std::fs::read_dir(expected.data_dir.join("sessions"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    drop(end);
+    assert!(!expected.runtime_dir.exists());
+    assert!(expected.data_dir.join("chasm.sqlite").is_file());
+    assert!(expected.data_dir.join("history.sqlite").is_file());
+    assert!(session.join("runs/1/intent.json").is_file());
 }
 
 #[test]
@@ -402,7 +449,7 @@ fn act_open_project_registers_the_repository_once() {
     git(&["init", "-q", "-b", "main"]);
     git(&["commit", "-q", "--allow-empty", "-m", "init"]);
     let ctl = |args: &[&str]| {
-        let out = Command::new(chasm_bin())
+        let out = chasm_fake::locate::channel_command(chasm_bin())
             .arg("ctl")
             .args(args)
             .env("CHASM_CHANNEL", &channel)

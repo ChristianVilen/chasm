@@ -60,6 +60,47 @@ chasmd. `chasm ctl status` shows each run's shim `build_id=`.
 Binaries on different channels never talk; `chasm_core::channel` says how a
 process picks its channel.
 
+Run `chasm ctl channel` to print the channel and both directories. Set XDG
+variables for the whole login session. The desktop launcher and shell
+need the same data home. On Linux, chasmd records its runtime directory in
+the data directory's `chasmd.lock`. A client with a different runtime
+environment reuses that directory when it passes the ownership, path and
+channel checks and still contains a daemon or shim socket. The runtime
+lock records the device and inode of the data lock so a stale path cannot
+redirect a client to a different database. chasmd passes
+`CHASM_CHANNEL_DATA_DIR` and `CHASM_CHANNEL_RUNTIME_DIR` to shims, terminals
+and agents so their own XDG settings can differ.
+
+| Platform | Persistent data | Runtime |
+| --- | --- | --- |
+| Linux | `$XDG_DATA_HOME/chasm/<channel>` | `$XDG_RUNTIME_DIR/chasm/<channel>` |
+| macOS | `~/Library/Application Support/chasm/<channel>` | `/tmp/chasm-<uid>/<channel>` |
+
+On Linux, unset, empty or relative `XDG_DATA_HOME` means
+`~/.local/share`. Keep data outside the runtime tree. Chasm rejects unsafe
+data paths instead of opening a different database. Use absolute UTF-8
+paths without control characters, `..` or symlinks. A root-owned top-level
+link such as `/home` is resolved for data. Existing directories must belong
+to you or root. Group or world write access requires a sticky directory
+such as `/tmp` with an existing protected child.
+
+Linux falls back to `/tmp/chasm-<uid>/<channel>` when `XDG_RUNTIME_DIR`
+is absent, relative, missing, unsafe or too long. The runtime root must
+be an existing directory owned by your effective uid with mode `0700`.
+All socket names, including chasmd's temporary socket, must fit in 107
+bytes including the path. Chasm creates its own runtime directories with
+mode `0700` and refuses existing ones with the wrong owner or mode.
+The isolated Linux showcase leaves `XDG_RUNTIME_DIR` unset so its cleanup
+tool can find fixtures in the private fallback directory.
+
+Stop the app, chasmd and shims before clearing runtime files. Removing
+the sockets and other runtime state or uninstalling the binaries leaves
+`chasm.sqlite`, `history.sqlite`, logs and `sessions/<id>/runs/` in the
+data directory. Linux does not move or remove data from earlier builds
+under `~/Library/Application Support/chasm`.
+
+### macOS bundle
+
 - Replace an installed bundle in one rename (`scripts/assemble-bundle` uses
   `renamex_np(RENAME_SWAP)`). Never copy over a binary inside a signed
   bundle: macOS kills the next launch of an executable whose signed pages

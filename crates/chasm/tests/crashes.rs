@@ -3,7 +3,6 @@
 //! the reports.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use chasm_fake::locate::cargo_bin;
 
@@ -13,7 +12,7 @@ fn run(exe: &Path, binary: &str, home: &Path) -> String {
     // Debug builds leave line tables in the object files, whose paths a
     // build may record relative to the profile's target directory.
     let target = Path::new(env!("CARGO_BIN_EXE_chasm")).parent().unwrap();
-    let out = Command::new(exe)
+    let out = chasm_fake::locate::channel_command(exe)
         .current_dir(target)
         .env("HOME", home)
         .env("CHASM_CHANNEL", CHANNEL)
@@ -26,9 +25,12 @@ fn run(exe: &Path, binary: &str, home: &Path) -> String {
 }
 
 fn crashes_dir(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/chasm")
-        .join(CHANNEL)
-        .join("crashes")
+    chasm_core::channel::ChannelPaths::new(
+        chasm_core::channel::Channel::parse(CHANNEL).unwrap(),
+        home,
+        0,
+    )
+    .crashes_dir()
 }
 
 #[test]
@@ -80,7 +82,7 @@ fn panics_leave_a_report_with_source_lines() {
         );
     }
 
-    let out = Command::new(chasm_bin())
+    let out = chasm_fake::locate::channel_command(chasm_bin())
         .args(["ctl", "crashes"])
         .env("HOME", home.path())
         .env_remove("CHASM_TEST_PANIC")

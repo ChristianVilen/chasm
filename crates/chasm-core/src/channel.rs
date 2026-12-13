@@ -14,11 +14,11 @@
 //! A shim instead takes the channel from its run's `intent.json`, so it
 //! stays on the channel the run started on.
 //!
-//! Per channel:
-//! - data: `~/Library/Application Support/chasm/<channel>/`
-//! - runtime: `/tmp/chasm-<uid>/<channel>/` (mode 0700). The runtime root is
-//!   `/tmp` rather than `$TMPDIR` because macOS's per-user temporary directory
-//!   is long enough to push socket paths past the `sun_path` limit.
+//! Linux uses XDG data and runtime directories. macOS uses Application
+//! Support and a short private directory under /tmp. See docs/compatibility.md.
+
+#[cfg(target_os = "linux")]
+mod xdg;
 
 use std::ffi::OsString;
 use std::fmt;
@@ -33,9 +33,9 @@ pub const CHANNEL_ENV: &str = "CHASM_CHANNEL";
 /// The `Info.plist` key naming a bundle's channel.
 const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
 
-/// Size of `sockaddr_un.sun_path` on macOS, including the trailing NUL, so a
+/// Size of `sockaddr_un.sun_path`, including the trailing NUL, so a
 /// socket path must be shorter than this many bytes.
-pub const SOCKET_PATH_MAX: usize = 104;
+pub const SOCKET_PATH_MAX: usize = if cfg!(target_os = "linux") { 108 } else { 104 };
 
 const MAX_CHANNEL_LEN: usize = 48;
 const RUNTIME_ROOT: &str = "/tmp";
@@ -224,17 +224,22 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelPaths {
     pub channel: Channel,
-    /// Persistent data: `~/Library/Application Support/chasm/<channel>`.
+    /// Persistent databases, logs and run records.
     pub data_dir: PathBuf,
-    /// Sockets and other per-boot state: `/tmp/chasm-<uid>/<channel>`.
+    /// Sockets and other disposable state.
     pub runtime_dir: PathBuf,
     uid: u32,
 }
 
 impl ChannelPaths {
+    /// Platform defaults without environment overrides or filesystem lookups.
     pub fn new(channel: Channel, home: &Path, uid: u32) -> Self {
         let data_dir = home
-            .join("Library/Application Support/chasm")
+            .join(if cfg!(target_os = "linux") {
+                ".local/share/chasm"
+            } else {
+                "Library/Application Support/chasm"
+            })
             .join(channel.as_str());
         let runtime_dir = Path::new(RUNTIME_ROOT)
             .join(format!("chasm-{uid}"))
@@ -259,15 +264,39 @@ impl ChannelPaths {
 
     /// Paths for this process's channel, home directory and effective uid.
     pub fn current() -> Result<Self, ChannelError> {
-        let channel = Channel::current()?;
-        let home = std::env::home_dir().ok_or(ChannelError::NoHome)?;
-        Ok(Self::new(channel, &home, current_uid()))
+        Self::for_channel(Channel::current()?)
     }
 
-    /// Creates the runtime directory and its `chasm-<uid>` parent with mode
+    /// Resolve process paths for an explicit channel, e.g. a shim's intent.
+    pub fn for_channel(channel: Channel) -> Result<Self, ChannelError> {
+        let home = std::env::home_dir().ok_or(ChannelError::NoHome)?;
+        let paths = Self::new(channel, &home, current_uid());
+        #[cfg(target_os = "linux")]
+        let paths = paths.process_paths()?;
+        Ok(paths)
+    }
+
+    /// Another launcher may have won the data lock and published its socket
+    /// since the client started. Check again on each connection attempt.
+    pub fn connection_paths(&self) -> io::Result<std::borrow::Cow<'_, Self>> {
+        #[cfg(target_os = "linux")]
+        if let Some(runtime_dir) = self.active_runtime() {
+            return Ok(std::borrow::Cow::Owned(Self {
+                runtime_dir,
+                ..self.clone()
+            }));
+        }
+        #[cfg(target_os = "linux")]
+        self.check_connection()?;
+        Ok(std::borrow::Cow::Borrowed(self))
+    }
+
+    /// Creates the runtime directory and its chasm parent with mode
     /// 0700 if missing, and fails if either exists but is not a directory
     /// owned by the paths' uid with mode 0700.
     pub fn ensure_runtime_dir(&self) -> io::Result<&Path> {
+        #[cfg(target_os = "linux")]
+        self.check_runtime_base()?;
         if let Some(parent) = self.runtime_dir.parent() {
             ensure_private_dir(parent, self.uid)?;
         }
@@ -341,6 +370,10 @@ fn ensure_private_dir(path: &Path, uid: u32) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e),
     }
+    check_private_dir(path, uid)
+}
+
+fn check_private_dir(path: &Path, uid: u32) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     let problem = if !meta.file_type().is_dir() {
         Some("is not a directory".to_owned())
@@ -365,6 +398,7 @@ fn ensure_private_dir(path: &Path, uid: u32) -> io::Result<()> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChannelError {
+    UnsafePath(String),
     InvalidName(String),
     NoHome,
     InvalidSocketName(String),
@@ -382,6 +416,7 @@ pub enum ChannelError {
 impl fmt::Display for ChannelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnsafePath(reason) => write!(f, "unsafe channel path: {reason}"),
             Self::InvalidName(name) => write!(
                 f,
                 "invalid channel {name:?}: use 1-{MAX_CHANNEL_LEN} characters of a-z, 0-9, \
@@ -550,7 +585,11 @@ mod tests {
         let paths = ChannelPaths::new(channel("dev-a"), Path::new("/Users/u"), 501);
         assert_eq!(
             paths.data_dir,
-            Path::new("/Users/u/Library/Application Support/chasm/dev-a")
+            Path::new(if cfg!(target_os = "linux") {
+                "/Users/u/.local/share/chasm/dev-a"
+            } else {
+                "/Users/u/Library/Application Support/chasm/dev-a"
+            })
         );
         assert_eq!(paths.runtime_dir, Path::new("/tmp/chasm-501/dev-a"));
         assert_eq!(

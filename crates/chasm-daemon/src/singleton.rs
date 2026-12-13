@@ -15,8 +15,7 @@ use std::path::{Path, PathBuf};
 use chasm_core::channel::ChannelPaths;
 pub use chasm_core::daemon::{DaemonLock, LOCK_FILE, SOCKET};
 
-const TMP_PREFIX: &str = "chasmd.";
-const TMP_SUFFIX: &str = ".tmp.sock";
+use chasm_core::daemon::{TMP_PREFIX, TMP_SUFFIX, temporary_socket};
 
 /// The published `chasmd.sock`. Dropping it unlinks the path if it still
 /// names the socket bound here.
@@ -43,7 +42,7 @@ impl SocketGuard {
             }
         }
         let tmp = paths
-            .socket_path(&format!("{TMP_PREFIX}{}{TMP_SUFFIX}", std::process::id()))
+            .socket_path(&temporary_socket(std::process::id()))
             .map_err(io::Error::other)?;
         let listener = UnixListener::bind(&tmp)?;
         let meta = fs::symlink_metadata(&tmp)?;

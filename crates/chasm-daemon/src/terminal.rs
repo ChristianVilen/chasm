@@ -954,10 +954,10 @@ fn start(
             },
         ),
     };
+    env.extend(extra_env.iter().cloned());
     launch::managed_env(&shared.paths, &mut env, None);
     env.insert("SHELL".to_owned(), shell.clone());
     env.insert("TERM".to_owned(), "xterm-256color".to_owned());
-    env.extend(extra_env.iter().cloned());
     let intent = Intent {
         session_id: terminal.to_owned(),
         run_id: run.to_owned(),

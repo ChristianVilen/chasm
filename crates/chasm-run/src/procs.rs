@@ -655,6 +655,8 @@ pub fn end_channel(paths: &ChannelPaths, not_before_us: u64, timeout: Duration) 
             )));
         }
     }
+    #[cfg(target_os = "linux")]
+    paths.check_runtime_dir()?;
     match std::fs::remove_dir_all(&paths.runtime_dir) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),

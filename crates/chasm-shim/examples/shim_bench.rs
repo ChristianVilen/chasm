@@ -386,12 +386,7 @@ fn start(scenario: &str, tmp: &Path) -> (Shim, UnixStream) {
         direnv_keys: Vec::new(),
     };
     session_dir::write_json_atomic(&dir, session_dir::INTENT, &intent).unwrap();
-    let paths = ChannelPaths::new(
-        Channel::parse(&channel).unwrap(),
-        &std::env::home_dir().unwrap(),
-        // SAFETY: no preconditions.
-        unsafe { libc::geteuid() },
-    );
+    let paths = ChannelPaths::for_channel(Channel::parse(&channel).unwrap()).unwrap();
     let socket = paths.shim_socket_path(SESSION_ID, &run_id).unwrap();
     let shim_exe = exe.parent().unwrap().parent().unwrap().join("chasm-shim");
     let shim = Shim {

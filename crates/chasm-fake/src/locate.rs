@@ -6,6 +6,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Run a chasm binary with the same platform defaults as ChannelPaths::new.
+pub fn channel_command(binary: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .env_remove("CHASM_CHANNEL_DATA_DIR")
+        .env_remove("CHASM_CHANNEL_RUNTIME_DIR")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_RUNTIME_DIR");
+    command
+}
+
 /// A binary of the calling test's own package: `built`, the path
 /// `env!("CARGO_BIN_EXE_<bin>")` names, unless the fixture variable `env`
 /// names a copy. Cargo on macOS replaces `built` with a new file on every

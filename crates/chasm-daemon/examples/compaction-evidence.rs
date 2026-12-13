@@ -209,10 +209,11 @@ impl Replay<'_> {
 }
 
 fn main() -> Result<()> {
-    let root = std::env::args_os()
-        .nth(1)
-        .ok_or("expected chasm data directory")?;
-    let root = Path::new(&root);
+    use chasm_core::channel::{Channel, ChannelPaths};
+    let root = match std::env::args_os().nth(1) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => ChannelPaths::for_channel(Channel::parse("stable")?)?.data_dir,
+    };
     let db =
         Connection::open_with_flags(root.join("chasm.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut sessions =
@@ -247,7 +248,8 @@ fn main() -> Result<()> {
         let dir = root.join("sessions").join(&id).join("runs");
         let mut runs = Vec::new();
         for entry in fs::read_dir(&dir)? {
-            if let Some(run) = chasm_daemon::source::parse_run(&entry?.file_name().to_string_lossy())
+            if let Some(run) =
+                chasm_daemon::source::parse_run(&entry?.file_name().to_string_lossy())
             {
                 runs.push(run);
             }

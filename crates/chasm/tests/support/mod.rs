@@ -83,6 +83,7 @@ impl Chasm {
             home.path(),
             uid,
         );
+        paths.ensure_runtime_dir().unwrap();
         Self {
             socket: paths.socket_path(chasm_core::daemon::SOCKET).unwrap(),
             _end: chasm_run::procs::ChannelGuard::new(paths),
@@ -113,7 +114,7 @@ impl Chasm {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(chasm_bin());
+        let mut cmd = chasm_fake::locate::channel_command(chasm_bin());
         cmd.args(args)
             .current_dir(&self.repo)
             .env("CHASM_CHANNEL", &self.channel)
