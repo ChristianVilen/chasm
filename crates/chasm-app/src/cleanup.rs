@@ -985,7 +985,7 @@ impl Cleanup {
                             .child(SharedString::from(format!("#{n}")))
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                cx.open_url(&url)
+                                crate::dev_control::open_url(&url, cx)
                             })
                     }))
                     .when(!after.is_empty(), |d| d.child(SharedString::from(after))),

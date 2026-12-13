@@ -715,10 +715,10 @@ impl ChatView {
             .child(reset)
             .children(path.map(|path| {
                 // Revealing a file never launches it.
-                button("image-reveal", "Reveal in Finder")
+                button("image-reveal", crate::open_in::REVEAL)
                     .child(glyph(Icon::Folder))
-                    .tooltip_beside(|_, cx| crate::tooltip::text("Reveal in Finder", cx))
-                    .on_click(move |_, _, cx| cx.reveal_path(&path))
+                    .tooltip_beside(|_, cx| crate::tooltip::text(crate::open_in::REVEAL, cx))
+                    .on_click(move |_, _, cx| crate::shell::reveal(&path, cx))
             }));
         let close = surface().child(
             button("image-close", "Close")

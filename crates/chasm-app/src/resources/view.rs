@@ -179,7 +179,7 @@ fn ports<'a>(jobs: impl IntoIterator<Item = &'a Job>, links: bool) -> Option<Div
                 .hover(|s| s.underline())
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    cx.open_url(&url);
+                    crate::dev_control::open_url(&url, cx);
                 })
         })
     });

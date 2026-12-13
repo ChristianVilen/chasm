@@ -86,8 +86,8 @@ pub struct Config {
     /// `code --new-window` or `nvim`. A terminal editor (vim, nvim, hx,
     /// emacs, nano, kak, micro…) opens in a new terminal tab of the
     /// worktree, a shell once it quits. Default: the first of `$VISUAL`
-    /// and `$EDITOR` that is an editor chasm knows, else the first of Zed,
-    /// Cursor, VS Code and Sublime Text whose app is installed.
+    /// and `$EDITOR` that is an editor chasm knows, else an installed GUI
+    /// editor found by command on Linux or by app bundle on macOS.
     pub editor: Option<String>,
     /// `project_roots`: the directories whose git repositories, those
     /// directly inside them, the app offers to open, e.g. `[~/code,
@@ -961,7 +961,11 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| c.editor.clone(),
-        default: "$VISUAL or $EDITOR, a terminal editor in a new tab, else Zed, Cursor, VS Code or Sublime Text",
+        default: if cfg!(target_os = "linux") {
+            "$VISUAL or $EDITOR, a terminal editor in a new tab, else an installed GUI editor on PATH"
+        } else {
+            "$VISUAL or $EDITOR, a terminal editor in a new tab, else Zed, Cursor, VS Code or Sublime Text"
+        },
     },
     Key {
         path: "project_roots",

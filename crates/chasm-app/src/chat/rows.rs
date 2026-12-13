@@ -1015,7 +1015,7 @@ impl ChatView {
     fn render_published(&self, notice: &Notice, url: &str, ix: usize) -> AnyElement {
         let url = url.to_owned();
         let link = ui::text_button("published-open", "Open", true)
-            .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url))
+            .on_click(move |_: &ClickEvent, _, cx| crate::dev_control::open_url(&url, cx))
             .into_any_element();
         notice_row(notice, Some(link), self.select_at(ix, 0))
     }
@@ -1708,7 +1708,7 @@ impl ChatView {
 
     /// Mention `path`'s chip in a sent prompt. A click shows a file of
     /// the worktree's `listing` in the changes panel, and opens anything
-    /// else in the editor or Finder.
+    /// else in the editor or the file manager.
     fn mention_segments(
         &self,
         path: &str,

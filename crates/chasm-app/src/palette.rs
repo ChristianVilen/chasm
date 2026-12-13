@@ -524,7 +524,7 @@ const SPECS: &[Spec] = &[
     ),
     spec(
         "reveal-in-finder",
-        "Reveal in Finder",
+        crate::open_in::REVEAL,
         Group::Worktrees,
         "worktree folder open files directory show",
     ),

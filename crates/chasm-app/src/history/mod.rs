@@ -933,7 +933,7 @@ impl HistoryBrowser {
             RowPick::CopyResume => {
                 cx.write_to_clipboard(ClipboardItem::new_string(hit.resume_command.clone()))
             }
-            RowPick::Reveal => cx.reveal_path(std::path::Path::new(&hit.path)),
+            RowPick::Reveal => crate::shell::reveal(std::path::Path::new(&hit.path), cx),
             RowPick::Delete => cx.emit(HistoryEvent::Delete(Box::new(hit))),
         }
     }
@@ -1017,7 +1017,10 @@ impl HistoryBrowser {
             entry("Copy session ID", None, RowPick::CopyId, true),
             entry("Copy resume command", None, RowPick::CopyResume, true),
             entry(
-                "Reveal transcript in Finder",
+                chasm_editor::by_platform!(
+                    "Reveal transcript in Finder",
+                    "Reveal transcript in File Manager"
+                ),
                 None,
                 RowPick::Reveal,
                 !hit.path.is_empty(),

@@ -131,7 +131,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::ToggleRead
         | Cmd::StopAgent
         | Cmd::ShowHistory
-        | Cmd::RevealInFinder
+        | Cmd::RevealInFileManager
         | Cmd::RecentlyRemoved
         | Cmd::CloseProject => OverHistory::Runs,
         _ => OverHistory::Waits,
@@ -268,7 +268,7 @@ impl Shell {
             | Cmd::ChooseEffort
             | Cmd::FocusComposer
             | Cmd::ShowHistory
-            | Cmd::RevealInFinder
+            | Cmd::RevealInFileManager
             | Cmd::RecentlyRemoved
             | Cmd::CloseProject => self.run_session_cmd(cmd, window, cx),
             Cmd::RenameSession => {
@@ -1058,7 +1058,7 @@ impl Shell {
         self.select_worktree(worktree, cx);
     }
 
-    /// Opens the worktree in the editor or reveals it in Finder, saying why if it can't.
+    /// Opens the worktree in the editor or reveals it in the file manager, saying why if it can't.
     pub(super) fn open_worktree(
         &mut self,
         worktree: &WorktreeRef,
@@ -1068,7 +1068,7 @@ impl Shell {
         let path = std::path::PathBuf::from(&worktree.path);
         match how {
             _ if !path.is_dir() => self.hint(format!("{} doesn't exist", path.display()), cx),
-            OpenIn::Finder => cx.reveal_path(&path),
+            OpenIn::FileManager => crate::shell::reveal(&path, cx),
             OpenIn::Editor => self.edit(path, None, Some(worktree), cx),
         }
     }
@@ -1083,7 +1083,7 @@ impl Shell {
         self.sidebar_event(SidebarEvent::OpenMenu(target, asked.at), cx);
     }
 
-    /// Opens the file at `path` in the editor or reveals it in Finder,
+    /// Opens the file at `path` in the editor or reveals it in the file manager,
     /// saying so if it's gone.
     pub(super) fn open_changed_file(&mut self, path: &str, how: OpenIn, cx: &mut Context<Self>) {
         let path = std::path::PathBuf::from(path);
@@ -1092,12 +1092,12 @@ impl Shell {
                 let shown = crate::paths::tilde(&path.display().to_string());
                 self.hint(format!("{shown} doesn't exist"), cx)
             }
-            OpenIn::Finder => cx.reveal_path(&path),
+            OpenIn::FileManager => crate::shell::reveal(&path, cx),
             OpenIn::Editor => self.edit(path, None, None, cx),
         }
     }
 
-    /// Opens a path a prompt mentions: a folder in Finder, a file in the
+    /// Opens a path a prompt mentions: a folder in the file manager, a file in the
     /// editor, saying so if it doesn't exist.
     pub(super) fn open_mentioned(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         match std::fs::metadata(path) {
@@ -1105,7 +1105,7 @@ impl Shell {
                 let shown = crate::paths::tilde(&path.display().to_string());
                 self.hint(format!("{shown} doesn't exist"), cx);
             }
-            Ok(m) if m.is_dir() => cx.reveal_path(path),
+            Ok(m) if m.is_dir() => crate::shell::reveal(path, cx),
             Ok(_) => self.edit(path.to_owned(), None, None, cx),
         }
     }
@@ -1142,6 +1142,9 @@ impl Shell {
         worktree: Option<&WorktreeRef>,
         cx: &mut Context<Self>,
     ) {
+        if cx.is_test() || crate::dev_control::enabled() {
+            return;
+        }
         let config = self.app_config(cx);
         let to_set = match config.as_ref() {
             Some(c) => format!("Set editor in {} to the command to use.", c.path),
@@ -1358,6 +1361,21 @@ mod tests {
                 .unwrap();
             assert_eq!(item.blocked.as_deref(), reason);
         });
+    }
+
+    #[gpui::test]
+    fn test_windows_suppress_reveal(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::shell::reveal(std::path::Path::new("/nonexistent/sample"), cx));
+    }
+
+    #[gpui::test]
+    fn test_windows_skip_editor_discovery(cx: &mut TestAppContext) {
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        shell.update(cx, |shell, cx| {
+            shell.edit("/nonexistent/sample".into(), Some(5), None, cx);
+        });
+        cx.run_until_parked();
+        shell.update(cx, |shell, _| assert!(shell.hint.is_none()));
     }
 
     #[gpui::test]

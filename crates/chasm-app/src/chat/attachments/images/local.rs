@@ -66,7 +66,7 @@ pub(in crate::chat) fn previews(
         // Revealing an unsupported file must never launch it.
         let link = Link::Action(Rc::new(LinkAction {
             target: target.clone(),
-            open: Box::new(move |_, cx| cx.reveal_path(&path)),
+            open: Box::new(move |_, cx| crate::shell::reveal(&path, cx)),
             tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
         }));
         Some((Box::new(move |window, cx| preview.render(window, cx)), link))

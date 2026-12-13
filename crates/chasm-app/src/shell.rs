@@ -13,6 +13,10 @@ mod config_banner;
 mod context_menu;
 mod crash_banner;
 mod debug_info;
+#[cfg(target_os = "linux")]
+mod desktop;
+#[cfg(target_os = "linux")]
+pub(crate) use desktop::open_url;
 mod former;
 mod keys;
 mod marks;
@@ -103,6 +107,16 @@ actions!(
     shell,
     [Quit, RestartApp, TextLarger, TextSmaller, TextReset]
 );
+
+pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
+    if cx.is_test() || crate::dev_control::enabled() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    cx.reveal_path(path);
+    #[cfg(target_os = "linux")]
+    desktop::reveal(path, cx);
+}
 
 /// Binds the window's keys the config doesn't set: quitting and
 /// restarting here, and the keys the armed prefix leaves to itself. A

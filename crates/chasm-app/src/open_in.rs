@@ -1,5 +1,5 @@
 //! Opens a worktree, or a file, in the user's editor, or reveals a worktree
-//! in Finder.
+//! in the file manager.
 //!
 //! The editor is, in order:
 //!
@@ -8,7 +8,8 @@
 //! 2. the first of `VISUAL` and `EDITOR` that names an editor Chasm knows,
 //!    a GUI or a terminal one; flags that make a GUI editor wait for the
 //!    file to close are dropped;
-//! 3. the first of Zed, Cursor, VS Code and Sublime Text whose app bundle
+//! 3. on Linux, the first installed editor command in `DEFAULTS`. On macOS,
+//!    the first of Zed, Cursor, VS Code and Sublime Text whose app bundle
 //!    is installed: its command (`zed`, `cursor`, `code`, `subl`) found on
 //!    `PATH` or in the usual install directories, which an app opened from
 //!    Finder doesn't have on its `PATH`, else the bundle, opened with
@@ -28,7 +29,24 @@ use std::time::{Duration, Instant};
 
 use crate::paths::{expand_tilde, home_dir};
 
+pub const REVEAL: &str = chasm_editor::by_platform!("Reveal in Finder", "Reveal in File Manager");
+
+#[cfg(target_os = "linux")]
+const DEFAULTS: &[&str] = &[
+    "zed",
+    "zeditor",
+    "cursor",
+    "code",
+    "codium",
+    "subl",
+    "kate",
+    "kwrite",
+    "gedit",
+    "gnome-text-editor",
+];
+
 /// Editors Chasm opens when nothing names one, with their app bundles.
+#[cfg(target_os = "macos")]
 const DEFAULTS: &[(&str, &str)] = &[
     ("zed", "Zed"),
     ("cursor", "Cursor"),
@@ -89,9 +107,13 @@ const TERMINAL_EDITORS: &[&str] = &[
 ];
 
 /// Directories searched for an editor's command besides `PATH`.
+#[cfg(target_os = "linux")]
+const EXTRA_DIRS: &[&str] = &["~/.local/bin", "/usr/local/bin", "/usr/bin", "/snap/bin"];
+#[cfg(target_os = "macos")]
 const EXTRA_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin"];
 
 /// Where app bundles are installed.
+#[cfg(target_os = "macos")]
 const APP_DIRS: &[&str] = &["/Applications", "~/Applications"];
 
 /// The environment the editor is picked from.
@@ -121,6 +143,7 @@ pub trait Probe {
     /// first on the search path.
     fn executable(&self, name: &str) -> Option<PathBuf>;
     /// The installed app bundle named `name` (without `.app`).
+    #[cfg(target_os = "macos")]
     fn app(&self, name: &str) -> Option<PathBuf>;
 }
 
@@ -140,9 +163,11 @@ pub enum Opener {
     Terminal(Launch),
 }
 
-/// Terminal editors that open `+line path` at a line, and those that open
+/// Editors that open `+line path` at a line, and those that open
 /// `path:line`.
 const PLUS_LINE_EDITORS: &[&str] = &[
+    #[cfg(target_os = "linux")]
+    "gedit",
     "vi",
     "vim",
     "nvim",
@@ -170,38 +195,48 @@ impl Launch {
     /// takes a line.
     pub fn command(&self, path: &Path, line: Option<u32>) -> Command {
         let mut command = Command::new(&self.program);
-        command.args(self.words(path, line).iter().skip(1));
+        command.args(&self.args);
+        let name = self.program.file_name().and_then(|n| n.to_str());
+        match (line, name) {
+            #[cfg(target_os = "linux")]
+            (Some(line), Some("kate" | "kwrite")) => {
+                command.arg("--line").arg(line.to_string()).arg(path);
+            }
+            #[cfg(target_os = "linux")]
+            (Some(line), Some("gnome-text-editor")) => {
+                command.arg(path).arg(format!("+{line}"));
+            }
+            (Some(line), Some(name))
+                if LINE_EDITORS.contains(&name)
+                    || COLON_LINE_TERMINAL_EDITORS.contains(&name)
+                    || LINE_EDITORS_GOTO.contains(&name) =>
+            {
+                if LINE_EDITORS_GOTO.contains(&name) {
+                    command.arg("-g");
+                }
+                let mut target = path.as_os_str().to_owned();
+                target.push(format!(":{line}"));
+                command.arg(target);
+            }
+            (Some(line), Some(name)) if PLUS_LINE_EDITORS.contains(&name) => {
+                command.arg(format!("+{line}")).arg(path);
+            }
+            _ => {
+                command.arg(path);
+            }
+        }
         command
     }
 
     /// The command opening `path` as one line for a shell, at `line` if
     /// the editor takes one.
     pub fn shell_line(&self, path: &Path, line: Option<u32>) -> String {
-        let words = self.words(path, line);
-        shlex::try_join(words.iter().map(String::as_str)).unwrap_or_else(|_| words.join(" "))
-    }
-
-    /// The program, its arguments and what opens `path` at `line`.
-    fn words(&self, path: &Path, line: Option<u32>) -> Vec<String> {
-        let mut words = vec![self.program.to_string_lossy().into_owned()];
-        words.extend(self.args.iter().cloned());
-        let name = self.program.file_name().and_then(|n| n.to_str());
-        let path = path.to_string_lossy().into_owned();
-        match (line, name) {
-            (Some(line), Some(name))
-                if LINE_EDITORS.contains(&name) || COLON_LINE_TERMINAL_EDITORS.contains(&name) =>
-            {
-                words.push(format!("{path}:{line}"));
-            }
-            (Some(line), Some(name)) if LINE_EDITORS_GOTO.contains(&name) => {
-                words.extend(["-g".to_owned(), format!("{path}:{line}")]);
-            }
-            (Some(line), Some(name)) if PLUS_LINE_EDITORS.contains(&name) => {
-                words.extend([format!("+{line}"), path]);
-            }
-            _ => words.push(path),
-        }
-        words
+        let command = self.command(path, line);
+        let words = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|w| w.to_string_lossy())
+            .collect::<Vec<_>>();
+        shlex::try_join(words.iter().map(|w| w.as_ref())).unwrap_or_else(|_| words.join(" "))
     }
 }
 
@@ -239,6 +274,17 @@ pub fn resolve(env: &EditorEnv, probe: &impl Probe) -> Result<Opener, String> {
             return Ok(opener);
         }
     }
+    #[cfg(target_os = "linux")]
+    if let Some(program) = DEFAULTS
+        .iter()
+        .find_map(|command| probe.executable(command))
+    {
+        return Ok(Opener::App(Launch {
+            program,
+            args: Vec::new(),
+        }));
+    }
+    #[cfg(target_os = "macos")]
     for (command, app) in DEFAULTS {
         let Some(bundle) = probe.app(app) else {
             continue;
@@ -280,13 +326,26 @@ fn known_editor(command: &str, probe: &impl Probe) -> Option<Opener> {
             args: args.to_vec(),
         }));
     }
-    if !GUI_EDITORS.contains(&name) {
+    #[cfg(target_os = "linux")]
+    let known = GUI_EDITORS.contains(&name) || DEFAULTS.contains(&name) || name == "emacsclient";
+    #[cfg(target_os = "macos")]
+    let known = GUI_EDITORS.contains(&name);
+    if !known {
         return None;
     }
     let program = probe.executable(program)?;
     let args = args
         .iter()
-        .filter(|a| !matches!(a.as_str(), "-w" | "--wait" | "-f" | "--nofork"))
+        .filter(|a| {
+            #[cfg(target_os = "linux")]
+            match name {
+                "kate" | "kwrite" => return !matches!(a.as_str(), "-b" | "--block"),
+                // -f names the server file.
+                "emacsclient" => return true,
+                _ => {}
+            }
+            !matches!(a.as_str(), "-w" | "--wait" | "-f" | "--nofork")
+        })
         .cloned()
         .collect();
     Some(Opener::App(Launch { program, args }))
@@ -333,6 +392,7 @@ impl Probe for System {
             .find(|p| is_executable(p))
     }
 
+    #[cfg(target_os = "macos")]
     fn app(&self, name: &str) -> Option<PathBuf> {
         APP_DIRS
             .iter()
@@ -394,6 +454,7 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         commands: HashMap<&'static str, &'static str>,
+        #[cfg(target_os = "macos")]
         apps: Vec<&'static str>,
     }
 
@@ -409,6 +470,7 @@ mod tests {
             self.commands.get(name).map(PathBuf::from)
         }
 
+        #[cfg(target_os = "macos")]
         fn app(&self, name: &str) -> Option<PathBuf> {
             self.apps
                 .contains(&name)
@@ -419,6 +481,7 @@ mod tests {
     fn fake(commands: &[(&'static str, &'static str)]) -> Fake {
         Fake {
             commands: commands.iter().copied().collect(),
+            #[cfg(target_os = "macos")]
             apps: Vec::new(),
         }
     }
@@ -481,6 +544,7 @@ mod tests {
     #[test]
     fn visual_then_editor_names_the_editor_gui_or_terminal() {
         let probe = Fake {
+            #[cfg(target_os = "macos")]
             apps: vec!["Zed"],
             ..fake(&[
                 ("nvim", "/opt/homebrew/bin/nvim"),
@@ -511,6 +575,69 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn emacsclient_frame_keeps_its_server_file() {
+        let probe = fake(&[("emacsclient", "/bin/emacsclient")]);
+        let e = env(None, Some("emacsclient -c -f 'my server' -w 10"), None);
+        assert_eq!(
+            resolve(&e, &probe),
+            app("/bin/emacsclient", &["-c", "-f", "my server", "-w", "10"])
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_discovers_commands_and_passes_a_single_file_argument() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let dir = tempfile::Builder::new()
+            .prefix("editor bin ")
+            .tempdir()
+            .unwrap();
+        let root = dir.path();
+        let probe = System {
+            path: vec![root.into()],
+            home: None,
+        };
+        fs::write(root.join("zed"), "").unwrap();
+        assert!(resolve(&EditorEnv::default(), &probe).is_err());
+        for name in ["code", "kate", "gnome-text-editor"] {
+            let script = root.join(name);
+            fs::write(&script, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
+            fs::set_permissions(script, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let file = root.join("a b $(false).rs");
+        fs::write(&file, "").unwrap();
+        for (env, name, args) in [
+            (
+                EditorEnv::default(),
+                "code",
+                format!("-g\n{}:7\n", file.display()),
+            ),
+            (
+                env(None, Some("kate --block"), Some("code")),
+                "kate",
+                format!("--line\n7\n{}\n", file.display()),
+            ),
+            (
+                env(None, Some("missing"), Some("gnome-text-editor")),
+                "gnome-text-editor",
+                format!("{}\n+7\n", file.display()),
+            ),
+        ] {
+            let Opener::App(editor) = resolve(&env, &probe).unwrap() else {
+                panic!()
+            };
+            assert_eq!(editor.program, root.join(name));
+            super::launch(&editor, &file, Some(7)).unwrap();
+            assert_eq!(
+                fs::read_to_string(root.join(format!("{name}.args"))).unwrap(),
+                args
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
     fn a_default_needs_its_app_installed() {
         // A command on PATH without its app, such as a shim, is passed
         // over.
@@ -547,6 +674,17 @@ mod tests {
         assert_eq!(
             terminal_command(&launch("/bin/nvim", &["-p"]), Path::new("/w/repo"), None),
             "/bin/nvim -p /w/repo; exec \"${SHELL:-/bin/sh}\" -l"
+        );
+    }
+
+    #[test]
+    fn gui_line_arguments_preserve_path_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/test-\xff"));
+        let cmd = launch("/bin/code", &[]).command(path, Some(3));
+        assert_eq!(
+            cmd.get_args().last().unwrap().as_bytes(),
+            b"/tmp/test-\xff:3"
         );
     }
 

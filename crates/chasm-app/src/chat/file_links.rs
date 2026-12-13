@@ -142,7 +142,7 @@ fn image_link(
                                 chat.open_local_image(path, image, natural, window, cx);
                             });
                         }
-                        None => cx.reveal_path(&path),
+                        None => crate::shell::reveal(&path, cx),
                     })
                     .ok();
                 })

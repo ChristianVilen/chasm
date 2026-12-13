@@ -113,10 +113,17 @@ pub enum Link {
     Action(Rc<LinkAction>),
 }
 
+/// Lets a host intercept external links, including links inside markup.
+pub struct UrlOpener(pub fn(&str, &App));
+impl gpui::Global for UrlOpener {}
+
 impl Link {
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         match self {
-            Link::Url(url) => cx.open_url(url),
+            Link::Url(url) => match cx.try_global::<UrlOpener>() {
+                Some(opener) => (opener.0)(url, cx),
+                None => cx.open_url(url),
+            },
             Link::Action(action) => {
                 cx.default_global::<LinkTip>().over = None;
                 (action.open)(window, cx);

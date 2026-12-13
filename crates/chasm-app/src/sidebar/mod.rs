@@ -1101,7 +1101,7 @@ pub fn pr_badge(id: impl Into<SharedString>, pr: &PullRequest, pill: bool) -> St
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_: &ClickEvent, _, cx| {
             cx.stop_propagation();
-            cx.open_url(&url);
+            crate::dev_control::open_url(&url, cx);
         })
         .child(SharedString::from(format!("#{}", pr.number)))
         .children(mark)

@@ -644,7 +644,7 @@ pub(super) fn ports_badge(
         .on_click(move |event: &ClickEvent, window, cx| {
             cx.stop_propagation();
             if first.opens() {
-                cx.open_url(&first.url());
+                crate::dev_control::open_url(&first.url(), cx);
             } else {
                 on_click(
                     SidebarEvent::OpenMenu(

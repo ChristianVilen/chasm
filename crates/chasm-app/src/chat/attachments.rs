@@ -964,14 +964,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
         let small = png(40, 30);
-        let a = import(
-            &paths,
-            Pending::Image {
-                bytes: small.clone(),
-                name: None,
-            },
-        )
-        .unwrap();
+        let image = gpui::Image::from_bytes(gpui::ImageFormat::Png, small.clone());
+        let mut item = ClipboardItem::new_image(&image);
+        let Some(Intake::Files(mut files)) = pasted(&mut item).unwrap().pop() else {
+            panic!("expected an image paste");
+        };
+        let a = import(&paths, files.pop().unwrap()).unwrap();
         let Attachment::Image {
             blob,
             media_type,

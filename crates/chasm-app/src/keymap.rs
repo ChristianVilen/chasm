@@ -596,7 +596,7 @@ impl Cmd {
             "choose-effort" => ChooseEffort,
             "focus-composer" => FocusComposer,
             "show-history" => ShowHistory,
-            "reveal-in-finder" => RevealInFinder,
+            "reveal-in-finder" => RevealInFileManager,
             "recently-removed" => RecentlyRemoved,
             "close-project" => CloseProject,
             _ => return None,

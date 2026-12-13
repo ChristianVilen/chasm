@@ -56,11 +56,14 @@ impl Shell {
                 notice.count
             );
         }
+        #[cfg(target_os = "macos")]
         let detail = format!(
             "{}\nCrashes that aren't panics are in ~/{}; `chasm ctl crashes` lists both.",
             notice.first_line,
             crash::MACOS_REPORTS_DIR
         );
+        #[cfg(target_os = "linux")]
+        let detail = notice.first_line.clone();
         let strip = strip(
             style::fail(),
             message,
@@ -72,7 +75,7 @@ impl Shell {
                 |this, _: &ClickEvent, _, cx| {
                     if let Some(notice) = this.crash.take() {
                         notice.mark_seen();
-                        cx.reveal_path(&notice.report.path);
+                        crate::shell::reveal(&notice.report.path, cx);
                     }
                     cx.notify();
                 },

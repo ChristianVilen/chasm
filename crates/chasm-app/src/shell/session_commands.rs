@@ -113,7 +113,7 @@ impl Shell {
                 Err(e) => why(Err(e)),
             },
             Cmd::FocusComposer => why(self.shown_chat(cx).map(drop)),
-            Cmd::RevealInFinder => (self.selected_worktree().is_none())
+            Cmd::RevealInFileManager => (self.selected_worktree().is_none())
                 .then(|| "No worktree is selected to reveal.".to_owned()),
             Cmd::RecentlyRemoved => {
                 let project = self.selected_project_kind();
@@ -227,9 +227,9 @@ impl Shell {
                 }
             }
             Cmd::ShowHistory => self.open_history(window, cx),
-            Cmd::RevealInFinder => {
+            Cmd::RevealInFileManager => {
                 if let Some(worktree) = self.selected_worktree() {
-                    self.open_worktree(&worktree, OpenIn::Finder, cx);
+                    self.open_worktree(&worktree, OpenIn::FileManager, cx);
                 }
             }
             Cmd::RecentlyRemoved => {

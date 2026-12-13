@@ -59,7 +59,7 @@ impl Shell {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
-            Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFinder => {
+            Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFileManager => {
                 return self.session_blocked(cmd, cx).map(Into::into);
             }
             Cmd::OpenPort => {
@@ -487,7 +487,7 @@ impl Shell {
                 match event {
                     PaletteEvent::Chose(item, _) => this.run_item(item, window, cx),
                     PaletteEvent::Port(port, ..) if port.opens() => {
-                        cx.open_url(&format!("http://localhost:{}", port.port))
+                        crate::dev_control::open_url(&format!("http://localhost:{}", port.port), cx)
                     }
                     PaletteEvent::Port(port, ..) => {
                         let text = format!("localhost:{}", port.port);

@@ -222,9 +222,8 @@ pub enum Cmd {
     FocusComposer,
     /// Shows History, as the sidebar's "History" does.
     ShowHistory,
-    /// Reveals the selected worktree in Finder, as its menu's "Reveal in
-    /// Finder" does.
-    RevealInFinder,
+    /// Reveals the selected worktree in the file manager.
+    RevealInFileManager,
     /// Lists the selected project's removed worktrees, as its menu's
     /// "Recently removed…" does.
     RecentlyRemoved,

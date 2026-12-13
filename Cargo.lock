@@ -2070,7 +2070,9 @@ name = "chasm-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "async-channel",
+ "async-io",
  "chrono",
  "futures-lite",
  "chasm-build",
@@ -2096,6 +2098,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
+ "open",
  "png 0.18.1",
  "raw-window-handle",
  "self_cell",
@@ -2108,6 +2111,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "x11rb",
+ "zbus 5.19.0",
 ]
 
 [[package]]

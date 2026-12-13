@@ -39,6 +39,47 @@ only the Chasm file. After editing a terminal config, save Chasm's config or
 restart chasmd to refresh open terminals. `chasm config show` reads the files
 afresh and labels an inherited family `ghostty` or `alacritty`.
 
+## Linux desktop actions
+
+**Reveal in File Manager** asks the desktop's FileManager1 service to
+select the worktree or file. If that fails, Chasm tries the desktop
+portal's OpenDirectory request, then desktop launchers such as `xdg-open`
+and `gio open` to open the worktree or the file's parent folder. The
+keymap command is `reveal-in-finder` on both platforms.
+
+Set `editor` in config.yaml to a command such as `code --new-window`.
+Quote executable paths containing spaces. A broken setting gives an
+error. With no setting, Chasm tries known editors in `VISUAL`, then
+`EDITOR`. Terminal editors open in a worktree tab. For other commands
+such as custom wrappers, use the explicit setting.
+
+Automatic discovery checks `zed`, `zeditor`, `cursor`, `code`, `codium`,
+`subl`, `kate`, `kwrite`, `gedit` and `gnome-text-editor` in order. It
+searches absolute PATH entries, then `~/.local/bin`, `/usr/local/bin`,
+`/usr/bin` and `/snap/bin`. Editors vary in support for opening folders.
+
+Chasm hands browser links to desktop launchers and falls back to the
+OpenURI portal. When all handlers fail, Chasm shows a banner. On Wayland,
+the new window may open in the background because these requests have no
+activation token. The project picker runs inside Chasm. Pasting an image
+or dropping an image file into the composer attaches it. Dropping other
+files inserts escaped paths. For clipboard offers containing both text
+and an image, GPUI prefers text on Wayland and images on X11.
+
+### Linux release checks
+
+On virtual KWin with Wayland and Xwayland, a GPUI probe exercised text
+and PNG clipboard offers, a mixed file drop from GTK, fake file manager,
+editor and browser handlers, and file chooser selection, cancellation
+and a missing portal. The chooser test covered GPUI directly. Controlled
+demos suppress external launches and use synthetic input.
+
+Before release, check both a real Wayland session and native X11. Verify
+file selection, folder fallback, browser focus, the configured editor's
+line position, and composer paste and drop from the installed desktop
+apps. Include mixed clipboard formats and large file lists. GPUI reads
+only the first 4 KiB of X11 drop data.
+
 ## Linux notification banners
 
 Open the command palette and choose **Turn on notification banners…**.

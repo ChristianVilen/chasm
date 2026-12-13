@@ -147,7 +147,10 @@ pub fn open_url(url: &str, cx: &App) {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(url.to_owned());
     } else {
+        #[cfg(target_os = "macos")]
         cx.open_url(url);
+        #[cfg(target_os = "linux")]
+        crate::shell::open_url(url, cx);
     }
 }
 

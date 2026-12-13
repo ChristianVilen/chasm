@@ -1,5 +1,5 @@
 //! The sidebar's menus: snooze, wake and archive on an agent's line,
-//! restore in the list of archived sessions, open in an editor or Finder on
+//! restore in the list of archived sessions, open in an editor or the file manager on
 //! a worktree, a project's on its heading, the agents waiting in other
 //! projects in focus mode, and the toast that undoes the last snooze or
 //! archive.
@@ -92,7 +92,7 @@ pub enum Pick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenIn {
     Editor,
-    Finder,
+    FileManager,
 }
 
 /// Where a menu opens.
@@ -550,7 +550,11 @@ pub fn worktree_menu(
         },
         separator(),
         item("Open in editor", None, Some(Pick::OpenIn(OpenIn::Editor))),
-        item("Reveal in Finder", None, Some(Pick::OpenIn(OpenIn::Finder))),
+        item(
+            crate::open_in::REVEAL,
+            None,
+            Some(Pick::OpenIn(OpenIn::FileManager)),
+        ),
     ];
     let processes = item(
         "Processes…",
@@ -777,7 +781,7 @@ pub fn link_menu(uri: &str) -> Vec<MenuItem<Pick>> {
 
 /// A changed file's menu: copy its path from its worktree's root, its
 /// whole path and its diff, open it in the editor and reveal it in
-/// Finder. A file gone from disk can only be copied.
+/// the file manager. A file gone from disk can only be copied.
 pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> {
     let gone = || Some("missing".to_owned());
     let there = |label: &str, how| match file.exists {
@@ -798,7 +802,7 @@ pub fn file_menu(file: &crate::file_actions::FileTarget) -> Vec<MenuItem<Pick>> 
         diff,
         separator(),
         there("Open in editor", OpenIn::Editor),
-        there("Reveal in Finder", OpenIn::Finder),
+        there(crate::open_in::REVEAL, OpenIn::FileManager),
     ]
 }
 
@@ -1102,7 +1106,7 @@ pub(crate) mod tests {
                 ("Copy absolute path".into(), true),
                 ("Copy diff".into(), false),
                 ("Open in editor".into(), false),
-                ("Reveal in Finder".into(), false),
+                (crate::open_in::REVEAL.into(), false),
             ]
         );
     }
@@ -1356,7 +1360,7 @@ pub(crate) mod tests {
             [
                 "New agent",
                 "Open in editor",
-                "Reveal in Finder",
+                crate::open_in::REVEAL,
                 "Processes…"
             ]
         );
@@ -1426,7 +1430,7 @@ pub(crate) mod tests {
             [
                 "New agent",
                 "Open in editor",
-                "Reveal in Finder",
+                crate::open_in::REVEAL,
                 "Copy branch name",
                 "Processes…",
                 "Merge into main and remove…",
