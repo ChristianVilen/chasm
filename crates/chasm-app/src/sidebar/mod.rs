@@ -1278,6 +1278,33 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(diff)
         .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
+    // Hover moves badges and actions across the header. Its leading icon stays put.
+    let header = header.when(crate::dev_control::targets_enabled(), |d| {
+        let selected = on
+            && group
+                .agents
+                .iter()
+                .any(|a| cx.props.selected == Some(Selection::Agent(a.id)) && !a.titled);
+        d.child(
+            div()
+                .absolute()
+                .left(style::r(7.))
+                .top_0()
+                .h_full()
+                .w(style::icon::I13)
+                .children(
+                    group
+                        .agents
+                        .iter()
+                        .map(|a| crate::dev_control::target(format!("worktree-agent-{}", a.id))),
+                )
+                .when(selected, |d| {
+                    d.children(group.agents.iter().map(|a| {
+                        crate::dev_control::target(format!("worktree-untitled-selected-{}", a.id))
+                    }))
+                }),
+        )
+    });
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
     let badge = (card.workers.as_ref())
         .filter(|w| w.folded)

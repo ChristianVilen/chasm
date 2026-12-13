@@ -317,6 +317,16 @@ impl SearchPalette {
         let place = place(&self.model, hit.cwd.as_deref());
         div()
             .id(("search-row", at))
+            // Previous hits stay painted while the next query is in flight.
+            .when(
+                crate::dev_control::targets_enabled() && self.current && !self.indexing && selected,
+                |d| {
+                    d.child(crate::dev_control::target(format!(
+                        "search-selected-{}",
+                        self.query.read(cx).text()
+                    )))
+                },
+            )
             .flex_none()
             .px(style::r(12.))
             .py(style::r(7.))
