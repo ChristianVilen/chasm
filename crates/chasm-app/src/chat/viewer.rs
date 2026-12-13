@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use super::ChatView;
+use super::attachments::images::local::Decoded;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -288,18 +289,6 @@ impl Viewer {
     }
 }
 
-/// Whether any pixel of `image`'s first frame is less than opaque.
-fn translucent(image: &RenderImage) -> bool {
-    // BGRA, alpha last.
-    image.as_bytes(0).is_some_and(|bytes| {
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[3] < u8::MAX)
-    })
-}
-
 /// The room a fitted image leaves at the window's sides, and above and
 /// below it for the controls.
 const MARGIN_X: gpui::Rems = style::r(24.);
@@ -350,20 +339,26 @@ impl ChatView {
     }
 
     /// Shows the image file at `path`, which the transcript draws as
-    /// `preview`, over the window, fitted.
+    /// `shown`, over the window, fitted.
     pub(super) fn open_local_image(
         &mut self,
         path: PathBuf,
-        preview: Arc<RenderImage>,
-        natural: (u32, u32),
+        shown: Decoded,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Decoded {
+            image: preview,
+            natural,
+            translucent,
+        } = shown;
         let drawn = preview.size(0);
         // A file no larger than its preview is already at its own pixels.
-        let read = (natural.0 > drawn.width.0 as u32 || natural.1 > drawn.height.0 as u32)
-            .then(|| super::attachments::images::local::original(path.clone(), cx));
-        let translucent = translucent(&preview);
+        let read =
+            (natural.0 > drawn.width.0 as u32 || natural.1 > drawn.height.0 as u32).then(|| {
+                let read = super::attachments::images::local::original(path.clone(), cx);
+                cx.background_spawn(async move { read.await.map(|full| full.image) })
+            });
         let picture = Picture::Local {
             path,
             preview,
@@ -1295,8 +1290,14 @@ mod tests {
             pixels.put_pixel(3, 5, image::Rgba([40, 90, 160, alpha]));
             gpui::RenderImage::new(vec![image::Frame::new(pixels)])
         };
-        assert!(!super::translucent(&bitmap(255)));
-        assert!(super::translucent(&bitmap(0)));
-        assert!(super::translucent(&bitmap(128)));
+        assert!(!super::super::attachments::images::local::translucent(
+            &bitmap(255)
+        ));
+        assert!(super::super::attachments::images::local::translucent(
+            &bitmap(0)
+        ));
+        assert!(super::super::attachments::images::local::translucent(
+            &bitmap(128)
+        ));
     }
 }

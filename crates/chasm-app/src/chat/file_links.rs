@@ -136,10 +136,8 @@ fn image_link(
                     let image = read.await;
                     cx.update(|window, cx| match image {
                         Some(image) => {
-                            let size = image.size(0);
-                            let natural = (size.width.0 as u32, size.height.0 as u32);
                             let _ = chat.update(cx, |chat, cx| {
-                                chat.open_local_image(path, image, natural, window, cx);
+                                chat.open_local_image(path, image, window, cx);
                             });
                         }
                         None => crate::shell::reveal(&path, cx),

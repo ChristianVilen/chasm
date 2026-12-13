@@ -96,7 +96,8 @@ impl Preview {
         let id = model::rehash(version, &self.path);
         let state = window.use_keyed_state(("markdown-image", id as usize), cx, |_, cx| {
             cx.on_release(|state: &mut State, cx| {
-                if let Some((image, _)) = state.0.take() {
+                if let Some(decoded) = state.0.take() {
+                    let image = decoded.image;
                     cx.default_global::<Reads>().bytes -= image.as_bytes(0).unwrap().len();
                     cx.drop_image(image, None);
                 }
@@ -110,17 +111,16 @@ impl Preview {
             }
             State(None)
         });
-        let (image, natural) = state.read(cx).0.clone()?;
+        let decoded = state.read(cx).0.clone()?;
+        let (image, natural) = (decoded.image.clone(), decoded.natural);
         let size = image.size(0);
-        let (w, h) = fit((size.width.0 as u32, size.height.0 as u32), (640, 420));
-        let zoom: chasm_markup_view::Zoom = {
-            let image = image.clone();
-            Rc::new(move |window, cx| {
-                let _ = chat.update(cx, |chat, cx| {
-                    chat.open_local_image(path.clone(), image.clone(), natural, window, cx);
-                });
-            })
-        };
+        let (w, _) = fit((size.width.0 as u32, size.height.0 as u32), (640, 420));
+        let translucent = decoded.translucent;
+        let zoom: chasm_markup_view::Zoom = Rc::new(move |window, cx| {
+            let _ = chat.update(cx, |chat, cx| {
+                chat.open_local_image(path.clone(), decoded.clone(), window, cx);
+            });
+        });
         // The hover group's name is its identity among those on screen.
         let group = SharedString::from(format!("markdown-image-{id}"));
         // Says that the image opens larger, and does so for one whose click
@@ -163,9 +163,14 @@ impl Preview {
                 .mt(style::space::S4)
                 .w(style::r(w as f32))
                 .max_w_full()
-                .aspect_ratio(w as f32 / h as f32)
+                // The image's own shape, which `Contain` then fills
+                // exactly.
+                .aspect_ratio(natural.0.max(1) as f32 / natural.1.max(1) as f32)
                 .debug_selector(|| "markdown-image".to_owned())
-                .bg(style::image_canvas())
+                // Light behind a transparent diagram. Never behind an opaque
+                // image, whose edges it would line where the box and the
+                // image land on different pixels.
+                .when(translucent, |d| d.bg(style::image_canvas()))
                 .child(img(image).size_full().object_fit(ObjectFit::Contain))
                 .child(Hover::probe(group.clone()))
                 .child(Hover::revealed(badge, &group)),
@@ -176,13 +181,35 @@ impl Preview {
 
 /// The file at `path` at its own size, within the limits its preview was
 /// read under.
-pub(in crate::chat) fn original(path: PathBuf, cx: &App) -> Task<Option<Arc<RenderImage>>> {
-    cx.background_spawn(async move { read(&path, None).map(|(image, _)| image) })
+pub(in crate::chat) fn original(path: PathBuf, cx: &App) -> Task<Option<Decoded>> {
+    cx.background_spawn(async move { read(&path, None) })
+}
+
+/// An image file as read.
+#[derive(Clone)]
+pub(in crate::chat) struct Decoded {
+    pub image: Arc<RenderImage>,
+    /// The file's own size in pixels.
+    pub natural: Size,
+    /// Whether any of its pixels lets what is behind it show.
+    pub translucent: bool,
+}
+
+/// Whether any pixel of `image`'s first frame is less than opaque.
+pub(in crate::chat) fn translucent(image: &RenderImage) -> bool {
+    // BGRA, alpha last.
+    image.as_bytes(0).is_some_and(|bytes| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] < u8::MAX)
+    })
 }
 
 // The row owns both successful and failed reads while it is on screen.
 // A new reply or a return to the row reads the current file at that path.
-struct State(Option<(Arc<RenderImage>, Size)>);
+struct State(Option<Decoded>);
 
 #[derive(Default)]
 struct Reads {
@@ -210,7 +237,7 @@ fn start(cx: &mut App) {
                 cx.default_global::<Reads>().active -= 1;
                 if let Some(image) = image {
                     let _ = state.update(cx, |state, cx| {
-                        let bytes = image.0.as_bytes(0).unwrap().len();
+                        let bytes = image.image.as_bytes(0).unwrap().len();
                         let reads = cx.default_global::<Reads>();
                         if reads.bytes + bytes <= BUDGET {
                             reads.bytes += bytes;
@@ -232,9 +259,20 @@ fn start(cx: &mut App) {
     }
 }
 
+/// The image at `path`, scaled down to `bounds` if given.
+fn read(path: &Path, bounds: Option<Size>) -> Option<Decoded> {
+    let (image, natural) = decode(path, bounds)?;
+    let translucent = translucent(&image);
+    Some(Decoded {
+        image,
+        natural,
+        translucent,
+    })
+}
+
 /// The image at `path` and its own size in pixels, scaled down to `bounds`
 /// if given.
-fn read(path: &Path, bounds: Option<Size>) -> Option<(Arc<RenderImage>, Size)> {
+fn decode(path: &Path, bounds: Option<Size>) -> Option<(Arc<RenderImage>, Size)> {
     if !path.metadata().ok()?.is_file() {
         return None;
     }
@@ -358,12 +396,20 @@ mod tests {
         image::RgbaImage::from_pixel(2560, 20, image::Rgba([1, 2, 3, 255]))
             .save(&path)
             .unwrap();
-        let (bitmap, natural) = read(&path, Some(BOUNDS)).unwrap();
+        let Decoded {
+            image: bitmap,
+            natural,
+            ..
+        } = read(&path, Some(BOUNDS)).unwrap();
         assert_eq!(bitmap.size(0), gpui::size(1280.into(), 10.into()));
         assert_eq!(&bitmap.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
         assert_eq!(natural, (2560, 20));
         // The viewer's read keeps every pixel, under the same limits.
-        let (original, natural) = read(&path, None).unwrap();
+        let Decoded {
+            image: original,
+            natural,
+            ..
+        } = read(&path, None).unwrap();
         assert_eq!(original.size(0), gpui::size(2560.into(), 20.into()));
         assert_eq!(&original.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
         assert_eq!(natural, (2560, 20));
@@ -374,5 +420,24 @@ mod tests {
             .set_len(MAX_FILE + 1)
             .unwrap();
         assert!(read(&path, Some(BOUNDS)).is_none());
+    }
+
+    /// Only a file with a pixel below full alpha reads as translucent,
+    /// whatever channels it was saved with.
+    #[test]
+    fn translucency_is_read_from_the_pixels() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = |name: &str, image: image::DynamicImage| {
+            let path = dir.path().join(name);
+            image.save(&path).unwrap();
+            read(&path, Some(BOUNDS)).unwrap().translucent
+        };
+        let rgb = image::RgbImage::from_pixel(2400, 900, image::Rgb([20, 21, 24]));
+        assert!(!save("rgb.png", rgb.clone().into()));
+        assert!(!save("rgb.jpg", rgb.into()));
+        let mut rgba = image::RgbaImage::from_pixel(1200, 800, image::Rgba([20, 21, 24, 255]));
+        assert!(!save("opaque.png", rgba.clone().into()));
+        rgba.put_pixel(600, 400, image::Rgba([0, 0, 0, 0]));
+        assert!(save("clear.png", rgba.into()));
     }
 }
