@@ -71,6 +71,10 @@ pub(crate) fn inherits(key: &str) -> bool {
 /// The line that ends a turn.
 const SYNC_MARKER: &str = r#""method":"turn/completed""#;
 
+const QUESTION_HINT: &str = "- After `request_user_input_async`, do any independent work, then \
+end your turn if you need the answer. The question stays open and the user's reply resumes you. \
+Never sleep, poll or schedule a heartbeat to wait for an answer.";
+
 impl HarnessDriver for Codex {
     fn argv(
         &self,
@@ -176,7 +180,7 @@ impl HarnessDriver for Codex {
                         .then(|| {
                             wire::instructions(
                                 developer_instructions.as_deref(),
-                                crate::skill::HINT,
+                                &format!("{}\n{QUESTION_HINT}", crate::skill::HINT),
                             )
                         })
                         .as_deref(),
@@ -983,12 +987,10 @@ mod tests {
         assert_eq!(msgs[3]["method"], "config/read");
         // The thread opens with the user's own instructions and chasm's hint,
         // as Codex takes a thread's in place of the user's.
+        let hint = format!("{}\n{QUESTION_HINT}", crate::skill::HINT);
         for (user, expected) in [
-            (None, crate::skill::HINT.to_owned()),
-            (
-                Some("Be brief."),
-                format!("Be brief.\n\n{}", crate::skill::HINT),
-            ),
+            (None, hint.clone()),
+            (Some("Be brief."), format!("Be brief.\n\n{hint}")),
         ] {
             live.handshake = stage(Handshake::Configured {
                 developer_instructions: user.map(str::to_owned),

@@ -901,6 +901,11 @@ def codex(cwd, prompt, intro, command, output, final, approve):
         req["msg"]["params"]["availableDecisions"] = [
             "accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": command.split()}}, "cancel"]
         s.add(req)
+        # The active chat polls MCP status independently of the approval.
+        s.add({"dir": "in", "msg": {"id": req["msg"]["id"], "result": {}},
+               "respond": {"mcpServerStatus/list": {"data": []}}})
+        s.add(msg(42))
+        s.add({"do": "exit", "code": 0})
         return s
     s.add(fix(msg(39)))
     done = fix(msg(44))
@@ -1161,9 +1166,11 @@ def main():
     env += [f"session_{k}={v}" for k, v in sessions.items()]
     env += [f"worktree_{k}={v}" for k, v in w.items()]
     env += [f"repo_{p.name}={p}" for p in (lumen, ferrite, handbook)]
-    write(FIXTURE / "demo.env", "\n".join(env) + "\n")
     if CLOCK_MODE == "live":
         CLOCK.unlink()
+    ready = FIXTURE / "demo.env.tmp"
+    write(ready, "\n".join(env) + "\n")
+    ready.replace(FIXTURE / "demo.env")
 
 
 if __name__ == "__main__":

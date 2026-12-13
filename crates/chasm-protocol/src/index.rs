@@ -279,8 +279,8 @@ pub enum SessionStatus {
 pub struct EffectiveAttention {
     pub rank: AttentionRank,
     pub reason: AttentionReason,
-    /// Names the cause, and the session, for good: a request, a turn, a
-    /// run or a rate limit episode. Another cause has another ID.
+    /// Names the cause and session for good. Each request, inline question,
+    /// turn, run or rate limit episode has its own ID.
     pub cause_id: String,
     /// When the cause arose, in evidence time. Later output, drafts and
     /// the queue don't change it.
@@ -291,7 +291,7 @@ pub struct EffectiveAttention {
 pub enum AttentionRank {
     /// A completed turn newer than what the user has seen.
     FinishedUnread,
-    /// The session can't go on without the user.
+    /// The session needs the user's attention, even if work can continue.
     NeedsYou,
 }
 

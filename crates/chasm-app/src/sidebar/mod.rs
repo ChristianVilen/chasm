@@ -1281,6 +1281,33 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         .children(diff)
         .children(op.map(|op| op_tag(op, worktree, cx)))
         .child(strip);
+    // Hover moves badges and actions across the header. Its leading icon stays put.
+    let header = header.when(crate::dev_control::targets_enabled(), |d| {
+        let selected = on
+            && group
+                .agents
+                .iter()
+                .any(|a| cx.props.selected == Some(Selection::Agent(a.id)) && !a.titled);
+        d.child(
+            div()
+                .absolute()
+                .left(style::r(7.))
+                .top_0()
+                .h_full()
+                .w(style::icon::I13)
+                .children(
+                    group
+                        .agents
+                        .iter()
+                        .map(|a| crate::dev_control::target(format!("worktree-agent-{}", a.id))),
+                )
+                .when(selected, |d| {
+                    d.children(group.agents.iter().map(|a| {
+                        crate::dev_control::target(format!("worktree-untitled-selected-{}", a.id))
+                    }))
+                }),
+        )
+    });
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
     let badge = (card.workers.as_ref())
         .filter(|w| w.folded)
@@ -1758,6 +1785,9 @@ pub fn status_label(
         None => lifecycle(),
         Some(cause) => match &cause.reason {
             AttentionReason::Approval { .. } => fixed("Waiting for approval", style::wait()),
+            AttentionReason::Question {} if matches!(row.status, SessionStatus::Working {}) => {
+                fixed("Working · Has a question", style::ask())
+            }
             AttentionReason::Question {} => fixed("Waiting for your answer", style::ask()),
             AttentionReason::UnsupportedRequest { .. } => fixed("Waiting for input", style::ask()),
             AttentionReason::RateLimited { resets_at_ms } => {
@@ -1974,6 +2004,30 @@ mod tests {
         assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
         assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
         assert_eq!(summary_text(summary(0, 0, &[], 0, true)), "no sessions");
+    }
+
+    #[test]
+    fn an_inline_question_marks_the_row_while_work_continues() {
+        let mut agent = row(SessionStatus::Working {});
+        agent.effective = Some(EffectiveAttention {
+            rank: AttentionRank::NeedsYou,
+            reason: AttentionReason::Question {},
+            cause_id: "inline:q".into(),
+            cause_ms: 10,
+        });
+        assert_eq!(agent_glyph(Some(&agent)), (Icon::StatusAsk, style::ask()));
+        assert_eq!(
+            status_label(Some(&agent), true, None).text,
+            "Working · Has a question"
+        );
+        agent.status = SessionStatus::Idle {};
+        assert_eq!(agent_glyph(Some(&agent)), (Icon::StatusAsk, style::ask()));
+        assert_eq!(
+            status_label(Some(&agent), true, None).text,
+            "Waiting for your answer"
+        );
+        agent.effective = None;
+        assert_eq!(agent_glyph(Some(&agent)).0, Icon::StatusIdle);
     }
 
     #[test]

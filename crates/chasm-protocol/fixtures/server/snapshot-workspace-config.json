@@ -54,6 +54,11 @@
             },
             "popup_sizes": { "wide": { "width": { "Cells": 100 }, "height": { "Percent": 50 } } }
           },
+          "notification_sounds": {
+            "needs_you": "Glass",
+            "finished": "Ping",
+            "shell": null
+          },
           "diagnostics": [
             {
               "severity": "Error",

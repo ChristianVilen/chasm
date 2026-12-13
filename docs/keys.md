@@ -200,6 +200,10 @@ prefix tells `⌃I` apart from `⇥`, which runs `last-tab`.
 it wraps. It starts with the agents that have waited longest for you, then
 visits agents with unread completed turns, newest first.
 
+An unanswered inline question gets a `?` in the sidebar even while the agent
+keeps working. Opening the chat leaves it there. Answer each question or
+send a regular follow-up to move on.
+
 ⌃⌘A or ⌃F ⌃A archives the shown session. For the prefix shortcut, hold
 Control while pressing F then A. A plain `a` after the prefix still starts
 the agent commands.

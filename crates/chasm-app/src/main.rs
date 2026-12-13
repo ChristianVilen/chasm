@@ -99,12 +99,7 @@ fn run_shell() -> Result<()> {
     };
 
     let controlled = dev_control::enabled();
-    let mut app = gpui_platform::application().with_assets(icons::Assets);
-    if controlled {
-        // An agent's app: no Dock icon, no menu bar, never the active app.
-        app = app.with_windowing(gpui::WindowingRequest::Headless);
-    }
-    app.run(move |cx: &mut App| {
+    let open_shell = move |cx: &mut App| -> Result<_> {
         // First, so a banner click that launched the app reaches it.
         chasm_ui::notify::init(cx);
         chasm_ui::theme::init(cx);
@@ -156,19 +151,35 @@ fn run_shell() -> Result<()> {
             },
             ..Default::default()
         };
-        let window = cx
-            .open_window(options, |window, cx| {
-                #[cfg(target_os = "macos")]
-                macos::trim_occluded_drawables(window, cx);
-                // Drafts are saved before the window goes.
-                window.on_window_should_close(cx, actions::Actions::window_should_close);
-                cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
-            })
-            .expect("open window");
+        let window = cx.open_window(options, |window, cx| {
+            #[cfg(target_os = "macos")]
+            macos::trim_occluded_drawables(window, cx);
+            // Drafts are saved before the window goes.
+            window.on_window_should_close(cx, actions::Actions::window_should_close);
+            cx.new(|cx| shell::Root::new(paths.clone(), window, cx))
+        })?;
         notifications::Notifier::attach(window, cx);
+        Ok((paths, window.into()))
+    };
+
+    #[cfg(all(target_os = "linux", feature = "demo-capture"))]
+    if controlled {
+        return dev_control::run_headless(move |cx| {
+            let (paths, window) = open_shell(cx)?;
+            dev_control::start(&paths, window, cx)
+        });
+    }
+
+    let mut app = gpui_platform::application().with_assets(icons::Assets);
+    if controlled {
+        // An agent's app: no Dock icon, no menu bar, never the active app.
+        app = app.with_windowing(gpui::WindowingRequest::Headless);
+    }
+    app.run(move |cx| {
+        let (paths, window) = open_shell(cx).expect("open window");
         if !controlled {
             cx.activate(true);
-        } else if let Err(err) = dev_control::start(&paths, window.into(), cx) {
+        } else if let Err(err) = dev_control::start(&paths, window, cx) {
             // Hidden, it would be out of reach.
             eprintln!("chasm-app: no dev control: {err:#}");
             cx.quit();

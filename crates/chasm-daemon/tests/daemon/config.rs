@@ -35,7 +35,8 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
         &[],
         &[],
         "editor: zed\nui: { text_size: 16 }\nterminal: { cursor_blink: true }\n\
-         sidebar: { outside_processes: all }\n",
+         sidebar: { outside_processes: all }\n\
+         notifications: { sound: { needs_you: Glass, finished: Ping, shell: Pop } }\n",
     );
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
@@ -48,6 +49,14 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert!(first.cursor_blink);
     assert!(!first.hide_older_codex_models);
     assert_eq!(first.outside_processes, chasm_config::OutsideProcesses::All);
+    assert_eq!(
+        first.notification_sounds,
+        chasm_config::NotificationSounds {
+            needs_you: Some("Glass".parse().unwrap()),
+            finished: Some("Ping".parse().unwrap()),
+            shell: Some("Pop".parse().unwrap()),
+        }
+    );
 
     // A save by rename with a bad value: the rest applies.
     live.env.write_config(
@@ -58,6 +67,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     });
     assert_eq!(bad.diagnostics.len(), 1, "{bad:?}");
     assert!(bad.hide_older_codex_models);
+    assert_eq!(bad.notification_sounds, Default::default());
     assert_eq!(bad.diagnostics[0].key.as_deref(), Some("retention.keep"));
     assert_eq!(bad.diagnostics[0].line, Some(2));
 

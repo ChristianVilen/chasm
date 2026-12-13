@@ -25,6 +25,73 @@ gate requires the selected checks to pass on Linux.
 Checkle logs are written to `target/check-logs/` in the client checkout,
 including on remote check failures.
 
+## Offscreen UI batches
+
+Run `just ui` on macOS with Vision and Xcode's Swift available. This opt-in
+command forces one Linux route even if `RROUTE=0`. It never retries locally.
+The worker needs the demo tools (including zsh and ImageMagick), fonts and a
+working headless WGPU adapter. It builds once, then takes a per-user GPU lock
+for up to 180 seconds of waiting. Each scenario gets a fresh frozen, paused
+showcase with 150 seconds for startup, actions and fixture scanning. Cleanup
+has a separate 60-second command deadline.
+
+```sh
+just ui --scenario showcase
+just ui --repeat 10
+python3 scripts/ui_test.py
+```
+
+By default all scenarios run in filename order. Repeat accepts 1 through 10
+passes and stops on failure. Look under the printed `target/ui-runs/<id>/`
+for per-pass PNGs, `worker.json` (step seconds and hashes) and `results.json`
+(client timings and final status). Timings include nested steps. Only trust
+captures after the command succeeds, including the local Vision scan.
+Keep them private. See [UI testing](ui.md#offscreen-regression-tests-on-cachy)
+for scenario coverage and differences from macOS.
+
+Each invocation occupies one rroute command slot during the remote job,
+including the GPU wait. A long repeat can block another checkout. The
+message `no free command slot: slot wait expired` means the worker never
+launched the suite. Allow other checks to finish. The worker's
+`RROUTE_SLOT_WAIT` defaults to 20 seconds. The
+separate `GPU lock timed out` happens after both builds. A failed
+scenario stops the batch at that case. Check the last printed step and
+the failed entries in `worker.json` if pulled. A top-level
+`"failure": "publish"` means the worker failed to publish the report
+and captures together, even if all cases passed. A missing report alone
+cannot distinguish a prelaunch failure from a broken connection.
+
+On cancellation or lost transport, rroute can kill the entire worker job
+before cleanup runs. Run `just ui --scenario terminal` in the **same
+checkout** once the route is free. After building and acquiring the GPU
+lock, the worker calls `scripts/demo-app down` for interrupted fixtures
+and clears private `target/ui-runs/.staging` before starting a fresh case.
+Recovery can fail if ownership cannot be verified. Preserve that state
+for diagnosis. Don't remove shared locks or stop another checkout's jobs.
+Completed run directories remain on both sides. A failed or interrupted
+client run may have partial files even when the worker finished.
+
+Add a module such as `scripts/ui_scenarios/navigation.py` with a lowercase
+name starting with a letter. Select it with `just ui --scenario navigation`.
+No registration is needed. See `showcase.py` for the six standard scenes.
+
+```python
+def run(ui):
+    with ui.step("open history"):
+        ui.demo("click-id", "history")
+        ui.wait_id("history-close")
+        ui.check("visible=false" in ui.demo("front"), "expected a hidden frame")
+        ui.shot("history")
+```
+
+`ui.demo(command, *args)` supplies the state, returns stripped stdout and
+fails on nonzero exit or timeout. Use hidden demo-app controls only.
+`ui.wait_id(target)` uses the three-second painted target check.
+`ui.check(condition, message)` fails the case on false. Keep step names and
+messages free of private data. Take at least one native 1360×860-point
+capture per case with `ui.shot(name)` using unique lowercase names without
+extensions. The suite handles scanning and teardown.
+
 ## Temporary checkouts
 
 The worker mirrors a checkout at its absolute path. For a merge preview or

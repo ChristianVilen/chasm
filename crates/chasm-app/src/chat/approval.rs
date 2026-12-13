@@ -29,6 +29,26 @@ pub(super) fn bind(cx: &mut App) {
     ]);
 }
 
+pub(super) fn card_editor(text: &str, cx: &mut Context<ChatView>) -> Entity<chasm_editor::Editor> {
+    let editor = cx.new(|cx| {
+        chasm_ui::theme::editor(
+            text,
+            |_| EditorStyle {
+                grow_rows: Some((1, 3)),
+                ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
+            },
+            cx,
+        )
+    });
+    cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+        if *event == EditorEvent::Edited {
+            cx.notify();
+        }
+    })
+    .detach();
+    editor
+}
+
 impl ChatView {
     // Other harnesses discard the denial message. Wait for the session
     // facts rather than relying on the composer's default harness.
@@ -73,22 +93,7 @@ impl ChatView {
         .debug_selector(|| format!("feedback-{}", id.provider))
         .when(enabled, |button| {
             button.on_click(cx.listener(move |this, _, window, cx| {
-                let editor = cx.new(|cx| {
-                    chasm_ui::theme::editor(
-                        "",
-                        |_| EditorStyle {
-                            grow_rows: Some((1, 3)),
-                            ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
-                        },
-                        cx,
-                    )
-                });
-                cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
-                    if *event == EditorEvent::Edited {
-                        cx.notify();
-                    }
-                })
-                .detach();
+                let editor = card_editor("", cx);
                 window.focus(&editor.focus_handle(cx), cx);
                 this.denial_feedback.insert(request.clone(), editor);
                 cx.notify();

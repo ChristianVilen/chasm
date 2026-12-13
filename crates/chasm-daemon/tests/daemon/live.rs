@@ -175,7 +175,7 @@ fn kill_9_mid_line_and_restart_feeds_every_line_once() {
          {{\"type\":\"assistant\",\"n\":1}}\n\
          ### raw \"{{\\\"type\\\":\\\"assistant\\\",\\\"cut\\\":\"\n\
          >>> {two}\
-         {{\"n\":2}}\n\
+         ### raw \"{{\\\"n\\\":2}}}}\\n\"\n\
          {{\"type\":\"result\",\"n\":3}}\n\
          ### exit 0\n",
         one = user_line("one"),
@@ -192,7 +192,7 @@ fn kill_9_mid_line_and_restart_feeds_every_line_once() {
     // The first line reaches the sink live, and the turn stops inside the
     // next one.
     wait_until("output cut mid-line", || {
-        fs::read(dir.join("out.bin")).is_ok_and(|out| out.ends_with(b"\"cut\":"))
+        fs::read(dir.join("out.bin")).is_ok_and(|out| out.ends_with(b"\n"))
             && live.tail(&session).lines.len() == 1
     });
 
@@ -211,7 +211,7 @@ fn kill_9_mid_line_and_restart_feeds_every_line_once() {
     assert_eq!(want.len(), 3);
     assert_eq!(
         want[1].1,
-        b"{\"type\":\"assistant\",\"cut\":{\"n\":2}\n".to_vec()
+        b"{\"type\":\"assistant\",\"cut\":{\"n\":2}}\n".to_vec()
     );
 
     let counts = accepted_counts(
@@ -248,16 +248,10 @@ fn a_line_too_long_to_keep_is_skipped_with_a_note_and_the_next_one_read() {
     let tail = wait_ended(&live, &session);
     let out = out_lines(&dir);
     assert_eq!(out.len(), 3);
-    assert_eq!(out[1].1.len(), long.len() + 1);
-    // Tail returns the lines around it and says where it was.
-    assert_eq!(lines(&tail), [out[0].clone(), out[2].clone()]);
-    assert_eq!(
-        tail.skipped,
-        [ctl::TailSkipped {
-            offset: out[1].0,
-            len: out[1].1.len() as u64
-        }]
-    );
+    let note: serde_json::Value = serde_json::from_slice(&out[1].1).unwrap();
+    assert_eq!(note["chasm_withheld"]["bytes"], long.len() + 1);
+    assert_eq!(lines(&tail), out);
+    assert!(tail.skipped.is_empty());
     assert_eq!(tail.next_offset, out[2].0 + out[2].1.len() as u64);
     // The transcript notes it once and decodes the line after it.
     let mut notes = 0;

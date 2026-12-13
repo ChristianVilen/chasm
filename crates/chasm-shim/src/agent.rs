@@ -22,7 +22,7 @@
 //! so `HelloAck::out_start` is always 0. `Ack` is ignored: the exit is
 //! finalized once output is drained and synced.
 //!
-//! Locks are taken in the order `in_log`, `spool`, `state`. Holding
+//! Locks are taken in the order `in_log`, `redactor`, `spool`, `state`. Holding
 //! `in_log` serializes the write path with controller takeover and with the
 //! child's exit: once a new controller has its `HelloAck`, or `exit.json` is
 //! being written, no earlier `Write` can still be on its way into `in.log`.
@@ -81,6 +81,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
     let (stdin_tx, stdin_rx) = mpsc::channel();
     let shim = Arc::new(Shim {
         dir: dir.to_owned(),
+        redactor: Mutex::new(crate::redact::Redactor::new(&startup.intent.redact)),
         intent: startup.intent,
         info,
         out_file: files.out_read,
@@ -93,6 +94,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         stdin_tx: Mutex::new(Some(stdin_tx)),
         stdin_queued: AtomicUsize::new(0),
         private: AtomicBool::new(false),
+        private_claude: AtomicBool::new(false),
         strays: Mutex::new(Vec::new()),
     });
 
@@ -247,6 +249,10 @@ struct Shim {
     /// Once a private request goes out, late replies must remain private
     /// for the rest of the run, even across a controller replacement.
     private: AtomicBool,
+    private_claude: AtomicBool,
+    /// Hold from a change in pending requests through the corresponding
+    /// spool append. A reply or interrupt cannot overtake the opening marker.
+    redactor: Mutex<crate::redact::Redactor>,
     /// The child's descendants outside its process group when it was last
     /// signaled, such as the tool commands agy starts in sessions of
     /// their own: they outlive the child and lose their ancestry with it,
@@ -261,7 +267,14 @@ fn stdin_cost(payload: &[u8]) -> usize {
 }
 
 /// An accepted write for the stdin writer: its `req_id` and payload.
-type StdinWrite = (Option<u128>, Vec<u8>);
+type StdinWrite = (Option<u128>, Vec<u8>, Option<Settlement>);
+struct Settlement {
+    controller: u64,
+    expires_us: u64,
+    rpc: String,
+    handle: String,
+    outcome: String,
+}
 
 /// The output files. `out_end` here leads `State::out_end`: bytes are
 /// written here first, then published.
@@ -516,6 +529,12 @@ impl Shim {
         }
     }
 
+    fn unexpired(expires_us: u64) -> bool {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .is_ok_and(|now| now.as_micros() < u128::from(expires_us))
+    }
+
     fn private_failure(id: &str) -> Event {
         let reply = serde_json::json!({"id":id,"error":true});
         Event::Private(chasm_shim_protocol::PrivateLine(
@@ -523,10 +542,90 @@ impl Shim {
         ))
     }
 
+    fn publish_end(&self, end: u64) {
+        let mut st = self.state();
+        st.out_end = st.out_end.max(end);
+        self.changed.notify_all();
+    }
+
+    fn private_result(&self, id: u64, rpc: &str, result: serde_json::Value) {
+        let frame = serde_json::json!({"id":rpc,"result":result});
+        self.reply(
+            id,
+            Event::Private(chasm_shim_protocol::PrivateLine(
+                frame.to_string().into_bytes(),
+            )),
+        );
+    }
+
+    fn interaction(&self, id: u64, rpc: &str, handle: &str, frame: &serde_json::Value) {
+        let st = self.state();
+        if st.roles.controller != Some(id)
+            || st.child_exited
+            || !st
+                .conns
+                .get(&id)
+                .is_some_and(|c| c.features.contains(Features::INTERACTIONS))
+        {
+            drop(st);
+            return self.reply(id, Self::private_failure(rpc));
+        }
+        drop(st);
+        let mut redactor = self.redactor.lock().unwrap();
+        let pending = &mut redactor.interactions;
+        if frame["revoke"] == true {
+            if pending.delivering.get(handle).is_some_and(|id| id == rpc) {
+                pending.delivering.remove(handle);
+            }
+            return;
+        }
+        let Some(request) = pending.pending.get(handle) else {
+            return self.reply(id, Self::private_failure(rpc));
+        };
+        let Some(outcome) = frame["outcome"].as_str() else {
+            return self.private_result(id, rpc, request.clone());
+        };
+        let expires_us = frame["expires_us"].as_u64().unwrap_or_default();
+        if !frame["reply"].is_object() || !Self::unexpired(expires_us) {
+            return self.reply(id, Self::private_failure(rpc));
+        }
+        let mut bytes = frame["reply"].to_string().into_bytes();
+        bytes.push(b'\n');
+        let cost = stdin_cost(&bytes);
+        if pending.delivering.contains_key(handle)
+            || !matches!(outcome, "accept" | "decline" | "cancel")
+            || bytes.len() > MAX_WRITE
+            || self.stdin_queued.load(Ordering::Relaxed) + cost > STDIN_BUDGET
+        {
+            return self.reply(id, Self::private_failure(rpc));
+        }
+        self.stdin_queued.fetch_add(cost, Ordering::Relaxed);
+        pending.delivering.insert(handle.to_owned(), rpc.to_owned());
+        let settlement = Settlement {
+            controller: id,
+            expires_us,
+            rpc: rpc.to_owned(),
+            handle: handle.to_owned(),
+            outcome: outcome.to_owned(),
+        };
+        self.stdin_tx
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send((None, bytes, Some(settlement)))
+            .expect("stdin open under in.log lock");
+    }
+
     fn drain(&self, mut pipe: impl Read, stream: Stream) {
         let mut buf = vec![0; CHUNK];
-        let mut redactor = crate::redact::Redactor::new(&self.intent.redact);
-        let mut redacting = stream == Stream::Out && redactor.active();
+        let claude = self
+            .intent
+            .redact
+            .iter()
+            .any(|r| r.when == "/response/pending_elicitation_requests");
+        let mut stderr = crate::redact::ClaudeInputError::default();
+        let mut redacting = stream == Stream::Out && self.redactor.lock().unwrap().active();
         let mut partial = false;
         loop {
             let (n, ended) = match pipe.read(&mut buf) {
@@ -539,6 +638,9 @@ impl Shim {
                 }
             };
             let mut data = std::borrow::Cow::Borrowed(&buf[..n]);
+            if stream == Stream::Err && (claude || self.private_claude.load(Ordering::Acquire)) {
+                data = std::borrow::Cow::Owned(stderr.feed(&data, ended));
+            }
             if stream == Stream::Out && !redacting && self.private.load(Ordering::Acquire) {
                 // A line already being spooled predates the request. Finish
                 // it unmodified before switching to whole-line inspection.
@@ -552,12 +654,42 @@ impl Shim {
                     data = std::borrow::Cow::Borrowed(&buf[start..n]);
                 }
             }
-            if redacting {
+            let mut guard = redacting.then(|| self.redactor.lock().unwrap());
+            if let Some(redactor) = guard.as_mut() {
                 // Lines are spooled once whole, cut down by their rule.
                 let mut out = buf[..n - data.len()].to_vec();
                 out.extend(redactor.feed(&data));
                 if ended {
                     out.extend(redactor.finish());
+                    let closed = redactor.interactions.disconnect();
+                    if !closed.is_empty() && !out.is_empty() && !out.ends_with(b"\n") {
+                        out.push(b'\n');
+                    }
+                    out.extend(closed);
+                }
+                let refusals = std::mem::take(&mut redactor.interactions.refusals);
+                if !refusals.is_empty() {
+                    let cost = stdin_cost(&refusals);
+                    let tx = self.stdin_tx.lock().unwrap();
+                    if let Some(tx) = tx.as_ref() {
+                        // Allow one bounded batch of refusals beyond the normal
+                        // write budget. Report a gap if the provider keeps flooding.
+                        if self.stdin_queued.load(Ordering::Relaxed) + cost
+                            <= STDIN_BUDGET + MAX_WRITE
+                        {
+                            self.stdin_queued.fetch_add(cost, Ordering::Relaxed);
+                            tx.send((None, refusals, None)).expect("stdin open");
+                        } else {
+                            let mut spool = self.spool.lock().unwrap();
+                            let out_offset = spool.out_end;
+                            spool.broken.get_or_insert(SpoolBroken {
+                                out_offset,
+                                error: "provider request overflow".into(),
+                            });
+                            drop(spool);
+                            self.record_broken();
+                        }
+                    }
                 }
                 for (reply, line) in redactor.private.drain(..) {
                     let mut st = self.state();
@@ -593,6 +725,7 @@ impl Shim {
                 Stream::Err => spool.append_err(&data),
                 Stream::Out => {
                     let result = spool.append_out(&data);
+                    drop(guard);
                     let end = spool.out_end;
                     if result {
                         spool.dirty = false;
@@ -602,8 +735,7 @@ impl Shim {
                         self.sync_spool();
                     }
                     self.record_broken();
-                    self.state().out_end = end;
-                    self.changed.notify_all();
+                    self.publish_end(end);
                 }
             }
             if ended {
@@ -662,10 +794,113 @@ impl Shim {
         }
     }
 
+    fn publish_resolution(&self, marker: &[u8]) {
+        let mut spool = self.spool.lock().unwrap();
+        if !spool.closed {
+            spool.append_out(marker);
+            let end = spool.out_end;
+            drop(spool);
+            self.record_broken();
+            self.publish_end(end);
+        }
+    }
+
+    /// Keep the request revocable even while a full pipe stalls a large
+    /// form answer. No lock is held while waiting for capacity. A torn JSON
+    /// frame must never be completed by the next write.
+    fn settle(&self, stdin: &mut Option<ChildStdin>, bytes: &[u8], s: &Settlement) -> bool {
+        use std::os::fd::AsRawFd;
+        let Some(pipe) = stdin.as_mut() else {
+            return false;
+        };
+        let fd = pipe.as_raw_fd();
+        // SAFETY: this thread is the sole owner of the live pipe descriptor.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return false;
+        }
+        let mut sent = 0;
+        let mut resolved = false;
+        loop {
+            let mut redactor = self.redactor.lock().unwrap();
+            let requests = &mut redactor.interactions;
+            let spool = self.spool.lock().unwrap();
+            let st = self.state();
+            if st.roles.controller != Some(s.controller)
+                || st.child_exited
+                || spool.closed
+                || spool.broken.is_some()
+                || !Self::unexpired(s.expires_us)
+                || requests.delivering.get(&s.handle) != Some(&s.rpc)
+                || !requests.pending.contains_key(&s.handle)
+            {
+                break;
+            }
+            // Keep the closing brace and newline together in one atomic pipe write.
+            let end = if bytes.len() - sent <= libc::PIPE_BUF {
+                bytes.len()
+            } else {
+                bytes.len() - 2
+            };
+            match pipe.write(&bytes[sent..end]) {
+                Ok(0) => break,
+                Ok(n) => {
+                    sent += n;
+                    if sent == bytes.len() {
+                        requests.pending.remove(&s.handle);
+                        drop(st);
+                        drop(spool);
+                        self.publish_resolution(&crate::redact::marker(&s.handle, &s.outcome));
+                        resolved = true;
+                        break;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    drop(st);
+                    drop(spool);
+                    drop(redactor);
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        // SAFETY: the pipe stays open through restoration of its original flags.
+        if unsafe { libc::fcntl(fd, libc::F_SETFL, flags) } < 0 || (sent > 0 && !resolved) {
+            stdin.take();
+        }
+        resolved
+    }
+
     /// Writes accepted payloads to the child in order and logs the outcome.
-    fn write_stdin(&self, mut stdin: ChildStdin, rx: mpsc::Receiver<StdinWrite>) {
-        for (req_id, bytes) in rx {
-            let written = stdin.write_all(&bytes).is_ok();
+    fn write_stdin(&self, stdin: ChildStdin, rx: mpsc::Receiver<StdinWrite>) {
+        let mut stdin = Some(stdin);
+        for (req_id, bytes, settlement) in rx {
+            // Recheck at the head of the queue. A cancellation or a controller
+            // replacement can overtake a write while the child's pipe is full.
+            let written = if let Some(s) = settlement {
+                let ok = self.settle(&mut stdin, &bytes, &s);
+                let mut redactor = self.redactor.lock().unwrap();
+                let delivering = &mut redactor.interactions.delivering;
+                if delivering.get(&s.handle) == Some(&s.rpc) {
+                    delivering.remove(&s.handle);
+                }
+                drop(redactor);
+                self.private_result(
+                    s.controller,
+                    &s.rpc,
+                    if ok {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::Value::Null
+                    },
+                );
+                ok
+            } else {
+                stdin
+                    .as_mut()
+                    .is_some_and(|pipe| pipe.write_all(&bytes).is_ok())
+            };
             self.stdin_queued
                 .fetch_sub(stdin_cost(&bytes), Ordering::Relaxed);
             let Some(req_id) = req_id else { continue };
@@ -756,6 +991,10 @@ impl Shim {
                     return;
                 };
                 let _log = self.in_log.lock().unwrap();
+                if let Some(handle) = frame["chasm_interaction"].as_str() {
+                    self.interaction(id, private_id, handle, &frame);
+                    return;
+                }
                 let mut st = self.state();
                 let cost = stdin_cost(&line.0);
                 if st.roles.controller == Some(id)
@@ -766,6 +1005,9 @@ impl Shim {
                 {
                     st.conns.get_mut(&id).unwrap().private_id = Some(private_id.to_owned());
                     drop(st);
+                    if frame["type"] == "control_request" && self.intent.redact.is_empty() {
+                        self.private_claude.store(true, Ordering::Release);
+                    }
                     self.private.store(true, Ordering::Release);
                     self.stdin_queued.fetch_add(cost, Ordering::Relaxed);
                     self.stdin_tx
@@ -773,7 +1015,7 @@ impl Shim {
                         .unwrap()
                         .as_ref()
                         .unwrap()
-                        .send((None, line.0))
+                        .send((None, line.0, None))
                         .expect("stdin writer runs until child exits");
                 } else {
                     queue(&mut st, id, Self::private_failure(private_id));
@@ -861,6 +1103,7 @@ impl Shim {
     /// holds the `in.log` lock and has checked that the child is running,
     /// which `child_exited` can't change without that lock.
     fn accept_write(&self, log: &mut InLog, epoch: u64, req_id: u128, bytes: Vec<u8>) -> Event {
+        let mut redactor = self.redactor.lock().unwrap();
         let mut spool = self.spool.lock().unwrap();
         if let Some(broken) = &spool.broken {
             let detail = format!("the output spool is broken: {}", broken.error);
@@ -893,11 +1136,19 @@ impl Shim {
         let InRecord::Accepted { payload, .. } = record else {
             unreachable!()
         };
+        let (mut replies, markers) = redactor.interactions.interrupt(&payload);
+        let payload = if markers.is_empty() {
+            payload
+        } else {
+            self.publish_resolution(&markers);
+            replies.extend(payload);
+            replies
+        };
         let tx = self.stdin_tx.lock().unwrap();
         let tx = tx.as_ref().expect("stdin is open while the child runs");
         self.stdin_queued
             .fetch_add(stdin_cost(&payload), Ordering::Relaxed);
-        tx.send((Some(req_id), payload))
+        tx.send((Some(req_id), payload, None))
             .expect("the stdin writer runs until stdin_tx is dropped");
         Event::WriteAck {
             req_id,
@@ -1107,7 +1358,11 @@ impl Shim {
 impl Service for Shim {
     fn features(&self, hello: &Hello) -> Features {
         if hello.role == Role::Controller {
-            Features::PRIVATE_RPC
+            if self.intent.redact.is_empty() || !hello.features.contains(Features::PRIVATE_RPC) {
+                Features::PRIVATE_RPC
+            } else {
+                Features(Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0)
+            }
         } else {
             Features::EMPTY
         }

@@ -177,7 +177,7 @@ fn asks(req: &Request) -> String {
             [one] => format!("an answer: {}", one.question),
             _ => format!("answers to {} questions", questions.len()),
         },
-        Request::Unsupported { .. } => "the user".to_owned(),
+        Request::Interactive {} | Request::Unsupported { .. } => "the user".to_owned(),
     }
 }
 

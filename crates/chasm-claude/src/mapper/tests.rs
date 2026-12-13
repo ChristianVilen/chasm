@@ -120,6 +120,19 @@ fn unknown_frames_are_kept_raw_and_a_late_session_is_reported() {
 }
 
 #[test]
+fn interaction_undeclared_dialog_on_an_old_shim_stays_silent() {
+    let events = decode(&[
+        init("claude-haiku-5-5"),
+        json!({"type":"control_request","request_id":"other","request":{"subtype":"request_user_dialog","dialog_kind":"unknown","payload":{}}}),
+    ]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::RequestOpened { .. }))
+    );
+}
+
+#[test]
 fn requests_open_and_resolve() {
     let request = |id: &str, request: Value| json!({"type": "control_request", "request_id": id, "request": request});
     let elicit = request("e1", json!({"subtype": "elicitation", "message": "token?"}));

@@ -254,7 +254,11 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let time = row.filter(|_| diff.is_none()).and_then(|r| {
         let id = SharedString::from(format!("time-{}", a.id));
         if glyph == Icon::StatusAsk && needs {
-            Some(time_label("Waiting".into(), color).id(id))
+            let label = match r.status {
+                SessionStatus::Working {} => "Question",
+                _ => "Waiting",
+            };
+            Some(time_label(label.into(), color).id(id))
         } else {
             clock::slot(r, cx.now_ms).map(|slot| time_slot(id, slot))
         }

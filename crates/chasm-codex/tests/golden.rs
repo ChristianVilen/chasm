@@ -294,7 +294,7 @@ fn each_scenario_shows_what_it_is_for() {
     let [Request::Unsupported { subtype, .. }] = &p.requests()[..] else {
         panic!("{:?}", p.requests());
     };
-    assert_eq!(subtype, "mcpServer/elicitation/request");
+    assert_eq!(subtype, "mcpServer/futureThing/request");
     assert_eq!(p.resolutions(), [&Resolution::Refused {}]);
     let raws = p
         .events

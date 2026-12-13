@@ -25,8 +25,10 @@ const SCRIPT_ENV: &str = "CHASM_PTY_TEST_SCRIPT";
 const FRAMES_SCRIPT_ENV: &str = "CHASM_PTY_TEST_FRAMES_SCRIPT";
 /// What the shim acknowledges to a frame-taking viewer offering everything:
 /// all but what only a controller does.
-const VIEWER_FEATURES: Features =
-    Features(Features::ALL.0 & !(Features::SIGNAL_FOREGROUND.0 | Features::PRIVATE_RPC.0));
+const VIEWER_FEATURES: Features = Features(
+    Features::ALL.0
+        & !(Features::SIGNAL_FOREGROUND.0 | Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0),
+);
 /// What the shim acknowledges to a connection without frames offering
 /// everything.
 const INPUT_FEATURES: Features = Features(Features::KEY_EVENTS.0 | Features::IME_COMMIT.0);

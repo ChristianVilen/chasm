@@ -48,7 +48,7 @@ impl Recall {
     pub(super) fn listed_as(&mut self, prompts: Vec<String>) {
         // A recalled answer must not send its question ID a second time.
         let prompts = prompts.into_iter().map(|p| {
-            chasm_codex::async_questions::display(&p)
+            chasm_model::async_questions::display(&p)
                 .unwrap_or(p)
                 .replace("\r\n", "\n")
         });

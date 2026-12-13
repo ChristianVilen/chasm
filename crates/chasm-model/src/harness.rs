@@ -42,6 +42,13 @@ impl Harness {
         }
     }
 
+    /// Whether a subagent can be stopped on its own, as a background
+    /// command can where [`HarnessCaps::stop_task`] says so. Codex stops
+    /// its commands that way, but not its subagents.
+    pub fn stops_subagents(self) -> bool {
+        matches!(self, Self::Claude)
+    }
+
     /// What chasm can do with a session of this harness, for the controls a
     /// client offers. Whether one request offers always-allow is the
     /// request's own [`AlwaysOffer`](crate::AlwaysOffer).

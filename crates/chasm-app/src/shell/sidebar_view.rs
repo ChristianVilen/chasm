@@ -926,6 +926,7 @@ pub(super) mod tests {
                     interaction: Default::default(),
                     idle_stop_secs: None,
                     outside_processes: Default::default(),
+                    notification_sounds: Default::default(),
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
                     diagnostics: Vec::new(),

@@ -1,0 +1,402 @@
+"""Linux showcase ownership and teardown for demo-app.
+
+The private runtime directory is also the registry. Never infer ownership
+from the absence of a checkout on a worker shared by multiple checkouts.
+"""
+
+from contextlib import contextmanager, ExitStack
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import select
+import shutil
+import signal
+import stat
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = Path(f"/tmp/chasm-{os.getuid()}")
+ROLES = {"chasm-app": "app", "chasmd": "daemon", "chasm-shim": "shim",
+         "fake-claude": "agent", "fake-agy": "agent", "fake-pi": "agent", "fake-codex": "agent"}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def private(path):
+    info = path.lstat()
+    require(info.st_uid == os.getuid() and info.st_mode == stat.S_IFDIR | 0o700,
+            f"expected a private directory owned by this user: {path}")
+
+
+def channel(state):
+    return "demo-" + hashlib.sha256(os.fsencode(state)).hexdigest()[:24]
+
+
+def proc_stat(pid):
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    return fields[0], int(fields[1]), int(fields[19])  # state, parent, start ticks
+
+
+def staged_role(proc, state, name):
+    try:
+        exe = Path(os.readlink(proc / "exe").removesuffix(" (deleted)"))
+    except PermissionError:
+        # The same uid can own non-dumpable system services.
+        if (proc / "comm").read_text().strip() in ROLES:
+            raise
+        return
+    if exe.name not in ROLES:
+        return
+    staged = exe.parent == state / "bin"
+    named = f"CHASM_CHANNEL={name}".encode() in (proc / "environ").read_bytes().split(b"\0")
+    require(staged == named, f"foreign {exe.name} process {proc.name}, keeping fixture")
+    if staged:
+        return ROLES[exe.name]
+
+
+def role(pid, state, name, child=True):
+    """Recheck the process and, for a terminal, its parent before signaling."""
+    proc = Path("/proc") / str(pid)
+    if pid <= 1 or proc.stat().st_uid != os.getuid():
+        return
+    status, parent, _ = proc_stat(pid)
+    if status == b"Z":
+        return
+    kind = staged_role(proc, state, name)
+    if not kind and child and role(parent, state, name, False) == "shim":
+        env = (proc / "environ").read_bytes().split(b"\0")
+        require(f"CHASM_CHANNEL={name}".encode() in env, f"foreign process {pid} in fixture")
+        return "agent"
+    return kind
+
+
+def processes(state, name):
+    # Inspect other users' and unrelated processes as little as possible.
+    children = []
+    shims = set()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            pid = int(proc.name)
+            if pid <= 1 or proc.stat().st_uid != os.getuid():
+                continue
+            status, parent, _ = proc_stat(pid)
+            if status == b"Z":
+                continue
+            kind = staged_role(proc, state, name)
+            if kind:
+                if kind == "shim":
+                    shims.add(pid)
+                yield pid, kind
+            else:
+                children.append((pid, parent))
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    for pid, parent in children:
+        if parent not in shims:
+            continue
+        try:
+            if kind := role(pid, state, name):
+                yield pid, kind
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+
+
+def channel_busy(name, owner):
+    # A terminal can outlive its shim. Its channel blocks deletion but
+    # cannot authorize a signal.
+    field = f"CHASM_CHANNEL={name}".encode()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            pid = int(proc.name)
+            if pid == os.getpid() or proc.stat().st_uid != os.getuid():
+                continue
+            if field not in (proc / "environ").read_bytes().split(b"\0"):
+                continue
+            # The launcher's EXIT trap waits for this cleanup to finish.
+            if pid == os.getppid() == owner["pid"] and proc_stat(pid)[2] == owner["start"]:
+                continue
+            return True
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return False
+
+
+class Cleanup:
+    def __init__(self, dry):
+        self.dry = dry
+        self.remaining = 60
+
+    def stop(self, state, name, kind, sig):
+        pending = set()
+        with ExitStack() as stack:
+            for pid, found in list(processes(state, name)):
+                if found != kind:
+                    continue
+                try:
+                    # Pin the process before rechecking ownership. A PID reused
+                    # during inspection cannot redirect the signal.
+                    fd = os.pidfd_open(pid)
+                    stack.callback(os.close, fd)
+                    if role(pid, state, name) != kind:
+                        continue
+                    if self.dry:
+                        print(f"would send {sig.name} to {pid} ({kind})")
+                        continue
+                    require(self.remaining > 0, "stopping after 60 signals")
+                    self.remaining -= 1
+                    signal.pidfd_send_signal(fd, sig)
+                    print(f"{sig.name} {pid} ({kind})")
+                    pending.add(fd)
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+            # All processes in this role share one deadline.
+            end = time.monotonic() + 5
+            while pending and time.monotonic() < end:
+                exited, _, _ = select.select(pending, [], [], max(0, end - time.monotonic()))
+                pending.difference_update(exited)
+            return bool(pending)
+
+    def down(self, state, name, owner):
+        for kind in ("app", "daemon", "agent", "shim"):
+            if self.stop(state, name, kind, signal.SIGTERM):
+                self.stop(state, name, kind, signal.SIGKILL)
+        if self.dry:
+            print(f"would remove {state} and {RUNTIME / name}")
+            return
+        require(not list(processes(state, name)), "processes remain, keeping fixture")
+        # A separate launcher may still be returning from run_app.
+        end = time.monotonic() + 1
+        while channel_busy(name, owner):
+            require(time.monotonic() < end, "channel still in use, keeping fixture")
+            time.sleep(0.05)
+        with locked(RUNTIME):
+            runtime = RUNTIME / name
+            verify(state, name, missing=True)
+            slot = clear_claim()
+            if state.exists():
+                write_owner(runtime, dict(owner, removing=True))
+                shutil.rmtree(state)
+            # Keep the proof through every recursive deletion. Only an
+            # owner-only directory can leave the published namespace.
+            for entry in runtime.iterdir():
+                if entry.name == "demo-owner":
+                    continue
+                if stat.S_ISDIR(entry.lstat().st_mode):
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            runtime.rename(slot)
+            clear_claim()
+
+
+@contextmanager
+def locked(path, *, wait=True):
+    fd = os.open(path, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        require(os.path.samestat(os.fstat(fd), path.stat()), "directory changed")
+        yield
+    finally:
+        os.close(fd)
+
+
+def read_owner(runtime):
+    private(runtime)
+    marker = runtime / "demo-owner"
+    require(stat.S_ISREG(marker.lstat().st_mode), "invalid demo owner file")
+    owner = json.loads(marker.read_text())
+    require(isinstance(owner, dict) and isinstance(owner.get("fixture"), str)
+            and isinstance(owner.get("pid"), int) and isinstance(owner.get("start"), int)
+            and isinstance(owner.get("persistent"), bool), "invalid demo owner")
+    return owner
+
+
+def write_owner(runtime, owner):
+    tmp = runtime / "demo-owner.tmp"
+    tmp.write_text(json.dumps(owner))
+    tmp.replace(runtime / "demo-owner")
+
+
+def clear_claim(*, dry=False):
+    # The registry lock serializes publication and retirement. A checkout
+    # needs just one slot, even when the interrupted fixture is gone.
+    slot = RUNTIME / f".{channel(ROOT)}.claim"
+    if slot.exists() or slot.is_symlink():
+        private(slot)
+        entries = list(slot.iterdir())
+        if entries:
+            require(entries == [slot / "demo-owner"]
+                    and read_owner(slot)["root"] == str(ROOT), "foreign demo claim")
+        if dry:
+            print(f"would remove {slot}")
+        else:
+            if entries:
+                entries[0].unlink()
+            slot.rmdir()
+    return slot
+
+
+def verify(state, name, *, missing=False):
+    require(state.is_absolute() and state.resolve() == state and name == channel(state),
+            "fixture path does not match channel")
+    owner = read_owner(RUNTIME / name)
+    require(owner["root"] == str(ROOT) and owner["fixture"] == str(state),
+            "foreign demo owner")
+    if missing and not state.exists():
+        return owner
+    private(state)
+    require(owner["inode"] == state.stat().st_ino, "fixture directory changed")
+    if owner.get("removing"):
+        require(missing, "interrupted teardown, use down")
+        return owner
+    marker = state / "bin/.channel"
+    env = state / "demo.env"
+    require(not marker.parent.is_symlink() and not marker.is_symlink()
+            and not env.is_symlink(), "symlink in fixture metadata")
+    if not env.exists() and not marker.exists() and missing:
+        # A claim is published before its first files are staged.
+        return owner
+    require(marker.read_text() == name + "\n", "foreign staged binaries")
+    if env.exists():
+        lines = env.read_text().splitlines()
+        require("scenario=showcase" in lines and
+                [s for s in lines if s.startswith("channel=")] == [f"channel={name}"],
+                "foreign demo.env")
+    return owner
+
+
+def prepare(state, persistent, pid):
+    # fd 9 is held through staging and setup, including by the seeder if
+    # the shell is killed. Python closes it when spawning the daemon.
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require(os.path.samestat(os.fstat(9), state.stat()), "fixture changed")
+    private(state)
+    require(not state.is_relative_to(Path.home().resolve()) and not state.is_relative_to(RUNTIME)
+            and not any(c in str(state) for c in "\n\r:'"), "unsafe showcase path")
+    name = channel(state)
+    runtime = RUNTIME / name
+    owner = dict(root=str(ROOT), fixture=str(state), inode=state.stat().st_ino,
+                 pid=pid, start=proc_stat(pid)[2], persistent=persistent)
+    fresh = not any(state.iterdir())
+    if fresh:
+        for parent in state.parents:
+            require(not (RUNTIME / channel(parent) / "demo-owner").exists(),
+                    "nested demo fixture")
+        require(not list(processes(state, name)), "channel in use")
+        require(not runtime.exists() and not runtime.is_symlink(), "channel in use")
+        # A published runtime always contains the proof needed to undo
+        # even a setup interrupted before staging its first binary.
+        staging = clear_claim()
+        staging.mkdir(mode=0o700)
+        try:
+            # An unnamed file leaves no partial owner to trust after SIGKILL.
+            fd = os.open(staging, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                json.dump(owner, stream)
+                stream.flush()
+                # Force linkat (follow /proc/self/fd) even on older Python.
+                os.link(f"/proc/self/fd/{fd}", staging / "demo-owner", src_dir_fd=fd)
+            staging.rename(runtime)
+        except BaseException:
+            clear_claim()
+            raise
+        marker = state / "bin/.channel"
+        tmp = marker.with_suffix(".tmp")
+        try:
+            marker.parent.mkdir()
+            with ExitStack() as rollback:
+                rollback.callback(marker.parent.rmdir)
+                with tmp.open("x") as stream:
+                    rollback.callback(tmp.unlink)
+                    stream.write(name + "\n")
+                marker.hardlink_to(tmp)
+                rollback.pop_all()
+            tmp.unlink()
+        except BaseException:
+            if not any(state.iterdir()):
+                runtime.rename(staging)
+                clear_claim()
+            raise
+    else:
+        previous = verify(state, name)
+        require((state / "demo.env").is_file(), "incomplete fixture, use down")
+        require(not any(k == "app" for _, k in processes(state, name)), "app already running")
+        owner["persistent"] |= previous["persistent"]
+        write_owner(runtime, owner)
+    print(name)
+
+
+def stale(owner, state):
+    if not state.exists() or owner.get("removing"):
+        return True
+    if owner["persistent"] and (state / "demo.env").exists():
+        return False
+    try:
+        status, _, start = proc_stat(owner["pid"])
+        return status == b"Z" or start != owner["start"]
+    except (FileNotFoundError, ProcessLookupError):
+        return True
+
+
+def main(action, arg, *args):
+    if action == "prepare":
+        RUNTIME.mkdir(mode=0o700, exist_ok=True)
+    elif action == "reap" and not RUNTIME.exists():
+        return
+    private(RUNTIME)
+    if action == "reap":
+        cleanup = Cleanup(arg == "true")
+        with locked(RUNTIME):
+            clear_claim(dry=cleanup.dry)
+        leaving, keep = args
+        departing = leaving and ROOT.is_relative_to(Path(leaving).resolve())
+        for runtime in RUNTIME.glob("demo-*"):
+            try:
+                owner = read_owner(runtime)
+                if owner["root"] != str(ROOT):
+                    continue
+                state = Path(owner["fixture"])
+                if state == Path(keep) and (state / "demo.env").exists() and not owner.get("removing"):
+                    continue
+            except (KeyError, ValueError, OSError):
+                continue
+            down(state, runtime.name, cleanup, reap=True, departing=departing)
+        return
+    state = Path(arg)
+    if action == "prepare":
+        with locked(RUNTIME):
+            prepare(state, args[0] == "true", int(args[1]))
+    elif action == "verify":
+        verify(state, args[0])
+    elif action == "down":
+        down(state, channel(state), Cleanup(args[0] == "true"))
+
+
+def down(state, name, cleanup, *, reap=False, departing=False):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(locked(RUNTIME / name, wait=False))
+            if state.exists():
+                stack.enter_context(locked(state, wait=False))
+            owner = verify(state, name, missing=True)
+            if reap and not departing and not stale(owner, state):
+                return
+        except (KeyError, ValueError, OSError):
+            if reap:
+                # An unproven or busy fixture is never a reaping candidate.
+                return
+            raise
+        cleanup.down(state, name, owner)
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except (OSError, ValueError, KeyError) as error:
+        sys.exit(f"demo-app: {error}")

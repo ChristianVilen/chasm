@@ -136,7 +136,19 @@ pub struct MarkupStyle {
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
 pub type ImagePreview = Rc<dyn Fn(&str, Option<usize>) -> Option<(RenderPreview, Link)>>;
 /// Returns the preview only when its pixels are available for this frame.
-pub type RenderPreview = Box<dyn FnOnce(&mut Window, &mut App) -> Option<Div>>;
+pub type RenderPreview = Box<dyn FnOnce(&mut Window, &mut App) -> Option<Preview>>;
+
+/// An image drawn in place of its alt text.
+pub struct Preview {
+    pub element: Div,
+    /// Shows the image larger. A click on an image that links only to its
+    /// own source does this instead of following the link; one inside
+    /// another link still goes where that link says.
+    pub zoom: Option<Zoom>,
+}
+
+/// Opens an image at a size its detail can be read at.
+pub type Zoom = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A fallback for explicit destinations in the context of the rendered document.
 pub type ExplicitLink = Rc<dyn Fn(&str) -> Option<Link>>;
@@ -1085,7 +1097,7 @@ impl<'a> Renderer<'a> {
     }
 
     /// How `spans` show.
-    fn segments(&self, spans: &[Span]) -> (Vec<Segment>, Vec<(usize, RenderPreview)>) {
+    fn segments(&self, spans: &[Span]) -> (Vec<Segment>, Vec<Image>) {
         let style = self.style;
         let files = style.file_links.as_ref();
         let explicit = style.explicit_link.as_ref();
@@ -1095,8 +1107,13 @@ impl<'a> Renderer<'a> {
             let fallback = span.image.as_deref().and_then(|src| {
                 let (preview, link) =
                     style.image.as_ref()?(src, self.select.as_ref().map(|s| s.body))?;
-                images.push((segments.len(), preview));
-                (span.link.as_deref() == Some(src)).then_some(link)
+                let own = span.link.as_deref() == Some(src);
+                images.push(Image {
+                    segment: segments.len(),
+                    render: preview,
+                    own,
+                });
+                own.then_some(link)
             });
             let link = match span.link.as_deref() {
                 Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
@@ -1306,13 +1323,23 @@ fn ordered_marker(number: u64, numbering: Numbering) -> String {
     }
 }
 
+/// An image among a paragraph's segments.
+struct Image {
+    /// The segment that holds its alt text.
+    segment: usize,
+    render: RenderPreview,
+    /// Whether its link goes to its own source rather than to a destination
+    /// the document wrapped it in.
+    own: bool,
+}
+
 /// Resolve the image and its fallback together so remeasurement sees
 /// exactly the content that will be painted.
 #[derive(IntoElement)]
 struct ImageParagraph {
     id: ElementId,
     segments: Vec<Segment>,
-    images: Vec<(usize, RenderPreview)>,
+    images: Vec<Image>,
     select: Option<Select>,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
@@ -1326,23 +1353,36 @@ impl RenderOnce for ImageParagraph {
         for (ix, alt) in self.segments.iter_mut().enumerate() {
             let start = end;
             end += alt.text.len();
-            let Some((_, render)) = images.next_if(|(at, _)| *at == ix) else {
+            let Some(image) = images.next_if(|image| image.segment == ix) else {
                 continue;
             };
-            let Some(preview) = render(window, cx) else {
+            let Some(Preview { element, zoom }) = (image.render)(window, cx) else {
                 continue;
             };
             alt.hidden = true;
-            let mut preview = preview.id(ix).aria_label(alt.text.clone());
+            let mut preview = element.id(ix).aria_label(alt.text.clone());
             if let Some(select) = &self.select {
                 preview = preview.child(select.clone().replacement(start..end));
             }
-            if let Some(link) = alt.link.take() {
+            let link = alt.link.take();
+            // A click that ends a drag over the image selected its text.
+            let selection = self.select.as_ref().map(|s| s.state.clone());
+            if let Some(zoom) = zoom.filter(|_| image.own || link.is_none()) {
+                preview = preview.role(gpui::Role::Button).cursor_pointer().on_click(
+                    move |_, window, cx| {
+                        if !selection.as_ref().is_some_and(|s| {
+                            let s = s.read(cx);
+                            s.moved() || s.range().is_some()
+                        }) {
+                            zoom(window, cx);
+                        }
+                    },
+                );
+            } else if let Some(link) = link {
                 if let Link::Action(action) = &link {
                     let action = action.clone();
                     preview = preview.tooltip(move |window, cx| (action.tooltip)(window, cx));
                 }
-                let selection = self.select.as_ref().map(|s| s.state.clone());
                 preview = preview.role(gpui::Role::Link).cursor_pointer().on_click(
                     move |_, window, cx| {
                         if !selection.as_ref().is_some_and(|s| {

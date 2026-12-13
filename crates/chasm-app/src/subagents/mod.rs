@@ -648,7 +648,7 @@ pub fn stop_action(
     live: &LiveState,
     task: &TaskId,
 ) -> Option<Action> {
-    if !harness.caps().stop_task {
+    if !harness.stops_subagents() {
         return None;
     }
     let RunState::Running { run } = live.run else {

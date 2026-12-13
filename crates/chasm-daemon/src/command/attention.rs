@@ -228,6 +228,7 @@ pub(super) fn answer(
     };
     let driver = driver_of(tx, session)?;
     let reply = match (action, &open.req) {
+        (_, Request::Interactive {}) => return Ok(rejected(Rejection::UnsupportedRequest {})),
         (Action::Deny { .. }, Request::Unsupported { .. }) => Reply::Refuse,
         (_, Request::Unsupported { .. }) => {
             return Ok(rejected(Rejection::UnsupportedRequest {}));

@@ -467,6 +467,9 @@ impl ChatView {
             && matches!(&open.req, Request::Approval { tool, .. } if tool == "ExitPlanMode");
         let deny = self.deny_button(&open.id, plan, enabled, cx);
         match &open.req {
+            Request::Interactive {} => self
+                .interaction_card(card, &open.id, enabled, cx)
+                .into_any_element(),
             Request::Approval {
                 tool,
                 input,
@@ -493,6 +496,9 @@ impl ChatView {
                 // The subagent that asks, where the request names one the
                 // chat knows of.
                 let asker = (subagent.as_ref()).and_then(|task| self.find_subagent(task, cx));
+                let deny = deny.when(enabled && crate::dev_control::targets_enabled(), |b| {
+                    b.child(crate::dev_control::target("approval-deny"))
+                });
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let (action, grant) = label;
                     let part = || div().min_w_0().max_w(style::r(320.)).truncate();

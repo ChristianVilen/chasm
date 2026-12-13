@@ -281,6 +281,7 @@ impl State {
         items
             .into_iter()
             .map(|item| {
+                self.track_questions(&item);
                 if self.live.first_prompt.is_none()
                     && let ItemBody::UserMessage { text, .. } = &item.body
                 {
@@ -293,6 +294,30 @@ impl State {
             .collect()
     }
 
+    /// Only a regular follow-up moves past every inline question. A
+    /// structured reply leaves questions from the same message open.
+    fn track_questions(&mut self, item: &Item) {
+        if item.scope != (ScopeId::Main {}) || item.status != ItemStatus::Complete {
+            return;
+        }
+        let pending = &mut self.live.pending_questions;
+        match &item.body {
+            ItemBody::AsyncQuestions { questions, .. } => {
+                pending.extend(questions.iter().map(|q| crate::PendingQuestion {
+                    id: q.id.clone(),
+                    asked_ms: item.at_ms,
+                }));
+            }
+            ItemBody::UserMessage { text, .. } if !pending.is_empty() => {
+                match crate::async_questions::replies(text) {
+                    Some(batch) => pending.retain(|q| !batch.iter().any(|r| r.id == q.id)),
+                    None => pending.clear(),
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// No item is streaming: a safe point to checkpoint.
     pub fn at_watermark(&self) -> bool {
         !self.open.iter().any(OpenItem::is_streaming)
@@ -301,6 +326,11 @@ impl State {
     /// Folds one event and returns the item changes it causes, in order.
     pub fn apply(&mut self, ev: &Evidence, event: CanonicalEvent) -> Vec<ItemChange> {
         let out = self.fold(ev, event);
+        for change in &out {
+            if let ItemChange::Upsert { item, .. } = change {
+                self.track_questions(item);
+            }
+        }
         if self.live.first_prompt.is_none() {
             self.live.first_prompt = out.iter().find_map(|change| match change {
                 ItemChange::Upsert { item, .. }

@@ -9,7 +9,7 @@
 //!
 //! `fixtures/` holds recordings of the real Codex 0.172.0; see its README.
 
-pub mod async_questions;
+mod async_questions;
 pub mod launch;
 mod mapper;
 pub mod skills;

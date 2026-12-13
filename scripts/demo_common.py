@@ -40,8 +40,10 @@ def set_clock(ms):
 def home_config(home, shell):
     """Writes the isolated home's chasm config, terminal shell `shell`, zsh
     setup and git identity."""
+    # A simulated turn can stay paused indefinitely on a shared worker.
+    power = "power: { keep_awake: off }\n" if sys.platform == "linux" else ""
     write(home / ".config/chasm/config.yaml",
-          f"project_roots: [{home / 'code'}]\nterminal:\n  shell: {home}/.local/bin/demo-shell\n")
+          f"project_roots: [{home / 'code'}]\nterminal:\n  shell: {home}/.local/bin/demo-shell\n{power}")
     write(home / ".local/bin/demo-shell", shell, 0o755)
     write(home / ".zshrc", ZSHRC)
     write(home / ".gitconfig", "[user]\n\tname = Mira Okafor\n\temail = mira@fernhill.example\n"

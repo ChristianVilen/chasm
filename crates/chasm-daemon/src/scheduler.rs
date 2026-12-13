@@ -698,7 +698,15 @@ fn list_commands(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     };
     let intent = IntentId::commands(session, &run.to_string());
     let driver = crate::harness::session_driver(&shared.db(), session)?;
-    let Some(payload) = driver.list_commands(&intent) else {
+    let interactions = shared
+        .state()
+        .conns
+        .get(&(session.to_owned(), run.to_string()))
+        .is_some_and(|link| {
+            link.features
+                .contains(chasm_shim_protocol::Features::INTERACTIONS)
+        });
+    let Some(payload) = driver.list_commands(&intent, interactions) else {
         return Ok(());
     };
     enqueue_control(shared, session, run, &intent, &payload)

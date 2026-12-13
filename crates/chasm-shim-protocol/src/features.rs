@@ -18,6 +18,9 @@ use crate::{
 #[serde(transparent)]
 pub struct Features(pub u64);
 
+/// Only declare dialogs whose result contract the app understands.
+pub const CLAUDE_DIALOGS: &[&str] = &["resume_return", "refusal_fallback_prompt"];
+
 impl Features {
     pub const EMPTY: Self = Self(0);
     /// `InputEvent::Key` with a `kind` other than `Press`.
@@ -47,6 +50,8 @@ impl Features {
     pub const SIGNAL_FOREGROUND: Self = Self(1 << 8);
     /// Unspooled control exchanges with an agent's controller.
     pub const PRIVATE_RPC: Self = Self(1 << 9);
+    /// Private RPCs to inspect and settle provider-initiated requests.
+    pub const INTERACTIONS: Self = Self(1 << 10);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -58,7 +63,8 @@ impl Features {
             | Self::PAUSE_FRAMES.0
             | Self::FIND.0
             | Self::SIGNAL_FOREGROUND.0
-            | Self::PRIVATE_RPC.0,
+            | Self::PRIVATE_RPC.0
+            | Self::INTERACTIONS.0,
     );
 
     pub const fn is_empty(&self) -> bool {

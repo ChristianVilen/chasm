@@ -283,7 +283,9 @@ impl Mapper {
         match serde_json::from_slice::<Value>(text) {
             Ok(frame) => {
                 self.run.ensure(frame["session_id"].as_str(), &mut out);
-                if !self.frame(&frame, &at, &mut out) {
+                if let Some(ev) = CanonicalEvent::interaction(self.run.seq, &frame) {
+                    out.push(ev);
+                } else if !self.frame(&frame, &at, &mut out) {
                     out.push(CanonicalEvent::Raw {
                         at: at.position(self.run.seq),
                         json: raw_json(text),
@@ -1071,6 +1073,11 @@ impl Mapper {
     ) {
         let request = &frame["request"];
         let subtype = request["subtype"].as_str().unwrap_or_default();
+        // Raw dialogs from shims without private interactions were never
+        // declared by this client. Only the declaring client can answer.
+        if subtype == "request_user_dialog" {
+            return;
+        }
         let Some(provider) = frame["request_id"].as_str() else {
             out.push(CanonicalEvent::Raw {
                 at: at.position(self.run.seq),

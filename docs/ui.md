@@ -39,6 +39,43 @@ only the Chasm file. After editing a terminal config, save Chasm's config or
 restart chasmd to refresh open terminals. `chasm config show` reads the files
 afresh and labels an inherited family `ghostty` or `alacritty`.
 
+## Notification sounds
+
+On macOS, choose **chasm → Turn On Notification Banners…** in the bundled
+app. Banners are silent by default. To give each kind its own sound, add
+this to `~/.config/chasm/config.yaml` and save it. Changes apply to the
+next banner.
+
+```yaml
+notifications:
+  sound:
+    needs_you: Glass
+    finished: Ping
+    shell: Pop
+channels:
+  dev-foo:
+    notifications:
+      sound:
+        finished: none
+```
+
+`needs_you` includes questions, approvals and failures. `finished` is
+for an unread completed turn. `shell` is for notifications from programs
+in a terminal (OSC 9 or 777). Use `none` to silence one kind, including
+in a channel override.
+
+Use the exact name without a path or extension. The choices are `Basso`,
+`Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`, `Ping`, `Pop`,
+`Purr`, `Sosumi`, `Submarine` and `Tink`. An invalid choice leaves the
+inherited value in effect. Check for errors with `chasm config check` and
+see the effective values with `chasm config show`.
+
+The app bundle links to the AIFF files in `/System/Library/Sounds`.
+A missing resource leaves the banner silent. Sounds follow the same
+rules as banners, so a visible session gets neither. Focus and System
+Settings → Notifications can silence them. Linux accepts the settings
+but has no banner or sound delivery.
+
 ## Motion
 
 What hover reveals eases in over `motion::FADE` (120 ms) instead of popping: give the hover group (a `.group(name)` that is unique on screen, not shared by every row) a `Hover::probe(name)` child, and its revealed element `Hover::revealed(el, &name)` in place of `.invisible().group_hover(…)` (`chasm_ui::fade`). An element the app mounts on hover state takes `Hover::appearance` and `Hover::appearing`. They fade in and go at once, and ask for frames only while the pointer is on the group and the fade runs. Reduce Motion and the demo's frozen clock turn them off, so tests and screenshots see elements at once. Hover tints are GPUI hover styles and stay instant.
@@ -71,3 +108,34 @@ scripts/demo-app wait-id --state "$state" history-close
 Only controls marked with `dev_control::target` participate. See `scripts/demo-app --help` for the IDs. For example, `search-query` appears when the search field has focus, so a script can wait for it before typing.
 
 The safety rules for demos are in `AGENTS.md`.
+
+## Offscreen regression tests on Cachy
+
+Run `just ui` from the Mac for the full suite, or select a scenario with
+`just ui --scenario terminal`. Each scenario drives a fresh hidden showcase
+through `scripts/demo-app`. The app uses GPUI's headless WGPU renderer and
+Cosmic Text on Linux. Keep native coverage for AppKit, window focus,
+macOS fonts and performance. Even with the demo clock frozen, the memory
+readout can change and a shell title can update asynchronously from
+`shell` to `zsh`. Assert painted state and inspect the
+images instead of comparing whole-frame hashes across runs.
+
+| Scenario | What to look for |
+| --- | --- |
+| `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
+| `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
+| `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |
+| `terminal` | Open an invoice shell and check the output row and fresh prompt. The typed command has two spaces between arguments and its output has one. |
+
+Use the showcase's generated session IDs for `worktree-agent-<session>`
+and `worktree-untitled-selected-<session>`. Wait for `history-preview` for
+loaded text and `search-selected-<query>` for an indexed hit. Use a single
+public, ID-safe search token. In the paused showcase, `approval-denied`
+checks the expanded receipt. `diff-file-N` and `diff-selected-N` use
+zero-based indices. Inspect patch content in the shots. For a terminal,
+click `new-shell-<worktree basename>` and wait for `terminal-ready`,
+`terminal-input` and `terminal-output` in sequence. These targets depend on
+the showcase prompt and the specific command in `terminal.py`.
+
+See [routed checks](routed-checks.md#offscreen-ui-batches) for repeats,
+private captures, cleanup and adding scenarios.

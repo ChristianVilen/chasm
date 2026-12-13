@@ -325,7 +325,7 @@ impl ChatView {
                 let mut select = self.select_at(ix, 1);
                 select.key.0 += 1;
                 for q in questions {
-                    body = body.child(self.async_question(q, &select, cx));
+                    body = body.child(self.async_question(q, &select, window, cx));
                     select.key.1 += 1 + q.options.len();
                 }
                 body.into_any_element()
@@ -1270,7 +1270,7 @@ impl ChatView {
         // A heartbeat's prompt shows the agent's own words as the body,
         // between the line that says which wake it is and the one that says
         // how to end it.
-        let reply = chasm_codex::async_questions::display(text);
+        let reply = chasm_model::async_questions::display(text);
         let text = reply.as_deref().unwrap_or(text);
         let full = text;
         let (head, text, foot) = match &from {
@@ -1553,7 +1553,7 @@ impl ChatView {
     ) -> AnyElement {
         let of = CopyOf::Prompt(item.id.clone());
         let copied = self.copying(&of).is_some();
-        let source = chasm_codex::async_questions::display(text).unwrap_or_else(|| text.to_owned());
+        let source = chasm_model::async_questions::display(text).unwrap_or_else(|| text.to_owned());
         let copy = action_button(
             "copy-prompt",
             if copied { Icon::Check } else { Icon::Copy },
@@ -2532,6 +2532,17 @@ impl ChatView {
         let dirs = self.dirs();
         // A fold sums up the subagents it holds too.
         let sentence = run_sentence(members, self.harness(), self.calls_cut());
+        let denied = crate::dev_control::targets_enabled()
+            && members.iter().any(|m| {
+                matches!(
+                    m.item.body,
+                    ItemBody::Request {
+                        req: Request::Approval { .. },
+                        resolution: Some(Resolution::Denied { .. }),
+                        ..
+                    }
+                )
+            });
         // Thoughts in the run show only when it opens.
         let members: Vec<&TimelineRow> = (members.iter().copied())
             .filter(|m| matches!(m.item.body, ItemBody::ToolCall { .. }))
@@ -2578,6 +2589,9 @@ impl ChatView {
             };
             return fold_header(open, cx.listener(toggle(key)))
                 .child(counts(line))
+                .when(denied && !open, |d| {
+                    d.child(crate::dev_control::target("approval-fold"))
+                })
                 .into_any_element();
         };
         let done = count(ToolState::Done);
@@ -4386,6 +4400,7 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
     let method = match req {
         Request::Unsupported { subtype, .. } => subtype.clone(),
         Request::Approval { tool, .. } => tool.clone(),
+        Request::Interactive {} => "Private request".to_owned(),
         Request::Question { .. } => "question".to_owned(),
     };
     let what = match method.as_str() {
@@ -4470,6 +4485,7 @@ fn request_line(
         Request::Question { questions } => {
             questions_summary(questions.iter().map(|q| q.question.as_str()))
         }
+        Request::Interactive {} => "Private request".to_owned(),
         Request::Unsupported { subtype, .. } => subtype.clone(),
     };
     let whats = match (req, resolution) {
@@ -4497,7 +4513,7 @@ fn request_line(
         Some((_, granted)) => vec![granted.clone().unwrap_or_else(|| whats.concat())],
         None => whats,
     };
-    let question = matches!(req, Request::Question { .. });
+    let question = matches!(req, Request::Question { .. } | Request::Interactive {});
     let glyph = || -> (AnyElement, _) {
         match resolution {
             None => {
@@ -4606,6 +4622,14 @@ fn request_line(
         .ty(style::ty::LABEL)
         .text_color(style::muted())
         .children(lines)
+        .when(crate::dev_control::targets_enabled(), |d| {
+            match (req, resolution) {
+                (Request::Approval { .. }, Some(Resolution::Denied { .. })) => {
+                    d.child(crate::dev_control::target("approval-denied"))
+                }
+                _ => d,
+            }
+        })
 }
 
 const ALWAYS: &str = "Always allow";

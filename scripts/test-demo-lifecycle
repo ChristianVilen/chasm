@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Exercise the real Linux showcase without ever launching the GUI."""
+
+from concurrent.futures import ThreadPoolExecutor
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+import demo_linux
+from demo_linux import RUNTIME, channel
+
+SCRIPTS = Path(__file__).resolve().parent
+DEMO = SCRIPTS / "demo-app"
+UP = ("up", "--headless", "--scenario", "showcase", "--clock", "frozen", "--paused")
+
+
+def demo(*args, fail=False, script=DEMO):
+    p = subprocess.run([script, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       text=True, timeout=120)
+    if (p.returncode != 0) != bool(fail):
+        sys.exit(f"unexpected status {p.returncode} for {args[0]}: {p.stderr[-1000:]}")
+    if isinstance(fail, str):
+        assert fail in p.stderr
+    return p.stdout
+
+
+def live(name):
+    # Independent of the teardown filter. Include shells and any descendants.
+    result = {}
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            if f"CHASM_CHANNEL={name}".encode() in (proc / "environ").read_bytes().split(b"\0"):
+                result[int(proc.name)] = Path(os.readlink(proc / "exe")).name
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return result
+
+
+def controls(state, runtime, tmp):
+    source = tmp / "source.png"
+    subprocess.run(["magick", "-size", "12x8", "xc:orange", source], check=True)
+    dest = tmp / "shot.png"
+    with socket.socket(socket.AF_UNIX) as server, ThreadPoolExecutor(1) as pool:
+        server.bind(str(runtime / "dev-control.sock"))
+        server.listen()
+        server.settimeout(5)
+
+        def exchange(request, reply):
+            with server.accept()[0] as client:
+                cmd = client.makefile("rb").readline().decode()
+                assert cmd.endswith("\n") and cmd.split()[0] == request, cmd
+                if request == "capture":
+                    shutil.copy(source, cmd[:-1].split(" ", 1)[1])
+                client.sendall(reply)
+
+        def serve():
+            for reply in (b"ok visible=false\n", b"error refused\n", b"okay\n", b"ok short", b"", b"ok " + b"x"*65536 + b"\n"):
+                exchange("frame", reply)
+            for request in ("keys", "keys", "keys", "keys", "keys", "keys",
+                            "wait-id", "keys", "wait-id", "keys", "keys",
+                            "click-id", "wait-id", "move", "keys"):
+                exchange(request, b"ok \n")
+            for _ in range(3):
+                exchange("info", b"ok scale=2\n")
+                exchange("capture", b"ok \n")
+
+        worker = pool.submit(serve)
+        assert demo("front", "--state", state) == "visible=false\n"
+        for _ in range(5):
+            demo("front", "--state", state, fail=True)
+        for scene in ("overview", "approval", "diff-review", "focus-mode", "palette", "history"):
+            demo("scene", "--state", state, scene)
+            demo("undo-scene", "--state", state, scene)
+        assert demo("shot", "--state", state, dest) == f"{dest} 12x8\n"
+        assert dest.read_bytes() == source.read_bytes()
+        assert demo("shot", "--state", state, "--scale", "1", dest) == f"{dest} 6x4\n"
+        original = dest.read_bytes()
+        source.write_bytes(b"not png")
+        demo("shot", "--state", state, dest, fail=True)
+        assert original == dest.read_bytes()
+        worker.result()
+    demo("front", "--state", state, fail=True)
+
+
+def interruptions(tmp):
+    # Stop at filesystem boundaries without unwinding the launcher's traps.
+    # Only synthetic metadata lives in this private registry.
+    registry = tmp / "registry"
+    state = tmp / "interrupted"
+    runtime = registry / channel(state)
+    slot = registry / f".{channel(demo_linux.ROOT)}.claim"
+    marker = state / "bin/.channel"
+    registry.mkdir()
+    unrelated = registry / ".demo-unrelated"
+    unrelated.touch()
+    with patch.object(demo_linux, "RUNTIME", registry), patch.object(demo_linux, "processes", return_value=[]):
+        for event, path in (("os.link", slot / "demo-owner"),
+                            ("os.rename", runtime),
+                            ("os.link", marker),
+                            ("shutil.rmtree", runtime / "nested"),
+                            ("os.rename", slot),
+                            ("os.remove", slot / "demo-owner"),
+                            ("os.rmdir", slot)):
+            state.mkdir()
+            pid = os.fork()
+            if not pid:
+                def interrupt(kind, args):
+                    if kind == event and path == Path(args[1 if kind in ("os.rename", "os.link") else 0]):
+                        os._exit(42)
+
+                sys.addaudithook(interrupt)
+                fd = os.open(state, os.O_RDONLY)
+                if fd != 9:
+                    os.dup2(fd, 9)
+                    os.close(fd)
+                demo_linux.main("prepare", str(state), "false", str(os.getpid()))
+                os.close(9)
+                (runtime / "nested").mkdir()
+                (runtime / "nested/file").touch()
+                demo_linux.main("down", str(state), "false")
+                os._exit(1)
+            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 42, (event, path)
+            if path == marker:
+                assert not marker.exists()
+                marker.with_suffix(".tmp").write_bytes(b"")
+                demo_linux.main("down", str(state), "false")
+            elif state.exists():
+                state.rmdir()
+            if slot.exists():
+                demo_linux.main("reap", "true", "", "")
+                assert slot.exists()
+            demo_linux.main("reap", "false", "", "")
+            assert not state.exists() and list(registry.iterdir()) == [unrelated]
+        slot.mkdir()
+        (slot / "demo-owner").symlink_to(unrelated)
+        try:
+            demo_linux.main("reap", "false", "", "")
+        except ValueError:
+            assert (slot / "demo-owner").is_symlink() and unrelated.exists()
+        else:
+            sys.exit("reap accepted a redirected claim")
+    print("interrupted publication and teardown recovered", flush=True)
+
+
+def partial_failure(tmp):
+    # A launcher without its binaries must roll back a claim even before
+    # the isolated setup script has run.
+    scripts = tmp / "incomplete/scripts"
+    scripts.mkdir(parents=True)
+    for name in ("demo-app", "demo_linux.py"):
+        shutil.copy(SCRIPTS / name, scripts)
+    state = tmp / "partial"
+    demo(*UP, "--no-build", "--state", state, fail=True, script=scripts / "demo-app")
+    assert not state.exists() and not (RUNTIME / channel(state)).exists()
+
+
+def foreign_process(tmp, state, name):
+    # A matching executable basename and channel do not prove ownership.
+    binary = tmp / "chasmd"
+    shutil.copy("/bin/cat", binary)
+    with subprocess.Popen([binary], stdin=subprocess.PIPE, env={"CHASM_CHANNEL": name}) as cat:
+        demo("down", "--state", state, fail=True)
+        assert cat.poll() is None and (state / "demo.env").exists()
+
+
+def orphaned_child(state, name):
+    # Keep a process alive on a pipe after its launcher has exited.
+    owner = RUNTIME / name / "demo-owner"
+    proof = owner.read_bytes()
+    with subprocess.Popen(["/bin/bash", "-c", "cat <&0 >/dev/null & echo $!"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"CHASM_CHANNEL": name}) as launcher:
+        assert launcher.wait(timeout=5) == 0
+        pid = int(launcher.stdout.readline())
+        assert demo_linux.proc_stat(pid)[1] != launcher.pid
+        for args in (("down", "--state", state), ("reap",)):
+            demo(*args, fail="channel still in use, keeping fixture")
+            assert live(name) == {pid: "cat"}
+            assert owner.read_bytes() == proof
+            assert (state / "bin/.channel").read_text().strip() == name
+
+
+def lifecycle(tmp):
+    state = tmp / "fixture"
+    name = channel(state)
+    runtime = RUNTIME / name
+    assert not runtime.exists()
+    try:
+        demo(*UP, "--state", state)
+        manifest = state / "demo.env"
+        ready = manifest.read_text()
+        assert f"channel={name}\nscenario=showcase\n" in ready
+        assert (state / "home/Library/Application Support/chasm" / name).is_dir()
+        assert (state / "bin/.channel").read_text().strip() == name
+        assert not (state / "bin/chasm-app").exists()
+        assert not (state / "fake/claude/play").exists()
+        assert state.stat().st_mode & 0o777 == runtime.stat().st_mode & 0o777 == 0o700
+        before = live(name)
+        assert {"chasmd", "chasm-shim", "fake-claude", "zsh"} <= set(before.values()), before
+        assert "scan: clean" in demo("scan", "--state", state)
+        leak = state / "home/.local/bin/leak"
+        leak.write_text(str(Path.home()))
+        assert str(Path.home()) not in demo("scan", "--state", state, fail=True)
+        leak.unlink()
+        demo("scan-shots", tmp, fail=True)
+        demo("scan", "--state", state, tmp, fail=True)
+        demo("shoot", "--no-build", tmp, fail=True)
+        print("isolated showcase, agents, terminals and privacy checks passed", flush=True)
+
+        demo("play", "--state", state)
+        demo(*UP, "--no-build", "--state", state)
+        assert not (state / "fake/claude/play").exists()
+        assert manifest.read_text() == ready
+        assert set(live(name)) == set(before)
+        dry = demo("down", "--state", state, "--dry-run")
+        for pid in before:
+            assert f"would send SIGTERM to {pid} " in dry, (pid, before, dry)
+        assert "would remove" in dry and set(live(name)) == set(before)
+        assert str(state) not in demo("reap", "--dry-run")
+        for bad in ("overview approval", "unknown", "*", ""):
+            demo("scene", "--state", state, bad, fail=True)
+            demo("undo-scene", "--state", state, bad, fail=True)
+        controls(state, runtime, tmp)
+        print("restart, dry-run, scenes, socket and PNG checks passed", flush=True)
+
+        foreign = tmp / "foreign"
+        foreign_process(tmp, state, name)
+        demo(*UP, "--state", state / "nested", "--no-build", fail=True)
+        foreign.mkdir()
+        (foreign / "demo.env").write_text(ready)
+        demo("down", "--state", foreign, fail=True)
+        demo(*UP, "--state", foreign, "--no-build", fail=True)
+        try:
+            manifest.write_text(ready.replace(name, name + "0"))
+            demo("down", "--state", state, fail=True)
+            demo("reap")
+            assert set(live(name)) == set(before)
+        finally:
+            manifest.write_text(ready)
+        demo("down", "--state", state)
+        assert not state.exists() and not runtime.exists() and not live(name)
+        assert (foreign / "demo.env").exists()
+        print("foreign state safety and teardown passed", flush=True)
+
+        # A dead setup owner with staged binaries and live processes but
+        # no published manifest is the state left by an interrupted seed.
+        demo(*UP, "--no-build", "--state", state)
+        manifest.unlink()
+        assert live(name) and str(state) in demo("reap", "--dry-run")
+        assert "would send" in demo("down", "--state", state, "--dry-run")
+        orphaned_child(state, name)
+        demo("reap")
+        assert not state.exists() and not runtime.exists() and not live(name)
+        partial_failure(tmp)
+        print("partial startup rollback and stale recovery passed")
+    finally:
+        if (state / "bin/.channel").exists():
+            demo("down", "--state", state)
+
+
+if __name__ == "__main__":
+    if sys.platform != "linux" or not __debug__:
+        sys.exit("test-demo-lifecycle needs Linux and enabled assertions")
+    for var in ("CHASM_CHANNEL", "CHASM_SESSION", "DISPLAY", "WAYLAND_DISPLAY", "CHASM_DEMO_VISIBLE"):
+        os.environ.pop(var, None)
+    os.umask(0o077)
+    directory = Path(tempfile.mkdtemp(dir="/tmp", prefix="chasm-lifecycle."))
+    try:
+        interruptions(directory)
+        lifecycle(directory)
+    finally:
+        # If down failed, keep its ownership evidence for recovery.
+        if not (directory / "fixture").exists() and not (directory / "partial").exists():
+            shutil.rmtree(directory)

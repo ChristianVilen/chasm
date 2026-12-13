@@ -13,13 +13,14 @@ publish = false
 license = "MIT"
 
 # gpui is pinned to one Zed commit and has no stable API. To bump it, set the
-# same new rev on both entries, match rust-toolchain.toml to Zed's at that rev,
+# same new rev on all three entries, match rust-toolchain.toml to Zed's at that rev,
 # mirror Zed's [patch.crates-io] entries for crates in our platform graphs
 # (`cargo tree --target aarch64-apple-darwin -i <crate>`), then run
-# `cargo update -p gpui -p gpui_platform` and fix API changes.
+# `cargo update -p gpui -p gpui_platform -p gpui_wgpu` and fix API changes.
 [workspace.dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "b5cd310b3b54dfc659fcc06453e6358843dfe216", default-features = false }
 
 # Mirrors Zed's root [patch.crates-io] at the pinned rev for crates in the
 # gpui graph; git dependents don't inherit Zed's patches.

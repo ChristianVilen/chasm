@@ -7,7 +7,9 @@
 //! `NAME` exists in the fake's directory, which a test creates to let the
 //! script go on), `{"do": "exit", "code": N}`, `{"do": "kill"}`. An
 //! `in` line may carry `"match": P`, a JSON value the message must
-//! contain. What an `in` message must be like is each agent's own rule.
+//! contain. An optional `"respond": {"method": result}` on an `in` line
+//! answers matching JSON-RPC requests while waiting for that message.
+//! What an `in` message must be like is each agent's own rule.
 
 use std::fs::OpenOptions;
 use std::io;
@@ -23,7 +25,11 @@ pub type Scenarios = &'static [(&'static str, &'static [&'static [&'static str]]
 /// One step of a script.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    Expect { msg: Value, contains: Option<Value> },
+    Expect {
+        msg: Value,
+        contains: Option<Value>,
+        respond: serde_json::Map<String, Value>,
+    },
     Emit(Value),
     EmitRaw(String),
     Sleep(u64),
@@ -139,6 +145,11 @@ fn step(line: &str) -> Result<Step, String> {
         Some("in") => Ok(Step::Expect {
             msg,
             contains: v.get("match").cloned(),
+            respond: match v.get("respond") {
+                None => Default::default(),
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => return Err("respond needs an object".into()),
+            },
         }),
         Some("out") => match msg.as_object().filter(|o| o.len() == 1) {
             Some(obj) if let Some(Value::String(raw)) = obj.get("raw") => {

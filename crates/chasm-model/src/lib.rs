@@ -60,6 +60,7 @@
 //! fields are added only as optional or defaulted; unknown fields are ignored
 //! and unknown variants fail to decode.
 
+pub mod async_questions;
 mod attachment;
 mod event;
 mod harness;

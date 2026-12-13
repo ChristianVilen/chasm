@@ -1932,6 +1932,7 @@ dependencies = [
  "chasm-ui",
  "gpui",
  "gpui_platform",
+ "gpui_wgpu",
  "image",
  "libc",
  "objc2 0.6.5",
@@ -1943,6 +1944,7 @@ dependencies = [
  "self_cell",
  "serde_json",
  "shlex",
+ "signal-hook",
  "tempfile",
  "url",
 ]
@@ -2158,6 +2160,7 @@ dependencies = [
 name = "chasm-protocol"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "chasm-config",
  "chasm-model",
  "chasm-shim-protocol",
@@ -2245,6 +2248,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-user-notifications",
  "raw-window-handle",
+ "tempfile",
 ]
 
 [[package]]

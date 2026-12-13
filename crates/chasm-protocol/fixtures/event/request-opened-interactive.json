@@ -1,0 +1,11 @@
+{
+  "RequestOpened": {
+    "id": {
+      "run": 1,
+      "provider": "interaction-example"
+    },
+    "req": {
+      "Interactive": {}
+    }
+  }
+}

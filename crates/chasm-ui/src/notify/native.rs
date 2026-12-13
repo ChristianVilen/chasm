@@ -1,23 +1,143 @@
-//! `UNUserNotificationCenter` permission and the `NSDockTile` badge.
+//! macOS notifications and the Dock badge. The notification center has
+//! one delegate for both foreground presentation and clicks.
 
+use std::cell::OnceCell;
+use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
 use block2::RcBlock;
-use objc2::MainThreadMarker;
-use objc2::runtime::Bool;
+use objc2::rc::Retained;
+use objc2::runtime::{Bool, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send};
 use objc2_app_kit::NSApplication;
-use objc2_foundation::{NSBundle, NSError, NSString};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSObject, NSObjectProtocol, NSString};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSetting, UNNotificationSettings,
-    UNUserNotificationCenter,
+    UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
+    UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions as Presentation,
+    UNNotificationRequest, UNNotificationResponse, UNNotificationSetting, UNNotificationSettings,
+    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
 use super::{Native, Status};
 
-pub(super) struct System;
+#[derive(Default)]
+pub(super) struct System {
+    // The center only holds a weak reference.
+    delegate: OnceCell<Retained<ChasmNotificationDelegate>>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements. The only ivar
+    // is a thread-safe sender, as callbacks can arrive on any queue.
+    #[unsafe(super(NSObject))]
+    #[ivars = async_channel::Sender<String>]
+    struct ChasmNotificationDelegate;
+
+    unsafe impl NSObjectProtocol for ChasmNotificationDelegate {}
+
+    unsafe impl UNUserNotificationCenterDelegate for ChasmNotificationDelegate {
+        #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
+        fn clicked(
+            &self,
+            _center: &UNUserNotificationCenter,
+            response: &UNNotificationResponse,
+            done: &block2::DynBlock<dyn Fn()>,
+        ) {
+            if is_click(&response.actionIdentifier()) {
+                self.ivars().try_send(response.notification().request().identifier().to_string()).ok();
+            }
+            done.call(());
+        }
+
+        #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
+        fn present(
+            &self,
+            _center: &UNUserNotificationCenter,
+            notification: &UNNotification,
+            done: &block2::DynBlock<dyn Fn(Presentation)>,
+        ) {
+            done.call((presentation(&notification.request()),));
+        }
+    }
+);
+
+fn is_click(action: &NSString) -> bool {
+    // SAFETY: the framework exports this immutable identifier.
+    action == unsafe { UNNotificationDefaultActionIdentifier }
+}
+
+fn presentation(request: &UNNotificationRequest) -> Presentation {
+    let mut options = Presentation::Banner | Presentation::List;
+    if request.content().sound().is_some() {
+        options |= Presentation::Sound;
+    }
+    options
+}
+
+fn request(
+    bundle: &NSBundle,
+    identifier: &str,
+    title: &str,
+    body: &str,
+    sound: Option<&str>,
+) -> Retained<UNNotificationRequest> {
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(title));
+    content.setBody(&NSString::from_str(body));
+    if let Some(name) = sound {
+        // soundNamed takes a resource filename. A missing file can play
+        // the default alert instead, so check the bundle first.
+        let filename = NSString::from_str(&format!("chasm-{name}.aiff"));
+        if bundle
+            .pathForResource_ofType(Some(&filename), None)
+            .is_some_and(|path| Path::new(&path.to_string()).is_file())
+        {
+            content.setSound(Some(&UNNotificationSound::soundNamed(&filename)));
+        } else {
+            eprintln!("chasm: notification sound {filename} unavailable");
+        }
+    }
+    UNNotificationRequest::requestWithIdentifier_content_trigger(
+        &NSString::from_str(identifier),
+        &content,
+        None,
+    )
+}
 
 impl Native for System {
+    fn listen(&self, clicks: async_channel::Sender<String>) {
+        let delegate = self.delegate.get_or_init(|| {
+            let this = ChasmNotificationDelegate::alloc().set_ivars(clicks);
+            // SAFETY: init is NSObject's designated initializer.
+            unsafe { msg_send![super(this), init] }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
+    }
+
+    fn post(&self, identifier: &str, title: &str, body: &str, sound: Option<&str>) {
+        let request = request(&NSBundle::mainBundle(), identifier, title, body, sound);
+        let done = RcBlock::new(|error: *mut NSError| {
+            // SAFETY: a non-null error lives for the callback.
+            if let Some(error) = unsafe { error.as_ref() } {
+                eprintln!(
+                    "chasm: failed to deliver banner: {}",
+                    error.localizedDescription()
+                );
+            }
+        });
+        UNUserNotificationCenter::currentNotificationCenter()
+            .addNotificationRequest_withCompletionHandler(&request, Some(&done));
+    }
+
+    fn dismiss(&self, identifier: &str) {
+        let center = UNUserNotificationCenter::currentNotificationCenter();
+        let ids = NSArray::from_retained_slice(&[NSString::from_str(identifier)]);
+        center.removePendingNotificationRequestsWithIdentifiers(&ids);
+        center.removeDeliveredNotificationsWithIdentifiers(&ids);
+    }
+
     fn bundled(&self) -> bool {
         NSBundle::mainBundle().bundleIdentifier().is_some()
     }
@@ -85,5 +205,91 @@ impl Native for System {
             .dockTile()
             .badgeLabel()
             .map(|label| label.to_string())
+    }
+}
+
+#[test]
+fn only_default_actions_route_clicks() {
+    // SAFETY: these are immutable framework constants.
+    unsafe {
+        assert!(is_click(UNNotificationDefaultActionIdentifier));
+        assert!(!is_click(
+            objc2_user_notifications::UNNotificationDismissActionIdentifier
+        ));
+    }
+    assert!(!is_click(&NSString::from_str("open")));
+}
+
+#[test]
+fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("Test.app");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/assemble-bundle");
+    let status = std::process::Command::new(script)
+        .env("CHASM_SIGNING_IDENTITY", "-")
+        .arg("--out")
+        .arg(&app)
+        .args([
+            "--id",
+            "fi.zendit.chasm.soundtest",
+            "--name",
+            "Test",
+            "/usr/bin/true",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let bundle = NSBundle::bundleWithPath(&NSString::from_str(app.to_str().unwrap())).unwrap();
+    for name in chasm_config::NotificationSound::NAMES {
+        let filename = NSString::from_str(&format!("chasm-{name}.aiff"));
+        let path = bundle
+            .pathForResource_ofType(Some(&filename), None)
+            .unwrap();
+        let source = std::fs::read_link(path.to_string()).unwrap();
+        assert_eq!(
+            source,
+            Path::new("/System/Library/Sounds").join(format!("{name}.aiff"))
+        );
+        assert!(source.is_file());
+    }
+    let parsed = chasm_config::parse(
+        "notifications: { sound: { needs_you: Glass, finished: Ping, shell: Pop } }",
+        "test",
+        dir.path(),
+    );
+    let sounds = parsed.config.unwrap().notification_sounds;
+    for (sound, expected) in [
+        (sounds.needs_you, "chasm-Glass.aiff"),
+        (sounds.finished, "chasm-Ping.aiff"),
+        (sounds.shell, "chasm-Pop.aiff"),
+    ] {
+        let req = request(
+            &bundle,
+            "chasm:v1:test:s1",
+            "chasm",
+            "Waiting",
+            sound.map(chasm_config::NotificationSound::name),
+        );
+        assert_eq!(req.identifier().to_string(), "chasm:v1:test:s1");
+        assert!(req.trigger().is_none());
+        let content = req.content();
+        assert_eq!(content.title().to_string(), "chasm");
+        assert_eq!(content.body().to_string(), "Waiting");
+        assert_eq!(
+            content.sound().unwrap(),
+            UNNotificationSound::soundNamed(&NSString::from_str(expected))
+        );
+        assert_eq!(
+            presentation(&req),
+            Presentation::Banner | Presentation::List | Presentation::Sound
+        );
+    }
+    for sound in [None, Some("Missing")] {
+        let req = request(&bundle, "chasm:v1:test:s1", "chasm", "Waiting", sound);
+        assert!(req.content().sound().is_none());
+        assert_eq!(
+            presentation(&req),
+            Presentation::Banner | Presentation::List
+        );
     }
 }

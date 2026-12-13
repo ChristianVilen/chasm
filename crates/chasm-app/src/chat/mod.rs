@@ -31,6 +31,7 @@ pub mod find;
 mod foot;
 mod goal;
 mod heartbeats;
+mod interaction;
 mod latch;
 pub mod launch;
 mod markdown;
@@ -125,6 +126,7 @@ pub struct ChatView {
     picks: HashMap<RequestId, dock::Picks>,
     /// Optional feedback for each open Claude approval, separate from the composer.
     denial_feedback: HashMap<RequestId, Entity<Editor>>,
+    interactions: HashMap<RequestId, interaction::Card>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
     /// Where each inline question stands, as the rows last showed it.
@@ -299,7 +301,7 @@ pub struct ChatView {
     selection: Entity<TextSelection>,
     /// The find bar, while open.
     find: Option<find::Find>,
-    /// The sent image shown at full size, while one is.
+    /// The sent or replied image shown at full size, while one is.
     viewer: Option<viewer::Viewer>,
     /// The minimap's prompts, and its preview or list of them.
     minimap: minimap::Minimap,
@@ -491,7 +493,13 @@ impl ChatView {
         })
         .detach();
         // Repainted when it can act again.
-        cx.observe(&hub, |_, _, cx| cx.notify()).detach();
+        cx.observe(&hub, |this, hub, cx| {
+            if !hub.read(cx).state().connected() {
+                this.interactions.clear();
+            }
+            cx.notify();
+        })
+        .detach();
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
@@ -573,6 +581,7 @@ impl ChatView {
             editor,
             picks: HashMap::new(),
             denial_feedback: HashMap::new(),
+            interactions: HashMap::new(),
             async_answers: HashMap::new(),
             async_states: HashMap::new(),
             async_keyed: None,
@@ -3255,6 +3264,12 @@ pub(crate) mod tests {
                     cx.opened_url().as_deref(),
                     Some(if linked { outer.as_str() } else { src })
                 );
+            } else if width.is_some() {
+                // A shown image opens larger in the app instead.
+                assert!(revealed.borrow().is_none());
+                assert!(chats[0].read_with(cx, |chat, _| chat.viewer.is_some()));
+                cx.simulate_keystrokes("escape");
+                assert!(chats[0].read_with(cx, |chat, _| chat.viewer.is_none()));
             } else {
                 assert_eq!(revealed.take().as_deref(), Some(src));
             }

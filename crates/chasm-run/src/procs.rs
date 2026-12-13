@@ -34,6 +34,16 @@ pub fn boot_time_us() -> Option<u64> {
     os::boot_time_us()
 }
 
+/// Lower bound on the recorded start of a process launched after a wall
+/// clock timestamp. Allow one second for coarse timestamps, including
+/// Linux's whole-second boot time. Linux also rounds uptime down to ticks.
+pub fn earliest_start_us(wall_us: u64) -> u64 {
+    let earliest = wall_us.saturating_sub(1_000_000);
+    #[cfg(target_os = "linux")]
+    let earliest = os::floor_to_tick_us(earliest);
+    earliest
+}
+
 /// The live descendants of `root`, children before their own: what an
 /// agent started, wherever it put them, before they outlive it and are
 /// handed to `launchd`.
@@ -700,6 +710,14 @@ fn signal_same(p: &Proc, sig: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn start_bound_includes_the_tick_after_rounding_the_boot_time() {
+        assert_eq!(earliest_start_us(2_000_001), 1_000_000);
+        assert_eq!(earliest_start_us(3_000_000), 2_000_000);
+        assert_eq!(earliest_start_us(1), 0);
+    }
 
     #[test]
     fn descendants_refuse_launchd_and_non_processes() {

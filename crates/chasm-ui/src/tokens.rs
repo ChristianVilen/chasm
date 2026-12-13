@@ -220,6 +220,11 @@ pub mod color {
     pub const fn modal_scrim() -> Rgba {
         rgba(0x05060894)
     }
+    /// Dims the window behind an image shown at full size, enough that the
+    /// image's own detail is all that reads.
+    pub const fn lightbox_scrim() -> Rgba {
+        rgba(0x050608d9)
+    }
     /// The dark ring and drop shadow around a floating surface.
     pub const fn shadow() -> Rgba {
         rgba(0x00000080)

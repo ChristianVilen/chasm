@@ -107,7 +107,7 @@ impl Probe {
             self.log(format!("no tag for channel {}", self.channel));
             return;
         };
-        let outcome = notify::post(cx, &tag, "chasm", "Waiting for approval");
+        let outcome = notify::post(cx, &tag, "chasm", "Waiting for approval", None);
         self.log(format!("post {}: {outcome:?}", tag.encode()));
     }
 

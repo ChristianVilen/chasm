@@ -1,0 +1,13 @@
+{
+  "FetchResult": {
+    "req": 15,
+    "body": {
+      "Ok": {
+        "Interaction": {
+          "prompt": null,
+          "browser": null
+        }
+      }
+    }
+  }
+}

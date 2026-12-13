@@ -1679,6 +1679,9 @@ impl HistoryBrowser {
             Some(p) if !p.answered => note("Loading…".into()),
             Some(p) if p.messages.is_empty() => note("Nothing indexed in this session.".into()),
             Some(p) => selectable::area(&p.selection, cx)
+                .when(crate::dev_control::targets_enabled(), |d| {
+                    d.child(crate::dev_control::target("history-preview"))
+                })
                 .flex_1()
                 .min_h_0()
                 .flex()

@@ -250,9 +250,12 @@ impl SessionFacts {
                     _ => None,
                 };
                 let reason = AttentionReason::RunLost { interrupt };
-                // Where a run's end goes: before its turns' causes.
+                // A lost run outranks turn outcomes and inline questions.
                 let at = (self.causes.iter())
-                    .position(|c| c.attention.cause_id.starts_with("turn:"))
+                    .position(|c| {
+                        let id = &c.attention.cause_id;
+                        id.starts_with("turn:") || id.starts_with("inline:")
+                    })
                     .unwrap_or(self.causes.len());
                 self.causes.insert(
                     at,
@@ -401,8 +404,8 @@ fn booted_ms() -> Option<i64> {
 }
 
 /// What in `live` could draw attention, most pressing first: open
-/// requests oldest first, a rate limit, a failed or lost run, then the
-/// latest turn's failure or completion.
+/// requests oldest first, a rate limit, a failed or lost run, a failed
+/// turn, unanswered inline questions, then an unread completion.
 fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
     let cause = |reason: AttentionReason, cause_id: String, cause_ms: i64| Cause {
         attention: EffectiveAttention {
@@ -474,6 +477,7 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
             causes.push(cause(reason, format!("run:{session}:{run}:{what}"), *at_ms));
         }
     }
+    let mut completion = None;
     if let Some(end) = &live.last_turn_end {
         let reason = match &end.outcome {
             TurnOutcome::Error { message } => Some(AttentionReason::TurnFailed {
@@ -485,9 +489,22 @@ fn causes(session: &SessionId, live: &LiveState) -> Vec<Cause> {
         };
         if let Some(reason) = reason {
             let id = format!("turn:{session}:{}:{}", end.turn.run, end.turn.n);
-            causes.push(cause(reason, id, end.at_ms));
+            let turn = cause(reason, id, end.at_ms);
+            if matches!(end.outcome, TurnOutcome::Completed {}) {
+                completion = Some(turn);
+            } else {
+                causes.push(turn);
+            }
         }
     }
+    causes.extend(live.pending_questions.iter().map(|q| {
+        cause(
+            AttentionReason::Question {},
+            format!("inline:{session}:{}", q.id),
+            q.asked_ms,
+        )
+    }));
+    causes.extend(completion);
     causes
 }
 
@@ -516,7 +533,9 @@ fn request_reason(req: &chasm_model::Request) -> AttentionReason {
         chasm_model::Request::Approval { tool, .. } => {
             AttentionReason::Approval { tool: tool.clone() }
         }
-        chasm_model::Request::Question { .. } => AttentionReason::Question {},
+        chasm_model::Request::Interactive {} | chasm_model::Request::Question { .. } => {
+            AttentionReason::Question {}
+        }
         chasm_model::Request::Unsupported { subtype, .. } => AttentionReason::UnsupportedRequest {
             subtype: subtype.clone(),
         },
@@ -526,6 +545,7 @@ fn request_reason(req: &chasm_model::Request) -> AttentionReason {
 fn request_line(req: &chasm_model::Request) -> String {
     match req {
         chasm_model::Request::Approval { tool, .. } => format!("approve {tool}"),
+        chasm_model::Request::Interactive {} => "a private request in chasm".to_owned(),
         chasm_model::Request::Question { questions } => questions
             .first()
             .map_or_else(|| "a question".to_owned(), |q| q.question.clone()),
@@ -1005,6 +1025,24 @@ fn handle(
         ClientMsg::Fetch {
             req,
             what:
+                FetchReq::Interaction {
+                    session,
+                    request,
+                    decision,
+                },
+        } => {
+            let shared = shared.clone();
+            let client = conn.clone();
+            let expires = std::time::SystemTime::now() + crate::mcp::RPC_TIMEOUT;
+            spawn_fetch("chasmd-interaction", conn, req, move || {
+                crate::mcp::interaction(&shared, session, request, decision, expires, || {
+                    client.is_closed()
+                })
+            });
+        }
+        ClientMsg::Fetch {
+            req,
+            what:
                 FetchReq::Mcp {
                     session,
                     run,
@@ -1125,6 +1163,7 @@ fn handle(
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::Branches { .. }
+                | FetchReq::Interaction { .. }
                 | FetchReq::Mcp { .. }
                 | FetchReq::RewindPreview { .. }
                 | FetchReq::SessionInfo { .. }
@@ -1518,6 +1557,27 @@ mod tests {
         );
         assert_eq!(title(None, Some("fix it")).as_deref(), Some("fix it"));
         assert_eq!(title(None, None), None);
+    }
+
+    #[test]
+    fn inline_questions_draw_attention_behind_failures_and_blocking_requests() {
+        let mut live = ended(TurnOutcome::Error {
+            message: "failed".into(),
+        });
+        live.pending_questions.push(chasm_model::PendingQuestion {
+            id: "q".into(),
+            asked_ms: 42,
+        });
+        let reason = |live: &LiveState| effective(live, Some(turn(1)), 101).unwrap().reason;
+        assert!(matches!(reason(&live), AttentionReason::TurnFailed { .. }));
+        live.last_turn_end = None;
+        live.open_requests.push(request("ask", 50));
+        assert!(matches!(reason(&live), AttentionReason::Approval { .. }));
+        live.open_requests.clear();
+        let question = effective(&live, Some(turn(1)), 101).unwrap();
+        assert_eq!(question.reason, AttentionReason::Question {});
+        assert_eq!(question.rank, AttentionRank::NeedsYou);
+        assert_eq!(question.cause_ms, 42);
     }
 
     #[test]
