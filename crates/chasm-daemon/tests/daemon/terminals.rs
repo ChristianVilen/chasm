@@ -2484,6 +2484,125 @@ fn a_shell_that_exits_as_it_starts_keeps_its_pane() {
 /// A command's terminal closes once the command ends, unless it fails as
 /// it starts or was made to remain.
 #[test]
+fn a_command_beside_an_agent_preserves_the_layout_on_exit_or_rejection() {
+    use chasm_protocol::layout::{
+        Axis, Binding, LayoutAction as L, LayoutTarget, PlaceResource, Placement, Side,
+    };
+    let fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let owner = fx.worktree_ref();
+    let layout = |app: &App| workspace(app, ws).unwrap().layouts[&owner].clone();
+    let target = |app: &App| LayoutTarget {
+        worktree: owner.clone(),
+        base_rev: Some(layout(app).rev),
+    };
+    let session = new_session(&mut app, &fx.worktree);
+    let (window, pane) = layout(&app).find(&Binding::Agent { session }).unwrap();
+    let sibling = L::Place {
+        target: target(&app),
+        resource: PlaceResource::Shell { cwd: None },
+        at: Placement::Split {
+            window,
+            pane,
+            axis: Axis::TopBottom,
+            side: Side::After,
+        },
+    };
+    let (_, selected, _) = placed(layout_action(&mut app, sibling));
+    let zoom = L::SetZoom {
+        target: target(&app),
+        window,
+        zoomed: true,
+    };
+    layout_action(&mut app, zoom).unwrap();
+    let other = new_session(&mut app, &fx.worktree);
+    let select = L::SelectTab {
+        target: target(&app),
+        window: layout(&app)
+            .find(&Binding::Agent { session: other })
+            .unwrap()
+            .0,
+    };
+    layout_action(&mut app, select).unwrap();
+    let before = layout(&app);
+    assert_ne!(before.active, Some(window));
+    let split = |target, cwd, name| L::Place {
+        target,
+        resource: PlaceResource::Command {
+            command: "true".into(),
+            cwd,
+            remain_on_exit: false,
+        },
+        at: Placement::BesideAgent {
+            session,
+            axis: Axis::LeftRight,
+            side: Side::Before,
+            name,
+        },
+    };
+    let missing_dir = split(
+        target(&app),
+        Some(fx.worktree.join("gone").display().to_string()),
+        None,
+    );
+    assert_eq!(
+        layout_action(&mut app, missing_dir),
+        Err(Rejection::NotFound {})
+    );
+    let long_name = "x".repeat(chasm_protocol::layout::MAX_NAME + 1);
+    let invalid = split(target(&app), None, Some(long_name));
+    assert_eq!(
+        layout_action(&mut app, invalid),
+        Err(Rejection::LayoutLimit {})
+    );
+    assert_eq!(layout(&app), before);
+    let action = split(target(&app), None, None);
+    let (id, added, resource) = placed(layout_action(&mut app, action.clone()));
+    assert_eq!(id, window);
+    let after = layout(&app);
+    assert_eq!(after.active, before.active);
+    assert_eq!(after.previous, before.previous);
+    let tab = after.window(window).unwrap();
+    assert_eq!(tab.selected, selected);
+    assert!(tab.zoomed);
+    assert_eq!(
+        tab.root
+            .leaves()
+            .iter()
+            .map(|(p, _)| *p)
+            .collect::<Vec<_>>(),
+        [added, pane, selected]
+    );
+    assert_eq!(
+        tab.root.binding(added),
+        Some(&Binding::Terminal {
+            terminal: placed_terminal(&resource)
+        })
+    );
+    app.wait("only the command pane to close", |app| {
+        layout(app).windows == before.windows
+    });
+
+    let close = L::ClosePane {
+        target: target(&app),
+        window,
+        pane,
+    };
+    layout_action(&mut app, close).unwrap();
+    let closed = layout(&app);
+    let counts = || (count(&fx, "terminals"), count(&fx, "terminal_runs"));
+    let prior = counts();
+    assert!(matches!(
+        layout_action(&mut app, action),
+        Err(Rejection::LayoutConflict { .. })
+    ));
+    let retry = split(target(&app), None, None);
+    assert_eq!(layout_action(&mut app, retry), Err(Rejection::NotFound {}));
+    assert_eq!(counts(), prior);
+    assert_eq!(layout(&app), closed);
+}
+
+#[test]
 fn a_command_closes_unless_it_fails_as_it_starts_or_remains() {
     use chasm_protocol::layout::{LayoutAction as L, LayoutTarget, PlaceResource, Placement};
     let fx = Fixture::new();

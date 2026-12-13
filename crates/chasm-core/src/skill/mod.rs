@@ -25,7 +25,7 @@ pub const SKILL_MD: &str = concat!(
     "name: chasm\n",
     "description: See, message and start other chasm agents, read \
      past sessions of any agent, wake yourself later, and run dev servers, \
-     watchers and other long-running commands in terminal tabs the user can \
+     watchers and other commands in terminal tabs or splits the user can \
      see. Use when the user mentions other agents or worktrees, asks what an \
      agent did or said, wants work handed to another agent, or a process \
      should outlive your turn; or when you must wait on CI, a deploy or a \

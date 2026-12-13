@@ -298,6 +298,10 @@ pub(crate) fn shows_agent(action: &LayoutAction) -> Option<SessionId> {
                 },
             ..
         }
+        | LayoutAction::Place {
+            at: Placement::BesideAgent { session, .. },
+            ..
+        }
         | LayoutAction::OpenAgent { session, .. } => Some(*session),
         _ => None,
     }
@@ -589,6 +593,11 @@ pub(crate) fn prepare(
     else {
         return Ok(None);
     };
+    if matches!(at, Placement::BesideAgent { .. })
+        && !matches!(resource, PlaceResource::Command { .. })
+    {
+        return Ok(Some(Err(Rejection::NotPlaceable {})));
+    }
     let (cwd, agent, command, remain) = match resource {
         PlaceResource::Agent {
             cwd,
@@ -639,9 +648,13 @@ pub(crate) fn prepare(
         }
         Some(command) => Some(TerminalCommand {
             command: command.clone(),
-            // As the tab is named; a name it can't have rejects the edit.
             name: match at {
-                Placement::NewTab { name, .. } => clean_name(name.clone()).ok().flatten(),
+                Placement::NewTab { name, .. } | Placement::BesideAgent { name, .. } => {
+                    match clean_name(name.clone()) {
+                        Ok(name) => name,
+                        Err(_) => return Ok(Some(Err(Rejection::LayoutLimit {}))),
+                    }
+                }
                 Placement::Split { .. } => None,
             },
         }),
@@ -742,6 +755,15 @@ pub(crate) fn decide(
                 base_rev: target.base_rev,
             };
             edit(tx, &target, |layout| {
+                if let Placement::BesideAgent { session, .. } = at {
+                    if matches!(resource, PlaceResource::Existing { .. }) {
+                        return Ok(Err(rejected(Rejection::NotPlaceable {})));
+                    }
+                    let agent = Binding::Agent { session: *session };
+                    if let Err(reason) = placeable(tx, &layout.worktree, owner, &agent)? {
+                        return Ok(Err(rejected(reason)));
+                    }
+                }
                 let (binding, placed) = match resource {
                     PlaceResource::Existing { binding } => {
                         let placed = match placeable(tx, &layout.worktree, owner, binding)? {
@@ -960,6 +982,19 @@ fn place(layout: &mut WorktreeLayout, at: &Placement, binding: Binding, placed: 
             let divider = DividerId(ulid::Ulid::generate());
             let r = layout.split(*window, *at, pane, divider, binding, *axis, *side);
             (*window, r)
+        }
+        Placement::BesideAgent {
+            session,
+            axis,
+            side,
+            ..
+        } => {
+            let (window, at) = layout
+                .find(&Binding::Agent { session: *session })
+                .ok_or_else(|| rejected(Rejection::NotFound {}))?;
+            let divider = DividerId(ulid::Ulid::generate());
+            let r = layout.split_background(window, at, pane, divider, binding, *axis, *side);
+            (window, r)
         }
     };
     result

@@ -328,7 +328,7 @@ pub struct TerminalRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalCommand {
     pub command: String,
-    /// The name it was given, which its tab starts with.
+    /// The name it was given, also used for a new tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
