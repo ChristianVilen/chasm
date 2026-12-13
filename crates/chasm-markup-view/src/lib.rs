@@ -567,7 +567,7 @@ pub fn render_part(
                 px(0.)
             };
             let item = renderer.list_item(list, ix);
-            (gap, div().flex().flex_col().child(item).into_any_element())
+            (gap, item)
         }
         _ => (
             renderer.gap_before(block, prev, style.block_gap),
@@ -942,10 +942,12 @@ impl<'a> Renderer<'a> {
     }
 
     fn list(&mut self, list: &List) -> AnyElement {
+        // Stack items and their full-width blocks in normal flow. Nested
+        // flex columns also measure the text at intrinsic widths.
         let items = (0..list.items.len())
             .map(|ix| self.list_item(list, ix))
             .collect::<Vec<_>>();
-        div().flex().flex_col().children(items).into_any_element()
+        div().children(items).into_any_element()
     }
 
     /// Item `ix` of `list`, with its marker, spaced from the one before.
@@ -985,7 +987,7 @@ impl<'a> Renderer<'a> {
             .when(ix > 0, |this| this.pt(item_gap))
             .flex()
             .child(div().w(style.list_indent).flex_none().child(marker))
-            .child(div().flex_1().min_w_0().flex().flex_col().children(blocks))
+            .child(div().flex_1().min_w_0().children(blocks))
             .into_any_element()
     }
 

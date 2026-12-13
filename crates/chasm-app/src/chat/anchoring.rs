@@ -85,6 +85,32 @@ fn top(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> (RowKey, Pixels, 
 }
 
 #[gpui::test]
+fn nested_reply_lists_rewrap_on_resize_and_append(cx: &mut TestAppContext) {
+    let (_, cx) = mount_split(cx);
+    serve_live(cx, vec![(1, live(0, ""))], 0);
+    let text = "1. **Findings**\n   - Check the `session_id` before updating the active \
+                tab and keep the previous selection when the reply is still loading.";
+    serve(cx, vec![reply(1, text, ItemStatus::Complete)], None);
+    let height = |cx: &mut VisualTestContext, width| {
+        cx.simulate_resize(gpui::size(px(width), px(900.)));
+        frames(cx);
+        cx.debug_bounds("latest-reply").unwrap().size.height
+    };
+    let wide = height(cx, 2700.);
+    assert!(height(cx, 915.) > wide);
+    assert_eq!(height(cx, 2700.), wide);
+
+    let mut longer = reply(
+        1,
+        &format!("{text}\n   - Keep `focus`."),
+        ItemStatus::Complete,
+    );
+    longer.rev.n = 2;
+    upsert(cx, vec![longer], 1, 1);
+    assert!(height(cx, 2700.) > wide);
+}
+
+#[gpui::test]
 fn incremental_reveals_above_and_below_keep_the_scroll_anchor(cx: &mut TestAppContext) {
     use super::reveal::{Mode, Reveals};
     use std::time::Duration;

@@ -429,6 +429,7 @@ impl Element for InlineText {
         let shaped = Rc::new(shaped);
         let laid = self.laid.clone();
         let trailing = self.trailing.as_ref().map(|t| (t.gap, t.size.width));
+        let last = std::cell::Cell::new(None);
         let layout_id =
             window.request_measured_layout(Default::default(), move |known, available, _, _| {
                 // Words are only cut to fit a definite width; min-content
@@ -441,6 +442,14 @@ impl Element for InlineText {
                     (None, AvailableSpace::MinContent) => (Some(px(0.)), false),
                     (None, AvailableSpace::MaxContent) => (None, false),
                 };
+                // Flex layout can ask for the same width with different
+                // height constraints. Only the width and whether words
+                // can be cut affect this paragraph's lines.
+                if let Some((key, size)) = last.get()
+                    && key == (wrap, cut)
+                {
+                    return size;
+                }
                 let mut lines = break_lines(&shaped, wrap, cut);
                 let trail = trailing.map(|t| place_trailing(&mut lines, &shaped, wrap, t));
                 let size = size_of(&lines, &shaped);
@@ -450,6 +459,7 @@ impl Element for InlineText {
                     lines,
                     trail,
                 }));
+                last.set(Some(((wrap, cut), size)));
                 size
             });
         (layout_id, ())
