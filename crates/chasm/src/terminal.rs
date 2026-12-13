@@ -27,10 +27,10 @@ use chasm_protocol::{
     ActResult, Action, Created, Key, Rejection, Row, TerminalRow, Topic, TopicSnapshot, WorktreeRef,
 };
 
-use crate::act;
 use crate::agent::parse_duration;
 use crate::chasmd::Chasmd;
 use crate::layout::first_snapshot;
+use crate::{Split, act};
 
 /// The environment variable naming the worktree an agent's terminals go
 /// to.
@@ -55,14 +55,6 @@ struct Target {
     /// the one holding the current directory
     #[arg(long)]
     worktree: Option<PathBuf>,
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-pub(crate) enum Split {
-    Right,
-    Left,
-    Up,
-    Down,
 }
 
 #[derive(Args)]

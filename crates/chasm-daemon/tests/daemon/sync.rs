@@ -508,11 +508,12 @@ impl Raw {
 }
 
 #[test]
-fn browser_requests_go_only_to_the_app_for_the_calling_session() {
+fn browser_requests_go_only_to_the_app_for_the_target_session() {
     let live = Live::new(&[&script(1, 1, 0)]);
     let (session, _) = live.new_session();
     let open = chasm_protocol::OpenBrowser {
         session: sid_of(&session),
+        split: Some(chasm_protocol::layout::Direction::Down),
         url: Some(
             "http://localhost:5173/a?private=1"
                 .to_owned()

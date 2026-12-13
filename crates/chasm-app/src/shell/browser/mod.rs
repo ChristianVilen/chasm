@@ -11,6 +11,7 @@ use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
 use capture::{Crop, Frame};
 use chasm_protocol::SendMode;
+use chasm_protocol::layout::Direction;
 use gpui::{Bounds, EventEmitter, Size};
 use native::Host;
 use std::cell::Cell;
@@ -50,7 +51,7 @@ impl Shell {
         browser
     }
 
-    /// An agent can reveal its own split without switching chats, taking
+    /// A request can reveal a split without switching chats, taking
     /// the keyboard, closing a diff or toggling an open pane off.
     pub(super) fn request_browser(
         &mut self,
@@ -63,7 +64,7 @@ impl Shell {
             .get(&open.session)
             .cloned()
             .unwrap_or_else(|| self.create_browser(open.session, window, cx));
-        browser.update(cx, |b, cx| b.request(open.url.clone(), cx));
+        browser.update(cx, |b, cx| b.request(open.url.clone(), open.split, cx));
         cx.notify();
     }
 
@@ -161,33 +162,30 @@ impl Shell {
                 b.navigate(url.as_str(), cx);
             }
         });
-        let split = div()
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            // Toasts belong above GPUI content. A native child would obscure them.
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .h_full()
-                    .child(pane)
-                    .children(toasts),
-            )
-            .child(
-                div()
-                    .w(relative(0.45))
-                    .flex_none()
-                    .h_full()
-                    .border_l_1()
-                    .border_color(style::border())
-                    .child(browser),
-            )
-            .into_any_element();
+        // Toasts belong above GPUI content. A native child would obscure them.
+        let chat = div().relative().flex().child(pane).children(toasts);
+        let split =
+            split_layout(browser.read(cx).split, chat, div().child(browser)).into_any_element();
         (split, None)
+    }
+}
+
+fn split_layout(direction: Direction, chat: Div, browser: Div) -> Div {
+    let split = div().flex().flex_1().min_w_0().min_h_0().h_full();
+    let chat = chat.flex_1().min_w_0().min_h_0();
+    let browser = browser.flex_none().border_color(style::border());
+    let share = relative(0.45);
+    match direction {
+        Direction::Right => split.child(chat).child(browser.w(share).border_l_1()),
+        Direction::Left => split.child(browser.w(share).border_r_1()).child(chat),
+        Direction::Down => split
+            .flex_col()
+            .child(chat)
+            .child(browser.h(share).border_t_1()),
+        Direction::Up => split
+            .flex_col()
+            .child(browser.h(share).border_b_1())
+            .child(chat),
     }
 }
 
@@ -215,6 +213,7 @@ enum Delivery {
 
 pub(super) struct Browser {
     owner: SessionId,
+    split: Direction,
     title: String,
     worktree: Option<WorktreeRef>,
     host: Rc<Host>,
@@ -324,6 +323,7 @@ impl Browser {
         .detach();
         Self {
             owner,
+            split: Direction::Right,
             title: String::new(),
             worktree: None,
             host,
@@ -382,8 +382,19 @@ impl Browser {
         cx.notify();
     }
 
-    fn request(&mut self, url: Option<chasm_protocol::BrowserUrl>, cx: &mut Context<Self>) {
+    fn request(
+        &mut self,
+        url: Option<chasm_protocol::BrowserUrl>,
+        split: Option<Direction>,
+        cx: &mut Context<Self>,
+    ) {
         self.collapsed = false;
+        // The frozen image and the annotation use the original viewport.
+        if let Some(split) = split
+            && matches!(self.mode, Mode::Live | Mode::Address)
+        {
+            self.split = split;
+        }
         // A request must never replace a note, a capture or an address
         // the user is editing. Repeating the current URL keeps page state.
         if let Some(url) = url

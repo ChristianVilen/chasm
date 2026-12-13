@@ -1,4 +1,4 @@
-//! Ask the running app to show the calling agent's local preview.
+//! Ask the running app to show a local preview beside a chat.
 
 use anyhow::{Context, Result};
 use chasm_core::channel::ChannelPaths;
@@ -6,12 +6,20 @@ use chasm_protocol::{BrowserUrl, OpenBrowser, ctl};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
-    /// Open or reuse the browser split in your own chat (CHASM_SESSION).
-    /// Other chats keep their focus. With no URL, show the current page
-    /// or the list of local dev servers.
+    /// Open or reuse a chat's browser split. With no URL, show the current
+    /// page or the list of local dev servers. Other chats keep their focus.
+    /// Example: chasm browser open 5173 --agent feature-x/2 --split left
     Open {
         /// A local HTTP(S) URL, localhost:PORT or a port number
         url: Option<String>,
+        /// Target chat by address from `chasm agent list` or session ID.
+        /// Defaults to the calling agent (CHASM_SESSION).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Place the browser relative to the chat. Defaults to right for
+        /// a new split and keeps an existing split on its current side.
+        #[arg(long, value_enum)]
+        split: Option<crate::Split>,
     },
 }
 
@@ -29,16 +37,23 @@ fn destination(input: String) -> Result<BrowserUrl> {
     BrowserUrl::try_from(url).map_err(anyhow::Error::msg)
 }
 
-pub fn run(paths: &ChannelPaths, Command::Open { url }: Command) -> Result<()> {
-    let session = crate::agent::me()
-        .context("browser open requires a valid CHASM_SESSION from a chasm agent")?;
+pub fn run(paths: &ChannelPaths, Command::Open { url, agent, split }: Command) -> Result<()> {
+    let url = url.map(destination).transpose()?;
+    let session = match agent.as_deref() {
+        Some(target) => crate::agent::Ctx::connect(paths)?.resolve(target)?.id(),
+        None => crate::agent::me().context(
+            "choose a chat with --agent <address> from `chasm agent list`, e.g. chasm browser open 5173 --agent feature-x",
+        )?,
+    };
     let open = OpenBrowser {
         session,
-        url: url.map(destination).transpose()?,
+        split: split.map(Into::into),
+        url,
     };
     match crate::request(paths, ctl::Request::OpenBrowser(open))? {
         ctl::Response::BrowserRequested => {
-            println!("Requested the browser split for chat {session}.");
+            let target = agent.unwrap_or_else(|| session.to_string());
+            println!("Requested a browser split for {target}. It appears when you view that chat.");
             Ok(())
         }
         other => Err(crate::unexpected("browser request", other)),

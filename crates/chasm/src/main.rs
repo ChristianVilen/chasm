@@ -54,7 +54,7 @@ enum Commands {
     Terminal(terminal::Terminal),
     /// Inspect and arrange the panes of a worktree
     Pane(pane::Pane),
-    /// Show a local web page beside the calling agent's chat on macOS
+    /// Show a local web page in a chat split on macOS
     #[command(subcommand)]
     Browser(browser::Command),
     /// List and restore removed worktrees
@@ -79,6 +79,25 @@ enum Commands {
         #[arg(long, value_name = "WORDS", conflicts_with = "page")]
         search: Option<String>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum Split {
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+impl From<Split> for chasm_protocol::layout::Direction {
+    fn from(split: Split) -> Self {
+        match split {
+            Split::Right => Self::Right,
+            Split::Left => Self::Left,
+            Split::Up => Self::Up,
+            Split::Down => Self::Down,
+        }
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]

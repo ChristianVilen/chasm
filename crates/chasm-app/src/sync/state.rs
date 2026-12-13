@@ -693,6 +693,7 @@ pub(crate) mod tests {
         let mut state = connected();
         let open = chasm_protocol::OpenBrowser {
             session: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+            split: None,
             url: None,
         };
         state.apply(Event::OpenBrowser(open.clone()));

@@ -111,6 +111,8 @@ pub struct FetchId(pub u32);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenBrowser {
     pub session: SessionId,
+    /// Omit to keep the current side. New panes start on the right.
+    pub split: Option<crate::layout::Direction>,
     /// Omit to reveal the current page or the server picker.
     pub url: Option<crate::BrowserUrl>,
 }

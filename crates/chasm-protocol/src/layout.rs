@@ -116,8 +116,8 @@ pub enum Side {
     After,
 }
 
-/// A direction to move the selection in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// A direction to split a pane or move the selection in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Direction {
     Left,
     Right,

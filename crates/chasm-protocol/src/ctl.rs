@@ -30,7 +30,7 @@ pub enum Request {
         token: crate::pane::Token,
         sid: u32,
     },
-    /// Ask the connected app to open the calling chat's browser.
+    /// Ask the connected app to open the target chat's browser.
     OpenBrowser(crate::OpenBrowser),
     /// chasmd's state, bounded whatever the outbox holds.
     Status,

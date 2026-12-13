@@ -200,12 +200,17 @@ open its port or a specific loopback HTTP(S) URL in the running Chasm app.
 ```sh
 chasm browser open 5173
 chasm browser open http://127.0.0.1:5173/settings
+chasm browser open 5173 --agent feature-x/2 --split left
 ```
 
 `chasm browser open` without an address reveals the current page or the
-server list. The split belongs to your chat (`CHASM_SESSION`). It appears
-when the user views that chat and leaves an unfinished annotation in
-place. Success means the app was sent the request. The user controls
+server list. From a terminal, pass `--agent` with an address from
+`chasm agent list` or a session ID. Inside an agent, the default is its
+own chat (`CHASM_SESSION`). Use `--split right`, `left`, `up` or `down` to
+choose a side. Without it, new splits start on the right and existing
+ones stay put. The split appears when the user views that chat. While
+annotating, the page and split stay in place to protect the note.
+Success means the app was sent the request. The user controls
 browsing, drawing rectangles and sending notes.
 
 ## Terminals

@@ -424,6 +424,7 @@ fn fixtures_cover_every_variant() {
         ("Placed", variants::<Placed>()),
         ("Axis", variants::<Axis>()),
         ("Side", variants::<Side>()),
+        ("Direction", variants::<chasm_protocol::layout::Direction>()),
         ("Binding", variants::<Binding>()),
         ("Node", variants::<Node>()),
         ("PrState", variants::<PrState>()),

@@ -4,6 +4,45 @@ use chasm_core::channel::Channel;
 use gpui::{Modifiers, TestAppContext, point, size};
 
 #[gpui::test]
+fn browser_split_places_the_page_on_the_requested_side(cx: &mut TestAppContext) {
+    struct Preview(Direction);
+    impl Render for Preview {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().flex().w(px(1000.)).h(px(600.)).child(split_layout(
+                self.0,
+                div().debug_selector(|| "chat".into()),
+                div().debug_selector(|| "browser".into()),
+            ))
+        }
+    }
+
+    let (preview, cx) = cx.add_window_view(|_, _| Preview(Direction::Right));
+    for (direction, x, y, width, height) in [
+        (Direction::Right, 550., 0., 450., 600.),
+        (Direction::Left, 0., 0., 450., 600.),
+        (Direction::Up, 0., 0., 1000., 270.),
+        (Direction::Down, 0., 330., 1000., 270.),
+    ] {
+        preview.update(cx, |view, cx| {
+            view.0 = direction;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let browser = cx.debug_bounds("browser").unwrap();
+        let chat = cx.debug_bounds("chat").unwrap();
+        assert_eq!(
+            browser,
+            Rect::new(point(px(x), px(y)), size(px(width), px(height)))
+        );
+        assert!(!browser.intersects(&chat));
+        assert_eq!(
+            browser.union(&chat),
+            Rect::new(point(px(0.), px(0.)), size(px(1000.), px(600.)))
+        );
+    }
+}
+
+#[gpui::test]
 fn fractional_drags_leave_no_seams_in_the_shade(cx: &mut TestAppContext) {
     cx.update(|cx| {
         chasm_editor::init(cx);
@@ -215,21 +254,25 @@ fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAp
     let url = chasm_protocol::BrowserUrl::try_from("http://localhost:5173/".to_owned()).unwrap();
     pane.update(cx, |b, cx| {
         b.collapsed = true;
-        b.request(Some(url.clone()), cx);
-        b.request(None, cx);
+        assert_eq!(b.split, Direction::Right);
+        b.request(Some(url.clone()), Some(Direction::Left), cx);
+        b.request(None, None, cx);
+        assert_eq!(b.split, Direction::Left);
         assert!(!b.collapsed);
         assert_eq!(b.pending.take().as_ref(), Some(&url));
         assert!(!b.host.has_page());
         b.address.update(cx, |e, cx| e.set_text("localhost:8", cx));
-        b.request(Some(url.clone()), cx);
+        b.request(Some(url.clone()), None, cx);
         assert!(b.pending.is_none());
         b.mode = Mode::Live;
         b.page = Some("localhost:5173".into());
-        b.request(Some(url.clone()), cx);
+        b.request(Some(url.clone()), Some(Direction::Down), cx);
+        assert_eq!(b.split, Direction::Down);
         assert!(b.pending.is_none());
         b.mode = Mode::Capturing;
         b.page = None;
-        b.request(Some(url), cx);
+        b.request(Some(url), Some(Direction::Up), cx);
+        assert_eq!(b.split, Direction::Down);
         assert!(b.pending.is_none());
     });
 }
@@ -275,8 +318,10 @@ fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppCon
     pane.update(cx, |b, cx| {
         b.request(
             Some("http://localhost:8080/".to_owned().try_into().unwrap()),
+            Some(Direction::Up),
             cx,
         );
+        assert_eq!(b.split, Direction::Right);
         assert!(b.pending.is_none());
         assert!(matches!(b.mode, Mode::Frozen { crop: Some(_), .. }));
     });

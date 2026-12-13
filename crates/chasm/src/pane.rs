@@ -1,5 +1,5 @@
 //! Scripts use pane IDs. Only the CLI deals in layout and selection revisions.
-use crate::terminal::{self, Split};
+use crate::{Split, terminal};
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use chasm_client::ctl::{Request, Response};
@@ -178,17 +178,9 @@ fn percent(s: &str) -> Result<Ratio, String> {
 }
 
 impl Split {
-    fn direction(self) -> Direction {
-        match self {
-            Self::Left => Direction::Left,
-            Self::Right => Direction::Right,
-            Self::Up => Direction::Up,
-            Self::Down => Direction::Down,
-        }
-    }
     pub(crate) fn parts(self) -> (Axis, Side) {
         (
-            self.direction().axis(),
+            Direction::from(self).axis(),
             match self {
                 Self::Left | Self::Up => Side::Before,
                 _ => Side::After,
@@ -358,7 +350,7 @@ pub fn run(paths: &ChannelPaths, args: Pane) -> Result<ExitCode> {
             let Some(id) = layout
                 .containing(pane)?
                 .root
-                .neighbour(pane, direction.direction())
+                .neighbour(pane, direction.into())
             else {
                 return Ok(3.into());
             };
