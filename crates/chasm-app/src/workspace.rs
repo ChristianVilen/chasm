@@ -254,37 +254,43 @@ pub fn visible_leaves(
 
 /// The agent a tab is named after: its first agent that isn't a side
 /// chat, else its first.
-pub fn tab_agent(window: &Window, model: &SidebarModel) -> Option<SessionId> {
-    let agents: Vec<SessionId> = (window.root.leaves().into_iter())
-        .filter_map(|(_, b)| Selection::from(b).agent())
-        .collect();
-    let side_chat = |id: &SessionId| model.agent(*id).is_some_and(|a| a.side_chat_of.is_some());
-    let first = agents.first().copied();
-    agents.into_iter().find(|id| !side_chat(id)).or(first)
+pub fn tab_agent(window: &Window, model: &SidebarModel) -> Option<(PaneId, SessionId)> {
+    let mut first = None;
+    for (pane, binding) in window.root.leaves() {
+        if let Binding::Agent { session } = binding {
+            let agent = (pane, *session);
+            if !model
+                .agent(*session)
+                .is_some_and(|a| a.side_chat_of.is_some())
+            {
+                return Some(agent);
+            }
+            first.get_or_insert(agent);
+        }
+    }
+    first
 }
 
-/// A tab's name: the user's, else its agent's title ([`tab_agent`]), else
-/// what its selected terminal runs.
+/// An explicit tab name wins. Otherwise the representative chat or
+/// selected terminal lends its pane name, falling back to its own title.
 pub fn tab_name(window: &Window, model: &SidebarModel) -> String {
     if let Some(name) = &window.name {
         return name.clone();
     }
-    let leaves = window.root.leaves();
-    if let Some(session) = tab_agent(window, model) {
-        return crate::sidebar::model::agent_name(model.agent(session));
+    if let Some((pane, session)) = tab_agent(window, model) {
+        return window.root.pane_name(pane).map_or_else(
+            || crate::sidebar::model::agent_name(model.agent(session)),
+            str::to_owned,
+        );
     }
-    let terminal = window
+    window
         .root
-        .binding(window.selected)
-        .and_then(|b| Selection::from(b).terminal())
+        .pane_name(window.selected)
         .or_else(|| {
-            leaves
-                .iter()
-                .find_map(|(_, b)| Selection::from(*b).terminal())
-        });
-    terminal
-        .and_then(|id| model.shell(id))
-        .map_or("shell", |s| s.name())
+            let terminal = Selection::from(window.root.binding(window.selected)?).terminal()?;
+            Some(model.shell(terminal)?.name())
+        })
+        .unwrap_or("shell")
         .to_owned()
 }
 
@@ -949,6 +955,8 @@ mod tests {
             tab_name(&a.windows[0], &model),
             crate::sidebar::model::UNTITLED
         );
+        a.name_pane(id(1), Some("review".into())).unwrap();
+        assert_eq!(tab_name(&a.windows[0], &model), "review");
         a.windows[0].name = Some("mine".into());
         let tabs = tabs(&a, &model, |_| Mark::None);
         assert_eq!(tabs[0].name, "mine");
@@ -957,7 +965,10 @@ mod tests {
         let shell = Binding::Terminal {
             terminal: id::<_>(50),
         };
-        let t = layout("/a", 1, &[(1, &[(1, shell)])], 1);
+        let mut t = layout("/a", 1, &[(1, &[(1, shell)])], 1);
+        t.name_pane(id(1), Some("server".into())).unwrap();
+        assert_eq!(tab_name(&t.windows[0], &model), "server");
+        t.name_pane(id(1), None).unwrap();
         assert_eq!(tab_name(&t.windows[0], &model), "shell");
         let tabs = super::tabs(&t, &model, |_| Mark::Bell);
         assert_eq!(tabs[0].mark, Mark::Bell);

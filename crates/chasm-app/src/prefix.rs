@@ -963,6 +963,10 @@ impl Prefix {
         }
     }
 
+    pub fn origin(&self) -> Option<&FocusHandle> {
+        self.armed.as_ref()?.as_ref()
+    }
+
     pub fn is_armed(&self) -> bool {
         self.armed.is_some()
     }

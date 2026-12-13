@@ -83,7 +83,12 @@ impl Shell {
             .map(|chat| chat.read(cx).composer_edge())
             .collect();
         let sidebar = style::r(self.sidebar_width).to_pixels(rem);
-        let keymap = self.keymap.clone();
+        let terminal = self.prefix.origin().is_some_and(|origin| {
+            self.terminals
+                .values()
+                .any(|m| &m.pane.focus_handle(cx) == origin)
+        });
+        let keymap = self.keymap.for_hints(terminal);
         let popups = self.interaction.popups.clone();
         let here = self.prefix_here(cx);
         let keys = self.prefix.viewing_keys();

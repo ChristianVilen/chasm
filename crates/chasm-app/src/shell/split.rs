@@ -20,7 +20,7 @@ use chasm_protocol::layout::{
 use chasm_protocol::{Action, Rejection, TerminalLifecycle, WorktreeRef};
 use gpui::{
     AnimationExt, AnyElement, Bounds, ClickEvent, Context, CursorStyle, Div, DragMoveEvent,
-    EmptyView, Entity, EntityId, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    EmptyView, Entity, EntityId, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, SharedString, SpringAnimation, Stateful, Window, div,
     prelude::*, px, relative,
 };
@@ -396,29 +396,40 @@ impl Shell {
             return;
         };
         let run = row.run;
-        if self.terminals.get(&id).is_some_and(|m| m.run < run) {
+        let selected = self.selected() == Some(Selection::Terminal(id));
+        if let Some(old) = self.terminals.get(&id) {
+            if old.run >= run {
+                return;
+            }
+            if selected && old.pane.focus_handle(cx).contains_focused(window, cx) {
+                let parked = self.selected_slot().map_or(&self.focus, |s| &s.focus);
+                window.focus(parked, cx);
+            }
             self.terminals.remove(&id);
         }
-        // A starting shell has no shim to attach to yet.
-        if self.terminals.contains_key(&id) || row.lifecycle != (TerminalLifecycle::Running {}) {
-            return;
+        if row.lifecycle == (TerminalLifecycle::Running {}) {
+            self.mount(id, run, false, window, cx);
         }
-        self.mount(id, run, false, window, cx);
     }
 
     /// Why terminal `id`'s current run is over, once chasmd knows it is.
     fn ended(&self, id: TerminalId) -> Option<String> {
         let row = self.model.shell(id)?;
+        let subject = match row.program.as_deref() {
+            None => "The shell",
+            Some("command") => "The command",
+            Some(program) => program,
+        };
         Some(match &row.lifecycle {
             TerminalLifecycle::Starting {}
             | TerminalLifecycle::Running {}
             | TerminalLifecycle::Blocked { .. } => return None,
             TerminalLifecycle::Exited { status, signal } => match (status, signal) {
-                (_, Some(signal)) => format!("The shell was killed by signal {signal}."),
-                (Some(0) | None, None) => "The shell exited.".to_owned(),
-                (Some(status), None) => format!("The shell exited with status {status}."),
+                (_, Some(signal)) => format!("{subject} was killed by signal {signal}."),
+                (Some(0) | None, None) => format!("{subject} exited."),
+                (Some(status), None) => format!("{subject} exited with status {status}."),
             },
-            TerminalLifecycle::Failed { message } => format!("The shell failed: {message}"),
+            TerminalLifecycle::Failed { message } => format!("{subject} failed: {message}"),
         })
     }
 
@@ -930,7 +941,13 @@ impl Shell {
     fn terminal_pane(&self, id: TerminalId, at: Option<At>, cx: &Context<Self>) -> AnyElement {
         let row = self.model.shell(id);
         let mounted = self.terminals.get(&id);
-        let name = row.map_or("shell", |r| r.name()).to_owned();
+        let process = row.map_or("shell", |r| r.name());
+        let name = at.as_ref().and_then(At::name).unwrap_or(process);
+        let label = if name == process || process == "shell" {
+            name.to_owned()
+        } else {
+            format!("{name} · {process}")
+        };
         let path = row
             .and_then(|r| r.cwd.clone().or_else(|| Some(r.worktree.path.clone())))
             .map(|p| crate::paths::tilde(&p))
@@ -946,7 +963,9 @@ impl Shell {
             .child(icon(Icon::Terminal, style::icon::I13).text_color(style::muted()))
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
                     .ty(style::ty::CODE)
                     // The selected pane's is brightest.
                     .text_color(if at.as_ref().is_none_or(|a| a.selected) {
@@ -954,7 +973,7 @@ impl Shell {
                     } else {
                         style::text2()
                     })
-                    .child(SharedString::from(name)),
+                    .child(SharedString::from(label)),
             )
             .child(
                 div()
@@ -1003,8 +1022,8 @@ impl Shell {
                     .and_then(|r| r.cwd.as_deref())
                     .and_then(|p| std::path::Path::new(p).file_name())
                 {
-                    Some(dir) => format!("↵ opens a new one in {}", dir.to_string_lossy()),
-                    None => "↵ opens a new one".to_owned(),
+                    Some(dir) => format!("↵ opens a shell in {}", dir.to_string_lossy()),
+                    None => "↵ opens a shell".to_owned(),
                 },
             };
             (reason, next)
@@ -1142,6 +1161,7 @@ impl Shell {
             return self.side_chat_header(agent, at, cx);
         }
         let title = self.header_title(id, agent);
+        let pane_label = at.and_then(|a| a.chat_label(&title));
         let live = chat.and_then(|c| c.read(cx).subagent_status(cx));
         let status = sidebar::status_label(agent, self.loaded, live);
         let sep = || {
@@ -1446,6 +1466,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap(style::space::S8)
+            .children(pane_label)
             .child(
                 div()
                     .flex_1()
@@ -1507,6 +1528,7 @@ impl Shell {
                 style::ty::LABEL,
                 cx,
             ))
+            .children(at.and_then(|a| a.chat_label(&agent.title)))
             .child(
                 div()
                     .min_w_0()
@@ -1821,6 +1843,26 @@ struct At<'a> {
     selected: bool,
     /// More than one leaf is on screen.
     multi: bool,
+}
+
+impl At<'_> {
+    fn name(&self) -> Option<&str> {
+        self.tab.window.root.pane_name(self.pane)
+    }
+
+    fn chat_label(&self, title: &str) -> Option<Div> {
+        let name = self.name().filter(|n| *n != title)?;
+        Some(
+            div()
+                .min_w_0()
+                .max_w(relative(0.4))
+                .overflow_hidden()
+                .text_ellipsis()
+                .ty(style::ty::CODE)
+                .text_color(style::muted())
+                .child(name.to_owned()),
+        )
+    }
 }
 
 impl Preview {

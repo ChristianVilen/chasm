@@ -637,6 +637,18 @@ fn print_row(r: &Row, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn display_name(name: &str) -> String {
+    let mut text = String::new();
+    for c in name.chars() {
+        if c.is_control() {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
 fn inspect(
     read: &Snapshot,
     window: Option<WindowId>,
@@ -662,42 +674,63 @@ fn inspect(
             }
         }
     }
-    if name.is_none() {
+    let Some(name) = name else {
+        let mut tab = None;
         for r in rows {
             if json {
                 print_row(&r, true);
-            } else {
-                let (kind, state) = describe(&r);
+                continue;
+            }
+            if tab != Some(r.window) {
+                tab = Some(r.window);
+                let active = if r.active_tab { " (active tab)" } else { "" };
+                println!("Window {}{active}", r.window);
                 println!(
-                    "{}  {}  {kind}  {state}  {}",
-                    r.window,
-                    r.pane,
-                    r.name.as_deref().unwrap_or("")
+                    "{:<26}  {:<8}  {:<7}  {:<8}  NAME",
+                    "PANE", "SELECTED", "KIND", "STATE"
                 );
             }
+            let (kind, state) = describe(&r);
+            let selected = if r.selected { "yes" } else { "-" };
+            println!(
+                "{}  {selected:<8}  {kind:<7}  {state:<8}  {}",
+                r.pane,
+                display_name(r.name.as_deref().unwrap_or("-"))
+            );
         }
         return Ok(ExitCode::SUCCESS);
-    }
+    };
+    let name = display_name(&name);
     match rows.as_slice() {
         [] => Ok(3.into()),
         [r] => match r.terminal.as_ref().map(|t| &t.lifecycle) {
             Some(Life::Blocked { message }) => {
-                eprintln!("{} blocked: {message}", r.pane);
+                eprintln!("Pane “{name}” ({}) is blocked: {message}", r.pane);
                 Ok(5.into())
             }
             Some(Life::Failed { message }) => {
-                eprintln!("{} failed: {message}", r.pane);
+                eprintln!("Pane “{name}” ({}) failed: {message}", r.pane);
                 Ok(6.into())
             }
             Some(Life::Exited { status, signal }) => {
-                eprintln!("{} exited: status {status:?}, signal {signal:?}", r.pane);
+                let why = match (status, signal) {
+                    (_, Some(signal)) => format!("was killed by signal {signal}"),
+                    (Some(status), None) => format!("exited with status {status}"),
+                    (None, None) => "exited without a status".into(),
+                };
+                eprintln!("Pane “{name}” {why} ({}).", r.pane);
                 Ok(6.into())
             }
             _ => Ok(print_row(r, json)),
         },
         _ => {
+            eprintln!(
+                "{} panes named “{name}”. Use chasm pane rename to give them distinct names.",
+                rows.len()
+            );
             for r in rows {
-                eprintln!("ambiguous pane {} in window {}", r.pane, r.window);
+                let (kind, state) = describe(&r);
+                eprintln!("{kind} {} ({state}) in window {}.", r.pane, r.window);
             }
             Ok(4.into())
         }

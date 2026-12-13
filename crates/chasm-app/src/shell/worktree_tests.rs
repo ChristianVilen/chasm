@@ -760,11 +760,101 @@ fn an_unselected_worktree_uses_a_listed_git_project(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_exited_slot_gives_its_keys_to_the_new_run_unless_focus_moved(cx: &mut TestAppContext) {
+    use crate::sidebar::model::tests::terminal;
+    use chasm_protocol::{
+        TerminalKind, TerminalLifecycle as Life,
+        layout::{Axis, Side},
+    };
+    cx.update(chasm_ui::theme::init);
+    cx.update(crate::chooser::init);
+    let (shell, cx) = shown(cx, Start::Placed);
+    let (_, mut layout) = placement(cx);
+    let Row::Terminal(mut t) = terminal(3, "p", "/repo", TerminalKind::Shell) else {
+        unreachable!()
+    };
+    let tid = t.id;
+    t.lifecycle = Life::Exited {
+        status: Some(127),
+        signal: None,
+    };
+    index(
+        cx,
+        false,
+        vec![agent(2, SessionStatus::New {}), Row::Terminal(t.clone())],
+    );
+    layout
+        .split_background(
+            id(10),
+            id(11),
+            id(12),
+            id(13),
+            Binding::Terminal { terminal: tid },
+            Axis::LeftRight,
+            Side::After,
+        )
+        .unwrap();
+    layout.select_pane(id(10), id(12)).unwrap();
+    layout.rev = LayoutRev(3);
+    workspace(cx, layout);
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let publish = |cx: &mut VisualTestContext, seq, run, lifecycle| {
+        let row = Row::Terminal(chasm_protocol::TerminalRow {
+            run: RunSeq(run),
+            lifecycle,
+            ..t.clone()
+        });
+        hub.update(cx, |hub, cx| {
+            let topic = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(topic, false, seq, vec![row]), cx);
+        });
+        cx.run_until_parked();
+    };
+    cx.simulate_keystrokes("enter");
+    assert!(last_acted(cx, |a| matches!(a, Action::ReopenTerminal { .. })).is_some());
+    publish(cx, 2, 2, Life::Starting {});
+    publish(cx, 3, 2, Life::Running {});
+    shell.update_in(cx, |s, w, cx| {
+        assert!(s.terminals[&tid].pane.focus_handle(cx).is_focused(w))
+    });
+    publish(
+        cx,
+        4,
+        2,
+        Life::Exited {
+            status: Some(1),
+            signal: None,
+        },
+    );
+    cx.simulate_keystrokes("enter");
+    publish(cx, 5, 3, Life::Starting {});
+    publish(cx, 6, 3, Life::Running {});
+    shell.update_in(cx, |s, w, cx| {
+        assert!(s.terminals[&tid].pane.focus_handle(cx).is_focused(w))
+    });
+    publish(cx, 7, 4, Life::Starting {});
+    shell.update_in(cx, |s, w, cx| s.open_palette(None, w, cx));
+    publish(cx, 8, 4, Life::Running {});
+    shell.update_in(cx, |s, w, cx| {
+        assert!(!s.terminals[&tid].pane.focus_handle(cx).is_focused(w))
+    });
+    cx.simulate_keystrokes("escape");
+    shell.update_in(cx, |s, w, cx| {
+        assert!(s.chooser.is_none());
+        assert!(s.terminals[&tid].pane.focus_handle(cx).is_focused(w))
+    });
+    publish(cx, 9, 5, Life::Starting {});
+    shell.update_in(cx, |s, w, cx| w.focus(&s.focus, cx));
+    publish(cx, 10, 5, Life::Running {});
+    shell.update_in(cx, |s, w, _| assert!(s.focus.is_focused(w)));
+}
+
+#[gpui::test]
 fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppContext) {
     let (shell, cx) = shown(cx, Start::Placed);
     let (_, mut layout) = placement(cx);
     facts(cx);
-    let yaml = "scripts:\n  dev: { command: start, title: Start server }\n  logs: { command: logs }\nkeys:\n  prefix:\n    d: script dev\n  direct:\n    cmd-d: script dev\n";
+    let yaml = "scripts:\n  dev: { command: start, title: Start server }\n  logs: { command: logs }\nkeys:\n  prefix:\n    d: script dev\n  direct:\n    ctrl-shift-u: script dev\n";
     let saved = shell.update(cx, |shell, cx| {
         let config = chasm_config::parse(yaml, "", std::path::Path::new("/"))
             .config
@@ -772,11 +862,14 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
         shell.interaction.keys = config.keys;
         shell.interaction.scripts = config.scripts;
         shell.keymap = crate::keymap::Keymap::new(&shell.interaction);
-        let items = shell.palette_items(cx);
+        let items = shell.palette_items(&shell.palette_origin(false, cx), cx);
         let item = items.iter().find(|i| i.name == "script dev").unwrap();
         assert_eq!(item.title, "Start server");
         assert_eq!(item.keys.len(), 2);
         assert!(item.keys[0].direct && !item.keys[1].direct);
+        let terminal = shell.palette_items(&shell.palette_origin(true, cx), cx);
+        let dev = terminal.iter().find(|i| i.name == "script dev").unwrap();
+        assert_eq!(dev.keys, &item.keys[1..]);
         assert!(
             items
                 .iter()
@@ -791,9 +884,9 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
         crate::keymap::apply(&shell.keymap, cx);
         call.clone()
     });
-    cx.simulate_keystrokes("cmd-d");
+    cx.simulate_keystrokes("ctrl-shift-u");
     shell.update(cx, |shell, _| {
-        assert!(shell.prefix.held.as_ref().is_some_and(|h| h.is("d")));
+        assert!(shell.prefix.held.as_ref().is_some_and(|h| h.is("u")));
         shell.switching = None;
         shell.prefix.held = None;
     });

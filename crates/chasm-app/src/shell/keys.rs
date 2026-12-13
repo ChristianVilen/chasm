@@ -1355,7 +1355,7 @@ mod tests {
             let reason = Some(crate::shell::commands::NOTHING_NEEDS_YOU);
             assert_eq!(s.hint.as_ref().map(|(text, _)| text.as_ref()), reason);
             let item = s
-                .palette_items(cx)
+                .palette_items(&s.palette_origin(false, cx), cx)
                 .into_iter()
                 .find(|i| i.run == crate::palette::Run::Cmd(Cmd::NextAttention))
                 .unwrap();

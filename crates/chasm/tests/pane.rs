@@ -57,6 +57,21 @@ fn nested_panes_keep_identity_selection_and_names() {
     );
     let start = rows(&g);
     assert_eq!(start.len(), 3);
+    let list = g.ok(&["pane", "list"]);
+    assert!(list.starts_with(&format!(
+        "Window {} (active tab)",
+        start[0]["window"].as_str().unwrap()
+    )));
+    assert_eq!(
+        list.lines()
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["PANE", "SELECTED", "KIND", "STATE", "NAME"]
+    );
+    assert!(list.contains(&format!("{chat}  yes")));
+    assert!(list.contains(&format!("{server}  -")));
     assert_eq!(start[0]["selected"], true);
     assert_eq!(start[0]["zoomed"], true);
     assert_eq!(start[0]["active_worktree"], true);
@@ -77,7 +92,15 @@ fn nested_panes_keep_identity_selection_and_names() {
     g.ok(&["pane", "swap", &chat, &server]);
     g.ok(&["pane", "rotate", &chat, "--back"]);
     g.ok(&["pane", "rename", &logs, "dev"]);
-    fails(&g, &["pane", "find", "--name", "dev"], 4);
+    let duplicate = ["pane", "find", "--name", "dev"];
+    fails(&g, &duplicate, 4);
+    let error = String::from_utf8(g.run(&duplicate).stderr).unwrap();
+    assert!(
+        error.contains("2 panes named “dev”") && error.contains(&server) && error.contains(&logs)
+    );
+    g.ok(&["pane", "rename", &logs, "server\nother"]);
+    assert!(g.ok(&["pane", "list"]).contains("server\\nother"));
+    assert!(rows(&g).iter().any(|r| r["name"] == "server\nother"));
     g.ok(&["pane", "rename", &logs, "--clear"]);
     g.ok(&["pane", "move", &server, "--new-tab", "--focus"]);
     let moved = rows(&g);
@@ -293,6 +316,8 @@ fn retained_command_changes_kind_on_reopen_and_never_looks_missing() {
         std::thread::sleep(std::time::Duration::from_millis(25));
     }
     fails(&g, &find, 6);
+    let error = String::from_utf8(g.run(&find).stderr).unwrap();
+    assert!(error.contains("“dev” exited with status 17"), "{error}");
     let terminal = created["terminal"].as_str().unwrap();
     g.ok(&["ctl", "act", "reopen-terminal", terminal, "1"]);
     fails(&g, &find, 3);

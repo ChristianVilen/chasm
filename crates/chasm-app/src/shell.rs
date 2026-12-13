@@ -335,8 +335,6 @@ pub struct Shell {
     reopening: HashMap<ActionId, (TerminalId, RunSeq)>,
     /// Ended terminals whose directory is gone.
     cwd_gone: HashMap<TerminalId, split::CwdGone>,
-    /// The selected terminal's run: a new one takes focus.
-    selected_run: Option<(TerminalId, RunSeq)>,
     /// Each shell's marks.
     seen: HashMap<TerminalId, Seen>,
     /// The `Index` snapshot the marks last took as a baseline.
@@ -717,7 +715,6 @@ impl Shell {
             terminals: HashMap::new(),
             reopening: HashMap::new(),
             cwd_gone: HashMap::new(),
-            selected_run: None,
             seen: HashMap::new(),
             index_snapshot: 0,
             window_active: window.is_window_active(),
@@ -835,9 +832,6 @@ impl Shell {
         let seen = (current, snapshot);
         if self.loaded && self.index_seen == seen && self.restoring.is_empty() && model == *self.all
         {
-            // The selection may have moved since; its run is the baseline
-            // for the next one.
-            self.selected_run = self.selected_terminal_run();
             // The daemon row's plan usage isn't in the model.
             self.refresh_status(cx);
             return;
@@ -896,8 +890,12 @@ impl Shell {
                 .chain(self.all.command_popups.iter())
                 .map(|s| (s.id, s.run))
                 .collect();
-            self.terminals
-                .retain(|id, mounted| runs.get(id) == Some(&mounted.run));
+            // Let mount_terminal hand off focus before dropping the selected view.
+            let selected = self.selected().and_then(Selection::terminal);
+            self.terminals.retain(|id, mounted| {
+                runs.get(id)
+                    .is_some_and(|run| *run == mounted.run || Some(*id) == selected)
+            });
             self.seen.retain(|id, _| runs.contains_key(id));
             self.cwd_gone
                 .retain(|id, gone| runs.get(id) == Some(&gone.run));
@@ -939,16 +937,6 @@ impl Shell {
                 self.show(Selection::Agent(id), cx);
             }
         }
-        // A new run of the selected terminal, reopened here or not, takes
-        // focus once it shows.
-        let run = self.selected_terminal_run();
-        if let (Some((was, before)), Some((id, now))) = (self.selected_run, run)
-            && was == id
-            && before != now
-        {
-            self.focus_selected = true;
-        }
-        self.selected_run = run;
         self.update_marks(current, snapshot);
         self.note_visit();
         self.keep_live_projects(cx);
@@ -1007,13 +995,6 @@ impl Shell {
                 (at, task)
             });
         }
-    }
-
-    /// The selected terminal and its current run, if a terminal is
-    /// selected.
-    fn selected_terminal_run(&self) -> Option<(TerminalId, RunSeq)> {
-        let id = self.selected()?.terminal()?;
-        Some((id, self.all.shell(id)?.run))
     }
 
     /// Follows the shells' bells and finished commands, marking those not
@@ -1333,6 +1314,7 @@ impl Shell {
             self.keymap = Keymap::new(&interaction);
             self.interaction = interaction;
             crate::keymap::apply(&self.keymap, cx);
+            self.refresh_palette(cx);
             // The keys the armed prefix waits for may be gone or mean
             // something else now.
             if self.prefix.is_armed() {
@@ -2952,8 +2934,19 @@ impl Shell {
     /// Gives focus to the selection once, when its view exists.
     fn focus_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // The popup and the armed prefix keep focus until they're done.
-        if !self.focus_selected || self.holds_focus() {
+        if self.holds_focus() {
             return;
+        }
+        // A replacement may have mounted while a chooser held the keys.
+        // Transfer only focus still parked on this terminal's container.
+        if !self.focus_selected {
+            let Some(Selection::Terminal(id)) = self.selected() else {
+                return;
+            };
+            let parked = self.selected_slot().map_or(&self.focus, |s| &s.focus);
+            if !parked.is_focused(window) || !self.terminals.contains_key(&id) {
+                return;
+            }
         }
         if let Some(open) = &self.history {
             self.focus_selected = false;

@@ -141,10 +141,38 @@ pub struct ShellRow {
     /// The shell's working directory as it reports it.
     pub cwd: Option<String>,
     pub foreground: Option<String>,
+    /// Program label for command runs, even if they exit before reporting a title.
+    pub program: Option<String>,
     pub bell_seq: u64,
     /// The run's count of finished commands, 0 before the first.
     pub command_seq: u64,
     pub created_ms: i64,
+}
+
+/// Label only simple invocations. A pipeline or shell expression need not
+/// have failed in its first command, and arguments may be sensitive.
+fn command_label(command: &str) -> &str {
+    if command.contains([';', '|', '&', '(', ')', '\n', '`']) {
+        return "command";
+    }
+    let mut words = command
+        .split_whitespace()
+        .skip_while(|word| word.contains('='));
+    let mut program = words.next();
+    if program == Some("exec") {
+        program = words.next();
+        if program == Some("--") {
+            program = words.next();
+        }
+    }
+    program
+        .filter(|p| {
+            p.len() <= 60
+                && !p.starts_with('-')
+                && p.chars()
+                    .all(|c| c.is_alphanumeric() || "-_./+~".contains(c))
+        })
+        .unwrap_or("command")
 }
 
 impl ShellRow {
@@ -158,6 +186,10 @@ impl ShellRow {
             title: text(&t.title),
             cwd: text(&t.cwd),
             foreground: text(&t.foreground),
+            program: t
+                .command
+                .as_ref()
+                .map(|cmd| command_label(&cmd.command).to_owned()),
             bell_seq: t.bell_seq,
             command_seq: t.last_command.map_or(0, |c| c.seq),
             created_ms: t.created_ms,
@@ -169,6 +201,7 @@ impl ShellRow {
         self.foreground
             .as_deref()
             .or(self.title.as_deref())
+            .or(self.program.as_deref())
             .unwrap_or("shell")
     }
 
@@ -1134,6 +1167,28 @@ pub(crate) mod tests {
             last_command: None,
             command: None,
         })
+    }
+
+    #[test]
+    fn command_names_before_the_first_process_report() {
+        let Row::Terminal(mut t) = terminal(1, "p", "/repo", TerminalKind::Shell) else {
+            unreachable!()
+        };
+        t.foreground = None;
+        for (command, label) in [
+            ("cd app && npm start", "command"),
+            ("FOO=bar ./server", "./server"),
+            ("exec -- tail -f log", "tail"),
+            ("exec tail -f log", "tail"),
+        ] {
+            t.command = Some(chasm_protocol::TerminalCommand {
+                command: command.into(),
+                name: None,
+            });
+            let row = ShellRow::new(&t);
+            assert_eq!(row.program.as_deref(), Some(label));
+            assert_eq!(row.name(), label);
+        }
     }
 
     fn shells(rows: &[ShellRow]) -> Vec<TerminalId> {

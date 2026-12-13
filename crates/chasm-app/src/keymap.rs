@@ -126,6 +126,16 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    /// Hints use the same direct-key rules as the installed bindings.
+    pub fn for_hints(&self, terminal: bool) -> Self {
+        let mut map = self.clone();
+        if terminal {
+            map.direct
+                .retain(|(key, _, _)| chasm_config::terminal_direct(key));
+        }
+        map
+    }
+
     pub fn new(config: &Interaction) -> Self {
         let scripts: Vec<_> = config.scripts.clone().into_iter().collect();
         let mut calls = Vec::new();

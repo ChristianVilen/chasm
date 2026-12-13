@@ -1,7 +1,7 @@
 //! Personal shortcuts run on the control connection's worker. Scripts can
 //! call chasmd while it waits, including to reserve independent PTY runs.
 use std::io::Read;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -63,7 +63,11 @@ impl Running {
         };
         let reason = match result {
             Ok(status) if status.success() => return Ok(()),
-            Ok(status) => status.to_string(),
+            Ok(status) => match (status.code(), status.signal()) {
+                (Some(code), _) => format!("exited with status {code}"),
+                (_, Some(signal)) => format!("was killed by signal {signal}"),
+                _ => status.to_string(),
+            },
             Err(why) => {
                 let group = -(child.id() as i32);
                 // SAFETY: the unreaped child owns a separate process group.
@@ -83,7 +87,10 @@ impl Running {
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
-        Err(format!("{reason} {}", excerpt.trim()).trim_end().to_owned())
+        match excerpt.trim() {
+            "" => Err(reason),
+            detail => Err(format!("{reason} — {detail}")),
+        }
     }
 }
 
@@ -202,7 +209,15 @@ mod tests {
         let error = Running::default()
             .execute(&mut cmd, Duration::from_secs(3))
             .unwrap_err();
-        assert!(error.ends_with("failed-to-start"), "{error}");
+        assert_eq!(error, "exited with status 9 — failed-to-start");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "kill -TERM $$"]);
+        assert_eq!(
+            Running::default()
+                .execute(&mut cmd, Duration::from_secs(3))
+                .unwrap_err(),
+            "was killed by signal 15"
+        );
     }
 
     #[test]

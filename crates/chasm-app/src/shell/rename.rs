@@ -74,7 +74,7 @@ impl Shell {
             return None;
         };
         let tab = view.layouts.get(worktree)?.window(id)?;
-        let session = workspace::tab_agent(tab, &self.model)?;
+        let (_, session) = workspace::tab_agent(tab, &self.model)?;
         let side_chat = self
             .model
             .agent(session)

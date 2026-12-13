@@ -930,6 +930,37 @@ mod tests {
     }
 
     #[test]
+    fn fitting_a_new_split_keeps_the_first_diagnostic_on_screen() {
+        let mut core = Core::new(80, 24);
+        feed(
+            &mut core,
+            b"tail: cannot open logs/development.log: No such file or directory\r\n",
+        );
+        core.resize(32, 8, &mut Vec::new());
+        assert_eq!(core.primary_grid().history_size(), 0);
+        let rows = texts(&Snapshot::of(&mut core));
+        assert!(rows[0].starts_with("tail: cannot open"));
+        feed(&mut core, b"ready");
+        assert_eq!(texts(&Snapshot::of(&mut core))[3], "ready");
+    }
+
+    #[test]
+    fn fitting_a_partial_line_keeps_output_and_cursor_together() {
+        let mut core = Core::new(80, 24);
+        feed(&mut core, &[b'x'; 65]);
+        core.resize(32, 8, &mut Vec::new());
+        assert_eq!(core.primary_grid().history_size(), 0);
+        feed(&mut core, b"ready");
+        assert_eq!(texts(&Snapshot::of(&mut core))[2], "xready");
+        core.resize(80, 24, &mut Vec::new());
+        feed(&mut core, b"!");
+        assert_eq!(
+            texts(&Snapshot::of(&mut core))[0],
+            format!("{}ready!", "x".repeat(65))
+        );
+    }
+
+    #[test]
     fn small_resizes_reuse_bounded_rows_and_preserve_full_history() {
         use alacritty_terminal::index::Line;
 

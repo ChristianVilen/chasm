@@ -646,7 +646,7 @@ mod tests {
                 ("missing", "Open worktree in editor", "Rebase onto its base"),
             ] {
                 shell.worktree = Some(worktree(project));
-                let items = shell.palette_items(cx);
+                let items = shell.palette_items(&shell.palette_origin(false, cx), cx);
                 assert!(items.iter().any(|item| item.title == editor));
                 assert!(items.iter().any(|item| item.title == rebase));
             }

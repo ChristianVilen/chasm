@@ -805,7 +805,13 @@ pub fn items(
         .collect()
 }
 
-/// Script items retain the exact origin and definition from before the palette took focus.
+/// Where the command palette opened, kept across keymap reloads.
+pub struct Origin {
+    pub terminal: bool,
+    pub script: Result<(crate::workspace::Place, String), &'static str>,
+}
+
+/// Script items carry the opening pane and the displayed definition.
 pub fn scripts(
     keymap: &Keymap,
     capture: impl Fn(usize) -> Result<chasm_protocol::pane::Launch, &'static str>,
@@ -1067,6 +1073,7 @@ pub enum PaletteEvent {
 }
 
 pub struct Palette {
+    pub origin: Origin,
     items: Vec<Item>,
     ports: Vec<PortItem>,
     jobs: Vec<JobItem>,
@@ -1101,7 +1108,7 @@ impl Focusable for Palette {
 
 impl Palette {
     pub fn new(
-        items: Vec<Item>,
+        (origin, items): (Origin, Vec<Item>),
         (ports, jobs): (Vec<PortItem>, Vec<JobItem>),
         recent: Vec<String>,
         keymap: &Keymap,
@@ -1117,6 +1124,7 @@ impl Palette {
         });
         window.focus(&query.read(cx).focus_handle(cx), cx);
         let mut this = Self {
+            origin,
             items,
             ports,
             jobs,
@@ -1139,6 +1147,26 @@ impl Palette {
         this
     }
 
+    /// Keep the query editor and any open port or job list in place.
+    pub fn refresh(&mut self, items: Vec<Item>, keymap: &Keymap, cx: &mut Context<Self>) {
+        let selected = match self.lines.get(self.selected) {
+            Some(Line::Item { item, .. }) => Some(self.items[*item].name.clone()),
+            _ => None,
+        };
+        self.items = items;
+        self.prefix = prefix_label(keymap);
+        self.refusal = None;
+        self.refused = None;
+        if self.listing.is_none() {
+            self.lines = lines(&self.items, self.query.read(cx).text(), &self.recent);
+            self.selected = self.lines.iter().position(|line| matches!(line,
+                Line::Item { item, .. } if Some(&self.items[*item].name) == selected.as_ref()
+            )).unwrap_or_else(|| self.first_item());
+            self.scroll_to_selected();
+        }
+        cx.notify();
+    }
+
     fn first_item(&self) -> usize {
         self.lines
             .iter()
@@ -1154,6 +1182,7 @@ impl Palette {
                 List::Jobs => job_lines(&self.jobs, &query),
             };
             self.selected = 0;
+            self.lines.clear();
         } else {
             self.lines = lines(&self.items, &query, &self.recent);
             self.selected = self.first_item();
@@ -1869,6 +1898,47 @@ mod tests {
         for (name, _) in COMPOSER {
             assert!(chasm_config::COMPOSER_COMMAND_NAMES.contains(name), "{name}");
         }
+    }
+
+    #[gpui::test]
+    fn refreshing_keeps_the_filtered_selection_and_editor(cx: &mut gpui::TestAppContext) {
+        cx.update(chasm_ui::theme::init);
+        cx.update(chasm_editor::init);
+        let keymap = Keymap::default();
+        let origin = Origin {
+            terminal: true,
+            script: Err("offline"),
+        };
+        let (palette, cx) = cx.add_window_view(|window, cx| {
+            Palette::new(
+                (origin, listed(never)),
+                (vec![], vec![]),
+                vec![],
+                &keymap,
+                "config.yaml",
+                window,
+                cx,
+            )
+        });
+        palette.update_in(cx, |p, window, cx| {
+            p.query.update(cx, |q, cx| q.set_text("window", cx));
+            p.refilter(cx);
+            p.step(1, cx);
+            let name = names(&p.items, &p.lines)[p.selected].clone();
+            let editor = p.query.clone();
+            let mut items = listed(never);
+            items.reverse();
+            p.refresh(items, &keymap, cx);
+            assert_eq!(names(&p.items, &p.lines)[p.selected], name);
+            assert_eq!(p.query, editor);
+            assert_eq!(editor.read(cx).text(), "window");
+            assert!(editor.focus_handle(cx).is_focused(window));
+            assert!(p.origin.terminal);
+            p.show(Some(List::Ports), cx);
+            p.refresh(vec![], &keymap, cx);
+            p.refresh(vec![], &keymap, cx);
+            assert_eq!(p.list(), Some(List::Ports));
+        });
     }
 
     #[test]

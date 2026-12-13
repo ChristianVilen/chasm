@@ -155,7 +155,11 @@ The command palette lists each of them by name.
 
 Add a command to `scripts` in your Chasm config to list it in the command
 palette. The title defaults to the script name. Bind it under `prefix` or
-`direct` with no arguments, or leave it unbound.
+`direct` with no arguments, or leave it unbound. The palette shows keys
+that work where you opened it. For instance, a custom Ctrl+Shift+U
+belongs to the shell in a Linux terminal. Use the prefix there.
+Saving the config refreshes the open palette and keeps your search,
+highlighted command if still present, and original pane.
 
 ```yaml
 scripts:
@@ -204,6 +208,13 @@ These identify the pane you invoked it from, even if you switch tabs.
 The pane directory falls back to the worktree root.
 
 #### Using chasm pane
+
+Run `chasm pane list` to see pane IDs grouped by window (tab). Each tab
+has one selected pane. The active tab is marked. Use `chasm pane rename
+ID NAME` to change the label in the pane header, or `chasm pane rename ID
+--clear` to remove it. Unless explicitly renamed, a tab uses the name
+of its main chat pane or, for terminal-only tabs, the selected pane.
+A pane keeps its name when moved or reopened.
 
 Use `chasm pane list --json` for one object per pane in tab and tree order.
 The path records the horizontal or vertical axis, the pane's side and the

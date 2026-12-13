@@ -374,8 +374,15 @@ impl Shell {
         }
     }
 
+    pub(super) fn palette_origin(&self, terminal: bool, cx: &App) -> palette::Origin {
+        palette::Origin {
+            terminal,
+            script: self.script_origin(cx),
+        }
+    }
+
     /// The available palette commands and their titles for the current selection.
-    pub(super) fn palette_items(&self, cx: &App) -> Vec<palette::Item> {
+    pub(super) fn palette_items(&self, origin: &palette::Origin, cx: &App) -> Vec<palette::Item> {
         let group = self
             .selected_worktree()
             .and_then(|w| self.model.worktree(&w))
@@ -396,7 +403,8 @@ impl Shell {
                 == Some(crate::actions::focus::FocusOp::MarkRead),
         };
         let popups: Vec<String> = self.interaction.popups.keys().cloned().collect();
-        let mut items = palette::items(&self.keymap, &popups, &state, |run| match run {
+        let hints = self.keymap.for_hints(origin.terminal);
+        let mut items = palette::items(&hints, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
             #[cfg(target_os = "linux")]
@@ -407,14 +415,23 @@ impl Shell {
         if let Some(enabled) = crate::notifications::Notifier::enabled(cx) {
             items.push(palette::banner_toggle(enabled));
         }
-        items.extend(palette::scripts(&self.keymap, |i| {
-            self.capture_script(i, cx)
+        items.extend(palette::scripts(&hints, |i| {
+            self.script_at(i, &origin.script)
         }));
         // Profiles aren't named until there are two.
         if !self.all.multi() {
             items.retain(|i| i.run != Chosen::Cmd(crate::prefix::Cmd::SwitchProfile));
         }
         items
+    }
+
+    pub(super) fn refresh_palette(&self, cx: &mut Context<Self>) {
+        if let Some(open) = &self.chooser
+            && let Ok(view) = open.view.clone().downcast::<Palette>()
+        {
+            let items = self.palette_items(&view.read(cx).origin, cx);
+            view.update(cx, |palette, cx| palette.refresh(items, &self.keymap, cx));
+        }
     }
 
     /// Opens the palette over the window, listing every command with the
@@ -426,7 +443,8 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let restore = window.focused(cx);
-        let items = self.palette_items(cx);
+        let origin = self.palette_origin(self.terminal_focused(window, cx), cx);
+        let items = self.palette_items(&origin, cx);
         let file = self.app_config(cx).map_or_else(
             || "config.yaml".to_owned(),
             |c| {
@@ -440,7 +458,8 @@ impl Shell {
         let keymap = self.keymap.clone();
         let lists = (self.port_items(cx), self.job_items(cx));
         let entity = cx.new(|cx| {
-            let mut palette = Palette::new(items, lists, recent, &keymap, &file, window, cx);
+            let mut palette =
+                Palette::new((origin, items), lists, recent, &keymap, &file, window, cx);
             if let Some(list) = list {
                 palette.open_on(list, cx);
             }
@@ -518,6 +537,10 @@ impl Shell {
         index: usize,
         cx: &App,
     ) -> Result<chasm_protocol::pane::Launch, &'static str> {
+        self.script_at(index, &self.script_origin(cx))
+    }
+
+    fn script_origin(&self, cx: &App) -> Result<(crate::workspace::Place, String), &'static str> {
         if !self.hub.read(cx).state().can_act() {
             return Err(CHASMD_AWAY);
         }
@@ -529,6 +552,20 @@ impl Shell {
             .as_ref()
             .filter(|_| self.loose.is_none() && self.popup.is_none())
             .ok_or("Select a chat or terminal pane.")?;
+        Ok((
+            place.clone(),
+            self.profile
+                .clone()
+                .unwrap_or_else(|| chasm_config::IMPLICIT_PROFILE.into()),
+        ))
+    }
+
+    fn script_at(
+        &self,
+        index: usize,
+        origin: &Result<(crate::workspace::Place, String), &'static str>,
+    ) -> Result<chasm_protocol::pane::Launch, &'static str> {
+        let (place, profile) = origin.as_ref().map_err(|why| *why)?;
         let (name, expected) = self
             .keymap
             .scripts
@@ -541,10 +578,7 @@ impl Shell {
             window: place.window,
             pane: place.pane,
             binding: place.shows.binding(),
-            profile: self
-                .profile
-                .clone()
-                .unwrap_or_else(|| chasm_config::IMPLICIT_PROFILE.into()),
+            profile: profile.clone(),
         })
     }
 
