@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -76,20 +77,15 @@ load() { :; }
 control() {
     case "$1" in
         info) echo scale=2 ;;
-        capture*) touch "${1#capture }"; sleep 10 ;;
+        capture*) touch "${1#capture }"; kill -KILL "$$" ;;
     esac
 }
 png_size() {
 """))
         demo.chmod(0o700)
-        command = ui.command
-
-        def short(argv, timeout, **kwargs):
-            return command(argv, 0.5, **kwargs)
-
         with (patch.dict(os.environ, TMPDIR=str(self.out.parent)),
-              patch.object(ui, "DEMO", demo), patch.object(ui, "command", short),
-              self.assertRaisesRegex(ui.Failure, "timed out")):
+              patch.object(ui, "DEMO", demo),
+              self.assertRaisesRegex(ui.Failure, f"exited {-signal.SIGKILL}$")):
             ui.UI(state, []).shot("test")
         self.assertEqual(len(list(self.out.glob("shot.*/shot.png"))), 1)
         self.assertEqual(list(state.iterdir()), [])
