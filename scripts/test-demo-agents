@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Checks scripts/demo_agents.py's stories without running a demo: their
 # timelines end where the prototype's do, the fake-claude scripts they write
-# are well formed, and every agents scene demo-app shoots has a prototype
-# state.
+# are well formed, and every agents scene demo-app shoots is a moment of a
+# story, with a prototype state and click targets that name its agents.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-scenes=$(sed -n 's/^agents_order+\{0,1\}="\(.*\)"$/\1/p' scripts/demo-app | tr '\n' ' ')
-
-python3 -I - "$scenes" <<'EOF'
+python3 -I - <<'EOF'
 import json
 import re
 import sys
@@ -46,10 +44,15 @@ for name, story in d.STORIES.items():
         else:
             json.loads(line.removeprefix(">>> "))
 
-scenes = sys.argv[1].split()
-assert scenes, "no agents_order in scripts/demo-app"
-assert set(scenes) == set(d.PROTO), (
-    f"demo-app scenes without a prototype state: {set(scenes) - set(d.PROTO)}; "
-    f"prototype states without a scene: {set(d.PROTO) - set(scenes)}")
+assert d.SCENES, "no agents scenes"
+for name, scene in d.SCENES.items():
+    story = d.STORIES[scene.story]
+    assert scene.moment in [m for m, _ in story["moments"]], f"{name}: no moment {scene.moment}"
+    assert scene.worktree in ("lead", "main"), f"{name}: worktree {scene.worktree}"
+    assert scene.proto, f"{name}: no prototype state"
+    assert not scene.opens_pane or scene.click, f"{name}: opens a pane without a click"
+    if scene.click:
+        ids = {a["id"] for a in story["agents"]}
+        assert scene.click.rsplit("-", 1)[1] in ids, f"{name}: {scene.click} is no agent of {scene.story}"
 print("demo-agents: ok")
 EOF

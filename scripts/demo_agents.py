@@ -8,6 +8,7 @@ fixture's own):
     demo_agents.py setup FIXTURE ROOT STORY   # set up, play to the first moment
     demo_agents.py advance FIXTURE MOMENT     # play on to MOMENT
     demo_agents.py moments [STORY]            # list the stories' moments
+    demo_agents.py scenes                     # list the scenes demo-app shoots, tab-separated
     demo_agents.py proto HTML OUTDIR [SCENE...]   # the prototype in each scene's state
 
 The fixture is the prototype's: a `chasm` project with the worktrees main,
@@ -47,6 +48,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -876,9 +878,8 @@ def setup(fixture, root, story):
     window = demo.window_of(cwd, sid)
     demo.chasm("layout", "select", cwd, "--window", window)
     set_clock(T0)
-    tasks = [f"task_{a['id']}={a['id']}" for a in STORIES[story]["agents"]]
     env = [f"channel={os.environ['CHASM_CHANNEL']}", "scenario=agents", f"story={story}", f"session_lead={sid}",
-           f"worktree_lead={cwd}", f"worktree_main={repo}", "next_step=0", *tasks]
+           f"worktree_lead={cwd}", f"worktree_main={repo}", "next_step=0"]
     setup_env = Demo(fixture, "setup.env")
     write(setup_env.env_file, "\n".join(env) + "\n")
     first, _ = STORIES[story]["moments"][0]
@@ -902,31 +903,74 @@ def play(demo, moment):
     demo.set_env(moment=moment)
 
 
-# --- the prototype's matching states ----------------------------------------
+# --- the scenes demo-app shoots -----------------------------------------------
 
-# What puts the prototype in the state of each of demo-app's agents scenes
-# (`proto.go(scenario, second, open agent)`), and the window size if not
-# shoot's. three-sidebar has no state of its own there: the prototype opens
-# no other session, so it shows the moment the scene is taken at.
-PROTO = {
-    "one-lead-idle": "proto.go('one', 60);",
-    "one-follow-up": "proto.go('one', 103, 'a');",
-    "one-narrow": "proto.go('one', 103, 'a');",
-    "one-report-back": "proto.go('one', 'end'); proto.S.exp['r-a'] = true; proto.render();",
-    "one-failed": "proto.S.ending = 'fail'; proto.go('one', 'end', 'a');",
-    "one-stopped": "proto.go('one', 150, 'a'); "
-                   "proto.S.stopped.a = { t: 150, local: proto.A(proto.agent('a')).local }; proto.render();",
-    "three-fan-out": "proto.go('multi', 19, 'c');",
-    "three-needs-approval": "proto.go('multi', 150);",
-    "three-sidebar": "proto.go('multi', 150);",
-    "three-all-reported": "proto.go('multi', 150, 'b'); proto.S.decide.b = { t: 150, v: 'allow' }; "
-                          "proto.S.t = endOf('multi'); proto.render();",
-    "six-agents": "proto.go('multi', 100);",
-    "six-long-title": "proto.go('multi', 100, 'c');",
-    "six-tape": "proto.go('multi', 100, 'b');",
-    "six-no-model": "proto.go('multi', 100, 'd');",
+
+class Scene(NamedTuple):
+    """One scene of `demo-app shoot`, and the prototype's matching state."""
+
+    # The story it plays, and the moment of that story it shows.
+    story: str
+    moment: str
+    # The window size, if not shoot's: narrow enough for the agent pane to
+    # be an overlay.
+    size: str
+    # The worktree whose layout is selected: the lead's, or main, which
+    # leaves the lead's session not open.
+    worktree: str
+    # The id of the target clicked once it is painted, if any, and whether
+    # that opens the agent pane, which is closed again afterwards.
+    click: str
+    opens_pane: bool
+    # What puts the prototype in the same state
+    # (`proto.go(scenario, second, open agent)`). three-sidebar has no state
+    # of its own there: the prototype opens no other session, so it shows
+    # the moment the scene is taken at.
+    proto: str
+
+
+def dock_row(agent):
+    return f"subagent-dock-row-{agent['id']}"
+
+
+def report_open(agent):
+    return f"subagent-report-open-{agent['id']}"
+
+
+def report_read(agent):
+    return f"subagent-report-read-{agent['id']}"
+
+
+def scene(story, moment, proto, click="", *, opens_pane=True, size="", worktree="lead"):
+    return Scene(story, moment, size, worktree, click, bool(click) and opens_pane, proto)
+
+
+# In the order shoot takes them. A scene is named after its story and the
+# moment it shows, as the prototype's reference shots are.
+SCENES = {
+    "one-lead-idle": scene("one", "lead-idle", "proto.go('one', 60);"),
+    "one-follow-up": scene("one", "follow-up", "proto.go('one', 103, 'a');", dock_row(CARDS)),
+    "one-narrow": scene("one", "follow-up", "proto.go('one', 103, 'a');", dock_row(CARDS), size="1000x900"),
+    "one-report-back": scene(
+        "one", "report-back", "proto.go('one', 'end'); proto.S.exp['r-a'] = true; proto.render();",
+        report_read(CARDS), opens_pane=False),
+    "one-failed": scene("fail", "failed", "proto.S.ending = 'fail'; proto.go('one', 'end', 'a');",
+                        report_open(CARDS)),
+    "one-stopped": scene(
+        "stop", "stopped", "proto.go('one', 150, 'a'); "
+        "proto.S.stopped.a = { t: 150, local: proto.A(proto.agent('a')).local }; proto.render();",
+        report_open(CARDS)),
+    "three-fan-out": scene("three", "fan-out", "proto.go('multi', 19, 'c');", dock_row(CALLERS)),
+    "three-needs-approval": scene("three", "needs-approval", "proto.go('multi', 150);"),
+    "three-sidebar": scene("three", "needs-approval", "proto.go('multi', 150);", worktree="main"),
+    "three-all-reported": scene(
+        "three", "all-reported", "proto.go('multi', 150, 'b'); proto.S.decide.b = { t: 150, v: 'allow' }; "
+        "proto.S.t = endOf('multi'); proto.render();", report_open(TESTS)),
+    "six-agents": scene("many", "six", "proto.go('multi', 100);"),
+    "six-long-title": scene("many", "six", "proto.go('multi', 100, 'c');", dock_row(LONG)),
+    "six-tape": scene("many", "six", "proto.go('multi', 100, 'b');", dock_row(SWEEP)),
+    "six-no-model": scene("many", "six", "proto.go('multi', 100, 'd');", dock_row(NO_MODEL)),
 }
-PROTO_SIZE = {"one-narrow": "1000x900"}
 
 
 def proto_agents():
@@ -955,16 +999,16 @@ def proto(root, html, out, scenes, scale="2"):
     import tempfile
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    for scene in scenes or PROTO:
-        if scene not in PROTO:
-            sys.exit(f"demo_agents: no scene {scene}; one of: {' '.join(PROTO)}")
-        js = (proto_agents() if scene.startswith("six-") else "") + PROTO[scene]
+    for name in scenes or SCENES:
+        if name not in SCENES:
+            sys.exit(f"demo_agents: no scene {name}; one of: {' '.join(SCENES)}")
+        js = (proto_agents() if name.startswith("six-") else "") + SCENES[name].proto
         with tempfile.TemporaryDirectory() as tmp:
             page = Path(tmp) / "proto.html"
             shutil.copyfile(html, page)
             subprocess.run([str(Path(root) / "scripts/proto-shot"), "--html", str(page), "--size",
-                            PROTO_SIZE.get(scene, "1400x900"), "--scale", scale, "--js", js,
-                            str(out / f"{scene}.png")], check=True)
+                            SCENES[name].size or "1400x900", "--scale", scale, "--js", js,
+                            str(out / f"{name}.png")], check=True)
 
 
 def main():
@@ -977,6 +1021,9 @@ def main():
         play(Demo(args[1]), args[2])
     elif args[:1] == ["proto"] and len(args) >= 3:
         proto(Path(__file__).resolve().parent.parent, args[1], args[2], args[3:])
+    elif args[:1] == ["scenes"] and len(args) == 1:
+        for name, s in SCENES.items():
+            print(name, s.story, s.moment, s.size, s.worktree, s.click, "yes" if s.opens_pane else "", sep="\t")
     elif args[:1] == ["moments"] and len(args) <= 2:
         for name in args[1:] or STORIES:
             print(name, " ".join(m for m, _ in STORIES[name]["moments"]))

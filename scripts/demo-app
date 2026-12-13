@@ -355,8 +355,8 @@ load() {
       [[ "$key" == "session_${cause//-/_}" ]] && printf -v "$key" '%s' "$value"
     done
     # The showcase's sessions and worktrees, which its scenes show, and
-    # the agents scenario's story and its subagents' tasks.
-    [[ "$key" =~ ^((session|worktree|repo|task)_[a-z0-9_]+|story|moment)$ ]] && printf -v "$key" '%s' "$value"
+    # the agents scenario's story.
+    [[ "$key" =~ ^((session|worktree|repo)_[a-z0-9_]+|story|moment)$ ]] && printf -v "$key" '%s' "$value"
   done <"$1/demo.env"
   [[ "$channel" == demo-* ]] || die "$1/demo.env names no demo channel"
   export CHASM_CHANNEL="$channel"
@@ -1005,45 +1005,37 @@ scene() {
   esac
 }
 
-# The agents scenario's scenes, in the order shoot takes them, and its
-# stories, each set up in a demo of its own. A scene is named after its
-# story and the moment it shows, as the prototype's reference shots are.
-agents_order="one-lead-idle one-follow-up one-narrow one-report-back one-failed one-stopped"
-agents_order+=" three-fan-out three-needs-approval three-sidebar three-all-reported"
-agents_order+=" six-agents six-long-title six-tape six-no-model"
-agent_stories="one fail stop three many"
-# The stories' subagents' task ids, which name their click targets.
-task_cards=a7f3c1e09b2d4 task_tests=b19d04c7e5a61 task_callers=c52e8f10a93b7
-task_sweep=d0b6e2a47f913 task_long=e8c3a91d5b027 task_no_model=f4a17c0e93d58
+# The agents scenario's scenes, one tab-separated row each in the order
+# shoot takes them: scene, story, moment, window size, worktree, the id of
+# the target it clicks and whether that opens the agent pane. The table is
+# scripts/demo_agents.py's, which also holds the prototype's matching
+# states. Each story is set up in a demo of its own.
+agents_table=""
+agents_order=""
+agent_stories=""
+load_agents_table() {
+  agents_table="$(/usr/bin/python3 -I "$root/scripts/demo_agents.py" scenes)"
+  agents_order="$(cut -f1 <<<"$agents_table" | tr '\n' ' ')"
+  agents_order="${agents_order% }"
+  agent_stories="$(cut -f2 <<<"$agents_table" | awk '!seen[$0]++' | tr '\n' ' ')"
+}
+
+# Column $2 of agents scene $1's row.
+agent_field() {
+  awk -F'\t' -v scene="$1" -v col="$2" '$1 == scene { print $col }' <<<"$agents_table"
+}
 
 # The story of agents scene $1.
-agent_story() {
-  case "$1" in
-    one-failed) echo fail ;;
-    one-stopped) echo stop ;;
-    one-*) echo one ;;
-    three-*) echo three ;;
-    six-*) echo many ;;
-  esac
-}
+agent_story() { agent_field "$1" 2; }
 
 # The moment of the story agents scene $1 shows.
-agent_moment() {
-  case "$1" in
-    one-narrow) echo follow-up ;;
-    three-sidebar) echo needs-approval ;;
-    six-*) echo six ;;
-    *) echo "${1#*-}" ;;
-  esac
-}
+agent_moment() { agent_field "$1" 3; }
 
-# The window size of agents scene $1: narrow enough for the agent pane
-# to be an overlay, or shoot's.
+# The window size of agents scene $1: its own, or shoot's.
 agent_size() {
-  case "$1" in
-    one-narrow) echo 1000x900 ;;
-    *) echo "$size" ;;
-  esac
+  local at
+  at="$(agent_field "$1" 4)"
+  echo "${at:-$size}"
 }
 
 # Clicks the target with id $1 once it is painted.
@@ -1061,34 +1053,24 @@ agent_scene() {
   if [[ "$moment" != "$(sed -n 's/^moment=//p' "$state/demo.env")" ]]; then
     env -i "${iso[@]}" /usr/bin/python3 -I "$root/scripts/demo_agents.py" advance "$state" "$moment" >/dev/null
   fi
-  if [[ "$1" == three-sidebar ]]; then
+  local click
+  if [[ "$(agent_field "$1" 5)" == main ]]; then
     ictl layout select "$worktree_main" >/dev/null
   else
     ictl layout select "$worktree_lead" >/dev/null
   fi
   sleep 1
-  case "$1" in
-    one-follow-up | one-narrow) click_when "subagent-dock-row-$task_cards" ;;
-    one-report-back) click_when "subagent-report-read-$task_cards" ;;
-    one-failed | one-stopped) click_when "subagent-report-open-$task_cards" ;;
-    three-fan-out) click_when "subagent-dock-row-$task_callers" ;;
-    three-all-reported) click_when "subagent-report-open-$task_tests" ;;
-    six-long-title) click_when "subagent-dock-row-$task_long" ;;
-    six-tape) click_when "subagent-dock-row-$task_sweep" ;;
-    six-no-model) click_when "subagent-dock-row-$task_no_model" ;;
-  esac
+  click="$(agent_field "$1" 6)"
+  [[ -z "$click" ]] || click_when "$click"
   # Off whatever was clicked, whose hover would show in the shot.
   control "move 4 4" >/dev/null
 }
 
 # Closes the agent pane agents scene $1 opened.
 undo_agent_scene() {
-  case "$1" in
-    one-follow-up | one-narrow | one-failed | one-stopped | three-fan-out | three-all-reported | six-long-title | \
-      six-tape | six-no-model)
-      click_when "subagent-pane-close"
-      ;;
-  esac
+  if [[ -n "$(agent_field "$1" 7)" ]]; then
+    click_when "subagent-pane-close"
+  fi
 }
 
 undo_scene() {
@@ -1332,6 +1314,7 @@ case "$command" in
     }
     size=${size:-1440x900}
     scale=${scale:-2}
+    load_agents_table
     scenes=${scenes:-$all_scenes}
     scenes=" ${scenes//,/ } "
     scenes=${scenes// agents / $agents_order }
