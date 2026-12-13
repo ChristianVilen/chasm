@@ -1423,7 +1423,9 @@ impl ChatView {
                 let attachments = row.attachments.clone();
                 let (resend_intent, discard_intent) =
                     (row.intent_id.clone(), row.intent_id.clone());
-                bubble(attachments::with_summary(&text, &attachments))
+                // The words of a browser note; a resend still sends all of it.
+                let shown = chasm_model::browser_note::shown(&text);
+                bubble(attachments::with_summary(shown, &attachments))
                     .border_color(style::alpha(style::fail(), 0.5))
                     .child(
                         div()

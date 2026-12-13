@@ -19,6 +19,11 @@ type Rect = Bounds<Pixels>;
 
 actions!(browser, [OpenAddress]);
 
+/// The status of a page on its way, here and from `WebView.m`: the
+/// address's ring turns for it, where any other status is a line of
+/// trouble under the toolbar.
+const LOADING: &str = "Loading…";
+
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(
         "enter",
@@ -57,6 +62,11 @@ impl Shell {
             self.browsers.insert(id, browser);
         }
         cx.notify();
+    }
+
+    /// Whether `id`'s browser is open beside its chat.
+    pub(super) fn browser_open(&self, id: SessionId, cx: &App) -> bool {
+        (self.browsers.get(&id)).is_some_and(|browser| !browser.read(cx).collapsed)
     }
 
     pub(super) fn browser_split(
@@ -182,6 +192,8 @@ pub(super) struct Browser {
     covered: Cell<bool>,
     bounds: Rc<Cell<Rect>>,
     address: Entity<Editor>,
+    /// The page's address as the toolbar shows it, once one was opened.
+    page: Option<String>,
     editor: Entity<Editor>,
     focus: FocusHandle,
     mode: Mode,
@@ -191,17 +203,41 @@ pub(super) struct Browser {
     delivery: Delivery,
 }
 
-fn editor(rows: usize, cx: &mut App) -> Entity<Editor> {
+/// A field's editor, `rows` tall: the note's in the UI font, the
+/// address's in the chrome's mono, as paths are.
+fn editor(rows: usize, mono: bool, cx: &mut App) -> Entity<Editor> {
     cx.new(|cx| {
         chasm_ui::theme::editor(
             "",
-            move |_| chasm_editor::EditorStyle {
-                grow_rows: Some((rows, rows)),
-                ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
+            move |_| {
+                let role = if mono { style::ty::CODE } else { style::ty::UI };
+                let field = chasm_ui::theme::Palette::dark().inline_editor_style(role);
+                chasm_editor::EditorStyle {
+                    grow_rows: Some((rows, rows)),
+                    font: gpui::Font {
+                        features: role.features(),
+                        ..gpui::font(role.family())
+                    },
+                    ..field
+                }
             },
             cx,
         )
     })
+}
+
+/// `url` as the toolbar shows it: without the scheme nearly every local
+/// page has, or a path that is only the root's slash.
+fn shown_address(url: &str) -> String {
+    let url = url.trim();
+    let shown = match url.get(..7) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("http://") => &url[7..],
+        _ => url,
+    };
+    match shown.strip_suffix('/') {
+        Some(host) if !host.contains('/') => host.to_owned(),
+        _ => shown.to_owned(),
+    }
 }
 
 impl Browser {
@@ -212,6 +248,13 @@ impl Browser {
             while let Ok(message) = rx.recv().await {
                 if this
                     .update(cx, |b, cx| {
+                        // A page that finished loading may have moved on
+                        // from the address typed.
+                        if message.is_none()
+                            && let Some(url) = b.host.url()
+                        {
+                            b.page = Some(shown_address(&url));
+                        }
                         b.status = message;
                         cx.notify();
                     })
@@ -255,8 +298,9 @@ impl Browser {
             collapsed: false,
             covered: Cell::new(false),
             bounds: Default::default(),
-            address: editor(1, cx),
-            editor: editor(3, cx),
+            address: editor(1, true, cx),
+            page: None,
+            editor: editor(3, false, cx),
             focus: cx.focus_handle(),
             mode: Mode::Address,
             epoch: 0,
@@ -307,15 +351,32 @@ impl Browser {
 
     fn load(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(address) = native::address(url) {
-            self.address.update(cx, |e, cx| e.set_text(url, cx));
+            let shown = shown_address(url);
+            self.address.update(cx, |e, cx| e.set_text(&shown, cx));
+            self.page = Some(shown);
             self.mode = Mode::Live;
-            self.status = Some("Loading…".into());
+            self.status = Some(LOADING.into());
             self.error = None;
             self.focus(window, cx);
             self.host.load(Some(&address));
         } else {
             self.error = Some("Enter a localhost or loopback HTTP(S) URL.".into());
         }
+        cx.notify();
+    }
+
+    /// Puts the page aside for the address field, holding the page's
+    /// address selected, so typing replaces it.
+    fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.host.hide();
+        self.mode = Mode::Address;
+        self.error = None;
+        let page = self.page.clone().unwrap_or_default();
+        self.address.update(cx, |e, cx| {
+            e.set_text(&page, cx);
+            e.select_range(0..page.len(), cx)
+        });
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -382,11 +443,7 @@ impl Browser {
         let Some(paths) = attachments::paths(cx) else {
             return self.failed("Image storage unavailable.".into(), cx);
         };
-        let prompt = format!(
-            "{}\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{}",
-            comment.trim(),
-            crop.layout
-        );
+        let prompt = chasm_model::browser_note::prompt(comment, &crop.layout);
         let image = crop.image.clone();
         self.error = None;
         self.delivery = Delivery::Encoding;

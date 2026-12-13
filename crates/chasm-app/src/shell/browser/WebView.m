@@ -149,6 +149,17 @@ void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float
     web.hidden = NO;
 }
 
+// The committed page's address, copied into buf with its NUL. False when no
+// local page is committed or the address doesn't fit.
+bool chasm_browser_url(ChasmBrowser *web, char *buf, size_t len) {
+    NSURL *url = web.URL;
+    const char *text = url.absoluteString.UTF8String;
+    if (!text || !local(url) || strlen(text) >= len)
+        return false;
+    memcpy(buf, text, strlen(text) + 1);
+    return true;
+}
+
 void chasm_browser_load(ChasmBrowser *web, const char *address) {
     if (!address && !web.pendingAddress) {
         [web reload];

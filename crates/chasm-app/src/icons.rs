@@ -15,22 +15,22 @@ use gpui::{
 };
 
 macro_rules! icons {
-    ($($variant:ident => $file:literal,)*) => {
+    ($($(#[$only:meta])? $variant:ident => $file:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Icon {
-            $($variant,)*
+            $($(#[$only])? $variant,)*
         }
 
         impl Icon {
             pub fn path(self) -> &'static str {
                 match self {
-                    $(Self::$variant => concat!("app/icons/", $file),)*
+                    $($(#[$only])? Self::$variant => concat!("app/icons/", $file),)*
                 }
             }
         }
 
         const ICONS: &[(&str, &[u8])] = &[
-            $((
+            $($(#[$only])? (
                 concat!("app/icons/", $file),
                 include_bytes!(concat!("../assets/icons/", $file)),
             ),)*
@@ -68,6 +68,8 @@ icons! {
     Folder => "folder.svg",
     Fork => "fork.svg",
     Gauge => "gauge.svg",
+    #[cfg(target_os = "macos")]
+    Globe => "globe.svg",
     Image => "image.svg",
     Info => "info.svg",
     Lock => "lock.svg",
@@ -87,6 +89,7 @@ icons! {
     Pr => "pr.svg",
     Quote => "quote.svg",
     Refresh => "refresh.svg",
+    Region => "region.svg",
     Repo => "repo.svg",
     ReportBack => "report-back.svg",
     Restore => "restore.svg",

@@ -698,6 +698,7 @@ impl ChatView {
                 let text = super::rows::bubble_text(text, source.as_ref()).to_owned();
                 let reply = chasm_model::async_questions::display(&text);
                 let text = reply.as_deref().unwrap_or(&text);
+                let text = chasm_model::browser_note::shown(text);
                 let open = self.model.is_open(&row.key);
                 // The paragraphs as the bubble draws them, with its
                 // mentions' chips.

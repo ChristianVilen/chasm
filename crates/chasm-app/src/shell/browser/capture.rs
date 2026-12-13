@@ -11,6 +11,9 @@ pub(super) struct Frame {
 pub(super) struct Crop {
     pub image: Arc<RenderImage>,
     pub layout: String,
+    /// The region's size and how many elements `layout` lists, as the
+    /// chat says it of the note once sent.
+    pub summary: gpui::SharedString,
 }
 
 fn image(bitmap: image::RgbaImage) -> Arc<RenderImage> {
@@ -105,6 +108,7 @@ impl Frame {
         let layout = json!({"viewport":[w,h],"region":region,"elements":picked}).to_string();
         Some(Crop {
             image: image(cropped),
+            summary: crate::chat::browser_note::summary(&layout).into(),
             layout,
         })
     }

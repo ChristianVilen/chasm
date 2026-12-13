@@ -1054,6 +1054,7 @@ fn popup_shadow() -> Vec<gpui::BoxShadow> {
 fn one_line(text: &str, chars: usize) -> String {
     let reply = chasm_model::async_questions::display(text);
     let text = reply.as_deref().unwrap_or(text);
+    let text = chasm_model::browser_note::shown(text);
     let mut line = Line::new(chars);
     let _ = line.leaf(text.chars());
     line.text

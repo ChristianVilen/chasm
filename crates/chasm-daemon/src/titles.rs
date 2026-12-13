@@ -161,8 +161,9 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
 }
 
 /// Claims `session` for a generation, unless it isn't to have one: the
-/// text of its first prompt sent, without an agent's header. A session
-/// whose first prompt has no text (only attachments, say) isn't claimed.
+/// text of its first prompt sent, without an agent's header or a browser
+/// note's layout. A session whose first prompt has no text (only
+/// attachments, say) isn't claimed.
 fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<String>> {
     let first: Option<String> = db
         .query_row(
@@ -173,7 +174,10 @@ fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<St
         )
         .optional()?;
     let Some(text) = first
-        .map(|t| chasm_model::without_agent_header(&t).trim().to_owned())
+        .map(|t| {
+            let text = chasm_model::without_agent_header(&t);
+            chasm_model::browser_note::shown(text).trim().to_owned()
+        })
         .filter(|t| !t.is_empty())
     else {
         return Ok(None);

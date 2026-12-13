@@ -17,6 +17,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn chasm_browser_drop(web: *mut c_void);
     fn chasm_browser_load(web: *mut c_void, address: *const c_char);
+    fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
     fn chasm_browser_hide(web: *mut c_void);
     fn chasm_browser_focus(web: *mut c_void);
@@ -82,6 +83,19 @@ impl Host {
         });
         // SAFETY: all calls borrow the live retained view and copy strings immediately.
         unsafe { chasm_browser_load(*web, address.map_or(ptr::null(), CStr::as_ptr)) }
+    }
+
+    /// The address of the page that is loaded, once one is.
+    pub fn url(&self) -> Option<String> {
+        let &web = self.web.get()?;
+        let mut buf = [0 as c_char; 2048];
+        // SAFETY: the live view writes at most the buffer's length, NUL included.
+        if !unsafe { chasm_browser_url(web, buf.as_mut_ptr(), buf.len()) } {
+            return None;
+        }
+        // SAFETY: a true result left a NUL-terminated string in the buffer.
+        let url = unsafe { CStr::from_ptr(buf.as_ptr()) };
+        Some(url.to_string_lossy().into_owned())
     }
 
     pub fn show(&self, r: Rect, window: &gpui::Window) {

@@ -42,6 +42,10 @@ const LIVE_TAIL_DELAY: Duration = Duration::from_millis(300);
 const REPLY_ACTIONS_H: f32 = 20.;
 /// Lines of a user message shown before it folds.
 const USER_LINES: usize = 12;
+/// Where a browser note's layout sits among its row's second body's
+/// paragraphs, counted from the prompt's attachments: past every paragraph
+/// a skill line under the same prompt takes.
+const LAYOUT_PARAGRAPH: usize = 64;
 
 /// What follows the last part of a reply the row carries only the start of:
 /// that, and a button to read the rest.
@@ -1266,6 +1270,10 @@ impl ChatView {
         // how to end it.
         let reply = chasm_model::async_questions::display(text);
         let text = reply.as_deref().unwrap_or(text);
+        // A browser note shows its comment. The layout sent with it opens
+        // from a line under the bubble.
+        let note = chasm_model::browser_note::parse(text);
+        let text = note.as_ref().map_or(text, |note| note.comment);
         let full = text;
         let (head, text, foot) = match &from {
             Some(Sender::Chasm(chasm_model::ChasmSource::Heartbeat { .. })) => {
@@ -1425,6 +1433,17 @@ impl ChatView {
         // A typed skill says it loaded under the prompt, with what the
         // agent received with it.
         let skill = self.typed_skill_line(key, full, attachments.len(), instructions, ix, cx);
+        let layout = note.map(|note| {
+            let body = self.select_body(ix, 1);
+            let select = Select {
+                state: body.state,
+                // Past the pasted texts' and the skill line's paragraphs.
+                key: (body.body, attachments.len() + LAYOUT_PARAGRAPH),
+                color: body.color,
+                registry: None,
+            };
+            self.layout_line(key, note.layout, select, cx)
+        });
         let prompt_group = group_name("prompt", key);
         div()
             .group(prompt_group.clone())
@@ -1448,6 +1467,7 @@ impl ChatView {
             .children(pasted)
             .children(bubble)
             .children(skill)
+            .children(layout)
             .into_any_element()
     }
 
@@ -1548,7 +1568,8 @@ impl ChatView {
     ) -> AnyElement {
         let of = CopyOf::Prompt(item.id.clone());
         let copied = self.copying(&of).is_some();
-        let source = chasm_model::async_questions::display(text).unwrap_or_else(|| text.to_owned());
+        let source = chasm_model::async_questions::display(text)
+            .unwrap_or_else(|| chasm_model::browser_note::shown(text).to_owned());
         let copy = action_button(
             "copy-prompt",
             if copied { Icon::Check } else { Icon::Copy },
@@ -3932,6 +3953,7 @@ impl ChatView {
             CopyOf::Input(_) => "Copy the input as JSON",
             CopyOf::Reply(_) => "Copy the reply as Markdown",
             CopyOf::Prompt(_) => "Copy the prompt",
+            CopyOf::Layout(_) => "Copy the layout as JSON",
             CopyOf::Path(..) => "Copy path",
         };
         div()
@@ -4220,6 +4242,8 @@ pub(super) enum Well {
     Activity,
     /// The thoughts of a row.
     Thought,
+    /// The layout sent with a browser note.
+    Layout,
 }
 
 /// "Read 2 files, searched once and ran 3 commands", for a session of
@@ -5023,15 +5047,18 @@ fn card_section() -> Div {
         .py(style::space::S8)
 }
 
-/// A part of a detached subagent's card that opens below it.
+/// A part of a row that opens below it on its own: those of a detached
+/// subagent's card, and a browser note's layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Disclosure {
-    /// The task it was given.
+    /// The task a subagent was given.
     Prompt,
     /// Its steps.
     Activity,
     /// What it sent back.
     Report,
+    /// The layout sent with a browser note.
+    Layout,
 }
 
 impl Disclosure {
@@ -5041,6 +5068,7 @@ impl Disclosure {
             Self::Prompt => Well::Prompt,
             Self::Activity => Well::Activity,
             Self::Report => Well::Report,
+            Self::Layout => Well::Layout,
         }
     }
 }

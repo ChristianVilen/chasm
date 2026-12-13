@@ -52,6 +52,8 @@ pub const PROMPT_TITLE: usize = 80;
 /// text: it is dropped, and a prompt of nothing else is titled by the
 /// first mentioned file's name.
 pub fn prompt_title(text: &str) -> Option<String> {
+    // A browser note is titled by its comment, never its layout.
+    let text = crate::browser_note::shown(text);
     let (typed, first_file) = without_file_mentions(text);
     title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
 }

@@ -20,6 +20,7 @@ mod asked;
 mod async_questions;
 pub mod attachments;
 mod blank;
+pub(crate) mod browser_note;
 mod commands;
 pub(crate) mod completion;
 pub mod composer;
@@ -1588,6 +1589,9 @@ impl ChatView {
             rows::Well::Activity => self
                 .disclosed
                 .contains(&(k.clone(), rows::Disclosure::Activity)),
+            rows::Well::Layout => self
+                .disclosed
+                .contains(&(k.clone(), rows::Disclosure::Layout)),
             rows::Well::Report => {
                 open.contains(k)
                     || self

@@ -113,8 +113,9 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
                 matches!(action,Action::Send {session, attachments, consumes_draft_rev:None,from:None,..}
                     if *session==owner && *attachments==sent.attachments)));
             assert_eq!(sent.mode, SendMode::Queue);
-            assert!(sent.text.starts_with("fix\ngap\n"));
-            assert!(sent.text.contains("button"));
+            let note = chasm_model::browser_note::parse(&sent.text).unwrap();
+            assert_eq!(note.comment, "fix\ngap");
+            assert!(note.layout.contains("button"));
             assert!(matches!(
                 &sent.attachments[..],
                 [chasm_model::Attachment::Image {
@@ -152,5 +153,68 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
                 assert!(matches!(b.mode, Mode::Live));
             }
         });
+    }
+}
+
+#[gpui::test]
+fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        SyncHub::init_offline(cx);
+    });
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
+    pane.update(cx, |b, cx| {
+        b.mode = Mode::Frozen {
+            frame: Frame::new(
+                600,
+                400,
+                vec![255; 600 * 400 * 4],
+                br#"{"width":600,"height":400,"elements":[]}"#,
+            )
+            .unwrap(),
+            size: size(px(600.), px(400.)),
+            drag: None,
+            crop: None,
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let origin = pane.read_with(cx, |b, _| b.bounds.get().origin);
+    let mut mark = |from: (f32, f32), to: (f32, f32), cx: &mut gpui::VisualTestContext| {
+        let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
+        cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
+        pane.read_with(cx, |b, _| match &b.mode {
+            Mode::Frozen {
+                crop: Some(crop), ..
+            } => crop.summary.to_string(),
+            _ => panic!("no area is marked"),
+        })
+    };
+    assert_eq!(mark((10., 10.), (160., 80.), cx), "150 × 70 · 0 elements");
+    cx.simulate_keystrokes("f i x");
+    // The second area starts clear of the note beside the first.
+    assert_eq!(
+        mark((300., 300.), (400., 380.), cx),
+        "100 × 80 · 0 elements"
+    );
+    cx.simulate_keystrokes("space i t");
+    pane.read_with(cx, |b, cx| assert_eq!(b.editor.read(cx).text(), "fix it"));
+}
+
+#[test]
+fn the_toolbar_shows_an_address_without_what_every_local_page_shares() {
+    for (url, shown) in [
+        ("http://localhost:3000/", "localhost:3000"),
+        ("HTTP://127.0.0.1:8080/a/", "127.0.0.1:8080/a/"),
+        (
+            "http://localhost:3000/list?page=2",
+            "localhost:3000/list?page=2",
+        ),
+        ("https://localhost:3000/", "https://localhost:3000/"),
+        (" localhost:3000 ", "localhost:3000"),
+    ] {
+        assert_eq!(shown_address(url), shown);
     }
 }

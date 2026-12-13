@@ -1,21 +1,92 @@
 use super::*;
+use crate::chat::ui;
 use crate::dev_control::target;
-use gpui::{MouseMoveEvent, MouseUpEvent, img};
+use gpui::{FontWeight, MouseMoveEvent, MouseUpEvent, img};
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<Div> {
+/// The note's card at its widest, in design pixels.
+const NOTE_WIDTH: f32 = 320.;
+/// The room the card needs under or over the area, with its three rows
+/// of text and a line of trouble.
+const NOTE_HEIGHT: f32 = 190.;
+/// The space kept between the card and the page's edges and the area.
+const NOTE_GAP: f32 = 8.;
+/// The pane's width below which the toolbar drops what it can spare.
+const NARROW: f32 = 340.;
+
+/// Dims the frozen page around the marked area, enough that the area
+/// reads as the lit part on a light page and a dark one.
+fn veil(strength: f32) -> gpui::Rgba {
+    style::alpha(style::well(), strength)
+}
+
+/// A square button of the toolbar that is only an icon. A tooltip under
+/// the bar would lie beneath the native page, so the icons are ones that
+/// need no words.
+fn icon_button(id: &'static str, glyph: Icon) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .group(id)
+        .relative()
+        .flex_none()
+        .size(style::height::H24)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R5)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .child(
+            icon(glyph, style::icon::I14)
+                .text_color(style::muted())
+                .group_hover(id, |s| s.text_color(style::text())),
+        )
+        .child(target(id))
+}
+
+/// A quiet button of the toolbar that is words, with the key that does
+/// the same.
+fn text_button(id: &'static str, label: &'static str, key: &'static str) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .relative()
-        .cursor_pointer()
         .flex_none()
-        .px(style::space::S6)
-        .py(style::space::S4)
-        .rounded(style::radius::R4)
+        .h(style::height::H24)
+        .pl(style::space::S8)
+        .pr(style::space::S6)
+        .flex()
+        .items_center()
+        .gap(style::space::S6)
+        .rounded(style::radius::R5)
         .ty(style::ty::LABEL)
         .text_color(style::text2())
+        .cursor_pointer()
         .hover(|s| s.bg(style::hover()).text_color(style::strong()))
         .child(label)
+        .child(ui::kbd(key, ui::Cap::Outline))
         .child(target(id))
+}
+
+/// A line of trouble: what went wrong with the page, the address or the
+/// note.
+fn trouble(message: &str) -> Div {
+    div()
+        .flex()
+        .gap(style::space::S6)
+        .ty(style::ty::LABEL)
+        .text_color(style::text2())
+        .child(
+            div()
+                .flex_none()
+                .h(style::ty::LABEL.line)
+                .flex()
+                .items_center()
+                .child(icon(Icon::Warn, style::icon::I12).text_color(style::wait())),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .child(SharedString::from(message.to_owned())),
+        )
 }
 
 impl Browser {
@@ -47,71 +118,177 @@ impl Browser {
         }
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> Div {
+    /// The bar over the page, as tall as the tab strip beside it so their
+    /// rules meet: the address and what can be done with the page, or
+    /// what marking an area waits for.
+    fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let marking = matches!(self.mode, Mode::Capturing | Mode::Frozen { .. });
         let bar = div()
             .flex()
             .flex_none()
             .items_center()
-            .h(style::height::H28)
-            .px(style::space::S6)
-            .bg(style::panel())
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted());
-        let bar = match &self.mode {
-            Mode::Address => bar.child("Local browser"),
-            Mode::Live => bar
-                .child(button("browser-address", "Address").on_click(cx.listener(
-                    |b, _: &ClickEvent, window, cx| {
-                        b.host.hide();
-                        b.mode = Mode::Address;
-                        b.error = None;
-                        b.focus(window, cx);
-                        b.address
-                            .update(cx, |e, cx| e.select_range(0..e.text().len(), cx));
-                        cx.notify();
-                    },
-                )))
-                .child(button("browser-reload", "Reload").on_click(cx.listener(
-                    |b, _: &ClickEvent, _, cx| {
-                        b.error = None;
-                        b.host.load(None);
-                        cx.notify();
-                    },
-                )))
-                .child(
-                    button("browser-annotate", "Annotate")
-                        .text_color(style::accent())
-                        .on_click(
-                            cx.listener(|b, _: &ClickEvent, window, cx| b.freeze(window, cx)),
-                        ),
-                ),
-            Mode::Capturing => bar.child("Capturing…"),
-            Mode::Frozen { crop, .. } => bar
-                .child(if crop.is_some() {
-                    "Frozen"
-                } else {
-                    "Drag to mark an area"
-                })
-                .child(target("browser-frozen")),
+            .gap(style::space::S6)
+            .h(style::r(crate::tabs::HEIGHT))
+            .px(style::space::S8)
+            .border_b_1()
+            .ty(style::ty::LABEL)
+            .text_color(style::text2())
+            .map(|bar| match marking {
+                true => bar
+                    .bg(style::mix(style::accent(), 0.08, style::panel()))
+                    .border_color(style::mix(style::accent(), 0.4, style::border())),
+                false => bar.bg(style::panel()).border_color(style::border()),
+            });
+        let close = || {
+            icon_button("browser-close", Icon::X)
+                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Close)))
         };
-        let bar = bar.relative().child(div().flex_1());
-        match self.mode {
-            Mode::Address | Mode::Live
-                if !matches!(self.mode, Mode::Address) || !self.host.has_page() =>
-            {
-                bar.child(
-                    button("browser-close", "Close")
-                        .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Close))),
-                )
-            }
-            _ if self.delivery != Delivery::Idle => bar.child("Sending…"),
-            _ => bar.child(button("browser-cancel", "Cancel").on_click(cx.listener(
+        let cancel = || {
+            text_button("browser-cancel", "Cancel", "esc").on_click(cx.listener(
                 |b, _: &ClickEvent, w, cx| {
                     b.resume(cx);
                     b.focus(w, cx)
                 },
-            ))),
+            ))
+        };
+        let label = |text: &'static str| div().flex_1().min_w_0().truncate().child(text);
+        match &self.mode {
+            Mode::Address => bar
+                .child(self.address_field(window, cx))
+                .when(self.host.has_page(), |bar| bar.child(cancel()))
+                .child(close()),
+            Mode::Live => bar
+                .child(
+                    icon_button("browser-reload", Icon::Refresh).on_click(cx.listener(
+                        |b, _: &ClickEvent, _, cx| {
+                            b.error = None;
+                            b.host.load(None);
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(self.address_pill(window, cx))
+                .child(self.annotate_button(cx))
+                .child(close()),
+            Mode::Capturing => bar
+                .child(ui::spinner(style::icon::I12, style::accent()))
+                .child(label("Capturing the page…"))
+                .child(cancel()),
+            Mode::Frozen { crop, .. } => bar
+                .relative()
+                .child(icon(Icon::Region, style::icon::I14).text_color(style::accent()))
+                .child(label(if crop.is_some() {
+                    "Drag to mark another area"
+                } else {
+                    "Drag to mark an area"
+                }))
+                .child(target("browser-frozen"))
+                .map(|bar| match self.delivery {
+                    Delivery::Idle => bar.child(cancel()),
+                    _ => bar,
+                }),
         }
+    }
+
+    /// The page's address in the toolbar, which a click turns into the
+    /// field. A ring turns in the globe's place while the page loads.
+    fn address_pill(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let page = self.page.as_deref().unwrap_or_default();
+        let (host, path) = page.split_at(page.find('/').unwrap_or(page.len()));
+        let loading = self.status.as_deref() == Some(LOADING);
+        // A narrow pane gives the globe's room to the address, and names
+        // localhost by its port alone.
+        let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
+        let host = match host.strip_prefix("localhost") {
+            Some(port) if narrow && port.starts_with(':') => port,
+            _ => host,
+        };
+        // The path gives way before the host and its port do.
+        let mut path = div()
+            .min_w_0()
+            .truncate()
+            .text_color(style::muted())
+            .child(SharedString::from(path.to_owned()));
+        path.style().flex_shrink = Some(1000.);
+        div()
+            .id("browser-address")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(style::height::H24)
+            .px(style::space::S8)
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::bg())
+            .cursor_pointer()
+            .hover(|s| s.border_color(style::edge()))
+            .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.edit_address(window, cx)))
+            .children(if loading {
+                Some(ui::spinner(style::icon::I12, style::muted()))
+            } else if narrow {
+                None
+            } else {
+                Some(
+                    icon(Icon::Globe, style::icon::I12)
+                        .text_color(style::faint())
+                        .into_any_element(),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .overflow_hidden()
+                    .ty(style::ty::CODE)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(style::text())
+                            .child(SharedString::from(host.to_owned())),
+                    )
+                    .child(path),
+            )
+            .child(target("browser-address"))
+    }
+
+    /// Freezes the page to mark an area of it, once the page has loaded.
+    fn annotate_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let ready = self.status.is_none();
+        div()
+            .id("browser-annotate")
+            .relative()
+            .flex_none()
+            .h(style::height::H24)
+            .px(style::space::S8)
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .rounded(style::radius::R6)
+            .border_1()
+            .border_color(style::mix(style::accent(), 0.45, style::edge()))
+            .bg(style::alpha(style::accent(), 0.1))
+            .ty(style::ty::LABEL)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(style::accent())
+            .child(icon(Icon::Region, style::icon::I13).text_color(style::accent()))
+            .child("Annotate")
+            .child(target("browser-annotate"))
+            .map(|button| match ready {
+                true => button
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(style::alpha(style::accent(), 0.18))
+                            .border_color(style::accent())
+                    })
+                    .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.freeze(window, cx))),
+                false => button.opacity(0.45),
+            })
     }
 
     fn open_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,73 +298,253 @@ impl Browser {
         }
     }
 
-    fn start(&self, cx: &Context<Self>) -> Div {
-        let mut page = div()
+    /// The address as a field, in the page's pill's place: Return opens
+    /// what it holds.
+    fn address_field(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let handle = self.address.focus_handle(cx);
+        let focused = handle.is_focused(window);
+        let empty = self.address.read(cx).text().is_empty();
+        div()
+            .id("browser-address-field")
             .key_context("BrowserAddress")
             .on_action(cx.listener(|b, _: &OpenAddress, w, cx| b.open_address(w, cx)))
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h(style::height::H24)
+            .pl(style::space::S8)
+            .pr(style::r(3.))
             .flex()
-            .flex_col()
-            .p(style::space::S16)
-            .gap(style::space::S10)
-            .child(div().ty(style::ty::LABEL).child("Open a local web page"))
+            .items_center()
+            .gap(style::space::S6)
+            .rounded(style::radius::R6)
+            .border_1()
+            .bg(style::bg())
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&handle, cx)
+            })
+            .map(|field| match focused {
+                true => field
+                    .border_color(style::accent())
+                    .child(chasm_ui::focus_ring(
+                        style::radius::R6,
+                        px(3.),
+                        style::ring().into(),
+                    )),
+                false => field
+                    .border_color(style::border())
+                    .hover(|s| s.border_color(style::edge())),
+            })
+            .child(icon(Icon::Globe, style::icon::I12).text_color(style::faint()))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S6)
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .bg(style::panel2())
-                            .p(style::space::S6)
-                            .border_1()
-                            .border_color(style::border())
-                            .rounded(style::radius::R4)
-                            .child(self.address.clone())
-                            .child(target("browser-url")),
-                    )
-                    .child(
-                        button("browser-go", "Open")
-                            .text_color(style::accent())
-                            .on_click(
-                                cx.listener(|b, _: &ClickEvent, w, cx| b.open_address(w, cx)),
-                            ),
-                    ),
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.address.clone())
+                    .when(empty, |field| {
+                        field.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .ty(style::ty::CODE)
+                                .text_color(style::faint())
+                                .child("localhost:3000"),
+                        )
+                    })
+                    .child(target("browser-url")),
             )
             .child(
                 div()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::muted())
-                    .child("Enter a loopback URL such as localhost:5173"),
-            );
-        if let Some(jobs) = crate::resources::Latest::get(cx) {
-            let mut seen = HashSet::new();
-            for (p, job) in crate::resources::Ports::every(&jobs) {
-                let here = self.worktree.is_some() && self.worktree == job.worktree;
-                let own = matches!(job.owner, chasm_protocol::JobOwner::Agent{session} if session==self.owner);
-                if !p.opens() || !(here || own) || !seen.insert(p.port) {
-                    continue;
-                }
-                let id = SharedString::from(format!("browser-port-{}", p.port));
-                page = page.child(
-                    div()
-                        .id(id.clone())
-                        .relative()
-                        .cursor_pointer()
-                        .text_color(style::accent())
-                        .ty(style::ty::LABEL)
-                        .hover(|s| s.text_color(style::strong()))
-                        .child(format!("localhost:{}", p.port))
-                        .child(target(id))
-                        .on_click(
-                            cx.listener(move |b, _: &ClickEvent, w, cx| b.load(&p.url(), w, cx)),
-                        ),
-                );
+                    .id("browser-go")
+                    .relative()
+                    .flex_none()
+                    .rounded(style::radius::R4)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.open_address(w, cx)))
+                    .child(ui::kbd("↵", ui::Cap::Outline))
+                    .child(target("browser-go")),
+            )
+    }
+
+    /// The servers listening in the chat's worktree or started by its
+    /// agent, each with the command that runs it.
+    fn servers(&self, cx: &Context<Self>) -> Vec<gpui::Stateful<Div>> {
+        let Some(jobs) = crate::resources::Latest::get(cx) else {
+            return Vec::new();
+        };
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for (p, job) in crate::resources::Ports::every(&jobs) {
+            let here = self.worktree.is_some() && self.worktree == job.worktree;
+            let own = matches!(job.owner, chasm_protocol::JobOwner::Agent { session } if session == self.owner);
+            if !p.opens() || !(here || own) || !seen.insert(p.port) {
+                continue;
             }
+            let id = SharedString::from(format!("browser-port-{}", p.port));
+            rows.push(
+                div()
+                    .id(id.clone())
+                    .group(id.clone())
+                    .relative()
+                    .h(style::height::H32)
+                    .px(style::space::S10)
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .when(!rows.is_empty(), |row| {
+                        row.border_t_1().border_color(style::border())
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(style::r(6.))
+                            .rounded_full()
+                            .bg(style::run()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::CODE)
+                            .text_color(style::text())
+                            .child(format!("localhost:{}", p.port)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .ty(style::ty::CAPTION.mono())
+                            .text_color(style::faint())
+                            .child(SharedString::from(job.command.clone())),
+                    )
+                    .child(
+                        icon(Icon::ChevronRight, style::icon::I12)
+                            .text_color(style::faint())
+                            .group_hover(id.clone(), |s| s.text_color(style::text())),
+                    )
+                    .child(target(id))
+                    .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.load(&p.url(), w, cx))),
+            );
         }
-        page
+        rows
+    }
+
+    /// What shows under the address field before a page does: what the
+    /// pane is for, and the servers a click opens.
+    fn start(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let servers = self.servers(cx);
+        let heading = |text: &'static str| {
+            div()
+                .ty(style::ty::CAPTION)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(style::faint())
+                .child(text)
+        };
+        let column = div()
+            .w_full()
+            .max_w(style::r(420.))
+            .px(style::space::S20)
+            .pt(style::r(36.))
+            .pb(style::space::S20)
+            .flex()
+            .flex_col()
+            .gap(style::space::S16)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S8)
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(style::r(34.))
+                            .mb(style::space::S4)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(style::radius::R9)
+                            .border_1()
+                            .border_color(style::border())
+                            .bg(style::panel())
+                            .child(icon(Icon::Globe, style::r(18.)).text_color(style::muted())),
+                    )
+                    .child(
+                        div()
+                            .ty(style::ty::TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(style::strong())
+                            .child("Open a local page"),
+                    )
+                    .child(div().ty(style::ty::UI).text_color(style::muted()).child(
+                        "Pages served from this Mac open here, beside the chat. \
+                             Annotate marks an area and sends the agent your note \
+                             with a picture of it and its layout.",
+                    )),
+            )
+            .child(if servers.is_empty() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S6)
+                    .child(heading("No servers found in this worktree"))
+                    .child(
+                        div()
+                            .ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child("Type a localhost address above, such as localhost:5173."),
+                    )
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S8)
+                    .child(heading("Running in this worktree"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .rounded(style::radius::R8)
+                            .border_1()
+                            .border_color(style::border())
+                            .bg(style::panel())
+                            .overflow_hidden()
+                            .children(servers),
+                    )
+            });
+        div()
+            .id("browser-start")
+            .size_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(column)
+    }
+
+    /// Starts a new area at the press. An area already marked gives way
+    /// to it, and the note's text stays.
+    fn start_drag(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.delivery != Delivery::Idle {
+            return;
+        }
+        let at = event.position - self.bounds.get().origin;
+        let Mode::Frozen { drag, crop, .. } = &mut self.mode else {
+            return;
+        };
+        if let Some(crop) = crop.take() {
+            // A window being updated rejoins the app's window list after dispatch.
+            cx.defer(move |cx| cx.drop_image(crop.image, None));
+        }
+        *drag = Some((at, at));
+        self.error = None;
+        self.focus(window, cx);
+        cx.notify();
     }
 
     fn finish_drag(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -220,73 +577,219 @@ impl Browser {
         cx.notify();
     }
 
-    fn popover(&self, crop: &Crop, rect: Rect, window: &Window, cx: &Context<Self>) -> Div {
+    /// The frozen page dimmed around `rect`, the area's outline and its
+    /// size, which tells a gap or a control's measure while dragging.
+    fn marked(&self, rect: Rect, size: Size<Pixels>) -> Vec<Div> {
+        let shade = |left: Pixels, top: Pixels, width: Pixels, height: Pixels| {
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .h(height)
+                .bg(veil(0.42))
+        };
+        let badge_height = px(18.);
+        // Over the area's corner, or inside it at the page's top.
+        let badge_top = match rect.origin.y >= badge_height + px(4.) {
+            true => rect.origin.y - badge_height - px(4.),
+            false => rect.origin.y + px(4.),
+        };
+        vec![
+            shade(px(0.), px(0.), size.width, rect.origin.y),
+            shade(
+                px(0.),
+                rect.bottom(),
+                size.width,
+                size.height - rect.bottom(),
+            ),
+            shade(px(0.), rect.origin.y, rect.origin.x, rect.size.height),
+            shade(
+                rect.right(),
+                rect.origin.y,
+                size.width - rect.right(),
+                rect.size.height,
+            ),
+            // A dark hairline around the accent keeps it on a page of any
+            // colour.
+            div()
+                .absolute()
+                .left(rect.origin.x - px(1.))
+                .top(rect.origin.y - px(1.))
+                .w(rect.size.width + px(2.))
+                .h(rect.size.height + px(2.))
+                .border_1()
+                .border_color(style::shadow()),
+            div()
+                .absolute()
+                .left(rect.origin.x)
+                .top(rect.origin.y)
+                .w(rect.size.width)
+                .h(rect.size.height)
+                .border_1()
+                .border_color(style::accent()),
+            div()
+                .absolute()
+                .left(rect.origin.x.min(size.width - px(72.)).max(px(0.)))
+                .top(badge_top)
+                .h(badge_height)
+                .px(style::space::S5)
+                .flex()
+                .items_center()
+                .rounded(style::radius::R4)
+                .bg(style::accent())
+                .ty(style::ty::MICRO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(style::on_accent())
+                .whitespace_nowrap()
+                .child(format!(
+                    "{} × {}",
+                    f32::from(rect.size.width).round(),
+                    f32::from(rect.size.height).round()
+                )),
+        ]
+    }
+
+    /// The note for the marked area, a card beside it: under it where
+    /// there is room, else over it, else over its lower part.
+    fn note(&self, crop: &Crop, rect: Rect, window: &Window, cx: &Context<Self>) -> Div {
+        let rem = window.rem_size();
         let bounds = self.bounds.get().size;
-        let width = style::r(290.)
-            .to_pixels(window.rem_size())
-            .min(bounds.width);
-        let height = style::r(228.).to_pixels(window.rem_size());
-        let left = rect.origin.x.min(bounds.width - width).max(px(0.));
-        let below = rect.bottom() + px(6.);
+        let gap = style::r(NOTE_GAP).to_pixels(rem);
+        let width = style::r(NOTE_WIDTH)
+            .to_pixels(rem)
+            .min(bounds.width - gap * 2.)
+            .max(px(0.));
+        let height = style::r(NOTE_HEIGHT).to_pixels(rem);
+        let left = rect.origin.x.min(bounds.width - width - gap).max(gap);
+        let below = rect.bottom() + gap;
+        let focused = self.editor.focus_handle(cx).is_focused(window);
+        let empty = self.editor.read(cx).text().is_empty();
+        let sending = self.delivery != Delivery::Idle;
+        let send = ui::button(
+            "browser-send",
+            if sending { "Sending…" } else { "Send" },
+            ui::Tone::Primary,
+            !sending,
+        )
+        .relative()
+        .child(target("browser-send"))
+        .when(!sending, |button| {
+            button
+                .child(ui::kbd("⌘↵", ui::Cap::OnAccent))
+                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.send(cx)))
+        });
         div()
             .absolute()
             .left(left)
             .map(|card| {
                 if below + height <= bounds.height {
                     card.top(below)
-                } else if rect.origin.y >= height {
-                    card.bottom((bounds.height - rect.origin.y + px(6.)).max(px(0.)))
+                } else if rect.origin.y >= height + gap {
+                    card.bottom(bounds.height - rect.origin.y + gap)
                 } else {
-                    card.bottom_0()
+                    card.bottom(gap)
                 }
             })
             .w(width)
             .p(style::space::S10)
             .flex()
             .flex_col()
-            .gap(style::space::S6)
-            .bg(style::panel())
+            .gap(style::space::S8)
+            .bg(style::panel2())
             .border_1()
-            .border_color(style::border())
-            .rounded(style::radius::R8)
-            .shadow_md()
-            .ty(style::ty::LABEL)
+            .border_color(style::edge())
+            .rounded(style::radius::R10)
+            .shadow(vec![
+                chasm_ui::shadow(style::shadow().into(), 0., 0., 1.),
+                chasm_ui::shadow(gpui::black().opacity(0.5), 12., 32., 0.),
+            ])
+            // A press on the card is not one on the page under it.
+            .occlude()
             .child(target("browser-note"))
-            .child(div().truncate().child(format!("To {}", self.title)))
-            .child(
-                img(crop.image.clone())
-                    .w_full()
-                    .h(style::r(60.))
-                    .object_fit(gpui::ObjectFit::Contain),
-            )
-            .child(
-                div()
-                    .relative()
-                    .p(style::space::S6)
-                    .bg(style::bg())
-                    .rounded(style::radius::R4)
-                    .child(self.editor.clone())
-                    .child(target("browser-comment")),
-            )
             .child(
                 div()
                     .flex()
                     .items_center()
+                    .gap(style::space::S6)
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::muted())
+                    .child(icon(Icon::Messages, style::icon::I12).text_color(style::faint()))
+                    .child(div().flex_none().child("Note to"))
                     .child(
                         div()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::muted())
-                            .child("⌘Enter to send"),
-                    )
-                    .child(div().flex_1())
-                    .when(self.delivery == Delivery::Idle, |d| {
-                        d.child(
-                            button("browser-send", "Send (1)")
-                                .bg(style::panel2())
-                                .text_color(style::accent())
-                                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.send(cx))),
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(style::text())
+                            .child(SharedString::from(self.title.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .px(style::space::S8)
+                    .py(style::space::S6)
+                    .rounded(style::radius::R6)
+                    .border_1()
+                    .bg(style::bg())
+                    .map(|field| match focused {
+                        true => field
+                            .border_color(style::accent())
+                            .child(chasm_ui::focus_ring(
+                                style::radius::R6,
+                                px(3.),
+                                style::ring().into(),
+                            )),
+                        false => field.border_color(style::border()),
+                    })
+                    .child(self.editor.clone())
+                    .when(empty, |field| {
+                        field.child(
+                            div()
+                                .absolute()
+                                .top(style::space::S6)
+                                .left(style::space::S8)
+                                .ty(style::ty::UI)
+                                .text_color(style::faint())
+                                .child("What should change here?"),
                         )
-                    }),
+                    })
+                    .child(target("browser-comment")),
+            )
+            .children(self.error.as_deref().map(trouble))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(style::space::S6)
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(style::r(24.))
+                                    .h(style::r(18.))
+                                    .rounded(style::radius::R3)
+                                    .border_1()
+                                    .border_color(style::edge())
+                                    .overflow_hidden()
+                                    .child(
+                                        img(crop.image.clone())
+                                            .size_full()
+                                            .object_fit(gpui::ObjectFit::Cover),
+                                    ),
+                            )
+                            .child(div().min_w_0().truncate().child(crop.summary.clone())),
+                    )
+                    .child(send),
             )
     }
 }
@@ -314,6 +817,8 @@ impl Render for Browser {
             .absolute()
             .inset_0(),
         );
+        // The note says what is wrong with it; the rest shows under the bar.
+        let mut noted = false;
         match &self.mode {
             Mode::Address => body = body.child(self.start(cx)),
             Mode::Frozen {
@@ -322,70 +827,52 @@ impl Render for Browser {
                 drag,
                 crop,
             } => {
-                body = body.child(
-                    img(frame.image.clone())
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .w(size.width)
-                        .h(size.height),
-                );
-                if crop.is_none() {
-                    body = body
-                        .cursor(gpui::CursorStyle::Crosshair)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|b, e: &MouseDownEvent, w, cx| {
-                                let p = e.position - b.bounds.get().origin;
-                                if let Mode::Frozen { drag, .. } = &mut b.mode {
-                                    b.error = None;
-                                    *drag = Some((p, p));
-                                    b.focus(w, cx);
-                                    cx.notify();
-                                }
-                            }),
-                        )
-                        .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _, cx| {
-                            if e.pressed_button == Some(MouseButton::Left)
-                                && let Mode::Frozen {
-                                    drag: Some((_, end)),
-                                    ..
-                                } = &mut b.mode
-                            {
-                                *end = e.position - b.bounds.get().origin;
-                                cx.notify();
-                            }
-                        }))
-                        .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_drag))
-                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_drag));
-                }
-                if let Some((start, end)) = drag {
-                    let rect = capture::selection(*start, *end, *size);
-                    body = body.child(
-                        div()
+                body = body
+                    .child(
+                        img(frame.image.clone())
                             .absolute()
-                            .left(rect.origin.x)
-                            .top(rect.origin.y)
-                            .w(rect.size.width)
-                            .h(rect.size.height)
-                            .border_2()
-                            .border_color(style::accent()),
-                    );
-                    if let Some(crop) = crop {
-                        body = body.child(self.popover(crop, rect, window, cx))
+                            .top_0()
+                            .left_0()
+                            .w(size.width)
+                            .h(size.height),
+                    )
+                    .cursor(gpui::CursorStyle::Crosshair)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::start_drag))
+                    .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _, cx| {
+                        if e.pressed_button == Some(MouseButton::Left)
+                            && let Mode::Frozen {
+                                drag: Some((_, end)),
+                                crop: None,
+                                ..
+                            } = &mut b.mode
+                        {
+                            *end = e.position - b.bounds.get().origin;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_drag))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_drag));
+                match drag {
+                    Some((start, end)) => {
+                        let rect = capture::selection(*start, *end, *size);
+                        body = body.children(self.marked(rect, *size));
+                        if let Some(crop) = crop {
+                            noted = true;
+                            body = body.child(self.note(crop, rect, window, cx))
+                        }
                     }
+                    // A light veil says the page is held still.
+                    None => body = body.child(div().absolute().inset_0().bg(veil(0.2))),
                 }
             }
             Mode::Live if self.status.is_none() => body = body.child(target("browser-ready")),
             _ => {}
         }
-        let status = self.error.as_ref().or({
-            if matches!(self.mode, Mode::Live | Mode::Capturing) {
-                self.status.as_ref()
-            } else {
-                None
-            }
-        });
+        let live = matches!(self.mode, Mode::Live | Mode::Capturing);
+        let status = (self.error.as_deref().filter(|_| !noted)).or(self
+            .status
+            .as_deref()
+            .filter(|status| live && *status != LOADING));
         div()
             .size_full()
             .flex()
@@ -394,14 +881,15 @@ impl Render for Browser {
             .bg(style::bg())
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key))
-            .child(self.toolbar(cx))
+            .child(self.toolbar(window, cx))
             .children(status.map(|message| {
-                div()
-                    .px(style::space::S8)
-                    .py(style::space::S4)
-                    .ty(style::ty::LABEL)
-                    .text_color(style::muted())
-                    .child(message.clone())
+                trouble(message)
+                    .flex_none()
+                    .px(style::space::S10)
+                    .py(style::space::S6)
+                    .bg(style::panel_low())
+                    .border_b_1()
+                    .border_color(style::border())
             }))
             .child(body)
     }

@@ -46,10 +46,11 @@ impl Recall {
 
     /// Takes chasmd's list for the walk, in the editor's line endings.
     pub(super) fn listed_as(&mut self, prompts: Vec<String>) {
-        // A recalled answer must not send its question ID a second time.
+        // A recalled answer must not send its question ID a second time,
+        // nor a recalled browser note the layout of a crop it no longer has.
         let prompts = prompts.into_iter().map(|p| {
             chasm_model::async_questions::display(&p)
-                .unwrap_or(p)
+                .unwrap_or_else(|| chasm_model::browser_note::shown(&p).to_owned())
                 .replace("\r\n", "\n")
         });
         self.prompts = Some(prompts.collect());
