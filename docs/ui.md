@@ -71,3 +71,34 @@ scripts/demo-app wait-id --state "$state" history-close
 Only controls marked with `dev_control::target` participate. See `scripts/demo-app --help` for the IDs. For example, `search-query` appears when the search field has focus, so a script can wait for it before typing.
 
 The safety rules for demos are in `AGENTS.md`.
+
+## Offscreen regression tests on Cachy
+
+Run `just ui` from the Mac for the full suite, or select a scenario with
+`just ui --scenario terminal`. Each scenario drives a fresh hidden showcase
+through `scripts/demo-app`. The app uses GPUI's headless WGPU renderer and
+Cosmic Text on Linux. Keep native coverage for AppKit, window focus,
+macOS fonts and performance. Even with the demo clock frozen, the memory
+readout can change and a shell title can update asynchronously from
+`shell` to `zsh`. Assert painted state and inspect the
+images instead of comparing whole-frame hashes across runs.
+
+| Scenario | What to look for |
+| --- | --- |
+| `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
+| `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
+| `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |
+| `terminal` | Open an invoice shell and check the output row and fresh prompt. The typed command has two spaces between arguments and its output has one. |
+
+Use the showcase's generated session IDs for `worktree-agent-<session>`
+and `worktree-untitled-selected-<session>`. Wait for `history-preview` for
+loaded text and `search-selected-<query>` for an indexed hit. Use a single
+public, ID-safe search token. In the paused showcase, `approval-denied`
+checks the expanded receipt. `diff-file-N` and `diff-selected-N` use
+zero-based indices. Inspect patch content in the shots. For a terminal,
+click `new-shell-<worktree basename>` and wait for `terminal-ready`,
+`terminal-input` and `terminal-output` in sequence. These targets depend on
+the showcase prompt and the specific command in `terminal.py`.
+
+See [routed checks](routed-checks.md#offscreen-ui-batches) for repeats,
+private captures, cleanup and adding scenarios.

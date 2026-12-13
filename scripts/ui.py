@@ -21,6 +21,7 @@ SCRIPTS = Path(__file__).resolve().parent
 SCENARIOS = SCRIPTS / "ui_scenarios"
 DEMO = SCRIPTS / "demo-app"
 RUNS = Path("target/ui-runs")
+SCRATCH = Path(f"/tmp/chasm-ui-{os.getuid()}")
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
 BUILD = 600
 LOCK = 180
@@ -209,6 +210,26 @@ def interrupt(signum, frame):
     raise Failure("scenario deadline exceeded" if signum == signal.SIGALRM else "interrupted")
 
 
+@contextmanager
+def staging(runs, steps):
+    # The GPU lock gives this checkout one writer. Never sweep arbitrary
+    # temporary directories or previously published runs after a disconnect.
+    from demo_linux import private
+
+    stage = runs / ".staging"
+    if stage.is_symlink() or stage.exists():
+        with uninterrupted(), timed(steps, "recover interrupted staging"):
+            private(stage)
+            shutil.rmtree(stage)
+    stage.mkdir(mode=0o700)
+    try:
+        yield stage
+    finally:
+        with uninterrupted():
+            if stage.exists():
+                shutil.rmtree(stage)
+
+
 def worker(out, cases):
     require(sys.platform == "linux" and os.getenv("RROUTE_SIDE") == "remote",
             "worker requires remote Linux")
@@ -219,6 +240,7 @@ def worker(out, cases):
         os.environ.pop(key, None)
     signal.signal(signal.SIGALRM, interrupt)
     os.environ["CARGO_TARGET_DIR"] = str(Path.cwd() / "target")
+    require(out.parent.resolve() == out.parent.absolute(), "redirected UI runs directory")
     out.parent.mkdir(parents=True, exist_ok=True)
     require(not out.exists(), "run already exists")
     steps = []
@@ -228,10 +250,9 @@ def worker(out, cases):
                          ["-p", "chasm-app", "--features", "demo-capture"]):
             with timed(steps, f"build {packages[1]}"):
                 command(["cargo", "build", "--quiet", "--locked", *packages], BUILD)
-        root = Path(f"/tmp/chasm-ui-{os.getuid()}")
-        root.mkdir(mode=0o700, exist_ok=True)
-        private(root)
-        with (root / "gpu.lock").open("a") as lock:
+        SCRATCH.mkdir(mode=0o700, exist_ok=True)
+        private(SCRATCH)
+        with (SCRATCH / "gpu.lock").open("a") as lock:
             with timed(steps, "GPU lock"):
                 end = time.monotonic() + LOCK
                 while True:
@@ -242,22 +263,28 @@ def worker(out, cases):
                         require(time.monotonic() < end, "GPU lock timed out")
                         time.sleep(0.2)
             # A disconnected route can kill the entire process tree without traps.
-            checkout = root / hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
-            checkout.mkdir(exist_ok=True)
+            checkout = SCRATCH / hashlib.sha256(os.fsencode(Path.cwd())).hexdigest()
+            checkout.mkdir(mode=0o700, exist_ok=True)
+            private(checkout)
             for stale in checkout.glob("run-*"):
                 with uninterrupted(), timed(steps, "recover interrupted demo"):
                     teardown(stale / "state", partial=True)
                     shutil.rmtree(stale)
             # rroute pulls even on a failed command. Keep incomplete batches
             # outside the pull directory until every scan and down has passed.
-            with tempfile.TemporaryDirectory(dir=out.parent) as stage:
-                capture_cases(checkout, cases, Path(stage), report)
-                Path(stage).rename(out)
-        report["ok"] = True
-    finally:
+            with staging(out.parent, steps) as stage:
+                capture_cases(checkout, cases, stage, report)
+                try:
+                    save(stage / "worker.json", dict(report, ok=True))
+                    stage.rename(out)
+                except BaseException:
+                    report["failure"] = "publish"
+                    raise
+    except BaseException:
         with uninterrupted():
-            out.mkdir(exist_ok=True)
+            out.mkdir(mode=0o700, exist_ok=True)
             save(out / "worker.json", report)
+        raise
 
 
 def capture_cases(checkout, cases, stage, report):

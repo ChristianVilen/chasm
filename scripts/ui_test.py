@@ -1,4 +1,4 @@
-"""Client failure tests, without a worker or demo. Run python3 scripts/ui_test.py."""
+"""Batch tests without a live worker or demo. Run python3 scripts/ui_test.py."""
 
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ class Batch(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.out = Path(tmp.name) / "unique"
+        self.out = Path(tmp.name).resolve() / "unique"
         self.cases = {"01-example": "example"}
 
     def publish(self):
@@ -70,6 +70,119 @@ class Batch(unittest.TestCase):
         with patch.object(ui, "command") as command, self.assertRaises(ui.Failure):
             case.shot("history")
         command.assert_not_called()
+
+    def test_disconnect_recovery(self):
+        runs = self.out.parent
+        old = self.publish()
+        unrelated = runs / "tmp-other"
+        unrelated.mkdir()
+        abandoned = runs / ".staging"
+        abandoned.mkdir(mode=0o700)
+        (abandoned / "private.png").touch()
+        steps = []
+        with self.assertRaisesRegex(ui.Failure, "cancel"):
+            with ui.staging(runs, steps) as stage:
+                self.assertEqual(list(stage.iterdir()), [])
+                (stage / "new.png").touch()
+                raise ui.Failure("cancel")
+        self.assertTrue(steps[0]["ok"])
+        self.assertEqual(steps[0]["step"], "recover interrupted staging")
+        self.assertFalse(abandoned.exists())
+        self.assertTrue(old.exists())
+        self.assertTrue(unrelated.exists())
+
+    def test_refuse_redirected_stage(self):
+        shot = self.publish()
+        stage = self.out.parent / ".staging"
+        for target in (self.out, self.out / "missing"):
+            stage.symlink_to(target)
+            steps = []
+            with self.assertRaisesRegex(ValueError, "private directory"):
+                with ui.staging(self.out.parent, steps):
+                    self.fail("entered redirected staging")
+            self.assertFalse(steps[0]["ok"])
+            stage.unlink()
+        self.assertTrue(shot.exists())
+
+    def worker(self, out):
+        with (patch.dict(ui.os.environ, RROUTE_SIDE="remote"),
+              patch.object(ui.sys, "platform", "linux"),
+              patch.object(ui.sys, "path", ui.sys.path.copy()),
+              patch.object(ui.signal, "signal"),
+              patch.object(ui, "SCRATCH", self.out.parent / "scratch"),
+              patch.object(ui, "command")):
+            ui.worker(out, self.cases)
+
+    def test_worker_refuses_redirected_parent(self):
+        link = self.out.parent / "link"
+        link.symlink_to(self.out.parent)
+        with self.assertRaisesRegex(ui.Failure, "redirected UI runs"):
+            self.worker(link / "unique")
+        self.assertFalse(self.out.exists())
+
+    def test_failed_recovery_preserves_state_and_blocks_capture(self):
+        checkout = ui.hashlib.sha256(ui.os.fsencode(Path.cwd())).hexdigest()
+        root = self.out.parent / "scratch"
+        root.mkdir(mode=0o700)
+        (root / checkout).mkdir(mode=0o700)
+        state = root / checkout / "run-stale" / "state"
+        state.mkdir(parents=True)
+        with (patch.object(ui, "teardown", side_effect=ui.Failure("busy")) as down,
+              patch.object(ui, "capture_cases") as capture,
+              self.assertRaisesRegex(ui.Failure, "busy")):
+            self.worker(self.out)
+        down.assert_called_once_with(state, partial=True)
+        capture.assert_not_called()
+        self.assertTrue(state.exists())
+        report = json.loads((self.out / "worker.json").read_text())
+        self.assertFalse(report["ok"])
+        self.assertFalse(report["steps"][-1]["ok"])
+
+    def test_publish(self):
+        def capture(checkout, cases, stage, report):
+            (stage / "test.png").touch()
+
+        with patch.object(ui, "capture_cases", capture):
+            self.worker(self.out)
+        self.assertTrue((self.out / "test.png").exists())
+        self.assertTrue(json.loads((self.out / "worker.json").read_text())["ok"])
+        self.assertFalse((self.out.parent / ".staging").exists())
+
+    def test_failed_publication(self):
+        with (patch.object(ui, "capture_cases"),
+              patch.object(Path, "rename", side_effect=OSError("rename failed")),
+              self.assertRaisesRegex(OSError, "rename failed")):
+            self.worker(self.out)
+        report = json.loads((self.out / "worker.json").read_text())
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["failure"], "publish")
+        self.assertFalse((self.out.parent / ".staging").exists())
+
+    def test_repeated_cases_have_distinct_states_and_stop_on_failure(self):
+        cases = {f"{i:02}-example": "example" for i in range(1, 4)}
+        steps = []
+        report = dict(steps=steps, cases={})
+        states = set()
+
+        def exercise(case, module):
+            self.assertTrue(case.state.is_dir())
+            states.add(case.state)
+            case.state.rmdir()
+            if len(states) == 2:
+                raise ui.Failure("scenario failed")
+            shot = case.state.parent / "test.png"
+            shot.touch()
+            case.shots[shot.name] = ui.digest(shot)
+
+        self.out.mkdir()
+        with patch.object(ui, "exercise", exercise), ui.staging(self.out.parent, steps) as stage:
+            with self.assertRaisesRegex(ui.Failure, "scenario failed"):
+                ui.capture_cases(self.out, cases, stage, report)
+        self.assertEqual(len(states), 2)
+        self.assertEqual(list(report["cases"]), ["01-example"])
+        self.assertEqual([step["ok"] for step in steps], [True, False])
+        self.assertFalse(stage.exists())
+        self.assertEqual(list(self.out.iterdir()), [])
 
     @patch.dict(ui.os.environ, {"RROUTE": "auto", "RROUTE_SIDE": ""})
     def test_prelaunch_failure(self):

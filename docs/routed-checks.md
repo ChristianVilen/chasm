@@ -33,12 +33,11 @@ The worker needs the demo tools (including zsh and ImageMagick), fonts and a
 working headless WGPU adapter. It builds once, then takes a per-user GPU lock
 for up to 180 seconds of waiting. Each scenario gets a fresh frozen, paused
 showcase with 150 seconds for startup, actions and fixture scanning. Cleanup
-has a separate deadline. The next batch in the same checkout recovers an
-interrupted fixture under the lock.
+has a separate 60-second command deadline.
 
 ```sh
 just ui --scenario showcase
-just ui --repeat 2
+just ui --repeat 10
 python3 scripts/ui_test.py
 ```
 
@@ -47,7 +46,30 @@ passes and stops on failure. Look under the printed `target/ui-runs/<id>/`
 for per-pass PNGs, `worker.json` (step seconds and hashes) and `results.json`
 (client timings and final status). Timings include nested steps. Only trust
 captures after the command succeeds, including the local Vision scan.
-Keep them private. Linux pixels and timings differ from macOS.
+Keep them private. See [UI testing](ui.md#offscreen-regression-tests-on-cachy)
+for scenario coverage and differences from macOS.
+
+Each invocation occupies one rroute command slot during the remote job,
+including the GPU wait. A long repeat can block another checkout. The
+message `no free command slot: slot wait expired` means the worker never
+launched the suite. Allow other checks to finish. The worker's
+`RROUTE_SLOT_WAIT` defaults to 20 seconds. The
+separate `GPU lock timed out` happens after both builds. A failed
+scenario stops the batch at that case. Check the last printed step and
+the failed entries in `worker.json` if pulled. A top-level
+`"failure": "publish"` means the worker failed to publish the report
+and captures together, even if all cases passed. A missing report alone
+cannot distinguish a prelaunch failure from a broken connection.
+
+On cancellation or lost transport, rroute can kill the entire worker job
+before cleanup runs. Run `just ui --scenario terminal` in the **same
+checkout** once the route is free. After building and acquiring the GPU
+lock, the worker calls `scripts/demo-app down` for interrupted fixtures
+and clears private `target/ui-runs/.staging` before starting a fresh case.
+Recovery can fail if ownership cannot be verified. Preserve that state
+for diagnosis. Don't remove shared locks or stop another checkout's jobs.
+Completed run directories remain on both sides. A failed or interrupted
+client run may have partial files even when the worker finished.
 
 Add a module such as `scripts/ui_scenarios/navigation.py` with a lowercase
 name starting with a letter. Select it with `just ui --scenario navigation`.
