@@ -397,7 +397,13 @@ impl Shell {
         let mut items = palette::items(&self.keymap, &popups, &state, |run| match run {
             Chosen::Cmd(cmd) => self.blocked(*cmd, cx),
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
+            #[cfg(target_os = "linux")]
+            Chosen::ToggleBanners => None,
         });
+        #[cfg(target_os = "linux")]
+        if let Some(enabled) = crate::notifications::Notifier::enabled(cx) {
+            items.push(palette::banner_toggle(enabled));
+        }
         // Profiles aren't named until there are two.
         if !self.all.multi() {
             items.retain(|i| i.run != Chosen::Cmd(crate::prefix::Cmd::SwitchProfile));
@@ -507,6 +513,8 @@ impl Shell {
         match &item.run {
             Chosen::Cmd(cmd) => self.run(*cmd, window, cx),
             Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
+            #[cfg(target_os = "linux")]
+            Chosen::ToggleBanners => cx.defer(crate::notifications::Notifier::toggle),
         }
     }
 }

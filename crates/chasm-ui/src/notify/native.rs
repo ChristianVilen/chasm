@@ -31,7 +31,7 @@ define_class!(
     // SAFETY: NSObject has no subclassing requirements. The only ivar
     // is a thread-safe sender, as callbacks can arrive on any queue.
     #[unsafe(super(NSObject))]
-    #[ivars = async_channel::Sender<String>]
+    #[ivars = super::ClickSender]
     struct ChasmNotificationDelegate;
 
     unsafe impl NSObjectProtocol for ChasmNotificationDelegate {}
@@ -45,7 +45,12 @@ define_class!(
             done: &block2::DynBlock<dyn Fn()>,
         ) {
             if is_click(&response.actionIdentifier()) {
-                self.ivars().try_send(response.notification().request().identifier().to_string()).ok();
+                self.ivars()
+                    .try_send((
+                        response.notification().request().identifier().to_string(),
+                        None,
+                    ))
+                    .ok();
             }
             done.call(());
         }
@@ -113,7 +118,7 @@ fn request(
 }
 
 impl Native for System {
-    fn listen(&self, clicks: async_channel::Sender<String>) {
+    fn listen(&self, clicks: super::ClickSender) {
         let delegate = self.delegate.get_or_init(|| {
             let this = ChasmNotificationDelegate::alloc().set_ivars(clicks);
             // SAFETY: init is NSObject's designated initializer.
@@ -153,7 +158,7 @@ impl Native for System {
         center.removeDeliveredNotificationsWithIdentifiers(&ids);
     }
 
-    fn bundled(&self) -> bool {
+    fn supported(&self) -> bool {
         NSBundle::mainBundle().bundleIdentifier().is_some()
     }
 

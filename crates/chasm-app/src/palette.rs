@@ -699,6 +699,8 @@ pub enum Run {
     Cmd(Cmd),
     /// A popup of `popups`, with no arguments.
     Popup(Call),
+    #[cfg(target_os = "linux")]
+    ToggleBanners,
 }
 
 /// A listed command, as the window has it now.
@@ -716,6 +718,25 @@ pub struct Item {
     pub keys: Vec<Bound>,
     /// Built-in keys the config file took from it.
     pub lost: Vec<Lost>,
+}
+
+#[cfg(target_os = "linux")]
+pub fn banner_toggle(enabled: bool) -> Item {
+    Item {
+        name: "notification-banners".into(),
+        title: if enabled {
+            "Turn off notification banners"
+        } else {
+            "Turn on notification banners…"
+        }
+        .into(),
+        group: Group::App,
+        keywords: "desktop alerts",
+        run: Run::ToggleBanners,
+        blocked: None,
+        keys: Vec::new(),
+        lost: Vec::new(),
+    }
 }
 
 /// The commands to list: every one of [`SPECS`] that exists, then the
@@ -1491,6 +1512,10 @@ impl Palette {
 /// when `prefix` is empty) in the config file `file`, every key that runs it, and the built-in keys the
 /// file took from it, with the lines that did.
 fn key_tip(item: &Item, prefix: &str, file: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if item.run == Run::ToggleBanners {
+        return "Notification banners for this channel".into();
+    }
     let key = |key: &str, direct: bool| match direct {
         true => display_key(key),
         false => format!("{prefix} {}", display_key(key)),

@@ -6,9 +6,11 @@
 //! through [`SyncHub`], decides with [`policy::Policy`] against the current
 //! `Index` and what the main window shows, and posts through
 //! [`chasm_ui::notify`]. Banners are off until the user turns them on from
-//! the app menu; the choice is kept per channel in its data directory. The
-//! Dock's count needs no permission and is always kept.
+//! the app menu or command palette. The choice is kept per channel in
+//! its data directory.
 
+#[cfg(target_os = "linux")]
+mod activation;
 mod policy;
 
 use std::collections::HashMap;
@@ -62,7 +64,7 @@ pub struct Notifier {
     /// A clicked banner's agent or shell, until the views can show it.
     click: Option<Selection>,
     /// A banner was clicked before the window was there to bring forward.
-    raise: bool,
+    raise: Option<Option<String>>,
 }
 
 struct GlobalNotifier(Entity<Notifier>);
@@ -109,16 +111,11 @@ impl Notifier {
                 index_snapshot: 0,
                 shell: None,
                 click: None,
-                raise: false,
+                raise: None,
             }
         });
         cx.set_global(GlobalNotifier(notifier.clone()));
-        let weak = notifier.downgrade();
-        notify::on_click(cx, move |tag, cx| {
-            if let Some(notifier) = weak.upgrade() {
-                notifier.update(cx, |this, cx| this.clicked(&tag, cx));
-            }
-        });
+        notify::on_click(cx, Self::on_click);
         cx.on_action(|_: &EnableBanners, cx| {
             Self::global(cx).update(cx, |this, cx| this.ask_to_enable(cx))
         });
@@ -138,6 +135,22 @@ impl Notifier {
         cx.global::<GlobalNotifier>().0.clone()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn enabled(cx: &App) -> Option<bool> {
+        Some(cx.try_global::<GlobalNotifier>()?.0.read(cx).enabled)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn toggle(cx: &mut App) {
+        Self::global(cx).update(cx, |this, cx| {
+            if this.enabled {
+                this.set_enabled(false, cx);
+            } else {
+                this.ask_to_enable(cx);
+            }
+        });
+    }
+
     /// The count last put on the Dock.
     #[cfg(test)]
     pub(crate) fn badge(cx: &App) -> Option<usize> {
@@ -152,13 +165,8 @@ impl Notifier {
             this.shell = Some(window);
             std::mem::take(&mut this.raise)
         });
-        if raise {
-            cx.defer(move |cx| {
-                cx.activate(true);
-                window
-                    .update(cx, |_, window, _| window.activate_window())
-                    .ok();
-            });
+        if let Some(token) = raise {
+            Self::raise_window(window, token, cx);
         }
         // Permission may have changed in System Settings meanwhile.
         window
@@ -245,11 +253,12 @@ impl Notifier {
         }
         // A program's notification is told once and says all it needs.
         for edge in &edges.0 {
-            if let AttentionEdge::Notice {
-                terminal,
-                title,
-                body,
-            } = edge
+            if !cfg!(target_os = "linux")
+                && let AttentionEdge::Notice {
+                    terminal,
+                    title,
+                    body,
+                } = edge
             {
                 self.post_notice(*terminal, title, body, cx);
             }
@@ -333,11 +342,15 @@ impl Notifier {
             let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
                 continue;
             };
-            let title = banner.title.as_deref().unwrap_or("Chasm");
-            let sound = self
-                .sounds(cx)
-                .and_then(|sounds| banner.sound(sounds))
-                .cloned();
+            let (title, sound) = if cfg!(target_os = "linux") {
+                ("Chasm", None)
+            } else {
+                let sound = self
+                    .sounds(cx)
+                    .and_then(|sounds| banner.sound(sounds))
+                    .cloned();
+                (banner.title.as_deref().unwrap_or("Chasm"), sound)
+            };
             let outcome = notify::post(cx, &tag, title, banner.body, sound);
             eprintln!(
                 "chasm-app: banner for {} ({}): {outcome:?}",
@@ -351,7 +364,32 @@ impl Notifier {
         self.arm(cx);
     }
 
-    fn clicked(&mut self, tag: &Tag, cx: &mut Context<Self>) {
+    fn raise_window(shell: WindowHandle<Root>, token: Option<String>, cx: &mut App) {
+        // Activation may call back into the app.
+        cx.defer(move |cx| {
+            cx.activate(true);
+            shell
+                .update(cx, |_, window, _| {
+                    #[cfg(target_os = "linux")]
+                    activation::activate(window, token.as_deref());
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        let _ = token;
+                        window.activate_window();
+                    }
+                })
+                .ok();
+        });
+    }
+
+    pub(crate) fn on_click(tag: Tag, token: Option<String>, cx: &mut App) {
+        Self::global(cx).update(cx, |this, cx| this.clicked(&tag, token, cx));
+    }
+
+    fn clicked(&mut self, tag: &Tag, token: Option<String>, cx: &mut Context<Self>) {
+        if cfg!(target_os = "linux") && !self.enabled {
+            return;
+        }
         if tag.channel() != self.channel {
             eprintln!(
                 "chasm-app: ignored a banner of channel {} on channel {}",
@@ -369,17 +407,12 @@ impl Notifier {
         };
         eprintln!("chasm-app: banner clicked for {target:?}");
         self.click = Some(target);
-        let shell = self.shell;
-        self.raise = shell.is_none();
-        // Outside any update, as activation may call back into the app.
-        cx.defer(move |cx| {
-            cx.activate(true);
-            if let Some(shell) = shell {
-                shell
-                    .update(cx, |_, window, _| window.activate_window())
-                    .ok();
-            }
-        });
+        if let Some(shell) = self.shell {
+            Self::raise_window(shell, token, cx);
+        } else {
+            cx.defer(|cx| cx.activate(true));
+            self.raise = Some(token);
+        }
         self.route_click(cx);
     }
 
@@ -430,11 +463,13 @@ impl Notifier {
                 window.prompt(
                     PromptLevel::Info,
                     "Turn on notification banners?",
-                    Some(
+                    Some(if cfg!(target_os = "linux") {
+                        "Chasm shows a banner when an agent needs you or finishes while you aren't looking at it. Your desktop controls delivery."
+                    } else {
                         "Chasm shows a banner when an agent needs you or finishes, or a \
                          program in a shell sends a notification, while you aren't \
-                         looking at it. macOS asks for permission the first time.",
-                    ),
+                         looking at it. macOS asks for permission the first time."
+                    }),
                     &["Turn On", "Cancel"],
                     cx,
                 )
@@ -485,6 +520,9 @@ impl Notifier {
                     }
                     let said = match result {
                         Ok(Status::Authorized { alerts: true, .. }) => return,
+                        Ok(_) if cfg!(target_os = "linux") => {
+                            "Desktop notifications are unavailable."
+                        }
                         Ok(Status::Unavailable) => "Banners need Chasm to run as an app bundle.",
                         Ok(_) => "Banners are off in System Settings > Notifications.",
                         Err(_) => {
@@ -498,7 +536,11 @@ impl Notifier {
                             }
                             this.enabled = false;
                             this.set_menus(cx);
-                            "macOS didn't answer the request to show banners."
+                            if cfg!(target_os = "linux") {
+                                "Couldn't enable desktop notifications."
+                            } else {
+                                "macOS didn't answer the request to show banners."
+                            }
                         }
                     };
                     this.say(said, cx);
@@ -508,6 +550,10 @@ impl Notifier {
             .detach();
         } else {
             notify::opt_out(cx);
+            if cfg!(target_os = "linux") {
+                self.click = None;
+                self.raise = None;
+            }
             self.policy.reset();
             self.timer = None;
             eprintln!("chasm-app: banners turned off");

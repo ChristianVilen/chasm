@@ -1,6 +1,9 @@
 //! System notifications and the Dock badge, behind an explicit opt-in.
 //!
-//! Hosts call [`init`] first thing in their `Application::run` closure, so
+//! Linux uses the desktop notification service while the app runs. There
+//! is no separate permission query or Dock badge.
+//!
+//! On macOS, hosts call [`init`] first thing in their `Application::run` closure, so
 //! the notification response handler is registered before the app finishes
 //! launching and a click that cold-launches the app reaches it. Clicks that
 //! arrive before the host calls [`on_click`] wait in a queue.
@@ -13,7 +16,8 @@
 //! bundle, so outside one banners are [`Status::Unavailable`] and only the
 //! Dock badge works.
 
-#[cfg_attr(not(target_os = "macos"), path = "other.rs")]
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), path = "other.rs")]
 mod native;
 
 use std::collections::{HashMap, VecDeque};
@@ -87,21 +91,24 @@ pub enum PostOutcome {
     NotAuthorized,
 }
 
-type ClickHandler = Box<dyn FnMut(Tag, &mut App)>;
+/// Encoded tag and optional desktop activation token.
+type ClickSender = async_channel::Sender<(String, Option<String>)>;
+type ClickHandler = Box<dyn FnMut(Tag, Option<String>, &mut App)>;
 
 /// Keeps at most this many clicks for a host that hasn't called [`on_click`].
 const PENDING_CLICKS: usize = 32;
 
 /// The calls into the operating system. Completions may run on any thread.
 trait Native {
-    fn bundled(&self) -> bool;
-    fn listen(&self, clicks: async_channel::Sender<String>);
+    fn supported(&self) -> bool;
+    fn stop(&self) {}
+    fn listen(&self, clicks: ClickSender);
     fn post(&self, identifier: &str, title: &str, body: &str, sound: Option<&str>);
     fn dismiss(&self, identifier: &str);
     /// Requests alert, sound and badge permission; `Ok` holds whether it
     /// was granted.
     fn request_authorization(&self, done: Box<dyn FnOnce(Result<bool, String>) + Send>);
-    /// Reads the current permission without prompting. Only called bundled.
+    /// Reads the current permission without prompting. Only called on supported platforms.
     fn status(&self, done: Box<dyn FnOnce(Status) + Send>);
     fn set_badge_label(&self, label: Option<&str>);
     fn badge_label(&self) -> Option<String>;
@@ -126,7 +133,7 @@ struct Notifications {
     reads: u64,
     /// Waiting for current alert settings. Dropping a task cancels delivery.
     pending_posts: HashMap<Tag, Task<()>>,
-    pending_clicks: VecDeque<Tag>,
+    pending_clicks: VecDeque<(Tag, Option<String>)>,
     on_click: Option<ClickHandler>,
 }
 
@@ -139,24 +146,24 @@ pub fn init(cx: &mut App) {
 }
 
 fn install(native: Rc<dyn Native>, cx: &mut App) {
-    let bundled = native.bundled();
+    let supported = native.supported();
     cx.set_global(Notifications {
         native,
         opt_in: OptIn::Out,
         attempts: 0,
-        status: (!bundled).then_some(Status::Unavailable),
+        status: (!supported).then_some(Status::Unavailable),
         reads: 0,
         pending_posts: HashMap::new(),
         pending_clicks: VecDeque::new(),
         on_click: None,
     });
-    if bundled {
+    if supported {
         let (tx, rx) = async_channel::unbounded();
         cx.global::<Notifications>().native.listen(tx);
         cx.spawn(async move |cx| {
-            while let Ok(identifier) = rx.recv().await {
+            while let Ok((identifier, token)) = rx.recv().await {
                 if let Some(tag) = Tag::parse(&identifier) {
-                    cx.update(|cx| deliver(tag, cx));
+                    cx.update(|cx| deliver(tag, token, cx));
                 }
             }
         })
@@ -165,16 +172,16 @@ fn install(native: Rc<dyn Native>, cx: &mut App) {
     }
 }
 
-fn deliver(tag: Tag, cx: &mut App) {
+fn deliver(tag: Tag, token: Option<String>, cx: &mut App) {
     let state = cx.global_mut::<Notifications>();
     let Some(mut handler) = state.on_click.take() else {
         if state.pending_clicks.len() == PENDING_CLICKS {
             state.pending_clicks.pop_front();
         }
-        state.pending_clicks.push_back(tag);
+        state.pending_clicks.push_back((tag, token));
         return;
     };
-    handler(tag, cx);
+    handler(tag, token, cx);
     // The handler may have replaced itself.
     cx.global_mut::<Notifications>()
         .on_click
@@ -182,14 +189,15 @@ fn deliver(tag: Tag, cx: &mut App) {
 }
 
 /// Sets the handler for clicked notifications, replacing any earlier one.
+/// The second argument is the desktop activation token, when supplied.
 /// Clicks that arrived before it follow once the current update finishes,
 /// oldest first, so a view can register from its constructor.
-pub fn on_click(cx: &mut App, handler: impl FnMut(Tag, &mut App) + 'static) {
+pub fn on_click(cx: &mut App, handler: impl FnMut(Tag, Option<String>, &mut App) + 'static) {
     cx.global_mut::<Notifications>().on_click = Some(Box::new(handler));
     cx.defer(|cx| {
         let pending = std::mem::take(&mut cx.global_mut::<Notifications>().pending_clicks);
-        for tag in pending {
-            deliver(tag, cx);
+        for (tag, token) in pending {
+            deliver(tag, token, cx);
         }
     });
 }
@@ -217,7 +225,7 @@ fn forward<R: 'static>(cx: &App, rx: async_channel::Receiver<R>, fallback: R) ->
 pub fn refresh(cx: &mut App) -> Task<Status> {
     let state = cx.global_mut::<Notifications>();
     let native = state.native.clone();
-    if !native.bundled() {
+    if !native.supported() {
         return Task::ready(Status::Unavailable);
     }
     state.reads += 1;
@@ -249,7 +257,7 @@ pub fn refresh(cx: &mut App) -> Task<Status> {
 pub fn opt_in(cx: &mut App) -> Task<Result<Status, String>> {
     let state = cx.global_mut::<Notifications>();
     let native = state.native.clone();
-    if !native.bundled() {
+    if !native.supported() {
         state.opt_in = OptIn::In;
         return Task::ready(Ok(Status::Unavailable));
     }
@@ -290,6 +298,7 @@ pub fn opt_out(cx: &mut App) {
     let state = cx.global_mut::<Notifications>();
     state.opt_in = OptIn::Out;
     state.pending_posts.clear();
+    state.native.stop();
 }
 
 /// Posts a notification replacing any earlier one with an equal tag, if
@@ -344,7 +353,7 @@ pub fn post(
 pub fn dismiss(cx: &mut App, tag: &Tag) {
     let state = cx.global_mut::<Notifications>();
     state.pending_posts.remove(tag);
-    if state.native.bundled() {
+    if state.native.supported() {
         state.native.dismiss(&tag.encode());
     }
 }

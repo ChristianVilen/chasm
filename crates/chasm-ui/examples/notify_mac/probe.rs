@@ -45,7 +45,7 @@ impl Probe {
             probe.channel
         ));
         let this = cx.entity().downgrade();
-        notify::on_click(cx, move |tag, cx| {
+        notify::on_click(cx, move |tag, _, cx| {
             this.update(cx, |probe, cx| {
                 probe.log(format!(
                     "clicked channel {} session {}",

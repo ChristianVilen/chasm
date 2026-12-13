@@ -1,0 +1,237 @@
+use std::io::{BufRead, BufReader};
+use std::process::{Child, Stdio};
+use zbus::{connection::Builder, zvariant::OwnedValue};
+
+use super::*;
+
+struct Bus {
+    child: Child,
+    _dir: tempfile::TempDir,
+}
+
+impl Drop for Bus {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+// No service directories, activation or inherited bus address.
+fn private_bus() -> (Bus, String) {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let config = dir.path().join("bus.conf");
+    std::fs::write(
+        &config,
+        format!(
+            r#"<busconfig>
+        <listen>unix:path={}/bus</listen>
+        <policy context="default">
+          <allow user="*"/><allow own="*"/><allow send_destination="*"/>
+          <allow receive_sender="*"/>
+        </policy>
+    </busconfig>"#,
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    let mut bus = Bus {
+        child: std::process::Command::new("dbus-daemon")
+            .args(["--nofork", "--print-address=1", "--config-file"])
+            .arg(config)
+            .env_clear()
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+        _dir: dir,
+    };
+    let address = BufReader::new(bus.child.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(address.starts_with("unix:"));
+    (bus, address)
+}
+
+struct Fake {
+    posts: Sender<(u32, String)>,
+    next: u32,
+    cancel: Option<Sender<Command>>,
+}
+
+#[zbus::interface(name = "org.freedesktop.Notifications")]
+impl Fake {
+    fn get_capabilities(&mut self) -> Vec<&str> {
+        self.cancel.take();
+        vec!["body", "actions"]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn notify(
+        &mut self,
+        app: &str,
+        prior: u32,
+        icon: &str,
+        summary: &str,
+        body: &str,
+        actions: Vec<String>,
+        hints: HashMap<String, OwnedValue>,
+        timeout: i32,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> zbus::fdo::Result<u32> {
+        assert_eq!(
+            (app, icon, summary, timeout),
+            ("Chasm", DESKTOP_ENTRY, "Chasm", -1)
+        );
+        if body == "An agent finished" {
+            return Err(zbus::fdo::Error::AccessDenied("denied".into()));
+        }
+        assert_eq!(body, "An agent has a question");
+        assert_eq!(actions, ["default", "Open"]);
+        assert_eq!(hints.len(), 2);
+        assert_eq!(
+            <&str>::try_from(&hints["desktop-entry"]).unwrap(),
+            DESKTOP_ENTRY
+        );
+        assert!(bool::try_from(&hints["suppress-sound"]).unwrap());
+        self.posts
+            .try_send((prior, header.sender().unwrap().to_string()))
+            .unwrap();
+        self.next += 1;
+        Ok(self.next)
+    }
+
+    fn close_notification(&self, id: u32) {
+        assert_eq!(id, 4);
+    }
+}
+
+#[test]
+fn opting_out_during_capabilities_cancels_the_post() {
+    let (_bus, address) = private_bus();
+    future::block_on(async {
+        let (posts, received) = async_channel::unbounded();
+        let (tx, rx) = async_channel::bounded(1);
+        tx.send(Command::Post("a".into(), "An agent has a question".into()))
+            .await
+            .unwrap();
+        let _server = Builder::address(address.as_str())
+            .unwrap()
+            .serve_at(
+                PATH,
+                Fake {
+                    posts,
+                    next: 0,
+                    cancel: Some(tx),
+                },
+            )
+            .unwrap()
+            .name(SERVICE)
+            .unwrap()
+            .build()
+            .await
+            .unwrap();
+        run(rx, async_channel::unbounded().0, async || {
+            Builder::address(address.as_str())?.build().await
+        })
+        .await;
+        assert!(received.is_empty());
+    });
+}
+
+#[test]
+fn failed_worker_does_not_stay_cached() {
+    let system = System::default();
+    let (tx, rx) = async_channel::bounded(1);
+    drop(rx);
+    system.worker.replace(Some(tx));
+    system.post("a", "", "", None);
+    assert!(system.worker.borrow().is_none());
+}
+
+#[test]
+fn desktop_replaces_by_tag_and_routes_only_live_clicks() {
+    let (_bus, address) = private_bus();
+    future::block_on(future::or(
+        async {
+            let connect = async || Builder::address(address.as_str())?.build().await;
+            let mut desktop = Desktop::new(connect().await.unwrap()).await.unwrap();
+            let post = |tag: &str| Command::Post(tag.into(), "An agent has a question".into());
+            let a = "chasm:v1:a:one";
+            let b = "chasm:v1:b:one";
+            let (tx, rx) = async_channel::bounded(8);
+            assert!(desktop.send(post(a), &rx).await.is_err(), "missing service");
+            let (posts, received) = async_channel::unbounded();
+            let server = Builder::address(address.as_str())
+                .unwrap()
+                .serve_at(
+                    PATH,
+                    Fake {
+                        posts,
+                        next: 1,
+                        cancel: None,
+                    },
+                )
+                .unwrap()
+                .name(SERVICE)
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let (clicks, clicked) = async_channel::unbounded();
+            let exercise = async {
+                for (tag, replace) in [(a, 0), (a, 2), (b, 0), ("chasm:v1:a:two", 0)] {
+                    tx.send(post(tag)).await.unwrap();
+                    assert_eq!(received.recv().await.unwrap().0, replace);
+                    if tag == a && replace == 0 {
+                        tx.send(Command::Post(b.into(), "An agent finished".into()))
+                            .await
+                            .unwrap();
+                    }
+                }
+                tx.send(Command::Dismiss(b.into())).await.unwrap();
+                tx.send(post("chasm:v1:a:three")).await.unwrap();
+                let (_, sender) = received.recv().await.unwrap();
+                let emit = async |member: &str, id: u32, value: &str| {
+                    server
+                        .emit_signal(Some(sender.as_str()), PATH, SERVICE, member, &(id, value))
+                        .await
+                        .unwrap();
+                };
+                for id in [2, 4, 99] {
+                    emit("ActionInvoked", id, "default").await;
+                }
+                server
+                    .emit_signal(
+                        Some(sender.as_str()),
+                        PATH,
+                        SERVICE,
+                        "NotificationClosed",
+                        &(5u32, 2u32),
+                    )
+                    .await
+                    .unwrap();
+                emit("ActionInvoked", 5, "default").await;
+                emit("ActionInvoked", 3, "other").await;
+                emit("ActivationToken", 3, "token").await;
+                emit("ActionInvoked", 3, "default").await;
+                assert_eq!(
+                    clicked.recv().await.unwrap(),
+                    (a.to_string(), Some("token".into()))
+                );
+                for n in 0..257 {
+                    tx.send(post(&format!("chasm:v1:a:more-{n}"))).await.unwrap();
+                    received.recv().await.unwrap();
+                }
+                tx.send(post(a)).await.unwrap();
+                assert_eq!(received.recv().await.unwrap().0, 3);
+                drop(tx);
+            };
+            future::zip(run(rx, clicks, connect), exercise).await;
+        },
+        async {
+            async_io::Timer::after(Duration::from_secs(10)).await;
+            panic!("fake service timed out")
+        },
+    ));
+}

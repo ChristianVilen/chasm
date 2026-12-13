@@ -12,7 +12,7 @@ type Pending<T> = Arc<Mutex<Vec<Box<dyn FnOnce(T) + Send>>>>;
 #[derive(Default)]
 struct Fake {
     bundled: bool,
-    clicks: RefCell<Option<async_channel::Sender<String>>>,
+    clicks: RefCell<Option<super::ClickSender>>,
     delivered: RefCell<std::collections::HashMap<String, Option<String>>>,
     requests: Pending<Result<bool, String>>,
     reads: Pending<Status>,
@@ -20,7 +20,7 @@ struct Fake {
 }
 
 impl Native for Fake {
-    fn listen(&self, clicks: async_channel::Sender<String>) {
+    fn listen(&self, clicks: super::ClickSender) {
         *self.clicks.borrow_mut() = Some(clicks);
     }
 
@@ -34,7 +34,7 @@ impl Native for Fake {
         self.delivered.borrow_mut().remove(id);
     }
 
-    fn bundled(&self) -> bool {
+    fn supported(&self) -> bool {
         self.bundled
     }
 
@@ -101,7 +101,7 @@ fn click(fake: &Fake, cx: &mut TestAppContext, identifier: &str) {
         .borrow()
         .as_ref()
         .unwrap()
-        .try_send(identifier.to_owned())
+        .try_send((identifier.to_owned(), None))
         .unwrap();
     cx.run_until_parked();
 }
@@ -293,7 +293,7 @@ async fn clicks_before_a_handler_wait_and_foreign_ones_drop(cx: &mut TestAppCont
     let seen = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let seen = seen.clone();
-        on_click(cx, move |tag, _| {
+        on_click(cx, move |tag, _, _| {
             seen.borrow_mut().push(tag.session().to_owned())
         });
     });
@@ -310,7 +310,7 @@ async fn a_view_can_register_from_its_constructor(cx: &mut TestAppContext) {
     click(&fake, cx, &tag("cold").encode());
     let probe = cx.new(|cx: &mut gpui::Context<Probe>| {
         let this = cx.entity().downgrade();
-        on_click(cx, move |tag, cx| {
+        on_click(cx, move |tag, _, cx| {
             this.update(cx, |probe, _| probe.0.push(tag.session().to_owned()))
                 .unwrap();
         });
@@ -329,7 +329,7 @@ async fn pending_clicks_keep_the_newest(cx: &mut TestAppContext) {
     let seen = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
         let seen = seen.clone();
-        on_click(cx, move |tag, _| {
+        on_click(cx, move |tag, _, _| {
             seen.borrow_mut().push(tag.session().to_owned())
         });
     });

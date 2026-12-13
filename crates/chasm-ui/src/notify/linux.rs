@@ -1,0 +1,298 @@
+//! Freedesktop notifications. Keep one connection for posts and actions
+//! (some servers unicast clicks to the posting client). Only a live app
+//! can follow clicks. A new service owner has a fresh set of IDs.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
+use std::time::Duration;
+
+use async_channel::{Receiver, Sender};
+use futures_lite::{StreamExt, future};
+use zbus::{Connection, Message, Proxy, Result, proxy::SignalStream, zvariant::Value};
+
+use super::{ClickSender, Native, Status};
+
+#[cfg(test)]
+#[path = "linux_tests.rs"]
+mod tests;
+
+const SERVICE: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+const DESKTOP_ENTRY: &str = "fi.zendit.chasm";
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub(super) struct System {
+    clicks: OnceCell<ClickSender>,
+    worker: RefCell<Option<Sender<Command>>>,
+}
+
+enum Command {
+    Post(String, String),
+    Dismiss(String),
+}
+
+impl Native for System {
+    fn supported(&self) -> bool {
+        true
+    }
+
+    fn listen(&self, clicks: ClickSender) {
+        self.clicks.set(clicks).ok();
+    }
+
+    fn post(&self, identifier: &str, _: &str, body: &str, _: Option<&str>) {
+        let mut worker = self.worker.borrow_mut();
+        let tx = worker.get_or_insert_with(|| {
+            let (tx, rx) = async_channel::bounded(64);
+            let clicks = self.clicks.get().expect("listen before post").clone();
+            if let Err(error) = std::thread::Builder::new()
+                .name("chasm-notifications".into())
+                .spawn(move || future::block_on(run(rx, clicks, Connection::session)))
+            {
+                eprintln!("chasm: cannot start notification worker: {error}");
+            }
+            tx
+        });
+        if tx
+            .try_send(Command::Post(identifier.into(), body.into()))
+            .is_err()
+        {
+            if tx.is_closed() {
+                worker.take();
+            }
+            eprintln!("chasm: notification worker unavailable or busy");
+        }
+    }
+
+    fn dismiss(&self, identifier: &str) {
+        if let Some(tx) = self.worker.borrow().as_ref() {
+            tx.try_send(Command::Dismiss(identifier.into())).ok();
+        }
+    }
+
+    fn stop(&self) {
+        self.worker.take();
+    }
+
+    // Freedesktop has no permission prompt or permission query. The server
+    // can refuse or silently suppress any individual delivery.
+    fn request_authorization(
+        &self,
+        done: Box<dyn FnOnce(std::result::Result<bool, String>) + Send>,
+    ) {
+        done(Ok(true));
+    }
+
+    fn status(&self, done: Box<dyn FnOnce(Status) + Send>) {
+        done(Status::Authorized {
+            alerts: true,
+            badges: false,
+        });
+    }
+
+    fn set_badge_label(&self, _: Option<&str>) {}
+    fn badge_label(&self) -> Option<String> {
+        None
+    }
+}
+
+struct Shown {
+    id: u32,
+    tag: String,
+    token: Option<String>,
+    posted: zbus::message::Sequence,
+}
+
+struct Desktop {
+    proxy: Proxy<'static>,
+    signals: SignalStream<'static>,
+    owner: Option<zbus::names::OwnedUniqueName>,
+    shown: Vec<Shown>,
+}
+
+impl Desktop {
+    async fn new(connection: Connection) -> Result<Self> {
+        let proxy = Proxy::new_owned(connection, SERVICE, PATH, SERVICE).await?;
+        let signals = proxy.receive_all_signals().await?;
+        Ok(Self {
+            proxy,
+            signals,
+            owner: None,
+            shown: Vec::new(),
+        })
+    }
+
+    async fn send(&mut self, command: Command, rx: &Receiver<Command>) -> Result<()> {
+        if let Command::Dismiss(tag) = &command
+            && !self.shown.iter().any(|s| s.tag == *tag)
+        {
+            return Ok(());
+        }
+        // GetCapabilities also starts an activatable service. Address the
+        // reply's unique sender so a restart can't redirect a replacement.
+        let reply = self.proxy.call_method("GetCapabilities", &()).await?;
+        let owner = reply
+            .header()
+            .sender()
+            .ok_or(zbus::Error::MissingField)?
+            .to_owned();
+        if self.owner.as_deref() != Some(&owner) {
+            self.shown.clear();
+            self.owner = Some(owner.clone().into());
+        }
+        let server = Proxy::new(self.proxy.connection(), owner, PATH, SERVICE).await?;
+        let tag = match &command {
+            Command::Post(tag, _) | Command::Dismiss(tag) => tag,
+        };
+        let prior = self.shown.iter().find(|s| s.tag == *tag).map(|s| s.id);
+        let Command::Post(tag, body) = command else {
+            if let Some(id) = prior {
+                self.shown.retain(|s| s.id != id);
+                server.call_method("CloseNotification", &(id,)).await?;
+            }
+            return Ok(());
+        };
+        let capabilities: Vec<String> = reply.body().deserialize()?;
+        let has = |name| capabilities.iter().any(|c| c == name);
+        let actions: &[&str] = if has("actions") {
+            &["default", "Open"]
+        } else {
+            &[]
+        };
+        let hints = HashMap::from([
+            ("desktop-entry", Value::from(DESKTOP_ENTRY)),
+            ("suppress-sound", Value::from(true)),
+        ]);
+        let (summary, text) = if has("body") {
+            ("Chasm", body.as_str())
+        } else {
+            (body.as_str(), "")
+        };
+        // Opt-out drops the sender, including while capabilities are pending.
+        if rx.is_closed() {
+            return Ok(());
+        }
+        let reply = server
+            .call_method(
+                "Notify",
+                &(
+                    "Chasm",
+                    prior.unwrap_or_default(),
+                    DESKTOP_ENTRY,
+                    summary,
+                    text,
+                    actions,
+                    hints,
+                    -1_i32,
+                ),
+            )
+            .await?;
+        let id: u32 = reply.body().deserialize()?;
+        self.shown.retain(|s| s.tag != tag && s.id != id);
+        if id != 0 {
+            self.shown.push(Shown {
+                id,
+                tag,
+                token: None,
+                posted: reply.recv_position(),
+            });
+        }
+        Ok(())
+    }
+
+    fn follow(&mut self, signal: Message, clicks: &ClickSender) {
+        let header = signal.header();
+        // SignalStream follows the well-known name across restarts.
+        if header.sender() != self.owner.as_deref() {
+            return;
+        }
+        let body = signal.body();
+        let Some(member) = header.member() else {
+            return;
+        };
+        let (id, value) = match member.as_str() {
+            "NotificationClosed" => {
+                if let Ok((id, _)) = body.deserialize::<(u32, u32)>() {
+                    self.shown
+                        .retain(|s| s.id != id || signal.recv_position() < s.posted);
+                }
+                return;
+            }
+            "ActivationToken" | "ActionInvoked" => {
+                let Ok(pair) = body.deserialize::<(u32, String)>() else {
+                    return;
+                };
+                pair
+            }
+            _ => return,
+        };
+        let Some(shown) = self
+            .shown
+            .iter_mut()
+            .find(|s| s.id == id && s.posted < signal.recv_position())
+        else {
+            return;
+        };
+        if member.as_str() == "ActivationToken" {
+            shown.token = (!value.is_empty()).then_some(value);
+        } else if value == "default" {
+            clicks
+                .try_send((shown.tag.clone(), shown.token.take()))
+                .ok();
+        }
+    }
+}
+
+async fn run(
+    rx: Receiver<Command>,
+    clicks: ClickSender,
+    connect: impl AsyncFn() -> Result<Connection>,
+) {
+    let mut desktop: Option<Desktop> = None;
+    while !rx.is_closed() {
+        let command = if let Some(service) = &mut desktop {
+            let next = future::or(async { Err(service.signals.next().await) }, async {
+                Ok(rx.recv().await)
+            })
+            .await;
+            match next {
+                Ok(command) => command,
+                Err(Some(signal)) => {
+                    service.follow(signal, &clicks);
+                    continue;
+                }
+                Err(None) => {
+                    desktop = None;
+                    continue;
+                }
+            }
+        } else {
+            rx.recv().await
+        };
+        let Ok(command) = command else { break };
+        let send = async {
+            let service = match &mut desktop {
+                Some(service) => service,
+                empty => empty.insert(Desktop::new(connect().await?).await?),
+            };
+            if rx.is_closed() {
+                return Ok(());
+            }
+            service.send(command, &rx).await
+        };
+        let timeout = async {
+            async_io::Timer::after(TIMEOUT).await;
+            Err(zbus::Error::Failure(
+                "desktop notification timed out".into(),
+            ))
+        };
+        if let Err(error) = future::or(send, timeout).await {
+            eprintln!("chasm: desktop notification unavailable: {error}");
+            // A refused post doesn't invalidate earlier banners.
+            if !matches!(error, zbus::Error::MethodError(..)) {
+                desktop = None;
+            }
+        }
+    }
+}

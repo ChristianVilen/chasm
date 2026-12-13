@@ -39,6 +39,31 @@ only the Chasm file. After editing a terminal config, save Chasm's config or
 restart chasmd to refresh open terminals. `chasm config show` reads the files
 afresh and labels an inherited family `ghostty` or `alacritty`.
 
+## Linux notification banners
+
+Open the command palette and choose **Turn on notification banners…**.
+Confirm with **Turn On**. The choice is saved per channel and starts off.
+Use **Turn off notification banners** in the same palette to stop them.
+
+While Chasm is running, an agent that needs you or finishes an unread turn
+can send a banner. An agent visible in the focused window stays quiet, as
+do snoozed and archived agents. The desktop receives fixed text such as
+“An agent has a question”. Project names, session IDs, prompts, tool output
+and shell notifications stay out of Linux banners. Chasm requests silent
+delivery and doesn't set a launcher badge.
+
+The desktop's freedesktop notification service controls delivery. If it's
+missing or refuses a banner, Chasm skips that alert and tries again on the
+next one. Repeated alerts for a session in the same channel replace its
+banner when supported. On desktops with notification actions, clicking
+opens that agent and asks the window manager for focus. The window may
+only request attention, especially on Wayland without an activation token.
+If the agent is gone or archived, Chasm says so. After Chasm quits, clicks
+on old banners in desktop history can't launch it or select an agent.
+
+The Linux notification test requires `dbus-daemon`. It starts a private
+bus without service activation and runs a fake notification service there.
+
 ## Notification sounds
 
 On macOS, choose **chasm → Turn On Notification Banners…** in the bundled
@@ -81,7 +106,7 @@ The app bundle links to the AIFF files in `/System/Library/Sounds`.
 A missing resource leaves the banner silent. Sounds follow the same
 rules as banners, so a visible session gets neither. Focus and System
 Settings → Notifications can silence them. Linux accepts the settings
-but has no banner or sound delivery.
+but ignores them.
 
 ## Motion
 

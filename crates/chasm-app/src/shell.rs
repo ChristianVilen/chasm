@@ -3944,6 +3944,58 @@ pub(crate) mod tests {
     use gpui::VisualTestContext;
     use std::cell::Cell;
 
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn linux_banner_routes_to_the_clicked_session(cx: &mut gpui::TestAppContext) {
+        use super::Selection;
+        use crate::notifications::Notifier;
+        use crate::shell::sidebar_view::tests::{index_events, mount};
+        use crate::sidebar::model::tests::{id, session};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_ui::notify::{self, Tag};
+
+        let (shell, cx) = mount(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        let root = cx.update(|window, cx| {
+            notify::init(cx);
+            Notifier::init(&paths, cx);
+            window.window_handle().downcast::<super::Root>().unwrap()
+        });
+        cx.cx.update(|cx| Notifier::attach(root, cx));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let workspace = workspace_events(cx, 0, vec![]);
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            let rows = [1, 2].map(|n| session(n, "/w", None, chasm_protocol::SessionStatus::New {}));
+            hub.apply_events(index_events(handle, true, 0, rows.into()), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|_, cx| Notifier::enabled(cx)), Some(false));
+        cx.cx.update(Notifier::toggle);
+        cx.run_until_parked();
+        cx.cx.simulate_prompt_answer("Turn On");
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| notify::opted_in(cx)));
+        cx.deactivate_window();
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext, channel: &str, n| {
+            let tag = Tag::new(channel, id(n).to_string()).unwrap();
+            cx.cx
+                .update(|cx| Notifier::on_click(tag, Some("token".into()), cx));
+            cx.run_until_parked();
+            shell.read_with(cx, |shell, _| shell.selected())
+        };
+        assert_eq!(click(cx, "test", 2), Some(Selection::Agent(id(2))));
+        assert!(cx.update(|window, _| window.is_window_active()));
+        assert_eq!(click(cx, "other", 1), Some(Selection::Agent(id(2))));
+        assert_eq!(click(cx, "test", 3), Some(Selection::Agent(id(2))));
+        cx.cx.update(Notifier::toggle);
+        assert_eq!(click(cx, "test", 1), Some(Selection::Agent(id(2))));
+        assert!(!cx.update(|_, cx| notify::opted_in(cx)));
+    }
+
     /// An agent asking something while the user looks at it leaves the
     /// Dock alone; it counts once the window loses focus or shows another.
     #[gpui::test]
