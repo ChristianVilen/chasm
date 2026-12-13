@@ -507,12 +507,15 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
     Some(callout(text, color, mono, 3))
 }
 
-/// A note on the agent's process: why it has none, or the background
-/// command that keeps it running.
+/// A note on the agent's process: why it has none, or the subagents and
+/// background command that keep it running.
 fn process_call(row: &AgentRow, off: Option<String>) -> Option<AnyElement> {
     let text = off.or_else(|| {
-        let cmd = row.background.as_ref()?;
-        Some(format!("{cmd} is still running"))
+        let command = (row.background.as_ref()).map(|cmd| format!("{cmd} is still running"));
+        match (super::subagents_busy(row), command) {
+            (Some(agents), Some(command)) => Some(format!("{agents}; {command}")),
+            (agents, command) => agents.or(command),
+        }
     })?;
     Some(callout(text, style::muted(), false, 5))
 }

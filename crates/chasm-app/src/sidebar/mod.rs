@@ -1386,12 +1386,15 @@ fn loose_card(label: &str, lines: &[Line], cx: &Ctx) -> Div {
 }
 
 /// The glyph and color of an agent's state: what it waits on, else what
-/// it does.
+/// it or a subagent of its does. A subagent at work shows its session at
+/// work, or waiting for approval, even once its lead's turn has finished.
 pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
     let Some(row) = row else {
         return (Icon::StatusIdle, style::faint());
     };
-    if let Some(cause) = row.effective.as_ref().filter(|_| row.needs_attention()) {
+    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
+    if let Some(cause) = cause.filter(|_| !(finished && !row.subagents.is_empty())) {
         return match cause.reason {
             AttentionReason::Approval { .. } => (Icon::StatusApproval, style::wait()),
             AttentionReason::Question {} | AttentionReason::UnsupportedRequest { .. } => {
@@ -1404,6 +1407,12 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
             | AttentionReason::RunLost { .. } => (Icon::StatusFailed, style::fail()),
             AttentionReason::TurnCompleted {} => (Icon::StatusDone, style::text()),
         };
+    }
+    if row.subagents.iter().any(|s| s.needs_approval) {
+        return (Icon::StatusApproval, style::wait());
+    }
+    if !row.subagents.is_empty() {
+        return (Icon::StatusRunning, style::run());
     }
     match row.status {
         SessionStatus::Working {} => (Icon::StatusRunning, style::run()),
@@ -1513,10 +1522,15 @@ pub fn process_tip(
     else {
         return match row.status {
             SessionStatus::New {} | SessionStatus::Failed { .. } => None,
-            SessionStatus::Working {} | SessionStatus::Blocked {} => Some(running),
+            SessionStatus::Working {} | SessionStatus::Blocked {} => {
+                Some(match subagents_busy(row) {
+                    Some(what) => format!("{running} · {what}"),
+                    None => running,
+                })
+            }
             _ => {
-                let keeps = match (&row.background, idle_stop.0) {
-                    (Some(cmd), _) => format!(" · Chasm keeps it running while {cmd} runs"),
+                let keeps = match (busy_with(row), idle_stop.0) {
+                    (Some(what), _) => format!(" · Chasm keeps it running while {what}"),
                     (None, Some(secs)) => {
                         let idle = match ago(row.last_activity_ms, now_ms) {
                             now if now == "now"
@@ -1598,27 +1612,95 @@ pub fn process_tip(
     ))
 }
 
+/// What keeps an idle agent's process up, as a clause: its subagents at
+/// work and the background command it runs. `None` when nothing does.
+fn busy_with(row: &AgentRow) -> Option<String> {
+    let command = row.background.as_ref().map(|cmd| format!("{cmd} runs"));
+    match (subagents_busy(row), command) {
+        (Some(agents), Some(command)) => Some(format!("{agents} and {command}")),
+        (agents, command) => agents.or(command),
+    }
+}
+
+/// What `row`'s subagents at work are doing, as a clause that starts
+/// with who: "Sonnet 5.5 works on Run the lexer tests", "3 agents work".
+/// `None` while none works.
+pub(crate) fn subagents_busy(row: &AgentRow) -> Option<String> {
+    match row.subagents.as_slice() {
+        [] => None,
+        [one] => {
+            let name = crate::subagents::display_name(one.model.as_deref());
+            let doing = match one.needs_approval {
+                true => "waits for approval",
+                false => "works",
+            };
+            Some(match one.title.trim() {
+                "" => format!("{name} {doing}"),
+                title => format!("{name} {doing} on {title}"),
+            })
+        }
+        all => {
+            let asking = all.iter().filter(|s| s.needs_approval).count();
+            Some(match asking {
+                0 => format!("{} agents work", all.len()),
+                n => format!("{} agents work, {n} waiting for approval", all.len()),
+            })
+        }
+    }
+}
+
 /// What an agent's state says in its pane's header: its glyph and the
-/// glyph's color, then its label and the label's color. What it waits on
-/// comes first, else what it does. `loaded` is false until the sidebar
-/// first loads, while a missing row is still to come.
-pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String, Rgba) {
-    let (glyph, tone) = agent_glyph(row);
+/// glyph's color, its label and the label's color, then what is said
+/// after the label, quieter, and the subagent a click on the label opens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatusLabel {
+    pub glyph: Icon,
+    pub tone: Rgba,
+    pub text: String,
+    pub color: Rgba,
+    /// Said after `text`, quieter: "Fable 5.2 idle".
+    pub also: Option<String>,
+    pub opens: Option<chasm_model::TaskId>,
+}
+
+impl StatusLabel {
+    fn plain((glyph, tone): (Icon, Rgba), text: String, color: Rgba) -> Self {
+        Self {
+            glyph,
+            tone,
+            text,
+            color,
+            also: None,
+            opens: None,
+        }
+    }
+}
+
+/// What an agent's state says in its pane's header. What it waits on
+/// comes first, else what it and its subagents do. `loaded` is false until
+/// the sidebar first loads, while a missing row is still to come. `live`
+/// is what an open chat's live state says of its subagents at work, which
+/// names its lead better than the row can; without it the row's own
+/// subagents are counted.
+pub fn status_label(
+    row: Option<&AgentRow>,
+    loaded: bool,
+    live: Option<crate::subagents::Status>,
+) -> StatusLabel {
+    let glyph = agent_glyph(row);
     let Some(row) = row else {
         let label = if loaded { "Starting…" } else { "Loading…" };
-        return (glyph, tone, label.into(), style::faint());
+        return StatusLabel::plain(glyph, label.into(), style::faint());
     };
     if let Some(stop) = &row.stop {
         return match stop.state {
-            StopState::Stopping {} => (
-                Icon::StatusRunning,
-                style::soft(),
+            StopState::Stopping {} => StatusLabel::plain(
+                (Icon::StatusRunning, style::soft()),
                 "Stopping…".into(),
                 style::soft(),
             ),
-            StopState::Failed { .. } => (
-                Icon::StatusFailed,
-                style::fail(),
+            StopState::Failed { .. } => StatusLabel::plain(
+                (Icon::StatusFailed, style::fail()),
                 "Couldn't stop the agent".into(),
                 style::fail(),
             ),
@@ -1642,13 +1724,38 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         SessionStatus::Failed { .. } => ("Couldn't start the agent".into(), style::fail()),
     };
     if row.archived() {
-        return (glyph, tone, "Archived".into(), style::faint());
+        return StatusLabel::plain(glyph, "Archived".into(), style::faint());
     }
     if row.snoozed() {
-        return (glyph, tone, "Snoozed".into(), style::faint());
+        return StatusLabel::plain(glyph, "Snoozed".into(), style::faint());
+    }
+    let cause = row.effective.as_ref().filter(|_| row.needs_attention());
+    // The subagents speak for the session unless the lead itself waits on
+    // something else: an approval may be theirs, a finished turn is the
+    // lead's past.
+    let crew = live.or_else(|| row.crew().status()).filter(|crew| {
+        cause.is_none_or(|c| match c.reason {
+            AttentionReason::TurnCompleted {} => true,
+            AttentionReason::Approval { .. } => crew.tone == crate::subagents::status::Tone::Wait,
+            _ => false,
+        })
+    });
+    if let Some(crew) = crew {
+        let (glyph, color) = match crew.tone {
+            crate::subagents::status::Tone::Run => (Icon::StatusRunning, style::run()),
+            crate::subagents::status::Tone::Wait => (Icon::StatusApproval, style::wait()),
+        };
+        return StatusLabel {
+            glyph,
+            tone: color,
+            text: crew.text,
+            color,
+            also: crew.also,
+            opens: crew.opens,
+        };
     }
     let fixed = |label: &str, color| (label.to_owned(), color);
-    let (label, color) = match row.effective.as_ref().filter(|_| row.needs_attention()) {
+    let (label, color) = match cause {
         None => lifecycle(),
         Some(cause) => match &cause.reason {
             AttentionReason::Approval { .. } => fixed("Waiting for approval", style::wait()),
@@ -1661,7 +1768,7 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
                     Some(at) => format!("Usage limit · resets at {}", at.format("%-H:%M")),
                     None => "Usage limit".into(),
                 };
-                return (glyph, tone, label, style::wait());
+                return StatusLabel::plain(glyph, label, style::wait());
             }
             AttentionReason::TurnFailed { .. } => fixed("Last turn failed", style::fail()),
             AttentionReason::SpawnFailed { .. } => fixed("Couldn't start the agent", style::fail()),
@@ -1671,7 +1778,7 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
             AttentionReason::TurnCompleted {} => lifecycle(),
         },
     };
-    (glyph, tone, label, color)
+    StatusLabel::plain(glyph, label, color)
 }
 
 /// What an agent that needs the user waits on, in one line.
@@ -1761,6 +1868,9 @@ pub fn status_dot(color: Rgba, ring: bool) -> Div {
         .bg(color)
         .when(ring, |d| d.border_1().border_color(style::text()))
 }
+
+#[cfg(test)]
+mod subagent_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1870,7 +1980,7 @@ mod tests {
     #[test]
     fn a_dashed_ring_has_no_process_and_says_why() {
         let hour = IdleStop(Some(3600));
-        let label = |r: &super::AgentRow| status_label(Some(r), true).2;
+        let label = |r: &super::AgentRow| status_label(Some(r), true, None).text;
         let tip = |r: &super::AgentRow| process_tip(r, 0, hour, None).unwrap();
 
         let off = row(ended(RunOutcome::IdleStopped {}));
@@ -1878,8 +1988,11 @@ mod tests {
             agent_glyph(Some(&off)),
             (Icon::StatusStopped, style::faint())
         );
-        let (_, _, text, color) = status_label(Some(&off), true);
-        assert_eq!((text.as_str(), color), ("Not running", style::faint()));
+        let shown = status_label(Some(&off), true, None);
+        assert_eq!(
+            (shown.text.as_str(), shown.color),
+            ("Not running", style::faint())
+        );
         assert!(tip(&off).starts_with("Chasm stopped the agent after an hour idle ("));
         assert!(tip(&off).ends_with("with the whole conversation and your permissions."));
 
@@ -1961,9 +2074,9 @@ mod tests {
             }))
         };
         let shown = |r: &super::AgentRow| {
-            let (glyph, tone, label, color) = status_label(Some(r), true);
-            assert_eq!((glyph, tone), agent_glyph(Some(r)));
-            (glyph, label, color)
+            let shown = status_label(Some(r), true, None);
+            assert_eq!((shown.glyph, shown.tone), agent_glyph(Some(r)));
+            (shown.glyph, shown.text, shown.color)
         };
         let fail = style::fail();
 
@@ -2010,7 +2123,7 @@ mod tests {
         // Never ran: idle, not stopped.
         let new = row(SessionStatus::New {});
         assert_eq!(agent_glyph(Some(&new)).0, Icon::StatusIdle);
-        assert_eq!(status_label(Some(&new), true).2, "Idle");
+        assert_eq!(status_label(Some(&new), true, None).text, "Idle");
 
         // The tip says what happens next.
         let hour = IdleStop(Some(3600));
@@ -2025,7 +2138,7 @@ mod tests {
     fn a_live_agent_says_what_keeps_its_process() {
         let hour = IdleStop(Some(3600));
         let working = row(SessionStatus::Working {});
-        assert_eq!(status_label(Some(&working), true).2, "Working");
+        assert_eq!(status_label(Some(&working), true, None).text, "Working");
         let mut idle = row(SessionStatus::Idle {});
         idle.last_activity_ms = 1;
         assert_eq!(
@@ -2034,14 +2147,17 @@ mod tests {
         );
         idle.background = Some("pnpm dev".into());
         assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusBackground);
-        assert_eq!(status_label(Some(&idle), true).2, "Idle · pnpm dev running");
+        assert_eq!(
+            status_label(Some(&idle), true, None).text,
+            "Idle · pnpm dev running"
+        );
         assert_eq!(
             process_tip(&idle, 0, hour, None).unwrap(),
             "The agent's process is running · Chasm keeps it running while pnpm dev runs"
         );
         let mut archived = row(SessionStatus::Idle {});
         archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
-        assert_eq!(status_label(Some(&archived), true).2, "Archived");
+        assert_eq!(status_label(Some(&archived), true, None).text, "Archived");
     }
 
     #[test]

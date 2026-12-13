@@ -333,6 +333,98 @@ pub(super) fn agent_line(
                 .child(tail)
                 .children(actions),
         )
+        .children(row.and_then(|r| subagent_rows(r, cx)))
+}
+
+/// A session's subagents at work, a row each under its line along a
+/// rail: glyph, title, and how long it has worked, or "approve" while it
+/// waits on the user. A click shows the session with that subagent open,
+/// or just the session where the subagent has no transcript to open.
+pub(super) fn subagent_rows(row: &AgentRow, cx: &Ctx) -> Option<Div> {
+    if row.subagents.is_empty() {
+        return None;
+    }
+    let session = row.id;
+    let items = row.harness.caps().subagent_items;
+    let rows = row.subagents.iter().map(|s| {
+        let name = crate::subagents::display_name(s.model.as_deref());
+        let title = match s.title.trim() {
+            "" => name.clone(),
+            title => title.to_owned(),
+        };
+        let (glyph, color) = match s.needs_approval {
+            true => (Icon::StatusApproval, style::wait()),
+            false => (Icon::StatusRunning, style::run()),
+        };
+        let end = match s.needs_approval {
+            true => Some(time_label("approve".into(), style::wait())),
+            false => {
+                (s.started_ms).map(|ms| time_label(clock::run_time(cx.now_ms - ms), style::faint()))
+            }
+        };
+        let tip = SharedString::from(match title == name {
+            true => name.clone(),
+            false => format!("{title}, {name}"),
+        });
+        let open = (items && s.item.is_some()).then(|| crate::subagents::OpenSubagent {
+            session,
+            task: s.task.clone(),
+        });
+        let on_event = cx.on_event.clone();
+        let id = SharedString::from(format!("subagent-{session}-{}", s.task.0));
+        let target = format!("subagent-side-row-{}", s.task.0);
+        div()
+            .id(id.clone())
+            .debug_selector(move || id.to_string())
+            .relative()
+            .when(crate::dev_control::targets_enabled(), |d| {
+                d.child(crate::dev_control::target(target))
+            })
+            .flex()
+            .items_center()
+            .gap(style::r(7.))
+            .h(style::r(20.))
+            .pl(style::r(2.))
+            .pr(style::r(4.))
+            .rounded(style::radius::R4)
+            .ty(style::ty::CAPTION)
+            .text_color(style::muted())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()).text_color(style::text()))
+            .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+            .on_click(move |_: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                let event = match &open {
+                    Some(open) => SidebarEvent::OpenSubagent(open.clone()),
+                    None => SidebarEvent::Select(Selection::Agent(session)),
+                };
+                on_event(event, window, cx)
+            })
+            .child(status_icon(glyph, style::icon::I12, color))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(SharedString::from(title)),
+            )
+            .children(end)
+    });
+    // Their own hovers, not the session's hover card.
+    Some(peek::quiets(
+        div()
+            .flex()
+            .flex_col()
+            .mt(style::r(3.))
+            .ml(style::r(26.))
+            .pl(style::r(9.))
+            .border_l_1()
+            .border_color(style::border())
+            .children(rows),
+        cx.props.peek,
+    ))
 }
 
 /// A small glyph on a line that says what it means on hover.

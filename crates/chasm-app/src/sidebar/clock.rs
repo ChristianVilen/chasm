@@ -162,17 +162,25 @@ pub fn words(row: &AgentRow, now_ms: i64) -> Option<String> {
     }
 }
 
-/// When `row`'s time slot next reads differently after `now_ms`: within
-/// a second while its clock shows seconds, else at the next minute.
+/// When `row`'s time slot, or the time of a subagent at work under it,
+/// next reads differently after `now_ms`: within a second while a clock
+/// shows seconds, else at the next minute.
 pub fn next_change(row: &AgentRow, now_ms: i64) -> Option<i64> {
-    let (elapsed, step) = match phase(row, now_ms)? {
-        Phase::Working { worked_ms } if worked_ms < MINUTE => (worked_ms, SECOND),
-        Phase::Working { worked_ms } => (worked_ms, MINUTE),
+    let at = |elapsed: i64, step: i64| now_ms + step - elapsed % step;
+    let lead = phase(row, now_ms).map(|phase| match phase {
+        Phase::Working { worked_ms } if worked_ms < MINUTE => at(worked_ms, SECOND),
+        Phase::Working { worked_ms } => at(worked_ms, MINUTE),
         Phase::Waiting { since_ms: ms, .. } | Phase::Quiet { ms, .. } => {
-            ((now_ms - ms).max(0), MINUTE)
+            at((now_ms - ms).max(0), MINUTE)
         }
-    };
-    Some(now_ms + step - elapsed % step)
+    });
+    let subagents = (row.subagents.iter())
+        .filter(|s| !s.needs_approval)
+        .filter_map(|s| {
+            let elapsed = (now_ms - s.started_ms?).max(0);
+            Some(at(elapsed, if elapsed < MINUTE { SECOND } else { MINUTE }))
+        });
+    lead.into_iter().chain(subagents).min()
 }
 
 #[cfg(test)]

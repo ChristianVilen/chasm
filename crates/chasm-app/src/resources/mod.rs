@@ -627,8 +627,8 @@ pub struct StatusItem {
 }
 
 /// Why the agent's process can't be stopped now, if it can't: nothing
-/// runs, it is being stopped, it works or waits on the user, or a command
-/// it started runs.
+/// runs, it is being stopped, it works or waits on the user, a subagent
+/// of its works, or a command it started runs.
 pub fn stop_blocker(row: &AgentRow, s: Option<&JobsSnapshot>) -> Option<String> {
     use chasm_protocol::SessionStatus;
     if row.stop.is_some() {
@@ -645,6 +645,13 @@ pub fn stop_blocker(row: &AgentRow, s: Option<&JobsSnapshot>) -> Option<String> 
     }
     if row.queued > 0 {
         return Some("prompt queued".to_owned());
+    }
+    if !row.subagents.is_empty() {
+        return Some(crate::fmt::plural(
+            row.subagents.len(),
+            "agent working",
+            "agents working",
+        ));
     }
     if let Some(cmd) = &row.background {
         return Some(format!("{} is running", short_command(cmd)));

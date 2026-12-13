@@ -1094,7 +1094,8 @@ impl Shell {
             return self.side_chat_header(agent, at, cx);
         }
         let title = sidebar::model::agent_name(agent);
-        let (glyph, glyph_color, label, label_color) = sidebar::status_label(agent, self.loaded);
+        let live = chat.and_then(|c| c.read(cx).subagent_status(cx));
+        let status = sidebar::status_label(agent, self.loaded, live);
         let sep = || {
             div()
                 .flex_none()
@@ -1109,19 +1110,37 @@ impl Shell {
             });
             sidebar::process_tip(a, sidebar::now_ms(), idle_stop, memory.as_deref())
         });
+        // A label that names one subagent opens it.
+        let opens = status.opens.clone().zip(chat.cloned());
         let status = div()
             .id(SharedString::from(format!("header-status-{id}")))
             .flex_none()
             .flex()
             .items_center()
             .gap(style::space::S7)
-            .text_color(label_color)
+            .text_color(status.color)
             .child(crate::icons::beside_text(
-                status_icon(glyph, style::icon::I14, glyph_color),
+                status_icon(status.glyph, style::icon::I14, status.tone),
                 style::ty::LABEL,
                 cx,
             ))
-            .child(SharedString::from(label))
+            .child(SharedString::from(status.text))
+            .children(status.also.map(|also| {
+                div()
+                    .ml(style::space::S4)
+                    .text_color(style::faint())
+                    .child(SharedString::from(also))
+            }))
+            .when_some(opens, |d, (task, chat)| {
+                d.px(style::space::S4)
+                    .mx(-style::space::S4)
+                    .rounded(style::radius::R4)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()))
+                    .on_click(move |_: &ClickEvent, _, cx| {
+                        chat.update(cx, |chat, cx| chat.open_subagent(task.clone(), cx));
+                    })
+            })
             .when_some(tip, |d, tip| {
                 let tip = SharedString::from(tip);
                 d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))

@@ -282,6 +282,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
                 .children(diff)
                 .children(time),
         )
+        .children(row.and_then(|r| subagent_rows(r, cx)))
         .children(reveal_mark(|s| l.shows(s), cx))
         .into_any_element()
 }

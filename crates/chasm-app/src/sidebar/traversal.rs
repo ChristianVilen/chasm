@@ -163,6 +163,8 @@ mod tests {
             last_activity_ms: 0,
             side_chat_of: None,
             parent: None,
+            model: None,
+            subagents: Vec::new(),
         }
     }
 

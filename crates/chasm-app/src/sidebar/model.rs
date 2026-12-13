@@ -11,8 +11,9 @@ use std::path::Path;
 use chasm_model::{ActionId, ApprovalMode, Harness, RunSeq, SessionId, TerminalId};
 use chasm_protocol::{
     AttentionRank, DaemonPhase, DiffStat, Disposition, EffectiveAttention, HarnessRow, ProfileRow,
-    ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary, TerminalKind,
-    TerminalLifecycle, TerminalRow, TurnClock, WorktreeRef, WorktreeRow,
+    ProjectId, ProjectKind, PullRequest, Row, RunStop, SessionStatus, SessionSummary,
+    SubagentSummary, TerminalKind, TerminalLifecycle, TerminalRow, TurnClock, WorktreeRef,
+    WorktreeRow,
 };
 
 use crate::paths::basename;
@@ -231,6 +232,10 @@ pub struct AgentRow {
     pub side_chat_of: Option<SessionId>,
     /// The agent that started it, when one did; it may be gone since.
     pub parent: Option<SessionId>,
+    /// The model chosen for its lead, if one was.
+    pub model: Option<String>,
+    /// Its subagents at work, in the order they started.
+    pub subagents: Vec<SubagentSummary>,
 }
 
 /// A session's status once its agent exited by itself, for tests.
@@ -256,7 +261,7 @@ pub fn is_live(s: &SessionSummary) -> bool {
 }
 
 impl AgentRow {
-    fn new(s: &SessionSummary) -> Self {
+    pub(super) fn new(s: &SessionSummary) -> Self {
         // A side chat goes by what it is, whatever it asked.
         let title = match s.side_chat_of {
             Some(_) => SIDE_CHAT.to_owned(),
@@ -297,6 +302,8 @@ impl AgentRow {
             last_activity_ms: s.last_activity_ms,
             side_chat_of: s.side_chat_of,
             parent: s.parent,
+            model: s.model.clone(),
+            subagents: s.subagents.clone(),
         }
     }
 
@@ -312,6 +319,17 @@ impl AgentRow {
 
     pub fn archived(&self) -> bool {
         matches!(self.disposition, Some(Disposition::Archived { .. }))
+    }
+
+    /// Its lead and the subagents at work, as its row tells them.
+    pub fn crew(&self) -> crate::subagents::Crew {
+        use crate::subagents::status::{Crew, lead_busy, lead_name};
+        Crew::of_parts(
+            lead_name(self.model.as_deref(), self.harness),
+            lead_busy(&self.status, self.clock.as_ref()),
+            &self.subagents,
+            self.harness,
+        )
     }
 }
 

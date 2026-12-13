@@ -80,10 +80,26 @@ impl Crew {
     /// The crew of any session, from its row in the `Index` alone.
     #[allow(dead_code)]
     pub fn of_summary(summary: &SessionSummary) -> Self {
+        Self::of_parts(
+            lead_name(summary.model.as_deref(), summary.harness),
+            lead_busy(&summary.status, summary.clock.as_ref()),
+            &summary.subagents,
+            summary.harness,
+        )
+    }
+
+    /// The crew of a session of `harness` whose lead is `lead`, busy or
+    /// not, with `subagents` at work.
+    pub fn of_parts(
+        lead: String,
+        lead_busy: bool,
+        subagents: &[SubagentSummary],
+        harness: Harness,
+    ) -> Self {
         Self {
-            lead: lead_name_of_summary(summary),
-            lead_busy: lead_busy_of_summary(summary),
-            members: members(&summary.subagents, summary.harness),
+            lead,
+            lead_busy,
+            members: members(subagents, harness),
         }
     }
 
@@ -140,23 +156,22 @@ impl Crew {
     }
 }
 
-/// What the lead of a session is called from its row alone: the model
-/// chosen for it, else its harness. A session's row doesn't say which
-/// model its agent last ran on; an open chat's header does.
-#[allow(dead_code)]
-pub fn lead_name_of_summary(summary: &SessionSummary) -> String {
-    match summary.model.as_deref().map(str::trim) {
+/// What the lead of a session is called from its row alone: `model`, the
+/// model chosen for it, else its harness. A session's row doesn't say
+/// which model its agent last ran on; an open chat's header does.
+pub fn lead_name(model: Option<&str>, harness: Harness) -> String {
+    match model.map(str::trim) {
         Some(model) if !model.is_empty() => chasm_model::model_short_name(model),
-        _ => summary.harness.display_name().to_owned(),
+        _ => harness.display_name().to_owned(),
     }
 }
 
-/// Whether the lead's turn runs, from a session's row alone: it works,
-/// or a request waits on the user in the middle of its turn.
-#[allow(dead_code)]
-pub fn lead_busy_of_summary(summary: &SessionSummary) -> bool {
+/// Whether the lead's turn runs, from a session's `status` and `clock`
+/// alone: it works, or a request waits on the user in the middle of its
+/// turn.
+pub fn lead_busy(status: &SessionStatus, clock: Option<&TurnClock>) -> bool {
     matches!(
-        (&summary.status, &summary.clock),
+        (status, clock),
         (SessionStatus::Working {}, _)
             | (SessionStatus::Blocked {}, Some(TurnClock::Working { .. }))
             | (

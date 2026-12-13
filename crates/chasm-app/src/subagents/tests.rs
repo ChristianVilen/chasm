@@ -2,7 +2,7 @@ use chasm_model::{Harness, StepCounts, StepMark, SubagentPhase};
 use chasm_protocol::{Action, SessionId};
 
 use super::fixtures::{self, LEAD, NOW_MS, Scene, State, one, task_id, three};
-use super::status::{Tone, lead_name_of_summary};
+use super::status::{Tone, lead_name};
 use super::tape::tape_tip;
 use super::*;
 
@@ -148,9 +148,12 @@ fn the_status_opens_the_agent_it_names() {
 #[test]
 fn the_lead_is_named_by_its_model_else_its_harness() {
     let mut summary = one(State::Working).summary(session());
-    assert_eq!(lead_name_of_summary(&summary), LEAD);
+    assert_eq!(lead_name(summary.model.as_deref(), summary.harness), LEAD);
     summary.model = None;
-    assert_eq!(lead_name_of_summary(&summary), "Claude Code");
+    assert_eq!(
+        lead_name(summary.model.as_deref(), summary.harness),
+        "Claude Code"
+    );
 }
 
 #[test]

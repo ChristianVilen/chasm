@@ -14,7 +14,19 @@ use crate::subagents::OpenSubagent;
 
 /// Agents 0 and 1 in one worktree, agent 0 shown by itself.
 fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    shown_with(cx, Vec::new())
+}
+
+/// [`shown`], with agent 1's `subagents` at work.
+fn shown_with(
+    cx: &mut TestAppContext,
+    subagents: Vec<chasm_protocol::SubagentSummary>,
+) -> (Entity<Shell>, &mut VisualTestContext) {
     let (shell, cx) = mount(cx);
+    let mut second = session(1, "/repo", Some("p"), SessionStatus::Idle {});
+    if let Row::Session(s) = &mut second {
+        s.subagents = subagents;
+    }
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let rows = vec![
         Row::Daemon(DaemonRow {
@@ -30,10 +42,7 @@ fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
             "work",
             session(0, "/repo", Some("p"), SessionStatus::Idle {}),
         ),
-        of(
-            "work",
-            session(1, "/repo", Some("p"), SessionStatus::Idle {}),
-        ),
+        of("work", second),
     ];
     let selected = Row::WorkspaceSelection(WorkspaceSelection {
         rev: LayoutRev(1),
@@ -95,6 +104,32 @@ fn another_sessions_agent_shows_that_session_with_it_open(cx: &mut TestAppContex
     // Its own session's chat took it; the one shown before didn't.
     show_loose(&shell, cx, 0);
     assert_eq!(selected(&shell, cx), (id(0), None));
+}
+
+#[gpui::test]
+fn a_sidebar_row_of_an_unopened_sessions_agent_opens_it(cx: &mut TestAppContext) {
+    let agent = chasm_protocol::SubagentSummary {
+        task: TaskId("t1".into()),
+        title: "Implement redesigned question cards".into(),
+        model: Some("sonnet".into()),
+        needs_approval: false,
+        started_ms: Some(0),
+        item: Some(chasm_model::ItemId::tool(chasm_model::RunSeq(1), "launch")),
+    };
+    let (shell, cx) = shown_with(cx, vec![agent]);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let row = format!("subagent-{}-t1", id::<SessionId>(1));
+    let at = cx
+        .debug_bounds(row.leak())
+        .expect("the subagent's row")
+        .center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    serve_chats(cx);
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(selected(&shell, cx), (id(1), Some(TaskId("t1".into()))));
 }
 
 /// An open on its way to session `n`, as one waits while its chat isn't
