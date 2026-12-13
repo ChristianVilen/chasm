@@ -58,6 +58,9 @@ pub struct Subagent {
     pub agent_type: Option<String>,
     /// The model it runs, or was asked to run, as the provider names it.
     pub model: Option<String>,
+    /// Its model's name as its session's harness and models give it,
+    /// once [`Self::name_model`] has named it.
+    pub model_name: Option<String>,
     pub phase: SubagentPhase,
     /// It was launched into the background.
     pub background: bool,
@@ -123,7 +126,18 @@ impl Tape {
 impl Subagent {
     /// Its model as people say it, else [`FALLBACK_NAME`].
     pub fn name(&self) -> String {
-        display_name(self.model.as_deref())
+        match &self.model_name {
+            Some(name) => name.clone(),
+            None => display_name(self.model.as_deref()),
+        }
+    }
+
+    /// Names its model as a session of `harness`, whose models are
+    /// `options`, does ([`model_name_in`]).
+    pub fn name_model(&mut self, harness: Harness, options: &[chasm_model::ModelOption]) {
+        self.model_name = (self.model.as_deref().map(str::trim))
+            .filter(|m| !m.is_empty())
+            .map(|m| model_name_in(m, harness, options));
     }
 
     /// It hasn't ended.
@@ -180,6 +194,7 @@ impl Subagent {
             prompt: None,
             agent_type: None,
             model: summary.model.clone(),
+            model_name: None,
             phase: summary.phase(),
             background: false,
             activity: None,
@@ -333,6 +348,7 @@ impl Subagent {
                 .filter(|p| !p.is_empty()),
             agent_type,
             model,
+            model_name: None,
             phase,
             background: agent.is_some_and(|a| a.background) || task.is_some_and(|t| t.backgrounded),
             activity: (progress.and_then(|p| p.activity.clone())).filter(|_| phase.is_live()),
@@ -356,6 +372,43 @@ pub fn display_name(model: Option<&str>) -> String {
     match model.map(str::trim).filter(|m| !m.is_empty()) {
         Some(model) => chasm_model::model_short_name(model),
         None => FALLBACK_NAME.to_owned(),
+    }
+}
+
+/// The name of model `id` among `options`, and the effort it names: an
+/// agent that lists each effort of a model as a model of its own, as agy
+/// does, names a model at an effort `<model>-<effort>`, at any effort of
+/// its own, listed for the session or not.
+pub fn model_variant(id: &str, options: &[chasm_model::ModelOption]) -> (String, Option<String>) {
+    if let Some(option) = options.iter().find(|o| o.id == id) {
+        return (option.name.clone(), None);
+    }
+    for option in options {
+        let effort = (id.strip_prefix(option.id.as_str()))
+            .and_then(|rest| rest.strip_prefix('-'))
+            .filter(|e| {
+                !option.efforts.is_empty()
+                    && !e.is_empty()
+                    && e.chars().all(|c| c.is_ascii_alphanumeric())
+            });
+        if let Some(effort) = effort {
+            return (option.name.clone(), Some(effort.to_owned()));
+        }
+    }
+    (chasm_model::model_short_name(id), None)
+}
+
+/// What subagent model `model` of a session of `harness` is called, with
+/// `options` its session's models, as the session's model pill names its
+/// lead's: by its listed name where the harness reports its models. agy
+/// names a model at an effort `<model>-<effort>`, which reads as the
+/// model it is of.
+pub fn model_name_in(model: &str, harness: Harness, options: &[chasm_model::ModelOption]) -> String {
+    match harness {
+        Harness::Agy => model_variant(model, options).0,
+        h if h.caps().reported_models => chasm_model::ModelOption::find(options, model)
+            .map_or_else(|| chasm_model::model_short_name(model), |o| o.name.clone()),
+        _ => chasm_model::model_short_name(model),
     }
 }
 

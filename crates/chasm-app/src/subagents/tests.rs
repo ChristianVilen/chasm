@@ -36,6 +36,11 @@ fn the_status_names_who_works_and_who_waits() {
     };
     let mut unnamed = one(State::Working);
     unnamed.live.tasks[0].model = None;
+    let on_lead = |scene: Scene| {
+        let mut scene = scene;
+        scene.live.tasks[0].model = Some(fixtures::LEAD_MODEL.into());
+        scene
+    };
     let cases: Vec<(&str, Scene, Said)> = vec![
         (
             "lead idle, one working",
@@ -88,6 +93,21 @@ fn the_status_names_who_works_and_who_waits() {
             "no model named",
             unnamed,
             run("Agent working", Some("Fable 5.2 idle")),
+        ),
+        (
+            "lead idle, one on the lead's model",
+            on_lead(one(State::Working)),
+            run("1 agent working", Some("Fable 5.2 idle")),
+        ),
+        (
+            "lead busy, one on the lead's model",
+            on_lead(one(State::Working).lead_busy()),
+            run("Fable 5.2 and 1 agent working", None),
+        ),
+        (
+            "one on the lead's model needs approval",
+            on_lead(one(State::NeedsApproval)),
+            wait("1 agent needs approval", None),
         ),
         (
             "none",
@@ -454,5 +474,84 @@ fn a_report_claims_a_launch_not_yet_told_its_task() {
             .unwrap()
             .prompt
             .is_some()
+    );
+}
+
+#[test]
+fn an_agy_subagent_is_named_by_the_model_its_variant_is_of() {
+    let neon = chasm_model::ModelOption {
+        id: "gemini-4-neon".to_owned(),
+        name: "Gemini 4 Neon".to_owned(),
+        efforts: vec!["medium".to_owned(), "high".to_owned()],
+        provider: None,
+        default: false,
+        default_effort: None,
+    };
+    let options = [neon];
+    assert_eq!(
+        model_name_in("gemini-4-neon-medium", Harness::Agy, &options),
+        "Gemini 4 Neon"
+    );
+    // Only agy names an effort as a model of its own.
+    assert_eq!(
+        model_name_in("gemini-4-neon-medium", Harness::Codex, &options),
+        chasm_model::model_short_name("gemini-4-neon-medium")
+    );
+    let mut scene = one(State::Working);
+    scene.live.tasks[0].model = Some("gemini-4-neon-medium".into());
+    let crew = Crew::of_live(&scene.live, "Gemini 4 Neon", Harness::Agy);
+    assert_eq!(crew.members[0].name, "gemini-4-neon-medium");
+    let crew = crew.named_in(Harness::Agy, &options);
+    assert_eq!(crew.status().unwrap().text, "1 agent working");
+    let mut agent = all(&scene).remove(0);
+    agent.name_model(Harness::Agy, &options);
+    assert_eq!(agent.name(), "Gemini 4 Neon");
+    // Launch details still say what the provider called it.
+    assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-medium"));
+}
+
+#[test]
+fn a_listed_name_is_kept_whole_as_the_leads_is() {
+    let opus = chasm_model::ModelOption {
+        id: "claude-opus-5-5".to_owned(),
+        name: "Claude Opus 5.5".to_owned(),
+        efforts: vec!["low".to_owned(), "high".to_owned()],
+        provider: None,
+        default: false,
+        default_effort: None,
+    };
+    let options = [opus];
+    let mut scene = one(State::Working);
+    scene.live.tasks[0].model = Some("claude-opus-5-5-high".into());
+    let crew = Crew::of_live(&scene.live, "Claude Opus 5.5", Harness::Agy)
+        .named_in(Harness::Agy, &options);
+    assert_eq!(crew.status().unwrap().text, "1 agent working");
+    let mut agent = all(&scene).remove(0);
+    agent.name_model(Harness::Agy, &options);
+    assert_eq!(agent.name(), "Claude Opus 5.5");
+    // A harness that reports its models names a listed one by its name.
+    assert_eq!(
+        model_name_in("claude-opus-5-5", Harness::Codex, &options),
+        "Claude Opus 5.5"
+    );
+}
+
+#[test]
+fn an_exact_model_outranks_an_effort_of_an_earlier_one() {
+    let option = |id: &str, name: &str, efforts: &[&str]| chasm_model::ModelOption {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+        provider: None,
+        default: false,
+        default_effort: None,
+    };
+    let options = [
+        option("gemini-4-neon", "Gemini 4 Neon", &["medium"]),
+        option("gemini-4-neon-pro", "Gemini 4 Neon Pro", &[]),
+    ];
+    assert_eq!(
+        model_variant("gemini-4-neon-pro", &options),
+        ("Gemini 4 Neon Pro".to_owned(), None)
     );
 }

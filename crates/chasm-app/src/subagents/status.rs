@@ -17,6 +17,7 @@ fn members(subagents: &[SubagentSummary], harness: Harness) -> Vec<Member> {
         .map(|s| Member {
             task: s.task.clone(),
             name: display_name(s.model.as_deref()),
+            model: s.model.clone(),
             needs_approval: s.needs_approval,
             openable: items && s.item.is_some(),
         })
@@ -29,6 +30,8 @@ pub struct Member {
     pub task: TaskId,
     /// Its model as people say it, else [`super::FALLBACK_NAME`].
     pub name: String,
+    /// Its model as the harness gave it, which `name` says.
+    pub model: Option<String>,
     pub needs_approval: bool,
     /// It has a transcript of its own to open.
     pub openable: bool,
@@ -103,6 +106,17 @@ impl Crew {
         }
     }
 
+    /// The crew with its members' models named as a session of `harness`,
+    /// whose models are `options`, names them ([`super::model_name_in`]).
+    pub fn named_in(mut self, harness: Harness, options: &[chasm_model::ModelOption]) -> Self {
+        for member in &mut self.members {
+            if let Some(model) = &member.model {
+                member.name = super::model_name_in(model, harness, options);
+            }
+        }
+        self
+    }
+
     /// What it says, or `None` with no subagent at work: the session then
     /// reads as it would without subagents.
     pub fn status(&self) -> Option<Status> {
@@ -111,7 +125,7 @@ impl Crew {
         if let Some(named) = self.members.iter().find(|m| m.needs_approval) {
             let working = self.members.len() - asking;
             let (text, opens) = match asking {
-                1 => (format!("{} needs approval", named.name), Some(named)),
+                1 => (format!("{} needs approval", self.name(named)), Some(named)),
                 n => (format!("{n} agents need approval"), None),
             };
             return Some(Status {
@@ -122,7 +136,7 @@ impl Crew {
             });
         }
         let (who, named) = match self.members.len() {
-            1 => (first.name.clone(), Some(first)),
+            1 => (self.name(first).to_owned(), Some(first)),
             n => (format!("{n} agents"), None),
         };
         Some(if self.lead_busy {
@@ -140,6 +154,16 @@ impl Crew {
                 opens: named.filter(|m| m.openable).map(|m| m.task.clone()),
             }
         })
+    }
+
+    /// What `member` is called beside the lead: its name, or "1 agent"
+    /// where that is the lead's too, as it is for a subagent that runs on
+    /// the lead's model.
+    fn name<'a>(&self, member: &'a Member) -> &'a str {
+        match member.name == self.lead {
+            true => "1 agent",
+            false => &member.name,
+        }
     }
 
     /// Whether the session's glyph shows it at work: its lead or a

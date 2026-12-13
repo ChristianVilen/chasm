@@ -1167,15 +1167,17 @@ impl ChatView {
     pub(super) fn session_subagents(&self, cx: &App) -> Vec<crate::subagents::Subagent> {
         let live = self.live_ref(cx).map(|l| &l.state);
         let mut all = crate::subagents::subagents(live, self.main_rows(cx));
-        all.iter_mut().for_each(|a| self.own_harness(a));
+        all.iter_mut().for_each(|a| self.own_harness(a, cx));
         all
     }
 
-    /// `agent` as this session's harness tells it: with no transcript to
-    /// open where the harness keeps none of a subagent's, and starting up
-    /// until its first step where the harness reports steps (only once
-    /// the session's harness is known).
-    fn own_harness(&self, agent: &mut crate::subagents::Subagent) {
+    /// `agent` as this session's harness tells it: its model named as the
+    /// harness names models, with no transcript to open where the harness
+    /// keeps none of a subagent's, and starting up until its first step
+    /// where the harness reports steps (only once the session's harness is
+    /// known).
+    fn own_harness(&self, agent: &mut crate::subagents::Subagent, cx: &App) {
+        agent.name_model(self.harness(), self.display_models(cx));
         agent.openable &= self.harness().caps().subagent_items;
         let tells_steps =
             (self.facts.as_ref()).is_some_and(|f| f.harness == chasm_model::Harness::Claude);
@@ -1190,7 +1192,7 @@ impl ChatView {
     ) -> Option<crate::subagents::Subagent> {
         let live = self.live_ref(cx).map(|l| &l.state);
         let mut agent = crate::subagents::find(live, self.main_rows(cx), task)?;
-        self.own_harness(&mut agent);
+        self.own_harness(&mut agent, cx);
         Some(agent)
     }
 
@@ -1202,7 +1204,7 @@ impl ChatView {
     ) -> Option<crate::subagents::Subagent> {
         let live = self.live_ref(cx).map(|l| &l.state);
         let mut agent = crate::subagents::of_launch(item, live, self.main_rows(cx))?;
-        self.own_harness(&mut agent);
+        self.own_harness(&mut agent, cx);
         Some(agent)
     }
 
@@ -1210,9 +1212,11 @@ impl ChatView {
     /// header; `None` while no subagent works, when it reads as before.
     #[allow(dead_code)]
     pub fn subagent_status(&self, cx: &App) -> Option<crate::subagents::Status> {
-        let live = &self.live_ref(cx)?.state;
+        let live = self.live_ref(cx)?;
         let lead = (self.model_name(cx)).unwrap_or_else(|| self.harness().display_name().into());
-        crate::subagents::Crew::of_live(live, &lead, self.harness()).status()
+        crate::subagents::Crew::of_live(&live.state, &lead, self.harness())
+            .named_in(self.harness(), self.display_models(cx))
+            .status()
     }
 
     /// Whether subagent `task` can be stopped from here now: the chat

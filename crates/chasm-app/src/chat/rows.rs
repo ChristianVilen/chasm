@@ -583,7 +583,7 @@ impl ChatView {
         let (model, effort) = match child.and_then(|c| c.model.as_deref()) {
             Some(id) => {
                 let options = self.live_ref(cx).map_or(&[][..], |l| l.models());
-                let (name, effort) = model_variant(id, options);
+                let (name, effort) = crate::subagents::model_variant(id, options);
                 (Some(name), effort.or_else(|| agent.effort.clone()))
             }
             None => (
@@ -4702,29 +4702,6 @@ fn subagent_header(
         )
 }
 
-/// The name of model `id` among `options`, and the effort it names: an
-/// agent that lists each effort of a model as a model of its own, as agy
-/// does, names a model at an effort `<model>-<effort>`, at any effort of
-/// its own, listed for the session or not.
-fn model_variant(id: &str, options: &[chasm_model::ModelOption]) -> (String, Option<String>) {
-    for option in options {
-        if option.id == id {
-            return (option.name.clone(), None);
-        }
-        let effort = (id.strip_prefix(option.id.as_str()))
-            .and_then(|rest| rest.strip_prefix('-'))
-            .filter(|e| {
-                !option.efforts.is_empty()
-                    && !e.is_empty()
-                    && e.chars().all(|c| c.is_ascii_alphanumeric())
-            });
-        if let Some(effort) = effort {
-            return (option.name.clone(), Some(effort.to_owned()));
-        }
-    }
-    (chasm_model::model_short_name(id), None)
-}
-
 /// A subagent card's frame.
 fn subagent_card() -> Div {
     div()
@@ -5705,6 +5682,7 @@ mod tests {
     /// effort its ID names apart.
     #[test]
     fn a_model_variant_reads_as_its_model_and_effort() {
+        use crate::subagents::model_variant;
         let neon = chasm_model::ModelOption {
             id: "gemini-4-neon".to_owned(),
             name: "Gemini 4 Neon".to_owned(),
