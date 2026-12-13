@@ -1455,12 +1455,36 @@ fn a_report_steers_into_the_running_codex_turn_of_the_sender() {
 
 #[test]
 fn async_questions_take_prompts_after_completion_and_during_work() {
+    use chasm_protocol::{AttentionReason, SessionStatus, Topic};
+
     let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
     let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
     let session = new_session(&live, &mut app, false);
     let id = session.to_string();
+    let question = |app: &App, status: SessionStatus| {
+        let row = app.summary(index, session)?;
+        let attention = row.effective_attention?;
+        (row.status == status && attention.reason == AttentionReason::Question {})
+            .then_some(attention.cause_id)
+    };
     send(&mut app, session, "Choose an accent colour");
     wait_turn(&live, &id, RunSeq(1), 1);
+    app.wait("an idle session with a question", |app| {
+        question(app, SessionStatus::Idle {}).is_some()
+    });
+    let cause = question(&app, SessionStatus::Idle {}).unwrap();
+    done(app.act(Action::MarkSeen {
+        session,
+        turn: live.live_state(&id).last_turn,
+    }));
+    app.wait("the completed turn marked seen", |app| {
+        app.summary(index, session).is_some_and(|s| !s.unseen)
+    });
+    assert_eq!(
+        question(&app, SessionStatus::Idle {}).as_ref(),
+        Some(&cause)
+    );
     let questions = || {
         live.timeline(&id)
             .into_iter()
@@ -1485,7 +1509,7 @@ fn async_questions_take_prompts_after_completion_and_during_work() {
     send(
         &mut app,
         session,
-        &chasm_codex::async_questions::reply(&first[0], &first[0].options[1]),
+        &chasm_model::async_questions::reply(&first[0], &first[0].options[1]),
     );
     wait_until("a second question while Codex runs", || {
         questions().len() == 2
@@ -1493,13 +1517,21 @@ fn async_questions_take_prompts_after_completion_and_during_work() {
     let second = questions().pop().unwrap();
     assert!(second.options.is_empty());
     assert!(live.live_state(&id).open_requests.is_empty());
+    app.wait("a new question while working", |app| {
+        question(app, SessionStatus::Working {}).is_some_and(|next| next != cause)
+    });
     send_as(
         &mut app,
         session,
-        &chasm_codex::async_questions::reply(&second, "Keep it light."),
+        &chasm_model::async_questions::reply(&second, "Keep it light."),
         SendMode::Steer,
     );
     wait_turn(&live, &id, RunSeq(1), 3);
+    app.wait("only the unread completion after answering", |app| {
+        app.summary(index, session)
+            .and_then(|s| s.effective_attention)
+            .is_some_and(|a| a.reason == AttentionReason::TurnCompleted {})
+    });
     let writes = written(&live, &id, "1");
     let prompts = writes
         .iter()

@@ -1390,7 +1390,7 @@ impl ChatView {
         // A heartbeat's prompt shows the agent's own words as the body,
         // between the line that says which wake it is and the one that says
         // how to end it.
-        let reply = chasm_codex::async_questions::display(text);
+        let reply = chasm_model::async_questions::display(text);
         let text = reply.as_deref().unwrap_or(text);
         let full = text;
         let (head, text, foot) = match &from {
@@ -1673,7 +1673,7 @@ impl ChatView {
     ) -> AnyElement {
         let of = CopyOf::Prompt(item.id.clone());
         let copied = self.copying(&of).is_some();
-        let source = chasm_codex::async_questions::display(text).unwrap_or_else(|| text.to_owned());
+        let source = chasm_model::async_questions::display(text).unwrap_or_else(|| text.to_owned());
         let copy = action_button(
             "copy-prompt",
             if copied { Icon::Check } else { Icon::Copy },

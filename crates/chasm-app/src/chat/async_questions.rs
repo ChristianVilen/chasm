@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use chasm_client::TimelineView;
-use chasm_codex::async_questions::{replies, reply};
 use chasm_editor::{EditorEvent, EditorStyle};
+use chasm_model::async_questions::{replies, reply};
 use chasm_model::{AsyncQuestion, ItemBody, ScopeId};
 use chasm_protocol::SendMode;
 use chasm_ui::selectable::Select;

@@ -1025,7 +1025,7 @@ fn popup_shadow() -> Vec<gpui::BoxShadow> {
 
 /// A prompt's words on one line, cut after `chars` characters.
 fn one_line(text: &str, chars: usize) -> String {
-    let reply = chasm_codex::async_questions::display(text);
+    let reply = chasm_model::async_questions::display(text);
     let text = reply.as_deref().unwrap_or(text);
     let mut line = Line::new(chars);
     let _ = line.leaf(text.chars());
@@ -1043,7 +1043,7 @@ fn reply_line(parsed: &Parsed) -> String {
     }
     // Only a whole question reply can be decoded. Keep the decoder's
     // input bounded even when a code block contains a large JSON example.
-    match chasm_codex::async_questions::display(&line.text) {
+    match chasm_model::async_questions::display(&line.text) {
         Some(reply) => one_line(&reply, REPLY_CHARS),
         None => line.text,
     }

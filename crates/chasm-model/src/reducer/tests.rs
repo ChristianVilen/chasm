@@ -2192,6 +2192,61 @@ fn user(text: &str) -> ItemBody {
 }
 
 #[test]
+fn inline_questions_survive_replay_until_answered_or_skipped() {
+    let question = |id: &str| crate::AsyncQuestion {
+        id: id.into(),
+        title: "Which colour?".into(),
+        options: vec![],
+    };
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(completed(
+        &ItemId::message_block(RunSeq(1), "ask", 0),
+        main(),
+        None,
+        ItemBody::AsyncQuestions {
+            context: String::new(),
+            questions: vec![question("a"), question("b")],
+        },
+    ));
+    assert_eq!(f.live().pending_questions.len(), 2);
+    f.ev(completed(
+        &ItemId::user("u1"),
+        main(),
+        None,
+        user(&crate::async_questions::reply(&question("a"), "blue")),
+    ));
+    f.ev(run_ended());
+    f.state = serde_json::from_str(&serde_json::to_string(&f.state).unwrap()).unwrap();
+    f.ev(run_started(2));
+    f.ev(completed(
+        &ItemId::user("u2"),
+        ScopeId::Agent {
+            task: TaskId("a1".into()),
+        },
+        None,
+        user("sub task"),
+    ));
+    assert_eq!(
+        f.live().pending_questions,
+        [crate::PendingQuestion {
+            id: "b".into(),
+            asked_ms: 7
+        }]
+    );
+    let mut fork = State::default();
+    fork.seed(f.view.in_order().into_iter().cloned().collect());
+    assert_eq!(fork.live().pending_questions, f.live().pending_questions);
+    f.ev(completed(
+        &ItemId::user("u3"),
+        main(),
+        None,
+        user("move on"),
+    ));
+    assert!(f.live().pending_questions.is_empty());
+}
+
+#[test]
 fn the_first_main_prompt_titles_the_session_for_good() {
     let mut f = Fold::new();
     f.ev(run_started(1));

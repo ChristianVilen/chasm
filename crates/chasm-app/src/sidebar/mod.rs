@@ -1648,6 +1648,9 @@ pub fn status_label(row: Option<&AgentRow>, loaded: bool) -> (Icon, Rgba, String
         None => lifecycle(),
         Some(cause) => match &cause.reason {
             AttentionReason::Approval { .. } => fixed("Waiting for approval", style::wait()),
+            AttentionReason::Question {} if matches!(row.status, SessionStatus::Working {}) => {
+                fixed("Working · Has a question", style::ask())
+            }
             AttentionReason::Question {} => fixed("Waiting for your answer", style::ask()),
             AttentionReason::UnsupportedRequest { .. } => fixed("Waiting for input", style::ask()),
             AttentionReason::RateLimited { resets_at_ms } => {
@@ -1861,6 +1864,30 @@ mod tests {
         assert_eq!(summary_text(summary(0, 0, &[], 1, false)), "1 terminal");
         assert_eq!(summary_text(summary(0, 0, &[], 0, false)), "no agents");
         assert_eq!(summary_text(summary(0, 0, &[], 0, true)), "no sessions");
+    }
+
+    #[test]
+    fn an_inline_question_marks_the_row_while_work_continues() {
+        let mut agent = row(SessionStatus::Working {});
+        agent.effective = Some(EffectiveAttention {
+            rank: AttentionRank::NeedsYou,
+            reason: AttentionReason::Question {},
+            cause_id: "inline:q".into(),
+            cause_ms: 10,
+        });
+        assert_eq!(agent_glyph(Some(&agent)), (Icon::StatusAsk, style::ask()));
+        assert_eq!(
+            status_label(Some(&agent), true).2,
+            "Working · Has a question"
+        );
+        agent.status = SessionStatus::Idle {};
+        assert_eq!(agent_glyph(Some(&agent)), (Icon::StatusAsk, style::ask()));
+        assert_eq!(
+            status_label(Some(&agent), true).2,
+            "Waiting for your answer"
+        );
+        agent.effective = None;
+        assert_eq!(agent_glyph(Some(&agent)).0, Icon::StatusIdle);
     }
 
     #[test]

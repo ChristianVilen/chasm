@@ -694,7 +694,7 @@ impl ChatView {
                 let mut volatile = !attachments.is_empty();
                 // The text the bubble draws.
                 let text = super::rows::bubble_text(text, source.as_ref()).to_owned();
-                let reply = chasm_codex::async_questions::display(&text);
+                let reply = chasm_model::async_questions::display(&text);
                 let text = reply.as_deref().unwrap_or(&text);
                 let open = self.model.is_open(&row.key);
                 // The paragraphs as the bubble draws them, with its

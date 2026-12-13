@@ -38,6 +38,13 @@ pub struct PendingSteer {
     pub since_ms: i64,
 }
 
+/// An inline question still awaiting a reply in the main transcript.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingQuestion {
+    pub id: String,
+    pub asked_ms: i64,
+}
+
 /// What the reducer knows about a session apart from its items: what gates
 /// scheduling and what the session pane shows beside the transcript.
 ///
@@ -86,6 +93,9 @@ pub struct LiveState {
     /// Requests of the latest run still awaiting an answer, oldest first.
     #[serde(default)]
     pub open_requests: Vec<OpenRequest>,
+    /// Oldest first. Unlike open requests these never pause a turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_questions: Vec<PendingQuestion>,
     /// Background tasks and subagents, in start order.
     #[serde(default)]
     pub tasks: Vec<TaskState>,
