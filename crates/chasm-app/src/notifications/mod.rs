@@ -263,7 +263,7 @@ impl Notifier {
                 .unwrap_or_else(|| "Shell".to_owned()),
             title => title.to_owned(),
         };
-        let sound = self.sounds(cx).and_then(|sounds| sounds.shell);
+        let sound = self.sounds(cx).and_then(|sounds| sounds.shell.clone());
         let outcome = notify::post(cx, &tag, &title, body, sound);
         eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
         if outcome == PostOutcome::NotAuthorized {
@@ -308,7 +308,10 @@ impl Notifier {
                 continue;
             };
             let title = banner.title.as_deref().unwrap_or("Chasm");
-            let sound = self.sounds(cx).and_then(|sounds| banner.sound(sounds));
+            let sound = self
+                .sounds(cx)
+                .and_then(|sounds| banner.sound(sounds))
+                .cloned();
             let outcome = notify::post(cx, &tag, title, banner.body, sound);
             eprintln!(
                 "chasm-app: banner for {} ({}): {outcome:?}",
@@ -544,6 +547,7 @@ fn last_workspace_sounds_survive_a_reconnect() {
         workspace_sounds((&view, false))
             .unwrap()
             .needs_you
+            .as_ref()
             .map(chasm_config::NotificationSound::name),
         Some("Glass")
     );

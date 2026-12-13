@@ -77,6 +77,7 @@ fn presentation(request: &UNNotificationRequest) -> Presentation {
 
 fn request(
     bundle: &NSBundle,
+    sounds_dir: Option<&Path>,
     identifier: &str,
     title: &str,
     body: &str,
@@ -86,13 +87,19 @@ fn request(
     content.setTitle(&NSString::from_str(title));
     content.setBody(&NSString::from_str(body));
     if let Some(name) = sound {
-        // soundNamed takes a resource filename. A missing file can play
-        // the default alert instead, so check the bundle first.
-        let filename = NSString::from_str(&format!("chasm-{name}.aiff"));
-        if bundle
-            .pathForResource_ofType(Some(&filename), None)
-            .is_some_and(|path| Path::new(&path.to_string()).is_file())
-        {
+        // soundNamed can play the default alert for a missing file.
+        // Custom filenames are relative to the user's Library/Sounds.
+        let (filename, available) = if name.contains('.') {
+            let available = sounds_dir.is_some_and(|dir| dir.join(name).is_file());
+            (NSString::from_str(name), available)
+        } else {
+            let filename = NSString::from_str(&format!("chasm-{name}.aiff"));
+            let available = bundle
+                .pathForResource_ofType(Some(&filename), None)
+                .is_some_and(|path| Path::new(&path.to_string()).is_file());
+            (filename, available)
+        };
+        if available {
             content.setSound(Some(&UNNotificationSound::soundNamed(&filename)));
         } else {
             eprintln!("chasm: notification sound {filename} unavailable");
@@ -117,7 +124,15 @@ impl Native for System {
     }
 
     fn post(&self, identifier: &str, title: &str, body: &str, sound: Option<&str>) {
-        let request = request(&NSBundle::mainBundle(), identifier, title, body, sound);
+        let sounds_dir = std::env::home_dir().map(|home| home.join("Library/Sounds"));
+        let request = request(
+            &NSBundle::mainBundle(),
+            sounds_dir.as_deref(),
+            identifier,
+            title,
+            body,
+            sound,
+        );
         let done = RcBlock::new(|error: *mut NSError| {
             // SAFETY: a non-null error lives for the callback.
             if let Some(error) = unsafe { error.as_ref() } {
@@ -258,17 +273,21 @@ fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
         dir.path(),
     );
     let sounds = parsed.config.unwrap().notification_sounds;
+    let custom = "my-chime.aiff";
+    std::fs::copy("/System/Library/Sounds/Ping.aiff", dir.path().join(custom)).unwrap();
     for (sound, expected) in [
         (sounds.needs_you, "chasm-Glass.aiff"),
         (sounds.finished, "chasm-Ping.aiff"),
         (sounds.shell, "chasm-Pop.aiff"),
+        (Some(custom.parse().unwrap()), custom),
     ] {
         let req = request(
             &bundle,
+            Some(dir.path()),
             "chasm:v1:test:s1",
             "chasm",
             "Waiting",
-            sound.map(chasm_config::NotificationSound::name),
+            sound.as_ref().map(chasm_config::NotificationSound::name),
         );
         assert_eq!(req.identifier().to_string(), "chasm:v1:test:s1");
         assert!(req.trigger().is_none());
@@ -284,8 +303,15 @@ fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
             Presentation::Banner | Presentation::List | Presentation::Sound
         );
     }
-    for sound in [None, Some("Missing")] {
-        let req = request(&bundle, "chasm:v1:test:s1", "chasm", "Waiting", sound);
+    for sound in [None, Some("Missing"), Some("missing.wav")] {
+        let req = request(
+            &bundle,
+            Some(dir.path()),
+            "chasm:v1:test:s1",
+            "chasm",
+            "Waiting",
+            sound,
+        );
         assert!(req.content().sound().is_none());
         assert_eq!(
             presentation(&req),

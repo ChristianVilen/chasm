@@ -59,7 +59,27 @@ fn notification_sounds_merge_and_validate_per_kind() {
         ]
     );
 
-    for bad in ["../Glass", "Glass.aiff", "''", "[Ping]", "false"] {
+    for file in ["Notify.wav", "A short chime.aiff", "tone.caf"] {
+        let sounds =
+            config(&format!("notifications:\n  sound:\n    finished: {file}")).notification_sounds;
+        assert_eq!(sounds.finished.as_ref().unwrap().name(), file);
+        let json = serde_json::to_string(&sounds).unwrap();
+        assert_eq!(
+            serde_json::from_str::<NotificationSounds>(&json).unwrap(),
+            sounds
+        );
+    }
+
+    for bad in [
+        "../Glass",
+        "../test.wav",
+        "/tmp/file.caf",
+        "bad.mp3",
+        ".wav",
+        "''",
+        "[Ping]",
+        "false",
+    ] {
         let parsed = parse(&format!(
             "notifications:\n  sound: {{ needs_you: {bad}, shell: Tink }}"
         ));
@@ -67,7 +87,10 @@ fn notification_sounds_merge_and_validate_per_kind() {
         assert_eq!(parsed.diagnostics[0].severity, Severity::Error);
         let sounds = parsed.config.unwrap().notification_sounds;
         assert_eq!(sounds.needs_you, None);
-        assert_eq!(sounds.shell.map(NotificationSound::name), Some("Tink"));
+        assert_eq!(
+            sounds.shell.as_ref().map(NotificationSound::name),
+            Some("Tink")
+        );
     }
 }
 

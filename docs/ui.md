@@ -64,11 +64,18 @@ for an unread completed turn. `shell` is for notifications from programs
 in a terminal (OSC 9 or 777). Use `none` to silence one kind, including
 in a channel override.
 
-Use the exact name without a path or extension. The choices are `Basso`,
+Use the built-in name without a path or extension. The choices are `Basso`,
 `Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`, `Ping`, `Pop`,
 `Purr`, `Sosumi`, `Submarine` and `Tink`. An invalid choice leaves the
 inherited value in effect. Check for errors with `chasm config check` and
 see the effective values with `chasm config show`.
+
+For a custom sound, put a short audio file in `~/Library/Sounds` and set
+the value to its filename, for example `finished: chime.wav`. Use a
+`.wav`, `.aiff` or `.caf` file under 30 seconds in a
+[format supported by macOS notifications](https://developer.apple.com/documentation/usernotifications/unnotificationsound).
+To convert an MP3 to a PCM WAV, run
+`afconvert chime.mp3 -f WAVE -d LEI16 ~/Library/Sounds/chime.wav`.
 
 The app bundle links to the AIFF files in `/System/Library/Sounds`.
 A missing resource leaves the banner silent. Sounds follow the same
