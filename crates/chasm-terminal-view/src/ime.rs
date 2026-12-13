@@ -329,8 +329,8 @@ impl InputHandler for TerminalInputHandler {
     }
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut App) {
-        if let (Some(pane), Some(text)) = (self.pane.upgrade(), item.text()) {
-            pane.update(cx, |pane, cx| pane.paste_text(text, cx));
+        if let Some(pane) = self.pane.upgrade() {
+            pane.update(cx, |pane, cx| pane.paste_item(item, cx));
         }
     }
 

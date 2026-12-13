@@ -37,8 +37,7 @@ pub const KEY_CONTEXT: &str = "Terminal";
 actions!(
     terminal,
     [
-        /// Pastes the clipboard's text into the program, bracketed when it
-        /// asked for bracketed paste.
+        /// Pastes text or a file path, bracketed when the program asks for it.
         Paste
     ]
 );

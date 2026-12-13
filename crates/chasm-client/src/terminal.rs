@@ -48,6 +48,7 @@
 //! ```
 
 mod state;
+pub use state::input_bytes;
 
 use std::collections::BTreeSet;
 use std::fmt;

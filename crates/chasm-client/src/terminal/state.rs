@@ -720,7 +720,7 @@ fn copy_all_but_rows(dst: &mut Screen, src: &Screen) {
 }
 
 /// What an input event costs the queue: its text, plus a fixed amount.
-fn input_bytes(event: &InputEvent) -> usize {
+pub fn input_bytes(event: &InputEvent) -> usize {
     const FIXED: usize = 16;
     FIXED
         + match event {

@@ -1337,6 +1337,7 @@ impl Shim {
         };
         session_dir::write_json_atomic(&self.dir, EXIT, &exit)
             .map_err(|e| format!("cannot write {EXIT}: {e}"))?;
+        session_dir::remove_pastes(&self.dir);
         let mut st = self.state();
         st.exit = Some(exit);
         if let Some((_, cancelled)) = &st.searching {

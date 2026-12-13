@@ -153,6 +153,8 @@ pub(crate) fn prepare_popup(
     let dir = run_dir(&shared.paths, &terminal, &run);
     // An unreadable record is left to recovery, which reports it.
     if let Ok(Some(exit)) = session_dir::read_json::<ExitInfo>(&dir, EXIT) {
+        // EnsurePopup can seal this run before recovery hears the exit.
+        session_dir::remove_pastes(&dir);
         let spool_broken_at = exit
             .spool_broken_at
             .or_else(|| recovery::read_spool_broken(&dir).ok().flatten());
@@ -531,6 +533,8 @@ pub(crate) fn record_end(
     spool_broken_at: Option<u64>,
     exit: Option<&ExitInfo>,
 ) -> rusqlite::Result<()> {
+    // Recovery can also find a run whose shim died without cleaning up.
+    session_dir::remove_pastes(&run_dir(&shared.paths, session, run));
     let remain = shared.settings.config().terminal.remain_on_exit;
     let closed = {
         let mut db = shared.db();

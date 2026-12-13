@@ -12,6 +12,17 @@ and to the composer, where it moves forward a character, and only the ⌘ keys
 remain. `⌘/` opens the list of every key without the prefix, and `⇧⌘P` lists
 every command with its keys.
 
+## Terminal paste
+
+Drop files or folders onto a terminal pane to insert their original paths at
+the cursor. Chasm escapes shell characters and separates paths with spaces.
+If any path contains a control character or isn't valid UTF-8, Chasm refuses
+the whole drop.
+
+With an image on the clipboard, ⌘V saves a private PNG and inserts its path.
+The file stays available when you switch panes and is deleted when that
+terminal run ends. Neither action presses Enter.
+
 ## Terminal links
 
 Hold ⌘ over a URL to underline it and preview its destination. ⌘-click to

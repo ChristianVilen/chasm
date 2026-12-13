@@ -488,9 +488,13 @@ fn a_popup_follows_an_unheard_exit_and_replaces_a_blocked_one() {
         ran_ms: None,
         typed: false,
     };
+    let pastes = dir("1").join(session_dir::PASTES);
+    fs::create_dir(&pastes).unwrap();
+    fs::write(pastes.join("image-example.png"), b"example").unwrap();
     session_dir::write_json_atomic(&dir("1"), EXIT, &exit).unwrap();
     assert_eq!(terminal(&app.act(popup.clone())), first);
     fx.child_pid(first, "2");
+    assert!(!pastes.exists());
     let end: (String, Option<i32>) = fx
         .live
         .env

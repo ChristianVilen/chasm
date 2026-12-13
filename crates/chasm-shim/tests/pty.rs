@@ -384,6 +384,10 @@ fn alive(pid: i32) -> bool {
 #[test]
 fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     let mut session = Session::shell();
+    let pastes = session.dir().join(session_dir::PASTES);
+    fs::create_dir(&pastes).unwrap();
+    let image = pastes.join("clipboard.png");
+    fs::write(&image, b"example").unwrap();
     let mut viewer = session.connect(Role::Viewer, true);
     viewer.until_row("the prompt", |r| r.starts_with("chasm$"));
     // The arithmetic shows the shell ran the line, not just echoed it.
@@ -458,6 +462,7 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     let history_start = viewer.screen.as_ref().unwrap().history_start;
     assert_eq!(history_start, evicted_before);
 
+    assert!(image.exists());
     viewer.type_line("exit 3");
     while viewer.next().is_some() {}
     assert!(
@@ -473,6 +478,7 @@ fn viewer_input_reaches_the_shell_and_it_survives_a_killed_client() {
     );
     let exit = session.wait_exit();
     assert_eq!(exit.status, Some(3));
+    assert!(!pastes.exists());
 }
 
 /// Run by the test above: connects as a viewer, types a line and waits to

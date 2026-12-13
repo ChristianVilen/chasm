@@ -46,6 +46,8 @@ use crate::theme::TerminalTheme;
 use crate::trace;
 use crate::view::{TerminalFont, TerminalView, ViewRequest};
 
+mod paste;
+
 /// How long a refusal or unsent input stays on screen.
 const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a pane stays attached once its host hides it, so switching
@@ -126,6 +128,7 @@ pub struct TerminalPane {
     blink_off: bool,
     _blink: Option<Task<()>>,
     keyboard: Keyboard,
+    pending_image: Option<paste::Pending>,
     /// Text an input method is composing, drawn at the cursor.
     pub(crate) preedit: Option<Preedit>,
     notice: Option<SharedString>,
@@ -150,6 +153,20 @@ impl TerminalPane {
         paths: ChannelPaths,
         terminal: TerminalId,
         run: RunSeq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (wake, pump) = pump(cx);
+        let viewer = Viewer::open(paths.clone(), terminal, run, wake);
+        Self::with_viewer(paths, terminal, run, viewer, pump, window, cx)
+    }
+
+    fn with_viewer(
+        paths: ChannelPaths,
+        terminal: TerminalId,
+        run: RunSeq,
+        viewer: Viewer,
+        pump: Task<()>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -182,8 +199,6 @@ impl TerminalPane {
         // The view's font and theme change the cell size and the painting.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, Self::view_request).detach();
-        let (wake, pump) = pump(cx);
-        let viewer = Viewer::open(paths.clone(), terminal, run, wake);
         let pane = Self {
             paths,
             terminal,
@@ -198,6 +213,7 @@ impl TerminalPane {
             blink_off: false,
             _blink: None,
             keyboard: Keyboard::default(),
+            pending_image: None,
             preedit: None,
             notice: None,
             exit_notice: true,
@@ -499,6 +515,13 @@ impl TerminalPane {
     /// Sends `event`, showing the live screen again if it was scrolled
     /// back; false if it wasn't sent.
     fn deliver(&mut self, event: InputEvent, cx: &mut Context<Self>) -> bool {
+        if let Some(pending) = &mut self.pending_image {
+            if pending.push(event) {
+                return true;
+            }
+            self.show_notice("Not sent: input queue full while saving image".into(), cx);
+            return false;
+        }
         let events = match self.viewer.status() {
             Status::Ready(attached) => fit(event, attached.features),
             _ => vec![event],
@@ -540,6 +563,9 @@ impl TerminalPane {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if cx.has_active_drag() {
+            paste::restore_drag_hover(window, cx);
+        }
         if trace::enabled() {
             self.trace("key", cx);
         }
@@ -616,8 +642,13 @@ impl TerminalPane {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = chasm_editor::take_clipboard(cx).and_then(|item| item.text()) {
-            self.paste_text(text, cx);
+        #[cfg(target_os = "macos")]
+        if let Some(read) = paste::clipboard_image(cx) {
+            self.paste_image(read, cx);
+            return;
+        }
+        if let Some(item) = chasm_editor::take_clipboard(cx) {
+            self.paste_item(item, cx);
         }
     }
 
@@ -751,6 +782,8 @@ impl Render for TerminalPane {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_action(cx.listener(Self::paste))
+            .on_drag_move(paste::file_drag)
+            .on_drop(cx.listener(Self::drop_paths))
             .on_action(cx.listener(Self::open_find))
             .relative()
             .size_full()

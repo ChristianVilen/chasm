@@ -12,9 +12,10 @@
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
 //! | `abandoned` | chasmd | Empty; written by recovery under the lock when a run never recorded a child. A shim refuses a directory that has it |
 //! | `shim.log` | shim | The shim's own diagnostics |
+//! | `pastes/` | terminal viewer | Private clipboard PNGs until the PTY child exits |
 //!
 //! A PTY session has only `shim.lock`, `intent.json`, `child.json`,
-//! `exit.json` and `shim.log`: its output lives in the shim's terminal.
+//! `exit.json`, `shim.log` and optional `pastes/`: its output lives in the shim's terminal.
 //!
 //! JSON files are replaced whole by write-then-rename. `out.idx` and `in.log`
 //! use the checksummed frames of [`chasm_shim_protocol::framing`] with a CBOR
@@ -46,9 +47,20 @@ pub const ERR: &str = "err.bin";
 pub const OUT_IDX: &str = "out.idx";
 pub const IN_LOG: &str = "in.log";
 pub const SHIM_LOG: &str = "shim.log";
+pub const PASTES: &str = "pastes";
 /// [`SpoolBroken`], written once `out.bin` or `out.idx` stops taking the
 /// child's stdout.
 pub const SPOOL_BROKEN: &str = "spool_broken.json";
+
+/// Only the run's private clipboard directory belongs to the terminal.
+/// A dropped path never enters it.
+pub fn remove_pastes(dir: &Path) {
+    if let Err(e) = fs::remove_dir_all(dir.join(PASTES))
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("cannot remove terminal pastes in {}: {e}", dir.display());
+    }
+}
 
 /// Environment variable the shim sets in the child to [`Intent::run_token`],
 /// so leftover descendants of the run can be found after the child is gone.
