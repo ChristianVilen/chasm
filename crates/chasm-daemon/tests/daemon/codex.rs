@@ -1353,10 +1353,10 @@ fn a_steer_joins_the_turn_codex_runs() {
         .iter()
         .find(|w| w["method"] == "thread/start")
         .unwrap();
-    assert_eq!(
-        start["params"]["developerInstructions"],
-        format!("Be brief.\n\n{}", chasm_daemon::skill::HINT)
-    );
+    let instructions = start["params"]["developerInstructions"].as_str().unwrap();
+    assert!(instructions.starts_with(&format!("Be brief.\n\n{}\n", chasm_daemon::skill::HINT)));
+    assert!(instructions.contains("request_user_input_async"));
+    assert!(instructions.contains("end your turn"));
 
     // Nor can a rewind go back into Codex's turn, to before the steer.
     let refused = app.act(Action::Rewind {
