@@ -579,7 +579,14 @@ impl Browser {
 
     /// The frozen page dimmed around `rect`, the area's outline and its
     /// size, which tells a gap or a control's measure while dragging.
-    fn marked(&self, rect: Rect, size: Size<Pixels>) -> Vec<Div> {
+    fn marked(&self, selection: Rect, size: Size<Pixels>, window: &Window) -> Vec<Div> {
+        // GPUI rounds absolute positions and lengths independently. Snap
+        // both corners first so adjacent shades meet on the same pixel
+        // even when the pointer is between pixels.
+        let rect = Rect::from_corners(
+            window.pixel_snap_point(selection.origin),
+            window.pixel_snap_point(selection.bottom_right()),
+        );
         let shade = |left: Pixels, top: Pixels, width: Pixels, height: Pixels| {
             div()
                 .absolute()
@@ -644,8 +651,8 @@ impl Browser {
                 .whitespace_nowrap()
                 .child(format!(
                     "{} × {}",
-                    f32::from(rect.size.width).round(),
-                    f32::from(rect.size.height).round()
+                    f32::from(selection.size.width).round(),
+                    f32::from(selection.size.height).round()
                 )),
         ]
     }
@@ -855,7 +862,7 @@ impl Render for Browser {
                 match drag {
                     Some((start, end)) => {
                         let rect = capture::selection(*start, *end, *size);
-                        body = body.children(self.marked(rect, *size));
+                        body = body.children(self.marked(rect, *size, window));
                         if let Some(crop) = crop {
                             noted = true;
                             body = body.child(self.note(crop, rect, window, cx))

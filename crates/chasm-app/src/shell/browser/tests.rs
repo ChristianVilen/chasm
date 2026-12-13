@@ -4,6 +4,54 @@ use chasm_core::channel::Channel;
 use gpui::{Modifiers, TestAppContext, point, size};
 
 #[gpui::test]
+fn fractional_drags_leave_no_seams_in_the_shade(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        SyncHub::init_offline(cx);
+    });
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
+    for scale in [1., 2.] {
+        cx.simulate_scale_factor_change(scale);
+        // Rounding the start and height independently can leave a gap
+        // (0.4 + 0.4) or shade a row twice (0.6 + 0.6).
+        for fraction in [0.6, 0.4] {
+            let offset = px(fraction / scale);
+            pane.update(cx, |b, cx| {
+                b.mode = Mode::Frozen {
+                    frame: Frame::new(1, 1, vec![255; 4], br#"{"width":300,"height":200}"#)
+                        .unwrap(),
+                    size: size(px(300.), px(200.)),
+                    drag: Some((
+                        point(px(40.), px(60.) + offset),
+                        point(px(110.), px(113.) + offset * 2.),
+                    )),
+                    crop: None,
+                };
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let mut shade = cx.update(|window, _| {
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .filter(|q| {
+                        q.background.as_solid() == Some(style::alpha(style::well(), 0.42).into())
+                    })
+                    .map(|q| q.bounds)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(shade.len(), 4);
+            shade.sort_by_key(|bounds| bounds.top());
+            for side in &shade[1..3] {
+                assert_eq!(shade[0].bottom(), side.top());
+                assert_eq!(side.bottom(), shade[3].top());
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn rejected_crop_releases_the_pointer(cx: &mut TestAppContext) {
     cx.update(|cx| {
         chasm_editor::init(cx);
@@ -181,7 +229,7 @@ fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     let origin = pane.read_with(cx, |b, _| b.bounds.get().origin);
-    let mut mark = |from: (f32, f32), to: (f32, f32), cx: &mut gpui::VisualTestContext| {
+    let mark = |from: (f32, f32), to: (f32, f32), cx: &mut gpui::VisualTestContext| {
         let at = |(x, y): (f32, f32)| origin + point(px(x), px(y));
         cx.simulate_mouse_down(at(from), MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(at(to), MouseButton::Left, Modifiers::none());
