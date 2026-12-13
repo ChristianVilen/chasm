@@ -453,6 +453,12 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
         return Ok(None);
     }
     let (steer_only, wait_turn) = match live.turn {
+        // Codex refuses a steer into a manual compaction: prompts wait
+        // for it to end.
+        TurnState::Running {
+            cause: chasm_model::TurnCause::Compact {},
+            ..
+        } => return Ok(None),
         TurnState::Running { .. } => (true, None),
         TurnState::Idle {} => {
             if in_flight(&shared.db(), session, run, live.last_turn).map_err(|e| e.to_string())? {

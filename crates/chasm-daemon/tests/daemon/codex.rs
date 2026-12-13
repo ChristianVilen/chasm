@@ -1135,6 +1135,81 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
     );
 }
 
+/// Codex refuses to steer a manual compaction's turn: a prompt sent while
+/// one runs, steer or not, waits for it to end and then starts a turn.
+#[test]
+fn a_prompt_sent_during_a_manual_compaction_waits_for_it() {
+    let mut script = scripts("resume").remove(0);
+    script.push_str(r#"
+{"dir":"in","msg":{"id":"a","method":"thread/compact/start"}}
+{"dir":"out","msg":{"id":"a","result":{}}}
+{"dir":"out","msg":{"method":"turn/started","params":{"turn":{"id":"manual"}}}}
+{"dir":"out","msg":{"method":"item/started","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
+{"do":"wait","file":"finish"}
+{"dir":"out","msg":{"method":"item/completed","params":{"turnId":"manual","item":{"type":"contextCompaction","id":"c"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"manual","status":"completed"}}}}
+{"dir":"in","msg":{"id":"next","method":"turn/start"}}
+{"dir":"out","msg":{"id":"next","result":{"turn":{"id":"after"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"after","status":"completed"}}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    done(app.act(Action::Send {
+        session,
+        text: "/compact".into(),
+        attachments: vec![],
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    }));
+    wait_until("the compaction's turn", || {
+        matches!(
+            live.live_state(&id).turn,
+            TurnState::Running {
+                cause: chasm_model::TurnCause::Compact {},
+                ..
+            }
+        )
+    });
+    let steered = send_as(&mut app, session, "$implement", SendMode::Steer);
+    let user_messages = || {
+        live.timeline(&id)
+            .iter()
+            .filter(|(_, i)| matches!(i.body, ItemBody::UserMessage { .. }))
+            .count()
+    };
+    // The prompt stays queued, and out of the transcript, while it runs.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(matches!(
+        live.live_state(&id).turn,
+        TurnState::Running { .. }
+    ));
+    let prompts = |writes: &[Value]| {
+        writes
+            .iter()
+            .filter(|w| w["method"] == "turn/start" || w["method"] == "turn/steer")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(prompts(&written(&live, &id, "1")).len(), 1);
+    assert_eq!(user_messages(), 1);
+    fs::write(live.codex_dir().join("finish"), "").unwrap();
+    wait_turn(&live, &id, RunSeq(1), 3);
+    let prompts = prompts(&written(&live, &id, "1"));
+    assert_eq!(methods(&prompts), ["turn/start", "turn/start"]);
+    assert_eq!(prompts[1]["params"]["input"][0]["text"], "$implement");
+    assert!(
+        live.timeline(&id)
+            .iter()
+            .any(|(_, i)| i.id == chasm_model::ItemId::for_action(steered))
+    );
+    assert_eq!(user_messages(), 2);
+}
+
 /// `/clear` waits for the running turn, then has Codex start a new thread
 /// as the run's own opened, which the session goes on in: the next prompt
 /// goes to it, and the transcript shows the clear as a notice.

@@ -379,6 +379,8 @@ pub enum TurnCause {
     Resume {},
     /// A background task finished and woke the agent.
     Task { task: TaskId },
+    /// A manual compaction, which takes no prompt until it ends.
+    Compact {},
 }
 
 /// A change to the agent's task list.
