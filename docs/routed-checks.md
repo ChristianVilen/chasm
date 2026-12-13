@@ -62,7 +62,9 @@ Each invocation occupies one rroute command slot during the remote job,
 including the GPU wait. A long repeat can block another checkout. The
 message `no free command slot: slot wait expired` means the worker never
 launched the suite. Allow other checks to finish. The worker's
-`RROUTE_SLOT_WAIT` defaults to 20 seconds. The
+`RROUTE_SLOT_WAIT` defaults to 600 seconds; setting it on the Mac has no
+effect. Change the worker's job limit with
+`RROUTE_HOST=chasm-remote rroute machine slots COUNT`. The
 separate `GPU lock timed out` happens after both builds. A failed
 scenario stops the batch at that case. Check the last printed step and
 the failed entries in `worker.json` if pulled. A top-level
