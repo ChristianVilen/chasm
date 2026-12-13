@@ -197,6 +197,8 @@ enum Picture {
         preview: Arc<RenderImage>,
         /// The file's own size in pixels.
         natural: (u32, u32),
+        /// Whether any of its pixels lets what is behind it show.
+        translucent: bool,
     },
 }
 
@@ -284,6 +286,18 @@ impl Viewer {
     }
 }
 
+/// Whether any pixel of `image`'s first frame is less than opaque.
+fn translucent(image: &RenderImage) -> bool {
+    // BGRA, alpha last.
+    image.as_bytes(0).is_some_and(|bytes| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] < u8::MAX)
+    })
+}
+
 /// The room a fitted image leaves at the window's sides, and above and
 /// below it for the controls.
 const MARGIN_X: gpui::Rems = style::r(24.);
@@ -347,10 +361,12 @@ impl ChatView {
         // A file no larger than its preview is already at its own pixels.
         let read = (natural.0 > drawn.width.0 as u32 || natural.1 > drawn.height.0 as u32)
             .then(|| super::attachments::images::local::original(path.clone(), cx));
+        let translucent = translucent(&preview);
         let picture = Picture::Local {
             path,
             preview,
             natural,
+            translucent,
         };
         self.show_picture(picture, read, window, cx);
     }
@@ -584,7 +600,13 @@ impl ChatView {
                 .h(bounds.size.height)
         };
         let source = viewer.bitmap(f32::from(bounds.size.width) * stage.scale, cx);
-        let local = path.is_some();
+        let canvas = matches!(
+            viewer.picture,
+            Picture::Local {
+                translucent: true,
+                ..
+            }
+        );
         let picture = placed(bounds)
             .id("image-picture")
             .debug_selector(|| "image-picture".to_owned())
@@ -594,8 +616,10 @@ impl ChatView {
             .map(|picture| match source {
                 Some(source) => picture
                     // Light behind a reply's transparent diagram, as in the
-                    // transcript.
-                    .when(local, |d| d.bg(style::image_canvas()))
+                    // transcript. Only there: the viewer fades in, and gpui
+                    // fades each layer apart, so an opaque image would show
+                    // the light through it until the fade ends.
+                    .when(canvas, |d| d.bg(style::image_canvas()))
                     .child(img(source).size_full().object_fit(ObjectFit::Fill)),
                 None => picture
                     .flex()
@@ -1231,5 +1255,27 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
+    }
+
+    /// Only an image that lets things through has the light canvas behind
+    /// it, which would otherwise show through an opaque one as it fades in.
+    #[gpui::test]
+    fn the_canvas_is_only_behind_a_translucent_image(cx: &mut gpui::TestAppContext) {
+        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        cx.simulate_click(inline.center(), Modifiers::none());
+        frames(cx);
+        chat.read_with(cx, |c, _| match c.viewer.as_ref().map(|v| &v.picture) {
+            Some(super::Picture::Local { translucent, .. }) => assert!(!translucent),
+            _ => panic!("no reply image open"),
+        });
+        let bitmap = |alpha: u8| {
+            let mut pixels = image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 90, 160, 255]));
+            pixels.put_pixel(3, 5, image::Rgba([40, 90, 160, alpha]));
+            gpui::RenderImage::new(vec![image::Frame::new(pixels)])
+        };
+        assert!(!super::translucent(&bitmap(255)));
+        assert!(super::translucent(&bitmap(0)));
+        assert!(super::translucent(&bitmap(128)));
     }
 }
