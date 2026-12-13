@@ -181,12 +181,7 @@ impl ChatView {
                         window,
                         cx,
                     );
-                    if p.mode == chasm_protocol::SendMode::Steer
-                        && self.harness() == chasm_model::Harness::Codex
-                    {
-                        return frame(&row, user);
-                    }
-                    return frame(&row, div().opacity(0.7).child(user).into_any_element());
+                    return frame(&row, user);
                 }
                 let Some(view) = view else {
                     return div().into_any_element();
@@ -2064,7 +2059,7 @@ impl ChatView {
             let ends_turn = ends_turn || (latest && item.turn.is_none());
             if ends_turn
                 && status == ItemStatus::Complete
-                && let Some(actions) = self.reply_actions(item, total, None, me)
+                && let Some(actions) = self.reply_actions(item, total, None, !latest, me)
             {
                 // Every turn's reply keeps its actions' room, shown or
                 // not, and in a chat that doesn't take input, so no reply
@@ -2117,7 +2112,9 @@ impl ChatView {
         let actions = (row.members.first())
             .filter(|_| active)
             .and_then(|id| self.view(hub, &ScopeId::Main {})?.get(id))
-            .and_then(|reply| self.reply_actions(&reply.item, reply.text_total, ended.clone(), me));
+            .and_then(|reply| {
+                self.reply_actions(&reply.item, reply.text_total, ended.clone(), true, me)
+            });
         match actions {
             Some(actions) => status_row()
                 .pl_0()
@@ -2173,6 +2170,7 @@ impl ChatView {
         item: &Item,
         total: Option<u64>,
         after: Option<String>,
+        fade: bool,
         me: &WeakEntity<ChatView>,
     ) -> Option<Div> {
         let ItemBody::AssistantText { text, resume_at } = &item.body else {
@@ -2235,13 +2233,10 @@ impl ChatView {
                     })
                     .ok();
             });
-        // Drawn only while shown, so each showing fades in from nothing.
-        let shown = SharedString::from(format!("reply-actions-{:?}", item.id));
         let row = div()
             .flex()
             .items_center()
             .gap(style::r(2.))
-            .child(Hover::appearance(shown.clone()))
             .child(copy)
             .children(fork)
             .child(quote)
@@ -2253,7 +2248,12 @@ impl ChatView {
                     .ml(style::r(2.))
                     .ty(style::ty::CAPTION)
             }));
-        Some(Hover::appearing(row, &shown))
+        // The latest reply's actions are already visible in the status
+        // row when a send moves them onto the reply.
+        Some(row.when(fade, |row| {
+            let shown = SharedString::from(format!("reply-actions-{:?}", item.id));
+            Hover::appearing(row.child(Hover::appearance(shown.clone())), &shown)
+        }))
     }
 
     /// Time from the first printable output, even if the card is open or

@@ -4195,7 +4195,24 @@ pub(crate) mod tests {
         cx: &mut VisualTestContext,
     ) -> usize {
         cx.run_until_parked();
+        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
         chat.update_in(cx, |chat, window, cx| {
+            let origin = bubble
+                .origin
+                .scale(window.scale_factor())
+                .map(|p| p.round());
+            let fill = window
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.bounds.origin == origin)
+                .expect("painted prompt bubble")
+                .background
+                .as_solid();
+            assert_eq!(
+                fill,
+                Some(style::panel2().into()),
+                "prompt changed brightness"
+            );
             let key = RowKey::Item(ScopeId::Main {}, ItemId::for_action(id));
             let rows: Vec<&RowKey> = chat.rows.iter().map(|r| &r.key).collect();
             assert_eq!(rows.last(), Some(&&RowKey::Status), "{rows:?}");
@@ -4381,6 +4398,45 @@ pub(crate) mod tests {
         assert_eq!(layout(cx, 0), (bubble, false));
     }
 
+    #[gpui::test]
+    fn rejecting_a_prompt_restores_it_before_new_typing(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("stop-disabled").is_some());
+        cx.simulate_input("second");
+        assert!(cx.debug_bounds("stop-disabled").is_none());
+        assert!(cx.debug_bounds("Queue").is_some());
+        assert_eq!(text(&chat, cx), "second");
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let action_id = hub
+                .acted()
+                .iter()
+                .find(|(_, a)| matches!(a, chasm_protocol::Action::Send { .. }))
+                .unwrap()
+                .0;
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id,
+                    result: chasm_protocol::ActResult::Rejected {
+                        reason: chasm_protocol::Rejection::RunUnavailable {},
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), "first\n\nsecond");
+        assert!(cx.debug_bounds("prompt-bubble").is_none());
+        assert!(cx.debug_bounds("status-row").is_none());
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "");
+        assert!(cx.debug_bounds("Write a follow-up").is_none());
+        assert!(cx.debug_bounds("stop-disabled").is_none());
+    }
+
     /// Enter on an idle session shows the prompt in the transcript at once,
     /// as the user message it becomes, and keeps that row at that place
     /// through chasmd's queue, the write, the turn's start and the echo,
@@ -4391,6 +4447,7 @@ pub(crate) mod tests {
         let (chat, cx) = asked(cx, live(1, ""));
         assert!(chat.read_with(cx, |c, _| c.rows.iter().all(|r| r.key != RowKey::Status)));
         cx.simulate_input("hello");
+        let slot = cx.debug_bounds("composer-action").unwrap();
         cx.simulate_keystrokes("enter");
         let id = cx.update(|_, cx| {
             let a = Actions::global(cx).read(cx);
@@ -4399,6 +4456,18 @@ pub(crate) mod tests {
             ids[0]
         });
         let at = sent_frame(&chat, id, cx);
+        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
+        let stop = cx.debug_bounds("stop-disabled").expect("waiting for turn");
+        let check_composer = |cx: &mut VisualTestContext, selector| {
+            assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
+            assert_eq!(cx.debug_bounds("composer-action"), Some(slot));
+            assert_eq!(cx.debug_bounds(selector), Some(stop));
+            assert!(cx.debug_bounds("Write a follow-up").is_some());
+        };
+        check_composer(cx, "stop-disabled");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_click(stop.center(), Default::default());
+        assert!(!interrupting(cx));
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Working {
@@ -4417,6 +4486,21 @@ pub(crate) mod tests {
         });
         serve_live(cx, vec![(1, l.clone())], 1);
         assert_eq!(sent_frame(&chat, id, cx), at, "queued");
+        check_composer(cx, "stop-disabled");
+
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let ack = chasm_client::Event::Ack {
+                action_id: id,
+                result: chasm_protocol::ActResult::Done {
+                    created: None,
+                    draft_rev: Some(chasm_protocol::DraftRev(2)),
+                },
+            };
+            hub.apply_events(vec![ack], cx);
+        });
+        assert_eq!(sent_frame(&chat, id, cx), at, "acknowledged");
+        check_composer(cx, "stop-disabled");
 
         l.queued.clear();
         l.outbox.push(OutboxRow {
@@ -4430,6 +4514,7 @@ pub(crate) mod tests {
         });
         serve_live(cx, vec![(1, l.clone())], 2);
         assert_eq!(sent_frame(&chat, id, cx), at, "being written");
+        check_composer(cx, "stop-disabled");
 
         l.outbox.clear();
         let turn = chasm_model::TurnId {
@@ -4448,6 +4533,7 @@ pub(crate) mod tests {
         l.state.last_turn = Some(turn);
         serve_live(cx, vec![(1, l.clone())], 3);
         assert_eq!(sent_frame(&chat, id, cx), at, "written, its turn runs");
+        check_composer(cx, "stop-live");
 
         let echo = chasm_protocol::TimelineRow {
             pos: chasm_protocol::TimelinePos(0),
@@ -4471,7 +4557,6 @@ pub(crate) mod tests {
         {
             use chasm_client::Event;
             use chasm_protocol::{Op, Row as WireRow, ServerMsg, SubId};
-            let hub = cx.update(|_, cx| SyncHub::global(cx));
             let handle = hub.read_with(cx, |hub, _| {
                 hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
             });
@@ -4485,6 +4570,9 @@ pub(crate) mod tests {
             });
         }
         assert_eq!(sent_frame(&chat, id, cx), at, "echoed");
+        check_composer(cx, "stop-live");
+        cx.simulate_click(stop.center(), Default::default());
+        assert!(interrupting(cx));
         cx.update(|_, cx| {
             assert_eq!(
                 Actions::global(cx).read(cx).prompts.all(session(1)).count(),
@@ -4502,6 +4590,7 @@ pub(crate) mod tests {
         l.state.last_worked_ms = Some(4000);
         serve_live(cx, vec![(1, l)], 4);
         assert_eq!(sent_frame(&chat, id, cx), at, "the turn ended");
+        assert!(cx.debug_bounds("Write a follow-up").is_none());
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Ended {

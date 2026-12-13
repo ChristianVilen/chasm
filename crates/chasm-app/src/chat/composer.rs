@@ -1529,9 +1529,24 @@ impl ChatView {
         });
     }
 
+    // A prompt already in the transcript can precede its turn ID.
+    // Show the follow-up composer, but only the turn enables actions.
+    fn show_follow_up(&self, turn: &Turn) -> bool {
+        turn.running.is_some() || !self.sent.is_empty()
+    }
+
+    fn placeholder(&self, follow_up: bool) -> SharedString {
+        if follow_up {
+            "Write a follow-up".into()
+        } else {
+            format!("Message {}", crate::harness::short_name(self.harness())).into()
+        }
+    }
+
     pub(super) fn composer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let chips = self.chips(window, cx);
         let turn = Turn::of(self.live_ref(cx));
+        let follow_up = self.show_follow_up(&turn);
         let sync = self.hub.read(cx).state();
         let can_act = sync.can_act();
         let actions = self.actions.read(cx);
@@ -1581,8 +1596,8 @@ impl ChatView {
             // The draft went with the create; it is in hand until that
             // hands over to the agent's chat or comes back.
             send_button("send", "Starting…", None, None, Press::Dimmed).into_any_element()
-        } else if turn.running.is_some() && empty {
-            let enabled = can_act && !stopping;
+        } else if follow_up && empty {
+            let enabled = turn.running.is_some() && can_act && !stopping;
             if stopping && lingers {
                 send_button("stop", "Stopping…", None, None, Press::Dimmed).into_any_element()
             } else {
@@ -1590,12 +1605,17 @@ impl ChatView {
                 let key = (!self.asking(cx))
                     .then(|| keymap::composer_shortcut("stop", cx))
                     .flatten();
-                send_button("stop", "Stop", key.clone(), None, Press::when(enabled))
-                    .child(stop_square())
+                let selector = if enabled {
+                    "stop-live"
+                } else {
+                    "stop-disabled"
+                };
+                stop_button(key.clone(), &turn, Press::when(enabled))
+                    .debug_selector(move || selector.to_owned())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
                     })
-                    .when(!lingers, |b| {
+                    .when(enabled && !lingers, |b| {
                         let tip = SharedString::from(format!(
                             "Stop the turn. {} cancels the running command.",
                             harness.as_str()
@@ -1615,6 +1635,7 @@ impl ChatView {
                 || compact_hint.is_some();
             let enabled = can_act && !empty && !blocked;
             let label = own.unwrap_or(match (turn.running, mode) {
+                (None, _) if follow_up => "Queue",
                 (None, _) => "Send",
                 (Some(_), SendMode::Steer) => "Steer",
                 (Some(_), SendMode::Queue) => "Queue",
@@ -1632,6 +1653,7 @@ impl ChatView {
                 .then(|| keymap::composer_shortcut("stop", cx))
                 .flatten();
             send_button("send", label, primary, enabled.then(style::accent), press)
+                .debug_selector(move || label.to_owned())
                 .when(enabled, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| this.send(mode, cx)))
                 })
@@ -1639,6 +1661,13 @@ impl ChatView {
                     let tip = SharedString::from(format!("Stop the turn with {stop}."));
                     b.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                 })
+                .into_any_element()
+        };
+        let foot_action = if answering.is_some() || self.launching() || own.is_some() {
+            foot_action
+        } else {
+            action_slot(foot_action, follow_up && empty, cx)
+                .debug_selector(|| "composer-action".to_owned())
                 .into_any_element()
         };
         let held = self.setup_row().is_some();
@@ -1690,7 +1719,20 @@ impl ChatView {
             None => empty && draft.is_none_or(|d| d.text().is_empty()),
         };
         let placeholder = bare.then(|| {
+            let label = match &answering {
+                Some(_) => SharedString::from("Type your own answer"),
+                _ if held => {
+                    let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
+                    SharedString::from(if waiting {
+                        "Add more while you wait"
+                    } else {
+                        "Write the first prompt while the worktree is set up"
+                    })
+                }
+                None => self.placeholder(follow_up),
+            };
             div()
+                .debug_selector(|| label.to_string())
                 .absolute()
                 .top(style::r(PAD_TOP))
                 .left(style::space::S14)
@@ -1698,30 +1740,7 @@ impl ChatView {
                 .truncate()
                 .ty(style::ty::BODY)
                 .text_color(style::faint())
-                .child(match (turn.running, &answering) {
-                    (_, Some(_)) => SharedString::from("Type your own answer"),
-                    _ if held => {
-                        let waiting = self.live_ref(cx).is_some_and(|l| !l.queued.is_empty());
-                        SharedString::from(if waiting {
-                            "Add more while you wait"
-                        } else {
-                            "Write the first prompt while the worktree is set up"
-                        })
-                    }
-                    (Some(_), None) => match (mode, alternate) {
-                        (SendMode::Steer, Some(key)) => {
-                            format!("Steer this turn, or queue a follow-up with {key}").into()
-                        }
-                        (SendMode::Steer, None) => "Steer this turn".into(),
-                        (SendMode::Queue, Some(key)) => {
-                            format!("Queue a follow-up, or steer with {key}").into()
-                        }
-                        (SendMode::Queue, None) => "Queue a follow-up".into(),
-                    },
-                    (None, None) => {
-                        format!("Message {}", crate::harness::short_name(harness)).into()
-                    }
-                })
+                .child(label)
         });
         let squeeze = self.foot_squeeze(window, cx);
         // A create on its way took the agent's settings as they were.
@@ -1903,7 +1922,8 @@ impl ChatView {
     pub(super) fn composer_preview(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
         let squeeze = self.foot_squeeze(window, cx);
         let live = self.live_ref(cx);
-        let running = Turn::of(live).running.is_some();
+        let turn = Turn::of(live);
+        let follow_up = self.show_follow_up(&turn);
         let strip = live.and_then(|l| self.task_strip(&l.state, true, cx));
         let goal = live.and_then(|l| self.goal_strip(&l.state, true, cx));
         let waiting = live.map_or(0, |l| l.state.open_requests.len());
@@ -1923,9 +1943,9 @@ impl ChatView {
                 style::wait(),
             )
         });
-        let action = if running {
+        let action = if follow_up {
             let key = keymap::composer_shortcut("stop", cx);
-            send_button("stop", "Stop", key, None, Press::Idle).child(stop_square())
+            stop_button(key, &turn, Press::Idle)
         } else {
             let key = keymap::prompt_keys(cx).primary;
             send_button("send", "Send", key, None, Press::Idle)
@@ -1943,9 +1963,11 @@ impl ChatView {
             } else {
                 style::faint()
             })
-            .child(SharedString::from(draft.unwrap_or_else(|| {
-                format!("Message {}", crate::harness::short_name(self.harness()))
-            })));
+            .child(
+                draft
+                    .map(SharedString::from)
+                    .unwrap_or_else(|| self.placeholder(follow_up)),
+            );
         div()
             .id("composer-preview")
             .flex_none()
@@ -1979,7 +2001,7 @@ impl ChatView {
                         self.speed_pill(false, squeeze, cx),
                     ],
                     status,
-                    action.into_any_element(),
+                    action_slot(action.into_any_element(), follow_up, cx).into_any_element(),
                     self.foot_room.track(cx.entity_id()),
                 ),
             ))
@@ -2383,6 +2405,51 @@ fn foot(
         .child(action)
 }
 
+/// Size one grid cell to the wider of Send and Stop, including the
+/// configured shortcuts. Only the visible button receives clicks.
+fn action_slot(action: AnyElement, showing_stop: bool, cx: &App) -> Div {
+    let other = if showing_stop {
+        send_button(
+            "measure-send",
+            "Send",
+            keymap::prompt_keys(cx).primary,
+            Some(style::accent()),
+            Press::Idle,
+        )
+    } else {
+        send_button(
+            "measure-stop",
+            "Stop",
+            keymap::composer_shortcut("stop", cx),
+            None,
+            Press::Idle,
+        )
+        .child(stop_square())
+    };
+    div()
+        .flex_none()
+        .grid()
+        .grid_cols_max_content(1)
+        .child(other.col_start(1).row_start(1).invisible())
+        .child(
+            div()
+                .col_start(1)
+                .row_start(1)
+                .flex()
+                .justify_end()
+                .child(action),
+        )
+}
+
+fn stop_button(key: Option<String>, turn: &Turn, press: Press) -> gpui::Stateful<Div> {
+    let press = if turn.running.is_some() {
+        press
+    } else {
+        Press::Pending
+    };
+    send_button("stop", "Stop", key, None, press).child(stop_square())
+}
+
 /// The approvals mode in force, and the one to come while a running
 /// agent hasn't taken it.
 pub(super) fn approvals_now(
@@ -2423,6 +2490,8 @@ enum Press {
     Idle,
     /// Dimmed and without its key.
     Dimmed,
+    /// Disabled until the turn arrives. Reserve the shortcut's space.
+    Pending,
 }
 
 impl Press {
@@ -2474,7 +2543,9 @@ fn send_button(
                     .when(live, |b| b.hover(|s| s.bg(style::hover())))
             }
         })
-        .when(press == Press::Dimmed, |b| b.opacity(0.6))
+        .when(matches!(press, Press::Dimmed | Press::Pending), |b| {
+            b.opacity(0.6)
+        })
         .when(live, |b| b.cursor_pointer())
         .children(key.map(|k| {
             kbd(
@@ -2485,6 +2556,7 @@ fn send_button(
                     Cap::Fill
                 },
             )
+            .when(press == Press::Pending, |cap| cap.invisible())
         }))
         .child(label)
 }
