@@ -322,16 +322,16 @@ impl UsageMeters {
 }
 
 /// `notifications.sound`: macOS banner sounds, silent unless named.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationSounds {
     pub needs_you: Option<NotificationSound>,
     pub finished: Option<NotificationSound>,
     pub shell: Option<NotificationSound>,
 }
 
-/// A supported macOS sound name without its extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct NotificationSound(&'static str);
+/// A built-in macOS sound name or a filename in the user's Library/Sounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotificationSound(String);
 
 impl NotificationSound {
     pub const NAMES: &[&str] = &[
@@ -351,8 +351,8 @@ impl NotificationSound {
         "Tink",
     ];
 
-    pub fn name(self) -> &'static str {
-        self.0
+    pub fn name(&self) -> &str {
+        &self.0
     }
 }
 
@@ -360,17 +360,21 @@ impl std::str::FromStr for NotificationSound {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        Self::NAMES
-            .iter()
-            .copied()
-            .find(|&name| name == text)
-            .map(Self)
-            .ok_or_else(|| {
-                format!(
-                    "unknown macOS sound {text:?}, expected one of {}",
-                    Self::NAMES.join(", ")
-                )
-            })
+        let file = text.rsplit_once('.').is_some_and(|(stem, ext)| {
+            !stem.is_empty()
+                && !stem.starts_with('.')
+                && !stem.contains(['/', '\\', ':'])
+                && !stem.chars().any(char::is_control)
+                && matches!(ext, "wav" | "aiff" | "caf")
+        });
+        if Self::NAMES.contains(&text) || file {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(format!(
+                "unknown macOS sound {text:?}, expected a .wav, .aiff or .caf filename or one of {}",
+                Self::NAMES.join(", ")
+            ))
+        }
     }
 }
 
@@ -382,8 +386,11 @@ impl<'de> Deserialize<'de> for NotificationSound {
     }
 }
 
-fn show_sound(sound: Option<NotificationSound>) -> String {
-    sound.map_or("none", NotificationSound::name).to_owned()
+fn show_sound(sound: &Option<NotificationSound>) -> String {
+    sound
+        .as_ref()
+        .map_or("none", NotificationSound::name)
+        .to_owned()
 }
 
 fn notification_sound(node: &Node) -> Result<Option<NotificationSound>, String> {
@@ -1264,7 +1271,7 @@ const KEYS: &[Key] = &[
             c.notification_sounds.needs_you = notification_sound(n)?;
             Ok(())
         },
-        get: |c| Some(show_sound(c.notification_sounds.needs_you)),
+        get: |c| Some(show_sound(&c.notification_sounds.needs_you)),
         default: "",
     },
     Key {
@@ -1273,7 +1280,7 @@ const KEYS: &[Key] = &[
             c.notification_sounds.finished = notification_sound(n)?;
             Ok(())
         },
-        get: |c| Some(show_sound(c.notification_sounds.finished)),
+        get: |c| Some(show_sound(&c.notification_sounds.finished)),
         default: "",
     },
     Key {
@@ -1282,7 +1289,7 @@ const KEYS: &[Key] = &[
             c.notification_sounds.shell = notification_sound(n)?;
             Ok(())
         },
-        get: |c| Some(show_sound(c.notification_sounds.shell)),
+        get: |c| Some(show_sound(&c.notification_sounds.shell)),
         default: "",
     },
     Key {

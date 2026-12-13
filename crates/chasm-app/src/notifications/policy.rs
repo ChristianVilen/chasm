@@ -32,10 +32,10 @@ pub struct Banner {
 }
 
 impl Banner {
-    pub fn sound(&self, sounds: &NotificationSounds) -> Option<NotificationSound> {
+    pub fn sound<'a>(&self, sounds: &'a NotificationSounds) -> Option<&'a NotificationSound> {
         match self.rank {
-            AttentionRank::NeedsYou => sounds.needs_you,
-            AttentionRank::FinishedUnread => sounds.finished,
+            AttentionRank::NeedsYou => sounds.needs_you.as_ref(),
+            AttentionRank::FinishedUnread => sounds.finished.as_ref(),
         }
     }
 }

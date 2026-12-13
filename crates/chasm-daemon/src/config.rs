@@ -128,7 +128,7 @@ impl Settings {
             }),
             idle_stop_secs: current.config.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: current.config.sidebar.outside_processes,
-            notification_sounds: current.config.notification_sounds,
+            notification_sounds: current.config.notification_sounds.clone(),
             default_modes: current.config.agents.default_mode.clone(),
             hide_older_codex_models: current.config.agents.hide_older_codex_models,
             diagnostics: current.diagnostics.clone(),
