@@ -171,23 +171,53 @@ fn plural(n: u32, noun: &str) -> String {
 }
 
 /// The gist of report `text`: its first paragraph that isn't a heading,
-/// as plain text, cut to [`GIST_MAX`]; and whether that is all it says.
+/// with the list it leads into when it ends in a colon, as plain text,
+/// cut to [`GIST_MAX`]; and whether that is all it says. A list in it
+/// loses its shape, so a gist with one is never all.
 pub(crate) fn gist(text: &str) -> (String, bool) {
+    let text = text.replace("\r\n", "\n");
     let mut paragraphs = text
         .split("\n\n")
         .map(str::trim)
         .filter(|p| !p.is_empty())
         .peekable();
     let mut skipped = false;
-    while let Some(p) = paragraphs.next_if(|p| is_heading(p)) {
-        skipped |= !p.is_empty();
+    while paragraphs.next_if(|p| is_heading(p)).is_some() {
+        skipped = true;
     }
-    let (flat, rest) = match paragraphs.next() {
-        Some(first) => (plain(first), paragraphs.next().is_some()),
-        None => (plain(text), false),
+    let (flat, whole) = match paragraphs.next() {
+        Some(first) => {
+            // A list may follow its lead-in on the next line.
+            let (lead, list) = match first.split_once("\n") {
+                Some((lead, rest))
+                    if lead.trim_end().ends_with(':')
+                        && rest.lines().next().is_some_and(is_item) =>
+                {
+                    (lead, Some(rest))
+                }
+                _ => (first, None),
+            };
+            let mut flat = plain(lead);
+            let mut lists = list.into_iter().collect::<Vec<_>>();
+            if list.is_none() && flat.ends_with(':') {
+                // A loose list's items are paragraphs of their own.
+                while let Some(list) = paragraphs.next_if(|p| is_list(p)) {
+                    lists.push(list);
+                }
+            }
+            let items = lists
+                .iter()
+                .flat_map(|list| items(list))
+                .collect::<Vec<_>>();
+            if !items.is_empty() {
+                flat = format!("{flat} {}", join_items(&items));
+            }
+            (flat, lists.is_empty() && paragraphs.next().is_none())
+        }
+        None => (plain(&text), true),
     };
     if flat.len() <= GIST_MAX {
-        return (flat, !skipped && !rest);
+        return (flat, !skipped && whole);
     }
     let end = flat.floor_char_boundary(GIST_MAX);
     let end = flat[..end].rfind(char::is_whitespace).unwrap_or(end);
@@ -202,6 +232,78 @@ fn is_heading(p: &str) -> bool {
         && (first.starts_with('#')
             || first.starts_with("```")
             || first.chars().all(|c| matches!(c, '-' | '*' | '_' | ' ')))
+}
+
+/// What follows the list marker `line` opens with, after an indent of
+/// at most one space: `- `, `* `, `+ `, `1. `, `1) `.
+fn after_marker(line: &str) -> Option<&str> {
+    let line = line.strip_prefix(' ').unwrap_or(line);
+    match line.as_bytes() {
+        [b'-' | b'*' | b'+', b' ', ..] => Some(&line[2..]),
+        _ => {
+            let number = line.trim_start_matches(|c: char| c.is_ascii_digit());
+            let digits = line.len() - number.len();
+            ((1..=9).contains(&digits))
+                .then(|| number.strip_prefix(". ").or(number.strip_prefix(") ")))
+                .flatten()
+        }
+    }
+}
+
+/// A line that opens a list item, not a rule such as `* * *`.
+fn is_item(line: &str) -> bool {
+    after_marker(line).is_some() && !is_heading(line)
+}
+
+/// A paragraph that is a list: its first line opens an item.
+fn is_list(p: &str) -> bool {
+    p.lines().next().is_some_and(is_item)
+}
+
+/// The items of list paragraph `list`, without their markers. An
+/// indented line goes on with the item above it, without the bullet of
+/// an item nested in it.
+fn items(list: &str) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for line in list.lines().filter(|l| !l.trim().is_empty()) {
+        if let Some(item) = after_marker(line) {
+            items.push(item.trim().to_owned());
+            continue;
+        }
+        let line = line.trim();
+        let line = match line.as_bytes() {
+            [b'-' | b'*' | b'+', b' ', ..] => &line[2..],
+            _ => line,
+        };
+        match items.last_mut() {
+            Some(item) => {
+                item.push(' ');
+                item.push_str(line);
+            }
+            None => items.push(line.to_owned()),
+        }
+    }
+    items
+}
+
+/// `items` as one line of plain text: a sentence followed by the next, a
+/// phrase by a semicolon.
+fn join_items(items: &[String]) -> String {
+    let mut out = String::new();
+    for item in items.iter().map(|item| plain(item)) {
+        if item.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if out.ends_with(['.', '!', '?', ':', ';']) {
+                " "
+            } else {
+                "; "
+            });
+        }
+        out.push_str(&item);
+    }
+    out
 }
 
 /// Markdown `text` as one line of plain text: its lines joined, without
@@ -290,7 +392,7 @@ impl ChatView {
             )
             .children(facts.kind.clone().map(kind_chip))
             .child(phase_label(facts.phase))
-            .child(tail)
+            .children(tail)
             .when_some(target(opens.as_ref(), "subagent-handoff"), |d, t| {
                 d.child(t)
             });
@@ -386,7 +488,7 @@ impl ChatView {
             .children(
                 facts
                     .lines
-                    .map(|(a, d)| lines_stat(a, d).ty(style::ty::CAPTION).flex_none()),
+                    .map(|(a, d)| lines_stat(a, d).ty(style::ty::CAPTION.mono()).flex_none()),
             )
             .children(facts.took.clone().map(|took| {
                 div()
@@ -421,20 +523,11 @@ impl ChatView {
                 _ => Some(note("Loading the report…", style::faint()).into_any_element()),
             }
         } else {
-            facts.gist.clone().map(|gist| {
-                div()
-                    .ty(style::ty::LABEL)
-                    .text_color(style::text2())
-                    .child(SharedString::from(gist))
-                    .into_any_element()
-            })
+            // What it said and how far it got read as one paragraph.
+            collapsed(facts.gist.as_deref(), facts.left.as_deref())
+                .map(|line| paragraph(line).into_any_element())
         };
-        let left = facts.left.clone().map(|left| {
-            div()
-                .ty(style::ty::LABEL)
-                .text_color(style::text2())
-                .child(SharedString::from(left))
-        });
+        let left = facts.left.clone().filter(|_| expanded).map(paragraph);
         let read = facts.more.then(|| {
             let id = item.id.clone();
             let total = row.text_total;
@@ -507,6 +600,9 @@ impl ChatView {
                 SubagentOutcome::Failed => style::mix(style::fail(), 0.35, style::border()),
                 SubagentOutcome::Stopped => style::edge(),
             })
+            .when(facts.outcome == SubagentOutcome::Stopped, |d| {
+                d.border_dashed()
+            })
             .rounded(style::radius::R8)
             .overflow_hidden()
             .child(head)
@@ -552,10 +648,11 @@ fn handoff_tail(
     id: &chasm_model::ItemId,
     facts: &Handoff,
     opens: bool,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    if !opens && facts.since_ms.is_none() && facts.took.is_none() {
+        return None;
+    }
     let clock = div()
-        .flex_none()
-        .min_w(style::r(44.))
         .flex()
         .justify_end()
         .ty(style::ty::CAPTION)
@@ -585,7 +682,7 @@ fn handoff_tail(
                 .absolute()
                 .top_0()
                 .bottom_0()
-                .right(style::space::S10)
+                .right_0()
                 .flex()
                 .items_center()
                 .gap(style::space::S2)
@@ -596,11 +693,20 @@ fn handoff_tail(
         .child("Open")
         .child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::accent()))
     });
-    div()
+    // "Open" takes the clock's place in a box wide enough for either, so
+    // neither the line nor the words before it move on hover.
+    let tail = div()
         .flex_none()
+        .relative()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .min_w(style::r(44.))
         .child(clock)
         .children(open)
-        .into_any_element()
+        .into_any_element();
+    Some(tail)
 }
 
 /// The demo control's target `<name>-<task>` on a card's control, where
@@ -624,7 +730,7 @@ fn phase_label(phase: SubagentPhase) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap(style::space::S6)
+        .gap(style::space::S7)
         .text_color(color)
         .child(status_icon(glyph, style::icon::I12, color))
         .child(subagents::phase_word(phase))
@@ -635,8 +741,8 @@ fn separator() -> Div {
     div()
         .flex_none()
         .w(style::border::HAIRLINE)
-        .h(style::r(12.))
-        .bg(style::border())
+        .h(style::space::S10)
+        .bg(style::edge())
 }
 
 /// The chip naming a subagent's kind.
@@ -655,7 +761,7 @@ fn kind_chip(kind: String) -> Div {
 fn lines_stat(added: u32, removed: u32) -> Div {
     div()
         .flex()
-        .gap(style::space::S4)
+        .gap(style::space::S6)
         .child(div().text_color(style::run()).child(format!("+{added}")))
         .child(div().text_color(style::fail()).child(format!("−{removed}")))
 }
@@ -702,6 +808,27 @@ fn file_chips(
     chips
 }
 
+/// A folded report's `gist` and how far it got (`left`) as one
+/// paragraph, each a sentence of its own.
+pub(crate) fn collapsed(gist: Option<&str>, left: Option<&str>) -> Option<String> {
+    match (gist, left) {
+        (Some(gist), Some(left)) if gist.ends_with(['.', '!', '?', '…', ':']) => {
+            Some(format!("{gist} {left}"))
+        }
+        (Some(gist), Some(left)) => Some(format!("{gist}. {left}")),
+        (Some(one), None) | (None, Some(one)) => Some(one.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// A paragraph of a report's body.
+fn paragraph(text: String) -> Div {
+    div()
+        .ty(style::ty::LABEL)
+        .text_color(style::text2())
+        .child(SharedString::from(text))
+}
+
 /// A quiet line in a report's body.
 fn note(text: &'static str, color: gpui::Rgba) -> Div {
     div().ty(style::ty::CAPTION).text_color(color).child(text)
@@ -717,8 +844,13 @@ fn link(id: String, label: &'static str, onward: bool) -> gpui::Stateful<Div> {
         .flex()
         .items_center()
         .gap(style::space::S2)
+        .px(style::space::S5)
+        .py(style::space::S2)
+        .mx(-style::space::S5)
+        .my(-style::space::S2)
+        .rounded(style::radius::R4)
         .cursor_pointer()
-        .hover(|s| s.text_color(style::text2()))
+        .hover(|s| s.bg(style::hover()))
         .ty(style::ty::CAPTION)
         .text_color(style::accent())
         .child(label)

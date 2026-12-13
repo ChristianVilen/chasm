@@ -146,6 +146,53 @@ fn a_gist_is_the_reports_first_paragraph_as_plain_text() {
         gist("Renamed `__init__.py` and **kept** `a ** b`."),
         ("Renamed __init__.py and kept a ** b.".into(), true)
     );
+    // A lead-in that ends in a colon brings the list it leads into.
+    assert_eq!(
+        gist(
+            "`parse` has two callers:\n\n- `main.rs` parses the file.\n- `repl.rs` parses\n  each line.\n\nOnly the REPL."
+        ),
+        (
+            "parse has two callers: main.rs parses the file. repl.rs parses each line.".into(),
+            false
+        )
+    );
+    assert_eq!(
+        gist("Changed:\n\n1. `a.rs`\n2. `b.rs`"),
+        ("Changed: a.rs; b.rs".into(), false)
+    );
+    // A list right under its lead-in, and one item per paragraph.
+    assert_eq!(
+        gist("Changed:\n- `a.rs`\n- `b.rs`"),
+        ("Changed: a.rs; b.rs".into(), false)
+    );
+    assert_eq!(
+        gist("Changed:\r\n\r\n- a.rs\r\n\r\n- b.rs"),
+        ("Changed: a.rs; b.rs".into(), false)
+    );
+    // An indented line goes on with its item, a nested bullet included.
+    assert_eq!(
+        gist("Found:\n\n- one fixed in\n  2024. Still open.\n- Backend:\n  - Passed"),
+        (
+            "Found: one fixed in 2024. Still open. Backend: Passed".into(),
+            false
+        )
+    );
+    // A rule is not a list, and an empty item adds nothing.
+    assert_eq!(gist("Done:\n\n* * *\n\nMore."), ("Done:".into(), false));
+    assert_eq!(gist("Done:\n\n1. \n2. a.rs"), ("Done: a.rs".into(), false));
+    // A list that no colon leads into stays out of the gist.
+    assert_eq!(gist("Done.\n\n- one"), ("Done.".into(), false));
+    // Folded, what it said and how far it got are two sentences.
+    let left = Some("It was 3 steps in.");
+    assert_eq!(
+        collapsed(Some("Ran 3 tests"), left).unwrap(),
+        "Ran 3 tests. It was 3 steps in."
+    );
+    assert_eq!(
+        collapsed(Some("Ran 3 tests."), left).unwrap(),
+        "Ran 3 tests. It was 3 steps in."
+    );
+    assert_eq!(collapsed(None, left).unwrap(), "It was 3 steps in.");
     // A report of only headings is still cut to size.
     let (cut, whole) = gist(&format!("# {}", "word ".repeat(100)));
     assert!(!whole && cut.ends_with('…'), "{cut}");
