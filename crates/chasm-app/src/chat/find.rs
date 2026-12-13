@@ -1293,6 +1293,12 @@ pub(super) mod tests {
     }
 
     fn add_page(cx: &mut VisualTestContext, rows: Vec<TimelineRow>) {
+        add_page_at(cx, 1, rows);
+    }
+
+    /// The page of `rows` before the loaded ones, as the main scope's
+    /// update `seq`.
+    fn add_page_at(cx: &mut VisualTestContext, seq: u64, rows: Vec<TimelineRow>) {
         use chasm_client::Event;
         use chasm_protocol::{ServerMsg, SubId};
         let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -1303,13 +1309,106 @@ pub(super) mod tests {
             handle,
             msg: ServerMsg::PageAdded {
                 sub: SubId(201),
-                seq: 1,
+                seq,
                 rows,
                 older: None,
             },
         };
         hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
         frames(cx);
+    }
+
+    /// A reply revealed at a pace grows a part while find is open and an
+    /// earlier page has just come: find searches the new part, the
+    /// prompts after it move down, and a selection past it is dropped.
+    #[gpui::test]
+    fn incremental_reveal_of_a_reply_after_a_page(cx: &mut TestAppContext) {
+        use super::super::reveal::{Mode, Reveals};
+        use super::super::tests::scope_delta;
+        use chasm_ui::selectable::Pos;
+        use std::time::Duration;
+
+        let (chats, cx) = mount_split(cx);
+        let chat = &chats[0];
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let answer = reply(3, "one ", ItemStatus::Streaming);
+        let id = answer.item.id.clone();
+        chat.update(cx, |c, _| {
+            c.reveals = Reveals::new(Mode::Pace);
+            c.reveal_clock = Some(c.frame_at);
+        });
+        serve(
+            cx,
+            vec![prompt(2, "zebra"), answer, prompt(4, "later")],
+            Some(2),
+        );
+        frames(cx);
+        scope_delta(
+            cx,
+            1,
+            ScopeId::Main {},
+            201,
+            1,
+            chasm_protocol::Op::Append {
+                id: id.clone(),
+                rev: ItemRev { epoch: 1, n: 2 },
+                base_len: 4,
+                text: "two\n\nzebra".into(),
+            },
+        );
+        find(chat, "zebra", cx);
+        add_page_at(
+            cx,
+            2,
+            vec![
+                command(0, "ls", "preview", true),
+                command(1, "pwd", "", false),
+            ],
+        );
+        let prefix = found(chat, cx).0;
+        assert_eq!(prefix.len(), 1);
+        let (before, full) = chat.update(cx, |c, cx| {
+            assert!(
+                c.rows
+                    .iter()
+                    .any(|r| matches!(r.key, RowKey::Run(..)) && r.members.len() == 2)
+            );
+            let later = c.minimap.prompts[1];
+            c.selection.update(cx, |s, cx| {
+                let at = |offset| Pos {
+                    key: (later * 2, 0),
+                    offset,
+                };
+                s.select(at(0), at(5), cx);
+                assert_eq!(s.range(), Some((at(0), at(5))));
+            });
+            (later, c.full_projections)
+        });
+        for ms in [16, 200] {
+            chat.update(cx, |c, cx| {
+                c.reveal_clock = Some(c.frame_at + Duration::from_millis(ms));
+                cx.notify();
+            });
+            frames(cx);
+            chat.read_with(cx, |c, cx| {
+                assert_eq!(c.full_projections, full);
+                let find = c.find.as_ref().unwrap();
+                assert!(find.unread);
+                assert_eq!(find.searched, c.rows.len() - (before - 1));
+                if ms == 16 {
+                    assert_eq!(c.selection.read(cx).range().unwrap().0.key, (before * 2, 0));
+                } else {
+                    assert!(c.selection.read(cx).range().is_none());
+                    assert_eq!(c.minimap.prompts[1], before + 1);
+                    assert_eq!(c.minimap.prompts, c.prompt_rows(cx));
+                    assert_eq!(
+                        c.rows[before].key,
+                        RowKey::Part(ScopeId::Main {}, id.clone(), 1)
+                    );
+                }
+            });
+        }
+        assert_eq!(found(chat, cx).0, vec![prefix[0], before]);
     }
 
     #[gpui::test]
