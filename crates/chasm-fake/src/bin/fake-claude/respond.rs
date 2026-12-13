@@ -991,7 +991,7 @@ impl<W: Write> Agent<'_, W> {
         self.lifecycle(frame, "started");
         for sub in std::mem::take(&mut self.subagents) {
             if let Next::Asked(id) = sub.next {
-                self.emit(json!({"type": "control_cancel_request", "request_id": id}));
+                self.cancel_request(&id);
             }
         }
         self.relays.clear();
@@ -1053,55 +1053,57 @@ impl<W: Write> Agent<'_, W> {
         self.lifecycle(frame, "completed");
     }
 
+    /// Tells the host that its permission request `id` is no longer open.
+    fn cancel_request(&mut self, id: &str) {
+        self.emit(json!({"type": "control_cancel_request", "request_id": id}));
+    }
+
     fn control_request(&mut self, frame: &Value) {
         let id = frame["request_id"].clone();
         let request = &frame["request"];
-        if request["subtype"] == "stop_task"
-            && let Some(at) = (self.background.iter())
-                .position(|(task, _)| request["task_id"].as_str() == Some(task))
-        {
-            let (task, mut child) = self.background.remove(at);
-            // SAFETY: the child leads a session, so its group is its own.
-            unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
-            let _ = child.wait();
-            self.emit(json!({"type": "system", "subtype": "task_notification",
-                "task_id": task, "status": "stopped", "session_id": self.sid}));
-        }
+        let subtype = request["subtype"].as_str();
         let mut stopped = None;
-        if request["subtype"] == "stop_task"
-            && let Some(at) = (self.subagents.iter())
+        if subtype == Some("stop_task") {
+            if let Some(at) = (self.background.iter())
+                .position(|(task, _)| request["task_id"].as_str() == Some(task))
+            {
+                let (task, mut child) = self.background.remove(at);
+                // SAFETY: the child leads a session, so its group is its own.
+                unsafe { libc::killpg(child.id() as i32, libc::SIGTERM) };
+                let _ = child.wait();
+                self.emit(json!({"type": "system", "subtype": "task_notification",
+                    "task_id": task, "status": "stopped", "session_id": self.sid}));
+            }
+            if let Some(at) = (self.subagents.iter())
                 .position(|sub| request["task_id"].as_str() == Some(&sub.task))
-        {
-            if let Next::Asked(id) = &self.subagents[at].next {
-                let cancel = json!({"type": "control_cancel_request", "request_id": id});
-                self.emit(cancel);
+            {
+                if let Next::Asked(id) = &self.subagents[at].next {
+                    self.cancel_request(&id.clone());
+                }
+                let summary = self.subagents[at].description;
+                stopped = Some(self.end(at, "stopped", summary));
             }
-            let summary = self.subagents[at].description;
-            stopped = Some(self.end(at, "stopped", summary));
         }
-        let answer = if request["subtype"] == "get_context_usage" {
-            self.context_usage()
-        } else if request["subtype"] == "initialize" {
-            commands()
-        } else if let Some(alias) = request["model"].as_str()
-            && request["subtype"] == "set_model"
-        {
-            self.model = resolve(alias);
-            json!({"model": self.model})
-        } else if let Some(mode) = request["mode"].as_str()
-            && request["subtype"] == "set_permission_mode"
-        {
-            self.mode = mode.to_owned();
-            json!({"mode": mode})
-        } else if request["subtype"] == "get_settings" {
-            settings_answer(&self.model, self.effort.as_deref())
-        } else if request["subtype"] == "apply_flag_settings" {
-            if let Some(effort) = request["settings"]["effortLevel"].as_str() {
-                self.effort = Some(effort.to_owned());
+        let answer = match subtype {
+            Some("get_context_usage") => self.context_usage(),
+            Some("initialize") => commands(),
+            Some("set_model") if request["model"].is_string() => {
+                self.model = resolve(request["model"].as_str().unwrap());
+                json!({"model": self.model})
             }
-            json!({})
-        } else {
-            json!({})
+            Some("set_permission_mode") if request["mode"].is_string() => {
+                let mode = request["mode"].as_str().unwrap();
+                self.mode = mode.to_owned();
+                json!({"mode": mode})
+            }
+            Some("get_settings") => settings_answer(&self.model, self.effort.as_deref()),
+            Some("apply_flag_settings") => {
+                if let Some(effort) = request["settings"]["effortLevel"].as_str() {
+                    self.effort = Some(effort.to_owned());
+                }
+                json!({})
+            }
+            _ => json!({}),
         };
         self.emit(json!({"type": "control_response",
             "response": {"subtype": "success", "request_id": id, "response": answer}}));
@@ -1112,7 +1114,7 @@ impl<W: Write> Agent<'_, W> {
             ]});
             self.emit(sub.frame(&self.sid, "user", message, format!("r{n}")));
         }
-        if request["subtype"] != "interrupt" {
+        if subtype != Some("interrupt") {
             return;
         }
         // One aimed at other prompts' turns is stale.
@@ -1127,7 +1129,7 @@ impl<W: Write> Agent<'_, W> {
         let tool = match self.open.take() {
             None => return,
             Some(Open::Request { id, tool, .. }) => {
-                self.emit(json!({"type": "control_cancel_request", "request_id": id}));
+                self.cancel_request(&id);
                 tool
             }
             Some(Open::Work { tool }) => tool,

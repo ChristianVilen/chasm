@@ -104,6 +104,13 @@ impl Fake {
         (fake, init)
     }
 
+    /// Allows the permission `request` as asked.
+    fn allow(&mut self, request: &Value) {
+        let id = request["request_id"].as_str().unwrap();
+        let input = request["request"]["input"].clone();
+        self.send(&control_success(id, permission_allow(input)));
+    }
+
     fn send(&mut self, line: &str) {
         self.stdin
             .as_mut()
@@ -256,8 +263,7 @@ fn approval_stays_pending_until_answered() {
     assert!(fake.child.try_wait().unwrap().is_none());
 
     let id = request["request_id"].as_str().unwrap();
-    let input = request["request"]["input"].clone();
-    fake.send(&control_success(id, permission_allow(input)));
+    fake.allow(&request);
     let (records, status) = fake.finish();
     assert!(status.success());
     let frames = all_json(records);
@@ -445,8 +451,7 @@ fn respond_raises_each_cause_on_demand_and_again() {
         let request = frames.last().unwrap();
         assert_eq!(request["request"]["tool_name"], "Bash");
         let id = request["request_id"].as_str().unwrap().to_owned();
-        let input = request["request"]["input"].clone();
-        fake.send(&control_success(&id, permission_allow(input)));
+        fake.allow(request);
         let end = until(&fake, is_result);
         assert_eq!(end[0]["response"]["request_id"], id.as_str());
         assert_eq!(result_error(end.last().unwrap()), None);
@@ -721,8 +726,7 @@ fn respond_subagent_outlives_its_turn_and_asks_from_inside() {
     // Allowed, it finishes: its report is its last message and the
     // notification's summary, and a turn starts by itself to relay it.
     let id = request["request_id"].as_str().unwrap();
-    let input = request["request"]["input"].clone();
-    fake.send(&control_success(id, permission_allow(input)));
+    fake.allow(request);
     let end = until(&fake, is_relay);
     assert_eq!(end[0]["response"]["request_id"], id);
     assert_eq!(end[1]["message"]["content"][0]["tool_use_id"], asked["id"]);
@@ -913,16 +917,11 @@ fn respond_relays_a_subagent_once_the_open_turn_ends() {
     // The subagent's request and one of the lead's are open together,
     // and each answer goes to its own.
     let is_request = |f: &Value| f["type"] == "control_request";
-    let allow = |fake: &mut Fake, request: &Value| {
-        let id = request["request_id"].as_str().unwrap();
-        let input = request["request"]["input"].clone();
-        fake.send(&control_success(id, permission_allow(input)));
-    };
     let inner = until(&fake, is_request).pop().unwrap();
     fake.send(&prompt("approval", "w"));
     let outer = until(&fake, is_request).pop().unwrap();
     assert_eq!(outer["request"]["agent_id"], Value::Null);
-    allow(&mut fake, &inner);
+    fake.allow(&inner);
     let end = until(&fake, |f| kind(f) == ("system", "background_tasks_changed"));
     assert!(
         end[1..]
@@ -932,7 +931,7 @@ fn respond_relays_a_subagent_once_the_open_turn_ends() {
 
     // The subagent has ended, but the lead's turn is open: the relay
     // waits for its end.
-    allow(&mut fake, &outer);
+    fake.allow(&outer);
     let frames = until(&fake, is_relay);
     let own = position(&frames, is_result);
     assert_eq!(result_error(&frames[own]), None);
@@ -956,8 +955,7 @@ fn respond_stopping_a_subagent_withdraws_its_request() {
     assert_eq!(stopped[2]["status"], "stopped");
 
     // An answer that crossed the stop changes nothing.
-    let input = request["request"]["input"].clone();
-    fake.send(&control_success(id, permission_allow(input)));
+    fake.allow(&request);
     fake.send(&prompt("done", "b"));
     let reply = until(&fake, is_result);
     assert_eq!(kind(&reply[0]), ("system", "init"));
