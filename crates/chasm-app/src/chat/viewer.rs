@@ -225,6 +225,8 @@ pub(super) struct Viewer {
     restore: Option<FocusHandle>,
     /// Closes the viewer when focus goes to something else in the window.
     _blur: Subscription,
+    /// Closes it when the window comes back with focus taken from it.
+    _back: Subscription,
 }
 
 impl Viewer {
@@ -397,14 +399,19 @@ impl ChatView {
         });
         // Whatever took focus is in front now, and keeps it.
         let blur = cx.on_focus_out(&focus, window, |this, _, window, cx| {
-            // Another application coming to the front takes nothing here.
+            // Another application coming to the front takes nothing here;
+            // what moved focus meanwhile is settled on the way back.
             if !window.is_window_active() {
                 return;
             }
-            if let Some(viewer) = &mut this.viewer {
-                viewer.restore = None;
+            this.yield_viewer(window, cx);
+        });
+        // Focus taken while the window was in the background would leave the
+        // viewer on screen with the keys going to what is under it.
+        let back = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && !this.viewer_focused(window) {
+                this.yield_viewer(window, cx);
             }
-            this.dismiss_viewer(window, cx);
         });
         self.viewer = Some(Viewer {
             picture,
@@ -415,8 +422,22 @@ impl ChatView {
             focus,
             restore,
             _blur: blur,
+            _back: back,
         });
         cx.notify();
+    }
+
+    /// Closes the viewer, leaving focus where something else put it.
+    fn yield_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(viewer) = &mut self.viewer {
+            viewer.restore = None;
+        }
+        self.dismiss_viewer(window, cx);
+    }
+
+    /// The image viewer is open and has the keys.
+    pub(super) fn viewer_focused(&self, window: &Window) -> bool {
+        (self.viewer.as_ref()).is_some_and(|viewer| viewer.focus.is_focused(window))
     }
 
     fn close_image(&mut self, _: &CloseImage, window: &mut Window, cx: &mut Context<Self>) {

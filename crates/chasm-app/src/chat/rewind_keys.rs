@@ -199,4 +199,54 @@ mod tests {
             assert_eq!(chat.rewind_prompts(cx).err(), chat.rewind_blocked(cx));
         });
     }
+
+    /// An image open in the viewer over the chat.
+    fn view_image(chat: &Entity<ChatView>, cx: &mut VisualTestContext) {
+        let image = chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 800,
+            height: 600,
+            bytes: 1,
+            name: Some("shot.png".into()),
+        };
+        chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+    }
+
+    /// Esc closes the image viewer, and neither it nor the next Esc
+    /// rewinds.
+    #[gpui::test]
+    fn esc_in_the_image_viewer_closes_it_and_never_rewinds(cx: &mut TestAppContext) {
+        let (chat, asked, cx) = two_prompts(cx);
+        view_image(&chat, cx);
+        cx.simulate_keystrokes("escape");
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        cx.simulate_keystrokes("escape");
+        assert!(asked.borrow().is_empty());
+    }
+
+    /// Focus taken while another application was in front, as the shell
+    /// may move it to the composer, closes the viewer when the window comes
+    /// back, rather than leaving it on screen with Esc going to the rewind.
+    #[gpui::test]
+    fn focus_taken_while_away_closes_the_viewer_on_return(cx: &mut TestAppContext) {
+        let (chat, asked, cx) = two_prompts(cx);
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        view_image(&chat, cx);
+        cx.deactivate_window();
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&composer, cx));
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        assert!(cx.update(|window, _| composer.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        assert!(asked.borrow().is_empty());
+    }
 }

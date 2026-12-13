@@ -771,11 +771,13 @@ impl ChatView {
         window.focus(&focus, cx);
     }
 
-    /// The transcript, an inline answer or its find bar has focus.
+    /// The transcript, an inline answer, its find bar or its image viewer
+    /// has focus.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
             || self.agent_pane_focused(window, cx)
             || self.find_focused(window, cx)
+            || self.viewer_focused(window)
     }
 
     pub fn mode(&self) -> Mode {
@@ -2086,10 +2088,14 @@ impl Render for ChatView {
         let show_composer = !self.checkout_missing || self.answering.is_some();
         let pane = match self.mode {
             Mode::Active => pane
-                .capture_key_down(cx.listener(Self::pick_key))
-                .capture_key_down(cx.listener(Self::quote_key))
-                .on_key_down(cx.listener(Self::transcript_key))
-                .on_key_down(cx.listener(Self::rewind_key))
+                // The open image viewer's keys are its own: none reach the
+                // transcript, the dock's questions or the rewind under it.
+                .when(self.viewer.is_none(), |pane| {
+                    pane.capture_key_down(cx.listener(Self::pick_key))
+                        .capture_key_down(cx.listener(Self::quote_key))
+                        .on_key_down(cx.listener(Self::transcript_key))
+                        .on_key_down(cx.listener(Self::rewind_key))
+                })
                 .children(self.dock(window, cx))
                 .child(edge)
                 .when(show_composer, |pane| pane.child(self.composer(window, cx))),
@@ -3947,6 +3953,30 @@ pub(crate) mod tests {
         assert!(answering(cx));
         // The composer took none of it.
         chat.read_with(cx, |chat, cx| assert_eq!(chat.editor.read(cx).text(), ""));
+    }
+
+    /// The image viewer takes the keys: a digit picks nothing under it.
+    #[gpui::test]
+    fn a_digit_picks_nothing_under_the_image_viewer(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, asking(&[(3, false)]));
+        let image = chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 800,
+            height: 600,
+            bytes: 1,
+            name: Some("shot.png".into()),
+        };
+        chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("2 enter");
+        assert!(picks(&chat, cx).is_empty());
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape 2");
+        assert_eq!(picks(&chat, cx), [vec!["o1".to_owned()]]);
     }
 
     #[gpui::test]
