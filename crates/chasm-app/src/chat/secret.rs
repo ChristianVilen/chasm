@@ -438,24 +438,13 @@ impl ChatView {
     pub(super) fn secret_card(&self, can_act: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let card = self.secret.as_ref()?;
         let tone = style::ask();
-        let key = chasm_protocol::Key::Session { id: self.session };
-        let title = match self.hub.read(cx).view(&self.index.lease) {
-            Some((chasm_client::View::Index(rows), _)) => match rows.get(&key) {
-                Some(chasm_protocol::Row::Session(s)) => s.title.as_deref(),
-                _ => None,
-            },
-            _ => None,
-        };
-        let title = crate::sidebar::model::session_name(
-            title.or(self.live_ref(cx)?.state.title.as_deref()),
-        );
         let base = ui::card(tone)
             .flex_none()
             .w_full()
             .max_w(style::column::MAX_WIDTH)
             .child(
                 ui::card_head(Icon::StatusApproval, tone)
-                    .child(ui::card_title().child(format!("Secret requested · {title}"))),
+                    .child(ui::card_title().child("Secret requested")),
             );
         if card.failed {
             return Some(
