@@ -650,7 +650,7 @@ pub fn item(
         } => {
             let project = &focus.projects[p];
             let part = match part {
-                Part::Card(k) => card_group(&project.cards[k], cx).into_any_element(),
+                Part::Card(k) => card(&project.cards[k], cx).into_any_element(),
                 Part::Quiet => match quiet_toggle(project, cx) {
                     Some(toggle) => toggle.into_any_element(),
                     None => div().into_any_element(),
@@ -1137,9 +1137,15 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         _ => style::text2(),
     };
     let op = cx.props.ops.get(worktree);
-    let badge_room = match card.workers.as_ref() {
-        Some(w) if w.folded => BADGE_ROOM,
-        _ => 0.,
+    // A card's sole lead counts its folded workers on the worktree's line,
+    // else each lead does on its own.
+    let header_badge = match &card.workers[..] {
+        [w] if w.folded => Some(w),
+        _ => None,
+    };
+    let badge_room = match header_badge {
+        Some(_) => BADGE_ROOM,
+        None => 0.,
     };
     let diff = stats::view(group, worktree, badge_room, cx).filter(|_| op.is_none());
     let group_name = SharedString::from(format!("wth-{}", group.path));
@@ -1309,9 +1315,8 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         )
     });
     let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
-    let badge = (card.workers.as_ref())
-        .filter(|w| w.folded)
-        .map(|w| folded_badge(w, cx));
+    let badge = header_badge.map(|w| folded_badge(w, cx));
+    let lead_badges = header_badge.is_none();
     card_frame(on, quiet)
         .child(match badge {
             Some(badge) => div()
@@ -1328,11 +1333,9 @@ fn card(card: &Card, cx: &Ctx) -> Div {
                     card.lines
                         .iter()
                         .enumerate()
-                        .map(|(k, l)| match card.workers.as_ref() {
-                            Some(w) if k + 1 == card.lines.len() => {
-                                lead_line(l, w, cx).into_any_element()
-                            }
-                            _ => line(l, cx),
+                        .map(|(k, l)| match card.workers_at(k) {
+                            Some(w) => lead_group(l, w, lead_badges, cx).into_any_element(),
+                            None => line(l, cx),
                         }),
                 )
                 .children(

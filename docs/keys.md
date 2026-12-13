@@ -410,14 +410,16 @@ recent agent or shell, else its main worktree; it never starts one.
 this one.
 
 When a lead in a linked worktree starts workers in separate worktrees of
-the same project, the sidebar lists their branches under the lead. Select
-a worker to switch to its worktree. Grouping stops after one level. The
-lead must be the only agent on its card and occupy the last row. Agents
+the same project, the sidebar lists their branches right under the lead's
+row, even when other sessions or terminals share the lead's card. Select a
+worker to switch to its worktree. Grouping stops after one level. Agents
 started from the main checkout and workers sharing a card with another
 session or shell keep their usual places.
 
-Click the arrow beside the lead session to fold its workers. If a worker
-needs you, click the count to go straight to it. ⌥⌘J, ⌥⌘K and
+Click the arrow beside the lead session to fold its workers. A folded
+lead's count shows on its worktree's row, or on the lead's own row when
+the card has several leads. If a worker needs you, click the count to go
+straight to it. ⌥⌘J, ⌥⌘K and
 ⌥⌘1–9 follow the visible rows, skipping folded workers.
 
 After the prefix, `⌃X` runs `remove-worktree`, `⌃M` runs

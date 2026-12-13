@@ -1,8 +1,9 @@
-//! A lead's workers under its card, a compact row each along a guide:
+//! A lead's workers under its line, a compact row each along a guide:
 //! the worker's branch, its tail bright, its diff and its time. A
-//! disclosure beside the lead's line folds them, and while folded the
-//! lead's card counts them, or names how many wait on the user and goes
-//! to the most pressing.
+//! disclosure beside the lead's line folds them, and while folded a badge
+//! counts them, or names how many wait on the user and goes to the most
+//! pressing: on the worktree's line when the card has one lead, else on
+//! the lead's own line.
 
 use super::*;
 use focus::{Worker, Workers};
@@ -14,18 +15,17 @@ const ROW_CHROME: f32 = 48.;
 /// The room a folded lead's badge takes from its worktree's line.
 pub(super) const BADGE_ROOM: f32 = 84.;
 
-/// A card of a project's body, with its lead's workers under it while
-/// they show.
-pub(super) fn card_group(c: &Card, cx: &Ctx) -> Div {
-    let group = div().flex().flex_col().child(card(c, cx));
-    match c.workers.as_ref().filter(|w| !w.folded) {
-        Some(w) => group.child(rows(w, cx)),
-        None => group,
-    }
+/// A lead's line with its workers under it while they show; folded, the
+/// badge counting them beside the line when `badge`.
+pub(super) fn lead_group(l: &Line, w: &Workers, badge: bool, cx: &Ctx) -> Div {
+    let lead = lead_line(l, w, cx).when(badge && w.folded, |d| d.child(folded_badge(w, cx)));
+    line_stack()
+        .child(lead)
+        .when(!w.folded, |d| d.child(rows(w, cx)))
 }
 
 /// The lead's line, behind the disclosure that folds its workers.
-pub(super) fn lead_line(l: &Line, w: &Workers, cx: &Ctx) -> Div {
+fn lead_line(l: &Line, w: &Workers, cx: &Ctx) -> Div {
     let hides = w.folded && w.holds(cx.props.worktree, cx.props.selected);
     let tip = match w.folded {
         true => "Show workers",
@@ -85,8 +85,8 @@ fn disclosure(id: SharedString, open: bool, hides: bool, tip: &'static str) -> S
         )
 }
 
-/// What a folded lead's card says of its workers, beside its worktree's
-/// line rather than in it, clear of that line's hover strip: how many
+/// What a folded lead says of its workers, beside its worktree's or its
+/// own line rather than in it, clear of that line's hover strip: how many
 /// need the user, in the glyph and colour of the most pressing cause, and
 /// going to it; else how many there are, unfolding them.
 pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
@@ -158,13 +158,13 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
         .child(SharedString::from(format!("{} {count}", waiting.len())))
 }
 
-/// The rows of `w`, along a guide from the lead's card.
+/// The rows of `w`, along a guide from the lead's line.
 fn rows(w: &Workers, cx: &Ctx) -> Div {
     let n = w.rows.len();
     div()
         .flex()
         .flex_col()
-        .ml(style::r(11.))
+        .ml(style::r(10.))
         .children((w.rows.iter().enumerate()).map(|(k, r)| guided(r, k == 0, k + 1 == n, cx)))
 }
 
