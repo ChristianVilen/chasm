@@ -3,8 +3,8 @@
 //! A process's start time is its `starttime` in clock ticks after boot, plus
 //! the boot time `/proc/stat` gives in whole seconds. Both are the same in
 //! every process until the wall clock is stepped, so start times read by
-//! different processes compare equal, as recorded ones must; they are up to
-//! a second early and only as fine as a tick.
+//! different processes compare equal, as recorded ones must. Rounding down
+//! both fields can put them almost a second plus a tick early.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -52,6 +52,13 @@ fn ticks_per_sec() -> u64 {
 
 fn ticks_ns(ticks: u64) -> u64 {
     (u128::from(ticks) * 1_000_000_000 / u128::from(ticks_per_sec())) as u64
+}
+
+/// Round down to the same tick boundary as the start time in `proc`.
+pub(crate) fn floor_to_tick_us(us: u64) -> u64 {
+    let fraction = us % 1_000_000;
+    let ticks = fraction * ticks_per_sec() / 1_000_000;
+    us - fraction + ticks_ns(ticks) / 1000
 }
 
 /// Every pid on the system.

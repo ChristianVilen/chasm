@@ -3307,10 +3307,8 @@ fn stop_orphans(group: Option<(i32, u64)>, token: Option<&str>, started_ms: i64)
         .filter(|&(pid, start_us)| chasm_worktree::procs::start_us(pid) == Some(start_us))
         .map(|(pid, _)| pid);
     let boot = chasm_run::procs::boot_session_uuid().ok();
-    // Allow for the clock.
-    let not_before = (started_ms.max(0) as u64)
-        .saturating_mul(1000)
-        .saturating_sub(1_000_000);
+    let started_us = (started_ms.max(0) as u64).saturating_mul(1000);
+    let not_before = chasm_run::procs::earliest_start_us(started_us);
     // Whether any is left, `sig` 0 signalling none.
     let mut signal = |sig: i32| {
         // SAFETY: plain syscalls; the group is the hook's, checked by its

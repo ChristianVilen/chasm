@@ -980,8 +980,7 @@ pub(crate) fn signal_unrecorded(dir: &Path, sig: i32) -> Vec<i32> {
     if procs::boot_time_us().is_none_or(|booted| written_us < booted) {
         return Vec::new();
     }
-    // Allow for a coarse file timestamp.
-    let not_before = written_us.saturating_sub(1_000_000);
+    let not_before = procs::earliest_start_us(written_us);
     procs::signal_leftovers(&intent.run_token, None, not_before, &boot, sig).unwrap_or_default()
 }
 
