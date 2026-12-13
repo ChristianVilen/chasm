@@ -9,7 +9,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
+import demo_linux
 from demo_linux import RUNTIME, channel
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -81,6 +83,66 @@ def controls(state, runtime, tmp):
         assert original == dest.read_bytes()
         worker.result()
     demo("front", "--state", state, fail=True)
+
+
+def interruptions(tmp):
+    # Stop at filesystem boundaries without unwinding the launcher's traps.
+    # Only synthetic metadata lives in this private registry.
+    registry = tmp / "registry"
+    state = tmp / "interrupted"
+    runtime = registry / channel(state)
+    slot = registry / f".{channel(demo_linux.ROOT)}.claim"
+    marker = state / "bin/.channel"
+    registry.mkdir()
+    unrelated = registry / ".demo-unrelated"
+    unrelated.touch()
+    with patch.object(demo_linux, "RUNTIME", registry), patch.object(demo_linux, "processes", return_value=[]):
+        for event, path in (("os.link", slot / "demo-owner"),
+                            ("os.rename", runtime),
+                            ("os.link", marker),
+                            ("shutil.rmtree", runtime / "nested"),
+                            ("os.rename", slot),
+                            ("os.remove", slot / "demo-owner"),
+                            ("os.rmdir", slot)):
+            state.mkdir()
+            pid = os.fork()
+            if not pid:
+                def interrupt(kind, args):
+                    if kind == event and path == Path(args[1 if kind in ("os.rename", "os.link") else 0]):
+                        os._exit(42)
+
+                sys.addaudithook(interrupt)
+                fd = os.open(state, os.O_RDONLY)
+                if fd != 9:
+                    os.dup2(fd, 9)
+                    os.close(fd)
+                demo_linux.main("prepare", str(state), "false", str(os.getpid()))
+                os.close(9)
+                (runtime / "nested").mkdir()
+                (runtime / "nested/file").touch()
+                demo_linux.main("down", str(state), "false")
+                os._exit(1)
+            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 42, (event, path)
+            if path == marker:
+                assert not marker.exists()
+                marker.with_suffix(".tmp").write_bytes(b"")
+                demo_linux.main("down", str(state), "false")
+            elif state.exists():
+                state.rmdir()
+            if slot.exists():
+                demo_linux.main("reap", "true", "", "")
+                assert slot.exists()
+            demo_linux.main("reap", "false", "", "")
+            assert not state.exists() and list(registry.iterdir()) == [unrelated]
+        slot.mkdir()
+        (slot / "demo-owner").symlink_to(unrelated)
+        try:
+            demo_linux.main("reap", "false", "", "")
+        except ValueError:
+            assert (slot / "demo-owner").is_symlink() and unrelated.exists()
+        else:
+            sys.exit("reap accepted a redirected claim")
+    print("interrupted publication and teardown recovered", flush=True)
 
 
 def partial_failure(tmp):
@@ -189,6 +251,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     directory = Path(tempfile.mkdtemp(dir="/tmp", prefix="chasm-lifecycle."))
     try:
+        interruptions(directory)
         lifecycle(directory)
     finally:
         # If down failed, keep its ownership evidence for recovery.

@@ -15,7 +15,6 @@ import shutil
 import signal
 import stat
 import sys
-import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -154,10 +153,21 @@ class Cleanup:
         with locked(RUNTIME):
             runtime = RUNTIME / name
             verify(state, name, missing=True)
+            slot = clear_claim()
             if state.exists():
                 write_owner(runtime, dict(owner, removing=True))
                 shutil.rmtree(state)
-            shutil.rmtree(runtime)
+            # Keep the proof through every recursive deletion. Only an
+            # owner-only directory can leave the published namespace.
+            for entry in runtime.iterdir():
+                if entry.name == "demo-owner":
+                    continue
+                if stat.S_ISDIR(entry.lstat().st_mode):
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
+            runtime.rename(slot)
+            clear_claim()
 
 
 @contextmanager
@@ -186,6 +196,25 @@ def write_owner(runtime, owner):
     tmp = runtime / "demo-owner.tmp"
     tmp.write_text(json.dumps(owner))
     tmp.replace(runtime / "demo-owner")
+
+
+def clear_claim(*, dry=False):
+    # The registry lock serializes publication and retirement. A checkout
+    # needs just one slot, even when the interrupted fixture is gone.
+    slot = RUNTIME / f".{channel(ROOT)}.claim"
+    if slot.exists() or slot.is_symlink():
+        private(slot)
+        entries = list(slot.iterdir())
+        if entries:
+            require(entries == [slot / "demo-owner"]
+                    and read_owner(slot)["root"] == str(ROOT), "foreign demo claim")
+        if dry:
+            print(f"would remove {slot}")
+        else:
+            if entries:
+                entries[0].unlink()
+            slot.rmdir()
+    return slot
 
 
 def verify(state, name, *, missing=False):
@@ -238,21 +267,36 @@ def prepare(state, persistent, pid):
         require(not runtime.exists() and not runtime.is_symlink(), "channel in use")
         # A published runtime always contains the proof needed to undo
         # even a setup interrupted before staging its first binary.
-        staging = Path(tempfile.mkdtemp(dir=RUNTIME, prefix=".demo-"))
+        staging = clear_claim()
+        staging.mkdir(mode=0o700)
         try:
-            write_owner(staging, owner)
+            # An unnamed file leaves no partial owner to trust after SIGKILL.
+            fd = os.open(staging, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                json.dump(owner, stream)
+                stream.flush()
+                # Force linkat (follow /proc/self/fd) even on older Python.
+                os.link(f"/proc/self/fd/{fd}", staging / "demo-owner", src_dir_fd=fd)
             staging.rename(runtime)
         except BaseException:
-            shutil.rmtree(staging)
+            clear_claim()
             raise
+        marker = state / "bin/.channel"
+        tmp = marker.with_suffix(".tmp")
         try:
-            (state / "bin").mkdir()
-            (state / "bin/.channel").write_text(name + "\n")
+            marker.parent.mkdir()
+            with ExitStack() as rollback:
+                rollback.callback(marker.parent.rmdir)
+                with tmp.open("x") as stream:
+                    rollback.callback(tmp.unlink)
+                    stream.write(name + "\n")
+                marker.hardlink_to(tmp)
+                rollback.pop_all()
+            tmp.unlink()
         except BaseException:
-            (state / "bin/.channel").unlink(missing_ok=True)
-            if (state / "bin").exists():
-                (state / "bin").rmdir()
-            shutil.rmtree(runtime)
+            if not any(state.iterdir()):
+                runtime.rename(staging)
+                clear_claim()
             raise
     else:
         previous = verify(state, name)
@@ -283,6 +327,8 @@ def main(action, arg, *args):
     private(RUNTIME)
     if action == "reap":
         cleanup = Cleanup(arg == "true")
+        with locked(RUNTIME):
+            clear_claim(dry=cleanup.dry)
         leaving, keep = args
         departing = leaving and ROOT.is_relative_to(Path(leaving).resolve())
         for runtime in RUNTIME.glob("demo-*"):
