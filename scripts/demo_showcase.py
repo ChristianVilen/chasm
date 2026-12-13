@@ -926,6 +926,11 @@ def codex(cwd, prompt, intro, command, output, final, approve):
         req["msg"]["params"]["availableDecisions"] = [
             "accept", {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": command.split()}}, "cancel"]
         s.add(req)
+        # The active chat polls MCP status independently of the approval.
+        s.add({"dir": "in", "msg": {"id": req["msg"]["id"], "result": {}},
+               "respond": {"mcpServerStatus/list": {"data": []}}})
+        s.add(msg(42))
+        s.add({"do": "exit", "code": 0})
         return s
     s.add(fix(msg(39)))
     done = fix(msg(44))

@@ -4,7 +4,7 @@ def run(ui):
         ui.wait_id("approval-deny")
         ui.shot("approval-pending")
         ui.demo("click-id", "approval-deny")
-        # The fake script ends at the request, so the turn folds on reply.
+        # The fake exits after the decision, so the turn folds.
         ui.demo("click-id", "approval-fold")
         ui.demo("move", 4, 4)
         ui.wait_id("approval-denied")

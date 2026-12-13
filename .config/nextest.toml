@@ -53,6 +53,10 @@ filter = "package(chasm-fake) & binary(agy)"
 setup = "fake-agy"
 
 [[profile.default.scripts]]
+filter = "package(chasm-fake) & binary(codex)"
+setup = "fake-codex"
+
+[[profile.default.scripts]]
 filter = "package(chasm-client) & binary(terminal)"
 setup = "chasm-shim"
 

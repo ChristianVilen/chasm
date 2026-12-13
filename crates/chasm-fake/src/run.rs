@@ -80,13 +80,28 @@ pub fn main(dialect: &Dialect) -> ! {
             Step::Expect {
                 msg,
                 contains: pattern,
+                respond,
             } => {
-                let mut line = String::new();
-                if stdin.read_line(&mut line).unwrap() == 0 {
-                    fail(dialect, &format!("{at}: stdin closed, expected {msg}"));
-                }
-                let received: Value = serde_json::from_str(&line)
-                    .unwrap_or_else(|e| fail(dialect, &format!("{at}: not JSON ({e}): {line}")));
+                let received = loop {
+                    let mut line = String::new();
+                    if stdin.read_line(&mut line).unwrap() == 0 {
+                        fail(dialect, &format!("{at}: stdin closed, expected {msg}"));
+                    }
+                    let received: Value = serde_json::from_str(&line).unwrap_or_else(|e| {
+                        fail(dialect, &format!("{at}: not JSON ({e}): {line}"))
+                    });
+                    if let Some(method) = received["method"].as_str()
+                        && let Some(result) = respond.get(method)
+                        && let Some(id) = received.get("id")
+                        && (id.is_string() || id.is_number())
+                    {
+                        let reply = json!({"id": id, "result": result});
+                        writeln!(stdout, "{reply}").unwrap();
+                        stdout.flush().unwrap();
+                        continue;
+                    }
+                    break received;
+                };
                 if let Err(why) = (dialect.matches)(&msg, &received) {
                     fail(
                         dialect,

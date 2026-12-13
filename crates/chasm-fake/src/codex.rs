@@ -10,7 +10,8 @@
 //!   `decision`, or an error if `M` is one. A request's ID is bound to
 //!   `M`'s, so a response in the script answers the ID the client actually
 //!   used. Other fields aren't compared, unless the line has `"match": P`,
-//!   a JSON value the message must contain.
+//!   a JSON value the message must contain. With `"respond": {method: result}`,
+//!   requests for that method get the given result while the script waits.
 //! - `{"dir": "out", "msg": M}`: print `M`, with a response's ID mapped to
 //!   the one the client used. `{"dir": "out", "msg": {"raw": "text"}}`
 //!   prints `text` as is, as a line that isn't JSON.
