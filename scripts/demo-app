@@ -5,14 +5,15 @@ set -euo pipefail
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/demo-app [up] [--scenario lab|showcase] [--clock frozen|live]
-                   [--headless] [--state DIR] [--no-build] [--control]
-                   [--paused]
+  scripts/demo-app [up] [--scenario lab|showcase|agents] [--story S]
+                   [--clock frozen|live] [--headless] [--state DIR]
+                   [--no-build] [--control] [--paused]
   scripts/demo-app shoot [--size WxH] [--scale N] [--scenes S,...]
                    [--no-build] OUTDIR
   scripts/demo-app pause|play --state DIR
   scripts/demo-app scan --state DIR [SHOTS_DIR]
   scripts/demo-app trigger --state DIR CAUSE [SESSION]
+  scripts/demo-app trigger --state DIR MOMENT
   scripts/demo-app front --state DIR [--size WxH] [--visible]
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y [cmd]
@@ -50,6 +51,27 @@ History. Sessions whose turns are over are recorded runs; only those
 waiting or working keep a fake agent. The streaming reply moves only
 while playing (up plays it unless --paused; see pause and play). Its
 DIR must be outside the user's home.
+
+The agents scenario plays the native subagents prototype
+(scripts/demo_agents.py): a project chasm whose ui-dialog-redesign
+worktree holds the lead session "Redesign question cards" on Fable 5.2,
+which hands work to background subagents, beside finished and working
+sessions elsewhere. --story picks what it plays:
+
+  one     Sonnet 5.5 implements the question cards and reports back;
+          moments lead-idle, follow-up, report-back
+  fail    the same agent fails 3m 54s in; moment failed
+  stop    the same agent, stopped by the user; moment stopped
+  three   three agents at once, the second asking to run its tests;
+          moments fan-out, needs-approval, all-reported (allowed)
+  many    six agents at once: a long title, no model, a tape of over 21
+          steps; moment six
+
+Setting DIR up plays the story to its first moment and holds the demo's
+clock there; `trigger --state DIR MOMENT` plays on to a later one, with
+the clock at each second of the prototype's timeline as it goes, and
+opens the lead's worktree. A story plays forward only. Its DIR must be
+outside the user's home.
 
 --clock frozen (the showcase's default) holds the demo's clock at a
 fixed day once set up, so relative times, spinners and carets hold
@@ -118,7 +140,9 @@ seconds (10 if not given), then completes. `/grill IDEA` starts the
 grill skill as typed, which Claude's output gives no instructions for.
 
 Options:
-  --scenario   lab (the default) or showcase, when setting DIR up.
+  --scenario   lab (the default), showcase or agents, when setting DIR
+               up.
+  --story      The agents scenario's story (one by default).
   --clock      frozen or live, for the showcase (frozen by default).
   --paused     Start the showcase without playing its streaming reply.
   --headless   Don't build or run chasm-app. Without --state, waits until
@@ -143,7 +167,14 @@ Commands:
                offscreen to OUTDIR/<scene>.png at WxH points (1440x900 by
                default) and N pixels per point (2), scan the fixture and
                the shots (see scan), and take it all down. The same build
-               gives the same images.
+               gives the same images. The agents scenario's scenes
+               (`agents` names them all) are set up likewise, a DIR per
+               story, each played on to the scene's moment:
+               one-lead-idle one-follow-up one-narrow (1000 points wide)
+               one-report-back one-failed one-stopped three-fan-out
+               three-needs-approval three-sidebar (the session not open)
+               three-all-reported six-agents six-long-title six-tape
+               six-no-model.
   pause, play  Stop or resume the showcase's streaming reply.
   scan         Look for the user in fixture DIR's files and in the text
                of SHOTS_DIR's PNGs (read with macOS's Vision): their home
@@ -153,7 +184,8 @@ Commands:
                any is found.
   trigger      Send CAUSE as a prompt to SESSION, or to the agent in
                beacon-CAUSE, through `chasm ctl act send`. A busy agent
-               queues it.
+               queues it. In the agents scenario, play the story on to
+               MOMENT.
   down         Quit the app, stop chasmd, the agents and the shims, then
                delete the channel's directories and DIR.
   reap         Do what down does for every channel other than stable and
@@ -248,7 +280,7 @@ case "${1:-}" in
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
 as_text=false
-scenario=lab clock="" paused=false hold=false scenes="" leaving=""
+scenario=lab clock="" paused=false hold=false scenes="" leaving="" story=""
 args=()
 while (($#)); do
   case "$1" in
@@ -260,7 +292,7 @@ while (($#)); do
     --as-text) as_text=true ;;
     --paused) paused=true ;;
     --hold) hold=true ;;
-    --size | --scale | --scenario | --clock | --scenes | --leaving)
+    --size | --scale | --scenario | --clock | --scenes | --leaving | --story)
       [[ $# -ge 2 ]] || {
         usage >&2
         exit 2
@@ -299,7 +331,8 @@ done
   ($visible == false || "$command" == front) && (-z "$leaving" || "$command" == reap) &&
   ($dry_run == false || "$command" == down || "$command" == reap) &&
   (-z "$scale" || ("$command" =~ ^(shot|shoot)$ && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) &&
-  "$scenario" =~ ^(lab|showcase)$ && (-z "$clock" || "$clock" =~ ^(frozen|live)$) ]] || {
+  "$scenario" =~ ^(lab|showcase|agents)$ && (-z "$clock" || "$clock" =~ ^(frozen|live)$) &&
+  (-z "$story" || ("$scenario" == agents && "$story" =~ ^[a-z]+$)) ]] || {
   usage >&2
   exit 2
 }
@@ -321,8 +354,9 @@ load() {
     for cause in "${causes[@]}"; do
       [[ "$key" == "session_${cause//-/_}" ]] && printf -v "$key" '%s' "$value"
     done
-    # The showcase's sessions and worktrees, which its scenes show.
-    [[ "$key" =~ ^(session|worktree|repo)_[a-z0-9_]+$ ]] && printf -v "$key" '%s' "$value"
+    # The showcase's sessions and worktrees, which its scenes show, and
+    # the agents scenario's story and its subagents' tasks.
+    [[ "$key" =~ ^((session|worktree|repo|task)_[a-z0-9_]+|story|moment)$ ]] && printf -v "$key" '%s' "$value"
   done <"$1/demo.env"
   [[ "$channel" == demo-* ]] || die "$1/demo.env names no demo channel"
   export CHASM_CHANNEL="$channel"
@@ -860,6 +894,16 @@ case "$command" in
     load "$state"
     cause=${args[0]}
     target=${args[1]:-}
+    state="$(cd "$state" && pwd -P)"
+    if [[ -n "${story:-}" ]]; then
+      [[ ${#args[@]} -eq 1 ]] || die "trigger: an agents demo takes a moment only"
+      isolation "$state"
+      env -i "${iso[@]}" /usr/bin/python3 -I "$root/scripts/demo_agents.py" advance "$state" "$cause"
+      # The lead's worktree, which shows the moment; load set it.
+      # shellcheck disable=SC2154
+      ictl layout select "$worktree_lead" >/dev/null
+      exit
+    fi
     if [[ -z "$target" ]]; then
       for known in "${causes[@]}"; do
         [[ "$cause" == "$known" ]] && var="session_${cause//-/_}" && target=${!var}
@@ -961,6 +1005,92 @@ scene() {
   esac
 }
 
+# The agents scenario's scenes, in the order shoot takes them, and its
+# stories, each set up in a demo of its own. A scene is named after its
+# story and the moment it shows, as the prototype's reference shots are.
+agents_order="one-lead-idle one-follow-up one-narrow one-report-back one-failed one-stopped"
+agents_order+=" three-fan-out three-needs-approval three-sidebar three-all-reported"
+agents_order+=" six-agents six-long-title six-tape six-no-model"
+agent_stories="one fail stop three many"
+# The stories' subagents' task ids, which name their click targets.
+task_cards=a7f3c1e09b2d4 task_tests=b19d04c7e5a61 task_callers=c52e8f10a93b7
+task_sweep=d0b6e2a47f913 task_long=e8c3a91d5b027 task_no_model=f4a17c0e93d58
+
+# The story of agents scene $1.
+agent_story() {
+  case "$1" in
+    one-failed) echo fail ;;
+    one-stopped) echo stop ;;
+    one-*) echo one ;;
+    three-*) echo three ;;
+    six-*) echo many ;;
+  esac
+}
+
+# The moment of the story agents scene $1 shows.
+agent_moment() {
+  case "$1" in
+    one-narrow) echo follow-up ;;
+    three-sidebar) echo needs-approval ;;
+    six-*) echo six ;;
+    *) echo "${1#*-}" ;;
+  esac
+}
+
+# The window size of agents scene $1: narrow enough for the agent pane
+# to be an overlay, or shoot's.
+agent_size() {
+  case "$1" in
+    one-narrow) echo 1000x900 ;;
+    *) echo "$size" ;;
+  esac
+}
+
+# Clicks the target with id $1 once it is painted.
+click_when() {
+  control "wait-id $1" >/dev/null
+  control "click-id $1" >/dev/null
+}
+
+# Plays the story of the demo of fixture $state on to agents scene $1's
+# moment, then opens what the scene shows.
+# shellcheck disable=SC2154
+agent_scene() {
+  local moment
+  moment="$(agent_moment "$1")"
+  if [[ "$moment" != "$(sed -n 's/^moment=//p' "$state/demo.env")" ]]; then
+    env -i "${iso[@]}" /usr/bin/python3 -I "$root/scripts/demo_agents.py" advance "$state" "$moment" >/dev/null
+  fi
+  if [[ "$1" == three-sidebar ]]; then
+    ictl layout select "$worktree_main" >/dev/null
+  else
+    ictl layout select "$worktree_lead" >/dev/null
+  fi
+  sleep 1
+  case "$1" in
+    one-follow-up | one-narrow) click_when "subagent-dock-row-$task_cards" ;;
+    one-report-back) click_when "subagent-report-read-$task_cards" ;;
+    one-failed | one-stopped) click_when "subagent-handoff-$task_cards" ;;
+    three-fan-out) click_when "subagent-dock-row-$task_callers" ;;
+    three-all-reported) click_when "subagent-handoff-$task_tests" ;;
+    six-long-title) click_when "subagent-dock-row-$task_long" ;;
+    six-tape) click_when "subagent-dock-row-$task_sweep" ;;
+    six-no-model) click_when "subagent-dock-row-$task_no_model" ;;
+  esac
+  # Off whatever was clicked, whose hover would show in the shot.
+  control "move 4 4" >/dev/null
+}
+
+# Closes the agent pane agents scene $1 opened.
+undo_agent_scene() {
+  case "$1" in
+    one-follow-up | one-narrow | one-failed | one-stopped | three-fan-out | three-all-reported | six-long-title | \
+      six-tape | six-no-model)
+      click_when "subagent-pane-close"
+      ;;
+  esac
+}
+
 undo_scene() {
   case "$1" in
     diff-review) control "keys ctrl-f d" >/dev/null ;;
@@ -1054,17 +1184,21 @@ SWIFT
 # Fails if fixture $1's files, or the text of the PNGs in directory $2,
 # hold any of needles' strings. Names how many, never which.
 scan() {
-  local fixture=$1 shots=${2:-} list hits text="" count found=0
-  # The controls: the scan finds the showcase's own names. The staged
+  local fixture=$1 shots=${2:-} list hits text="" count found=0 control=lumen names='lumen|ferrite|handbook'
+  # The agents scenario's own names.
+  if [[ -n "${story:-}" ]]; then
+    control="question card" names='question card|Tooltip hotkey|ui-dialog-redesign'
+  fi
+  # The controls: the scan finds the demo's own names. The staged
   # binaries hold their build's paths; everything else is the demo's
   # data: repositories, chasm's database and logs, the agents' stores and
   # records.
-  grep -rlaqF lumen --exclude-dir=bin "$fixture" 2>/dev/null ||
-    die "scan: found no 'lumen' in $fixture; can't trust it"
+  grep -rlaqF "$control" --exclude-dir=bin "$fixture" 2>/dev/null ||
+    die "scan: found no '$control' in $fixture; can't trust it"
   if [[ -n "$shots" ]]; then
     text="$(ocr "$shots"/*.png)" || die "scan: no OCR (needs Xcode's swift)"
-    grep -qiE 'lumen|ferrite|handbook' <<<"$text" ||
-      die "scan: OCR found none of the showcase's project names in the shots; can't trust it"
+    grep -qiE "$names" <<<"$text" ||
+      die "scan: OCR found none of the demo's own names in the shots; can't trust it"
   fi
   list="$(mktemp -d)"
   # A blank pattern would match every line.
@@ -1093,6 +1227,7 @@ scan() {
 # shoot's exit: takes its demo down, once a setup still under way has
 # finished (it ignores ^C, as a background job).
 shoot_down() {
+  [[ -n "${up:-}" ]] || return 0
   while kill -0 "$up" 2>/dev/null && [[ ! -f "$state/demo.env" ]]; do
     sleep 0.5
   done
@@ -1100,6 +1235,71 @@ shoot_down() {
     "$0" down --state "$state" >/dev/null 2>&1 || say "shoot: down --state $state failed"
   fi
   rm -rf "$logs"
+  up=""
+}
+
+# Sets up a demo of scenario $1 (and story $2, for agents) in a new
+# temporary DIR, captures scenes $3... into $out at $size and $scale,
+# scans the fixture and those shots, and takes the demo down.
+shoot_group() {
+  local scenario=$1 group_story=$2 s native want at shots extra=()
+  shift 2
+  state="$(mktemp -d /tmp/chasm-shoot.XXXXXX)"
+  state="$(cd "$state" && pwd -P)"
+  logs="$(mktemp -d)"
+  log="$logs/demo.log"
+  if [[ "$scenario" == showcase ]]; then
+    extra=(--clock frozen --paused)
+  else
+    extra=(--story "$group_story")
+  fi
+  "$0" up --no-build --scenario "$scenario" "${extra[@]}" --control --state "$state" \
+    >"$log" 2>&1 &
+  up=$!
+  # A failed setup tears itself down and exits.
+  until grep -q 'chasm-app: ready' "$log"; do
+    kill -0 "$up" 2>/dev/null || break
+    sleep 0.1
+  done
+  grep -q 'chasm-app: ready' "$log" || {
+    cat "$log" >&2
+    die "shoot: the demo didn't start; its log: $log"
+  }
+  story=""
+  load "$state"
+  isolation "$state"
+  shots="$logs/shots"
+  mkdir -p "$shots"
+  for s in "$@"; do
+    at=$size
+    if [[ "$scenario" == showcase ]]; then
+      control "size $at" >/dev/null
+      scene "$s"
+    else
+      at="$(agent_size "$s")"
+      control "size $at" >/dev/null
+      agent_scene "$s"
+    fi
+    # What the scene opened arrives over the next few frames.
+    sleep 2
+    control "capture $out/$s.png.tmp" >/dev/null
+    native="$(sips -g pixelWidth "$out/$s.png.tmp" | awk '/pixelWidth/ { print $2 }')"
+    want=$(awk -v w="${at%x*}" -v s="$scale" 'BEGIN { printf "%d", w * s + 0.5 }')
+    if [[ "$native" != "$want" ]]; then
+      sips --resampleWidth "$want" "$out/$s.png.tmp" >/dev/null || die "cannot scale $s"
+    fi
+    mv -f "$out/$s.png.tmp" "$out/$s.png"
+    cp "$out/$s.png" "$shots/"
+    echo "$out/$s.png"
+    if [[ "$scenario" == showcase ]]; then
+      undo_scene "$s"
+    else
+      undo_agent_scene "$s"
+    fi
+    sleep 0.5
+  done
+  scan "$state" "$shots"
+  shoot_down
 }
 
 case "$command" in
@@ -1133,9 +1333,11 @@ case "$command" in
     size=${size:-1440x900}
     scale=${scale:-2}
     scenes=${scenes:-$all_scenes}
-    scenes=${scenes//,/ }
+    scenes=" ${scenes//,/ } "
+    scenes=${scenes// agents / $agents_order }
     for s in $scenes; do
-      [[ " $all_scenes " == *" $s "* ]] || die "no scene $s; one of: $all_scenes"
+      [[ " $all_scenes $agents_order " == *" $s "* ]] ||
+        die "no scene $s; one of: $all_scenes $agents_order, or agents for all of the latter"
     done
     mkdir -p "${args[0]}"
     out="$(cd "${args[0]}" && pwd -P)"
@@ -1144,42 +1346,21 @@ case "$command" in
         -p chasm -p chasm-daemon -p chasm-shim -p chasm-fake
       cargo build --manifest-path "$root/Cargo.toml" -p chasm-app --features demo-capture
     fi
-    state="$(mktemp -d /tmp/chasm-shoot.XXXXXX)"
-    state="$(cd "$state" && pwd -P)"
-    logs="$(mktemp -d)"
-    log="$logs/demo.log"
-    "$0" up --no-build --scenario showcase --clock frozen --control --paused --state "$state" \
-      >"$log" 2>&1 &
-    up=$!
     trap shoot_down EXIT
-    # A failed setup tears itself down and exits.
-    until grep -q 'chasm-app: ready' "$log"; do
-      kill -0 "$up" 2>/dev/null || break
-      sleep 0.1
-    done
-    grep -q 'chasm-app: ready' "$log" || {
-      cat "$log" >&2
-      die "shoot: the demo didn't start; its log: $log"
-    }
-    load "$state"
-    isolation "$state"
-    control "size $size" >/dev/null
+    # The showcase's scenes in one demo, then each story's in a demo of
+    # its own.
+    group=()
     for s in $scenes; do
-      scene "$s"
-      # What the scene opened arrives over the next few frames.
-      sleep 2
-      control "capture $out/$s.png.tmp" >/dev/null
-      native="$(sips -g pixelWidth "$out/$s.png.tmp" | awk '/pixelWidth/ { print $2 }')"
-      want=$(awk -v w="${size%x*}" -v s="$scale" 'BEGIN { printf "%d", w * s + 0.5 }')
-      if [[ "$native" != "$want" ]]; then
-        sips --resampleWidth "$want" "$out/$s.png.tmp" >/dev/null || die "cannot scale $s"
-      fi
-      mv -f "$out/$s.png.tmp" "$out/$s.png"
-      echo "$out/$s.png"
-      undo_scene "$s"
-      sleep 0.5
+      [[ " $all_scenes " == *" $s "* ]] && group+=("$s")
     done
-    scan "$state" "$out"
+    ((${#group[@]} == 0)) || shoot_group showcase "" "${group[@]}"
+    for st in $agent_stories; do
+      group=()
+      for s in $agents_order; do
+        [[ " $scenes " == *" $s "* && "$(agent_story "$s")" == "$st" ]] && group+=("$s")
+      done
+      ((${#group[@]} == 0)) || shoot_group agents "$st" "${group[@]}"
+    done
     exit
     ;;
 esac
@@ -1225,8 +1406,8 @@ if [[ "$command" == run ]]; then
       die "channel $channel is in use"
     export CHASM_CHANNEL=$channel
     # Its paths show in the app; the home's would name the user.
-    [[ "$scenario" != showcase || "$fixture/" != "$HOME"/* ]] ||
-      die "--state $state: the showcase needs a directory outside $HOME, e.g. under /tmp"
+    [[ "$scenario" == lab || "$fixture/" != "$HOME"/* ]] ||
+      die "--state $state: the $scenario scenario needs a directory outside $HOME, e.g. under /tmp"
     # For reap, outside the fixture's own home.
     mkdir -p "$data_root/$CHASM_CHANNEL"
     printf 'root=%s\nfixture=%s\n' "$root" "$fixture" >"$data_root/$CHASM_CHANNEL/$owner_file"
@@ -1242,6 +1423,7 @@ if [[ "$command" == run ]]; then
   $paused && inner+=(--paused)
   [[ -n "$state" ]] || inner+=(--hold)
   [[ -z "$clock" ]] || inner+=(--clock "$clock")
+  [[ -z "$story" ]] || inner+=(--story "$story")
   status=0
   env -i "${iso[@]}" /bin/bash "$root/scripts/demo-app" __inner "${inner[@]}" || status=$?
   exit "$status"
@@ -1296,6 +1478,27 @@ if [[ "$scenario" == showcase ]]; then
   # Agents that stream do so until paused.
   $paused || : >"$fake/claude/play"
   echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
+  run_app
+  exit
+fi
+
+if [[ "$scenario" == agents ]]; then
+  export CHASM_CLAUDE_BIN="$fixture/agents/claude" CLAUDE_CONFIG_DIR="$HOME/.claude"
+  # The lead's session is named by the story; the others by their prompts.
+  export CHASM_TITLE_BIN=""
+  if [[ -f "$fixture/demo.env" ]]; then
+    "$bin/chasm" ctl start >/dev/null
+  else
+    trap 'teardown "$fixture"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    /usr/bin/python3 -I "$root/scripts/demo_agents.py" setup "$fixture" "$root" "${story:-one}"
+    trap - EXIT INT TERM
+  fi
+  load "$fixture"
+  echo "demo channel $CHASM_CHANNEL, fixture in $fixture, story $story at $moment"
+  echo "moments: $(/usr/bin/python3 -I "$root/scripts/demo_agents.py" moments "$story")"
+  printf 'play on to a moment: scripts/demo-app trigger --state %q MOMENT\n' "$fixture"
   run_app
   exit
 fi
