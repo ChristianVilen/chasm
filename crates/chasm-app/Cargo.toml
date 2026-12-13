@@ -78,3 +78,7 @@ tempfile = "3"
 
 [build-dependencies]
 cc = "1"
+
+[package.metadata.cargo-machete]
+# build.rs compiles the web view with it.
+ignored = ["cc"]
