@@ -129,6 +129,7 @@ fn agent_info(n: u8) -> AgentInfo {
         background: n.is_multiple_of(2),
         launch_ack: (n % 4 == 2).then(|| "launched".to_owned()),
         output_file: n.is_multiple_of(5).then(|| "/tmp/out".to_owned()),
+        detached: n % 7 == 1,
         ..AgentInfo::default()
     }
 }
@@ -189,8 +190,10 @@ impl Interp {
             Op::StartRun => {
                 self.run += 1;
                 self.turn = 0;
-                // Item IDs don't recur across runs.
+                // Item IDs don't recur across runs, not even one a task
+                // named for a launch item that never came.
                 self.items.clear();
+                self.next += 1;
                 self.push(CanonicalEvent::RunStarted {
                     run: RunSeq(self.run),
                     provider_session: (self.run % 2 == 1).then(|| format!("ps{}", self.run)),
@@ -303,10 +306,11 @@ impl Interp {
                         live_tail: None,
                     },
                     _ => ItemBody::Subagent {
-                        task: None,
+                        // Some name their task, as Codex's do.
+                        task: (t % 3 == 1).then(|| task_id(t / 3)),
                         description: "d".into(),
                         prompt: "p".into(),
-                        result: None,
+                        result: (t % 5 == 0).then(|| ok("inline")),
                         ended_ms: None,
                         agent: agent_info(t),
                     },
@@ -410,9 +414,11 @@ impl Interp {
                 self.push(CanonicalEvent::RequestResolved { id, how });
             }
             Op::Task(t, status, item) => {
-                let item = item
-                    .and_then(|i| pick(&self.items, i))
-                    .map(|k| k.id.clone());
+                // Some name the launch item still to come.
+                let item = item.and_then(|i| match i % 4 {
+                    3 => Some(ItemId::tool(RunSeq(1), &format!("toolu_{}", self.next + 1))),
+                    _ => pick(&self.items, i).map(|k| k.id.clone()),
+                });
                 self.push(CanonicalEvent::TaskUpdated {
                     task: TaskState {
                         started_ms: None,
@@ -741,6 +747,31 @@ proptest! {
     fn checkpoint_then_suffix_equals_one_fold(ops in script()) {
         check_script(&ops);
     }
+}
+
+/// A background task ends, making its report, before naming its launch
+/// item; the item gets a result of its own; then the task names it.
+#[test]
+fn a_report_never_claims_a_launch_that_reported_in_its_result() {
+    check_script(&[
+        Op::StartRun,
+        Op::StartTurn(0),
+        Op::StartItem(3, None),
+        Op::Task(2, 6, None),
+        Op::Result(0, false),
+        Op::Task(2, 0, Some(0)),
+    ]);
+}
+
+/// A background task names its launch item and ends before the item
+/// starts.
+#[test]
+fn a_launch_starting_after_its_report_has_ended() {
+    check_script(&[
+        Op::StartRun,
+        Op::Task(0, 6, Some(3)),
+        Op::StartItem(3, None),
+    ]);
 }
 
 /// Guards against the property passing vacuously: generated scripts often

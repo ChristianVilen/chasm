@@ -750,7 +750,12 @@ fn a_launch_item_that_comes_after_its_task_ended_ends_as_the_report_says() {
         ));
 
         if streamed {
+            // It has ended from its start, and streams on.
             f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+            let item = f.view.get(&sub);
+            assert_eq!(agent_of(item).report, Some(report_id.clone()));
+            assert_eq!(ended_ms(item), Some(f.view.get(&report_id).at_ms));
+            assert_eq!(item.status, ItemStatus::Streaming);
         }
         f.ev(launch(&sub, "explore", background("haiku")));
         let item = f.view.get(&sub);
@@ -763,6 +768,164 @@ fn a_launch_item_that_comes_after_its_task_ended_ends_as_the_report_says() {
         assert_eq!(f.view.0[&report_id].0, seq);
         assert_eq!(reports(&f.view).len(), 1);
     }
+}
+
+#[test]
+fn a_launch_with_its_own_result_named_after_its_report_is_not_the_reports() {
+    for completes in [false, true] {
+        let mut f = begun();
+        let sub = tool("toolu_a");
+        f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+        // Its task ends in the background before naming any launch item.
+        let task = TaskState {
+            item: None,
+            ..background_task("a1", &sub)
+        };
+        f.ev(updated(&task));
+        f.ev(ended(&task, TaskStatus::Completed));
+        let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
+        // The item, not yet its task's, gets a result of its own.
+        f.ev(CanonicalEvent::ItemResult {
+            id: sub.clone(),
+            result: ok("done"),
+        });
+        // Then the task names it.
+        f.ev(updated(&subagent("a1", &sub)));
+        if completes {
+            // Even one whose completion names the task.
+            let mut ev = launch(&sub, "explore", background("haiku"));
+            if let CanonicalEvent::ItemCompleted { item } = &mut ev
+                && let ItemBody::Subagent { task, .. } = &mut item.body
+            {
+                *task = Some(task_id("a1"));
+            }
+            f.ev(ev);
+        }
+
+        // It told its own end, apart from the task and its report, as one
+        // that had closed by then would have.
+        let item = f.view.get(&sub);
+        assert_eq!(result_of(item).unwrap().preview, "done", "{completes}");
+        assert_eq!(agent_of(item).report, None, "{completes}");
+        assert!(
+            matches!(&item.body, ItemBody::Subagent { task: None, .. }),
+            "{completes}"
+        );
+        assert!(
+            matches!(
+                &f.view.get(&report_id).body,
+                ItemBody::SubagentReport { launch: None, .. }
+            ),
+            "{completes}: {:?}",
+            f.view.get(&report_id).body
+        );
+        assert_eq!(reports(&f.view).len(), 1);
+    }
+}
+
+/// The completed launch item `id`, which brings result `result`.
+fn launch_with(id: &ItemId, result: ToolResult, agent: AgentInfo) -> CanonicalEvent {
+    let mut ev = launch(id, "explore", agent);
+    if let CanonicalEvent::ItemCompleted { item } = &mut ev
+        && let ItemBody::Subagent { result: slot, .. } = &mut item.body
+    {
+        *slot = Some(result);
+    }
+    ev
+}
+
+#[test]
+fn a_launch_named_before_it_comes_ends_as_its_report_says_whatever_it_brings() {
+    for streamed in [false, true] {
+        let mut f = begun();
+        let sub = tool("toolu_a");
+        let task = background_task("a1", &sub);
+        if streamed {
+            f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+        }
+        f.ev(updated(&task));
+        f.ev(ended(&task, TaskStatus::Failed));
+        let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
+        let at_ms = f.view.get(&report_id).at_ms;
+
+        f.ev(launch_with(&sub, ok("own"), background("haiku")));
+        let item = f.view.get(&sub);
+        let result = result_of(item).unwrap();
+        assert_eq!(result.outcome, ToolOutcome::Error, "{streamed}");
+        assert_eq!(result.preview, "", "{streamed}");
+        assert_eq!(agent_of(item).report, Some(report_id.clone()));
+        assert_eq!(ended_ms(item), Some(at_ms), "{streamed}");
+        assert!(f.state.open.is_empty());
+        assert_eq!(reports(&f.view).len(), 1);
+    }
+}
+
+#[test]
+fn a_detached_launch_its_report_ends_has_ended() {
+    let mut f = begun();
+    let sub = tool("toolu_a");
+    f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+    f.ev(CanonicalEvent::SubagentInfo {
+        id: sub.clone(),
+        agent: AgentInfo {
+            detached: true,
+            ..AgentInfo::default()
+        },
+    });
+    let task = background_task("a1", &sub);
+    f.ev(updated(&task));
+    f.ev(ended(&task, TaskStatus::Completed));
+    let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
+    let item = f.view.get(&sub);
+    assert_eq!(agent_of(item).report, Some(report_id.clone()));
+    assert_eq!(ended_ms(item), Some(f.view.get(&report_id).at_ms));
+}
+
+#[test]
+fn a_launch_its_report_ended_takes_no_copy_of_the_reports_tape() {
+    // Started before its task ended, after, or not at all before it
+    // completes.
+    for start in [Some(true), Some(false), None] {
+        let mut f = begun();
+        let sub = tool("toolu_a");
+        let task = background_task("a1", &sub);
+        if start == Some(true) {
+            f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+        }
+        f.ev(updated(&task));
+        f.ev(step("a1", "s1", StepKind::Read, StepState::Done));
+        f.ev(ended(&task, TaskStatus::Completed));
+        if start == Some(false) {
+            f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+        }
+        f.ev(launch(&sub, "explore", background("haiku")));
+        let stats = &agent_of(f.view.get(&sub)).stats;
+        assert!(stats.tape.steps.is_empty(), "{start:?}: {stats:?}");
+    }
+}
+
+#[test]
+fn a_late_completion_of_an_interrupted_launch_keeps_its_report() {
+    let mut f = begun();
+    let sub = tool("toolu_a");
+    let task = background_task("a1", &sub);
+    f.ev(updated(&task));
+    f.ev(ended(&task, TaskStatus::Failed));
+    let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
+    f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+    f.ev(turn_ended(1, 1, TurnOutcome::Interrupted {}));
+    assert_eq!(f.view.get(&sub).status, ItemStatus::Interrupted);
+
+    let mut ev = launch(&sub, "explore", background("haiku"));
+    if let CanonicalEvent::ItemCompleted { item } = &mut ev {
+        item.turn = Some(turn(1, 1));
+    }
+    f.ev(ev);
+    let item = f.view.get(&sub);
+    assert_eq!(item.status, ItemStatus::Complete);
+    assert_eq!(result_of(item).unwrap().outcome, ToolOutcome::Error);
+    assert_eq!(agent_of(item).report, Some(report_id.clone()));
+    assert_eq!(ended_ms(item), Some(f.view.get(&report_id).at_ms));
 }
 
 #[test]

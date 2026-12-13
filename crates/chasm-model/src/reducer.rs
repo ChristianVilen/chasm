@@ -66,7 +66,10 @@
 //! task ended, and names the report ([`AgentInfo::report`]). A subagent
 //! gets one report in a run, and with it its task has ended for good: an
 //! update of the task after it changes neither the report nor the task's
-//! status.
+//! status. A launch item its task names before it comes ends as the
+//! report says, whatever result it brings. One that told its end in a
+//! result of its own before its reported task named it stays apart from
+//! the task and the report, as one that had closed by then does.
 //!
 //! [`CanonicalEvent::SubagentReported`] fills the report in place, at its
 //! position, whether it comes before the task's end or after. A run's end
@@ -439,7 +442,15 @@ impl State {
                     body,
                 };
                 self.link_task(&mut item);
+                let id = item.id.clone();
                 self.open_item(item, &mut out);
+                // A launch item whose task reported before it started ends
+                // as the report says, and streams on until its completion.
+                self.name_task(&id, &mut out);
+                let ix = self.open.len() - 1;
+                if self.end_reported(ix) {
+                    out.push(self.open[ix].upsert());
+                }
             }
             CanonicalEvent::ItemDelta { id, delta } => {
                 let Some(open) = self.open.iter_mut().find(|o| o.item.id == id) else {
@@ -1198,8 +1209,13 @@ impl State {
             // Its task ended before it came, with no report to make.
             let ended = match &self.open[ix].item.body {
                 ItemBody::Subagent {
-                    task: Some(task), ..
-                } => (self.live.task(task)).is_some_and(|t| t.status != TaskStatus::Running),
+                    task: Some(task),
+                    agent,
+                    ..
+                } => {
+                    agent.report.is_none()
+                        && (self.live.task(task)).is_some_and(|t| t.status != TaskStatus::Running)
+                }
                 _ => false,
             };
             if ended {
@@ -1249,6 +1265,12 @@ impl State {
         } else if matches!(item.body, ItemBody::ToolCall { .. }) {
             return;
         }
+        // One its report ended stays ended as the report says.
+        if let ItemBody::Subagent { agent, .. } = &old.item.body
+            && agent.report.is_some()
+        {
+            carry_attachments(&old.item.body, &mut item.body);
+        }
         item.turn = old.item.turn;
         item.at_ms = old.item.at_ms;
         item.scope = old.item.scope.clone();
@@ -1260,6 +1282,7 @@ impl State {
 
     fn task_updated(&mut self, ev: &Evidence, task: TaskState, out: &mut Vec<ItemChange>) {
         if let Some(item_id) = &task.item
+            && !self.reported_apart(item_id, &task.id)
             && let Some(open) = self.open.iter_mut().find(|o| &o.item.id == item_id)
             && let ItemBody::Subagent {
                 task: slot @ None, ..
@@ -1586,17 +1609,20 @@ impl State {
 
     /// Ends open subagent item `ix` as its report says and when it
     /// does, if its task has one already: a launch item that comes
-    /// after its task's end. Whether it did.
+    /// after its task's end, whatever result it brings. Whether it did.
     fn end_reported(&mut self, ix: usize) -> bool {
         let item = &mut self.open[ix].item;
         let ItemBody::Subagent {
             task: Some(task),
-            result: None,
+            agent,
             ..
         } = &item.body
         else {
             return false;
         };
+        if agent.report.is_some() {
+            return false;
+        }
         let Some(report) = self.reports.get(task) else {
             return false;
         };
@@ -1804,19 +1830,42 @@ impl State {
         held.stats.merge(new.stats);
     }
 
-    /// Fills in a subagent item's task from a task already linked to it.
+    /// Fills in a subagent item's task from a task already linked to it,
+    /// unless the item stays apart from it.
     fn link_task(&self, item: &mut Item) {
-        if let ItemBody::Subagent {
-            task: slot @ None, ..
-        } = &mut item.body
-            && let Some(task) = self
-                .live
-                .tasks
-                .iter()
+        let ItemBody::Subagent { task: slot, .. } = &mut item.body else {
+            return;
+        };
+        if slot.is_none() {
+            *slot = (self.live.tasks.iter())
                 .find(|t| t.item.as_ref() == Some(&item.id))
-        {
-            *slot = Some(task.id.clone());
+                .map(|t| t.id.clone());
         }
+        if slot
+            .as_ref()
+            .is_some_and(|task| self.reported_apart(&item.id, task))
+        {
+            *slot = None;
+        }
+    }
+
+    /// Whether open item `id`, not yet linked to a task, had a result of
+    /// its own before task `task`, which has reported, named it. Such an
+    /// item has told its own end: it stays apart from the task and its
+    /// report, as one that had closed by then does.
+    fn reported_apart(&self, id: &ItemId, task: &TaskId) -> bool {
+        self.reports.contains_key(task)
+            && self.open.iter().any(|o| {
+                &o.item.id == id
+                    && matches!(
+                        &o.item.body,
+                        ItemBody::Subagent {
+                            task: None,
+                            result: Some(_),
+                            ..
+                        }
+                    )
+            })
     }
 
     /// How long the running turn has worked as of `at_ms`, if one runs
@@ -1842,6 +1891,7 @@ impl State {
                 agent,
                 ..
             } = &mut open.item.body
+                && agent.report.is_none()
                 && let Some(task) = self.live.tasks.iter().find(|t| &t.id == task)
             {
                 agent.stats.merge(SubagentStats {
@@ -2115,7 +2165,8 @@ fn carry_attachments(from: &ItemBody, to: &mut ItemBody) {
             if task.is_none() {
                 task.clone_from(from_task);
             }
-            if result.is_none() {
+            // The result its report gave it stays.
+            if result.is_none() || from_agent.report.is_some() {
                 result.clone_from(from_result);
             }
             let mut merged = from_agent.clone();
@@ -2189,10 +2240,16 @@ fn launched_in_background(item: &Item) -> bool {
     )
 }
 
-/// Ends subagent `item`, which got no result of its own, at `at_ms` and as
-/// `outcome` says: with a result that has no text, naming its report.
+/// Ends subagent `item` at `at_ms` and as `outcome` says, in place of any
+/// result it brought: with a result that has no text, naming its report.
 fn end_as(item: &mut Item, outcome: SubagentOutcome, report: &ItemId, at_ms: i64) {
-    if let ItemBody::Subagent { result, agent, .. } = &mut item.body {
+    if let ItemBody::Subagent {
+        result,
+        agent,
+        ended_ms,
+        ..
+    } = &mut item.body
+    {
         *result = Some(ToolResult {
             outcome: outcome.tool_outcome(),
             preview: String::new(),
@@ -2201,8 +2258,8 @@ fn end_as(item: &mut Item, outcome: SubagentOutcome, report: &ItemId, at_ms: i64
             patch: Vec::new(),
         });
         agent.report = Some(report.clone());
+        *ended_ms = Some(at_ms);
     }
-    finish(item, at_ms);
 }
 
 /// Records that tool call or subagent `item` finished at `at_ms`, unless it

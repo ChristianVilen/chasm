@@ -7,3 +7,5 @@
 cc 90e8e0e11688a3edb07816c92c9786059c7a90e02304649c2b28fe296cedf23b # shrinks to ops = [StartRun, StartItem(235, None), Result(0, false), StartItem(0, None), StartItem(0, None), StartItem(0, None), StartItem(0, None), Task(0, 170, Some(65)), StartRun]
 cc 06a04434c5fd64f9fd398fc7120e458ca87b4dc4eec65fe971038a571b7e61de # shrinks to ops = [StartRun, StartItem(123, None), Result(0, false), Task(0, 22, Some(0))]
 cc dc3da82caa82ad410873c50b8cff6fa3628d66bb293a73e9b021a939dfadd66a # shrinks to ops = [StartRun, Task(79, 246, None), Complete(0, false, 0), StartItem(0, None), StartItem(43, None), Task(118, 0, Some(29))]
+cc 2db310679d4699344a971005ac8db4f0223f6e8dcbc6542ec24c35876dc774db # shrinks to ops = [StartRun, StartTurn(0), StartItem(171, None), Task(17, 22, None), Result(0, false), StartItem(0, None), Task(17, 0, Some(32))]
+cc f3773da5cb8cf5fc7e6086aac94e16281316e62313f98d024581ae1e4a28e812 # shrinks to ops = [StartRun, Task(0, 110, Some(59)), StartItem(19, None)]
