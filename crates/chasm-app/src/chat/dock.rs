@@ -416,9 +416,13 @@ impl ChatView {
                 tool,
                 input,
                 always,
+                subagent,
                 ..
             } => {
                 let (verb, body) = approval_text(tool, input, &self.dirs());
+                // The subagent that asks, where the request names one the
+                // chat knows of.
+                let asker = (subagent.as_ref()).and_then(|task| self.find_subagent(task, cx));
                 let always = always.as_ref().and_then(always_label).map(|label| {
                     let (action, grant) = label;
                     let part = || div().min_w_0().max_w(style::r(320.)).truncate();
@@ -487,16 +491,38 @@ impl ChatView {
                         });
                     }))
                 });
-                let heading = ui::card_head(Icon::StatusApproval, tone).child(
-                    ui::card_title()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(style::space::S6)
-                        .child("Allow")
-                        .child(tool_chip(tool.clone()))
-                        .child(SharedString::from(verb)),
-                );
+                // Attributed but not yet known: still a subagent asking.
+                let who = (subagent.as_ref()).map(|_| {
+                    (asker.as_ref()).map_or_else(
+                        || crate::subagents::FALLBACK_NAME.to_owned(),
+                        crate::subagents::Subagent::name,
+                    )
+                });
+                let words = approval_heading(tool, verb, who.as_deref());
+                let heading = ui::card_head(Icon::StatusApproval, tone)
+                    .child(
+                        ui::card_title()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(style::space::S6)
+                            .children(words.into_iter().map(|word| {
+                                match word {
+                                    Heading::Text(text) => div().child(text).into_any_element(),
+                                    Heading::Who(who) => {
+                                        div().text_color(tone).child(who).into_any_element()
+                                    }
+                                    Heading::Tool(tool) => tool_chip(tool).into_any_element(),
+                                    Heading::ToolAsked(tool) => div()
+                                        .flex()
+                                        .items_center()
+                                        .child(tool_chip(tool))
+                                        .child("?")
+                                        .into_any_element(),
+                                }
+                            })),
+                    )
+                    .children(asker.map(|agent| self.asker_link(&open.id, agent, cx)));
                 // The heading can wrap too. Scroll it with the input so
                 // even a shallow pane leaves every row of actions in view.
                 let review = chasm_ui::scroll_edges::shaded(
@@ -1727,7 +1753,7 @@ pub(super) fn duration_ms(ms: i64) -> String {
 pub(super) use crate::fmt::duration;
 
 /// Seconds since `since_ms`, counting up each second.
-fn elapsed(id: &str, since_ms: i64) -> AnyElement {
+pub(super) fn elapsed(id: &str, since_ms: i64) -> AnyElement {
     let label = move || duration(((crate::sidebar::now_ms() - since_ms) / 1000).max(0));
     div()
         .flex_none()
@@ -1925,6 +1951,46 @@ fn tool_chip(tool: String) -> Div {
         .child(SharedString::from(tool))
 }
 
+/// A word of an approval card's heading.
+#[derive(Debug, PartialEq)]
+enum Heading {
+    Text(&'static str),
+    /// The subagent that asks.
+    Who(String),
+    /// The tool, as a chip.
+    Tool(String),
+    /// The tool, as a chip ending the question.
+    ToolAsked(String),
+}
+
+/// An approval's heading: "Allow `Bash` to run this command?", or, asked
+/// by subagent `who`, "Allow Sonnet 5.5 to run this command?". The tool
+/// stays named where `verb` alone doesn't say what it does: "Allow
+/// Sonnet 5.5 to run `mcp__db__query`?".
+fn approval_heading(tool: &str, verb: &'static str, who: Option<&str>) -> Vec<Heading> {
+    match who {
+        None => vec![
+            Heading::Text("Allow"),
+            Heading::Tool(tool.to_owned()),
+            Heading::Text(verb),
+        ],
+        Some(who) if verb == GENERIC_VERB => vec![
+            Heading::Text("Allow"),
+            Heading::Who(who.to_owned()),
+            Heading::Text("to run"),
+            Heading::ToolAsked(tool.to_owned()),
+        ],
+        Some(who) => vec![
+            Heading::Text("Allow"),
+            Heading::Who(who.to_owned()),
+            Heading::Text(verb),
+        ],
+    }
+}
+
+/// What an approval asks of a tool `approval_text` knows nothing about.
+const GENERIC_VERB: &str = "to run?";
+
 fn dock_row() -> Div {
     div()
         .flex_none()
@@ -1941,16 +2007,16 @@ fn approval_text(
     tool: &str,
     input: &serde_json::Value,
     dirs: &[String],
-) -> (String, Option<(bool, String)>) {
+) -> (&'static str, Option<(bool, String)>) {
     let field = |k: &str| input.get(k).and_then(|v| v.as_str()).map(str::to_owned);
     let json = || match input {
         serde_json::Value::Object(m) if m.is_empty() => None,
         _ => Some(serde_json::to_string_pretty(input).unwrap_or_default()),
     };
     let (verb, text) = match tool {
-        "Bash" => ("to run this command?".into(), field("command")),
+        "Bash" => ("to run this command?", field("command")),
         "Edit" => (
-            "to change this file?".into(),
+            "to change this file?",
             match (field("file_path"), field("old_string"), field("new_string")) {
                 (Some(path), Some(old), Some(new)) => Some(format!(
                     "{path}\n\n{}\n{}",
@@ -1961,17 +2027,17 @@ fn approval_text(
             },
         ),
         "Write" => (
-            "to write this file?".into(),
+            "to write this file?",
             match (field("file_path"), field("content")) {
                 (Some(path), Some(content)) => Some(format!("{path}\n\n{content}")),
                 _ => json(),
             },
         ),
-        "WebFetch" => ("to fetch this page?".into(), field("url")),
+        "WebFetch" => ("to fetch this page?", field("url")),
         _ if let Some(patch) = super::patch::Patch::parse(tool, input) => {
-            ("to edit these files?".into(), Some(patch.text(dirs)))
+            ("to edit these files?", Some(patch.text(dirs)))
         }
-        _ => ("to run?".into(), json()),
+        _ => (GENERIC_VERB, json()),
     };
     (verb, text.map(|t| (tool == "Bash", t)))
 }
@@ -2238,6 +2304,39 @@ fn choice(
                         .child(SharedString::from(d.to_owned()))
                 })),
         )
+}
+
+#[test]
+fn an_approval_names_the_subagent_that_asks_and_reads_as_before_otherwise() {
+    let said = |tool: &str, who: Option<&str>| {
+        let (verb, _) = approval_text(tool, &serde_json::json!({}), &[]);
+        (approval_heading(tool, verb, who).into_iter())
+            .map(|w| match w {
+                Heading::Text(t) => t.to_owned(),
+                Heading::Who(who) => who,
+                Heading::Tool(tool) => format!("[{tool}]"),
+                Heading::ToolAsked(tool) => format!("[{tool}]?"),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    assert_eq!(said("Bash", None), "Allow [Bash] to run this command?");
+    assert_eq!(
+        said("mcp__db__query", None),
+        "Allow [mcp__db__query] to run?"
+    );
+    assert_eq!(
+        said("Bash", Some("Sonnet 5.5")),
+        "Allow Sonnet 5.5 to run this command?"
+    );
+    assert_eq!(
+        said("Write", Some("Agent")),
+        "Allow Agent to write this file?"
+    );
+    assert_eq!(
+        said("mcp__db__query", Some("Haiku 4.5")),
+        "Allow Haiku 4.5 to run [mcp__db__query]?"
+    );
 }
 
 #[test]

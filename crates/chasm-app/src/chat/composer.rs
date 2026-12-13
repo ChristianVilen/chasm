@@ -1717,9 +1717,7 @@ impl ChatView {
                         }
                         (SendMode::Queue, None) => "Queue a follow-up".into(),
                     },
-                    (None, None) => {
-                        format!("Message {}", crate::harness::short_name(harness)).into()
-                    }
+                    (None, None) => self.idle_placeholder(cx).into(),
                 })
         });
         let squeeze = self.foot_squeeze(window, cx);
@@ -2216,6 +2214,20 @@ impl ChatView {
         )
     }
 
+    /// The composer's placeholder while the lead is idle: whom a message
+    /// reaches, and which of the session's subagents keep working.
+    pub(super) fn idle_placeholder(&self, cx: &App) -> String {
+        let working: Vec<String> = (self.session_subagents(cx).iter())
+            .filter(|a| a.is_live())
+            .map(|a| a.name())
+            .collect();
+        let lead = (!working.is_empty())
+            .then(|| self.model_name(cx))
+            .flatten()
+            .unwrap_or_else(|| crate::harness::short_name(self.harness()).into());
+        idle_placeholder(&lead, &working)
+    }
+
     /// The session's model as the pill names it, for the pane's header.
     pub fn model_name(&self, cx: &App) -> Option<String> {
         self.model_view(cx).and_then(|(view, _)| view.now)
@@ -2385,6 +2397,16 @@ pub(super) fn approvals_now(
     match facts.run_approvals {
         Some(was) if running => (was, Some(facts.approvals)),
         _ => (facts.approvals, None),
+    }
+}
+
+/// The idle composer's placeholder: whom a message reaches, `lead`, and
+/// that the subagents `working` carry on meanwhile.
+fn idle_placeholder(lead: &str, working: &[String]) -> String {
+    match working {
+        [] => format!("Message {lead}"),
+        [one] => format!("Message {lead}. {one} keeps working."),
+        many => format!("Message {lead}. {} agents keep working.", many.len()),
     }
 }
 
@@ -2847,6 +2869,21 @@ fn known_command(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_idle_placeholder_says_who_keeps_working() {
+        use super::idle_placeholder;
+        assert_eq!(idle_placeholder("Claude", &[]), "Message Claude");
+        assert_eq!(
+            idle_placeholder("Fable 5.2", &["Sonnet 5.5".into()]),
+            "Message Fable 5.2. Sonnet 5.5 keeps working."
+        );
+        let three = ["Sonnet 5.5", "Haiku 4.5", "Agent"].map(String::from);
+        assert_eq!(
+            idle_placeholder("Fable 5.2", &three),
+            "Message Fable 5.2. 3 agents keep working."
+        );
+    }
+
     use super::super::tests::{asked, facts, live};
     use super::*;
     use chasm_model::ModelOption;
