@@ -730,11 +730,12 @@ impl ChatView {
     ) -> impl Iterator<Item = &'a chasm_model::AgentCommand> + use<'a> {
         let reported = self.live_ref(cx).map_or(&[][..], LiveSnapshot::commands);
         // A skill named $compact remains a separate choice. Put the
-        // native command first so it wins an exact tie.
-        (self.harness() == chasm_model::Harness::Codex)
-            .then(|| &*completion::CODEX_COMPACT)
-            .into_iter()
-            .chain(completion::prompt_commands(reported))
+        // native commands first so they win an exact tie.
+        let native: &[_] = match self.harness() {
+            chasm_model::Harness::Codex => &*completion::CODEX_COMMANDS,
+            _ => &[],
+        };
+        native.iter().chain(completion::prompt_commands(reported))
     }
 
     /// Where the composer starts, as last painted: its top edge, across

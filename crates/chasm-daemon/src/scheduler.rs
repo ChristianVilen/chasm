@@ -1453,7 +1453,7 @@ fn prepare(
     turn: &Turn,
 ) -> Result<Option<Prepared>, String> {
     let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
-    let (prompt, driver, ask_approvals) = {
+    let (prompt, harness, ask_approvals) = {
         let db = shared.db();
         // As [`commit`] will find it, so nothing is read for a run that
         // can't take it.
@@ -1475,8 +1475,16 @@ fn prepare(
         let Some(prompt) = next_prompt(&db, session, turn.steer_only)? else {
             return Ok(None);
         };
-        (prompt, crate::harness::driver(harness), ask)
+        (prompt, harness, ask)
     };
+    let driver = crate::harness::driver(harness);
+    // Codex's `/clear` starts a new thread once the run's is open, and
+    // between turns only.
+    let clear = harness == chasm_model::Harness::Codex
+        && harness.context_command(&prompt.text) == Some(chasm_model::ContextCommand::Clear);
+    if clear && (turn.steer_only || turn.ready.is_none()) {
+        return Ok(None);
+    }
     // The files as the turn finds them, for a rewind to before it. A side
     // chat shares its parent's worktree, so its baseline would hold the
     // parent's edits; it can't rewind, and takes none.
@@ -1520,6 +1528,26 @@ fn prepare(
             content.insert(0, PromptContent::Text(text));
             catch_up = Some(owed.action);
         }
+    }
+    if clear {
+        // The notes go with it, as the conversation they are for does; an
+        // owed conversation goes to the new one with the next prompt.
+        let source = shared.engine().source();
+        let Some(payload) = crate::harness::codex::clear(source, session, seq, prompt.action)
+        else {
+            return Err(format!(
+                "{session}: run {run} has no thread request to clear from"
+            ));
+        };
+        return Ok(Some(Prepared {
+            prompt,
+            intent,
+            payload,
+            ask_approvals,
+            catch_up: None,
+            owed: owed.map(|o| o.action),
+            notes,
+        }));
     }
     let ready = turn.ready.as_deref();
     let env = crate::profile::run_harness_env(

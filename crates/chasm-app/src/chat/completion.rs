@@ -20,13 +20,21 @@ pub const LIMIT: usize = 50;
 /// The most entries of one directory listed.
 const LISTED: usize = 500;
 
-/// The app-server lists skills separately from its native thread operations.
-pub(super) static CODEX_COMPACT: LazyLock<AgentCommand> = LazyLock::new(|| AgentCommand {
-    kind: CommandKind::Command,
-    name: "compact".into(),
-    description: Some("Summarize the conversation to free up context".into()),
-    argument_hint: None,
-    source: Some(CommandSource::BuiltIn),
+/// The app-server lists skills separately from its native thread
+/// operations, which Chasm carries out.
+pub(super) static CODEX_COMMANDS: LazyLock<[AgentCommand; 3]> = LazyLock::new(|| {
+    [
+        ("compact", "Summarize the conversation to free up context"),
+        ("clear", "Start a new conversation with empty context"),
+        ("new", "Start a new conversation with empty context"),
+    ]
+    .map(|(name, description)| AgentCommand {
+        kind: CommandKind::Command,
+        name: name.into(),
+        description: Some(description.into()),
+        argument_hint: None,
+        source: Some(CommandSource::BuiltIn),
+    })
 });
 
 /// Skills chasmd expands before the harness receives the prompt.

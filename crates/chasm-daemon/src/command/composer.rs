@@ -134,17 +134,22 @@ pub(super) fn decide(
                 set_draft(tx, &session, next, "", &[])?;
                 draft_rev = Some(next);
             }
-            if from.is_none()
-                && harness == Harness::Codex
-                && harness.context_command(text) == Some(chasm_model::ContextCommand::Compact)
-            {
-                if !attachments.is_empty() {
-                    return Ok(rejected(Rejection::BadAttachment {
-                        reason: "/compact can't take attachments".into(),
-                    }));
-                }
+            let command = (harness == Harness::Codex)
+                .then(|| harness.context_command(text))
+                .flatten();
+            if command.is_some() && !attachments.is_empty() {
+                return Ok(rejected(Rejection::BadAttachment {
+                    reason: format!("{} can't take attachments", text.trim()),
+                }));
+            }
+            if from.is_none() && command == Some(chasm_model::ContextCommand::Compact) {
                 return compact(env, fx, &session, draft_rev);
             }
+            // Codex starts its new thread between turns, never in one.
+            let mode = match command {
+                Some(chasm_model::ContextCommand::Clear) => SendMode::Queue,
+                _ => *mode,
+            };
             let driver = crate::harness::driver(harness);
             // A prompt to a session with no live run starts one.
             if !matches!(live.run, RunState::Running { .. })
@@ -178,7 +183,7 @@ pub(super) fn decide(
                     session: &session,
                     text,
                     attachments,
-                    mode: *mode,
+                    mode,
                     from: from.map(|session| PromptSource::Agent { session }),
                 },
             )?;

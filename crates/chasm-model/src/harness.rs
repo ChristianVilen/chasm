@@ -101,7 +101,9 @@ impl Harness {
     /// arguments: its whole outcome is a notice, not a turn's work.
     pub fn context_command(self, prompt: &str) -> Option<ContextCommand> {
         match (self, prompt.trim()) {
-            (Self::Claude, "/clear" | "/reset" | "/new") => Some(ContextCommand::Clear),
+            (Self::Claude, "/clear" | "/reset" | "/new") | (Self::Codex, "/clear" | "/new") => {
+                Some(ContextCommand::Clear)
+            }
             (Self::Claude | Self::Codex, "/compact") => Some(ContextCommand::Compact),
             _ => None,
         }
@@ -354,4 +356,32 @@ pub trait RunMapper: Send {
 
     /// Ends the run as `outcome`, after its last evidence.
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_commands_are_the_harness_s_own() {
+        use ContextCommand::{Clear, Compact};
+        for (harness, prompt, command) in [
+            (Harness::Claude, "/clear", Some(Clear)),
+            (Harness::Claude, " /reset ", Some(Clear)),
+            (Harness::Claude, "/new", Some(Clear)),
+            (Harness::Claude, "/compact", Some(Compact)),
+            (Harness::Codex, "/clear", Some(Clear)),
+            (Harness::Codex, "/new", Some(Clear)),
+            (Harness::Codex, "/reset", None),
+            (Harness::Codex, "/compact", Some(Compact)),
+            (Harness::Codex, "/clear now", None),
+            (Harness::Pi, "/clear", None),
+        ] {
+            assert_eq!(
+                harness.context_command(prompt),
+                command,
+                "{harness:?} {prompt}"
+            );
+        }
+    }
 }

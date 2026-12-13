@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use chasm_model::{
     AgentInfo, AgentMode, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item,
     ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question,
-    QuestionOption, RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper,
-    RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus,
-    Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome,
-    UsageSnapshot,
+    QuestionOption, RateLimitInfo, Request, RequestId, ResetCause, Resolution, RunEvidence,
+    RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState,
+    TaskStatus, Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId,
+    TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
@@ -140,6 +140,10 @@ enum Call {
     Models,
     Config,
     Open,
+    /// A new thread in place of the run's ([`wire::clear`]).
+    Clear {
+        turn: TurnId,
+    },
     Compact {
         turn: TurnId,
     },
@@ -457,6 +461,7 @@ impl CodexMapper {
             "skills/extraRoots/set" => Call::Skills,
             "model/list" => Call::Models,
             "config/read" => Call::Config,
+            "thread/start" if self.run.session().is_some() => self.clear(msg, out),
             "thread/start" | "thread/resume" | "thread/fork" => {
                 if let Some(cwd) = msg["params"]["cwd"].as_str() {
                     self.cwd = cwd.to_owned();
@@ -497,6 +502,20 @@ impl CodexMapper {
             _ => Call::Other,
         };
         self.calls.insert(id, call);
+    }
+
+    /// A new thread chasm started in place of the run's: the turn of the
+    /// prompt that asked for it, which shows as the notice it gives
+    /// rather than as a message.
+    fn clear(&mut self, msg: &Value, out: &mut Vec<CanonicalEvent>) -> Call {
+        self.settle_reply(None, out);
+        let cause = TurnCause::Prompt {
+            action: wire::clear_action(msg),
+            message: None,
+        };
+        Call::Clear {
+            turn: self.start_turn(cause, out),
+        }
     }
 
     /// A turn chasm started: the prompt's turn. Or a prompt joining the
@@ -632,6 +651,7 @@ impl CodexMapper {
                 self.notice(format!("Codex can't list its models: {e}"), out);
             }
             (Call::Open, None) => self.thread(result, out),
+            (Call::Clear { turn }, error) => self.cleared(turn, result, error, out),
             (Call::Turn { turn, mode }, None) => {
                 report_approvals(mode, out);
                 if self.turn == Some(turn) {
@@ -726,6 +746,42 @@ impl CodexMapper {
         report_speed(result, out);
         if let Some(effort) = result["reasoningEffort"].as_str() {
             self.set_effort(Some(effort), out);
+        }
+    }
+
+    /// Codex's answer to a [`Call::Clear`]: the run goes on in the new
+    /// thread, with none of the old one's turns, totals or goal.
+    fn cleared(
+        &mut self,
+        turn: TurnId,
+        result: &Value,
+        error: Option<String>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let thread = result["thread"]["id"].as_str().filter(|s| !s.is_empty());
+        let outcome = match (error, thread) {
+            (Some(e), _) => TurnOutcome::Error {
+                message: format!("Codex can't start a new thread: {e}"),
+            },
+            (None, None) => TurnOutcome::Error {
+                message: "Codex started a thread without naming it".to_owned(),
+            },
+            (None, Some(_)) => {
+                out.push(CanonicalEvent::ContextReset {
+                    cause: ResetCause::Clear,
+                });
+                out.push(CanonicalEvent::Goal { goal: None });
+                self.ended_turns.clear();
+                self.totals = Totals::default();
+                self.turn_base = Totals::default();
+                self.thread(result, out);
+                TurnOutcome::Completed {}
+            }
+        };
+        if self.turn == Some(turn) {
+            self.end_turn(outcome, out);
+        } else if let TurnOutcome::Error { message } = outcome {
+            self.notice(message, out);
         }
     }
 
@@ -2651,6 +2707,98 @@ mod tests {
             events.extend(mapper.evidence(ev));
         }
         events
+    }
+
+    /// A clear starts the turn of the prompt that asked for it, and Codex's
+    /// new thread becomes the run's: what came of the old one is no longer
+    /// its.
+    #[test]
+    fn a_clear_moves_the_run_to_a_new_thread() {
+        let [open, opened] = opened();
+        let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let clear = wire::clear(action, &open.1).unwrap();
+        let id = clear["id"].clone();
+        let events = feed(&[
+            open,
+            opened,
+            (true, clear),
+            // The new thread's news before Codex answers isn't the run's.
+            (
+                false,
+                json!({"method": "thread/goal/cleared", "params": {"threadId": "U"}}),
+            ),
+            (
+                false,
+                json!({"id": id, "result": {"thread": {"id": "U"}, "model": "m"}}),
+            ),
+            (
+                true,
+                json!({"id": "p", "method": "turn/start", "params": {"threadId": "U", "input": []}}),
+            ),
+            (
+                false,
+                json!({"method": "turn/started", "params": {"threadId": "U", "turn": {"id": "t2"}}}),
+            ),
+        ]);
+        let cleared: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::TurnStarted { cause, .. } => Some(format!("{cause:?}")),
+                CanonicalEvent::ContextReset { cause } => Some(format!("{cause:?}")),
+                CanonicalEvent::Goal { goal: None } => Some("no goal".into()),
+                CanonicalEvent::RunStarted {
+                    provider_session, ..
+                } => provider_session.clone(),
+                CanonicalEvent::Handshake {
+                    stage: Handshake::Ready { session },
+                } => Some(format!("ready {session}")),
+                CanonicalEvent::TurnEnded { outcome, .. } => Some(format!("{outcome:?}")),
+                CanonicalEvent::TurnNamed { native, .. } => Some(native.clone()),
+                CanonicalEvent::ItemCompleted { item } => Some(format!("{:?}", item.body.kind())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cleared,
+            [
+                "T".to_owned(),
+                "ready T".into(),
+                format!("Prompt {{ action: Some({action:?}), message: None }}"),
+                "Clear".into(),
+                "no goal".into(),
+                "U".into(),
+                "ready U".into(),
+                "Completed".into(),
+                "Prompt { action: None, message: Some(\"p\") }".into(),
+                "UserMessage".into(),
+                "t2".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_clear_codex_refused_ends_its_turn_with_the_error() {
+        let [open, opened] = opened();
+        let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let clear = wire::clear(action, &open.1).unwrap();
+        let id = clear["id"].clone();
+        let events = feed(&[
+            open,
+            opened,
+            (true, clear),
+            (false, json!({"id": id, "error": {"message": "nope"}})),
+        ]);
+        assert_eq!(
+            ends(&events),
+            [TurnOutcome::Error {
+                message: "Codex can't start a new thread: nope".into()
+            }]
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::ContextReset { .. }))
+        );
     }
 
     #[test]

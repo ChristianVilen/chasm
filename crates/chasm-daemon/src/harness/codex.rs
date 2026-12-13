@@ -75,6 +75,41 @@ const QUESTION_HINT: &str = "- After `request_user_input_async`, do any independ
 end your turn if you need the answer. The question stays open and the user's reply resumes you. \
 Never sleep, poll or schedule a heartbeat to wait for an answer.";
 
+/// The outbox intent of the request opening run `run`'s thread.
+fn open_intent(session: &str, run: RunSeq) -> String {
+    format!("open:{session}:{run}")
+}
+
+/// The write starting a new, empty thread in place of run `run`'s, for
+/// the `/clear` that `action` sent, as the run's handshake opened its
+/// thread ([`wire::clear`]). `None` if the run's log has no such request.
+pub(crate) fn clear(
+    source: &RunSource,
+    session: &str,
+    run: RunSeq,
+    action: ActionId,
+) -> Option<Vec<u8>> {
+    let opening = crate::outbox::req_id(&open_intent(session, run));
+    let mut opened = None;
+    let mut log = crate::spool::Follower::default();
+    source
+        .visit_in(session, run, &mut log, 0, &mut |record| {
+            if let chasm_run::session_dir::InRecord::Accepted {
+                req_id, payload, ..
+            } = record
+                && req_id == opening
+            {
+                opened = Some(payload);
+            }
+        })
+        .ok()?;
+    let msg = opened?
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .find_map(|msg| wire::clear(action, &msg))?;
+    Some(wire::line(&msg))
+}
+
 impl HarnessDriver for Codex {
     fn argv(
         &self,
@@ -155,7 +190,7 @@ impl HarnessDriver for Codex {
                 developer_instructions,
                 unread,
             }) => {
-                let intent = format!("open:{}:{}", run.session, run.run);
+                let intent = open_intent(run.session, run.run);
                 let open = match (run.resume, run.fork_at) {
                     (Some(thread), Some(at)) => wire::Open::Fork {
                         thread,

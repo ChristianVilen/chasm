@@ -145,6 +145,32 @@ pub fn open(
     out
 }
 
+/// Starts a new, empty thread in place of the run's, for chasm action
+/// `action`, as Codex's `/clear` does: as `opened`, the request that
+/// opened the run's thread, did, with its directory, approvals, sandbox
+/// and instructions. `None` if `opened` opens no thread.
+pub fn clear(action: ActionId, opened: &Value) -> Option<Value> {
+    if !["thread/start", "thread/resume", "thread/fork"].contains(&opened["method"].as_str()?) {
+        return None;
+    }
+    let mut params = opened["params"].as_object()?.clone();
+    for key in ["threadId", "excludeTurns", "lastTurnId", "beforeTurnId"] {
+        params.remove(key);
+    }
+    params.insert("sessionStartSource".into(), "clear".into());
+    Some(json!({"id": format!("{CLEAR}{action}"), "method": "thread/start", "params": params}))
+}
+
+/// The chasm action a [`clear`] carries, if `msg` is one.
+pub fn clear_action(msg: &Value) -> Option<ActionId> {
+    if msg["method"] != "thread/start" {
+        return None;
+    }
+    msg["id"].as_str()?.strip_prefix(CLEAR)?.parse().ok()
+}
+
+const CLEAR: &str = "clear:";
+
 /// One part of a prompt's input: a text, or an image of `(media type,
 /// base64 data)`. Codex takes a prompt's parts in order.
 pub enum Input<'a> {
@@ -436,6 +462,43 @@ mod tests {
         let before = fork(ForkAt::Before("U"));
         assert_eq!(before[0]["params"]["beforeTurnId"], "U");
         assert!(before[0]["params"].get("lastTurnId").is_none());
+    }
+
+    #[test]
+    fn a_clear_starts_a_thread_as_the_run_s_own_opened() {
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let resume = lines(open("o", "/w", Open::Resume("T"), true, Some("hint")));
+        let clear = clear(action, &resume[0]).unwrap();
+        assert_eq!(clear["method"], "thread/start");
+        assert_eq!(
+            clear["params"],
+            json!({
+                "cwd": "/w",
+                "approvalPolicy": "on-request",
+                "sandbox": "read-only",
+                "serviceTier": null,
+                "developerInstructions": "hint",
+                "sessionStartSource": "clear",
+            })
+        );
+        assert_eq!(clear_action(&clear), Some(action));
+        let fork = lines(open(
+            "o",
+            "/w",
+            Open::Fork {
+                thread: "T",
+                at: ForkAt::Before("U"),
+            },
+            true,
+            None,
+        ));
+        let from_fork = super::clear(action, &fork[0]).unwrap();
+        assert!(from_fork["params"].get("beforeTurnId").is_none());
+        assert!(from_fork["params"].get("threadId").is_none());
+        let start = lines(open("o", "/w", Open::Start, true, Some("hint")));
+        assert_eq!(start[0]["id"], "o");
+        assert_eq!(clear_action(&start[0]), None);
+        assert_eq!(super::clear(action, &json!({"method": "turn/start"})), None);
     }
 
     #[test]

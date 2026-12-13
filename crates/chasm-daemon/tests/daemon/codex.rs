@@ -1135,6 +1135,68 @@ fn codex_compact_runs_on_an_idle_thread_and_recovers_from_refusal() {
     );
 }
 
+/// `/clear` waits for the running turn, then has Codex start a new thread
+/// as the run's own opened, which the session goes on in: the next prompt
+/// goes to it, and the transcript shows the clear as a notice.
+#[test]
+fn codex_clear_goes_on_in_a_new_thread() {
+    use chasm_model::{Notice, ResetCause};
+    const NEW: &str = "01a24df0-4e49-7532-a01e-c4730af5d481";
+    let mut script = scripts("resume").remove(0);
+    script.push_str(&format!(
+        r#"
+{{"dir":"in","msg":{{"id":"c","method":"thread/start"}},"match":{{"params":{{"sessionStartSource":"clear"}}}}}}
+{{"dir":"out","msg":{{"id":"c","result":{{"thread":{{"id":"{NEW}"}},"model":"gpt-5.5","cwd":"/w"}}}}}}
+{{"dir":"in","msg":{{"id":"next","method":"turn/start"}},"match":{{"params":{{"threadId":"{NEW}"}}}}}}
+{{"dir":"out","msg":{{"id":"next","result":{{"turn":{{"id":"after"}}}}}}}}
+{{"dir":"out","msg":{{"method":"turn/completed","params":{{"threadId":"{NEW}","turn":{{"id":"after","status":"completed"}}}}}}}}
+"#
+    ));
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    send(&mut app, session, "Reply with one word: pong.");
+    // Sent as a steer, it still waits for the turn to end.
+    send_as(&mut app, session, " /clear\n", SendMode::Steer);
+    wait_turn(&live, &id, RunSeq(1), 2);
+    assert_eq!(live.live_state(&id).provider_session.as_deref(), Some(NEW));
+    send(&mut app, session, "hello again");
+    wait_turn(&live, &id, RunSeq(1), 3);
+    let writes = written(&live, &id, "1");
+    let n = writes.len();
+    assert_eq!(
+        methods(&writes[n - 3..]),
+        ["turn/start", "thread/start", "turn/start"]
+    );
+    let opened = writes
+        .iter()
+        .find(|w| w["method"] == "thread/start")
+        .unwrap();
+    let clear = &writes[n - 2];
+    let mut expected = opened["params"].clone();
+    expected["sessionStartSource"] = "clear".into();
+    assert_eq!(clear["params"], expected);
+    assert_eq!(writes[n - 1]["params"]["threadId"], NEW);
+    let timeline = live.timeline(&id);
+    assert_eq!(
+        texts(&timeline)
+            .into_iter()
+            .filter(|(who, _)| who == "user")
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>(),
+        ["Reply with one word: pong.", "hello again"]
+    );
+    assert!(timeline.iter().any(|(_, item)| matches!(
+        item.body,
+        ItemBody::Notice {
+            notice: Notice::ContextReset {
+                cause: ResetCause::Clear
+            }
+        }
+    )));
+}
+
 /// The user's goal goes to Codex as theirs: a goal set on the idle thread
 /// has Codex start turns of its own until it is complete, a new objective
 /// replaces it, stopping its turn pauses it, and clearing it leaves none.
