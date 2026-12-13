@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Local x86-64 builds and installed upgrades. See docs/linux-install.md.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+usage() {
+  echo "usage: scripts/release-linux build VERSION SEQUENCE | check OLD.tar.gz NEW.tar.gz" >&2
+  exit 2
+}
+[[ $# == 3 && $(uname -sm) == 'Linux x86_64' ]] || usage
+out="$root/target/linux-release"
+mkdir -p "$out"
+image() {
+  podman build --target "$1" -t "localhost/chasm-jammy-$1" "$root/scripts/linux-release" >&2
+}
+
+case $1 in
+  build)
+    cd "$root"
+    [[ $2 =~ ^[0-9][0-9a-zA-Z.+_-]*$ && $3 =~ ^[1-9][0-9]*$ ]] || usage
+    version=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+    rust=$(rustup which --toolchain "$version" rustc)
+    image builder
+    mkdir -p "$out/cargo"
+    # A fresh target also handles source archives with older mtimes.
+    podman run --rm -v "$PWD:/src:ro" -v "${rust%/bin/rustc}:/rust:ro" \
+      -v "$out/cargo:/cargo" -v /target -v "$out:/out" \
+      -e CHASM_BUILD_ID="$2" -e CHASM_BUILD_SEQ="$3" \
+      localhost/chasm-jammy-builder bash scripts/linux-release/package
+    ;;
+  check)
+    fake=$(realpath -e "$3.fake-claude")
+    image runtime
+    mounts=()
+    for pair in "old:$2" "new:$3"; do
+      file=$(realpath -e "${pair#*:}")
+      (cd "$(dirname "$file")" && sha256sum -- "$(basename "$file")" | diff -u "$file.sha256" -)
+      mounts+=(-v "$file:/${pair%%:*}.tar.gz:ro")
+    done
+    podman run --rm --network=none --timeout=180 "${mounts[@]}" \
+      -v "$root/scripts/linux-release/check.py:/check.py:ro" \
+      -v "$fake:/fake-claude:ro" localhost/chasm-jammy-runtime
+    ;;
+  *) usage ;;
+esac

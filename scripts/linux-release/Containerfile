@@ -1,0 +1,28 @@
+FROM docker.io/library/ubuntu:22.04@sha256:b682e31336cc8e0a73ed91ab32b7a95e32591c5ff09994490a20accf9b3600f9 AS base
+
+FROM base AS builder
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git pkg-config cmake perl libssl-dev \
+    libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+    && rm -rf /var/lib/apt/lists/*
+ENV PATH=/rust/bin:$PATH CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
+WORKDIR /src
+
+FROM base AS runtime
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    python3 ca-certificates gpg libfontconfig1 libfreetype6 libwayland-client0 \
+    libwayland-cursor0 libx11-xcb1 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers \
+    libegl1 libgl1-mesa-dri fonts-dejavu-core \
+    binutils dbus-x11 desktop-file-utils x11-utils xvfb xauth \
+    && useradd -m -s /bin/bash tester
+# Jammy's Git lacks worktree list --porcelain -z. Trust only the Git
+# maintainers' key for this repository.
+RUN key=F911AB184317630C59970973E363C90F8F1B6217 && \
+    python3 -c "import urllib.request as u; u.urlretrieve('https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$key', '/tmp/key.asc')" && \
+    gpg --no-autostart --import /tmp/key.asc && gpg --export "$key" >/usr/share/keyrings/git.gpg && \
+    echo 'deb [signed-by=/usr/share/keyrings/git.gpg] https://ppa.launchpadcontent.net/git-core/ppa/ubuntu jammy main' >/etc/apt/sources.list.d/git.list && \
+    apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+USER tester
+WORKDIR /home/tester
+ENV HOME=/home/tester
+CMD ["dbus-run-session", "--", "xvfb-run", "-a", "python3", "-I", "-u", "/check.py"]

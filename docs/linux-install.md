@@ -1,9 +1,52 @@
 # Install Chasm on Linux
 
-Run `./install` as your regular user in the extracted distribution. It needs
-Python 3.8 or later at `/usr/bin/python3` and Bash. Open **chasm** from
-the applications menu or
-run `~/.local/lib/chasm/chasm-app`. Add `~/.local/bin` to your shell's PATH
+## Requirements
+
+The experimental archive targets x86-64 Linux with glibc 2.35 or later.
+Use **Git 2.36 or later** for `git worktree list --porcelain -z`. Ubuntu
+22.04 ships Git 2.34, so upgrade Git first (for example with the Ubuntu
+Git maintainers' `ppa:git-core/ppa`). No compiler is needed.
+
+Use an X11 or Wayland desktop with fonts and a working Vulkan or EGL/OpenGL
+driver. The release check uses Xvfb with Mesa software rendering. Hardware
+acceleration and real Wayland and X11 desktops need separate testing.
+Session D-Bus and a notification service enable desktop banners.
+
+All four programs use libc and libgcc_s. The daemon and app also use
+libm. The app links libxcb, libxkbcommon and libxkbcommon-x11, even on
+Wayland. For a Mesa desktop on Ubuntu, install the following packages
+after configuring a current Git source.
+
+```sh
+sudo apt install bash python3 git ca-certificates libgcc-s1 libfontconfig1 \
+  libfreetype6 libwayland-client0 libwayland-cursor0 libx11-xcb1 \
+  libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+  fonts-dejavu-core
+git --version
+```
+
+Install the CLI for each agent provider you use. The optional file picker
+requires `fd` or `fdfind` and an `fzf` with `--freeze-right`. Its
+`--zoxide` mode also needs `zoxide`.
+
+## Install
+
+Run these commands as your regular user in a directory containing the
+archive and its checksum. Substitute the version you downloaded.
+
+```sh
+archive=chasm-0.1.0-test.2-linux-x86_64.tar.gz
+sha256sum -c "$archive.sha256" &&
+  dest=$(mktemp -d) &&
+  tar -xzf "$archive" -C "$dest" &&
+  cd "$dest/chasm-linux" &&
+  sha256sum -c SHA256SUMS &&
+  ./install
+```
+
+The installer needs Python 3.8 or later at `/usr/bin/python3` and Bash.
+Open **chasm** from the applications menu or run `~/.local/lib/chasm/chasm-app`.
+Add `~/.local/bin` to your shell's PATH
 if needed, then run `chasm ctl channel` to see the channel and its paths.
 
 From a source checkout, `just install` builds the release binaries first.
@@ -59,17 +102,47 @@ restores the previous directory if the second rename fails. If a launch
 overlaps the exchange and reports that the installation changed, retry it.
 
 Quit and reopen the app to switch builds. Run `chasm ctl restart` to switch
-an already running daemon immediately. See [version compatibility](compatibility.md)
-for protocol changes and recovery.
+an already running daemon immediately. See `docs/compatibility.md` in
+the source checkout for protocol changes and recovery.
 
 Before uninstalling, quit the app, end any runs you no longer need and
 run `chasm ctl stop`. Run `./install --uninstall` from the distribution
 or `just uninstall` from source. Removal leaves processes, config and
 channel data alone. Reinstall before launching new runs.
 
-## Distribution layout
+## Building and checking archives from source
 
-Put executable `scripts/install-linux` at the archive root as `install`,
+On an x86-64 Linux host with rootless Podman and rustup, install the
+toolchain in `rust-toolchain.toml` with the minimal profile. From a clean
+checkout, give each build a unique version and increasing numeric build
+sequence (for example, commit time in Unix seconds). To exercise a
+same-protocol upgrade, build one revision twice.
+
+```sh
+scripts/release-linux build 0.1.0-test.1 1797198914
+scripts/release-linux build 0.1.0-test.2 1797198915
+scripts/release-linux check \
+  target/linux-release/chasm-0.1.0-test.1-linux-x86_64.tar.gz \
+  target/linux-release/chasm-0.1.0-test.2-linux-x86_64.tar.gz
+```
+
+Builds use the pinned Ubuntu 22.04 base, Rust toolchain and Cargo lockfile.
+The version becomes the build ID. Archive timestamps, owners and order are
+fixed. System packages receive updates, so separate builds need not be
+byte-identical. The archives, SHA-256 files and Cargo cache stay under
+`target/linux-release/`. Nothing is published.
+
+Check trusted local archives with the newer archive's `.fake-claude`
+test executable alongside it. Keep this fixture out of the distribution.
+The check uses a fresh compiler-free Jammy container with
+networking disabled. It checks ELF dependencies, installs both builds,
+restarts the daemon with a live agent and terminal, reopens the app under
+Xvfb, reads history and uninstalls. This is separate from the merge gate.
+It tests reopening from disk. For the in-app restart path, also run
+`scripts/nextest -p chasm-app restart_after_linux_tree_replacement` on Linux.
+
+The archive contains one `chasm-linux/` directory with this guide as
+`README.md`, `SHA256SUMS` and executable `scripts/install-linux` as `install`,
 alongside `assets/icon/chasm.svg` as `chasm.svg` and the executable files
 listed by `scripts/bundle-files target/release` using their basenames.
 The installer checks that all four binaries run with `--version` and

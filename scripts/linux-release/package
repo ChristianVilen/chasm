@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Runs inside the builder. Keep GPUI features out of the daemon.
+set -euo pipefail
+umask 022
+export LC_ALL=C
+export CARGO_PROFILE_RELEASE_DEBUG=0
+cargo build --locked --release -p chasm -p chasm-daemon -p chasm-shim
+cargo build --locked --release -p chasm-app
+cargo build --locked --release -p chasm-fake --bin fake-claude
+
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+tree=$stage/chasm-linux
+mkdir "$tree"
+scripts/bundle-files /target/release >"$stage/files"
+while IFS= read -r file; do
+  install -m755 "$file" "$tree/"
+done <"$stage/files"
+install -m755 scripts/install-linux "$tree/install"
+install -m644 assets/icon/chasm.svg "$tree/"
+install -m644 docs/linux-install.md "$tree/README.md"
+(cd "$tree" && sha256sum ./* >SHA256SUMS)
+
+archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"
+tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+  -C "$stage" -cf - chasm-linux | gzip -n >"$stage/$archive"
+mv "$stage/$archive" /out/
+cd /out
+install -m755 /target/release/fake-claude "$archive.fake-claude"
+sha256sum "$archive" >"$archive.sha256"
+echo "target/linux-release/$archive"
