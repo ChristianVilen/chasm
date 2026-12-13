@@ -1,7 +1,9 @@
 """Batch tests without a live worker or demo. Run python3 scripts/ui_test.py."""
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -63,6 +65,106 @@ class Batch(unittest.TestCase):
     def test_deadline(self):
         with self.assertRaisesRegex(ui.Failure, "timed out"):
             ui.command(["sleep", "10"], 0.05)
+
+    def test_interrupted_shot_stays_in_case(self):
+        state = self.out / "state"
+        state.mkdir(parents=True)
+        demo = self.out.parent / "demo"
+        demo.write_text(ui.DEMO.read_text().replace("png_size() {", """
+load() { :; }
+control() {
+    case "$1" in
+        info) echo scale=2 ;;
+        capture*) touch "${1#capture }"; sleep 10 ;;
+    esac
+}
+png_size() {
+"""))
+        demo.chmod(0o700)
+        command = ui.command
+
+        def short(argv, timeout, **kwargs):
+            return command(argv, 0.5, **kwargs)
+
+        with (patch.dict(os.environ, TMPDIR=str(self.out.parent)),
+              patch.object(ui, "DEMO", demo), patch.object(ui, "command", short),
+              self.assertRaisesRegex(ui.Failure, "timed out")):
+            ui.UI(state, []).shot("test")
+        self.assertEqual(len(list(self.out.glob("shot.*/shot.png"))), 1)
+        self.assertEqual(list(state.iterdir()), [])
+
+    def test_failed_identity_filter_rejects_partial_patterns(self):
+        sessions = self.out / ".claude/projects/example"
+        sessions.mkdir(parents=True)
+        (sessions / "session.jsonl").write_text(json.dumps(
+            dict(type="summary", summary="Synthetic session title")))
+        source = ui.DEMO.read_text()
+        collect = source[source.index("needles() {"):source.index("# Recognizes the text")]
+        code = """set -euo pipefail
+linux=false
+id() { echo synthetic; }
+hostname() { echo synthetic; }
+awk() { cat >/dev/null; return 2; }
+""" + collect + "needles | cat >/dev/null || exit 1"
+        result = subprocess.run(["bash", "-c", code], env=dict(os.environ, HOME=str(self.out)),
+                                capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+
+    def test_scan_privacy(self):
+        # Exercise the scanner with synthetic inputs on either platform.
+        root = self.out.parent
+        self.out.mkdir()
+        data = self.out / "data"
+        data.write_bytes(b"lumen\0clean")
+        source = ui.DEMO.read_text()
+        scan = source[source.index("scan() ("):].split("\n)\n", 1)[0]
+        script = root / "scan"
+        script.write_text("""set -euo pipefail
+die() { echo "$*" >&2; exit 1; }
+needles() { printf '%s\\n' '  ' "$PATTERN"; return "$STATUS"; }
+ocr() { printf '%100000s\\n%s\\n' "" "$OCR"; }
+""" + scan + '\n)\nscan "$1" "$2"\n')
+        env = dict(os.environ, TMPDIR=str(root), PATTERN="-Synthetic.*", STATUS="0",
+                   OCR="lumen", PATH=f"{root}:{os.environ['PATH']}")
+        argv = ["bash", script, self.out, self.out]
+
+        def check(ok, **changes):
+            result = subprocess.run(argv, env=dict(env, **changes), capture_output=True,
+                                    timeout=5)
+            self.assertNotIn(b"synthetic", (result.stdout + result.stderr).lower())
+            self.assertEqual(result.returncode == 0, ok)
+            self.assertEqual(b"scan: clean" in result.stdout, ok)
+
+        check(True, OCR="lumen -syntheticX")
+        check(False, OCR="lumen -SYNTHETIC.*")
+        check(False, OCR="no control")
+        check(False, STATUS="1")
+        check(False, PATTERN="")
+        data.write_bytes(b"lumen\0-synthetic.*")
+        check(False)
+        data.write_bytes(b"lumen")
+
+        grep = root / "grep"
+        grep.write_text("""#!/bin/bash
+if [[ $1 == -ciF ]]; then
+    [[ -z "${FAIL:-}" ]] || exit 2
+    [[ $2 == -f && $3 == - ]] || exit 2
+    [[ -p /dev/fd/4 ]] || exit 2
+    cat >/dev/null
+    touch "$TMPDIR/matching"
+    sleep 10
+fi
+exec /usr/bin/grep "$@"
+""")
+        grep.chmod(0o700)
+        check(False, FAIL="1")
+        env["OCR"] = "lumen -SYNTHETIC.*"
+        with patch.dict(os.environ, env), self.assertRaisesRegex(ui.Failure, "timed out"):
+            ui.command(["bash", script, "", self.out], 1, private=True)
+        self.assertTrue((root / "matching").exists())
+        for path in root.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"-synthetic.*", path.read_bytes().lower())
 
     def test_duplicate_shot(self):
         case = ui.UI(self.out, [])

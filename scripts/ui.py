@@ -68,9 +68,10 @@ def stop_group(proc):
         proc.wait(timeout=5)
 
 
-def command(argv, timeout, *, private=False):
+def command(argv, timeout, *, private=False, tmpdir=None):
     # Never include demo output, typed keys or environment in failure reports.
     with subprocess.Popen(argv, start_new_session=True,
+                          env=dict(os.environ, TMPDIR=str(tmpdir)) if tmpdir else None,
                           stdout=subprocess.PIPE if private else None,
                           stderr=subprocess.DEVNULL if private else None) as proc:
         try:
@@ -120,7 +121,8 @@ class UI:
                 "invalid or repeated shot")
         with self.step(f"shot {name}"):
             path = self.state.parent / f"{name}.png"
-            result = command([DEMO, "shot", "--state", self.state, path], 20, private=True)
+            result = command([DEMO, "shot", "--state", self.state, path], 20,
+                             private=True, tmpdir=self.state.parent)
             require(result == f"{path} 2720x1720", "unexpected screenshot dimensions")
             self.shots[path.name] = digest(path)
 
@@ -163,7 +165,7 @@ def uninterrupted():
 def exercise(ui, module):
     launcher = None
     ready = False
-    with tempfile.TemporaryFile() as log:
+    with tempfile.TemporaryFile(dir=ui.state.parent) as log:
         signal.alarm(CASE)
         try:
             with ui.step("up"):
@@ -183,7 +185,8 @@ def exercise(ui, module):
             runpy.run_path(str(SCENARIOS / f"{module}.py"))["run"](ui)
             require(ui.shots, "scenario took no screenshots")
             with ui.step("scan"):
-                command([DEMO, "scan", "--state", ui.state], 30, private=True)
+                command([DEMO, "scan", "--state", ui.state], 30,
+                        private=True, tmpdir=ui.state.parent)
                 require(launcher.poll() is None, "demo exited during scenario")
         finally:
             signal.alarm(0)

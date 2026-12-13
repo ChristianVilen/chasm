@@ -875,7 +875,7 @@ case "$command" in
         [[ -z "$scale" ]] || awk -v s="$scale" 'BEGIN { exit !(s > 0) }' ||
           die "--scale $scale: more than 0"
         dest="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"
-        tmp="$(mktemp -d)"
+        tmp="$(mktemp -d "${TMPDIR:-/tmp}/shot.XXXXXXXX")"
         trap 'rm -rf "$tmp"' EXIT
         control "capture $tmp/shot.png" >/dev/null
         dims="$(png_size "$tmp/shot.png")" || die "invalid PNG"
@@ -1043,17 +1043,19 @@ undo_scene() {
 # and full name, the machine's name, and the titles and first prompts of
 # their real Claude, Codex and Pi sessions, one a line.
 needles() {
-  local full_name
+  local full_name account machine
   if $linux; then
     full_name="$(/usr/bin/python3 -I -c 'import os, pwd; print(pwd.getpwuid(os.getuid()).pw_gecos.partition(",")[0].strip())')" || return 1
   else
     full_name="$(id -F 2>/dev/null || true)"
   fi
-  printf '%s\n' "$HOME" "$(id -un)" "$full_name" "$(hostname -s)" |
-    awk 'length($0) >= 4'
-  /usr/bin/python3 -I - "$HOME" <<'PY'
-import json, pathlib, sys
-home = pathlib.Path(sys.argv[1])
+  account="$(id -un)" || return 1
+  machine="$(hostname -s)" || return 1
+  printf '%s\n' "$HOME" "$account" "$full_name" "$machine" |
+    awk 'length($0) >= 4' || return 1
+  /usr/bin/python3 -I - <<'PY'
+import json, os, pathlib
+home = pathlib.Path(os.environ["HOME"])
 seen = set()
 def take(text):
     text = " ".join(str(text).split())
@@ -1101,10 +1103,9 @@ PY
 # Recognizes the text in PNGs under $1 with macOS's Vision, printing each
 # image's lines.
 ocr() {
-  local swift dir status=0
+  local swift
   swift="$(xcrun --find swift 2>/dev/null)" || return 1
-  dir="$(mktemp -d)"
-  cat >"$dir/ocr.swift" <<'SWIFT'
+  "$swift" - "$@" 2>/dev/null <<'SWIFT'
 import AppKit
 import Vision
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -1124,15 +1125,12 @@ for case let url as URL in files where url.pathExtension.lowercased() == "png" {
     }
 }
 SWIFT
-  "$swift" "$dir/ocr.swift" "$@" 2>/dev/null || status=$?
-  rm -rf "$dir"
-  return $status
 }
 
 # Fails if fixture $1's files, or the text of the PNGs in directory $2,
 # hold any of needles' strings. Names how many, never which.
 scan() (
-  local fixture=$1 shots=${2:-} list hits text="" count found=0 path
+  local fixture=$1 shots=${2:-} text="" path
   local -a files=()
   # The controls: the scan finds the showcase's own names. The staged
   # binaries hold their build's paths; everything else is the demo's
@@ -1151,28 +1149,40 @@ scan() (
     [[ -d "$shots" ]] || die "scan: no shots directory"
     shots="$(cd "$shots" && pwd -P)"
     text="$(ocr "$shots")" || die "scan: OCR failed (needs macOS Vision and Xcode's swift)"
-    grep -qiE 'lumen|ferrite|handbook' <<<"$text" ||
+    printf '%s\n' "$text" | grep -iE 'lumen|ferrite|handbook' >/dev/null ||
       die "scan: OCR found none of the showcase's project names in the shots; can't trust it"
   fi
-  list="$(mktemp -d)"
-  trap 'rm -rf "$list"' EXIT
-  # A blank pattern would match every line.
-  needles | grep -v '^[[:space:]]*$' >"$list/needles" || die "scan: cannot collect strings"
-  count="$(wc -l <"$list/needles" | tr -d ' ')"
-  ((count > 0)) || die "scan: found nothing to look for"
-  echo "scan: $count strings from the real home"
-  if [[ -n "$fixture" ]]; then
-    grep -rlaiF -f "$list/needles" "${files[@]}" >"$list/hits" 2>/dev/null ||
-      [[ $? == 1 ]] || die "scan: cannot read fixture"
-    found="$(wc -l <"$list/hits" | tr -d ' ')"
-    echo "scan: found in $found fixture files"
-  fi
-  if [[ -n "$shots" ]]; then
-    hits="$(grep -ciF -f "$list/needles" <<<"$text")" || [[ $? == 1 ]] || die "scan: cannot check OCR"
-    echo "scan: found in $hits lines of text in the shots"
-    found=$((found + hits))
-  fi
-  ((found == 0)) || die "scan: the demo holds the user's data"
+  # Keep patterns in memory even if killed mid-scan. Feed both greps the
+  # same bytes on stdin, with OCR text on a separate descriptor.
+  printf '%s\n' "$text" | {
+    needles | grep -av '^[[:space:]]*$' |
+      /usr/bin/python3 -I - "$shots" ${files[@]+"${files[@]}"} 3<&0 <<'PY'
+import os, subprocess, sys
+
+patterns = os.fdopen(3, "rb").read()
+if not patterns:
+    sys.exit("demo-app: scan: found nothing to look for")
+print("scan:", patterns.count(b"\n"), "strings from the real home")
+
+def match(flags, paths, error):
+    result = subprocess.run(["grep", flags, "-f", "-", *paths], input=patterns,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(4,))
+    if result.returncode not in (0, 1):
+        sys.exit("demo-app: scan: " + error)
+    return result.stdout
+
+found = 0
+if sys.argv[2:]:
+    found = match("-rlaiF", sys.argv[2:], "cannot read fixture").count(b"\n")
+    print("scan: found in", found, "fixture files")
+if sys.argv[1]:
+    hits = int(match("-ciF", ["/dev/fd/4"], "cannot check OCR"))
+    print("scan: found in", hits, "lines of text in the shots")
+    found += hits
+if found:
+    sys.exit("demo-app: scan: the demo holds the user's data")
+PY
+  } 4<&0 || exit 1
   echo "scan: clean"
 )
 
