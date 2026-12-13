@@ -6,7 +6,7 @@ use super::*;
 use crate::event::{PermissionRule, Request, RunOutcome, TurnCause};
 use crate::id::{RequestId, TaskId};
 use crate::item::{AgentInfo, ToolKind};
-use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskState};
+use crate::live::{PlanSpan, PlanWindow, TaskKind, TaskProgress, TaskState};
 use crate::spool::SpoolFile;
 
 mod props;
