@@ -12,6 +12,13 @@ and to the composer, where it moves forward a character, and only the ⌘ keys
 remain. `⌘/` opens the list of every key without the prefix, and `⇧⌘P` lists
 every command with its keys.
 
+## Terminal links
+
+Hold ⌘ over a URL to underline it and preview its destination. ⌘-click to
+open it, even when the URL wraps across rows. Right-click for **Open Link**
+and **Copy Link**. If the running program takes mouse input, hold ⌘ while
+right-clicking to get the link menu.
+
 ## Changing keys
 
 Keys go in the config file under `keys`. A key is written as modifiers joined
