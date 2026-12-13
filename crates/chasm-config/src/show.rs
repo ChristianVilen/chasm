@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use crate::keys::{KeyBinding, canonical};
-use crate::popups::{Dim, Dims, Dir, Paste, SizeSpec};
+use crate::popups::{Dir, Paste, show_dims, show_size};
 use crate::{Config, Parsed, Shown, Source};
 
 /// Appends the rows of the sections keyed by the user's own names.
@@ -72,11 +72,7 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
             Dir::Path(path) => path,
         };
         row(key("dir"), dir.to_owned(), source);
-        let size = match &popup.size {
-            SizeSpec::Preset(name) => name.clone(),
-            SizeSpec::Dims(dims) => dims_text(*dims),
-        };
-        row(key("size"), size, source);
+        row(key("size"), show_size(&popup.size), source);
         let paste = match popup.paste {
             Paste::Paste => "paste",
             Paste::Typed => "typed",
@@ -88,7 +84,7 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
 
     for (name, dims) in &config.popup_sizes {
         let source = entry(&format!("popup_sizes.{name}"));
-        row(format!("popup_sizes.{name}"), dims_text(*dims), source);
+        row(format!("popup_sizes.{name}"), show_dims(*dims), source);
     }
 
     // A layer's `profiles` is the whole set.
@@ -139,21 +135,5 @@ fn binding_text(binding: &KeyBinding) -> String {
         KeyBinding::Popup { name, args } if args.is_empty() => format!("popup {name}"),
         KeyBinding::Popup { name, args } => format!("popup {name} {args}"),
         KeyBinding::None => "none".to_owned(),
-    }
-}
-
-/// A size as the file writes it.
-fn dims_text(dims: Dims) -> String {
-    let dim = |d: Dim| match d {
-        Dim::Percent(p) => format!("{p}%"),
-        Dim::Cells(n) => n.to_string(),
-    };
-    match dims.width == dims.height {
-        true => dim(dims.width),
-        false => format!(
-            "{{ width: {}, height: {} }}",
-            dim(dims.width),
-            dim(dims.height)
-        ),
     }
 }

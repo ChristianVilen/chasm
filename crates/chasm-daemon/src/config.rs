@@ -125,6 +125,7 @@ impl Settings {
                 keys: current.config.keys.clone(),
                 popups: current.config.popups.clone(),
                 popup_sizes: current.config.popup_sizes.clone(),
+                popup_shell_size: current.config.terminal.popup_size.clone(),
             }),
             idle_stop_secs: current.config.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: current.config.sidebar.outside_processes,

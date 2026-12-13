@@ -607,7 +607,7 @@ pub(crate) fn valid_name(name: &str) -> bool {
 }
 
 /// `60%`, `{ width: 120, height: 30% }`, or, if `named`, a preset's name.
-fn size(node: &Node, named: bool) -> Result<SizeSpec, String> {
+pub(crate) fn size(node: &Node, named: bool) -> Result<SizeSpec, String> {
     let expected = "expected a size like 60%, { width: 120, height: 30 } or a preset's name";
     match &node.kind {
         Kind::Scalar { text, .. } => {

@@ -182,6 +182,14 @@ fn wrong_values_of_each_kind_are_errors() {
             "terminal.remain_on_exit: expected true or false, not \"yes\"",
         ),
         (
+            "terminal: { popup_size: 120% }",
+            "terminal.popup_size: expected a size like 60% or 120 cells, not \"120%\"",
+        ),
+        (
+            "terminal: { popup_size: { width: 90% } }",
+            "terminal.popup_size: a size needs both width and height",
+        ),
+        (
             "terminal: { shell: sh }",
             "terminal.shell: expected an absolute path, not \"sh\"",
         ),
@@ -594,6 +602,40 @@ fn keys_popups_and_sizes_are_read() {
     assert_eq!(files.title, None);
     assert_eq!(c.popups["big"].size, SizeSpec::Preset("large".into()));
     assert_eq!(c.popup_sizes["large"], Dims::percent(70));
+}
+
+#[test]
+fn the_popup_shell_size_takes_a_popups_size() {
+    assert_eq!(
+        config("").terminal.popup_size,
+        SizeSpec::Preset(POPUP_SHELL_PRESET.into())
+    );
+    assert_eq!(
+        config("terminal:\n  popup_size: large\n")
+            .terminal
+            .popup_size,
+        SizeSpec::Preset("large".into())
+    );
+    assert_eq!(
+        config("terminal: { popup_size: 90% }").terminal.popup_size,
+        SizeSpec::Dims(Dims::percent(90))
+    );
+    assert_eq!(
+        config("terminal: { popup_size: { width: 200, height: 85% } }")
+            .terminal
+            .popup_size,
+        SizeSpec::Dims(Dims {
+            width: Dim::Cells(200),
+            height: Dim::Percent(85)
+        })
+    );
+    // A channel's own size replaces the file's.
+    let text =
+        "terminal: { popup_size: 90% }\nchannels:\n  dev-x:\n    terminal: { popup_size: small }\n";
+    assert_eq!(
+        config(text).terminal.popup_size,
+        SizeSpec::Preset("small".into())
+    );
 }
 
 #[test]

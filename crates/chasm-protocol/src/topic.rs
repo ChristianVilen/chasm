@@ -99,11 +99,29 @@ pub enum TopicSnapshot {
 }
 
 /// The configured key bindings and popups.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interaction {
     pub keys: chasm_config::Keys,
     pub popups: std::collections::BTreeMap<String, chasm_config::Popup>,
     pub popup_sizes: std::collections::BTreeMap<String, chasm_config::Dims>,
+    /// `terminal.popup_size`, the popup shell's size.
+    #[serde(default = "popup_shell_size")]
+    pub popup_shell_size: chasm_config::SizeSpec,
+}
+
+fn popup_shell_size() -> chasm_config::SizeSpec {
+    chasm_config::SizeSpec::Preset(chasm_config::POPUP_SHELL_PRESET.to_owned())
+}
+
+impl Default for Interaction {
+    fn default() -> Self {
+        Self {
+            keys: Default::default(),
+            popups: Default::default(),
+            popup_sizes: Default::default(),
+            popup_shell_size: popup_shell_size(),
+        }
+    }
 }
 
 /// What the app uses of chasmd's config file (`chasm_config`), as chasmd
@@ -139,7 +157,7 @@ pub struct AppConfig {
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_config::TerminalFont,
-    /// `keys`, `popups` and `popup_sizes`.
+    /// `keys`, `popups`, `popup_sizes` and `terminal.popup_size`.
     pub interaction: Box<Interaction>,
     /// `agents.idle_stop` in seconds: how long an agent waits for a prompt
     /// before chasm stops its process; `None` when it never does.

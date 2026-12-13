@@ -62,7 +62,9 @@ pub use crate::keys::{
     DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS, canonical, display_key, parse_key,
     parse_sequence,
 };
-pub use crate::popups::{DEFAULT_PRESET, Dim, Dims, Dir, PRESETS, Paste, Popup, SizeSpec};
+pub use crate::popups::{
+    DEFAULT_PRESET, Dim, Dims, Dir, POPUP_SHELL_PRESET, PRESETS, Paste, Popup, SizeSpec,
+};
 pub use crate::profiles::{IMPLICIT as IMPLICIT_PROFILE, Profile, default_profile, profile_ids};
 use crate::yaml::{Entry, Kind, Node};
 
@@ -152,6 +154,13 @@ pub struct Terminal {
     /// (the button is released), as ⌘C would. The selection stays.
     /// Default true.
     pub copy_on_select: bool,
+    /// `terminal.popup_size`: the size of a worktree's popup shell (⌃F p),
+    /// written as a popup's `size`: a preset's name (`small`, `medium`,
+    /// `big`, `large` or one of `popup_sizes`), a share of the window like
+    /// `70%`, or `{ width: 160, height: 80% }` in cells or percent. The
+    /// window's size and the terminal font set it as the popup opens and
+    /// whenever either changes. Default `big`.
+    pub popup_size: SizeSpec,
 }
 
 /// The values of `terminal.padding_color`, Ghostty's
@@ -658,6 +667,7 @@ impl Default for Config {
                 font: TerminalFont::default(),
                 remain_on_exit: false,
                 copy_on_select: true,
+                popup_size: SizeSpec::Preset(POPUP_SHELL_PRESET.to_owned()),
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
@@ -1090,6 +1100,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.terminal.copy_on_select.to_string()),
+        default: "",
+    },
+    Key {
+        path: "terminal.popup_size",
+        set: |c, n, _| {
+            c.terminal.popup_size = sections::size(n, true)?;
+            Ok(())
+        },
+        get: |c| Some(popups::show_size(&c.terminal.popup_size)),
         default: "",
     },
     Key {

@@ -218,22 +218,18 @@ impl Shell {
                 .unwrap_or_else(|| popup.worktree.path.clone()),
         };
         let viewport = window.viewport_size();
-        // A configured popup is as big as its size says; the popup shell is
-        // a share of the window.
-        let (card_w, card_h) = match command {
-            Some(command) => {
-                let cell = command_popup::cell(window, cx);
-                let (chrome_w, chrome_h) = command_popup::card_chrome(window.rem_size());
-                (
-                    (px(command.size.0 as f32 * cell.0) + chrome_w).min(viewport.width * 0.96),
-                    (px(command.size.1 as f32 * cell.1) + chrome_h).min(viewport.height * 0.96),
-                )
-            }
-            None => (
-                (viewport.width * 0.74).min(px(1000.)),
-                (viewport.height * 0.66).min(px(620.)),
+        let cell = command_popup::cell(window, cx);
+        // A configured popup keeps the size it started its command at; the
+        // popup shell follows `terminal.popup_size` and the window.
+        let size = match command {
+            Some(command) => command.size,
+            None => self.interaction.popup_shell_size.resolve(
+                &self.interaction.popup_sizes,
+                command_popup::window_cells(viewport, cell),
             ),
         };
+        let chrome = command_popup::card_chrome(window.rem_size());
+        let (card_w, card_h) = command_popup::card_size(size, cell, chrome, viewport);
         let failed = command.and_then(|c| c.failed.clone());
         let starting = if command.is_some() {
             "Starting…"

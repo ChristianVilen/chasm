@@ -15,6 +15,9 @@
 //!
 //! `title` is how the ⌃F card names the popup; it defaults to the popup's
 //! name.
+//!
+//! `terminal.popup_size` sizes the popup shell (⌃F p) the same way, and
+//! defaults to `big`.
 
 use std::collections::BTreeMap;
 
@@ -86,6 +89,9 @@ pub enum SizeSpec {
 
 pub const DEFAULT_PRESET: &str = "medium";
 
+/// The default size of the popup shell, `terminal.popup_size`.
+pub const POPUP_SHELL_PRESET: &str = "big";
+
 /// The built-in presets, as a percentage of the window.
 pub const PRESETS: &[(&str, u8)] = &[("small", 40), ("medium", 60), ("big", 80), ("large", 92)];
 
@@ -127,6 +133,31 @@ impl SizeSpec {
         (
             axis(dims.width, window.0, min_w),
             axis(dims.height, window.1, min_h),
+        )
+    }
+}
+
+/// A size as the file writes it.
+pub(crate) fn show_size(size: &SizeSpec) -> String {
+    match size {
+        SizeSpec::Preset(name) => name.clone(),
+        SizeSpec::Dims(dims) => show_dims(*dims),
+    }
+}
+
+/// Dimensions as the file writes them: one value when both are the same.
+pub(crate) fn show_dims(dims: Dims) -> String {
+    let dim = |d: Dim| match d {
+        Dim::Percent(p) => format!("{p}%"),
+        Dim::Cells(n) => n.to_string(),
+    };
+    if dims.width == dims.height {
+        dim(dims.width)
+    } else {
+        format!(
+            "{{ width: {}, height: {} }}",
+            dim(dims.width),
+            dim(dims.height)
         )
     }
 }

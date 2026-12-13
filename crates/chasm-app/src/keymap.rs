@@ -868,6 +868,7 @@ mod tests {
             keys: config.keys,
             popups: config.popups,
             popup_sizes: config.popup_sizes,
+            ..Default::default()
         })
     }
 

@@ -146,12 +146,7 @@ impl Shell {
         if let Some(harness) = harness {
             env.push(("CHASM_POPUP_HARNESS".to_owned(), harness));
         }
-        let viewport = window.viewport_size();
-        let cell = cell(window, cx);
-        let window_cells = (
-            cells(f32::from(viewport.width), cell.0),
-            cells(f32::from(viewport.height), cell.1),
-        );
+        let window_cells = window_cells(window.viewport_size(), cell(window, cx));
         let size = def
             .size
             .resolve(&self.interaction.popup_sizes, window_cells);
@@ -535,6 +530,28 @@ fn cells(pixels: f32, cell: f32) -> u16 {
     (pixels / cell).clamp(1., f32::from(u16::MAX)) as u16
 }
 
+/// The window's size in cells of `cell`, as a popup's size is a share of.
+pub(super) fn window_cells(viewport: gpui::Size<gpui::Pixels>, cell: (f32, f32)) -> (u16, u16) {
+    (
+        cells(f32::from(viewport.width), cell.0),
+        cells(f32::from(viewport.height), cell.1),
+    )
+}
+
+/// The card of a popup whose terminal is `size` cells of `cell`, `(width,
+/// height)`: the terminal and the card's `chrome`, within the window.
+pub(super) fn card_size(
+    size: (u16, u16),
+    cell: (f32, f32),
+    chrome: (gpui::Pixels, gpui::Pixels),
+    viewport: gpui::Size<gpui::Pixels>,
+) -> (gpui::Pixels, gpui::Pixels) {
+    (
+        (gpui::px(f32::from(size.0) * cell.0) + chrome.0).min(viewport.width * 0.96),
+        (gpui::px(f32::from(size.1) * cell.1) + chrome.1).min(viewport.height * 0.96),
+    )
+}
+
 /// A new, empty, private file for a popup's result.
 fn create_output() -> std::io::Result<PathBuf> {
     let nanos = SystemTime::now()
@@ -605,6 +622,30 @@ mod tests {
         // The padding grows with the text size, the border doesn't.
         let (w, _) = card_chrome(gpui::px(32.));
         assert_eq!(f32::from(w), 50.5);
+    }
+
+    #[test]
+    fn the_popup_shell_follows_its_size_and_the_window() {
+        let chrome = card_chrome(gpui::px(16.));
+        let cell = (8., 16.);
+        let px = |w: f32, h: f32| gpui::size(gpui::px(w), gpui::px(h));
+        let shell = |spec: &chasm_config::SizeSpec, viewport| {
+            let size = spec.resolve(&Default::default(), window_cells(viewport, cell));
+            let (w, h) = card_size(size, cell, chrome, viewport);
+            (f32::from(w), f32::from(h))
+        };
+        let default = chasm_protocol::Interaction::default().popup_shell_size;
+        // `big` is 80% of the window's cells, plus the card round them:
+        // on a large window that is far past the old 1000 × 620 px.
+        assert_eq!(shell(&default, px(2400., 1400.)), (1946.5, 1156.5));
+        assert_eq!(shell(&default, px(1200., 800.)), (986.5, 692.5));
+        // A size in cells is exact, until the window clips it.
+        let cells = chasm_config::SizeSpec::Dims(chasm_config::Dims {
+            width: chasm_config::Dim::Cells(100),
+            height: chasm_config::Dim::Cells(30),
+        });
+        assert_eq!(shell(&cells, px(2400., 1400.)), (826.5, 532.5));
+        assert_eq!(shell(&cells, px(600., 400.)), (576., 384.));
     }
 
     #[test]
