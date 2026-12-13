@@ -1,0 +1,224 @@
+use chasm_model::{ItemBody, ScopeId, SubagentOutcome, SubagentPhase, SubagentStats};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+
+use super::super::ChatView;
+use super::super::tests::{live, mount, serve_live, serve_scope, serve_timeline};
+use super::*;
+use crate::subagents::fixtures::{self, Scene, State, one, report, task_id};
+
+/// The subagent of `scene`'s launch item, as its card sees it.
+fn launched(scene: &Scene) -> Subagent {
+    let launch = (scene.rows.iter())
+        .find(|r| matches!(r.item.body, ItemBody::Subagent { .. }))
+        .unwrap();
+    subagents::of_launch(&launch.item, Some(&scene.live), &scene.rows).unwrap()
+}
+
+fn handoff(state: State) -> Handoff {
+    Handoff::of(&launched(&one(state)))
+}
+
+#[test]
+fn a_handoff_says_to_whom_what_and_where_it_is_in_every_state() {
+    let phases: Vec<(SubagentPhase, Option<i64>, Option<String>)> = State::ALL
+        .into_iter()
+        .map(handoff)
+        .map(|h| {
+            assert_eq!(h.name, "Sonnet 5.5");
+            assert_eq!(h.title, "Implement redesigned question cards");
+            // Claude's default kind goes unsaid.
+            assert_eq!(h.kind, None);
+            (h.phase, h.since_ms, h.took)
+        })
+        .collect();
+    let since = Some(fixtures::STARTED_MS);
+    let took = Some("2m 00s".to_owned());
+    assert_eq!(
+        phases,
+        [
+            (SubagentPhase::Starting, since, None),
+            (SubagentPhase::Working, since, None),
+            (SubagentPhase::NeedsApproval, since, None),
+            (SubagentPhase::Finished, None, took.clone()),
+            (SubagentPhase::Failed, None, took.clone()),
+            (SubagentPhase::Stopped, None, took),
+        ]
+    );
+}
+
+#[test]
+fn a_handoff_leaves_out_what_isnt_known() {
+    let mut scene = one(State::Working);
+    scene.live.tasks.clear();
+    let kind = |scene: &mut Scene, kind: Option<&str>| {
+        let ItemBody::Subagent { agent, .. } = &mut scene.rows[1].item.body else {
+            unreachable!()
+        };
+        agent.requested_model = None;
+        agent.agent_type = kind.map(str::to_owned);
+    };
+    kind(&mut scene, Some("Explore"));
+    let h = Handoff::of(&launched(&scene));
+    assert_eq!(h.name, "Agent");
+    assert_eq!(h.kind.as_deref(), Some("explore"));
+    assert_eq!(h.since_ms, Some(fixtures::STARTED_MS));
+    kind(&mut scene, None);
+    assert_eq!(Handoff::of(&launched(&scene)).kind, None);
+}
+
+fn report_of(outcome: SubagentOutcome, agent: bool) -> Report {
+    let state = match outcome {
+        SubagentOutcome::Finished => State::Finished,
+        SubagentOutcome::Failed => State::Failed,
+        SubagentOutcome::Stopped => State::Stopped,
+    };
+    let scene = one(state);
+    let item = &scene.rows[2].item;
+    let agent = agent.then(|| subagents::find(Some(&scene.live), &scene.rows, &task_id("a")));
+    Report::of(item, false, agent.flatten().as_ref()).unwrap()
+}
+
+#[test]
+fn a_report_reads_as_how_its_subagent_ended() {
+    let finished = report_of(SubagentOutcome::Finished, true);
+    assert_eq!(finished.head, "Sonnet 5.5 reported back");
+    assert_eq!(finished.title, "Implement redesigned question cards");
+    assert_eq!(finished.lines, Some((45, 8)));
+    assert_eq!(finished.took.as_deref(), Some("2m 00s"));
+    assert_eq!(
+        finished.gist.as_deref(),
+        Some("Redesigned the question cards.")
+    );
+    assert!(finished.more);
+    assert_eq!(finished.left, None);
+    assert_eq!(finished.files.len(), 2);
+
+    let failed = report_of(SubagentOutcome::Failed, true);
+    assert_eq!(failed.head, "Sonnet 5.5 failed");
+    assert_eq!(failed.took.as_deref(), Some("after 2m 00s"));
+    assert_eq!(failed.gist.as_deref(), Some("cargo test failed: 3 tests"));
+    assert!(!failed.more);
+    assert_eq!(
+        failed.left.as_deref(),
+        Some("It was 14 steps in and had edited 2 files.")
+    );
+
+    let stopped = report_of(SubagentOutcome::Stopped, true);
+    assert_eq!(stopped.head, "Sonnet 5.5 was stopped");
+    assert_eq!(stopped.gist, None);
+    assert!(!stopped.more);
+    assert!(stopped.left.is_some());
+}
+
+#[test]
+fn a_report_leaves_out_what_isnt_known() {
+    let mut item = report("a", "Look around", None, SubagentOutcome::Stopped);
+    let ItemBody::SubagentReport { stats, .. } = &mut item.body else {
+        unreachable!()
+    };
+    *stats = SubagentStats::default();
+    let r = Report::of(&item, false, None).unwrap();
+    assert_eq!(r.head, "Agent was stopped");
+    assert_eq!((r.lines, r.took, r.gist, r.left), (None, None, None, None));
+    assert!(r.files.is_empty() && r.more_files.is_none());
+
+    // A row that carries only the start of the text has more to read.
+    let item = report("a", "Look around", None, SubagentOutcome::Failed);
+    assert!(Report::of(&item, true, None).unwrap().more);
+    // Even when that start is blank.
+    let mut item = report("a", "Look around", None, SubagentOutcome::Failed);
+    let ItemBody::SubagentReport { text, .. } = &mut item.body else {
+        unreachable!()
+    };
+    *text = Some("   ".into());
+    assert!(Report::of(&item, true, None).unwrap().more);
+}
+
+#[test]
+fn a_gist_is_the_reports_first_paragraph_as_plain_text() {
+    assert_eq!(gist("Done."), ("Done.".into(), true));
+    assert_eq!(
+        gist("## Summary\n\nPorted **all** `nine` tests\nto the harness.\n\n- one"),
+        ("Ported all nine tests to the harness.".into(), false)
+    );
+    // Code keeps what it says; only its marks go.
+    assert_eq!(
+        gist("Renamed `__init__.py` and **kept** `a ** b`."),
+        ("Renamed __init__.py and kept a ** b.".into(), true)
+    );
+    // A report of only headings is still cut to size.
+    let (cut, whole) = gist(&format!("# {}", "word ".repeat(100)));
+    assert!(!whole && cut.ends_with('…'), "{cut}");
+    let long = "word ".repeat(100);
+    let (cut, whole) = gist(&long);
+    assert!(!whole);
+    assert!(cut.ends_with("word…"), "{cut}");
+    assert!(cut.len() <= GIST_MAX + "…".len());
+}
+
+/// A mounted chat of session 1 showing `scene`.
+fn shown<'a>(
+    cx: &'a mut TestAppContext,
+    scene: &Scene,
+) -> (Entity<ChatView>, &'a mut VisualTestContext) {
+    let (host, cx) = mount(cx);
+    let chat = cx.update(|_, cx| host.read(cx).left.clone());
+    serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
+    serve_timeline(cx, 1, scene.rows.clone());
+    serve_timeline(cx, 2, Vec::new());
+    cx.run_until_parked();
+    (chat, cx)
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).unwrap().center();
+    cx.simulate_click(at, Modifiers::none());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn every_state_draws_its_cards_and_the_handoff_opens_the_agent(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Starting));
+    for (seq, state) in (1..).zip(State::ALL) {
+        let scene = one(state);
+        serve_live(cx, vec![(1, scene.snapshot())], seq);
+        // A fresh subscription, so its snapshot replaces the last.
+        serve_scope(
+            cx,
+            1,
+            ScopeId::Main {},
+            300 + seq as u32,
+            scene.rows.clone(),
+        );
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("subagent-handoff").is_some(), "{state:?}");
+        let reports = cx.debug_bounds("subagent-report").is_some();
+        assert_eq!(
+            reports,
+            matches!(state, State::Finished | State::Failed | State::Stopped),
+            "{state:?}"
+        );
+        click(cx, "subagent-handoff");
+        let opened = chat.read_with(cx, |chat, _| chat.subagent_open().cloned());
+        // One still being launched has no task to open yet.
+        let task = (state != State::Starting).then(|| task_id("a"));
+        assert_eq!(opened, task, "{state:?}");
+        chat.update_in(cx, |chat, window, cx| chat.close_subagent(window, cx));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn read_the_report_shows_it_whole_and_see_what_it_did_opens_it(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    let report = fixtures::report_id("a");
+    let before = cx.debug_bounds("subagent-report").unwrap();
+    click(cx, "subagent-report-read");
+    assert!(chat.read_with(cx, |chat, _| chat.report_expanded(&report)));
+    let after = cx.debug_bounds("subagent-report").unwrap();
+    assert!(after.size.height > before.size.height);
+    click(cx, "subagent-report-open");
+    let opened = chat.read_with(cx, |chat, _| chat.subagent_open().cloned());
+    assert_eq!(opened, Some(task_id("a")));
+}

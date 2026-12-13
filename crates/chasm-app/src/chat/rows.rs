@@ -37,8 +37,6 @@ const WELL_MAX: f32 = 280.;
 /// Avoid flashing a well for output that arrives just before completion.
 const LIVE_TAIL_DELAY: Duration = Duration::from_millis(300);
 
-/// The most of a subagent's task its card shows, in bytes.
-const PROMPT_SHOWN: usize = 320;
 /// The height of a reply's actions.
 const REPLY_ACTIONS_H: f32 = 20.;
 /// Lines of a user message shown before it folds.
@@ -110,21 +108,9 @@ impl ChatView {
                 cx.defer_in(window, |this, _, cx| this.load_older_in_view(cx));
                 faint_line("Loading earlier messages…").into_any_element()
             }
-            // Inside the transcript a subagent's start could stay in view
-            // while every page loads, so its pages load on demand.
-            RowKey::Older(scope) => {
-                let scope = scope.clone();
-                faint_line("Show earlier messages")
-                    .id("older")
-                    .cursor_pointer()
-                    .text_color(style::accent())
-                    .on_click(cx.listener(move |this, _, _, cx| this.load_older(&scope, cx)))
-                    .into_any_element()
-            }
             RowKey::Pending(ScopeId::Main {}) => faint_line("Loading messages…").into_any_element(),
-            RowKey::Pending(_) => {
-                faint_line("Loading the subagent's transcript…").into_any_element()
-            }
+            // Only the main transcript is projected.
+            RowKey::Older(_) | RowKey::Pending(_) => div().into_any_element(),
             RowKey::Files(turn) => self.files_card(&row.key, *turn, &row.members, ix, cx),
             // Drawn in its prompt's row.
             RowKey::Skill(..) => div().into_any_element(),
@@ -353,7 +339,7 @@ impl ChatView {
                     None => self.tool(key, row, ix, false, cx),
                 }
             }
-            ItemBody::Subagent { .. } => self.subagent_handoff(key, item, open, ix, cx),
+            ItemBody::Subagent { .. } => self.subagent_handoff(key, row, open, ix, cx),
             ItemBody::TodoList { todos } => Self::render_todo_list(todos),
             ItemBody::Plan { markdown } => self.render_plan(item, markdown, ix),
             ItemBody::Request {
@@ -515,143 +501,26 @@ impl ChatView {
         col.into_any_element()
     }
 
-    /// A subagent's card: its header, which opens its transcript where it
-    /// has one, then its task and, once it ends, its report.
-    pub(super) fn render_subagent(
+    /// The card of subagent launch `item` on row `key`, as row `ix`, where
+    /// its subagent is detached and works on in its own records (agy's);
+    /// `None` for any other, whose handoff card stands for it.
+    pub(super) fn detached_subagent(
         &mut self,
         key: &RowKey,
         item: &Item,
-        open: bool,
         ix: usize,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ItemBody::Subagent {
-            task,
-            description,
-            prompt,
-            result,
-            agent,
-            ..
-        } = &item.body
-        else {
-            return div().into_any_element();
+    ) -> Option<AnyElement> {
+        let ItemBody::Subagent { agent, .. } = &item.body else {
+            return None;
         };
-        // A subagent its call only started works on in its own records.
         let child = (agent.call.as_deref()).and_then(|call| {
             let live = self.live_ref(cx)?;
             (live.state.children.iter())
                 .find(|c| c.call == call)
                 .cloned()
         });
-        if child.is_some() || item.subagent_launched() {
-            return self.render_detached(key, item, child, ix, cx);
-        }
-        let mut status = subagent_status(item);
-        if let SubagentStatus::Running { waited, .. } = &mut status {
-            *waited = task
-                .as_ref()
-                .is_some_and(|t| self.waited_for(&item.scope, t, cx));
-        }
-        // A harness that doesn't report a subagent's own items has
-        // no transcript to open.
-        let harness = self.harness();
-        let opens = task.is_some() && harness.caps().subagent_items;
-        let hidden = (!harness.caps().subagent_items).then(|| {
-            let tip = SharedString::from(format!(
-                "Chasm doesn't show {} subagent transcripts yet",
-                harness.as_str()
-            ));
-            div()
-                .id("subagent-hidden")
-                .flex_none()
-                .ty(style::ty::CAPTION)
-                .text_color(style::faint())
-                .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                .child(format!("Details not shown for {}", harness.as_str()))
-        });
-        let group = group_name("subagent", key);
-        let mut header = subagent_header(
-            &group,
-            description,
-            agent.model.as_deref().map(chasm_model::model_short_name),
-            agent.effort.clone(),
-        )
-        // At the row's end, as a tool row's summary is.
-        .child(
-            div()
-                .flex_none()
-                .ty(style::ty::CAPTION)
-                .text_color(status.color())
-                .when(opens, |d| d.group_hover(group.clone(), |s| s.invisible()))
-                .child(status.element(&item.id)),
-        )
-        .children(hidden);
-        if opens {
-            // Over the status while hovered, so it takes no width.
-            let action = Hover::revealed(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right(style::space::S10)
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S2)
-                    .pl(style::space::S8)
-                    .bg(style::panel())
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::accent()),
-                &group,
-            )
-            .child(if open {
-                "Close transcript"
-            } else {
-                "Open transcript"
-            })
-            .when(!open, |d| {
-                d.child(icon(Icon::ChevronRight, style::icon::I11).text_color(style::accent()))
-            });
-            header = header
-                .child(action)
-                .cursor_pointer()
-                .hover(|s| s.bg(style::panel()))
-                .on_click(cx.listener(toggle(key)));
-        }
-        // The task it was given, cut to a few lines' worth.
-        let task_text = prompt.trim();
-        let task_text = (!task_text.is_empty()).then(|| {
-            let cut = task_text.floor_char_boundary(PROMPT_SHOWN);
-            let text = if cut < task_text.len() {
-                format!("{}…", task_text[..cut].trim_end())
-            } else {
-                task_text.to_owned()
-            };
-            card_section()
-                .ty(style::ty::CAPTION)
-                .text_color(style::muted())
-                .child(plain(text))
-        });
-        // Its report, or what it failed with.
-        let report = result
-            .as_ref()
-            .filter(|r| !r.preview.trim().is_empty())
-            .map(|r| match r.outcome {
-                ToolOutcome::Error => card_section()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::fail())
-                    .child(plain(r.preview.trim().to_owned()))
-                    .into_any_element(),
-                _ => {
-                    let markdown = self.markdown(item, &r.preview, ix);
-                    let well = card_section().child(markdown);
-                    self.capped(key, Well::Report, well, false, cx)
-                }
-            });
-        subagent_card()
-            .child(header)
-            .children(task_text)
-            .children(report)
-            .into_any_element()
+        (agent.detached || child.is_some()).then(|| self.render_detached(key, item, child, ix, cx))
     }
 
     /// The card of a subagent its call only started, which works on in its
@@ -847,29 +716,6 @@ impl ChatView {
             .children(shown_activity)
             .children(shown_report)
             .into_any_element()
-    }
-
-    /// Whether a wait of the agent's in `scope` for subagent `task` runs.
-    fn waited_for(&self, scope: &ScopeId, task: &chasm_model::TaskId, cx: &App) -> bool {
-        let hub = self.hub.read(cx);
-        let Some(view) = self.view(hub, scope) else {
-            return false;
-        };
-        view.rows.values().any(|r| match &r.item.body {
-            ItemBody::ToolCall {
-                tool: ToolKind::Agents,
-                name,
-                input,
-                result: None,
-                ..
-            } => {
-                name == "wait"
-                    && r.item.status != ItemStatus::Interrupted
-                    && (input["agents"].as_array())
-                        .is_some_and(|a| a.iter().any(|a| a.as_str() == Some(task.0.as_str())))
-            }
-            _ => false,
-        })
     }
 
     /// A call managing the agent's subagents, as one quiet line: what it
@@ -1927,7 +1773,7 @@ impl ChatView {
         self.selection.read(cx).moved()
     }
 
-    fn markdown(&mut self, item: &Item, text: &str, ix: usize) -> AnyElement {
+    pub(super) fn markdown(&mut self, item: &Item, text: &str, ix: usize) -> AnyElement {
         let streaming = item.status == ItemStatus::Streaming;
         let styles = (self.markup.clone(), self.markup_plain.clone());
         let body = self.markdown_body(&item.id, streaming, text, ix, styles);
@@ -4905,7 +4751,6 @@ fn detached_status(item: &Item, child: Option<&chasm_model::ChildWork>) -> Subag
         ChildStatus::Working => SubagentStatus::Running {
             word: "working for",
             since_ms: child.started_ms.unwrap_or(item.at_ms),
-            waited: false,
         },
         ChildStatus::Idle => finished("done", style::faint()),
         ChildStatus::Failed { .. } => finished("failed", style::fail()),
@@ -5092,8 +4937,6 @@ enum SubagentStatus {
         /// What it is said to do, before for how long: `running for`.
         word: &'static str,
         since_ms: i64,
-        /// The agent that started it waits for it.
-        waited: bool,
     },
     Finished {
         word: &'static str,
@@ -5126,7 +4969,6 @@ fn subagent_status(item: &Item) -> SubagentStatus {
         _ if item.subagent_runs() => SubagentStatus::Running {
             word: "running for",
             since_ms: item.at_ms,
-            waited: false,
         },
         _ => finished("done", style::faint()),
     }
@@ -5142,17 +4984,12 @@ impl SubagentStatus {
     }
 
     /// `launched`, `done in 41.0s`, `failed after 3m 05s`, or, at
-    /// `now_ms`, `running for 12s` or, while its agent waits for it, `waiting · 12s`.
+    /// `now_ms`, `running for 12s`.
     fn label(&self, now_ms: i64) -> String {
         match *self {
             Self::Launched => "launched".to_owned(),
-            Self::Running {
-                word,
-                since_ms,
-                waited,
-            } => format!(
-                "{} {}",
-                if waited { "waiting ·" } else { word },
+            Self::Running { word, since_ms } => format!(
+                "{word} {}",
                 super::dock::duration((now_ms - since_ms) / 1000)
             ),
             Self::Finished {

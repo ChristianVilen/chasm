@@ -2,8 +2,8 @@
 //!
 //! [`ChatModel::project`] turns the shown timeline scopes into a flat list
 //! of keyed [`Row`]s: one per item, consecutive tool calls and thoughts
-//! under one run row, and an expanded subagent's
-//! transcript right below its row. While its turn runs, a run that ends
+//! under one run row. A native subagent's launch and report are rows of
+//! their own that never fold into a run. While its turn runs, a run that ends
 //! the transcript shows its latest call on a live row of its own. Once a
 //! turn that ran tools is over, its work folds around the prompt, async
 //! questions with their context, notices and final reply. A skill's instructions take
@@ -51,7 +51,7 @@ pub enum RowKey {
     /// runs, with the thought after it, if any. It keeps its key as calls
     /// come, so it stays in place.
     Live(ScopeId, ItemId),
-    /// An expanded subagent whose transcript hasn't arrived yet.
+    /// A scope whose rows haven't arrived yet.
     Pending(ScopeId),
     /// The files a finished turn of the main transcript edited.
     Files(TurnId),
@@ -96,7 +96,8 @@ pub struct Row {
     /// A reply that ends its turn, once the turn is over: it offers what
     /// can be done with it, unless the status row below offers that.
     pub ends_turn: bool,
-    /// 0 in the main transcript, one more per enclosing subagent.
+    /// 0 in the main transcript, one more for the calls an explored row
+    /// lists.
     pub depth: u8,
     pub gap: Gap,
     /// Changes whenever what the row shows may change its height.
@@ -307,18 +308,17 @@ impl ChatModel {
         self.running = turn;
     }
 
-    /// The rows of the main transcript, with the expanded subagents' rows
-    /// below their own. `views` gives a scope's view if it is subscribed.
-    /// `tail` ends the main transcript.
+    /// The rows of the main transcript. `views` gives a scope's view if it
+    /// is subscribed. `tail` ends the main transcript. A subagent's own
+    /// transcript shows in the agent pane, not among these.
     pub fn project<'a>(
         &mut self,
         views: impl Fn(&ScopeId) -> Option<&'a TimelineView>,
         tail: &Tail,
     ) -> Vec<Row> {
         let mut out = Vec::new();
-        let mut shown = HashSet::new();
         self.streaming_calls.clear();
-        self.scope(&ScopeId::Main {}, 0, &views, &mut shown, &mut out);
+        self.scope(&ScopeId::Main {}, 0, views(&ScopeId::Main {}), &mut out);
         self.reveal = None;
         let main = views(&ScopeId::Main {});
         for (id, ver) in &tail.prompts {
@@ -398,39 +398,6 @@ impl ChatModel {
         out.into_iter().map(|(row, _)| row).collect()
     }
 
-    /// The scopes the projection wants subscribed: those of open subagents
-    /// whose task is known.
-    pub fn open_scopes<'a>(
-        &self,
-        views: impl Fn(&ScopeId) -> Option<&'a TimelineView>,
-    ) -> Vec<ScopeId> {
-        let mut scopes = Vec::new();
-        let mut stack = vec![ScopeId::Main {}];
-        while let Some(scope) = stack.pop() {
-            let Some(view) = views(&scope) else { continue };
-            for row in view.rows.values() {
-                if let Some(child) = self.open_child(&scope, row)
-                    && !scopes.contains(&child)
-                {
-                    scopes.push(child.clone());
-                    stack.push(child);
-                }
-            }
-        }
-        scopes
-    }
-
-    fn open_child(&self, scope: &ScopeId, row: &TimelineRow) -> Option<ScopeId> {
-        let ItemBody::Subagent {
-            task: Some(task), ..
-        } = &row.item.body
-        else {
-            return None;
-        };
-        self.is_open(&RowKey::Item(scope.clone(), row.item.id.clone()))
-            .then(|| ScopeId::Agent { task: task.clone() })
-    }
-
     /// Notes the scope's lowest shown position; a lower one than before
     /// means a page arrived, and the old one becomes a seam.
     fn seams(&mut self, scope: &ScopeId, low: TimelinePos) -> &BTreeSet<TimelinePos> {
@@ -448,19 +415,14 @@ impl ChatModel {
         &entry.1
     }
 
-    fn scope<'a>(
+    fn scope(
         &mut self,
         scope: &ScopeId,
         depth: u8,
-        views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
-        shown: &mut HashSet<ScopeId>,
+        view: Option<&TimelineView>,
         out: &mut Vec<(Row, Kind)>,
     ) {
-        // Each scope shows once, so its keys stay unique.
-        if !shown.insert(scope.clone()) {
-            return;
-        }
-        let Some(view) = views(scope) else {
+        let Some(view) = view else {
             out.push((row(RowKey::Pending(scope.clone()), depth, 0), Kind::Other));
             return;
         };
@@ -504,7 +466,7 @@ impl ChatModel {
                     .insert(item.item.id.clone(), scope.clone());
             }
             if main && item.item.turn != turn.0 {
-                self.flush_run(scope, depth, &mut run, false, views, shown, out);
+                self.flush_run(scope, depth, &mut run, false, out);
                 match turn.0 {
                     Some(t) if last[&turn.0] > at => {
                         resting.insert(t, std::mem::take(&mut turn.1));
@@ -564,15 +526,17 @@ impl ChatModel {
             if let Some((_, true)) = ended
                 && !ends_turn
                 && !explains
+                && !hands_off(item)
                 && !matches!(
                     item.item.body,
                     ItemBody::UserMessage { .. }
                         | ItemBody::Notice { .. }
                         | ItemBody::AsyncQuestions { .. }
+                        | ItemBody::SubagentReport { .. }
                 )
             {
                 if !joins {
-                    self.flush_run(scope, depth, &mut run, false, views, shown, out);
+                    self.flush_run(scope, depth, &mut run, false, out);
                 }
                 run.push(item);
                 continue;
@@ -587,12 +551,12 @@ impl ChatModel {
             };
             if member {
                 if !joins {
-                    self.flush_run(scope, depth, &mut run, false, views, shown, out);
+                    self.flush_run(scope, depth, &mut run, false, out);
                 }
                 run.push(item);
                 continue;
             }
-            self.flush_run(scope, depth, &mut run, false, views, shown, out);
+            self.flush_run(scope, depth, &mut run, false, out);
             // Cutting a run at its first prompt leaves its restart just
             // before the rewind. The run continuing it starts just after.
             // Group only immediate neighbors in the timeline.
@@ -605,7 +569,7 @@ impl ChatModel {
                 (item, None)
             };
             let at = out.len();
-            self.push_item(scope, depth, item, views, shown, out);
+            self.push_item(scope, depth, item, out);
             if main && is_rewind(item) {
                 // Rules accumulate across runs. Show the latest set once.
                 let continued = items.next_if(|(_, next)| restart_rules(next).is_some());
@@ -630,7 +594,7 @@ impl ChatModel {
         let live = main
             && self.running.is_some()
             && run.last().is_some_and(|r| r.item.turn == self.running);
-        self.flush_run(scope, depth, &mut run, live, views, shown, out);
+        self.flush_run(scope, depth, &mut run, live, out);
         if main {
             self.files(&turn, cut, out);
         }
@@ -674,14 +638,12 @@ impl ChatModel {
         out.push((files, Kind::Other));
     }
 
-    /// An item's row, and below an open subagent's, its transcript.
-    fn push_item<'a>(
+    /// An item's row.
+    fn push_item(
         &mut self,
         scope: &ScopeId,
         depth: u8,
         item: &TimelineRow,
-        views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
-        shown: &mut HashSet<ScopeId>,
         out: &mut Vec<(Row, Kind)>,
     ) {
         let key = RowKey::Item(scope.clone(), item.item.id.clone());
@@ -703,9 +665,6 @@ impl ChatModel {
             ver = rehash(ver, (true, self.is_open(&line)));
         }
         out.push((row(key, depth, ver), kind));
-        if let Some(child) = self.open_child(scope, item) {
-            self.scope(&child, depth + 1, views, shown, out);
-        }
     }
 
     /// The row of reads and searches `group`, in an open run, and when
@@ -745,15 +704,12 @@ impl ChatModel {
     /// Pushes `run`'s rows. A `live` run shows its latest call on a live
     /// row, below a run row of the calls and thoughts before it, if any.
     /// A finished turn's fold, open, lists what it holds.
-    #[allow(clippy::too_many_arguments)]
-    fn flush_run<'a>(
+    fn flush_run(
         &mut self,
         scope: &ScopeId,
         depth: u8,
         run: &mut Vec<&TimelineRow>,
         live: bool,
-        views: &impl Fn(&ScopeId) -> Option<&'a TimelineView>,
-        shown: &mut HashSet<ScopeId>,
         out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(first) = run.first() else { return };
@@ -803,7 +759,7 @@ impl ChatModel {
                                 ItemBody::SkillInstructions { .. } => {
                                     self.attach(scope, member, out);
                                 }
-                                _ => self.push_item(scope, depth, member, views, shown, out),
+                                _ => self.push_item(scope, depth, member, out),
                             }
                         }
                         continue;
@@ -937,7 +893,9 @@ pub fn edit_path(row: &TimelineRow) -> &str {
 
 /// The finished turns of `view`, each with the reply that ends it (its
 /// last item, if that is text; notices don't count, as they stay out of
-/// the fold) and whether it ran a tool or a subagent, so its work folds.
+/// the fold, nor do reports) and whether it ran a tool or a detached
+/// subagent, so its work folds. A handoff to a native subagent is a row of
+/// its own, so it alone folds nothing.
 fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Option<ItemId>, bool)> {
     let mut turns: HashMap<TurnId, (&TimelineRow, bool)> = HashMap::new();
     for row in view.rows.values() {
@@ -950,8 +908,11 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
         let call = matches!(
             row.item.body,
             ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
+        ) && !hands_off(row);
+        let last = matches!(
+            row.item.body,
+            ItemBody::Notice { .. } | ItemBody::SubagentReport { .. }
         );
-        let last = matches!(row.item.body, ItemBody::Notice { .. });
         let entry = turns.entry(turn).or_insert((row, false));
         if !last {
             entry.0 = row;
@@ -966,6 +927,13 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
             (turn, (reply, ran))
         })
         .collect()
+}
+
+/// Whether `row` launches a native subagent: its handoff card is a row of
+/// its own, in a running turn or a finished one, and never folds. A
+/// detached subagent's card (agy's) folds as a call does.
+fn hands_off(row: &TimelineRow) -> bool {
+    matches!(&row.item.body, ItemBody::Subagent { agent, .. } if !agent.detached)
 }
 
 fn same_turn(a: &Option<TurnId>, b: &Option<TurnId>) -> bool {
@@ -2088,74 +2056,164 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_open_subagent_shows_its_scope_below_it() {
-        let task = TaskId("t1".into());
-        let scope = ScopeId::Agent { task: task.clone() };
-        let mut model = ChatModel::default();
-        let sub = item(
-            1,
+    fn launch(pos: u64, task: &str) -> TimelineRow {
+        item(
+            pos,
             ItemBody::Subagent {
-                task: Some(task.clone()),
+                task: Some(TaskId(task.into())),
                 description: "look around".into(),
                 prompt: "p".into(),
                 result: None,
                 ended_ms: None,
                 agent: Default::default(),
             },
-        );
-        let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);
-        let sub_key = RowKey::Item(ScopeId::Main {}, sub.item.id.clone());
-        let main = feed.view();
-        let closed = model.project(
-            |s| (*s == ScopeId::Main {}).then_some(main),
-            &Tail::default(),
-        );
-        assert_eq!(closed.len(), 3);
-        assert!(
-            model
-                .open_scopes(|s| (*s == ScopeId::Main {}).then_some(main))
-                .is_empty()
-        );
+        )
+    }
 
-        model.toggle(sub_key.clone());
-        assert_eq!(
-            model.open_scopes(|s| (*s == ScopeId::Main {}).then_some(main)),
-            vec![scope.clone()]
-        );
-        // Until the scope's view arrives, a pending row stands in.
-        let pending = model.project(
-            |s| (*s == ScopeId::Main {}).then_some(main),
-            &Tail::default(),
-        );
-        assert_eq!(pending[2].key, RowKey::Pending(scope.clone()));
-        assert_eq!(pending[2].depth, 1);
-
-        let mut child = TimelineView::default();
-        let mut inner = text(0);
-        inner.item.scope = scope.clone();
-        child.rows.insert(inner.pos, inner.clone());
-        child.len = 1;
-        let shown = model.project(
-            |s| match s {
-                ScopeId::Main {} => Some(main),
-                s if *s == scope => Some(&child),
-                _ => None,
+    fn report(pos: u64, task: &str) -> TimelineRow {
+        item(
+            pos,
+            ItemBody::SubagentReport {
+                task: TaskId(task.into()),
+                launch: None,
+                title: "look around".into(),
+                model: None,
+                agent_type: None,
+                outcome: chasm_model::SubagentOutcome::Finished,
+                text: Some("found it".into()),
+                stats: Default::default(),
+                output_file: None,
             },
-            &Tail::default(),
-        );
+        )
+    }
+
+    /// A subagent's transcript shows in the agent pane: opening its row
+    /// in the lead's transcript brings none of its rows in.
+    #[test]
+    fn a_subagents_own_rows_never_show_in_the_leads_transcript() {
+        let mut model = ChatModel::default();
+        let sub = launch(1, "t1");
+        let feed = Feed::new(vec![text(0), sub.clone(), text(2)], 3, None);
+        let closed = feed.project(&mut model);
+        model.toggle(RowKey::Item(ScopeId::Main {}, sub.item.id.clone()));
+        let open = feed.project(&mut model);
+        assert_eq!(keys(&open), keys(&closed));
+        assert!(open.iter().all(|r| r.depth == 0));
+    }
+
+    /// The handoff to a native subagent is a row of its own: in a running
+    /// turn, between the runs of calls around it, and once the turn is
+    /// over, between the folds of its work, keeping its place and key.
+    #[test]
+    fn a_handoff_never_folds_into_its_turns_work() {
+        let main = |n: &str| ItemId::user(n);
+        let item_key = |n: &str| RowKey::Item(ScopeId::Main {}, main(n));
+        let run = |n: &str| RowKey::Run(ScopeId::Main {}, main(n));
+        let rows = vec![
+            in_turn(1, prompt(0)),
+            in_turn(1, tool(1)),
+            in_turn(1, launch(2, "t1")),
+            in_turn(1, tool(3)),
+            in_turn(1, text(4)),
+        ];
+        let feed = Feed::new(rows, 5, None);
+        let mut model = ChatModel::default();
+        model.set_running(Some(turn(1)));
+        let live = feed.project(&mut model);
         assert_eq!(
-            shown[2].key,
-            RowKey::Item(scope.clone(), inner.item.id.clone())
+            keys(&live),
+            [
+                item_key("i0"),
+                run("i1"),
+                item_key("i2"),
+                run("i3"),
+                item_key("i4"),
+            ]
         );
-        let patch = diff(&pending, &shown);
+
+        model.set_running(None);
+        let done = feed.project(&mut model);
         assert_eq!(
-            patch.splices,
-            vec![Splice {
-                old: 2..3,
-                count: 1
-            }]
+            keys(&done),
+            [
+                item_key("i0"),
+                run("i1"),
+                item_key("i2"),
+                run("i3"),
+                item_key("i4"),
+            ]
         );
+        assert_eq!(done[1].fold, Some(turn(1)));
+        assert_eq!(done[2].fold, None);
+        assert_eq!(done[3].fold, Some(turn(1)));
+        assert_eq!(done[3].members, [main("i3")]);
+        // Opening the folds lists their calls, never the handoff.
+        model.toggle(run("i1"));
+        model.toggle(run("i3"));
+        let open = feed.project(&mut model);
+        let handoffs = keys(&open).iter().filter(|k| **k == item_key("i2")).count();
+        assert_eq!(handoffs, 1);
+    }
+
+    /// A turn whose only work was a handoff folds nothing: its text stays
+    /// in view around the handoff, as it was while the turn ran.
+    #[test]
+    fn a_turn_that_only_handed_off_folds_nothing() {
+        let item_key = |n: &str| RowKey::Item(ScopeId::Main {}, ItemId::user(n));
+        let rows = vec![
+            in_turn(1, prompt(0)),
+            in_turn(1, text(1)),
+            in_turn(1, launch(2, "t1")),
+            in_turn(1, text(3)),
+        ];
+        let feed = Feed::new(rows, 4, None);
+        let rows = feed.project(&mut ChatModel::default());
+        assert_eq!(keys(&rows), ["i0", "i1", "i2", "i3"].map(item_key).to_vec());
+        assert!(rows.iter().all(|r| r.fold.is_none()));
+    }
+
+    /// A report belongs to no turn: landing between two turns of the lead,
+    /// it is a row of its own after the first's files and before the
+    /// second's prompt, and landing while a later turn works, it splits
+    /// that turn's fold rather than joining it.
+    #[test]
+    fn a_report_sits_at_its_place_outside_every_turns_fold() {
+        let main = |n: &str| ItemId::user(n);
+        let item_key = |n: &str| RowKey::Item(ScopeId::Main {}, main(n));
+        let run = |n: &str| RowKey::Run(ScopeId::Main {}, main(n));
+        let rows = vec![
+            in_turn(1, prompt(0)),
+            in_turn(1, launch(1, "t1")),
+            in_turn(1, tool(2)),
+            in_turn(1, text(3)),
+            report(4, "t1"),
+            in_turn(2, prompt(5)),
+            in_turn(2, tool(6)),
+            report(7, "t2"),
+            in_turn(2, tool(8)),
+            in_turn(2, text(9)),
+        ];
+        let feed = Feed::new(rows, 10, None);
+        let rows = feed.project(&mut ChatModel::default());
+        assert_eq!(
+            keys(&rows),
+            [
+                item_key("i0"),
+                item_key("i1"),
+                run("i2"),
+                item_key("i3"),
+                item_key("i4"),
+                item_key("i5"),
+                run("i6"),
+                item_key("i7"),
+                run("i8"),
+                item_key("i9"),
+            ]
+        );
+        assert_eq!(rows[4].fold, None);
+        assert_eq!(rows[7].fold, None);
+        assert_eq!(rows[6].members, [main("i6")]);
+        assert_eq!(rows[8].members, [main("i8")]);
     }
 
     #[test]

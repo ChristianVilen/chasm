@@ -1382,7 +1382,7 @@ impl ChatView {
 
     /// Brings the rows and the list up to date with the topics.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut rows = self.project_holding(cx);
+        let mut rows = self.project_rows(cx);
         self.sync_async_questions(&mut rows, cx);
         self.sync_live_tails(cx);
 
@@ -1515,10 +1515,9 @@ impl ChatView {
         }
     }
 
-    /// The rows to show, holding the scope of every open subagent and
-    /// letting go of the rest. A scope still lingering after it was let go
-    /// has its view already, so it shows in the same projection.
-    fn project_holding(&mut self, cx: &mut Context<Self>) -> Vec<Row> {
+    /// The rows of the lead's transcript to show. An open subagent's own
+    /// transcript is held by [`Self::open_subagent`] for the pane.
+    fn project_rows(&mut self, cx: &mut Context<Self>) -> Vec<Row> {
         let running = match self.live_ref(cx).map(|l| &l.state.turn) {
             Some(chasm_model::TurnState::Running { turn, .. }) => Some(*turn),
             _ => None,
@@ -1534,34 +1533,18 @@ impl ChatView {
             .collect();
         self.model.set_skills(skills);
         let tail = self.tail(cx);
-        loop {
-            let hub = self.hub.clone();
-            let hub_ref = hub.read(cx);
-            let views: HashMap<&ScopeId, &TimelineView> = self
-                .scopes
-                .keys()
-                .filter_map(|s| Some((s, self.view(hub_ref, s)?)))
-                .collect();
-            let rows = self.model.project(|s| views.get(s).copied(), &tail);
-            let wanted = self.model.open_scopes(|s| views.get(s).copied());
-            drop(views);
-
-            self.scopes
-                .retain(|scope, _| *scope == ScopeId::Main {} || wanted.contains(scope));
-            let mut warm = false;
-            for scope in wanted {
-                if !self.scopes.contains_key(&scope) {
-                    let held = Self::hold(&self.hub, timeline(self.session, scope.clone()), cx);
-                    self.scopes.insert(scope.clone(), held);
-                    warm |= self.view(self.hub.read(cx), &scope).is_some();
-                }
-            }
-            if !warm {
-                let rows = self.with_children(rows, cx);
-                let rows = self.with_subagents(rows, cx);
-                return self.split_text(rows, cx);
-            }
-        }
+        let hub = self.hub.clone();
+        let hub_ref = hub.read(cx);
+        let views: HashMap<&ScopeId, &TimelineView> = self
+            .scopes
+            .keys()
+            .filter_map(|s| Some((s, self.view(hub_ref, s)?)))
+            .collect();
+        let rows = self.model.project(|s| views.get(s).copied(), &tail);
+        drop(views);
+        let rows = self.with_children(rows, cx);
+        let rows = self.with_subagents(rows, cx);
+        self.split_text(rows, cx)
     }
 
     /// `rows` with each detached subagent's row versioned by its work too,
@@ -1607,11 +1590,22 @@ impl ChatView {
             };
             let agent = match &item.item.body {
                 ItemBody::Subagent { .. } => self.launched_subagent(&item.item, cx),
-                ItemBody::SubagentReport { task, .. } => self.find_subagent(task, cx),
+                ItemBody::SubagentReport { task, .. } => {
+                    row.ver = model::rehash(row.ver, self.report_shape(item));
+                    self.find_subagent(task, cx)
+                }
                 _ => continue,
             };
             if let Some(agent) = agent {
-                row.ver = model::rehash(row.ver, (agent.phase, agent.openable));
+                row.ver = model::rehash(
+                    row.ver,
+                    (
+                        agent.phase,
+                        agent.openable,
+                        agent.step_count(),
+                        &agent.title,
+                    ),
+                );
             }
         }
         rows

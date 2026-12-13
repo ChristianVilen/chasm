@@ -84,6 +84,7 @@ icons! {
     Quote => "quote.svg",
     Refresh => "refresh.svg",
     Repo => "repo.svg",
+    ReportBack => "report-back.svg",
     Restore => "restore.svg",
     Search => "search.svg",
     Shield => "shield.svg",
