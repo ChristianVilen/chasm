@@ -288,7 +288,7 @@ impl ChatView {
         };
         let what = Busy::AsyncAnswer(self.session, q.id.clone());
         self.actions
-            .update(cx, |a, cx| a.send_prompt(what, text, mode, cx));
+            .update(cx, |a, cx| a.send_prompt(what, text, Vec::new(), mode, cx));
     }
 
     pub(super) fn async_question(

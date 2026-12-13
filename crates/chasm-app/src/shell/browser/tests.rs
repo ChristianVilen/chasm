@@ -1,0 +1,156 @@
+use super::*;
+use chasm_client::Event;
+use chasm_core::channel::Channel;
+use gpui::{Modifiers, TestAppContext, point, size};
+
+#[gpui::test]
+fn rejected_crop_releases_the_pointer(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        SyncHub::init_offline(cx);
+    });
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
+    pane.update(cx, |b, cx| {
+        b.mode = Mode::Frozen {
+            frame: Frame::new(
+                1,
+                1,
+                vec![255; 4],
+                br#"{"width":600,"height":400,"elements":[]}"#,
+            )
+            .unwrap(),
+            size: size(px(600.), px(400.)),
+            drag: None,
+            crop: None,
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let p = pane.read_with(cx, |b, _| b.bounds.get().origin);
+    cx.simulate_mouse_down(
+        p + point(px(10.), px(10.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        p + point(px(30.), px(30.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    pane.read_with(cx, |b, _| {
+        assert!(matches!(b.mode, Mode::Frozen { drag: None, .. }))
+    });
+}
+
+#[gpui::test]
+fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let hub = cx.update(|cx| {
+        chasm_editor::init(cx);
+        let hub = SyncHub::init_offline(cx);
+        Actions::init(cx);
+        attachments::init(
+            ChannelPaths::new(Channel::parse("dev-notes").unwrap(), home.path(), 501),
+            cx,
+        );
+        hub.update(cx, |h, cx| {
+            h.apply_events(vec![Event::DaemonReady, Event::State(ConnState::Ready)], cx)
+        });
+        Actions::global(cx).update(cx, |a, cx| a.edited(owner, "unfinished", cx));
+        hub
+    });
+    let (pane, cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    for cancel in [true, false] {
+        let frame = Frame::new(600, 400, vec![255; 600*400*4],
+            br#"{"width":600,"height":400,"elements":[{"bounds":[20,20,50,48],"selector":"button"}]}"#
+        ).unwrap();
+        let image = frame.image.clone();
+        pane.update(cx, |b, cx| {
+            b.mode = Mode::Frozen {
+                frame,
+                size: size(px(600.), px(400.)),
+                drag: None,
+                crop: None,
+            };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let origin = pane.read_with(cx, |b, _| b.bounds.get().origin);
+        cx.simulate_mouse_down(
+            origin + point(px(10.), px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(
+            origin + point(px(160.), px(80.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_keystrokes("f i x enter g a p");
+        pane.read_with(cx, |b, cx| assert_eq!(b.editor.read(cx).text(), "fix\ngap"));
+        if cancel {
+            assert!(cx.update(|w, _| w.has_image_atlas_entry(&image)));
+            cx.simulate_keystrokes("escape");
+            assert!(!cx.update(|w, _| w.has_image_atlas_entry(&image)));
+            pane.read_with(cx, |b, cx| {
+                assert!(matches!(b.mode, Mode::Live));
+                assert_eq!(Actions::global(cx).read(cx).prompts.all(owner).count(), 0);
+            });
+        }
+    }
+    for reject in [true, false] {
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        cx.run_until_parked();
+        let action_id = pane.read_with(cx, |b, cx| {
+            let actions = Actions::global(cx).read(cx);
+            let prompts = actions.prompts.all(owner).collect::<Vec<_>>();
+            assert_eq!(prompts.len(), 1, "{:?}", b.error);
+            let sent = prompts[0];
+            assert!(hub.read(cx).acted().iter().any(|(id,action)|*id==sent.id &&
+                matches!(action,Action::Send {session, attachments, consumes_draft_rev:None,from:None,..}
+                    if *session==owner && *attachments==sent.attachments)));
+            assert_eq!(sent.mode, SendMode::Queue);
+            assert!(sent.text.starts_with("fix\ngap\n"));
+            assert!(sent.text.contains("button"));
+            assert!(matches!(
+                &sent.attachments[..],
+                [chasm_model::Attachment::Image {
+                    width: 150,
+                    height: 70,
+                    ..
+                }]
+            ));
+            assert_eq!(actions.draft(owner).unwrap().text(), "unfinished");
+            sent.id
+        });
+        let result = if reject {
+            ActResult::Rejected {
+                reason: Rejection::RunUnavailable {},
+            }
+        } else {
+            ActResult::Done {
+                created: None,
+                draft_rev: None,
+            }
+        };
+        hub.update(cx, |h, cx| {
+            h.apply_events(vec![Event::Ack { action_id, result }], cx)
+        });
+        cx.run_until_parked();
+        if !reject {
+            assert!(cx.update(|w, cx| pane.read(cx).focus.is_focused(w)));
+        }
+        pane.read_with(cx, |b, cx| {
+            if reject {
+                assert!(b.error.is_some());
+                assert_eq!(b.editor.read(cx).text(), "fix\ngap");
+                assert_eq!(Actions::global(cx).read(cx).prompts.all(owner).count(), 0);
+            } else {
+                assert!(matches!(b.mode, Mode::Live));
+            }
+        });
+    }
+}

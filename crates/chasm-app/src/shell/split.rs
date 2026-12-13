@@ -1503,7 +1503,28 @@ impl Shell {
                     .text_color(style::strong())
                     .child(title),
             )
-            .children(self.side_chats_button(id, cx))
+            .children(self.side_chats_button(id, cx));
+        #[cfg(target_os = "macos")]
+        let top = top.when(chat.is_some(), |top| {
+            top.child(
+                div()
+                    .id(SharedString::from(format!("browser-{id}")))
+                    .relative()
+                    .child(crate::dev_control::target(format!("browser-{id}")))
+                    .px(style::space::S6)
+                    .py(style::space::S4)
+                    .ty(style::ty::LABEL)
+                    .text_color(style::muted())
+                    .rounded(style::radius::R4)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(style::hover()).text_color(style::strong()))
+                    .child("Browser")
+                    .on_click(cx.listener(move |shell, _: &ClickEvent, window, cx| {
+                        shell.open_browser(id, window, cx)
+                    })),
+            )
+        });
+        let top = top
             .children((!can_act).then(read_only))
             .child(self.controls(at, None, cx));
         div()

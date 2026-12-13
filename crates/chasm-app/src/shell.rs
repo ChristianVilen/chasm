@@ -7,6 +7,8 @@
 //! shows in the main area by itself until something else is selected.
 
 mod banners;
+#[cfg(target_os = "macos")]
+mod browser;
 mod command_popup;
 mod commands;
 mod config_banner;
@@ -138,6 +140,8 @@ pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
 /// wins.
 pub fn bind_static(cx: &mut App) {
     use chasm_config::QUIT_KEY as QUIT;
+    #[cfg(target_os = "macos")]
+    browser::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(QUIT, Quit, None),
         KeyBinding::new(crate::keymap::RESTART_KEY, RestartApp, None),
@@ -274,6 +278,10 @@ struct OpenMenu {
 }
 
 pub struct Shell {
+    #[cfg(target_os = "macos")]
+    browsers: HashMap<SessionId, Entity<browser::Browser>>,
+    #[cfg(target_os = "macos")]
+    browser_owner: Option<SessionId>,
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
     /// A press on the top rows' empty space, which moves the window.
@@ -760,6 +768,10 @@ impl Shell {
             forking: None,
             handing_over: None,
             closed_side_chats: Default::default(),
+            #[cfg(target_os = "macos")]
+            browsers: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            browser_owner: None,
             closing: HashMap::new(),
             opening: None,
             setting_up: None,
@@ -3818,6 +3830,9 @@ impl Shell {
         } else {
             cx.entity().into_any_element()
         };
+        let toasts = self.toast_stack(window, cx);
+        #[cfg(target_os = "macos")]
+        let (pane, toasts) = self.browser_split(pane, toasts, !resources.is_empty(), cx);
         self.drag
             .follow(div())
             .key_context("Shell")
@@ -3853,9 +3868,13 @@ impl Shell {
                 }),
             )
             // A click disarms the prefix and goes on to what it clicked.
-            .capture_any_mouse_down(
-                cx.listener(|this, _: &MouseDownEvent, window, cx| this.cancel_prefix(window, cx)),
-            )
+            .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                #[cfg(target_os = "macos")]
+                for browser in this.browsers.values() {
+                    browser.read(cx).return_focus();
+                }
+                this.cancel_prefix(window, cx)
+            }))
             // Repeats of a key the prefix took: see `Self::new`.
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if (this.prefix.held.as_ref()).is_some_and(|h| h.is(&event.keystroke.key)) {
@@ -3896,7 +3915,7 @@ impl Shell {
                     .flex()
                     .child(sidebar)
                     .child(pane)
-                    .children(self.toast_stack(window, cx)),
+                    .children(toasts),
             )
             .child(self.status_bar.clone().cached(StatusBar::frame()))
             .child(spinners)

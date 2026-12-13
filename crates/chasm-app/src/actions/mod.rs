@@ -47,6 +47,8 @@ pub enum Busy {
     Rewind(SessionId),
     /// Review comments sent as a prompt ([`Actions::send_text`]).
     Comments(SessionId),
+    #[cfg(target_os = "macos")]
+    BrowserNote(SessionId),
     /// An answer sent as a prompt, independent of the composer's draft.
     AsyncAnswer(SessionId, String),
     /// A Restore or Delete of a stashed draft, by the action that stashed
@@ -61,6 +63,8 @@ pub enum Busy {
 impl Busy {
     fn session(&self) -> SessionId {
         match self {
+            #[cfg(target_os = "macos")]
+            Self::BrowserNote(s) => *s,
             Self::Request(s, _)
             | Self::Interrupt(s)
             | Self::Stop(s, _)
@@ -659,13 +663,20 @@ impl Actions {
         text: String,
         cx: &mut Context<Self>,
     ) -> Option<ActionId> {
-        self.send_prompt(Busy::Comments(session), text, SendMode::Queue, cx)
+        self.send_prompt(
+            Busy::Comments(session),
+            text,
+            Vec::new(),
+            SendMode::Queue,
+            cx,
+        )
     }
 
     pub fn send_prompt(
         &mut self,
         what: Busy,
         text: String,
+        attachments: Vec<Attachment>,
         mode: SendMode,
         cx: &mut Context<Self>,
     ) -> Option<ActionId> {
@@ -673,13 +684,13 @@ impl Actions {
         let action = Action::Send {
             session,
             text: text.clone(),
-            attachments: Vec::new(),
+            attachments: attachments.clone(),
             mode,
             consumes_draft_rev: None,
             from: None,
         };
         let id = self.act(what, action, cx)?;
-        self.prompts.add(session, id, text, Vec::new(), mode);
+        self.prompts.add(session, id, text, attachments, mode);
         Some(id)
     }
 
@@ -823,13 +834,8 @@ impl Actions {
                 // render, so trying again would repeat the rejection at
                 // once. The session's next turn is marked as usual.
                 Busy::Seen(_) => {}
-                Busy::Resend(session, _)
-                | Busy::Comments(session)
-                | Busy::AsyncAnswer(session, _) => {
-                    self.prompts.remove(session, acked.id);
-                    self.notices.insert(session, capitalized(&describe(reason)));
-                }
                 what => {
+                    self.prompts.remove(what.session(), acked.id);
                     self.notices
                         .insert(what.session(), capitalized(&describe(reason)));
                 }

@@ -1,0 +1,184 @@
+//! Main-thread ownership of the WebKit child. AppKit callbacks only enqueue
+//! results, so none can re-enter a GPUI render or borrow the shell.
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::ptr;
+
+use super::Rect;
+use super::capture::Frame;
+
+type Status = async_channel::Sender<Option<String>>;
+type Reply = async_channel::Sender<Option<Frame>>;
+
+unsafe extern "C" {
+    fn chasm_browser_local(url: *const c_char) -> bool;
+    fn chasm_browser_new(
+        ctx: *const c_void,
+        status: unsafe extern "C" fn(*const c_void, *const c_char),
+    ) -> *mut c_void;
+    fn chasm_browser_drop(web: *mut c_void);
+    fn chasm_browser_load(web: *mut c_void, address: *const c_char);
+    fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
+    fn chasm_browser_hide(web: *mut c_void);
+    fn chasm_browser_focus(web: *mut c_void);
+    fn chasm_browser_freeze(
+        web: *mut c_void,
+        script: *const c_char,
+        token: *mut c_void,
+        receive: unsafe extern "C" fn(*mut c_void, *const u8, usize, usize, *const c_char),
+    );
+}
+
+pub(super) struct Host {
+    web: std::cell::OnceCell<*mut c_void>,
+    status: Box<Status>,
+}
+
+unsafe extern "C" fn status(ctx: *const c_void, message: *const c_char) {
+    // SAFETY: Host keeps the sender alive until the delegate is detached.
+    let tx = unsafe { &*ctx.cast::<Status>() };
+    let message = (!message.is_null()).then(|| {
+        unsafe { CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned()
+    });
+    let _ = tx.force_send(message);
+}
+
+unsafe extern "C" fn receive(
+    ctx: *mut c_void,
+    data: *const u8,
+    w: usize,
+    h: usize,
+    layout: *const c_char,
+) {
+    // SAFETY: freeze calls back once, with null on failure or a borrowed
+    // tightly packed BGRA buffer and NUL-terminated layout JSON.
+    let tx = unsafe { Box::from_raw(ctx.cast::<Reply>()) };
+    let frame = if data.is_null() || layout.is_null() {
+        None
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(data, w * h * 4) };
+        let json = unsafe { CStr::from_ptr(layout) }.to_bytes();
+        Frame::new(w as u32, h as u32, bytes.to_owned(), json)
+    };
+    let _ = tx.try_send(frame);
+}
+
+impl Host {
+    pub fn has_page(&self) -> bool {
+        self.web.get().is_some()
+    }
+    pub fn new(status: Status) -> std::rc::Rc<Self> {
+        std::rc::Rc::new(Self {
+            web: Default::default(),
+            status: Box::new(status),
+        })
+    }
+
+    pub fn load(&self, address: Option<&CStr>) {
+        let web = self.web.get_or_init(|| {
+            // SAFETY: the box keeps status at a stable address on GPUI's main thread.
+            unsafe { chasm_browser_new(ptr::from_ref(&*self.status).cast(), status) }
+        });
+        // SAFETY: all calls borrow the live retained view and copy strings immediately.
+        unsafe { chasm_browser_load(*web, address.map_or(ptr::null(), CStr::as_ptr)) }
+    }
+
+    pub fn show(&self, r: Rect, window: &gpui::Window) {
+        let Some(&web) = self.web.get() else { return };
+        let Ok(view) = crate::macos::ns_view(window) else {
+            return;
+        };
+        // SAFETY: the live GPUI parent and its child are on the main thread.
+        unsafe {
+            chasm_browser_show(
+                web,
+                ptr::from_ref(view).cast(),
+                r.origin.x.into(),
+                r.origin.y.into(),
+                r.size.width.into(),
+                r.size.height.into(),
+            )
+        }
+    }
+
+    pub fn hide(&self) {
+        let Some(&web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_hide(web) }
+    }
+
+    pub fn return_focus(&self) {
+        let Some(&web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_focus(web) }
+    }
+
+    pub fn freeze(&self) -> async_channel::Receiver<Option<Frame>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let Some(&web) = self.web.get() else {
+            return rx;
+        };
+        // SAFETY: the completion owns the sender independently of Host.
+        unsafe {
+            chasm_browser_freeze(
+                web,
+                concat!(include_str!("layout.js"), "\0").as_ptr().cast(),
+                Box::into_raw(Box::new(tx)).cast(),
+                receive,
+            )
+        }
+        rx
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        if let Some(web) = self.web.take() {
+            // SAFETY: consumes the retain from new, detaching before status drops.
+            unsafe { chasm_browser_drop(web) }
+        }
+    }
+}
+
+pub(super) fn address(text: &str) -> Option<CString> {
+    let text = text.trim();
+    let url = if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("http://{text}")
+    };
+    let address = CString::new(url).ok()?;
+    // SAFETY: borrowed for the synchronous URL check.
+    unsafe { chasm_browser_local(address.as_ptr()) }.then_some(address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_loopback_web_urls_without_credentials() {
+        for url in [
+            "localhost:3000",
+            "http://127.0.0.2:5173/p?q=1",
+            "https://[::1]:8000",
+            "HTTPS://LOCALHOST/",
+        ] {
+            assert!(address(url).is_some(), "{url}");
+        }
+        for url in [
+            "",
+            "file:///tmp/foo",
+            "https://localhost.example",
+            "http://localhost@evil.test/",
+            "http://user:pw@localhost",
+            "http://0.0.0.0",
+            "https://[::2]",
+            "http://127.0.0.1.example",
+            "javascript:alert(1)",
+            "https://example.test/",
+        ] {
+            assert!(address(url).is_none(), "{url}");
+        }
+    }
+}

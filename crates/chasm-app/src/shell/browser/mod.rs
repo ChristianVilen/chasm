@@ -1,0 +1,429 @@
+//! A local browser beside the initiating session. Only the page itself is
+//! native. Selection, editing and sending all belong to GPUI.
+mod capture;
+mod native;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use super::*;
+use crate::actions::Busy;
+use crate::chat::attachments::{self, Pending};
+use capture::{Crop, Frame};
+use chasm_protocol::SendMode;
+use gpui::{Bounds, EventEmitter, Size};
+use native::Host;
+use std::cell::Cell;
+
+type Rect = Bounds<Pixels>;
+
+actions!(browser, [OpenAddress]);
+
+pub(super) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        "enter",
+        OpenAddress,
+        Some("BrowserAddress > Editor"),
+    )]);
+}
+
+impl Shell {
+    pub(super) fn open_browser(
+        &mut self,
+        id: SessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let replacing_changes = self.shown_changes().is_some();
+        self.close_changes(cx);
+        if let Some(browser) = self.browsers.get(&id) {
+            self.focus_selected = browser.update(cx, |b, cx| {
+                b.collapsed = !replacing_changes && !b.collapsed;
+                if !b.collapsed {
+                    b.focus(window, cx)
+                }
+                b.collapsed
+            });
+        } else {
+            let browser = cx.new(|cx| Browser::new(id, window, cx));
+            cx.subscribe(&browser, move |shell, _, _: &Close, cx| {
+                shell.browsers.remove(&id);
+                shell.focus_selected = true;
+                cx.notify();
+            })
+            .detach();
+            browser.update(cx, |b, cx| b.focus(window, cx));
+            self.focus_selected = false;
+            self.browsers.insert(id, browser);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn browser_split(
+        &mut self,
+        pane: AnyElement,
+        toasts: Option<Div>,
+        resources: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<Div>) {
+        if self.browsers.is_empty() {
+            return (pane, toasts);
+        }
+        if self.index_current(cx) {
+            self.browsers.retain(|id, _| self.all.agent(*id).is_some());
+        }
+        let owner = match self.selected() {
+            Some(Selection::Agent(id)) => {
+                self.browser_owner = Some(id);
+                Some(id)
+            }
+            // A terminal can share the tab with the browser's chat.
+            Some(Selection::Terminal(_)) if self.loose.is_none() => {
+                self.tab.as_ref().and_then(|tab| {
+                    self.browser_owner.filter(|&owner| {
+                        tab.visible()
+                            .iter()
+                            .any(|(_, b)| Selection::from(b).agent() == Some(owner))
+                    })
+                })
+            }
+            _ => None,
+        }
+        .filter(|_| self.history.is_none() && self.shown_changes().is_none());
+        let covered = self.sidebar_covered()
+            || resources
+            || self.peek.read(cx).shown().is_some()
+            || self
+                .slots
+                .values()
+                .filter_map(|s| s.chat.as_ref())
+                .chain(&self.loose_chat)
+                .any(|c| c.read(cx).viewer_open());
+        let mut shown = None;
+        for (&id, browser) in &self.browsers {
+            let b = browser.read(cx);
+            let visible = owner == Some(id) && !b.collapsed;
+            if !visible || covered {
+                b.host.hide()
+            }
+            b.covered.set(covered || !visible);
+            if visible {
+                shown = Some(browser.clone())
+            }
+        }
+        let Some(browser) = shown else {
+            return (pane, toasts);
+        };
+        let row = self.all.agent(browser.read(cx).owner);
+        let title = sidebar::model::agent_name(row);
+        let worktree = row.and_then(|r| r.worktree.as_ref());
+        browser.update(cx, |b, _| {
+            b.title = title;
+            b.worktree = worktree.cloned();
+        });
+        let split = div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            // Toasts belong above GPUI content. A native child would obscure them.
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .h_full()
+                    .child(pane)
+                    .children(toasts),
+            )
+            .child(
+                div()
+                    .w(relative(0.45))
+                    .flex_none()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(style::border())
+                    .child(browser),
+            )
+            .into_any_element();
+        (split, None)
+    }
+}
+
+struct Close;
+impl EventEmitter<Close> for Browser {}
+
+enum Mode {
+    Address,
+    Live,
+    Capturing,
+    Frozen {
+        frame: Frame,
+        size: Size<Pixels>,
+        drag: Option<(Point<Pixels>, Point<Pixels>)>,
+        crop: Option<Crop>,
+    },
+}
+
+#[derive(PartialEq)]
+enum Delivery {
+    Idle,
+    Encoding,
+    Sending(ActionId),
+}
+
+pub(super) struct Browser {
+    owner: SessionId,
+    title: String,
+    worktree: Option<WorktreeRef>,
+    host: Rc<Host>,
+    collapsed: bool,
+    covered: Cell<bool>,
+    bounds: Rc<Cell<Rect>>,
+    address: Entity<Editor>,
+    editor: Entity<Editor>,
+    focus: FocusHandle,
+    mode: Mode,
+    epoch: u64,
+    status: Option<String>,
+    error: Option<String>,
+    delivery: Delivery,
+}
+
+fn editor(rows: usize, cx: &mut App) -> Entity<Editor> {
+    cx.new(|cx| {
+        chasm_ui::theme::editor(
+            "",
+            move |_| chasm_editor::EditorStyle {
+                grow_rows: Some((rows, rows)),
+                ..chasm_ui::theme::Palette::dark().inline_editor_style(style::ty::UI)
+            },
+            cx,
+        )
+    })
+}
+
+impl Browser {
+    fn new(owner: SessionId, window: &Window, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = async_channel::bounded(1);
+        let host = Host::new(tx);
+        cx.spawn(async move |this, cx| {
+            while let Ok(message) = rx.recv().await {
+                if this
+                    .update(cx, |b, cx| {
+                        b.status = message;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.subscribe_in(
+            &SyncHub::global(cx),
+            window,
+            |b, _, acked: &Acked, window, cx| {
+                if b.delivery != Delivery::Sending(acked.id) {
+                    return;
+                }
+                b.delivery = Delivery::Idle;
+                match &acked.result {
+                    ActResult::Done { .. } => {
+                        if b.editor.focus_handle(cx).is_focused(window) {
+                            window.focus(&b.focus, cx);
+                        }
+                        b.resume(cx)
+                    }
+                    ActResult::Rejected { reason } => b.failed(describe(reason).to_string(), cx),
+                }
+            },
+        )
+        .detach();
+        cx.on_release(|b, cx| {
+            b.host.hide();
+            b.discard(cx)
+        })
+        .detach();
+        Self {
+            owner,
+            title: String::new(),
+            worktree: None,
+            host,
+            collapsed: false,
+            covered: Cell::new(false),
+            bounds: Default::default(),
+            address: editor(1, cx),
+            editor: editor(3, cx),
+            focus: cx.focus_handle(),
+            mode: Mode::Address,
+            epoch: 0,
+            status: None,
+            error: None,
+            delivery: Delivery::Idle,
+        }
+    }
+
+    pub(super) fn return_focus(&self) {
+        self.host.return_focus()
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = match self.mode {
+            Mode::Address => self.address.focus_handle(cx),
+            Mode::Frozen { crop: Some(_), .. } => self.editor.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        window.focus(&handle, cx);
+    }
+
+    fn discard(&mut self, cx: &mut App) {
+        if let Mode::Frozen { frame, crop, .. } = std::mem::replace(&mut self.mode, Mode::Live) {
+            // A window being updated rejoins the app's window list after dispatch.
+            cx.defer(move |cx| {
+                cx.drop_image(frame.image, None);
+                if let Some(crop) = crop {
+                    cx.drop_image(crop.image, None);
+                }
+            });
+        }
+    }
+
+    fn resume(&mut self, cx: &mut Context<Self>) {
+        if self.delivery != Delivery::Idle {
+            return;
+        }
+        self.epoch += 1;
+        self.discard(cx);
+        self.error = None;
+        self.editor.update(cx, |e, cx| {
+            e.set_read_only(false, cx);
+            e.set_text("", cx)
+        });
+        cx.notify();
+    }
+
+    fn load(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(address) = native::address(url) {
+            self.address.update(cx, |e, cx| e.set_text(url, cx));
+            self.mode = Mode::Live;
+            self.status = Some("Loading…".into());
+            self.error = None;
+            self.focus(window, cx);
+            self.host.load(Some(&address));
+        } else {
+            self.error = Some("Enter a localhost or loopback HTTP(S) URL.".into());
+        }
+        cx.notify();
+    }
+
+    fn freeze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Mode::Capturing;
+        self.focus(window, cx);
+        let epoch = self.epoch;
+        let size = self.bounds.get().size;
+        let rx = self.host.freeze();
+        cx.spawn(async move |this, cx| {
+            let frame = rx.recv().await.ok().flatten();
+            let _ = this.update(cx, |b, cx| {
+                if epoch != b.epoch {
+                    return;
+                }
+                if let Some(frame) =
+                    frame.filter(|_| size == b.bounds.get().size && !b.covered.get())
+                {
+                    b.host.hide();
+                    b.error = None;
+                    b.mode = Mode::Frozen {
+                        frame,
+                        size,
+                        drag: None,
+                        crop: None,
+                    };
+                } else {
+                    b.mode = Mode::Live;
+                    b.error = Some("Capture failed or page changed. Try Annotate again.".into());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn failed(&mut self, reason: String, cx: &mut Context<Self>) {
+        self.error = Some(format!("Not sent. {reason}"));
+        self.delivery = Delivery::Idle;
+        self.editor.update(cx, |e, cx| e.set_read_only(false, cx));
+        cx.notify();
+    }
+
+    fn send(&mut self, cx: &mut Context<Self>) {
+        let Mode::Frozen {
+            crop: Some(crop), ..
+        } = &self.mode
+        else {
+            return;
+        };
+        if self.delivery != Delivery::Idle || self.editor.read(cx).is_composing() {
+            return;
+        }
+        let comment = self.editor.read(cx).text();
+        if comment.trim().is_empty() {
+            self.error = Some("Write a comment first.".into());
+            cx.notify();
+            return;
+        }
+        if !SyncHub::global(cx).read(cx).state().can_act() {
+            return self.failed("Try again when connected.".into(), cx);
+        }
+        let Some(paths) = attachments::paths(cx) else {
+            return self.failed("Image storage unavailable.".into(), cx);
+        };
+        let prompt = format!(
+            "{}\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{}",
+            comment.trim(),
+            crop.layout
+        );
+        let image = crop.image.clone();
+        self.error = None;
+        self.delivery = Delivery::Encoding;
+        self.editor.update(cx, |e, cx| e.set_read_only(true, cx));
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let bytes = capture::png(&image)?;
+            attachments::import(
+                &paths,
+                Pending::Image {
+                    bytes,
+                    name: Some("browser-note.png".into()),
+                },
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |b, cx| {
+                let attachment = match result {
+                    Ok(a) => a,
+                    Err(error) => return b.failed(error, cx),
+                };
+                let id = Actions::global(cx).update(cx, |a, cx| {
+                    a.send_prompt(
+                        Busy::BrowserNote(b.owner),
+                        prompt,
+                        vec![attachment],
+                        SendMode::Queue,
+                        cx,
+                    )
+                });
+                match id {
+                    Some(id) => b.delivery = Delivery::Sending(id),
+                    None => b.failed("Try again when connected.".into(), cx),
+                }
+            });
+        })
+        .detach();
+    }
+}
