@@ -2,13 +2,19 @@
 # Supply chasm's default SSH aliases. An explicitly empty value disables discovery.
 set -euo pipefail
 
-if [[ ${1-} == run ]] && ! command -v rroute >/dev/null; then
-  # Only client-side named checks have a local bootstrap path.
+if [[ ${1-} == gate-status || ${1-} == run ]]; then
   case ${RROUTE-} in
-    1) echo "route-check: RROUTE=1 requires the rroute client" >&2; exit 127 ;;
-    '' | 0 | auto) ;;
+    '' | 0 | 1 | auto) ;;
     *) echo "route-check: RROUTE must be 0, 1, or auto" >&2; exit 2 ;;
   esac
+fi
+
+if [[ ${1-} == run ]] && ! command -v rroute >/dev/null; then
+  # Only client-side named checks have a local bootstrap path.
+  if [[ ${RROUTE-} == 1 ]]; then
+    echo "route-check: RROUTE=1 requires the rroute client" >&2
+    exit 127
+  fi
   if [[ -n ${RROUTE_SIDE-} ]]; then
     echo "route-check: named routes must be launched from the client" >&2
     exit 2
@@ -18,25 +24,65 @@ if [[ ${1-} == run ]] && ! command -v rroute >/dev/null; then
   exec python3 -I "$(dirname "${BASH_SOURCE[0]}")/prepare-check.py" --local "$@"
 fi
 
+action=${1-}
 has_alias() {
-  local host
-  host=$(ssh -G "$1" 2>/dev/null | awk '$1 == "hostname" { print $2 }') || return 1
+  local host config
+  if ! config=$(ssh -G "$1" 2>&1); then
+    [[ $action == gate-status ]] || return 1
+    printf '%s\n' "$config" >&2
+    exit 125
+  fi
+  host=$(awk '$1 == "hostname" { print $2 }' <<<"$config")
   [[ -n $host && $host != "$1" ]]
+}
+
+discover_relay() {
+  if [[ -n ${RROUTE_HOST-} && ! ${RROUTE_WAKE_RELAY+x} ]] &&
+    has_alias wake-relay; then
+    export RROUTE_WAKE_RELAY=wake-relay
+  fi
 }
 
 if [[ ${1-} == machine || ( ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} ) ]]; then
   if [[ ! ${RROUTE_HOST+x} ]] && has_alias chasm-remote; then
     export RROUTE_HOST=chasm-remote
   fi
-  if [[ ${1-} != gate-status && -n ${RROUTE_HOST-} && ! ${RROUTE_WAKE_RELAY+x} ]] &&
-    has_alias wake-relay; then
-    export RROUTE_WAKE_RELAY=wake-relay
+  if [[ $action != gate-status && ${2-} != --no-wake ]]; then
+    discover_relay
   fi
 fi
 
+probe() {
+  status=0
+  diagnostic=$(rroute machine "$1" 2>&1 >/dev/null) || status=$?
+  if [[ -n $diagnostic ]]; then printf '%s\n' "$diagnostic" >&2; fi
+}
+
+# Return 0 for Linux, 1 for local checks. Other errors block the merge.
 if [[ ${1-} == gate-status ]]; then
   [[ ${RROUTE-} != 0 && -n ${RROUTE_HOST-} ]] || exit 1
-  exec rroute machine status >/dev/null
+  probe status
+  if [[ $status == 1 ]]; then
+    discover_relay
+    echo "route-check: Linux worker unreachable; trying to wake it (up to 60s)" >&2
+    RROUTE_WAKE_WAIT=60 probe wake
+    # Wake reports both offline and probe errors as 125. Only accept
+    # rroute's own offline diagnostics, never a substring of an SSH error.
+    if [[ $status == 125 ]]; then
+      offline='^rroute: "[^"[:space:]]+" (is unreachable|did not wake within 60s)$'
+      [[ ${diagnostic#'rroute: sent wake-up to '*$'\n'} =~ $offline ]] && exit 1
+      case "$diagnostic" in
+        'rroute: could not send a wake-up'* | 'rroute: wake relay outcome unknown'*) exit 125 ;;
+      esac
+    fi
+    [[ $status != 1 ]] || exit 125
+  fi
+  if [[ $status == 125 && $diagnostic == *"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!"* &&
+    $diagnostic == *"Host key verification failed." ]]; then
+    echo "route-check: SSH reports a changed host key" >&2
+    exit 1
+  fi
+  exit "$status"
 fi
 
 exec rroute "$@"

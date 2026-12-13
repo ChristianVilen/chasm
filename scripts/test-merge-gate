@@ -20,7 +20,13 @@ case "$*" in
     if [[ -n ${PROBE_ERROR-} ]]; then printf '%s\n' "$PROBE_ERROR" >&2; fi
     exit "${PROBE_STATUS:-0}"
     ;;
+  'machine wake')
+    printf 'wake host=%s relay=%s wait=%s\n' "${RROUTE_HOST-}" "${RROUTE_WAKE_RELAY-}" "${RROUTE_WAKE_WAIT-}" >>"$PROBE_LOG"
+    if [[ -n ${WAKE_ERROR-} ]]; then printf '%s\n' "$WAKE_ERROR" >&2; fi
+    exit "${WAKE_STATUS:-0}"
+    ;;
   'run --no-wake check' | 'run --no-wake app')
+    [[ ! ${CHASM_BLESS+x} ]] || exit 2
     case ${RROUTE-} in
       1) echo "$3" >>"$LOG" ;;
       0) echo "local-$3" >>"$LOG" ;;
@@ -35,6 +41,10 @@ cat >"$bin/ssh" <<'FAKE'
 #!/usr/bin/env bash
 if [[ $1 == -G ]]; then
   echo "$2" >>"$PROBE_LOG"
+  if [[ ${BROKEN_ALIAS-} == "$2" ]]; then
+    echo "bad SSH configuration for $2" >&2
+    exit 255
+  fi
   echo "hostname ${ALIAS_HOST:-$2}"
 else
   echo "unexpected SSH connection: $*" >>"$PROBE_LOG"
@@ -42,7 +52,7 @@ else
 fi
 FAKE
 chmod +x "$bin/rroute" "$bin/ssh"
-unset RROUTE RROUTE_SIDE RROUTE_WAKE_RELAY
+unset RROUTE RROUTE_SIDE RROUTE_WAKE_RELAY CHASM_BLESS
 export PATH=$bin:$PATH LOG=$log PROBE_LOG=$work/probes RROUTE_HOST=fake
 
 # app depends on protocol; daemon depends on protocol; lone depends on nothing.
@@ -108,6 +118,7 @@ branch docs
 change docs/a.md
 change prototype/a.js
 gate "docs and prototype only skips" 0 "" "nothing to check"
+probes ""
 
 branch keys
 change docs/keys.md
@@ -128,6 +139,8 @@ gate "a protocol change runs both" 0 "check,app"
 branch lone
 change crates/chasm-lone/src/lib.rs
 gate "an unrelated crate runs check only" 0 "check" "skipping 'just check-app'"
+RROUTE=0 gate "disabled routing preserves check selection" 0 "local-check"
+probes ""
 
 changed_key=$'@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nOffending ED25519 key in known_hosts:151\nHost key verification failed.'
 PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key runs only the required check locally" 0 "local-check" "running the required checks locally"
@@ -135,7 +148,8 @@ probes "status host=fake relay="
 
 branch script
 change scripts/other
-gate "a script change runs both" 0 "check,app"
+CHASM_BLESS=1 gate "a script change runs both without rewriting fixtures" 0 "check,app"
+CHASM_BLESS='' RROUTE=0 gate "local checks cannot rewrite fixtures" 0 "local-check,local-app"
 
 PROBE_STATUS=125 PROBE_ERROR="$changed_key" gate "changed key prints the SSH diagnostic and runs both checks locally" 0 "local-check,local-app" "Offending ED25519 key"
 probes "status host=fake relay="
@@ -161,8 +175,36 @@ git checkout -q -- docs/a.md
 
 branch off
 change crates/chasm-daemon/src/lib.rs
-PROBE_STATUS=1 gate "an unreachable machine skips the checks" 0 "" "SKIPPED"
-probes "status host=fake relay="
+RROUTE=invalid gate "invalid routing blocks before probing" 1 "" "RROUTE must be"
+probes ""
+BROKEN_ALIAS=wake-relay PROBE_STATUS=1 gate "bad relay discovery blocks wake" 1 "" "bad SSH configuration"
+probes $'status host=fake relay=\nwake-relay'
+sent='rroute: sent wake-up to "fake"; waiting up to 60s'
+timeout="$sent"$'\nrroute: "fake" did not wake within 60s'
+wake_probes=$'status host=fake relay=\nwake-relay\nwake host=fake relay= wait=60'
+PROBE_STATUS=1 WAKE_ERROR="$sent" RROUTE_WAKE_WAIT=600 ALIAS_HOST=192.0.2.1 \
+  gate "wake once with discovered relay and run on Linux" 0 "check,app" "sent wake-up"
+probes $'status host=fake relay=\nwake-relay\nwake host=fake relay=wake-relay wait=60'
+PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR='rroute: "fake" is unreachable' RROUTE_WAKE_RELAY='' \
+  gate "no eligible wake target runs locally" 0 "local-check,local-app" "is unreachable"
+probes $'status host=fake relay=\nwake host=fake relay= wait=60'
+PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$timeout" \
+  gate "wake timeout runs locally" 0 "local-check,local-app" "did not wake within 60s"
+probes "$wake_probes"
+PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$timeout" ROUTE_FAIL=app \
+  gate "failed local app check after timeout blocks the merge" 1 "local-check,local-app"
+PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$sent"$'\n'"$changed_key" \
+  gate "changed worker key during wake runs locally" 0 "local-check,local-app" "Offending ED25519 key"
+probes "$wake_probes"
+PROBE_STATUS=1 ROUTE_FAIL=check gate "failed check after wake blocks without retry" 1 "check"
+probes "$wake_probes"
+for error in "Permission denied (publickey)" "Host key verification failed." \
+  'rroute: worker query failed: "fake" is unreachable' "rroute: could not send a wake-up to fake: $changed_key" \
+  "rroute: wake relay outcome unknown for fake: $changed_key" $'rroute: "bad"\n"fake" is unreachable'; do
+  PROBE_STATUS=1 WAKE_STATUS=125 WAKE_ERROR="$error" gate "wake error blocks the merge" 1 "" "rroute status 125"
+  probes "$wake_probes"
+done
+PROBE_STATUS=1 WAKE_STATUS=1 gate "unexpected wake status blocks the merge" 1 "" "rroute status 125"
 for error in "worker command not found" "Permission denied (publickey)" "Host key verification failed."; do
   PROBE_STATUS=125 PROBE_ERROR="$error" gate "$error blocks the merge" 1 "" "$error"
   probes "status host=fake relay="
@@ -179,17 +221,17 @@ PATH=$without_rroute gate "a missing rroute client blocks the merge" 1 "" "rrout
 probes ""
 
 RROUTE_SIDE=local gate "an enclosing route cannot bypass the gate" 1 "" "outside a routed command"
-RROUTE=0 gate "RROUTE=0 skips discovery and checks" 0 "" "SKIPPED"
+RROUTE=0 gate "RROUTE=0 skips discovery and runs locally" 0 "local-check,local-app"
 probes ""
-RROUTE_HOST='' gate "an explicitly empty host skips the checks" 0 "" "SKIPPED"
+RROUTE_HOST='' gate "an explicitly empty host runs locally" 0 "local-check,local-app"
 probes ""
 (
   unset RROUTE_HOST
-  ALIAS_HOST=192.0.2.1 gate "known aliases supply host and relay" 0 "check,app"
-  probes $'chasm-remote\nstatus host=chasm-remote relay=\nchasm-remote\nwake-relay\nchasm-remote\nwake-relay'
-  ALIAS_HOST=192.0.2.1 RROUTE_WAKE_RELAY='' gate "an empty relay disables discovery" 0 "check,app"
+  BROKEN_ALIAS=chasm-remote gate "bad host discovery blocks the merge" 1 "" "bad SSH configuration"
+  probes "chasm-remote"
+  ALIAS_HOST=192.0.2.1 gate "a ready worker needs no relay discovery" 0 "check,app"
   probes $'chasm-remote\nstatus host=chasm-remote relay=\nchasm-remote\nchasm-remote'
-  gate "an unknown alias skips the checks" 0 "" "SKIPPED"
+  gate "an unknown alias runs locally" 0 "local-check,local-app"
   probes "chasm-remote"
   exit "$failures"
 ) || exit 1

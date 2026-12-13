@@ -72,6 +72,7 @@ if [[ -n $just_bin ]]; then
 fi
 route=(scripts/route-check run)
 expect "$repo"$'\nlocal\n0\nunset\nall\ncaller value\nrun\ncheck' env RROUTE=0 "${route[@]}" check
+expect "$repo"$'\nlocal\n0\nunset\nall\ncaller value\nrun\ncheck' env RROUTE=0 "${route[@]}" --no-wake check
 expect "$repo"$'\nlocal\nunset\nunset\nall\ncaller value\nrun\ncheck' "${route[@]}" check
 expect "$repo"$'\nlocal\nauto\n\n\ncaller value\nrun\ncheck' \
   env RROUTE=auto RROUTE_HOST=configured CHASM_BLESS='' CHASM_CHANGED_PACKAGES='' "${route[@]}" check

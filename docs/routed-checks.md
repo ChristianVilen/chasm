@@ -17,11 +17,20 @@ locally if Linux reports exit 4 (no tests ran). Forced-remote runs return
 that status. For fixture updates, setting
 `CHASM_BLESS` keeps checks local, including when its value is empty.
 
-The merge gate probes the worker without waking it. If SSH refuses a changed
-host key, as when the PC boots Windows, the gate prints the warning and runs
-the required checks locally. A disabled or unreachable worker skips the
-checks. Other probe errors block the merge. Once the probe succeeds, the
-gate requires the selected checks to pass on Linux.
+The merge gate clears `CHASM_BLESS` so checks always compare fixtures.
+It chooses where to run the required checks even when the caller sets
+`RROUTE=1`. When a branch needs checks, the gate probes the Linux worker. If
+`rroute machine status` reports a connection failure, the gate calls
+`rroute machine wake` once with `RROUTE_WAKE_WAIT=60`. rroute uses its
+cached wake target and optional relay, then waits up to one minute for
+the worker to answer. If no eligible target is cached or the worker stays
+offline, the gate runs the selected checks locally.
+
+Disabled or unconfigured routing goes straight to local checks. So does
+a changed SSH host key, as when the PC boots Windows. The gate prints
+the SSH warning and leaves verification enabled. Other probe errors and
+wake delivery errors block the merge. Once the worker answers, checks
+must pass on Linux. A failed check on either machine blocks the merge.
 Checkle logs are written to `target/check-logs/` in the client checkout,
 including on remote check failures.
 
