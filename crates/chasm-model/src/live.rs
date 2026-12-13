@@ -83,7 +83,7 @@ pub struct LiveState {
     pub model: Option<String>,
     /// How many of the models and efforts chasm gave the latest run it
     /// answered, for a harness that answers them.
-    #[serde(default, skip_serializing_if = "is_none_yet")]
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub choices_answered: u32,
     /// The permission mode the latest run last reported, in the agent's
     /// own words ([`AgentMode::parse`](crate::AgentMode::parse)).
@@ -587,7 +587,7 @@ pub struct TaskState {
     pub parent: Option<TaskId>,
     /// The model a subagent runs, or was asked to run, when known. Where
     /// its launch item names one
-    /// ([`AgentInfo::display_model`](crate::AgentInfo::display_model)),
+    /// ([`AgentInfo::model`](crate::AgentInfo::model)),
     /// the reducer keeps this the same; an update that leaves it out
     /// keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -642,11 +642,7 @@ impl TaskProgress {
     /// [`TASK_ACTIVITY_MAX`]; what it leaves out stays.
     pub fn merge(&mut self, newer: Self) {
         if let Some(mut activity) = newer.activity {
-            let mut end = activity.len().min(TASK_ACTIVITY_MAX);
-            while !activity.is_char_boundary(end) {
-                end -= 1;
-            }
-            activity.truncate(end);
+            activity.truncate(activity.floor_char_boundary(TASK_ACTIVITY_MAX));
             self.activity = Some(activity);
         }
         self.tool = newer.tool.or(self.tool.take());
@@ -815,10 +811,7 @@ impl StepTape {
         let nth = self.total();
         *self.counts.of_mut(step.kind) = self.counts.of(step.kind).saturating_add(1);
         self.steps.push(step);
-        if self.steps.len() > STEP_TAPE_MAX {
-            let over = self.steps.len() - STEP_TAPE_MAX;
-            self.steps.drain(..over);
-        }
+        self.keep_last(STEP_TAPE_MAX);
         nth
     }
 
@@ -848,6 +841,15 @@ impl StepTape {
         true
     }
 
+    /// The steps taken: the most this tape or the `told` count tells,
+    /// `None` where neither tells any.
+    pub fn step_count(&self, told: Option<u32>) -> Option<u32> {
+        match self.total() {
+            0 => told,
+            n => Some(n.max(told.unwrap_or(0))),
+        }
+    }
+
     /// Keeps its latest `n` steps at most; every step stays counted.
     pub fn keep_last(&mut self, n: usize) {
         let over = self.steps.len().saturating_sub(n);
@@ -856,13 +858,8 @@ impl StepTape {
 
     /// Where among [`Self::steps`] the current step is: the latest one
     /// under way.
-    pub fn current(&self) -> Option<usize> {
+    pub(crate) fn current(&self) -> Option<usize> {
         self.steps.iter().rposition(|s| s.state.is_under_way())
-    }
-
-    /// Its latest `n` steps at most, oldest first.
-    pub fn last(&self, n: usize) -> &[Step] {
-        &self.steps[self.steps.len().saturating_sub(n)..]
     }
 
     /// How each of [`Self::steps`] is to be shown, oldest first; take
@@ -935,10 +932,7 @@ impl TaskState {
     /// The steps it has taken: the most its tape or its own report
     /// ([`TaskProgress::steps`]) tells, `None` where neither tells any.
     pub fn step_count(&self) -> Option<u32> {
-        match self.tape.total() {
-            0 => self.progress.steps,
-            n => Some(n.max(self.progress.steps.unwrap_or(0))),
-        }
+        self.tape.step_count(self.progress.steps)
     }
 
     /// Where a subagent's task is: at work, waiting on an approval of
@@ -975,11 +969,6 @@ impl LiveState {
         (self.tasks.iter()).filter(|t| {
             t.status == TaskStatus::Running && t.kind != TaskKind::Subagent && t.parent.is_none()
         })
-    }
-
-    /// The tasks of subagent `task`'s own, running or ended.
-    pub fn tasks_of<'a>(&'a self, task: &'a TaskId) -> impl Iterator<Item = &'a TaskState> {
-        (self.tasks.iter()).filter(move |t| t.parent.as_ref() == Some(task))
     }
 
     /// Whether open request `req` keeps the agent itself from working:
@@ -1052,10 +1041,6 @@ impl LiveTodo {
 }
 
 fn is_zero(n: &i64) -> bool {
-    *n == 0
-}
-
-fn is_none_yet(n: &u32) -> bool {
     *n == 0
 }
 

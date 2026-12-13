@@ -720,12 +720,17 @@ fn a_subagents_own_task_is_neither_the_agents_nor_a_subagent() {
     let ids = |tasks: Vec<&TaskState>| -> Vec<String> {
         tasks.into_iter().map(|t| t.id.0.clone()).collect()
     };
+    let children_of = |f: &Fold, parent: &str| -> Vec<String> {
+        ids(f
+            .live()
+            .tasks
+            .iter()
+            .filter(|t| t.parent == Some(task_id(parent)))
+            .collect())
+    };
     assert_eq!(ids(f.live().live_subagents().collect()), ["a1"]);
     assert_eq!(ids(f.live().own_background_tasks().collect()), ["sh0"]);
-    assert_eq!(
-        ids(f.live().tasks_of(&task_id("a1")).collect()),
-        ["sh1", "a2"]
-    );
+    assert_eq!(children_of(&f, "a1"), ["sh1", "a2"]);
     // An update that doesn't say whose it is keeps it.
     f.ev(updated(&TaskState {
         parent: None,
@@ -738,10 +743,7 @@ fn a_subagents_own_task_is_neither_the_agents_nor_a_subagent() {
     // Its end is no subagent's end.
     f.ev(ended(&child, TaskStatus::Completed));
     assert!(reports(&f.view).is_empty());
-    assert_eq!(
-        ids(f.live().tasks_of(&task_id("a1")).collect()),
-        ["sh1", "a2"]
-    );
+    assert_eq!(children_of(&f, "a1"), ["sh1", "a2"]);
     assert_eq!(f.live().live_subagents().count(), 1);
 }
 
@@ -1503,7 +1505,6 @@ fn a_tape_keeps_its_latest_steps_and_counts_them_all() {
         (tape.counts.read, tape.counts.search, tape.counts.edit),
         (102, 102, 101)
     );
-    assert_eq!(tape.last(21).len(), 21);
     assert!(tape.steps.iter().all(|s| s.state == StepState::Done));
     // The end of a step the tape dropped changes nothing of it.
     let before = tape.clone();

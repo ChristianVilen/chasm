@@ -84,20 +84,17 @@ impl Item {
             task,
             result,
             agent,
+            ended_ms,
             ..
         } = &self.body
         else {
             return None;
         };
-        let ended = |outcome: ToolOutcome| match outcome {
-            ToolOutcome::Success => SubagentPhase::Finished,
-            ToolOutcome::Error => SubagentPhase::Failed,
-            ToolOutcome::Interrupted => SubagentPhase::Stopped,
-        };
         Some(match result {
             Some(_) if agent.closed => SubagentPhase::Stopped,
             _ if self.status == ItemStatus::Interrupted => SubagentPhase::Stopped,
-            Some(r) if r.outcome != ToolOutcome::Success => ended(r.outcome),
+            Some(r) if r.outcome == ToolOutcome::Error => SubagentPhase::Failed,
+            Some(r) if r.outcome == ToolOutcome::Interrupted => SubagentPhase::Stopped,
             // Its work is told beside the evidence, if at all.
             Some(_) if agent.detached => {
                 let child = (agent.call.as_ref())
@@ -109,7 +106,7 @@ impl Item {
                     Some(ChildStatus::Stopped) => SubagentPhase::Stopped,
                 }
             }
-            _ if !self.subagent_runs() => SubagentPhase::Finished,
+            _ if ended_ms.is_some() => SubagentPhase::Finished,
             _ => match task.as_ref().and_then(|id| live.task(id)) {
                 Some(task) => task.phase(live),
                 None if self.status == ItemStatus::Streaming => SubagentPhase::Starting,
@@ -298,10 +295,7 @@ impl SubagentStats {
     /// The steps it took: the most its tape or the harness's count
     /// tells, `None` where neither tells any.
     pub fn step_count(&self) -> Option<u32> {
-        match self.tape.total() {
-            0 => self.steps,
-            n => Some(n.max(self.steps.unwrap_or(0))),
-        }
+        self.tape.step_count(self.steps)
     }
 }
 
@@ -609,11 +603,6 @@ pub struct AgentInfo {
 impl AgentInfo {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
-    }
-
-    /// The model to name it by: the one it runs, else the one asked for.
-    pub fn display_model(&self) -> Option<&str> {
-        self.model.as_deref().or(self.requested_model.as_deref())
     }
 
     /// Takes what `newer` tells; what it leaves out stays, and a flag
@@ -1059,7 +1048,6 @@ mod subagent_tests {
             }),
             ..AgentInfo::default()
         };
-        assert_eq!(info.display_model(), Some("claude-haiku-5"));
         let before = info.clone();
         info.merge(AgentInfo::default());
         assert_eq!(info, before);
@@ -1091,11 +1079,6 @@ mod subagent_tests {
         );
         assert_eq!(info.stats.lines(), Some((1, 0)));
         assert_eq!(SubagentStats::default().lines(), None);
-        let asked = AgentInfo {
-            requested_model: Some("opus".into()),
-            ..AgentInfo::default()
-        };
-        assert_eq!(asked.display_model(), Some("opus"));
     }
 
     #[test]
