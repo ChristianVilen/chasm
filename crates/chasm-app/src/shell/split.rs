@@ -1333,6 +1333,11 @@ impl Shell {
                 .debug_selector(move || format!("session-title-{id}"))
                 .when(crate::dev_control::targets_enabled(), |d| {
                     d.child(crate::dev_control::target(format!("session-title-{id}")))
+                        .when(self.shown_changes().is_none(), |d| {
+                            d.child(crate::dev_control::target(format!(
+                                "session-without-changes-{id}"
+                            )))
+                        })
                 })
                 .self_start()
                 .max_w_full()
