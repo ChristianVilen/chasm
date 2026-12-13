@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use chasm_client::TimelineView;
 use chasm_editor::{EditorEvent, EditorStyle};
 use chasm_model::async_questions::{replies, reply};
-use chasm_model::{AsyncQuestion, ItemBody, ScopeId};
+use chasm_model::{AsyncQuestion, ItemBody, ItemId, ScopeId};
 use chasm_protocol::SendMode;
 use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
@@ -46,17 +46,16 @@ pub(super) enum AsyncState {
     Skipped,
 }
 
-/// The state of each question in the timeline, given the answers on their
-/// way (`pending`, by question id). A normal follow-up moves the
-/// conversation on. A structured answer settles just its question,
+/// The state of each question in the timeline, given the prompts on their
+/// way that the transcript doesn't show yet (`on_the_way`), which follow
+/// everything in it. A normal follow-up moves the conversation on, from
+/// the moment it is sent. A structured answer settles just its question,
 /// leaving siblings available across turns.
-pub(super) fn states(
-    view: &TimelineView,
-    pending: &HashMap<String, String>,
-) -> HashMap<String, AsyncState> {
+pub(super) fn states(view: &TimelineView, on_the_way: &[String]) -> HashMap<String, AsyncState> {
+    let pending = answers(on_the_way);
     let mut out = HashMap::new();
     let mut answered = HashMap::new();
-    let mut moved_on = false;
+    let mut moved_on = on_the_way.iter().any(|t| replies(t).is_none());
     for row in view.rows.values().rev() {
         match &row.item.body {
             ItemBody::UserMessage { text, .. } => match replies(text) {
@@ -87,13 +86,23 @@ pub(super) fn states(
     out
 }
 
+/// The answers among `texts`, by question id.
+fn answers(texts: &[String]) -> HashMap<String, String> {
+    texts
+        .iter()
+        .filter_map(|t| replies(t))
+        .flatten()
+        .map(|r| (r.id, r.answer))
+        .collect()
+}
+
 impl ChatView {
     pub(super) fn sync_async_questions(&mut self, rows: &mut [Row], cx: &mut Context<Self>) {
         let hub = self.hub.clone();
         let Some(view) = self.view(hub.read(cx), &ScopeId::Main {}) else {
             return;
         };
-        let states = states(view, &self.pending_answers(cx));
+        let states = states(view, &self.on_the_way(view, cx));
         // The digit keys answer the first open question of the newest
         // message that has one.
         let newest = view
@@ -176,29 +185,37 @@ impl ChatView {
         }
     }
 
-    /// The answers on their way to the transcript, by question id: the
-    /// user message may still be on its way, including through a
-    /// reconnect.
-    fn pending_answers(&self, cx: &App) -> HashMap<String, String> {
+    /// The prompts on their way that the transcript (`view`) doesn't show
+    /// yet: chasmd may hold one back, and a reconnect may resend it. A
+    /// context command never shows as a user message, so it is left out.
+    fn on_the_way(&self, view: &TimelineView, cx: &App) -> Vec<String> {
         let actions = self.actions.read(cx);
         let live = self.live_ref(cx);
-        let texts = actions
-            .prompts
-            .all(self.session)
-            .map(|p| p.text.as_str())
-            .chain(
-                live.iter()
-                    .flat_map(|l| l.queued.iter().map(|p| p.text.as_str())),
-            )
-            .chain(
-                live.iter()
-                    .flat_map(|l| l.outbox.iter().filter_map(|r| r.text.as_deref())),
-            );
-        texts
-            .filter_map(replies)
-            .flatten()
-            .map(|r| (r.id, r.answer))
+        let harness = self.harness();
+        let prompts = (actions.prompts.all(self.session)).map(|p| (Some(p.id), p.text.as_str()));
+        let queued = live
+            .iter()
+            .flat_map(|l| l.queued.iter().map(|p| (Some(p.action), p.text.as_str())));
+        let outbox = live.iter().flat_map(|l| {
+            l.outbox
+                .iter()
+                .filter_map(|r| Some((r.action, r.text.as_deref()?)))
+        });
+        prompts
+            .chain(queued)
+            .chain(outbox)
+            .filter(|(id, _)| id.is_none_or(|id| view.get(&ItemId::for_action(id)).is_none()))
+            .filter(|(_, text)| harness.context_command(text).is_none())
+            .map(|(_, text)| text.to_owned())
             .collect()
+    }
+
+    /// The answers on their way to the transcript, by question id.
+    fn pending_answers(&self, cx: &App) -> HashMap<String, String> {
+        let hub = self.hub.read(cx);
+        self.view(hub, &ScopeId::Main {})
+            .map(|view| answers(&self.on_the_way(view, cx)))
+            .unwrap_or_default()
     }
 
     fn can_answer_async(&self, q: &AsyncQuestion, cx: &App) -> bool {
@@ -773,7 +790,14 @@ mod tests {
         assert!(cx.debug_bounds("async-option").is_none());
         let id = chat.read_with(cx, |chat, _| chat.sent[0].id);
 
-        let mut echo = prompt(3, reply(&q, "Blue"));
+        echo(3, id, &reply(&q, "Blue"), cx);
+        assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
+        assert!(cx.debug_bounds("async-option").is_none());
+        chat.read_with(cx, |chat, _| assert!(!chat.async_answers.contains_key("q")));
+    }
+
+    fn echo(pos: u64, id: chasm_model::ActionId, text: &str, cx: &mut VisualTestContext) {
+        let mut echo = prompt(pos, text.into());
         echo.item.id = chasm_model::ItemId::for_action(id);
         if let ItemBody::UserMessage { action, .. } = &mut echo.item.body {
             *action = Some(id);
@@ -781,9 +805,33 @@ mod tests {
         let op = chasm_protocol::Op::Upsert(Box::new(chasm_protocol::Row::Item(echo)));
         scope_delta(cx, 1, ScopeId::Main {}, 201, 1, op);
         frames(cx);
-        assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
-        assert!(cx.debug_bounds("async-option").is_none());
-        chat.read_with(cx, |chat, _| assert!(!chat.async_answers.contains_key("q")));
+    }
+
+    #[gpui::test]
+    fn a_regular_reply_skips_the_question_once_sent(cx: &mut TestAppContext) {
+        let q = question("q");
+        let (chat, cx) = mount_question(&q, cx);
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        frames(cx);
+        assert_eq!(sent(&chat, cx), ["draft"]);
+        // Before the transcript has the message, as while chasmd holds it.
+        let id = chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.async_states["q"], AsyncState::Skipped);
+            assert!(chat.keyed_async(cx).is_none());
+            chat.sent[0].id
+        });
+        assert!(cx.debug_bounds("async-answer").is_none());
+        // Once the transcript has it, where it sits decides, though the
+        // prompt is still followed until its turn ends: a question asked
+        // in the turn it started stays open.
+        echo(0, id, "draft", cx);
+        chat.read_with(cx, |chat, _| {
+            assert_eq!(chat.async_states["q"], AsyncState::Open);
+        });
     }
 
     #[gpui::test]
@@ -850,12 +898,12 @@ mod tests {
         (view, first)
     }
 
-    fn state_of(view: &TimelineView, pending: &[(&str, &str)], id: &str) -> AsyncState {
-        let pending = pending
+    fn state_of(view: &TimelineView, on_the_way: &[(&str, &str)], id: &str) -> AsyncState {
+        let texts: Vec<String> = on_the_way
             .iter()
-            .map(|(id, a)| (id.to_string(), a.to_string()))
+            .map(|(id, a)| reply(&question(id), a))
             .collect();
-        states(view, &pending).remove(id).unwrap()
+        states(view, &texts).remove(id).unwrap()
     }
 
     #[test]
@@ -871,6 +919,41 @@ mod tests {
         let follow = prompt(2, "Move on".into());
         view.rows.insert(follow.pos, follow);
         assert_eq!(state_of(&view, &[], "a"), AsyncState::Skipped);
+    }
+
+    /// A Codex session's rows when the user sent a regular follow-up: chasmd
+    /// held it queued for minutes, with no user message in the transcript
+    /// and only the prompt's own bubble below the question.
+    #[test]
+    fn a_follow_up_still_on_its_way_moves_on() {
+        let mut view = TimelineView::default();
+        let asked = prompt(18, "What would 1 look like?".into());
+        let id = r#"["request_user_input_async","call_babce80c3a3a4e2fa65795b7894b7eb5",0]"#;
+        let mut ask = row(22, "", ItemStatus::Complete);
+        ask.item.body = ItemBody::AsyncQuestions {
+            context: String::new(),
+            questions: vec![AsyncQuestion {
+                id: id.into(),
+                title: "Which level of control feels right after seeing that example?".into(),
+                options: vec![
+                    "Text plus custom drawing".into(),
+                    "Built-in charts".into(),
+                    "Full custom graphic".into(),
+                ],
+            }],
+        };
+        let answer = row(
+            23,
+            "I'd go with text plus custom drawing.",
+            ItemStatus::Complete,
+        );
+        for r in [asked, ask, answer] {
+            view.rows.insert(r.pos, r);
+        }
+        assert_eq!(states(&view, &[])[id], AsyncState::Open);
+        let follow = "What would 3 look like technhically? IF i wanted a graph of my \
+                      linux's cpu usage? Would it be bad for perf?";
+        assert_eq!(states(&view, &[follow.to_owned()])[id], AsyncState::Skipped);
     }
 
     #[test]
