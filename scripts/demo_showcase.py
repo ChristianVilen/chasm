@@ -27,6 +27,10 @@ import time
 import uuid
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from demo_common import find_session, home_config, set_clock, wait_exit, wait_for, write  # noqa: E402
+
 FIXTURE = Path(sys.argv[1])
 ROOT = Path(sys.argv[2])
 CLOCK_MODE = sys.argv[3]
@@ -47,21 +51,6 @@ PEOPLE = {
     "jun": ("Jun Takeda", "jun@fernhill.example"),
     "sol": ("Sol Brandt", "sol@fernhill.example"),
 }
-
-
-def set_clock(ms):
-    """Sets the demo clock and waits out chasm's reread of it."""
-    tmp = CLOCK.with_suffix(".new")
-    tmp.write_text(f"{ms}\n")
-    tmp.replace(CLOCK)
-    time.sleep(0.12)
-
-
-def write(path, text, mode=None):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text)
-    if mode:
-        path.chmod(mode)
 
 
 def run(*args, cwd=None, env=None, capture=True):
@@ -466,20 +455,8 @@ fi
 exec /bin/zsh -i
 '''
 
-ZSHRC = r"""unset HISTFILE
-SAVEHIST=0
-PROMPT='%F{cyan}%1~%f %F{magenta}❯%f '
-RPROMPT=''
-"""
 
-
-def home_config():
-    write(HOME / ".config/chasm/config.yaml",
-          f"project_roots: [{CODE}]\nterminal:\n  shell: {HOME}/.local/bin/demo-shell\n")
-    write(HOME / ".local/bin/demo-shell", SHELL, 0o755)
-    write(HOME / ".zshrc", ZSHRC)
-    write(HOME / ".gitconfig", "[user]\n\tname = Mira Okafor\n\temail = mira@fernhill.example\n"
-          "[init]\n\tdefaultBranch = main\n")
+def terminals():
     dir = HOME / ".demo-terminals"
     write(dir / "prompt", PROMPT % "@DIR@")
     for name, (cmd, out, hold) in TERMINALS.items():
@@ -1063,30 +1040,6 @@ counters = {"claude": 0, "codex": 0, "pi": 0, "agy": 0}
 DIRS = {name: FAKE / name for name in counters}
 
 
-def wait_for(path, what, timeout=30):
-    end = time.time() + timeout
-    while not path.exists():
-        if time.time() > end:
-            sys.exit(f"demo_showcase: timed out waiting for {what}")
-        time.sleep(0.05)
-
-
-def wait_exit(fake, n, what, timeout=30):
-    """Waits for the n-th process of a fake agent to exit."""
-    record = fake / f"record-{n}"
-    wait_for(record, what)
-    pid = json.loads(record.read_text())["pid"]
-    end = time.time() + timeout
-    while True:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        if time.time() > end:
-            sys.exit(f"demo_showcase: {what} didn't finish")
-        time.sleep(0.05)
-
-
 def session(cwd, harness, script, prompts):
     """Starts a session of `harness` in `cwd` playing `script`, sending
     `prompts` ((minutes before now, text) pairs), and returns its ID and
@@ -1117,26 +1070,12 @@ def wait_blocked(sid, what, timeout=30):
         time.sleep(0.1)
 
 
-def find_session(answer):
-    """The session ID in an act's JSON answer."""
-    stack = [answer]
-    while stack:
-        v = stack.pop()
-        if isinstance(v, dict):
-            for k, x in v.items():
-                if k in ("session", "session_id", "id") and isinstance(x, str) and len(x) > 8:
-                    return x
-                stack.append(x)
-        elif isinstance(v, list):
-            stack.extend(v)
-    sys.exit(f"demo_showcase: no session in {answer}")
-
-
 def main():
     for d in DIRS.values():
         d.mkdir(parents=True, exist_ok=True)
     set_clock(NOW - 90 * DAY)
-    home_config()
+    home_config(HOME, SHELL)
+    terminals()
     lumen, ferrite, handbook, w = repositories()
     fake_gh()
     paths = {"lumen": lumen, "ferrite": ferrite, "handbook": handbook,

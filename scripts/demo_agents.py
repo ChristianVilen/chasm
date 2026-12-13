@@ -48,6 +48,10 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from demo_common import find_session, home_config, set_clock, wait_exit, wait_for, write  # noqa: E402
+
 MIN = 60_000
 HOUR = 60 * MIN
 # The prototype's 14:20:00, when the lead's first prompt is sent.
@@ -372,7 +376,6 @@ class Script:
         # (second, order, kind, lines): kind "lines", or the user's action
         # ("send", "allow", "stop") whose step reads its input.
         self.events = []
-        self.actions = {}
 
     def next(self):
         self.n += 1
@@ -441,16 +444,20 @@ class Script:
 
     # A story.
 
+    def prompt(self, text):
+        """The lines that read the prompt chasm sends, and start its turn."""
+        self.prompts += 1
+        uuid = f"00000000-0000-4000-8000-{self.prompts:012d}"
+        return [f"### prompt {uuid}", self.init(), self.out(
+            {"type": "user", "message": {"role": "user", "content": text}, "session_id": self.sid,
+             "parent_tool_use_id": None, "uuid": uuid, "isReplay": True})]
+
     def story(self, name):
         story = STORIES[name]
         multi = len(story["agents"]) > 1
         for t, kind, *rest in story["events"]:
             if kind == "user":
-                self.prompts += 1
-                uuid = f"00000000-0000-4000-8000-{self.prompts:012d}"
-                self.at(t, 0, [f"### prompt {uuid}", self.init(), self.out(
-                    {"type": "user", "message": {"role": "user", "content": rest[0]}, "session_id": self.sid,
-                     "parent_tool_use_id": None, "uuid": uuid, "isReplay": True})], ("send", rest[0]))
+                self.at(t, 0, self.prompt(rest[0]), ("send", rest[0]))
             elif kind == "work":
                 until, files = rest
                 gap = (until - t) / len(files)
@@ -697,13 +704,6 @@ class Demo:
         self.env_file = self.fixture / env
         self.bin = self.fixture / "bin"
         self.fake = self.fixture / "fake" / "claude"
-        self.clock = Path(os.environ["CHASM_DEMO_CLOCK"])
-
-    def set_clock(self, ms):
-        tmp = self.clock.with_suffix(".new")
-        tmp.write_text(f"{ms}\n")
-        tmp.replace(self.clock)
-        time.sleep(0.12)
 
     def chasm(self, *args):
         return subprocess.run([str(self.bin / "chasm"), "ctl", *map(str, args)], check=True, text=True,
@@ -747,7 +747,7 @@ class Demo:
             t, _, action = steps[k]
             if t > upto_t or (t == upto_t and action is not None and action[0] not in upto_action):
                 break
-            self.set_clock(T0 + t * 1000)
+            set_clock(T0 + t * 1000)
             done = self.fake / "agents" / f"done-{k}"
             if action is None:
                 (self.fake / "agents" / f"go-{k}").write_text("")
@@ -762,15 +762,7 @@ class Demo:
             time.sleep(SETTLE)
             k += 1
             self.set_env(next_step=k)
-        self.set_clock(T0 + upto_t * 1000)
-
-
-def wait_for(path, what, timeout=30):
-    end = time.time() + timeout
-    while not path.exists():
-        if time.time() > end:
-            sys.exit(f"demo_agents: timed out waiting for {what}")
-        time.sleep(0.02)
+        set_clock(T0 + upto_t * 1000)
 
 
 # The lead's session id in its frames.
@@ -784,19 +776,12 @@ SHELL = r'''#!/bin/zsh -f
 # history.
 exec /bin/zsh -i
 '''
-ZSHRC = r"""unset HISTFILE
-SAVEHIST=0
-PROMPT='%F{cyan}%1~%f %F{magenta}❯%f '
-RPROMPT=''
-"""
 
 
 def finished(cwd, sid, prompt, reply, files):
     """A recorded run: one turn that reads `files` and replies."""
     s = Script(cwd, sid)
-    lines = ["### prompt 00000000-0000-4000-8000-000000000001", s.init(), s.out(
-        {"type": "user", "message": {"role": "user", "content": prompt}, "session_id": sid,
-         "parent_tool_use_id": None, "uuid": "00000000-0000-4000-8000-000000000001", "isReplay": True})]
+    lines = s.prompt(prompt)
     for f in files:
         tid = f"toolu_{s.next():03d}"
         lines += [s.assistant({"type": "tool_use", "id": tid, "name": "Read", "input": {"file_path": f"{cwd}/{f}"}}),
@@ -808,11 +793,10 @@ def finished(cwd, sid, prompt, reply, files):
 def working(cwd, sid, prompt):
     """A turn that stays at work, as the prototype's Phase 3 session is."""
     s = Script(cwd, sid)
-    return "\n".join(["### prompt 00000000-0000-4000-8000-000000000001", s.init(), s.out(
-        {"type": "user", "message": {"role": "user", "content": prompt}, "session_id": sid,
-         "parent_tool_use_id": None, "uuid": "00000000-0000-4000-8000-000000000001", "isReplay": True}),
-        s.assistant({"type": "text", "text": "Batching the publishes per tick. Measuring the before first."}),
-        "### hang"]) + "\n"
+    lines = s.prompt(prompt)
+    lines += [s.assistant({"type": "text", "text": "Batching the publishes per tick. Measuring the before first."}),
+              "### hang"]
+    return "\n".join(lines) + "\n"
 
 
 def setup(fixture, root, story):
@@ -821,23 +805,9 @@ def setup(fixture, root, story):
     demo = Demo(fixture)
     claude = demo.fake
     (claude / "agents").mkdir(parents=True, exist_ok=True)
-    demo.set_clock(T0 - 2 * 24 * HOUR)
+    set_clock(T0 - 2 * 24 * HOUR)
 
-    def write(path, text, mode=None):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        if mode:
-            path.chmod(mode)
-
-    def run(*args):
-        subprocess.run([str(a) for a in args], check=True, stdout=subprocess.DEVNULL)
-
-    write(home / ".config/chasm/config.yaml",
-          f"project_roots: [{home / 'code'}]\nterminal:\n  shell: {home}/.local/bin/demo-shell\n")
-    write(home / ".local/bin/demo-shell", SHELL, 0o755)
-    write(home / ".zshrc", ZSHRC)
-    write(home / ".gitconfig", "[user]\n\tname = Mira Okafor\n\temail = mira@fernhill.example\n"
-          "[init]\n\tdefaultBranch = main\n")
+    home_config(home, SHELL)
     write(Path(os.environ["CHASM_CLAUDE_BIN"]),
           f"#!/bin/sh\nFAKE_CLAUDE_DIR={shlex.quote(str(claude))} "
           f"exec {shlex.quote(str(demo.bin / 'fake-claude'))} \"$@\"\n", 0o755)
@@ -871,7 +841,7 @@ def setup(fixture, root, story):
         nonlocal count
         write(claude / f"script-{count}", script)
         count += 1
-        demo.set_clock(at)
+        set_clock(at)
         sid = find_session(json.loads(demo.chasm("act", "new-session", "--cwd", cwd, "--harness", "claude")))
         demo.chasm("act", "rename-session", sid, title)
         demo.chasm("act", "send", sid, prompt)
@@ -879,29 +849,17 @@ def setup(fixture, root, story):
         time.sleep(1)
         return sid
 
-    def exited(n):
-        record = claude / f"record-{n}"
-        wait_for(record, f"fake claude {n}")
-        pid = json.loads(record.read_text())["pid"]
-        for _ in range(600):
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.05)
-        sys.exit(f"demo_agents: fake claude {n} didn't finish")
-
     prompt = "Audit every tooltip that names a hotkey and show the hotkey in one key cap style."
     session(repo, finished(repo, "1d4f6a08-7c2e-4b9a-8e35-0a6c9d2f1e74", prompt,
                            "Every tooltip with a hotkey now shows it in the same key cap style.",
                            ["crates/chasm-app/src/tooltip.rs"]), prompt, "Tooltip hotkey audit", T0 - 2 * HOUR)
-    exited(0)
+    wait_exit(claude, 0, "fake claude 0")
     prompt = "Show the memory meter's breakdown in a tooltip when it is hovered."
     session(worktrees["memory-hover"], finished(
         worktrees["memory-hover"], "8b3e1c5d-2f7a-4e09-b6d4-1a9c3e7f5b20", prompt,
         "The memory meter shows its breakdown in a tooltip on hover.", ["crates/chasm-app/src/status_bar.rs"]),
         prompt, "Memory tooltip on hover", T0 - 41 * MIN)
-    exited(1)
+    wait_exit(claude, 1, "fake claude 1")
     prompt = "Phase 3 of the speed plan: batch the daemon's publishes per tick."
     session(worktrees["phased-chasm-speed"], working(
         worktrees["phased-chasm-speed"], "3c7d9e2a-6b1f-4a58-9d03-e2f4b6a8c1d7", prompt),
@@ -910,14 +868,14 @@ def setup(fixture, root, story):
     script = Script(cwd, SID)
     script.story(story)
     write(claude / f"script-{count}", script.text())
-    demo.set_clock(T0 - MIN)
+    set_clock(T0 - MIN)
     sid = find_session(json.loads(demo.chasm("act", "new-session", "--cwd", cwd, "--harness", "claude")))
     demo.chasm("act", "rename-session", sid, "Redesign question cards")
     # The session's tab first, then the shell's, the session's selected.
     demo.chasm("act", "create-shell", cwd)
     window = demo.window_of(cwd, sid)
     demo.chasm("layout", "select", cwd, "--window", window)
-    demo.set_clock(T0)
+    set_clock(T0)
     tasks = [f"task_{a['id']}={a['id']}" for a in STORIES[story]["agents"]]
     env = [f"channel={os.environ['CHASM_CHANNEL']}", "scenario=agents", f"story={story}", f"session_lead={sid}",
            f"worktree_lead={cwd}", f"worktree_main={repo}", "next_step=0", *tasks]
@@ -1007,20 +965,6 @@ def proto(root, html, out, scenes, scale="2"):
             subprocess.run([str(Path(root) / "scripts/proto-shot"), "--html", str(page), "--size",
                             PROTO_SIZE.get(scene, "1400x900"), "--scale", scale, "--js", js,
                             str(out / f"{scene}.png")], check=True)
-
-
-def find_session(answer):
-    stack = [answer]
-    while stack:
-        v = stack.pop()
-        if isinstance(v, dict):
-            for k, x in v.items():
-                if k in ("session", "session_id", "id") and isinstance(x, str) and len(x) > 8:
-                    return x
-                stack.append(x)
-        elif isinstance(v, list):
-            stack.extend(v)
-    sys.exit(f"demo_agents: no session in {answer}")
 
 
 def main():
