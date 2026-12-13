@@ -131,7 +131,13 @@ fn held(record: &RecordBuf) -> usize {
 /// What catching a session up came to: why decoding failed, if it did.
 type CaughtUp = Result<(), String>;
 
+pub(crate) struct Snapshot {
+    pub live: LiveState,
+    pub control: Option<(String, Vec<u8>)>,
+}
+
 enum Msg {
+    Mcp(RunSeq, Vec<chasm_protocol::McpServer>),
     Line {
         run: RunSeq,
         offset: u64,
@@ -149,7 +155,7 @@ enum Msg {
         limit: usize,
         reply: Sender<Result<Vec<(ItemSeq, Item)>, String>>,
     },
-    Live(Sender<Result<LiveState, String>>),
+    Live(Sender<Result<Snapshot, String>>),
     /// Decode every run whose end is recorded, report the facts, answer
     /// whether the decoding failed, and exit if nothing keeps the actor.
     CatchUp(Sender<CaughtUp>),
@@ -417,6 +423,10 @@ impl Engine {
             .is_some_and(|(tx, _)| tx.send(msg).is_ok())
     }
 
+    pub(crate) fn mcp(&self, session: &str, run: RunSeq, servers: Vec<chasm_protocol::McpServer>) {
+        self.tell(session, Msg::Mcp(run, servers));
+    }
+
     /// Subscribes `conn` to a session topic. A session with no runs has
     /// nothing to show.
     pub fn subscribe(&self, session: &str, conn: Arc<Conn>, sub: SubId, topic: Topic) {
@@ -438,6 +448,8 @@ impl Engine {
                     outbox: Vec::new(),
                     resume_blocked: None,
                     heartbeats: Vec::new(),
+                    speed: Default::default(),
+                    mcp: Vec::new(),
                     catalog: None,
                 }),
             },
@@ -491,7 +503,12 @@ impl Engine {
 
     /// The commands `harness` lists in `cwd` for `session`, as
     /// [`crate::slash::Slash::get`] gives them.
-    fn catalog(&self, session: &str, harness: Harness, cwd: &Path) -> Option<CommandCatalog> {
+    pub(crate) fn catalog(
+        &self,
+        session: &str,
+        harness: Harness,
+        cwd: &Path,
+    ) -> Option<CommandCatalog> {
         self.slash.get(
             &self.this,
             &self.paths,
@@ -622,6 +639,10 @@ impl Engine {
     /// The session's live state, with every run whose end is recorded
     /// projected first, and their transcripts captured.
     pub fn live(&self, session: &str) -> Result<LiveState, String> {
+        Ok(self.snapshot(session)?.live)
+    }
+
+    pub(crate) fn snapshot(&self, session: &str) -> Result<Snapshot, String> {
         self.ask(session, Msg::Live)?
     }
 }
@@ -803,7 +824,7 @@ impl RunIo {
 }
 
 /// What the scheduler goes by: the run, its turn, the latest turn, its
-/// handshake, the open requests and the choices the run answered.
+/// handshake, open requests, answered choices, pending control write and speed.
 type Sched = (
     RunState,
     TurnState,
@@ -811,6 +832,9 @@ type Sched = (
     Option<chasm_model::RunHandshake>,
     Vec<chasm_model::RequestId>,
     u32,
+    Option<String>,
+    Option<String>,
+    Option<String>,
 );
 
 /// Decodes the writes `writes` to the current run's agent.
@@ -1111,6 +1135,9 @@ impl Actor {
             live.handshake.clone(),
             live.open_requests.iter().map(|r| r.id.clone()).collect(),
             live.choices_answered,
+            live.mode_answer.as_ref().map(|a| a.id.clone()),
+            self.projector().pending_control().map(|(key, _)| key),
+            live.speed.as_ref().map(|r| r.tier.clone()),
         );
         if self.sched.as_ref() != Some(&sched) {
             // A turn's end may let the next prompt go, a handshake's step
@@ -1179,12 +1206,16 @@ impl Actor {
             } => {
                 let _ = reply.send(self.timeline(after, limit));
             }
+            Msg::Mcp(run, servers) => self.publish.mcp = Some((run, servers)),
             Msg::Live(reply) => {
                 let live = self.catch_up().map(|()| {
                     self.observe();
                     let live = self.live().into_owned();
                     self.record_close_evidence(&live);
-                    live
+                    Snapshot {
+                        live,
+                        control: self.projector().pending_control(),
+                    }
                 });
                 let _ = reply.send(live);
             }

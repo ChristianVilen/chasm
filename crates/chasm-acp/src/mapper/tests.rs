@@ -1199,6 +1199,7 @@ impl Dialect for Listing {
             efforts: vec!["low".into(), "high".into()],
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         }]
     }
 }

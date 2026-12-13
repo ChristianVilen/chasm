@@ -2,6 +2,52 @@ use super::*;
 use gpui::Action;
 
 #[gpui::test]
+fn empty_marked_paste_has_its_own_undo_step(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("keep", cx));
+    editor.update_in(cx, |editor, window, cx| {
+        editor.select_range(0..4, cx);
+        editor.paste_text_marked("", 1, window, cx);
+        assert_eq!(editor.text(), "keep");
+        assert_eq!(editor.buffer.undo_mark(), Some(1));
+        assert!(editor.undo(cx));
+        assert_eq!(editor.buffer.redo_mark(), Some(1));
+    });
+}
+
+#[gpui::test]
+fn deleting_a_chip_does_not_join_the_next_backspace(cx: &mut gpui::TestAppContext) {
+    let (editor, cx) = cx.add_window_view(|_, cx| Editor::new("a @chip", cx));
+    editor.update_in(cx, |editor, window, cx| {
+        let chip = Chip {
+            range: 2..7,
+            icon: None,
+            icon_color: gpui::red(),
+            label: vec![("chip".into(), gpui::red())],
+            background: gpui::blue(),
+            border: None,
+            tooltip: None,
+        };
+        for selection in [2..2, 2..7] {
+            editor.set_chips(vec![chip.clone()], cx);
+            editor.select_range(selection.clone(), cx);
+            if selection.is_empty() {
+                editor.delete_by(true, Buffer::delete_forward, window, cx);
+            } else {
+                editor.delete_by(false, Buffer::backspace, window, cx);
+            }
+            assert_eq!(editor.text(), "a ");
+            editor.delete_by(false, Buffer::backspace, window, cx);
+            assert_eq!(editor.text(), "a");
+            editor.undo(cx);
+            assert_eq!(editor.text(), "a ");
+            editor.undo(cx);
+            assert_eq!(editor.text(), "a @chip");
+            assert_eq!(editor.selected_range(), selection);
+        }
+    });
+}
+
+#[gpui::test]
 fn clearing_expired_styles_releases_storage_without_reshaping(cx: &mut gpui::TestAppContext) {
     use gpui::AppContext;
 

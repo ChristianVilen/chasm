@@ -1004,6 +1004,21 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what:
+                FetchReq::Mcp {
+                    session,
+                    run,
+                    sign_in,
+                    callback,
+                },
+        } => {
+            let shared = shared.clone();
+            spawn_fetch("chasmd-mcp", conn, req, move || {
+                crate::mcp::fetch(&shared, session, run, sign_in, callback)
+            });
+        }
+        ClientMsg::Fetch {
+            req,
             what: FetchReq::RewindPreview { session, to },
         } => {
             // Reads git and the session's state: on the changes pool, off
@@ -1110,6 +1125,7 @@ fn handle(
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::Branches { .. }
+                | FetchReq::Mcp { .. }
                 | FetchReq::RewindPreview { .. }
                 | FetchReq::SessionInfo { .. }
                 | FetchReq::Changes { .. }

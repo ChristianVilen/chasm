@@ -56,6 +56,57 @@ fn autolinks() {
 }
 
 #[test]
+fn formatted_alt() {
+    let doc = github::parse("![**bold** and `code`](https://example.org/a.png)");
+    let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
+        panic!()
+    };
+    assert!(spans[0].style.strong && spans[2].style.code, "{spans:?}");
+}
+
+#[test]
+fn image_sources_survive_links_and_empty_alt_text() {
+    let doc = github::parse("[![my **plot**](a.png)](https://example.org)![](b.png)");
+    let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
+        panic!()
+    };
+    assert_eq!(spans[0].text, "my plot");
+    assert_eq!(spans[0].image.as_deref(), Some("a.png"));
+    assert_eq!(spans[0].link.as_deref(), Some("https://example.org"));
+    let markup::Block::Paragraph(next) = &doc.blocks[1] else {
+        panic!()
+    };
+    assert_eq!(next[0].image.as_deref(), Some("b.png"));
+    assert_eq!(next[0].text, "b.png");
+}
+
+#[test]
+fn captions_stay_with_their_images() {
+    let doc = github::parse("Before\n![first](a.png)\nBetween\n![second](b.png)\nAfter");
+    let lines: Vec<_> = doc
+        .blocks
+        .iter()
+        .map(|block| {
+            let markup::Block::Paragraph(spans) = block else {
+                panic!()
+            };
+            (
+                spans.iter().map(|s| s.text.as_str()).collect::<String>(),
+                spans.last().unwrap().image.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("Before\nfirst".into(), Some("a.png")),
+            ("Between\nsecond".into(), Some("b.png")),
+            ("After".into(), None)
+        ]
+    );
+}
+
+#[test]
 fn images() {
     insta::assert_snapshot!(snapshot(
         "![alt text](https://img.example/a.png)\n\n\

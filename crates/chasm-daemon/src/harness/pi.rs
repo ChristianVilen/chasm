@@ -240,6 +240,7 @@ impl HarnessDriver for Pi {
         content: &[PromptContent],
         session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
+        _ask_approvals: bool,
     ) -> Option<Vec<u8>> {
         session?;
         let mut text = Vec::new();
@@ -284,6 +285,7 @@ impl HarnessDriver for Pi {
         let id = rpc_id(intent);
         let msg = match choice {
             Choice::Model(model) => wire::set_model(&id, model)?,
+            Choice::Speed(_) => return None,
             Choice::Effort(level) => wire::set_thinking_level(&id, level),
             Choice::Mode(_) => return None,
         };
@@ -950,11 +952,11 @@ mod tests {
             PromptContent::Text("b".into()),
         ];
         assert!(
-            Pi.prompt("i", action, &content, None, &BTreeMap::new())
+            Pi.prompt("i", action, &content, None, &BTreeMap::new(), true)
                 .is_none()
         );
         let msg = parse(
-            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new())
+            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new(), true)
                 .unwrap(),
         );
         assert_eq!(msg["message"], "a\n\nb");
@@ -968,7 +970,7 @@ mod tests {
         let (content, line) = crate::attach::image_prompt(home.path());
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let msg = parse(
-            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new())
+            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new(), true)
                 .unwrap(),
         );
         // Pi takes images apart from the text: the line names the first.
@@ -1007,6 +1009,7 @@ mod tests {
             efforts: Vec::new(),
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         };
         let all = || {
             vec![

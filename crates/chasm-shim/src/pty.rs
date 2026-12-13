@@ -1591,6 +1591,9 @@ impl Service for Shim {
                     self.reply(id, refused(reason, None, detail));
                 }
             }
+            Request::Private(_) => {
+                self.reply(id, refused(Refusal::Unsupported, None, "not an agent"))
+            }
             Request::Write { req_id, .. } => {
                 let detail = "a PTY takes Input, not Write";
                 self.reply(id, refused(Refusal::Unsupported, Some(req_id), detail));

@@ -202,6 +202,7 @@ impl HarnessDriver for Agy {
         content: &[PromptContent],
         session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
+        _ask_approvals: bool,
     ) -> Option<Vec<u8>> {
         let id = Id::Str(rpc_id(intent));
         // agy's `initialize` offers `promptCapabilities.image`.
@@ -247,6 +248,7 @@ impl HarnessDriver for Agy {
             Choice::Mode(AgentMode::Default | AgentMode::Bypass) => ("mode", "default"),
             Choice::Mode(AgentMode::AcceptEdits) => ("mode", "accept-edits"),
             Choice::Mode(AgentMode::Plan) => ("mode", "plan"),
+            Choice::Speed(_) | Choice::Mode(AgentMode::Auto) => return None,
             Choice::Effort(effort) => ("thought_level", effort),
             Choice::Model(model) => ("model", model),
         };
@@ -594,11 +596,11 @@ mod tests {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let hi = [PromptContent::Text("hi".into())];
         assert_eq!(
-            Agy.prompt("dispatch:a", action, &hi, None, &BTreeMap::new()),
+            Agy.prompt("dispatch:a", action, &hi, None, &BTreeMap::new(), true),
             None
         );
         let prompt = parse(
-            &Agy.prompt("dispatch:a", action, &hi, Some("S"), &BTreeMap::new())
+            &Agy.prompt("dispatch:a", action, &hi, Some("S"), &BTreeMap::new(), true)
                 .unwrap(),
         );
         assert_eq!(prompt["method"], "session/prompt");
@@ -619,6 +621,7 @@ mod tests {
                 &[image, hi[0].clone()],
                 Some("S"),
                 &BTreeMap::new(),
+                true,
             )
             .unwrap(),
         );
@@ -646,8 +649,15 @@ mod tests {
         let (content, line) = crate::attach::image_prompt(home.path());
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let prompt = parse(
-            &Agy.prompt("dispatch:a", action, &content, Some("S"), &BTreeMap::new())
-                .unwrap(),
+            &Agy.prompt(
+                "dispatch:a",
+                action,
+                &content,
+                Some("S"),
+                &BTreeMap::new(),
+                true,
+            )
+            .unwrap(),
         );
         let blocks = &prompt["params"]["prompt"];
         assert_eq!(blocks[0], json!({"type": "text", "text": line}));

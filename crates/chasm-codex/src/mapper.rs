@@ -4,16 +4,20 @@ use chasm_model::{LiveTail, PREVIEW_MAX, preview, raw_json, raw_json_or_text};
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
-    AgentInfo, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item, ItemBody,
-    ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question, QuestionOption,
-    RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq,
-    RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus, Todo, TodoOp,
-    TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AgentInfo, AgentMode, AlwaysOffer, CanonicalEvent, Delta, Goal, GoalStatus, Handshake, Item,
+    ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, PlanSpan, PlanWindow, Question,
+    QuestionOption, RateLimitInfo, Request, RequestId, Resolution, RunEvidence, RunMapper,
+    RunOutcome, RunSeq, RunTracker, ScopeId, StdoutLine, TaskId, TaskKind, TaskState, TaskStatus,
+    Todo, TodoOp, TodoStatus, ToolKind, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome,
+    UsageSnapshot,
 };
 use serde_json::Value;
 
 use crate::tools::{self, Call as ToolCall};
 use crate::wire;
+
+mod terminals;
+use terminals::Command;
 
 /// The decision that approves every call like the one asked about for
 /// the rest of the thread, and how chasm offers it.
@@ -67,6 +71,8 @@ pub struct CodexMapper {
     /// What the running turn failed with, if Codex said so before it
     /// completed.
     failure: Option<String>,
+    /// Codex announced a retry during this native turn.
+    saw_retry: bool,
     /// A manual request or automatic compaction item awaits completion.
     compacting: bool,
     /// Assistant messages, reasoning and plans being streamed, in the order
@@ -82,6 +88,8 @@ pub struct CodexMapper {
     plan: Vec<PlanWindow>,
     /// Tool calls by Codex's item ID.
     tools: HashMap<String, Tool>,
+    /// Command exits that raced a Stop response, awaiting its verdict.
+    stopping: std::collections::BTreeMap<String, ToolResult>,
     /// Codex's requests of chasm awaiting an answer.
     asks: Vec<RequestId>,
     /// The subagents of the run's thread, and theirs, by thread ID.
@@ -132,12 +140,35 @@ enum Call {
     Models,
     Config,
     Open,
-    Compact { turn: TurnId },
-    Turn { turn: TurnId },
-    Steer { turn: TurnId },
-    SetModel { model: String },
-    SetEffort { effort: String },
+    Compact {
+        turn: TurnId,
+    },
+    Turn {
+        turn: TurnId,
+        mode: Option<AgentMode>,
+    },
+    Steer {
+        turn: TurnId,
+    },
+    SetModel {
+        model: String,
+    },
+    SetEffort {
+        effort: String,
+    },
+    SetSpeed {
+        tier: String,
+    },
     Goal,
+    Terminals(Vec<String>),
+    CheckTerminal {
+        key: String,
+        native: String,
+    },
+    Terminate {
+        key: String,
+        native: String,
+    },
     Other,
 }
 
@@ -174,6 +205,7 @@ struct Text {
 struct Tool {
     call: ToolCall,
     done: bool,
+    command: Option<Command>,
     /// Output Codex streamed, up to a little past what a preview holds.
     streamed: String,
     /// The end of a command's streamed output, while it runs.
@@ -189,6 +221,23 @@ struct Totals {
 }
 
 impl RunMapper for CodexMapper {
+    fn pending_control(&self) -> Option<(String, Vec<u8>)> {
+        if let Some(stop) = self.terminal_control() {
+            return Some(stop);
+        }
+        let turn = self
+            .tools
+            .values()
+            .filter_map(|tool| match tool.command {
+                Some(Command::Pending { turn, .. }) => Some(turn),
+                _ => None,
+            })
+            .max()?;
+        let key = format!("terminals-{turn}");
+        let msg = wire::list_terminals(&key, self.run.session()?);
+        Some((key, wire::line(&msg)))
+    }
+
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         let mut out = Vec::new();
         match ev {
@@ -218,8 +267,83 @@ impl RunMapper for CodexMapper {
         let mut out = Vec::new();
         self.run.ensure(None, &mut out);
         self.settle_reply(None, &mut out);
+        for (native, result) in std::mem::take(&mut self.stopping) {
+            self.finish_terminal(&native, result, &mut out);
+        }
         out.push(CanonicalEvent::RunEnded { outcome });
         out
+    }
+}
+
+// The legacy speed "fast" and service tier "priority" name the same option.
+fn tier_id(id: &str) -> &str {
+    match id.trim() {
+        "" | "standard" => chasm_model::STANDARD,
+        "fast" => "priority",
+        other => other,
+    }
+}
+
+fn service_tiers(model: &Value) -> Vec<chasm_model::SpeedTier> {
+    let mut tiers = Vec::<chasm_model::SpeedTier>::new();
+    for row in ["serviceTiers", "additionalSpeedTiers"]
+        .into_iter()
+        .flat_map(|key| model[key].as_array().into_iter().flatten())
+    {
+        let Some(id) = row["id"].as_str().or_else(|| row.as_str()).map(tier_id) else {
+            continue;
+        };
+        if id == chasm_model::STANDARD || tiers.iter().any(|t| t.id == id) {
+            continue;
+        }
+        let name = row["name"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(match id {
+                "priority" => "Fast",
+                "ultrafast" => "Ultrafast",
+                "flex" => "Flex",
+                _ => id,
+            });
+        tiers.push(chasm_model::SpeedTier {
+            id: id.into(),
+            name: name.into(),
+            description: row["description"].as_str().unwrap_or_default().into(),
+        });
+    }
+    tiers
+}
+
+fn speed(tier: String) -> CanonicalEvent {
+    CanonicalEvent::Speed {
+        report: chasm_model::SpeedReport {
+            tier,
+            ..Default::default()
+        },
+    }
+}
+
+fn approval_mode(settings: &Value) -> Option<AgentMode> {
+    match settings["approvalPolicy"].as_str() {
+        Some("never") => Some(AgentMode::Bypass),
+        Some("on-request") => Some(AgentMode::Default),
+        _ => None,
+    }
+}
+
+fn report_approvals(mode: Option<AgentMode>, out: &mut Vec<CanonicalEvent>) {
+    if let Some(mode) = mode {
+        out.push(CanonicalEvent::Mode {
+            mode: mode.as_str().to_owned(),
+        });
+    }
+}
+
+fn report_speed(settings: &Value, out: &mut Vec<CanonicalEvent>) {
+    if let Some(value) = settings.get("serviceTier") {
+        out.push(speed(
+            tier_id(value.as_str().unwrap_or(chasm_model::STANDARD)).into(),
+        ));
     }
 }
 
@@ -246,6 +370,7 @@ pub fn model_list(data: &Value) -> Vec<ModelOption> {
                     .filter_map(|e| e["reasoningEffort"].as_str())
                     .map(str::to_owned)
                     .collect(),
+                speeds: service_tiers(m),
                 default: m["isDefault"] == true,
                 default_effort: m["defaultReasoningEffort"]
                     .as_str()
@@ -276,12 +401,14 @@ impl CodexMapper {
             turn_base: Totals::default(),
             window: None,
             failure: None,
+            saw_retry: false,
             compacting: false,
             texts: Vec::new(),
             done_texts: HashSet::new(),
             last_reply: None,
             plan: Vec::new(),
             tools: HashMap::new(),
+            stopping: Default::default(),
             asks: Vec::new(),
             agents: HashMap::new(),
             nicknames: HashMap::new(),
@@ -349,10 +476,20 @@ impl CodexMapper {
                     (None, Some(effort)) => Call::SetEffort {
                         effort: effort.to_owned(),
                     },
+                    _ if params.get("serviceTier").is_some() => Call::SetSpeed {
+                        tier: tier_id(
+                            params["serviceTier"]
+                                .as_str()
+                                .unwrap_or(chasm_model::STANDARD),
+                        )
+                        .into(),
+                    },
                     _ => Call::Other,
                 }
             }
             "thread/goal/set" | "thread/goal/clear" => Call::Goal,
+            "thread/backgroundTerminals/list" => self.listing_terminals(&msg["id"]),
+            "thread/backgroundTerminals/terminate" => self.stopping_terminal(msg),
             _ => Call::Other,
         };
         self.calls.insert(id, call);
@@ -412,7 +549,10 @@ impl CodexMapper {
         });
         match steer {
             true => Call::Steer { turn },
-            false => Call::Turn { turn },
+            false => Call::Turn {
+                turn,
+                mode: approval_mode(&msg["params"]),
+            },
         }
     }
 
@@ -458,6 +598,13 @@ impl CodexMapper {
         });
         let result = &msg["result"];
         match (call, error) {
+            (Call::Terminals(items), error) => self.terminals(items, result, error, out),
+            (Call::CheckTerminal { key, native }, error) => {
+                self.checked_terminal(key, native, result, error, out)
+            }
+            (Call::Terminate { key, native }, error) => {
+                self.terminated(key, native, result, error, out)
+            }
             (Call::Initialize, None) => out.push(CanonicalEvent::Handshake {
                 stage: Handshake::Initialized {},
             }),
@@ -481,7 +628,8 @@ impl CodexMapper {
                 self.notice(format!("Codex can't list its models: {e}"), out);
             }
             (Call::Open, None) => self.thread(result, out),
-            (Call::Turn { turn }, None) => {
+            (Call::Turn { turn, mode }, None) => {
+                report_approvals(mode, out);
                 if self.turn == Some(turn) {
                     self.name_turn(result["turn"]["id"].as_str(), out);
                 }
@@ -511,7 +659,7 @@ impl CodexMapper {
                     self.notice(message, out);
                 }
             }
-            (Call::Turn { turn }, Some(e)) => {
+            (Call::Turn { turn, .. }, Some(e)) => {
                 if self.turn == Some(turn) {
                     self.end_turn(TurnOutcome::Error { message: e }, out);
                 } else {
@@ -525,6 +673,14 @@ impl CodexMapper {
             }
             (Call::SetModel { model }, Some(e)) => {
                 self.notice(format!("Codex can't switch to {model}: {e}"), out);
+                out.push(CanonicalEvent::ChoiceAnswered {});
+            }
+            (Call::SetSpeed { tier }, error) => {
+                if let Some(e) = error {
+                    self.notice(format!("Codex can't change service tier: {e}"), out);
+                } else {
+                    out.push(speed(tier));
+                }
                 out.push(CanonicalEvent::ChoiceAnswered {});
             }
             (Call::SetEffort { effort }, None) => {
@@ -562,6 +718,8 @@ impl CodexMapper {
         if let Some(model) = result["model"].as_str() {
             self.report_model(model, out);
         }
+        report_approvals(approval_mode(result), out);
+        report_speed(result, out);
         if let Some(effort) = result["reasoningEffort"].as_str() {
             self.set_effort(Some(effort), out);
         }
@@ -605,6 +763,9 @@ impl CodexMapper {
             _ => params["turnId"].as_str(),
         };
         if let Some(turn) = native.and_then(|id| self.ended_turns.get(id)).copied() {
+            if method == "item/commandExecution/outputDelta" {
+                return self.tool_progress(method, params, true, at, out);
+            }
             if method == "item/completed" {
                 let origin = Origin {
                     ended_turn: Some(turn),
@@ -727,6 +888,7 @@ impl CodexMapper {
             }
             "thread/settings/updated" => {
                 let settings = &params["threadSettings"];
+                report_speed(settings, out);
                 if let Some(model) = settings["model"].as_str()
                     && self.model.as_deref() != Some(model)
                 {
@@ -745,7 +907,15 @@ impl CodexMapper {
             "error" => {
                 // Codex retries some failures itself; the turn's end says
                 // how one it gave up on ended it.
-                if params["willRetry"] != true {
+                if params["willRetry"] == true {
+                    self.saw_retry = true;
+                    out.push(CanonicalEvent::ProviderRetry {
+                        retry: Some(provider_retry(&params["error"])),
+                    });
+                } else {
+                    if std::mem::take(&mut self.saw_retry) {
+                        out.push(CanonicalEvent::ProviderRetry { retry: None });
+                    }
                     self.failure = params["error"]["message"].as_str().map(str::to_owned);
                 }
             }
@@ -1206,6 +1376,8 @@ impl CodexMapper {
         self.tools.insert(
             native.to_owned(),
             Tool {
+                command: (origin.is_main() && call.kind == ToolKind::Bash)
+                    .then_some(Command::Started(at.at_ms())),
                 call,
                 done: false,
                 streamed: String::new(),
@@ -1225,7 +1397,7 @@ impl CodexMapper {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        if origin.ended_turn.is_none() && self.tools.get(native).is_some_and(|t| t.done) {
+        if self.tools.get(native).is_some_and(|t| t.done) {
             return;
         }
         let changes = item["changes"]
@@ -1275,6 +1447,10 @@ impl CodexMapper {
         origin: &Origin,
         at: &StdoutLine<'_>,
     ) -> CanonicalEvent {
+        let streamed = item["id"]
+            .as_str()
+            .and_then(|id| self.tools.get(id))
+            .map_or("", |t| t.streamed.as_str());
         CanonicalEvent::ItemCompleted {
             item: Item {
                 id,
@@ -1287,7 +1463,7 @@ impl CodexMapper {
                     tool: call.kind,
                     name: call.name,
                     input: call.input,
-                    result: Some(self.tool_result(item, "", at)),
+                    result: Some(self.tool_result(item, streamed, at)),
                     ended_ms: None,
                     live_tail: None,
                 },
@@ -1304,7 +1480,14 @@ impl CodexMapper {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        if origin.ended_turn.is_some() {
+        let command = self.tools.get(native).and_then(|t| t.command.as_ref());
+        let terminal = origin.is_main()
+            && matches!(
+                command,
+                Some(Command::Pending { .. } | Command::Running { .. })
+            );
+        if (origin.ended_turn.is_some() && !terminal) || matches!(command, Some(Command::Unlisted))
+        {
             out.push(self.completed_tool(
                 ItemId::tool(self.run.seq, native),
                 call,
@@ -1319,7 +1502,7 @@ impl CodexMapper {
         }
         let tool = self.tools.get_mut(native).expect("started above");
         tool.done = true;
-        let turn = self.turn;
+        let turn = origin.ended_turn.or(self.turn);
         if tool.call != call {
             tool.call = call.clone();
             out.push(CanonicalEvent::ItemCompleted {
@@ -1343,9 +1526,13 @@ impl CodexMapper {
         }
         let streamed = std::mem::take(&mut tool.streamed);
         tool.live.take();
+        let result = self.tool_result(item, &streamed, at);
+        if terminal {
+            return self.complete_terminal(native, result, out);
+        }
         out.push(CanonicalEvent::ItemResult {
             id: ItemId::tool(self.run.seq, native),
-            result: self.tool_result(item, &streamed, at),
+            result,
         });
     }
 
@@ -1576,6 +1763,7 @@ impl CodexMapper {
             self.native_turn = None;
             self.turn_base = self.totals;
             self.failure = None;
+            self.saw_retry = false;
         }
         turn
     }
@@ -1602,24 +1790,7 @@ impl CodexMapper {
             _ => ItemStatus::Complete,
         };
         self.flush_text(status, out);
-        let mut open: Vec<(&String, &mut Tool)> =
-            self.tools.iter_mut().filter(|(_, t)| !t.done).collect();
-        open.sort_by_key(|(id, _)| id.as_str());
-        for (native, tool) in open {
-            tool.done = true;
-            out.push(CanonicalEvent::ItemResult {
-                id: ItemId::tool(self.run.seq, native),
-                result: ToolResult {
-                    outcome: ToolOutcome::Interrupted,
-                    preview: tool.live.take(),
-                    full: None,
-                    patch: Vec::new(),
-                    exit_code: None,
-                },
-            });
-        }
-        // A turn's tools end with it.
-        self.tools.clear();
+        self.end_tools(out);
         if let (Some(turn), Some((diff, at_ms))) = (self.turn, self.turn_diff.take())
             && self.chain.len() == 1
         {
@@ -2117,6 +2288,52 @@ impl CodexMapper {
     }
 }
 
+/// Codex includes progress in messages such as "Reconnecting... 2/5".
+/// When waiting for the network it can omit the count altogether.
+fn provider_retry(error: &Value) -> chasm_model::ProviderRetry {
+    let message = error["message"].as_str().unwrap_or_default().trim();
+    let progress = message.match_indices('/').find_map(|(slash, _)| {
+        let digits = |c: char| !c.is_ascii_digit();
+        let left = message[..slash].trim_end();
+        let right = message[slash + 1..].trim_start();
+        let a = left.rsplit(digits).next()?;
+        let b = right.split(digits).next()?;
+        let prefix = left.strip_suffix(a)?.trim_end();
+        let suffix = right.strip_prefix(b)?;
+        if suffix.starts_with(|c: char| c == '/' || c.is_alphanumeric()) {
+            return None;
+        }
+        let suffix = suffix.trim_start();
+        let (a, b) = (a.parse::<u64>().ok()?, b.parse::<u64>().ok()?);
+        // A date, quota or fraction in a diagnostic isn't a retry count.
+        let wrapped = prefix.ends_with('(') && suffix.starts_with(')');
+        let prefix = prefix.trim_end_matches([' ', '(', '.', '…', ':']);
+        let (before, word) = prefix.rsplit_once(' ').unwrap_or(("", prefix));
+        let reason = match word.to_ascii_lowercase().as_str() {
+            "reconnecting" | "retrying" | "attempt" | "" => before.trim_end_matches(':'),
+            _ if wrapped => prefix,
+            _ => return None,
+        };
+        let suffix = suffix.trim_start_matches([' ', ')', ':', '-']);
+        let reason = match (reason, suffix) {
+            ("", s) | (s, "") => s.to_owned(),
+            _ => format!("{reason}: {suffix}"),
+        };
+        (a > 0 && b >= a).then_some((a, b, reason))
+    });
+    let (attempt, max, fallback) = match progress {
+        Some((a, b, reason)) => (Some(a), Some(b), reason),
+        None => (None, None, message.to_owned()),
+    };
+    let reason = error["additionalDetails"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or(fallback);
+    chasm_model::ProviderRetry::new(attempt, max, None, Some(reason))
+}
+
 /// The model and effort a Codex item gives a subagent.
 fn agent_info(item: &Value) -> AgentInfo {
     let text = |key: &str| item[key].as_str().map(str::to_owned);
@@ -2336,6 +2553,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn standard_speed_reports_are_not_paid_tiers() {
+        for tier in [json!(""), json!("standard"), json!(null)] {
+            let mut out = vec![];
+            report_speed(&json!({"serviceTier":tier}), &mut out);
+            assert_eq!(out, [speed(chasm_model::STANDARD.into())]);
+        }
+    }
+
+    #[test]
+    fn speed_catalog_unifies_legacy_and_named_tiers_without_selecting_one() {
+        let models = model_list(&json!([{"model":"m","defaultServiceTier":"priority",
+            "serviceTiers":[{"id":"priority","name":"Fast","description":"2x usage"},{"id":"default"}],
+            "additionalSpeedTiers":["fast","ultrafast","", "ultrafast"]},
+            {"model":"legacy","additionalSpeedTiers":["fast"]}, {"model":"plain"}]));
+        assert_eq!(models[0].speeds.len(), 2);
+        assert_eq!(models[0].speeds[0].description, "2x usage");
+        assert_eq!(models[0].speeds[1].id, "ultrafast");
+        assert_eq!(models[1].speeds[0].id, "priority");
+        assert!(models[2].speeds.is_empty());
+    }
+
+    #[test]
+    fn a_tier_is_explicitly_cleared_and_a_refusal_is_answered() {
+        let [open, mut opened] = opened();
+        opened.1["result"]["serviceTier"] = json!("fast");
+        let standard = wire::set_speed("s", "T", chasm_model::STANDARD);
+        assert_eq!(standard["params"].get("serviceTier"), Some(&Value::Null));
+        assert!(
+            wire::set_effort("e", "T", "low")["params"]
+                .get("serviceTier")
+                .is_none()
+        );
+        let events = feed(&[
+            open,
+            opened,
+            (true, standard),
+            (false, json!({"id":"s","result":{}})),
+            (true, wire::set_speed("t", "T", "priority")),
+            (false, json!({"id":"t","error":{"message":"denied"}})),
+        ]);
+        let tiers: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Speed { report } => Some(report.tier.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tiers, ["priority", "default"]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, CanonicalEvent::ChoiceAnswered {}))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn a_listed_model_keeps_its_default_effort() {
         let listed = model_list(&json!([
             {"model": "gpt-6.2-sol", "displayName": "GPT-6.2-Sol", "isDefault": true,
@@ -2471,10 +2746,14 @@ mod tests {
     }
 
     /// A command that prints `a` and `b`, then what `end` sends.
-    fn printing(end: (bool, Value)) -> Vec<CanonicalEvent> {
+    fn printing(end: impl IntoIterator<Item = (bool, Value)>) -> Vec<CanonicalEvent> {
         let mut steps = opened().to_vec();
         steps.extend([
             turn_start("s"),
+            (
+                false,
+                json!({"method":"turn/started","params":{"turn":{"id":"t"}}}),
+            ),
             (
                 false,
                 json!({"method": "item/started", "params": {"threadId": "T", "turnId": "t",
@@ -2488,7 +2767,7 @@ mod tests {
                     "params": {"threadId": "T", "turnId": "t", "itemId": "c1", "delta": delta}}),
             ));
         }
-        steps.push(end);
+        steps.extend(end);
         feed(&steps)
     }
 
@@ -2571,11 +2850,11 @@ mod tests {
 
     #[test]
     fn a_running_command_reports_its_output_and_exit_code() {
-        let events = printing((
+        let events = printing([(
             false,
             json!({"method": "item/completed", "params": {"threadId": "T", "turnId": "t",
                 "item": command("failed", json!({"aggregatedOutput": "a\nb\n", "exitCode": 101}))}}),
-        ));
+        )]);
         let tails: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
@@ -2594,16 +2873,161 @@ mod tests {
 
     #[test]
     fn an_interrupted_command_keeps_what_it_printed() {
-        let events = printing((
-            false,
-            json!({"method": "turn/completed", "params": {"threadId": "T",
+        let events = printing([
+            (
+                false,
+                json!({"method": "turn/completed", "params": {"threadId": "T",
                 "turn": {"id": "t", "status": "interrupted"}}}),
-        ));
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"id":"list","result":{"data":[],"nextCursor":null}}),
+            ),
+        ]);
         let [result] = results(&events)[..] else {
             panic!("{events:?}");
         };
         assert_eq!(result.outcome, ToolOutcome::Interrupted);
         assert_eq!(result.preview, "a\nb\n");
+    }
+
+    #[test]
+    fn a_terminal_finishing_before_the_list_reply_is_not_resurrected() {
+        let events = printing([
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"method":"item/completed","params":{"turnId":"t","item":command("completed",json!({"exitCode":0}))}}),
+            ),
+            (
+                false,
+                json!({"id":"list","result":{"data":[{"itemId":"c1","processId":"12"}]}}),
+            ),
+        ]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::TaskUpdated { .. }))
+        );
+        let [result] = results(&events)[..] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(result.preview, "a\nb\n");
+        assert_eq!(result.exit_code, Some(0));
+    }
+
+    #[test]
+    fn a_failed_inventory_interrupts_but_preserves_draining_output() {
+        let events = printing([
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"id":"list","error":{"message":"unsupported"}}),
+            ),
+            (
+                false,
+                json!({"method":"item/commandExecution/outputDelta","params":{"turnId":"t","itemId":"c1","delta":"last\n"}}),
+            ),
+            (
+                false,
+                json!({"method":"item/completed","params":{"turnId":"t","item":command("completed",json!({"exitCode":0}))}}),
+            ),
+        ]);
+        assert_eq!(results(&events)[0].outcome, ToolOutcome::Interrupted);
+        assert!(events.iter().any(
+            |e| matches!(e,CanonicalEvent::AgentError{message} if message.contains("unsupported"))
+        ));
+        assert!(events.iter().any(|e|matches!(e,CanonicalEvent::ItemCompleted{item:Item{body:ItemBody::ToolCall{result:Some(r),..},..}} if r.preview=="a\nb\nlast\n")));
+    }
+
+    #[test]
+    fn stop_rechecks_the_process_owner() {
+        let mut mapper = CodexMapper::new(RunSeq(1));
+        let [open, ready] = opened();
+        let task = wire::terminal_task("T", "12", "c1");
+        let check = wire::check_terminal("action", &task).unwrap();
+        for (written, msg) in [
+            open,
+            ready,
+            turn_start("s"),
+            (
+                false,
+                json!({"method":"item/started","params":{"item":command("inProgress",json!({}))}}),
+            ),
+            (
+                false,
+                json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+            ),
+            (true, wire::list_terminals("list", "T")),
+            (
+                false,
+                json!({"id":"list","result":{"data":[{"itemId":"c1","processId":"12"}]}}),
+            ),
+            (true, check.clone()),
+            (
+                false,
+                json!({"id":check["id"],"result":{"data":[{"itemId":"other","processId":"12"}]}}),
+            ),
+        ] {
+            if written {
+                mapper.written(&msg, 0, &mut Vec::new())
+            } else {
+                mapper.out(&StdoutLine::new(0, &wire::line(&msg), 0), &mut Vec::new())
+            }
+        }
+        assert!(mapper.pending_control().is_none());
+    }
+
+    #[test]
+    fn terminal_exit_can_precede_the_stop_response() {
+        let task = wire::terminal_task("T", "12", "c1");
+        for (stopped, code, outcome, status) in [
+            (true, -1, ToolOutcome::Interrupted, TaskStatus::Stopped),
+            (false, -1, ToolOutcome::Error, TaskStatus::Failed),
+            (true, 0, ToolOutcome::Success, TaskStatus::Completed),
+        ] {
+            let events = printing([
+                (
+                    false,
+                    json!({"method":"turn/completed","params":{"turn":{"id":"t","status":"completed"}}}),
+                ),
+                (true, wire::list_terminals("list", "T")),
+                (
+                    false,
+                    json!({"id":"list","result":{"data":[{"itemId":"c1","processId":"12"}]}}),
+                ),
+                (true, wire::terminate_terminal("stop", &task).unwrap()),
+                (true, wire::terminate_terminal("second", &task).unwrap()),
+                (
+                    false,
+                    json!({"method":"item/completed","params":{"turnId":"t","item":command("completed",json!({"exitCode":code}))}}),
+                ),
+                (
+                    false,
+                    json!({"id":"second:c1","result":{"terminated":false}}),
+                ),
+                (
+                    false,
+                    json!({"id":"stop:c1","result":{"terminated":stopped}}),
+                ),
+            ]);
+            let [result] = results(&events)[..] else {
+                panic!("{events:?}")
+            };
+            assert_eq!(result.outcome, outcome);
+            assert!(events.iter().any(
+                |e| matches!(e, CanonicalEvent::TaskUpdated { task } if task.status == status)
+            ));
+        }
     }
 
     #[test]
@@ -2762,6 +3186,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_turn_does_not_change_the_threads_approvals() {
+        let [open, mut opened] = opened();
+        opened.1["result"]["approvalPolicy"] = json!("never");
+        let mut start = turn_start("a");
+        start.1["params"]["approvalPolicy"] = json!("on-request");
+        let events = feed(&[
+            open,
+            opened,
+            start,
+            (
+                false,
+                json!({"id":"a","error":{"message":"invalid thread settings override"}}),
+            ),
+        ]);
+        let modes: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                CanonicalEvent::Mode { mode } => Some(mode.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(modes, ["bypassPermissions"]);
+    }
+
+    #[test]
     fn a_refused_turn_ends_with_codex_s_error() {
         let events = feed(&[
             turn_start("a"),
@@ -2775,6 +3224,90 @@ mod tests {
             [TurnOutcome::Error {
                 message: "thread not found".into()
             }]
+        );
+    }
+
+    #[test]
+    fn retry_progress_is_distinct_from_ratios_in_diagnostics() {
+        let cases = [
+            "Rate limit 10/100 requests on 2026/12/05",
+            "01/05/2026 connection reset",
+            "timeout 1/2s",
+            "HTTP/2 stream error (2/5)",
+            "POST https://api.openai.com/v1/responses failed: Reconnecting... 2/5",
+            "Attempt 2/5: overloaded",
+            "Connection dropped (2/5): EOF",
+            "reconnecting... 2/5",
+        ];
+        let got = cases.map(|message| {
+            let r = provider_retry(&json!({"message":message}));
+            (r.attempt, r.max_attempts, r.reason)
+        });
+        assert_eq!(
+            got,
+            [
+                (None, None, Some(cases[0].into())),
+                (None, None, Some(cases[1].into())),
+                (None, None, Some(cases[2].into())),
+                (Some(2), Some(5), Some("HTTP/2 stream error".into())),
+                (
+                    Some(2),
+                    Some(5),
+                    Some("POST https://api.openai.com/v1/responses failed".into())
+                ),
+                (Some(2), Some(5), Some("overloaded".into())),
+                (Some(2), Some(5), Some("Connection dropped: EOF".into())),
+                (Some(2), Some(5), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn non_retry_error_is_not_a_retry() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"method":"error","params":{"willRetry":false,"error":{"message":"failed"}}}),
+            ),
+        ]);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, CanonicalEvent::ProviderRetry { .. }))
+        );
+    }
+
+    #[test]
+    fn retries_use_the_progress_in_codex_messages_and_the_detail_when_available() {
+        let events = feed(&[
+            turn_start("a"),
+            (
+                false,
+                json!({"method":"error", "params":{"willRetry":true, "error":{
+                "message":"Reconnecting... 2/5", "additionalDetails":"Disconnected"}}}),
+            ),
+            (
+                false,
+                json!({"method":"error", "params":{"willRetry":true, "error":{
+                "message":"waiting for network"}}}),
+            ),
+        ]);
+        let retries: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                CanonicalEvent::ProviderRetry { retry: Some(r) } => {
+                    Some((r.attempt, r.max_attempts, r.delay_ms, r.reason.as_deref()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            retries,
+            [
+                (Some(2), Some(5), None, Some("Disconnected")),
+                (None, None, None, Some("waiting for network")),
+            ]
         );
     }
 

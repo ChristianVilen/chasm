@@ -1,4 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"50a3a8af-ac3c-446a-9f0f-59629ee58c4d","run":1}}}
+{"at":"out:0","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:0","event":{"Commands":{"commands":[]}}}
 {"at":"out:0","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:0","event":{"Mode":{"mode":"bypassPermissions"}}}

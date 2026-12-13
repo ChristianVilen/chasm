@@ -4,6 +4,7 @@
 //! the shell's inputs when they change; the bar draws only when it does.
 
 use chasm_client::ConnState;
+use chasm_config::UsageMeters;
 use chasm_model::{Harness, PlanSpan, PlanWindow};
 use chasm_protocol::{DaemonPhase, HarnessUsage, PullRequest, WorktreeRef};
 use chasm_ui::tip::Beside as _;
@@ -29,6 +30,8 @@ pub struct BarState {
     pub live: Option<usize>,
     pub pr: Option<PullRequest>,
     pub meters: Vec<Meter>,
+    /// How the meters are drawn.
+    pub usage_meters: UsageMeters,
     /// Why agents start without Chasm's Claude plugin.
     pub plugin_problem: Option<String>,
     /// What Chasm's processes use, once sampled.
@@ -114,6 +117,18 @@ pub struct Meter {
     pub tone: Pace,
     /// Every window that hasn't reset, shortest first within each group.
     pub windows: Vec<PlanWindow>,
+    /// The fullest window of each span the provider reports, shortest
+    /// first: one bar each.
+    pub levels: Vec<Level>,
+}
+
+/// How full a provider's windows of one span are: the fullest across its
+/// groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Level {
+    pub span: PlanSpan,
+    pub used_pct: u16,
+    pub tone: Pace,
 }
 
 /// How a window's use compares with the time gone of it.
@@ -150,6 +165,14 @@ impl Pace {
             Self::Near => style::fail(),
         }
     }
+
+    /// A level bar's fill.
+    fn fill(self) -> Rgba {
+        match self {
+            Self::Within => style::muted(),
+            off => off.color(),
+        }
+    }
 }
 
 /// What the bar is derived from.
@@ -165,6 +188,8 @@ pub struct Inputs<'a> {
     pub plugin_problem: Option<&'a str>,
     pub resources: Option<crate::resources::StatusItem>,
     pub processes_open: bool,
+    /// `ui.usage_meters`.
+    pub usage_meters: UsageMeters,
     pub now_ms: i64,
 }
 
@@ -180,6 +205,7 @@ pub fn derive(i: &Inputs) -> BarState {
         live: i.model.map(|m| m.agents().count()),
         pr,
         meters: meters(i.usage, i.now_ms),
+        usage_meters: i.usage_meters,
         plugin_problem: i.plugin_problem.map(str::to_owned),
         resources: i.resources.clone(),
         processes_open: i.processes_open,
@@ -196,17 +222,32 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
                 .cloned()
                 .collect();
             // The fullest; the shorter of two as full, then the faster pace.
-            let top = (windows.iter()).max_by_key(|w| {
+            let fullness = |w: &&PlanWindow| {
                 (
                     w.used_pct,
                     std::cmp::Reverse(w.span),
                     Pace::of(w, u.usage.at_ms),
                 )
-            })?;
+            };
+            let top = windows.iter().max_by_key(fullness)?;
+            let levels = [PlanSpan::FiveHours, PlanSpan::SevenDays]
+                .into_iter()
+                .filter_map(|span| {
+                    let w = (windows.iter())
+                        .filter(|w| w.span == span)
+                        .max_by_key(fullness)?;
+                    Some(Level {
+                        span,
+                        used_pct: w.used_pct,
+                        tone: Pace::of(w, u.usage.at_ms),
+                    })
+                })
+                .collect();
             Some(Meter {
                 harness: u.harness,
                 used_pct: top.used_pct,
                 tone: Pace::of(top, u.usage.at_ms),
+                levels,
                 windows,
             })
         })
@@ -332,8 +373,17 @@ impl Render for StatusBar {
                     .child("No chasm skill"),
             );
         }
-        for meter in &s.meters {
-            bar = bar.child(sep()).child(meter_view(meter));
+        if !s.meters.is_empty() {
+            let bars = s.usage_meters;
+            bar = bar.child(div().flex_1()).child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S12)
+                    .pr(style::space::S7)
+                    .children(s.meters.iter().map(|m| meter_view(m, bars))),
+            );
         }
         bar
     }
@@ -397,7 +447,9 @@ fn sep() -> Div {
         .bg(style::border())
 }
 
-fn meter_view(m: &Meter) -> impl IntoElement {
+/// A provider's mark and a bar for each span it reports, the shorter
+/// first: so a provider with one window has one bar.
+fn meter_view(m: &Meter, bars: UsageMeters) -> impl IntoElement {
     let name = crate::harness::short_name(m.harness);
     let windows = m.windows.clone();
     div()
@@ -405,8 +457,7 @@ fn meter_view(m: &Meter) -> impl IntoElement {
         .flex_none()
         .flex()
         .items_center()
-        .gap(style::space::S5)
-        .text_color(style::muted())
+        .gap(style::space::S6)
         // Built when shown, so each window's pace is current.
         .tooltip_beside(move |_, cx| {
             let tip = UsageTip {
@@ -416,21 +467,92 @@ fn meter_view(m: &Meter) -> impl IntoElement {
             };
             cx.new(|_| tip).into()
         })
-        .child(name)
-        .child(
-            div()
+        .child(crate::harness::mark(
+            m.harness,
+            style::icon::I12,
+            style::faint(),
+            0.8,
+        ))
+        .child(match bars {
+            UsageMeters::Stacked => div()
+                .w(style::r(34.))
                 .flex()
-                .items_baseline()
-                .text_color(m.tone.color())
-                .child(m.used_pct.to_string())
-                .child(
+                .flex_col()
+                .gap(style::space::S2)
+                .children(m.levels.iter().map(|l| {
                     div()
-                        // A unit, smaller than its figure.
-                        .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
-                        .opacity(0.7)
-                        .child("%"),
-                ),
+                        .relative()
+                        .h(style::r(3.))
+                        .rounded(style::radius::R1_5)
+                        .bg(style::wash())
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(relative(share(l)))
+                                .min_w(px(1.))
+                                .rounded(style::radius::R1_5)
+                                .bg(l.tone.fill()),
+                        )
+                })),
+            UsageMeters::Columns => {
+                div()
+                    .flex()
+                    .gap(style::space::S2)
+                    .children(m.levels.iter().map(|l| {
+                        div()
+                            .relative()
+                            .w(style::r(4.))
+                            .h(style::r(13.))
+                            .rounded(style::radius::R1_5)
+                            .bg(style::wash())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(relative(share(l)))
+                                    .min_h(px(1.))
+                                    .rounded(style::radius::R1_5)
+                                    .bg(l.tone.fill()),
+                            )
+                    }))
+            }
+        })
+        // The figure is the window furthest off its pace, the fullest of
+        // those, in the colour its bar has too: so no bar is tinted
+        // without its figure. Its box holds two digits, so the meters
+        // keep their places as figures change.
+        .children(
+            (m.levels.iter())
+                .max_by_key(|l| (l.tone, l.used_pct))
+                .filter(|_| bars == UsageMeters::Stacked)
+                .map(|l| {
+                    div()
+                        .min_w(style::r(24.))
+                        .flex()
+                        .justify_end()
+                        .items_baseline()
+                        .text_color(l.tone.color())
+                        .child(l.used_pct.to_string())
+                        .child(
+                            div()
+                                // A unit, smaller than its figure.
+                                .text_size(style::ty::CAPTION.size * 0.82) // text-role: ok
+                                .opacity(0.7)
+                                .child("%"),
+                        )
+                }),
         )
+}
+
+/// The share of its bar that `level` fills.
+fn share(level: &Level) -> f32 {
+    f32::from(level.used_pct.min(100)) / 100.
 }
 
 /// A provider's plan usage (`.utip`): each window's use, a bar whose tick
@@ -721,6 +843,7 @@ pub(crate) mod tests {
                 plugin_problem: None,
                 resources: None,
                 processes_open: false,
+                usage_meters: Default::default(),
                 now_ms: 0,
             })
         };
@@ -775,6 +898,7 @@ pub(crate) mod tests {
                 plugin_problem: None,
                 resources: None,
                 processes_open: false,
+                usage_meters: Default::default(),
                 now_ms: 0,
             })
         };
@@ -821,7 +945,17 @@ pub(crate) mod tests {
             now,
             vec![window(PlanSpan::SevenDays, 90, now + HOUR)],
         )];
-        assert_eq!(meters(&full, now)[0].tone, Pace::Near);
+        let shown = meters(&full, now);
+        assert_eq!(shown[0].tone, Pace::Near);
+        // A provider that reports one window has one level.
+        assert_eq!(
+            shown[0].levels,
+            [Level {
+                span: PlanSpan::SevenDays,
+                used_pct: 90,
+                tone: Pace::Near,
+            }]
+        );
 
         // Half used, the five-hour window is ahead of its pace with one
         // hour of five gone; the weekly one, six days of seven gone, isn't.
@@ -880,6 +1014,18 @@ pub(crate) mod tests {
         assert_eq!(shown[0].harness, Harness::Agy);
         assert_eq!((shown[0].used_pct, shown[0].tone), (71, Pace::Within));
         assert_eq!(shown[0].windows.len(), 4);
+
+        // A bar for each span: the fullest of its windows across groups.
+        let levels: Vec<_> = (shown[0].levels.iter())
+            .map(|l| (l.span, l.used_pct, l.tone))
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                (PlanSpan::FiveHours, 3, Pace::Within),
+                (PlanSpan::SevenDays, 71, Pace::Within),
+            ]
+        );
 
         // Two groups tied on percentage and span: the one ahead of pace wins.
         let tie = [HarnessUsage {

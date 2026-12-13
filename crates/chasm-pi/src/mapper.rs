@@ -61,6 +61,8 @@ pub struct PiMapper {
     usage: UsageSnapshot,
     /// What the run's latest model call failed with, if it did.
     failure: Option<String>,
+    /// The failed attempt, in case Pi ends the retry without a final error.
+    retry_failure: Option<String>,
     /// The text and thinking blocks of the assistant message streaming,
     /// in the order they started. Pi may stream several at once.
     texts: Vec<Text>,
@@ -157,6 +159,7 @@ impl PiMapper {
             calls: HashMap::new(),
             usage: UsageSnapshot::default(),
             failure: None,
+            retry_failure: None,
             texts: Vec::new(),
             done_blocks: Vec::new(),
             tools: HashMap::new(),
@@ -446,11 +449,30 @@ impl PiMapper {
                     self.set_effort(level, out);
                 }
             }
-            "auto_retry_end" if msg["success"] == false => {
-                self.failure = msg["finalError"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .or(self.failure.take());
+            "auto_retry_start" => {
+                self.retry_failure = self.failure.take();
+                out.push(CanonicalEvent::ProviderRetry {
+                    retry: Some(chasm_model::ProviderRetry::new(
+                        msg["attempt"].as_u64(),
+                        msg["maxAttempts"].as_u64(),
+                        msg["delayMs"].as_f64(),
+                        msg["errorMessage"].as_str().map(str::to_owned),
+                    )),
+                });
+            }
+            "auto_retry_end" => {
+                out.push(CanonicalEvent::ProviderRetry { retry: None });
+                // A successful retry can still hit the output limit.
+                let previous = self.retry_failure.take();
+                if msg["success"] == false {
+                    self.failure = msg["finalError"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                        .or(self.failure.take())
+                        .or(previous)
+                        .or_else(|| Some("the model call failed".into()));
+                }
             }
             "compaction_start" => out.push(CanonicalEvent::Compacting {}),
             // An aborted compaction is left to the turn the abort ends,
@@ -487,8 +509,6 @@ impl PiMapper {
             | "queue_update"
             | "entry_appended"
             | "session_info_changed"
-            | "auto_retry_start"
-            | "auto_retry_end"
             | "summarization_retry_scheduled"
             | "summarization_retry_attempt_start"
             | "summarization_retry_finished" => {}
@@ -1030,6 +1050,7 @@ impl PiMapper {
         }
         self.turn = None;
         self.failure = None;
+        self.retry_failure = None;
         self.aborting = false;
     }
 }
@@ -1118,6 +1139,7 @@ pub fn model_list(models: &Value) -> Vec<ModelOption> {
                 efforts: efforts(m),
                 default: false,
                 default_effort: None,
+                speeds: Vec::new(),
             })
         })
         .collect()
@@ -1258,6 +1280,73 @@ mod tests {
 
     fn partial(text: &str) -> Value {
         json!({"partialResult": {"content": [{"type": "text", "text": text}]}})
+    }
+
+    #[test]
+    fn retry_preserves_output_limit_failure() {
+        let events = feed(&[
+            (0, pi("agent_start").1),
+            (1, pi("auto_retry_start").1),
+            (
+                2,
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"length"}}),
+            ),
+            (3, json!({"type":"auto_retry_end","success":true})),
+            (4, pi("agent_settled").1),
+        ]);
+        assert!(
+            matches!(
+                events.last(),
+                Some(CanonicalEvent::TurnEnded {
+                    outcome: TurnOutcome::Error { .. },
+                    ..
+                })
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn retry_rounds_jitter_and_omits_blank_reasons_and_zero_counts() {
+        let events = feed(&[(
+            0,
+            json!({"type":"auto_retry_start","attempt":0,"maxAttempts":0,"delayMs":1234.5,"errorMessage":"  "}),
+        )]);
+        assert!(
+            events.contains(&CanonicalEvent::ProviderRetry {
+                retry: Some(chasm_model::ProviderRetry {
+                    delay_ms: Some(1235),
+                    ..Default::default()
+                })
+            }),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn successful_retry_clears_the_failed_message_before_settling() {
+        let events = feed(&[
+            (0, pi("agent_start").1),
+            (
+                1,
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"error"}}),
+            ),
+            (2, pi("auto_retry_start").1),
+            (3, json!({"type":"auto_retry_end","success":true})),
+            (4, pi("agent_settled").1),
+        ]);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                ..,
+                CanonicalEvent::ProviderRetry { retry: Some(_) },
+                CanonicalEvent::ProviderRetry { retry: None },
+                CanonicalEvent::TurnEnded {
+                    outcome: TurnOutcome::Completed {},
+                    ..
+                }
+            ]
+        ));
     }
 
     #[test]

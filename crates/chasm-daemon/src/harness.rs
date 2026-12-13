@@ -127,7 +127,7 @@ pub(crate) trait HarnessDriver: Sync {
     /// The write of a prompt of `content` (see [`crate::attach::content`])
     /// as outbox intent `intent`, carrying `action`; `session` is the
     /// agent's session the run opened, if its handshake names one. `None`
-    /// if the run can't take one yet.
+    /// if the run can't take one yet. Codex takes `ask_approvals` here.
     fn prompt(
         &self,
         intent: &str,
@@ -135,6 +135,7 @@ pub(crate) trait HarnessDriver: Sync {
         content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
+        ask_approvals: bool,
     ) -> Option<Vec<u8>>;
 
     /// The write of a prompt joining the running turn, which the agent
@@ -149,7 +150,7 @@ pub(crate) trait HarnessDriver: Sync {
         _turn: Option<&str>,
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
-        self.prompt(intent, action, content, session, harness_env)
+        self.prompt(intent, action, content, session, harness_env, true)
     }
 
     /// The write interrupting the running turn, started by `cause`, in the
@@ -450,6 +451,7 @@ pub(crate) enum Choice<'a> {
     Mode(chasm_model::AgentMode),
     /// One of its [`efforts`](chasm_model::Harness::efforts).
     Effort(&'a str),
+    Speed(&'a str),
 }
 
 /// An answer to an agent's blocking request.
@@ -593,9 +595,10 @@ pub(crate) fn prompt_fits(
     max: usize,
     harness_env: &BTreeMap<String, String>,
 ) -> bool {
+    // Size for the longer of Codex's two approval policies (Bypass).
     let longest = "0".repeat(agy::MAX_SESSION_ID);
     driver
-        .prompt("", action, content, Some(&longest), harness_env)
+        .prompt("", action, content, Some(&longest), harness_env, false)
         .is_some_and(|w| w.len() <= max)
 }
 

@@ -28,6 +28,9 @@
 //! also refuses, for a harness that wants it, the agent's requests chasm
 //! doesn't serve, so they don't hold the run up.
 //!
+//! Codex takes approvals on each turn/start. The launch snapshot is for
+//! its handshake only. A steer leaves the running turn's policy alone.
+//!
 //! A harness that takes the approvals mode only at launch (agy) gets a
 //! switch of it by a restart: once the current run launched with the old
 //! mode is idle, the scheduler stops it, durably marked as a restart
@@ -46,9 +49,10 @@
 //! breakdown (`get_context_usage`), once per turn, before the next prompt
 //! goes out; the answer comes back on the run's stdout like any other.
 //!
-//! A model, mode or effort the user chose
+//! A model, mode, speed or effort the user chose
 //! ([`SetModel`](chasm_protocol::Action::SetModel),
 //! [`SetMode`](chasm_protocol::Action::SetMode),
+//! [`SetSpeed`](chasm_protocol::Action::SetSpeed),
 //! [`SetEffort`](chasm_protocol::Action::SetEffort)) goes to the session's
 //! run once, between turns: when no turn runs and no prompt is on its way
 //! to start one, ahead of the next prompt, so the turn running when it
@@ -230,13 +234,13 @@ fn swept_sessions(db: &Connection) -> rusqlite::Result<Vec<String>> {
              WHERE o.intent_id = {intent}) "
         )
     };
-    let (model, effort, mode) = (ungiven("model"), ungiven("effort"), ungiven("mode"));
+    let choices = CHOICES.map(ungiven).concat();
     let mut stmt = db.prepare(&format!(
         "SELECT session_id FROM prompts WHERE status = 'queued' \
          UNION SELECT s.session_id FROM sessions s WHERE s.current_run IS NOT NULL \
          AND s.harness != 'claude' AND NOT EXISTS (SELECT 1 FROM runs r \
          WHERE r.session_id = s.session_id AND r.run_id = s.current_run) \
-         {model}{effort}{mode}\
+         {choices}\
          UNION SELECT s.session_id FROM sessions s JOIN stop_intents st \
          ON st.session_id = s.session_id AND st.run_id = s.current_run WHERE st.restart = 1"
     ))?;
@@ -322,6 +326,7 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     }
     probe_context(shared, session)?;
     list_commands(shared, session)?;
+    restore_default(shared, session)?;
     give_choices(shared, session)?;
     loop {
         if !shared.state().session_blockers(session).is_empty() {
@@ -413,6 +418,8 @@ fn dispatch(shared: &Shared, session: &str, run: &str, turn: &Turn) -> Result<Co
 /// How the next prompt goes into a run, decided from its live state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Turn {
+    /// The Claude mode write confirmed before preparing this prompt.
+    mode_request: Option<String>,
     /// A turn runs: only a steer prompt goes, into it.
     steer_only: bool,
     /// The turn a prompt written while none runs waits behind.
@@ -421,6 +428,7 @@ struct Turn {
     ready: Option<String>,
     /// The agent's own ID of the running turn, once it named it.
     native: Option<String>,
+    reported_speed: Option<String>,
 }
 
 /// How the next prompt goes into `run`, or `None` while none can.
@@ -453,35 +461,51 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
             (false, Some(turn_key(live.last_turn)))
         }
     };
+    let mode_request = claude_mode_request(&shared.db(), session, run)?;
+    if let Some(id) = &mode_request
+        && !live
+            .mode_answer
+            .as_ref()
+            .is_some_and(|answer| &answer.id == id && answer.accepted)
+    {
+        return Ok(None);
+    }
     Ok(Some(Turn {
+        mode_request,
         steer_only,
         wait_turn,
         ready: live.ready_session(current).map(str::to_owned),
         native: live.native_turn.clone(),
+        reported_speed: if matches!(live.run, RunState::Running { .. }) {
+            live.speed.map(|r| r.tier)
+        } else {
+            None
+        },
     }))
 }
 
-/// Whether a run launched with `ran` must restart for the session's
-/// approvals mode `ask`: one of a harness that takes the mode at launch.
-fn approvals_stale(harness: chasm_model::Harness, ask: bool, ran: Option<bool>) -> bool {
-    harness.caps().approvals_mode && ran.is_some_and(|ran| ran != ask)
+struct Approvals {
+    harness: chasm_model::Harness,
+    ask: bool,
+    restart: bool,
 }
 
-/// Whether the session's current run was launched with an approvals mode
-/// that is no longer the session's.
-fn stale_approvals(db: &Connection, session: &str) -> rusqlite::Result<bool> {
-    let row: Option<(bool, Option<bool>)> = db
-        .query_row(
-            "SELECT ask_approvals, run_ask_approvals FROM sessions WHERE session_id = ?1",
-            [session],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((ask, ran)) = row else {
-        return Ok(false);
-    };
-    let harness = crate::harness::session_harness(db, session)?;
-    Ok(approvals_stale(harness, ask, ran))
+fn approvals(db: &Connection, session: &str) -> rusqlite::Result<Option<Approvals>> {
+    db.query_row(
+        "SELECT harness, ask_approvals, run_ask_approvals FROM sessions WHERE session_id = ?1",
+        [session],
+        |r| {
+            let harness = crate::harness::column(r, 0)?;
+            let ask: bool = r.get(1)?;
+            let ran: Option<bool> = r.get(2)?;
+            Ok(Approvals {
+                harness,
+                ask,
+                restart: harness.approvals_require_restart() && ran.is_some_and(|ran| ran != ask),
+            })
+        },
+    )
+    .optional()
 }
 
 /// Restarts the session's current run in a new one if the approvals mode
@@ -518,7 +542,9 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
             Some(false) => return Ok(true),
             None => {}
         }
-        if !stale_approvals(&db, session).map_err(sql)?
+        if !approvals(&db, session)
+            .map_err(sql)?
+            .is_some_and(|a| a.restart)
             || crate::seal::ended(&db, session, &run)
                 .map_err(sql)?
                 .is_some()
@@ -553,7 +579,9 @@ fn restart_for_approvals(shared: &Arc<Shared>, session: &str) -> Result<bool, St
             )
             .map_err(sql)?;
         if on_its_way
-            || !stale_approvals(&tx, session).map_err(sql)?
+            || !approvals(&tx, session)
+                .map_err(sql)?
+                .is_some_and(|a| a.restart)
             || crate::disposition::is_archived(&tx, session).map_err(sql)?
             || !matches!(
                 writable(&tx, &st, session, seq).map_err(sql)?,
@@ -735,9 +763,53 @@ fn given(shared: &Shared, session: &str) {
     }
 }
 
+/// A queued prompt waits for Claude to confirm this exact choice, including
+/// when it replaces a refused switch away from Bypass.
+fn claude_mode_request(
+    db: &Connection,
+    session: &str,
+    run: &str,
+) -> Result<Option<String>, String> {
+    let action: Option<String> = db.query_row(
+        "SELECT mode_action FROM sessions WHERE session_id = ?1 AND harness = 'claude' AND mode_action IS NOT NULL",
+        [session], |r| r.get(0)
+    ).optional().map_err(|e|e.to_string())?;
+    let Some(action) = action else {
+        return Ok(None);
+    };
+    let intent = IntentId::setting("mode", session, run, &action);
+    Ok(Some(crate::harness::claude::request_id(&intent)))
+}
+
+/// A refused restoration spends the Auto choice. Give Default its own
+/// intent so a refusal of that switch also holds the queue.
+fn restore_default(shared: &Shared, session: &str) -> Result<(), String> {
+    let live = shared.engine().live(session)?;
+    let Some(answer) = live
+        .mode_answer
+        .as_ref()
+        .filter(|a| a.restoring && !a.accepted)
+    else {
+        return Ok(());
+    };
+    let run = answer.run;
+    let mut db = shared.db();
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    if claude_mode_request(&tx, session, &run.to_string())?.as_ref() == Some(&answer.id) {
+        tx.execute(
+            "UPDATE sessions SET mode = 'default', mode_action = ?1 WHERE session_id = ?2 AND mode = 'auto'",
+            params![ulid::Ulid::generate().to_string(), session],
+        ).map_err(|e|e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// A session's choice for its turns, by its column of `sessions`, which
 /// also names its intents: in the order a run takes them.
-const CHOICES: [&str; 3] = ["model", "effort", "mode"];
+const CHOICES: [&str; 4] = ["model", "effort", "mode", "speed"];
 
 /// Writes the choices the user made for the session to its current run,
 /// those the run wasn't given yet, if it is between turns.
@@ -758,12 +830,26 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     let Some(run_id) = run_id else {
         return Ok(());
     };
-    let mut db = shared.db();
-    if pending_choices(&db, session, &run_id)?.is_empty() {
-        return Ok(());
-    }
     let run = crate::source::parse_run(&run_id).ok_or_else(|| format!("bad run {run_id}"))?;
     let live = shared.engine().live(session)?;
+    let paid = matches!(live.run, RunState::Running{run:r} if r == run)
+        && live
+            .speed
+            .as_ref()
+            .is_some_and(|s| s.tier != chasm_model::STANDARD);
+    let mut db = shared.db();
+    if pending_choices(&db, session, &run_id)?.is_empty()
+        && (!paid
+            || db
+                .query_row(
+                    "SELECT speed IS NOT NULL FROM sessions WHERE session_id = ?1",
+                    [session],
+                    |r| r.get::<_, bool>(0),
+                )
+                .map_err(|e| e.to_string())?)
+    {
+        return Ok(());
+    }
     // Between turns of this run, or before its first: a run shows in the
     // evidence from its first line on.
     let current = match live.run {
@@ -799,8 +885,15 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     if !matches!(
         writable(&tx, &st, session, run).map_err(|e| e.to_string())?,
         Writable::Yes(_)
-    ) || !enqueue_choices(&tx, session, &run_id, ready, mid_turn)?
-    {
+    ) {
+        return Ok(());
+    }
+    // A provider default never grants permission to use a paid tier.
+    if paid && !mid_turn {
+        tx.execute("UPDATE sessions SET speed = ?1, speed_action = 'restore' WHERE session_id = ?2 AND speed IS NULL",
+            params![chasm_model::STANDARD, session]).map_err(|e| e.to_string())?;
+    }
+    if !enqueue_choices(&tx, session, &run_id, ready, mid_turn, &live)? {
         return Ok(());
     }
     tx.commit().map_err(|e| e.to_string())?;
@@ -808,6 +901,7 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
     drop(db);
     shared.engine().control_changed(session);
     crate::live::kick(shared, &(session.to_owned(), run_id));
+    given(shared, session);
     Ok(())
 }
 
@@ -818,9 +912,9 @@ fn pending_choices(
     session: &str,
     run: &str,
 ) -> Result<Vec<(&'static str, String, String)>, String> {
-    let row: Option<[Option<String>; 6]> = db
+    let row: Option<[Option<String>; 8]> = db
         .query_row(
-            "SELECT model, model_action, effort, effort_action, mode, mode_action \
+            "SELECT model, model_action, effort, effort_action, mode, mode_action, speed, speed_action \
              FROM sessions WHERE session_id = ?1",
             [session],
             |r| {
@@ -831,6 +925,8 @@ fn pending_choices(
                     r.get(3)?,
                     r.get(4)?,
                     r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
                 ])
             },
         )
@@ -864,6 +960,7 @@ fn enqueue_choices(
     run: &str,
     ready: Option<&str>,
     mid_turn: bool,
+    live: &LiveState,
 ) -> Result<bool, String> {
     let mut pending = pending_choices(tx, session, run)?;
     if mid_turn {
@@ -872,20 +969,67 @@ fn enqueue_choices(
     if pending.is_empty() {
         return Ok(false);
     }
-    let driver = crate::harness::session_driver(tx, session)?;
+    let harness = crate::harness::session_harness(tx, session).map_err(|e| e.to_string())?;
+    let driver = crate::harness::driver(harness);
     let mut wrote = false;
-    for (setting, value, intent) in pending {
+    for (setting, value, mut intent) in pending {
         let choice = match setting {
             "model" => Choice::Model(&value),
             "effort" => Choice::Effort(&value),
+            "speed" => Choice::Speed(&value),
             _ => match chasm_model::AgentMode::parse(&value) {
                 Some(mode) => Choice::Mode(mode),
                 None => continue,
             },
         };
-        let Some(payload) = driver.choose(&intent, choice, ready) else {
+        // A mode reported by the provider alone grants no permission to
+        // restore Auto. Only an answer to this session's same choice counts.
+        let mut payload = if setting == "mode"
+            && value == "auto"
+            && let Some(answer) = &live.mode_answer
+            && claude_mode_request(tx, session, &answer.run.to_string())?.as_ref()
+                == Some(&answer.id)
+        {
+            if !answer.accepted {
+                continue;
+            }
+            crate::harness::claude::restore_auto(&intent)
+        } else if let Some(payload) = driver.choose(&intent, choice, ready) {
+            payload
+        } else {
             continue;
         };
+        if setting == "speed" && value != chasm_model::STANDARD {
+            // A saved choice can outlive the model or the offer. Codex
+            // lists models in its handshake. Ask Claude before replay.
+            if harness == chasm_model::Harness::Claude
+                && outbox::get(tx, &format!("{intent}:check"))
+                    .map_err(|e| e.to_string())?
+                    .is_none()
+            {
+                intent.push_str(":check");
+                payload = crate::harness::claude::check_speed(&intent);
+            } else if !speed_available(live, &value)
+                || (harness == chasm_model::Harness::Claude && live.speed.is_none())
+            {
+                let clear = live
+                    .speed
+                    .as_ref()
+                    .is_some_and(|r| r.tier != chasm_model::STANDARD);
+                tx.execute(
+                    "UPDATE sessions SET speed = ?1 WHERE session_id = ?2",
+                    params![clear.then_some(chasm_model::STANDARD), session],
+                )
+                .map_err(|e| e.to_string())?;
+                wrote = true;
+                if !clear {
+                    continue;
+                }
+                payload = driver
+                    .choose(&intent, Choice::Speed(chasm_model::STANDARD), ready)
+                    .unwrap();
+            }
+        }
         match outbox::enqueue_action(
             tx,
             outbox::Intent {
@@ -908,6 +1052,16 @@ fn enqueue_choices(
     Ok(wrote)
 }
 
+fn speed_available(live: &LiveState, tier: &str) -> bool {
+    chasm_model::ModelOption::speed_model(&live.models, live.model.as_deref())
+        .is_some_and(|m| m.supports_speed(tier))
+        && live
+            .speed
+            .as_ref()
+            .and_then(chasm_model::SpeedReport::blocked)
+            .is_none()
+}
+
 /// Whether run `run` of `session` has yet to answer a choice chasm gave
 /// it, for a harness that answers them: one written, or to be, that
 /// can reach it, beyond those `live` shows it answered.
@@ -917,11 +1071,12 @@ fn choice_unanswered(
     run: &str,
     live: &LiveState,
 ) -> Result<bool, String> {
-    if !crate::harness::session_driver(db, session)?.answers_choices() {
-        return Ok(false);
-    }
+    let all = crate::harness::session_driver(db, session)?.answers_choices();
     let mut given = 0;
     for setting in CHOICES {
+        if !all && setting != "speed" {
+            continue;
+        }
         let n: u32 = db
             .query_row(
                 "SELECT COUNT(*) FROM outbox WHERE session_id = ?1 AND run_id = ?2 \
@@ -932,7 +1087,12 @@ fn choice_unanswered(
             .map_err(|e| e.to_string())?;
         given += n;
     }
-    Ok(given > live.choices_answered)
+    let answered = if matches!(live.run, RunState::Running { .. }) {
+        live.choices_answered
+    } else {
+        0
+    };
+    Ok(given > answered)
 }
 
 /// Moves the session's current run on towards taking prompts: refuses
@@ -965,11 +1125,16 @@ fn prepare_run(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
         )
     };
     let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
-    let live = shared.engine().live(session)?;
+    let crate::session::Snapshot { live, control } = shared.engine().snapshot(session)?;
     if matches!(live.run, RunState::Ended { run: ended, .. } if ended >= seq) {
         return Ok(());
     }
     let mut writes = Vec::new();
+    if let Some((key, payload)) = control
+        && matches!(live.run, RunState::Running { run } if run == seq)
+    {
+        writes.push((format!("control:{session}:{run}:{key}"), payload));
+    }
     if driver.refuses_unsupported() {
         for open in &live.open_requests {
             if open.id.run == seq && matches!(open.req, Request::Unsupported { .. }) {
@@ -1251,6 +1416,7 @@ struct Prepared {
     prompt: Queued,
     intent: String,
     payload: Vec<u8>,
+    ask_approvals: bool,
     /// The rewind or handover whose conversation it carries to the agent.
     catch_up: Option<ActionId>,
     /// The rewind or handover owed when it was prepared, carried or not.
@@ -1279,20 +1445,29 @@ fn prepare(
     turn: &Turn,
 ) -> Result<Option<Prepared>, String> {
     let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
-    let (prompt, driver) = {
+    let (prompt, driver, ask_approvals) = {
         let db = shared.db();
         // As [`commit`] will find it, so nothing is read for a run that
         // can't take it.
         let writable = writable(&db, &shared.state(), session, seq).map_err(|e| e.to_string())?;
-        if !matches!(writable, Writable::Yes(_))
-            || !turn.steer_only && stale_approvals(&db, session).map_err(|e| e.to_string())?
-        {
+        if !matches!(writable, Writable::Yes(_)) {
+            return Ok(None);
+        }
+        let Some(Approvals {
+            harness,
+            ask,
+            restart,
+        }) = approvals(&db, session).map_err(|e| e.to_string())?
+        else {
+            return Ok(None);
+        };
+        if !turn.steer_only && restart {
             return Ok(None);
         }
         let Some(prompt) = next_prompt(&db, session, turn.steer_only)? else {
             return Ok(None);
         };
-        (prompt, crate::harness::session_driver(&db, session)?)
+        (prompt, crate::harness::driver(harness), ask)
     };
     // The files as the turn finds them, for a rewind to before it. A side
     // chat shares its parent's worktree, so its baseline would hold the
@@ -1355,7 +1530,7 @@ fn prepare(
             turn.native.as_deref(),
             &env,
         ),
-        false => driver.prompt(&intent, prompt.action, &content, ready, &env),
+        false => driver.prompt(&intent, prompt.action, &content, ready, &env, ask_approvals),
     };
     let Some(payload) = payload else {
         return Ok(None);
@@ -1364,6 +1539,7 @@ fn prepare(
         prompt,
         intent,
         payload,
+        ask_approvals,
         catch_up,
         owed: owed.map(|o| o.action),
         notes,
@@ -1399,6 +1575,7 @@ fn commit(
         prompt,
         intent,
         payload,
+        ask_approvals,
         catch_up,
         owed,
         notes,
@@ -1445,23 +1622,42 @@ fn commit(
     {
         return Ok(Committed::Again);
     }
-    // A run about to restart for its approvals mode takes only steers into
-    // the turn it runs.
-    if !turn.steer_only && stale_approvals(&tx, session).map_err(|e| e.to_string())? {
-        return Ok(Committed::No);
+    if claude_mode_request(&tx, session, run)? != turn.mode_request {
+        return Ok(Committed::Again);
     }
-    // A turn starts on the latest choices, however recently made.
-    let gave =
-        !turn.steer_only && enqueue_choices(&tx, session, run, turn.ready.as_deref(), false)?;
-    // An agent that answers its choices takes the prompt once it has.
-    if gave && crate::harness::session_driver(&tx, session)?.answers_choices() {
-        tx.commit().map_err(|e| e.to_string())?;
-        drop(st);
-        drop(db);
-        given(shared, session);
-        shared.engine().control_changed(session);
-        crate::live::kick(shared, &(session.to_owned(), run.to_owned()));
-        return Ok(Committed::No);
+    if !turn.steer_only {
+        // The selection can change while checkpointing or encoding attachments.
+        let Some(Approvals { ask, restart, .. }) =
+            approvals(&tx, session).map_err(|e| e.to_string())?
+        else {
+            return Ok(Committed::No);
+        };
+        if restart {
+            return Ok(Committed::No);
+        }
+        if ask != ask_approvals {
+            return Ok(Committed::Again);
+        }
+        if !pending_choices(&tx, session, run)?.is_empty() {
+            return Ok(Committed::Again);
+        }
+        // An answer can be a refusal. Hold until the user retries or
+        // selects the tier the provider is actually using.
+        let selected: Option<String> = tx
+            .query_row(
+                "SELECT speed FROM sessions WHERE session_id = ?1",
+                [session],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if turn
+            .reported_speed
+            .as_deref()
+            .unwrap_or(chasm_model::STANDARD)
+            != selected.as_deref().unwrap_or(chasm_model::STANDARD)
+        {
+            return Ok(Committed::No);
+        }
     }
     match outbox::enqueue_action(
         &tx,
@@ -1521,9 +1717,6 @@ fn commit(
     tx.commit().map_err(|e| e.to_string())?;
     drop(st);
     drop(db);
-    if gave {
-        given(shared, session);
-    }
     Ok(Committed::Yes)
 }
 

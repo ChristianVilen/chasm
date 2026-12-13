@@ -1,0 +1,31 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "Place": {
+          "target": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm"
+            },
+            "base_rev": 7
+          },
+          "resource": {
+            "Command": {
+              "command": "exec npm run dev"
+            }
+          },
+          "at": {
+            "BesideAgent": {
+              "session": "01JEB6R2A1B2C3D4E5F6G7H8J0",
+              "axis": "LeftRight",
+              "side": "After",
+              "name": "Dev server"
+            }
+          }
+        }
+      }
+    }
+  }
+}

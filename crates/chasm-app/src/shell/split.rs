@@ -1077,6 +1077,17 @@ impl Shell {
             .child(self.controls(at, terminal, cx))
     }
 
+    pub(super) fn header_title(
+        &self,
+        id: chasm_model::SessionId,
+        agent: Option<&AgentRow>,
+    ) -> String {
+        self.submitted_titles.get(&id).map_or_else(
+            || sidebar::model::agent_name(agent),
+            |(_, title)| title.clone(),
+        )
+    }
+
     /// An agent pane's header: its session's title, with the pane's
     /// controls, over what it is doing, which agent and model run it, and
     /// where, with the worktree branch's pull request.
@@ -1093,7 +1104,7 @@ impl Shell {
         if let Some(agent) = agent.filter(|a| a.side_chat_of.is_some()) {
             return self.side_chat_header(agent, at, cx);
         }
-        let title = sidebar::model::agent_name(agent);
+        let title = self.header_title(id, agent);
         let live = chat.and_then(|c| c.read(cx).subagent_status(cx));
         let status = sidebar::status_label(agent, self.loaded, live);
         let sep = || {

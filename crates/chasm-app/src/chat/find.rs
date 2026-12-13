@@ -1246,6 +1246,71 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn a_preview_represents_its_alt_for_selection_and_find(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("diagram.png");
+        image::RgbaImage::new(120, 60).save(&path).unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let source = format!(
+            "### Overview\n[![Diagram]({})](https://example.org)\nAfter",
+            path.display()
+        );
+        serve(cx, vec![reply(1, &source, ItemStatus::Complete)], None);
+        frames(cx);
+        let chat = &chats[0];
+        let selection = chat.read_with(cx, |c, _| c.selection.clone());
+        let image = cx.debug_bounds("markdown-image").unwrap();
+        selection.update(cx, |s, cx| {
+            use chasm_ui::selectable::Pos;
+            let key = |label| s.paragraphs().find(|(_, text)| *text == label).unwrap().0;
+            s.select(
+                Pos {
+                    key: key("Overview"),
+                    offset: 0,
+                },
+                Pos {
+                    key: key("After"),
+                    offset: "After".len(),
+                },
+                cx,
+            );
+        });
+        frames(cx);
+        selection.update(cx, |s, cx| {
+            let [(_, heading), (_, preview), (_, after)] = s.selection_rects() else {
+                panic!("expected just the heading, preview and following prose");
+            };
+            assert_eq!(*preview, image);
+            assert!(heading.bottom() <= image.top() && image.bottom() <= after.top());
+            assert!(image.top() - heading.bottom() < heading.size.height);
+            s.clear(cx);
+        });
+        frames(cx);
+        let left = point(image.left() + px(1.), image.center().y);
+        let right = point(image.right() - px(1.), image.center().y);
+        cx.simulate_mouse_down(left, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(right, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(right, MouseButton::Left, Modifiers::none());
+        frames(cx);
+        assert_eq!(selection.read_with(cx, |s, _| s.selected_text()), "Diagram");
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(
+            right,
+            Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        frames(cx);
+        assert_eq!(cx.opened_url(), None);
+        find(chat, "Diagram", cx);
+        let rect = selection.read_with(cx, |s, _| s.found_reveal().unwrap().2);
+        assert_eq!(rect.unwrap(), cx.debug_bounds("markdown-image").unwrap());
+    }
+
+    #[gpui::test]
     fn finds_across_a_long_transcript_and_jumps_out_of_view(cx: &mut TestAppContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);

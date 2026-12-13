@@ -472,8 +472,9 @@ fn an_initialize_answer_lists_commands_and_agents() {
     let plugin = CommandSource::Plugin {
         name: "chasm".into(),
     };
+    assert!(matches!(&events[2], CanonicalEvent::Models { models } if models[0].default));
     assert_eq!(
-        &events[2..],
+        &events[3..],
         [CanonicalEvent::Commands {
             commands: vec![
                 AgentCommand {
@@ -656,6 +657,133 @@ fn a_model_switch_reports_the_model_claude_resolved() {
             },
         ]
     );
+}
+
+#[test]
+fn a_failed_speed_write_is_visible_and_only_the_readback_counts() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-set-speed-1","subtype":"error","error":"not allowed"}}),
+        json!({"type":"control_response","response":{"request_id":"chasm-speed-1","subtype":"success","response":{"fast_mode_state":"off"}}}),
+    ]);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::AgentError { .. }))
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, CanonicalEvent::ChoiceAnswered {}))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_empty_initialize_answer_does_not_replace_the_catalog() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success","response":{"models":[]}}}),
+    ]);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, CanonicalEvent::Models { .. }))
+    );
+}
+
+#[test]
+fn fast_requires_model_support_and_reports_opt_in_and_cooldown() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success",
+            "response":{"fast_mode_state":"off","fast_mode_disabled_reason":"sdk_opt_in_required",
+            "models":[{"value":"opus","resolvedModel":"claude-opus-5-5","supportsFastMode":true},
+                      {"value":"haiku"}]}}}),
+        json!({"type":"system","subtype":"init","model":"claude-opus-5-5","fast_mode_state":"on","session_id":"x"}),
+        json!({"type":"result","subtype":"success","fast_mode_state":"cooldown","session_id":"x"}),
+    ]);
+    let models = events
+        .iter()
+        .find_map(|e| match e {
+            CanonicalEvent::Models { models } => Some(models),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(models[0].speeds[0].id, "fast");
+    assert!(models[1].speeds.is_empty());
+    let reports: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::Speed { report } => Some((
+                report.tier.as_str(),
+                report.cooldown,
+                report.disabled_reason.as_deref(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reports,
+        [
+            ("default", false, Some("sdk_opt_in_required")),
+            ("fast", false, None),
+            ("fast", true, None)
+        ]
+    );
+}
+
+#[test]
+fn an_older_mode_reply_cannot_replace_the_latest_confirmation() {
+    let mut mapper = Mapper::new(RunSeq(1));
+    for (id, mode) in [("chasm-a", "auto"), ("chasm-b", "plan")] {
+        mapper.written(json!({"type":"control_request","request_id":id,"request":{"subtype":"set_permission_mode","mode":mode}}).to_string().as_bytes());
+    }
+    let mut events = Vec::new();
+    for (id, mode) in [("chasm-b", "plan"), ("chasm-a", "auto")] {
+        mapper.control_response(
+            &json!({"subtype":"success","request_id":id,"response":{"mode":mode}}),
+            &mut events,
+        );
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, CanonicalEvent::ModeAnswered { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(mapper.mode.as_deref(), Some("plan"));
+}
+
+#[test]
+fn explicit_negative_auto_capability_is_reported() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"request_id":"chasm-init","subtype":"success",
+        "response":{"models":[{"value":"opus","resolvedModel":"claude-opus-5-5","supportsAutoMode":false},{"value":"haiku"}]}}}),
+    ]);
+    assert!(events.contains(&CanonicalEvent::AutoUnsupported {
+        models: vec!["opus".into(), "claude-opus-5-5".into()]
+    }));
+}
+
+#[test]
+fn claude_reports_auto_before_and_during_a_turn() {
+    let events = decode(&[
+        json!({"type":"control_response","response":{"subtype":"success",
+            "request_id":"chasm-init","response":{"current_permission_mode":"default"}}}),
+        json!({"type":"control_response","response":{"subtype":"success",
+            "request_id":"chasm-01","response":{"mode":"auto"}}}),
+        json!({"type":"system","subtype":"status","status":null,"permissionMode":"auto"}),
+        json!({"type":"system","subtype":"init","session_id":SESSION,"permissionMode":"plan"}),
+        json!({"type":"system","subtype":"status","status":null,"permissionMode":"auto"}),
+    ]);
+    let modes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            CanonicalEvent::Mode { mode } => Some(mode.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(modes, ["default", "auto", "plan", "auto"]);
 }
 
 #[test]
@@ -1593,6 +1721,52 @@ fn git_and_pull_request_events_are_notes() {
                 action: Some("created".into()),
                 branch: Some("feature-x".into()),
             },
+        ]
+    );
+}
+
+#[test]
+fn retry_rounds_jitter_and_prefers_http_status_to_unknown() {
+    let events = decode(&[
+        init("claude-sonnet-4-5"),
+        prompt("u1", "go"),
+        json!({"type":"system","subtype":"api_retry","attempt":0,"max_retries":0,"error":"unknown","error_status":529,"retry_delay_ms":8000.0}),
+    ]);
+    assert!(
+        events.contains(&CanonicalEvent::ProviderRetry {
+            retry: Some(chasm_model::ProviderRetry {
+                delay_ms: Some(8000),
+                reason: Some("HTTP 529".into()),
+                ..Default::default()
+            })
+        }),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn api_retry_reports_the_wait_and_falls_back_to_http_status() {
+    let events = decode(&[
+        init("claude-sonnet-4-5"),
+        prompt("u1", "go"),
+        json!({"type":"system", "subtype":"api_retry", "attempt":2, "max_retries":5,
+            "retry_delay_ms":8000, "error_status":529, "error":"overloaded"}),
+        json!({"type":"system", "subtype":"api_retry", "error_status":429}),
+    ]);
+    let retries: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::ProviderRetry { retry: Some(r) } => {
+                Some((r.attempt, r.max_attempts, r.delay_ms, r.reason.as_deref()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        retries,
+        [
+            (Some(2), Some(5), Some(8000), Some("overloaded")),
+            (None, None, None, Some("HTTP 429")),
         ]
     );
 }

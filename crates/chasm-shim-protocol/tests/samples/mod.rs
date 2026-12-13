@@ -152,6 +152,7 @@ pub fn requests() -> Vec<Request> {
             count: 100,
         },
         Request::Signal { sig: -9 },
+        Request::Private(PrivateLine(vec![1])),
         Request::SignalForeground { sig: 2, pgid: 4321 },
         Request::Ack { out_offset: 99 },
         Request::Frames { on: false },
@@ -375,6 +376,7 @@ pub fn events() -> Vec<Event> {
         },
         Event::Ownership { owned: true },
         Event::Ownership { owned: false },
+        Event::Private(PrivateLine(vec![1])),
         Event::Found(Found {
             id: 7,
             history_gen: 2,

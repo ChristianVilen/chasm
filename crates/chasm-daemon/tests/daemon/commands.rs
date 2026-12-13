@@ -4974,6 +4974,97 @@ fn a_run_is_asked_once_for_the_commands_live_lists() {
 }
 
 #[test]
+fn claude_mcp_status_and_login_are_private() {
+    use chasm_protocol::McpStatus;
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(
+        app.act(send(session, "MCP fixture", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("Claude to answer", || {
+        live.live_state(&session.to_string())
+            .last_turn_end
+            .is_some()
+    });
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    assert_eq!(
+        app.fetch(request(None)),
+        Ok(FetchBody::Mcp {
+            browser: None,
+            callback_expected: false
+        })
+    );
+    app.wait("Claude's MCP list", |a| {
+        a.live(handle).is_some_and(|s| s.mcp.len() == 3)
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    assert_eq!(
+        rows.iter().map(|r| r.status).collect::<Vec<_>>(),
+        [
+            McpStatus::NeedsSignIn,
+            McpStatus::Connecting,
+            McpStatus::Failed
+        ]
+    );
+    assert!(app.fetch(request(Some(rows[1].key.clone()))).is_err());
+    let Ok(FetchBody::Mcp {
+        browser: Some(browser),
+        callback_expected: true,
+    }) = app.fetch(request(Some(rows[0].key.clone())))
+    else {
+        panic!("missing browser handoff")
+    };
+    assert!(browser.as_str().contains("private-fixture"));
+    assert!(!format!("{browser:?}{rows:?}").contains("private-fixture"));
+    let callback = |key| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: Some(key),
+        callback: Some(
+            chasm_protocol::BrowserAuth::try_from(
+                "http://127.0.0.1:7777/callback?code=private-fixture".to_owned(),
+            )
+            .unwrap(),
+        ),
+    };
+    assert!(app.fetch(callback(rows[1].key.clone())).is_err());
+    let redirect = callback(rows[0].key.clone());
+    assert!(!format!("{redirect:?}").contains("private-fixture"));
+    assert!(app.fetch(redirect.clone()).is_ok());
+    assert!(app.fetch(redirect).is_err());
+    assert_eq!(
+        app.fetch(request(Some(rows[0].key.clone()))),
+        Ok(FetchBody::Mcp {
+            browser: None,
+            callback_expected: false
+        })
+    );
+    app.wait("silent login to reconnect", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.mcp[0].status == McpStatus::Connecting)
+    });
+    let results = app.fetch_all(vec![request(None), request(None)]);
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    app.wait("Claude connected", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.mcp[0].status == McpStatus::Connected)
+    });
+    for file in [IN_LOG, session_dir::OUT] {
+        let bytes = fs::read(live.dir(&session.to_string(), "1").join(file)).unwrap();
+        let data = String::from_utf8_lossy(&bytes);
+        assert!(!data.contains("private-fixture") && !data.contains("chasm-private-"));
+    }
+}
+
+#[test]
 fn a_model_choice_applies_from_the_next_turn() {
     let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
     let mut s = String::new();
@@ -5165,6 +5256,196 @@ fn mode_and_effort_choices_reach_the_agent_before_its_next_turn() {
         .filter(|(_, p)| String::from_utf8_lossy(p).contains("set_permission_mode"))
         .count();
     assert_eq!(modes, 2);
+}
+
+#[test]
+fn refused_auto_holds_prompts_until_the_user_confirms_another_mode() {
+    use chasm_model::AgentMode;
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    let mode = |mode| Action::SetMode { session, mode };
+    assert_eq!(app.act(mode(AgentMode::Bypass)), done(None));
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("Bypass", || {
+        let state = live.live_state(&id);
+        state.last_turn.is_some()
+            && state.turn == TurnState::Idle {}
+            && state.mode.as_deref() == Some("bypassPermissions")
+    });
+    fs::write(
+        live.fake.path().join("settings.json"),
+        r#"{"permissions":{"disableAutoMode":"disable"}}"#,
+    )
+    .unwrap();
+    assert_eq!(app.act(mode(AgentMode::Auto)), done(None));
+    assert_eq!(app.act(send(session, "held", SendMode::Queue)), done(None));
+    wait_until("Claude's refusal", || {
+        let state = live.live_state(&id);
+        state
+            .auto_unavailable
+            .is_some_and(|s| s.reason.contains("disabled by settings"))
+            && state.mode.as_deref() == Some("bypassPermissions")
+    });
+    app.wait("the refusal cleared pending Auto", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.mode.is_none())
+    });
+    assert_eq!(
+        app.act(Action::SetModel {
+            session,
+            model: "sonnet".into()
+        }),
+        done(None)
+    );
+    wait_until("the model to change", || {
+        live.live_state(&id).model.as_deref() == Some("claude-sonnet-5-5")
+    });
+    assert!(live.live_state(&id).auto_unavailable.is_some());
+    assert_eq!(app.act(mode(AgentMode::Default)), done(None));
+    wait_until("the held turn", || {
+        user_texts(&live.timeline(&id)) == ["first", "held"]
+    });
+    let writes: Vec<_> = accepted(&live, &id, "1")
+        .into_iter()
+        .map(|(_, b)| String::from_utf8_lossy(&b).into_owned())
+        .collect();
+    let at = |s: &str| {
+        writes
+            .iter()
+            .position(|w| w.contains(s))
+            .unwrap_or_else(|| panic!("{s}: {writes:?}"))
+    };
+    assert!(at(r#""mode":"default""#) < at("held"), "{writes:?}");
+}
+
+fn stopped_auto(refuse: bool) -> (Live, App, SessionId, String) {
+    use chasm_client::ctl::{Request, Response};
+    use chasm_model::{AgentMode, RunState};
+    let live = Live::new(&["### respond", "### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let id = session.to_string();
+    if refuse {
+        assert_eq!(
+            app.act(send(session, "before", SendMode::Queue)),
+            done(None)
+        );
+        wait_until("the first turn", || {
+            let state = live.live_state(&id);
+            state.last_turn.is_some() && state.turn == TurnState::Idle {}
+        });
+        fs::write(
+            live.fake.path().join("settings.json"),
+            r#"{"permissions":{"disableAutoMode":"disable"}}"#,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        app.act(Action::SetMode {
+            session,
+            mode: AgentMode::Auto
+        }),
+        done(None)
+    );
+    if !refuse {
+        assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    }
+    wait_until("Auto", || {
+        let state = live.live_state(&id);
+        if refuse {
+            return state.auto_unavailable.is_some();
+        }
+        state.last_turn.is_some()
+            && state.turn == TurnState::Idle {}
+            && state.mode.as_deref() == Some("auto")
+    });
+    assert!(matches!(
+        live.ctl(Request::StopRun {
+            session_id: id.clone(),
+            run_id: "1".into()
+        }),
+        Response::StopRequested(_)
+    ));
+    wait_until("stopped", || {
+        matches!(live.live_state(&id).run, RunState::Ended { .. })
+            && live
+                .env
+                .db()
+                .query_row(
+                    "SELECT completed_ms IS NOT NULL FROM stop_intents WHERE session_id = ?1",
+                    [&id],
+                    |r| r.get::<_, bool>(0),
+                )
+                .unwrap()
+    });
+    (live, app, session, id)
+}
+
+#[test]
+fn a_refusal_is_not_consent_to_restore_auto() {
+    let (live, mut app, session, id) = stopped_auto(true);
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    wait_until("run 2", || live.fake.path().join("record-1").exists());
+    assert_eq!(
+        app.act(Action::SetModel {
+            session,
+            model: "sonnet".into()
+        }),
+        done(None)
+    );
+    wait_until("the model to change", || {
+        live.live_state(&id).model.as_deref() == Some("claude-sonnet-5-5")
+    });
+    assert!(
+        !accepted(&live, &id, "2")
+            .iter()
+            .any(|(_, b)| String::from_utf8_lossy(b).contains("set_permission_mode"))
+    );
+}
+
+#[test]
+fn unavailable_auto_on_resume_requests_default_before_the_prompt() {
+    let (live, mut app, session, id) = stopped_auto(false);
+    fs::write(
+        live.fake.path().join("settings.json"),
+        r#"{"permissions":{"disableAutoMode":"disable"}}"#,
+    )
+    .unwrap();
+    assert_eq!(app.act(send(session, "again", SendMode::Queue)), done(None));
+    wait_until("Default after refusal", || {
+        let state = live.live_state(&id);
+        state.last_turn.is_some_and(|t| t.run == RunSeq(2))
+            && state.mode.as_deref() == Some("default")
+            && state.auto_unavailable.is_some()
+    });
+    let writes: Vec<_> = accepted(&live, &id, "2")
+        .into_iter()
+        .filter_map(|(_, b)| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .filter_map(|w| w["request"]["mode"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(writes, ["auto", "default"]);
+}
+
+#[test]
+fn claude_takes_auto_on_launch_and_resume_and_can_leave_it_mid_turn() {
+    use chasm_model::{AgentMode, RunState};
+    let (live, mut app, session, id) = stopped_auto(false);
+    let mode = |mode| Action::SetMode { session, mode };
+    assert_eq!(app.act(send(session, "work", SendMode::Queue)), done(None));
+    let working_in = |mode| {
+        let state = live.live_state(&id);
+        matches!(state.run, RunState::Running { run: RunSeq(2) })
+            && matches!(state.turn, TurnState::Running { .. })
+            && state.mode.as_deref() == Some(mode)
+    };
+    wait_until("the resumed turn in Auto", || working_in("auto"));
+    for (mode_name, expected) in [(AgentMode::Default, "default"), (AgentMode::Auto, "auto")] {
+        assert_eq!(app.act(mode(mode_name)), done(None));
+        wait_until("Claude to switch during the turn", || working_in(expected));
+    }
 }
 
 /// A mode chosen while Claude's turn runs reaches it in that turn, as
@@ -5562,6 +5843,44 @@ fn a_configured_default_mode_starts_claude_bypassing_permissions() {
     let prompt = at(&[r#""type":"user""#]).expect("the prompt");
     let bypass = at(&["set_permission_mode", r#""mode":"bypassPermissions""#]);
     assert!(bypass.is_some_and(|i| i < prompt), "{writes:?}");
+}
+
+#[test]
+fn claude_speed_waits_for_explicit_opt_in_and_resets_on_an_unsupported_model() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let sid = session.to_string();
+    let model = |id: &str| Action::SetModel {
+        session,
+        model: id.into(),
+    };
+    assert_eq!(app.act(model("opus")), done(None));
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("Claude's Fast capability", |app| {
+        app.live(handle)
+            .is_some_and(|s| s.model_option("opus").is_some())
+    });
+    assert_eq!(
+        app.act(Action::SetSpeed {
+            session,
+            tier: "fast".into(),
+            confirmed: true
+        }),
+        done(None)
+    );
+    assert_eq!(app.act(send(session, "one", SendMode::Queue)), done(None));
+    wait_until("Claude took Fast and ran the prompt", || {
+        let state = live.live_state(&sid);
+        state.last_turn_end.is_some() && state.speed.is_some_and(|s| s.tier == "fast")
+    });
+    assert_eq!(app.act(model("haiku")), done(None));
+    assert_eq!(app.act(send(session, "two", SendMode::Queue)), done(None));
+    wait_until("Claude switched back to Standard", || {
+        let state = live.live_state(&sid);
+        state.last_turn_end.is_some_and(|t| t.turn.n == 2)
+            && state.speed.is_some_and(|s| s.tier == "default")
+    });
 }
 
 /// Claude tells the effort a run takes only when asked: as the run

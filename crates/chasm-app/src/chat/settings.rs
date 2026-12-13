@@ -4,13 +4,10 @@
 //! agent reported, with a menu to choose what its next turns use. A mode
 //! the agent hasn't taken yet shows in its pill as "Now → Next", and the
 //! menu ticks it and says when it takes over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
-//! agents from their next turn. ⇧⇥ steps through
-//! the modes, as it does in Claude Code, short of bypassing permissions,
-//! which only its menu item chooses.
+//! agents from their next turn. Only Claude cycles through Bypass.
 //!
-//! For a harness that takes the approvals mode at launch (agy, Codex),
-//! bypassing permissions is skipping approvals, and any other mode asks
-//! for them; switching between the two restarts its running agent.
+//! Codex takes approvals on each new turn. Agy takes them at launch
+//! and restarts when switching between asking and bypassing.
 
 use chasm_model::{AgentMode, ApprovalMode};
 use chasm_protocol::{Action, Preset, StartDefaults};
@@ -25,11 +22,74 @@ use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
 
-/// Which of the two settings a pill or menu is for.
+/// Which setting a pill or menu is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Setting {
     Mode,
     Effort,
+    Speed,
+    ConfirmSpeed,
+}
+
+#[derive(Clone)]
+enum SpeedAction {
+    Select(String),
+    Confirm(String),
+    Cancel,
+}
+
+struct SpeedView<'a> {
+    model: &'a chasm_model::ModelOption,
+    selected: &'a str,
+    report: Option<&'a chasm_model::SpeedReport>,
+}
+
+impl SpeedView<'_> {
+    fn label(&self) -> String {
+        let name = |id: &str| {
+            self.model
+                .speeds
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.name.as_str())
+        };
+        let next = name(self.selected).unwrap_or("Standard");
+        if let Some(report) = self.report {
+            if report.tier != self.selected {
+                let from = if report.tier == chasm_model::STANDARD {
+                    "Standard"
+                } else {
+                    name(&report.tier).unwrap_or(&report.tier)
+                };
+                return format!("{from} → {next}");
+            }
+            if report.cooldown {
+                return format!("{next} · cooldown");
+            }
+        }
+        next.to_owned()
+    }
+}
+
+fn price(tier: &chasm_model::SpeedTier) -> String {
+    let description = tier.description.trim();
+    let lower = description.to_lowercase();
+    if ["cost", "price", "usage", "$", "credit"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
+        return description.to_owned();
+    }
+    let warning = match tier.id.as_str() {
+        "priority" => "Increased usage",
+        "flex" => "Flex pricing",
+        _ => "May cost more",
+    };
+    if description.is_empty() {
+        warning.into()
+    } else {
+        format!("{warning} · {description}")
+    }
 }
 
 /// What a pill shows of a setting: the value in force, and the one chosen
@@ -58,11 +118,25 @@ impl<T: PartialEq + Clone> SettingView<T> {
     }
 }
 
+fn mode_cycle(harness: chasm_model::Harness, auto_disabled: bool) -> Vec<AgentMode> {
+    harness
+        .modes()
+        .iter()
+        .copied()
+        .filter(|m| match m {
+            AgentMode::Auto => !auto_disabled,
+            AgentMode::Bypass => harness == chasm_model::Harness::Claude,
+            _ => true,
+        })
+        .collect()
+}
+
 fn mode_label(mode: AgentMode) -> &'static str {
     match mode {
         AgentMode::Default => "Default mode",
         AgentMode::AcceptEdits => "Accept edits",
         AgentMode::Plan => "Plan mode",
+        AgentMode::Auto => "Auto mode",
         AgentMode::Bypass => "Bypass permissions",
     }
 }
@@ -72,6 +146,7 @@ fn mode_subtitle(mode: AgentMode) -> &'static str {
         AgentMode::Default => "Works as its approvals say",
         AgentMode::AcceptEdits => "Makes edits without asking",
         AgentMode::Plan => "Plans without changing anything, then asks to go on",
+        AgentMode::Auto => "Claude reviews tool calls and may ask you",
         AgentMode::Bypass => "Runs every tool without asking",
     }
 }
@@ -143,6 +218,7 @@ fn mode_phrase(mode: AgentMode) -> &'static str {
         AgentMode::Default => "default mode",
         AgentMode::AcceptEdits => "accept edits",
         AgentMode::Plan => "plan mode",
+        AgentMode::Auto => "auto mode",
         AgentMode::Bypass => "bypass",
     }
 }
@@ -372,11 +448,29 @@ impl ChatView {
     /// The mode in force and the one to come, by the agent's names.
     fn mode_view(&self, cx: &gpui::App) -> SettingView<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.mode.clone());
+        if let Some(facts) = self
+            .facts
+            .as_ref()
+            .filter(|f| f.harness == chasm_model::Harness::Codex)
+        {
+            let selected = match facts.approvals {
+                ApprovalMode::Skip => AgentMode::Bypass,
+                ApprovalMode::Ask => AgentMode::Default,
+            };
+            return SettingView::of(
+                reported.filter(|_| self.run_alive(cx)),
+                Some(selected.as_str().to_owned()),
+            );
+        }
         let chosen = (self.facts.as_ref())
             .and_then(|f| f.mode)
             .map(|m| m.as_str().to_owned());
         let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
-        match self.facts.as_ref().filter(|f| f.caps().approvals_mode) {
+        match self
+            .facts
+            .as_ref()
+            .filter(|f| f.harness.approvals_require_restart())
+        {
             Some(facts) => {
                 let (now, next) = super::composer::approvals_now(facts, self.run_alive(cx));
                 launched_view(view, chosen, now, next)
@@ -400,8 +494,8 @@ impl ChatView {
     }
 
     /// The mode new sessions of the harness start in, without
-    /// `agents.default_mode` or the agent's own settings: a harness taking
-    /// the approvals mode at launch skips approvals.
+    /// `agents.default_mode` or the agent's own settings: a harness with
+    /// a choice of approval modes skips approvals.
     fn baseline_mode(&self) -> AgentMode {
         match self.facts.as_ref().is_some_and(|f| f.caps().approvals_mode) {
             true => AgentMode::Bypass,
@@ -460,7 +554,10 @@ impl ChatView {
     /// at launch, while it runs: switching between bypassing permissions
     /// and asking restarts it.
     fn restart_notice(&self, cx: &gpui::App) -> Option<MenuItem<ModeAction>> {
-        let facts = self.facts.as_ref().filter(|f| f.caps().approvals_mode)?;
+        let facts = self
+            .facts
+            .as_ref()
+            .filter(|f| f.harness.approvals_require_restart())?;
         if !self.run_alive(cx) {
             return None;
         }
@@ -509,7 +606,7 @@ impl ChatView {
     /// takes the approvals mode at launch.
     fn mode_restarts(&self, cx: &gpui::App) -> bool {
         (self.facts.as_ref())
-            .filter(|f| f.caps().approvals_mode)
+            .filter(|f| f.harness.approvals_require_restart())
             .is_some_and(|f| {
                 super::composer::approvals_now(f, self.run_alive(cx))
                     .1
@@ -565,14 +662,17 @@ impl ChatView {
             self.configured_mode(cx),
             self.baseline_mode(),
         );
-        let make_default = offered.filter(|m| modes.contains(m)).map(|m| {
-            let label = format!(
-                "Use {} for new {} sessions",
-                mode_phrase(m),
-                harness.display_name()
-            );
-            item(label, None, false, ModeAction::MakeDefault(m))
-        });
+        let unavailable = self.auto_unavailable(cx);
+        let make_default = offered
+            .filter(|m| modes.contains(m) && !(*m == AgentMode::Auto && unavailable.is_some()))
+            .map(|m| {
+                let label = format!(
+                    "Use {} for new {} sessions",
+                    mode_phrase(m),
+                    harness.display_name()
+                );
+                item(label, None, false, ModeAction::MakeDefault(m))
+            });
         let items = modes
             .iter()
             .map(|m| {
@@ -582,6 +682,12 @@ impl ChatView {
                     Some(*m) == shown.checked,
                     ModeAction::Choose(*m),
                 );
+                if *m == AgentMode::Auto
+                    && let Some(reason) = unavailable
+                {
+                    item.enabled = false;
+                    item.subtitle = Some(reason.to_owned().into());
+                }
                 item.detail = mode_detail(*m, shown.pending, in_force, default).map(Into::into);
                 item
             })
@@ -752,6 +858,138 @@ impl ChatView {
         Some(self.setting_pill(pill, enabled, cx))
     }
 
+    fn speed_view<'a>(&'a self, cx: &'a gpui::App) -> Option<SpeedView<'a>> {
+        let facts = self.facts.as_ref()?;
+        // Creating a worktree starts a different session. Consent from
+        // this draft must never authorize the new agent.
+        if self.starts_worktree() {
+            return None;
+        }
+        let live = self.live_ref(cx)?;
+        let id = facts
+            .model
+            .as_deref()
+            .or(live.state.model.as_deref())
+            .or_else(|| facts.defaults.model.as_ref().map(Preset::value));
+        let model = chasm_model::ModelOption::speed_model(live.models(), id)
+            .filter(|m| !m.speeds.is_empty())?;
+        Some(SpeedView {
+            model,
+            selected: live.speed.tier.as_deref().unwrap_or(chasm_model::STANDARD),
+            report: live.state.speed.as_ref(),
+        })
+    }
+
+    pub(super) fn speed_label(&self, cx: &gpui::App) -> Option<String> {
+        Some(self.speed_view(cx)?.label())
+    }
+
+    pub(super) fn speed_pill(
+        &self,
+        enabled: bool,
+        squeeze: Squeeze,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if squeeze >= Squeeze::NoEffort {
+            return None;
+        }
+        let view = self.speed_view(cx)?;
+        let label = view.label();
+        let SpeedView {
+            model,
+            selected,
+            report,
+        } = view;
+        let blocked = report.and_then(chasm_model::SpeedReport::blocked);
+        let (setting, choices) = if self.setting_menu == Some(Setting::ConfirmSpeed) {
+            let mut rows = vec![item("Cancel".into(), None, false, SpeedAction::Cancel)];
+            if let Some(tier) = model
+                .speeds
+                .iter()
+                .find(|t| Some(&t.id) == self.confirm_speed.as_ref())
+                && blocked.is_none()
+            {
+                let mut confirm = item(
+                    format!("Use {} for this session", tier.name),
+                    None,
+                    false,
+                    SpeedAction::Confirm(tier.id.clone()),
+                );
+                confirm.subtitle = Some(price(tier).into());
+                rows.push(confirm);
+            }
+            (Setting::ConfirmSpeed, rows)
+        } else {
+            let mut rows = vec![item(
+                "Standard".into(),
+                None,
+                selected == chasm_model::STANDARD,
+                SpeedAction::Select(chasm_model::STANDARD.into()),
+            )];
+            for tier in &model.speeds {
+                let mut row = item(
+                    tier.name.clone(),
+                    None,
+                    selected == tier.id,
+                    SpeedAction::Select(tier.id.clone()),
+                );
+                row.enabled = blocked.is_none();
+                row.subtitle = Some(
+                    blocked
+                        .map_or_else(
+                            || price(tier),
+                            |why| format!("Unavailable · {}", why.replace('_', " ")),
+                        )
+                        .into(),
+                );
+                rows.push(row);
+            }
+            (Setting::Speed, rows)
+        };
+        Some(self.setting_pill(
+            Pill {
+                setting,
+                label,
+                glyph: None,
+                described: None,
+                note: None,
+                tip: None,
+                choices,
+                choose: Self::choose_speed,
+            },
+            enabled,
+            cx,
+        ))
+    }
+
+    fn choose_speed(&mut self, action: SpeedAction, cx: &mut Context<Self>) {
+        self.setting_menu = None;
+        let pending = self.confirm_speed.take();
+        cx.notify();
+        let (tier, confirmed) = match action {
+            SpeedAction::Cancel => return,
+            SpeedAction::Select(tier) => (tier, false),
+            SpeedAction::Confirm(tier) if pending.as_ref() == Some(&tier) => (tier, true),
+            SpeedAction::Confirm(_) => return,
+        };
+        if tier != chasm_model::STANDARD
+            && !confirmed
+            && !self
+                .live_ref(cx)
+                .is_some_and(|l| l.speed.confirmed.contains(&tier))
+        {
+            self.confirm_speed = Some(tier);
+            self.setting_menu = Some(Setting::ConfirmSpeed);
+            return;
+        }
+        let action = Action::SetSpeed {
+            session: self.session,
+            tier,
+            confirmed,
+        };
+        self.hub.update(cx, |hub, _| hub.act(action));
+    }
+
     fn setting_pill<A: Clone + 'static>(
         &self,
         pill: Pill<A>,
@@ -777,6 +1015,22 @@ impl ChatView {
                 "agent-mode-menu",
                 "Mode",
                 "How the agent works".to_owned(),
+            ),
+            Setting::Speed => (
+                "agent-speed",
+                "agent-speed-menu",
+                if self.harness() == chasm_model::Harness::Claude {
+                    "Speed"
+                } else {
+                    "Service tier"
+                },
+                "Speed for the next turn".to_owned(),
+            ),
+            Setting::ConfirmSpeed => (
+                "agent-speed",
+                "confirm-agent-speed",
+                "Confirm speed",
+                "Confirm speed".to_owned(),
             ),
             Setting::Effort => (
                 "agent-effort",
@@ -828,6 +1082,9 @@ impl ChatView {
                         let cmd = match setting {
                             Setting::Mode => Cmd::ChooseMode,
                             Setting::Effort => Cmd::ChooseEffort,
+                            Setting::Speed | Setting::ConfirmSpeed => {
+                                return crate::tooltip::text(tip, cx);
+                            }
                         };
                         crate::tooltip::command(tip, cmd, cx)
                     })
@@ -882,17 +1139,18 @@ impl ChatView {
                                 dismiss
                                     .update(cx, |this, cx| {
                                         this.setting_menu = None;
+                                        this.confirm_speed = None;
                                         cx.notify();
                                     })
                                     .ok();
                             },
                         );
-                        let panel = panel
-                            .filterable(match setting {
-                                Setting::Mode => "Filter modes",
-                                Setting::Effort => "Filter efforts",
-                            })
-                            .owner((owner, menu_id));
+                        let panel = match setting {
+                            Setting::Mode => panel.filterable("Filter modes"),
+                            Setting::Effort => panel.filterable("Filter efforts"),
+                            Setting::Speed | Setting::ConfirmSpeed => panel,
+                        }
+                        .owner((owner, menu_id));
                         match described {
                             Some(width) => panel.described(width),
                             None => panel,
@@ -923,12 +1181,28 @@ impl ChatView {
             .into_any_element()
     }
 
+    fn auto_unavailable<'a>(&self, cx: &'a gpui::App) -> Option<&'a str> {
+        if self.facts.as_ref()?.defaults.auto_disabled {
+            return Some("Disabled by Claude settings");
+        }
+        let state = &self.live_ref(cx)?.state;
+        let model = self.facts.as_ref()?.model.as_ref().or(state.model.as_ref());
+        if state
+            .auto_unsupported
+            .iter()
+            .any(|m| m == model.map_or("default", String::as_str))
+        {
+            return Some("Unavailable for this model");
+        }
+        state.auto_unavailable.as_ref().map(|r| r.reason.as_str())
+    }
+
     /// Whether ⇧⇥ steps through the harness's modes: it has two to step
     /// between.
     fn steps_modes(&self) -> bool {
         self.facts
             .as_ref()
-            .is_some_and(|f| f.harness.modes().iter().filter(|m| m.cycles()).count() >= 2)
+            .is_some_and(|f| mode_cycle(f.harness, false).len() >= 2)
     }
 
     /// Steps to the harness's next mode after the one the next turn uses,
@@ -937,8 +1211,8 @@ impl ChatView {
         let Some(facts) = &self.facts else {
             return false;
         };
-        let modes = facts.harness.modes();
-        if modes.iter().filter(|m| m.cycles()).count() < 2 {
+        let cycle = mode_cycle(facts.harness, self.auto_unavailable(cx).is_some());
+        if cycle.len() < 2 {
             return false;
         }
         if self.mode != super::Mode::Active
@@ -950,10 +1224,6 @@ impl ChatView {
         let view = self.mode_view(cx);
         let current = view.next.or(view.now);
         let current = current.as_deref().and_then(AgentMode::parse);
-        let cycle: Vec<AgentMode> = modes.iter().copied().filter(|m| m.cycles()).collect();
-        if cycle.len() < 2 {
-            return false;
-        }
         // From a mode Chasm doesn't offer, or one out of the cycle, the
         // first is next.
         let at = current
@@ -980,7 +1250,7 @@ impl ChatView {
                 };
                 // A running agent keeps the one it launched with until
                 // chasmd restarts it.
-                if running {
+                if running && facts.harness.approvals_require_restart() {
                     let ran = facts.run_approvals.unwrap_or(facts.approvals);
                     facts.run_approvals = (ran != next).then_some(ran);
                 }
@@ -1083,6 +1353,7 @@ mod tests {
             default: false,
             efforts: ["low", "medium", "high"].map(String::from).into(),
             default_effort: Some("medium".into()),
+            speeds: Vec::new(),
         };
         let mut session = facts(Harness::Codex, "/".into());
         session.blank = true;
@@ -1108,6 +1379,63 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_tiers_description_survives_the_price_warning() {
+        let t = chasm_model::SpeedTier {
+            id: "ultrafast".into(),
+            name: "Ultrafast".into(),
+            description: "The fastest available responses for latency-sensitive work.".into(),
+        };
+        assert!(price(&t).contains(&t.description));
+    }
+
+    #[gpui::test]
+    fn speed_requires_confirmation_even_when_the_provider_reports_fast(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        snapshot.state.speed = Some(chasm_model::SpeedReport {
+            tier: "priority".into(),
+            ..Default::default()
+        });
+        snapshot.state.models.push(chasm_model::ModelOption {
+            id: "custom".into(),
+            name: "Custom".into(),
+            provider: None,
+            default: true,
+            efforts: vec![],
+            default_effort: None,
+            speeds: vec![chasm_model::SpeedTier {
+                id: "priority".into(),
+                name: "Fast".into(),
+                description: "2x speed".into(),
+            }],
+        });
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, cx| {
+            let mut session = facts(Harness::Codex, "/".into());
+            session.model = Some("unknown".into());
+            chat.facts = Some(session.clone());
+            assert!(chat.speed_label(cx).is_none());
+            session.model = Some("custom".into());
+            chat.facts = Some(session);
+            assert_eq!(chat.speed_label(cx).as_deref(), Some("Fast → Standard"));
+            chat.choose_speed(SpeedAction::Select("priority".into()), cx);
+            assert_eq!(chat.setting_menu, Some(Setting::ConfirmSpeed));
+            chat.choose_speed(SpeedAction::Cancel, cx);
+            assert!(chat.setting_menu.is_none());
+            chat.choose_speed(SpeedAction::Select("priority".into()), cx);
+            chat.choose_speed(SpeedAction::Confirm("priority".into()), cx);
+            let actions = chat.hub.read(cx).acted();
+            let mut sent = actions
+                .iter()
+                .filter(|(_, a)| matches!(a, Action::SetSpeed { .. }));
+            assert!(matches!(
+                sent.next(),
+                Some((_, Action::SetSpeed { confirmed: true, tier, .. })) if tier == "priority"
+            ));
+            assert!(sent.next().is_none());
+        });
+    }
+
     #[gpui::test]
     fn effort_keys_step_from_the_model_default_and_keep_the_selection(cx: &mut TestAppContext) {
         let mut snapshot = live(1, "keep this draft");
@@ -1118,6 +1446,7 @@ mod tests {
             default: true,
             efforts: ["off", "some", "more", "most"].map(String::from).into(),
             default_effort: Some("some".into()),
+            speeds: Vec::new(),
         });
         let (chat, cx) = asked(cx, snapshot);
         cx.update(|_, cx| keymap::apply(&Keymap::default(), cx));
@@ -1192,6 +1521,7 @@ mod tests {
             default: false,
             efforts: vec![],
             default_effort: None,
+            speeds: Vec::new(),
         });
         let (chat, cx) = asked(cx, snapshot);
         for model in [None, Some("unlisted")] {
@@ -1241,7 +1571,7 @@ mod tests {
     fn modes_chasm_doesnt_offer_show_by_the_agents_name() {
         assert_eq!(reported_label("plan"), "Plan mode");
         assert_eq!(reported_label("bypassPermissions"), "Bypass permissions");
-        assert_eq!(reported_label("auto"), "Auto");
+        assert_eq!(reported_label("auto"), "Auto mode");
         assert_eq!(reported_label("accept-edits"), "Accept edits");
     }
 
@@ -1260,7 +1590,6 @@ mod tests {
             launched_view(agent(s("plan"), None), None, Ask, None),
             view(s("plan"), None)
         );
-        // Codex has none of its own: asking is the default.
         assert_eq!(
             launched_view(agent(None, None), None, Ask, None),
             view(s("default"), None)
@@ -1309,6 +1638,28 @@ mod tests {
             shown(&v(Some("high"), None), Some("low")).as_deref(),
             Some("high")
         );
+    }
+
+    #[gpui::test]
+    fn codex_approval_changes_take_effect_next_turn_without_a_restart(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        snapshot.state.run = chasm_model::RunState::Running {
+            run: chasm_model::RunSeq(1),
+        };
+        snapshot.state.mode = Some(BYPASS.into());
+        let (chat, cx) = asked(cx, snapshot);
+        chat.update(cx, |chat, cx| {
+            chat.facts = Some(facts(Harness::Codex, "/".into()));
+            chat.set_agent_mode(AgentMode::Default, cx);
+            assert!(chat.restart_notice(cx).is_none());
+            assert_eq!(
+                chat.mode_state(cx).unwrap().pending,
+                Some((AgentMode::Default, Takes::NextTurn))
+            );
+            assert!(chat.bypasses(cx));
+            chat.set_agent_mode(AgentMode::Bypass, cx);
+            assert_eq!(chat.mode_state(cx).unwrap().pending, None);
+        });
     }
 
     #[test]
@@ -1384,16 +1735,21 @@ mod tests {
     }
 
     #[test]
-    fn bypassing_permissions_is_never_stepped_into() {
-        for harness in chasm_model::Harness::ALL {
-            let modes = harness.modes();
-            if modes.is_empty() {
-                continue;
-            }
-            assert_eq!(modes.last(), Some(&AgentMode::Bypass), "{harness}");
-            assert!(!AgentMode::Bypass.cycles());
-            assert!(modes[..modes.len() - 1].iter().all(|m| m.cycles()));
-        }
+    fn only_claude_cycles_through_auto_and_bypass() {
+        use AgentMode::*;
+        assert_eq!(
+            mode_cycle(Harness::Claude, false),
+            [Default, AcceptEdits, Plan, Auto, Bypass]
+        );
+        assert_eq!(
+            mode_cycle(Harness::Claude, true),
+            [Default, AcceptEdits, Plan, Bypass]
+        );
+        assert_eq!(
+            mode_cycle(Harness::Agy, false),
+            [Default, AcceptEdits, Plan]
+        );
+        assert_eq!(mode_cycle(Harness::Codex, false), [Default]);
         assert_eq!(mode_label(AgentMode::Bypass), "Bypass permissions");
         assert_eq!(
             mode_subtitle(AgentMode::Bypass),

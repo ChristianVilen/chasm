@@ -1115,6 +1115,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn sending_reserves_room_for_the_stop_shortcut(cx: &mut gpui::TestAppContext) {
+        use crate::chat::tests::{asked, live};
+        let (_, cx) = asked(cx, live(1, ""));
+        let map = configured(
+            "keys:\n  composer:\n    escape: none\n    ctrl-alt-shift-backspace: stop\n",
+        );
+        cx.update(|_, cx| apply(&map, cx));
+        cx.simulate_input("one");
+        let slot = cx.debug_bounds("composer-action").unwrap();
+        cx.simulate_keystrokes("enter");
+        assert_eq!(cx.debug_bounds("composer-action"), Some(slot));
+    }
+
+    #[gpui::test]
     fn swapped_enter_queues(cx: &mut gpui::TestAppContext) {
         let cx = running_composer(cx, configured(SWAPPED));
         assert_send(cx, "enter", "one", SendMode::Queue);

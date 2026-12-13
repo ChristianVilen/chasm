@@ -307,7 +307,7 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
 }
 
 /// The calling agent's own session, if chasm runs it.
-fn me() -> Option<SessionId> {
+pub(crate) fn me() -> Option<SessionId> {
     std::env::var(SESSION_ENV).ok()?.parse().ok()
 }
 

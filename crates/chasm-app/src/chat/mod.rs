@@ -15,6 +15,7 @@
 mod activation;
 #[cfg(test)]
 mod anchoring;
+mod approval;
 mod async_questions;
 pub mod attachments;
 mod blank;
@@ -33,6 +34,7 @@ mod heartbeats;
 mod latch;
 pub mod launch;
 mod markdown;
+mod mcp;
 mod mentions;
 mod meta;
 pub mod minimap;
@@ -113,14 +115,16 @@ pub struct ChatView {
     /// `Live` as the chat last showed it, without the draft, which reaches
     /// the chat through [`Actions`].
     live_shown: Option<LiveSnapshot>,
-    /// Redraw at the provider's reset even if no new Live snapshot arrives.
-    rate_limit_timer: Option<(i64, gpui::Task<()>)>,
+    /// Redraw at the next retry countdown tick or quota reset.
+    provider_wait_timer: Option<(i64, gpui::Task<()>)>,
     /// The model's name as [`ModelChanged`] last told it.
     model_told: Option<String>,
     /// The composer's text.
     editor: Entity<Editor>,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
+    /// Optional feedback for each open Claude approval, separate from the composer.
+    denial_feedback: HashMap<RequestId, Entity<Editor>>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
     /// Where each inline question stands, as the rows last showed it.
@@ -148,6 +152,7 @@ pub struct ChatView {
     agent_menu: bool,
     /// The popover of the header's heartbeat marks is open.
     heartbeat_menu: bool,
+    mcp: mcp::Panel,
     /// The room a popover has in the window, as of the last frame.
     room: gpui::Pixels,
     /// Whether the pointer is on a header mark, which toggles the popover.
@@ -156,6 +161,7 @@ pub struct ChatView {
     foot_room: foot::Room,
     /// The mode or effort menu that is open.
     setting_menu: Option<settings::Setting>,
+    confirm_speed: Option<String>,
     /// The composer's walk through earlier prompts.
     recall: recall::Recall,
     /// The composer's menu of commands or files.
@@ -562,10 +568,11 @@ impl ChatView {
             actions_shown: actions.read(cx).chat_shown(session),
             actions,
             live_shown: None,
-            rate_limit_timer: None,
+            provider_wait_timer: None,
             model_told: None,
             editor,
             picks: HashMap::new(),
+            denial_feedback: HashMap::new(),
             async_answers: HashMap::new(),
             async_states: HashMap::new(),
             async_keyed: None,
@@ -577,10 +584,12 @@ impl ChatView {
             model_menu: false,
             agent_menu: false,
             heartbeat_menu: false,
+            mcp: Default::default(),
             room: gpui::Pixels::MAX,
             heartbeat_mark_hovered: false,
             foot_room: foot::Room::default(),
             setting_menu: None,
+            confirm_speed: None,
             recall: recall::Recall::default(),
             completing: composer::Completing::default(),
             stash_open: false,
@@ -676,6 +685,7 @@ impl ChatView {
         };
         if facts != self.facts {
             self.facts = facts;
+            self.sync_mcp(cx);
             self.choices_changed(completion::Kind::File, cx);
             cx.notify();
         }
@@ -773,6 +783,7 @@ impl ChatView {
             self.actions.update(cx, |a, _| a.rearm_seen(session));
         }
         self.mode = mode;
+        self.sync_mcp(cx);
         self.dirty |= !self.async_answers.is_empty();
         // A key's pick answers only in the chat it was made in.
         self.pick_timer = None;
@@ -788,6 +799,7 @@ impl ChatView {
     }
 
     fn live_changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_mcp(cx);
         self.unreconciled = true;
         self.remember_open_agent(cx);
         let live = self.live_snapshot(cx).map(|mut live| {
@@ -889,7 +901,7 @@ impl ChatView {
 
     /// Drops the pending prompts `Live` and the transcript have taken over,
     /// once something they depend on changed.
-    fn reconcile(&mut self, cx: &mut Context<Self>) {
+    fn reconcile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !std::mem::take(&mut self.unreconciled) {
             return;
         }
@@ -908,7 +920,7 @@ impl ChatView {
                 .filter(|id| view.is_some_and(|v| v.get(&ItemId::for_action(*id)).is_some()))
                 .collect()
         };
-        self.prune_picks(&live.state.open_requests);
+        self.prune_requests(&live.state.open_requests, window, cx);
         let session = self.session;
         let gate = self.gate();
         self.actions.update(cx, |a, _| {
@@ -1914,7 +1926,7 @@ impl Render for ChatView {
             self.dirty = true;
             self.unreconciled = true;
         }
-        self.reconcile(cx);
+        self.reconcile(window, cx);
         let settled = attachments::texts_settled(cx);
         if self
             .find
@@ -2051,7 +2063,7 @@ impl Render for ChatView {
                     .or_else(|| self.other_account_banner()),
             )
             .child(div().flex_1().min_h_0().child(body))
-            .children(self.rate_limit_line(cx))
+            .children(self.provider_wait_line(cx))
             .children(self.setup_card(cx));
         // Of no height, right above the composer.
         let edge = crate::shell::edge(self.composer_edge.clone());
@@ -2493,6 +2505,8 @@ pub(crate) mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            speed: Default::default(),
+            mcp: Vec::new(),
             catalog: None,
         }
     }
@@ -3096,6 +3110,157 @@ pub(crate) mod tests {
         assert_eq!(cx.update(|_, cx| chats[0].read(cx).diffs.prepares), 1);
     }
 
+    #[gpui::test]
+    fn image_styles_follow_the_session(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = None;
+            chat.style_links(false, cx);
+            assert!(chat.markup.image.is_some());
+            let mut f = facts(chasm_model::Harness::Codex, "/tmp/a".into());
+            f.worktree = Some((
+                chasm_protocol::WorktreeRef {
+                    project: chasm_protocol::ProjectId("p".into()),
+                    path: "/repo".into(),
+                },
+                None,
+            ));
+            chat.facts = Some(f);
+            chat.style_links(false, cx);
+            chat.facts.as_mut().unwrap().cwd = "/tmp/b".into();
+            assert!(chat.style_links(false, cx));
+        });
+    }
+
+    #[gpui::test]
+    fn markdown_images_in_a_reply(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("sub");
+        std::fs::create_dir(&cwd).unwrap();
+        let outside = dir.path().join("screen.png");
+        image::RgbaImage::new(120, 60).save(&outside).unwrap();
+        image::RgbaImage::new(100, 50)
+            .save(cwd.join("diagram.png"))
+            .unwrap();
+        std::fs::write(cwd.join("broken.png"), b"broken").unwrap();
+        std::fs::write(cwd.join("vector.svg"), b"<svg/>").unwrap();
+        let revealed = Rc::new(std::cell::RefCell::new(None));
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd.display().to_string()));
+            chat.style_links(false, cx);
+            // Record the local target without revealing a file.
+            let revealed = revealed.clone();
+            let style = Rc::get_mut(&mut chat.markup).unwrap();
+            let images = style.image.take().unwrap();
+            style.image = Some(Rc::new(move |src, body| {
+                let (preview, link) = images(src, body)?;
+                let chasm_ui::inline_text::Link::Action(mut action) = link else {
+                    panic!("expected a local image action");
+                };
+                let target = action.target.clone();
+                let revealed = revealed.clone();
+                Rc::get_mut(&mut action).unwrap().open =
+                    Box::new(move |_, _| *revealed.borrow_mut() = Some(target.clone()));
+                Some((preview, chasm_ui::inline_text::Link::Action(action)))
+            }));
+        });
+        find::tests::frames(cx);
+        for (i, (src, width)) in [
+            ("diagram.png", Some(100.)),
+            (outside.to_str().unwrap(), Some(120.)),
+            ("diagram.png", Some(80.)),
+            ("diagram.png", None),
+            ("missing.png", None),
+            ("https://example.org/a.png", None),
+            ("broken.png", None),
+            ("vector.svg", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = all_renders(&chats);
+            if i == 2 {
+                image::RgbaImage::new(80, 40)
+                    .save(cwd.join("diagram.png"))
+                    .unwrap();
+            }
+            if i == 3 {
+                std::fs::remove_file(cwd.join("diagram.png")).unwrap();
+            }
+            let alt = if i == 0 {
+                "Overview".to_owned()
+            } else {
+                format!("Diagram {i}")
+            };
+            let image = format!("![{alt}]({src})");
+            let outer = format!("https://example.org/details/{i}");
+            let linked = i == 1 || i == 4;
+            let source = if linked {
+                format!("### Overview\nBefore [{image}]({outer})\nAfter")
+            } else {
+                format!("### Overview\n{image}\n\nAfter")
+            };
+            let mut row = reply(1, &source, ItemStatus::Complete);
+            row.rev.n += i as u64;
+            if i == 0 {
+                serve_timeline(cx, 1, vec![row]);
+            } else {
+                timeline_delta(cx, i as u64, upsert(row));
+            }
+            find::tests::frames(cx);
+            let size = cx.debug_bounds("markdown-image").map(|b| b.size);
+            assert_eq!(size, width.map(|w| gpui::size(px(w), px(w / 2.))), "{src}");
+            assert_eq!(&all_renders(&chats)[1..], &before[1..]);
+            let selection = chats[0].read_with(cx, |chat, _| chat.selection.clone());
+            selection.update(cx, |s, cx| {
+                use chasm_ui::selectable::Pos;
+                assert!(s.paragraphs().any(|(_, text)| text == "After"));
+                let (key, text) = s
+                    .paragraphs()
+                    .filter(|(_, text)| text.ends_with(&alt))
+                    .last()
+                    .unwrap();
+                let offset = text.len() - alt.len();
+                assert_eq!(&text[..offset], if linked { "Before " } else { "" });
+                s.select(
+                    Pos { key, offset },
+                    Pos {
+                        key,
+                        offset: text.len(),
+                    },
+                    cx,
+                );
+                assert_eq!(s.selected_text(), alt);
+            });
+            find::tests::frames(cx);
+            let preview = cx.debug_bounds("markdown-image");
+            let target = selection.update(cx, |s, cx| {
+                let bounds = s.selection_rects()[0].1;
+                if let Some(preview) = preview {
+                    assert_eq!(s.selection_rects().len(), 1);
+                    assert_eq!(bounds, preview, "only the image represents the alt");
+                }
+                s.clear(cx);
+                bounds
+            });
+            find::tests::frames(cx);
+            cx.simulate_click(target.center(), gpui::Modifiers::none());
+            find::tests::frames(cx);
+            if linked || src.starts_with("https://") {
+                assert!(revealed.borrow().is_none());
+                assert_eq!(
+                    cx.opened_url().as_deref(),
+                    Some(if linked { outer.as_str() } else { src })
+                );
+            } else {
+                assert_eq!(revealed.take().as_deref(), Some(src));
+            }
+        }
+    }
+
     /// The latest reply's Copy shows in room kept for it, which the
     /// pointer coming doesn't move, and says it copied for a moment after
     /// the pointer leaves.
@@ -3617,7 +3782,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn ask_id() -> RequestId {
+    pub(super) fn ask_id() -> RequestId {
         RequestId {
             run: chasm_model::RunSeq(1),
             provider: "ask-1".into(),
@@ -3648,7 +3813,7 @@ pub(crate) mod tests {
         (chat, cx)
     }
 
-    fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
+    pub(super) fn approval(provider: &str, command: &str) -> chasm_model::OpenRequest {
         chasm_model::OpenRequest {
             id: RequestId {
                 provider: provider.into(),
@@ -3881,7 +4046,7 @@ pub(crate) mod tests {
         })
     }
 
-    fn sent(cx: &mut VisualTestContext) -> usize {
+    pub(super) fn sent(cx: &mut VisualTestContext) -> usize {
         cx.update(|_, cx| Actions::global(cx).read(cx).prompts.all(session(1)).count())
     }
 
@@ -4010,18 +4175,22 @@ pub(crate) mod tests {
 
     #[gpui::test]
     fn composer_undo_splits_typing_after_a_pause(cx: &mut TestAppContext) {
-        let (chat, cx) = asked(cx, live(1, ""));
-        cx.simulate_input("first");
-        cx.simulate_input(" second");
-        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
-        assert_eq!(text(&chat, cx), "");
+        use std::time::Duration;
 
-        cx.simulate_input("first");
-        cx.executor()
-            .advance_clock(std::time::Duration::from_secs(2));
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.simulate_input("f");
+        for key in ["i", "r", "s", "t"] {
+            cx.executor().advance_clock(Duration::from_millis(750));
+            cx.simulate_input(key);
+        }
+        cx.executor().advance_clock(Duration::from_secs(2));
         cx.simulate_input(" second");
         assert_eq!(text(&chat, cx), "first second");
         cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "first");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "first");
         cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "first second");
@@ -4042,8 +4211,12 @@ pub(crate) mod tests {
                 .advance_clock(std::time::Duration::from_secs(2));
         }
         editor.update_in(cx, |e, window, cx| {
+            let caret = "first に".len();
+            e.select_range(caret..caret, cx);
             e.replace_text_in_range(None, "日本", window, cx);
         });
+        cx.simulate_input("!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
         assert_eq!(text(&chat, cx), "first 日本");
         cx.simulate_keystrokes(chasm_editor::secondary!("z"));
         assert_eq!(text(&chat, cx), "first ");
@@ -4083,6 +4256,51 @@ pub(crate) mod tests {
         cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "see one\ntwo");
         assert!(chips(&chat, cx).is_empty());
+        // An unfinished composition that returns to the original text
+        // leaves the conversion as the next undo step.
+        let editor = chat.read_with(cx, |chat, _| chat.editor.clone());
+        editor.update_in(cx, |e, window, cx| {
+            use gpui::EntityInputHandler;
+            e.select_range(4..7, cx);
+            for preedit in ["x", "one"] {
+                e.replace_and_mark_text_in_range(None, preedit, None, window, cx);
+            }
+            e.undo(cx);
+        });
+        assert_eq!(text(&chat, cx), "see ");
+        assert_eq!(chips(&chat, cx), [pasted]);
+    }
+
+    #[gpui::test]
+    fn converting_a_chip_over_identical_text_undoes_only_the_chip(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (_home, paths) = store(cx);
+        let pasted =
+            attachments::import(&paths, attachments::Pending::Text("same".into())).unwrap();
+        cx.simulate_input("same");
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        chat.update_in(cx, |chat, window, cx| {
+            let session = chat.session;
+            chat.actions.update(cx, |a, cx| {
+                a.set_attachments(session, vec![pasted.clone()], cx)
+            });
+            chat.edit_as_text(&pasted, window, cx);
+        });
+        assert!(chips(&chat, cx).is_empty());
+        assert_eq!(text(&chat, cx), "same");
+        cx.simulate_input("!");
+        assert_eq!(text(&chat, cx), "same!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "same");
+        assert_eq!(chips(&chat, cx), std::slice::from_ref(&pasted));
+        cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+        assert!(chips(&chat, cx).is_empty());
+        assert_eq!(text(&chat, cx), "same");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
+        assert_eq!(chips(&chat, cx), [pasted]);
     }
 
     #[gpui::test]
@@ -4097,13 +4315,18 @@ pub(crate) mod tests {
             cx.run_until_parked();
         };
 
+        cx.simulate_input("before");
         paste(chasm_editor::secondary!("shift-v"), cx);
-        assert_eq!(text(&chat, cx), long);
+        assert_eq!(text(&chat, cx), format!("before{long}"));
         assert!(chips(&chat, cx).is_empty());
 
-        chat.update(cx, |chat, cx| {
-            chat.editor.update(cx, |e, cx| e.set_text("", cx))
-        });
+        cx.simulate_input("!");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), format!("before{long}"));
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "before");
+        cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+        assert_eq!(text(&chat, cx), "");
         paste(chasm_editor::secondary!("v"), cx);
         assert_eq!(text(&chat, cx), "");
         assert!(matches!(
@@ -4273,7 +4496,24 @@ pub(crate) mod tests {
         cx: &mut VisualTestContext,
     ) -> usize {
         cx.run_until_parked();
+        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
         chat.update_in(cx, |chat, window, cx| {
+            let origin = bubble
+                .origin
+                .scale(window.scale_factor())
+                .map(|p| p.round());
+            let fill = window
+                .painted_quads()
+                .into_iter()
+                .find(|q| q.bounds.origin == origin)
+                .expect("painted prompt bubble")
+                .background
+                .as_solid();
+            assert_eq!(
+                fill,
+                Some(style::panel2().into()),
+                "prompt changed brightness"
+            );
             let key = RowKey::Item(ScopeId::Main {}, ItemId::for_action(id));
             let rows: Vec<&RowKey> = chat.rows.iter().map(|r| &r.key).collect();
             assert_eq!(rows.last(), Some(&&RowKey::Status), "{rows:?}");
@@ -4459,6 +4699,45 @@ pub(crate) mod tests {
         assert_eq!(layout(cx, 0), (bubble, false));
     }
 
+    #[gpui::test]
+    fn rejecting_a_prompt_restores_it_before_new_typing(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        cx.simulate_input("first");
+        cx.simulate_keystrokes("enter");
+        assert!(cx.debug_bounds("stop-disabled").is_some());
+        cx.simulate_input("second");
+        assert!(cx.debug_bounds("stop-disabled").is_none());
+        assert!(cx.debug_bounds("Queue").is_some());
+        assert_eq!(text(&chat, cx), "second");
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let action_id = hub
+                .acted()
+                .iter()
+                .find(|(_, a)| matches!(a, chasm_protocol::Action::Send { .. }))
+                .unwrap()
+                .0;
+            hub.apply_events(
+                vec![chasm_client::Event::Ack {
+                    action_id,
+                    result: chasm_protocol::ActResult::Rejected {
+                        reason: chasm_protocol::Rejection::RunUnavailable {},
+                    },
+                }],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(text(&chat, cx), "first\n\nsecond");
+        assert!(cx.debug_bounds("prompt-bubble").is_none());
+        assert!(cx.debug_bounds("status-row").is_none());
+        cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(text(&chat, cx), "");
+        assert!(cx.debug_bounds("Write a follow-up").is_none());
+        assert!(cx.debug_bounds("stop-disabled").is_none());
+    }
+
     /// Enter on an idle session shows the prompt in the transcript at once,
     /// as the user message it becomes, and keeps that row at that place
     /// through chasmd's queue, the write, the turn's start and the echo,
@@ -4469,6 +4748,7 @@ pub(crate) mod tests {
         let (chat, cx) = asked(cx, live(1, ""));
         assert!(chat.read_with(cx, |c, _| c.rows.iter().all(|r| r.key != RowKey::Status)));
         cx.simulate_input("hello");
+        let slot = cx.debug_bounds("composer-action").unwrap();
         cx.simulate_keystrokes("enter");
         let id = cx.update(|_, cx| {
             let a = Actions::global(cx).read(cx);
@@ -4477,6 +4757,18 @@ pub(crate) mod tests {
             ids[0]
         });
         let at = sent_frame(&chat, id, cx);
+        let bubble = cx.debug_bounds("prompt-bubble").unwrap();
+        let stop = cx.debug_bounds("stop-disabled").expect("waiting for turn");
+        let check_composer = |cx: &mut VisualTestContext, selector| {
+            assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
+            assert_eq!(cx.debug_bounds("composer-action"), Some(slot));
+            assert_eq!(cx.debug_bounds(selector), Some(stop));
+            assert!(cx.debug_bounds("Write a follow-up").is_some());
+        };
+        check_composer(cx, "stop-disabled");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_click(stop.center(), Default::default());
+        assert!(!interrupting(cx));
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Working {
@@ -4495,6 +4787,21 @@ pub(crate) mod tests {
         });
         serve_live(cx, vec![(1, l.clone())], 1);
         assert_eq!(sent_frame(&chat, id, cx), at, "queued");
+        check_composer(cx, "stop-disabled");
+
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let ack = chasm_client::Event::Ack {
+                action_id: id,
+                result: chasm_protocol::ActResult::Done {
+                    created: None,
+                    draft_rev: Some(chasm_protocol::DraftRev(2)),
+                },
+            };
+            hub.apply_events(vec![ack], cx);
+        });
+        assert_eq!(sent_frame(&chat, id, cx), at, "acknowledged");
+        check_composer(cx, "stop-disabled");
 
         l.queued.clear();
         l.outbox.push(OutboxRow {
@@ -4508,6 +4815,7 @@ pub(crate) mod tests {
         });
         serve_live(cx, vec![(1, l.clone())], 2);
         assert_eq!(sent_frame(&chat, id, cx), at, "being written");
+        check_composer(cx, "stop-disabled");
 
         l.outbox.clear();
         let turn = chasm_model::TurnId {
@@ -4526,6 +4834,7 @@ pub(crate) mod tests {
         l.state.last_turn = Some(turn);
         serve_live(cx, vec![(1, l.clone())], 3);
         assert_eq!(sent_frame(&chat, id, cx), at, "written, its turn runs");
+        check_composer(cx, "stop-live");
 
         let echo = chasm_protocol::TimelineRow {
             pos: chasm_protocol::TimelinePos(0),
@@ -4549,7 +4858,6 @@ pub(crate) mod tests {
         {
             use chasm_client::Event;
             use chasm_protocol::{Op, Row as WireRow, ServerMsg, SubId};
-            let hub = cx.update(|_, cx| SyncHub::global(cx));
             let handle = hub.read_with(cx, |hub, _| {
                 hub.handle(&timeline(session(1), ScopeId::Main {})).unwrap()
             });
@@ -4563,6 +4871,9 @@ pub(crate) mod tests {
             });
         }
         assert_eq!(sent_frame(&chat, id, cx), at, "echoed");
+        check_composer(cx, "stop-live");
+        cx.simulate_click(stop.center(), Default::default());
+        assert!(interrupting(cx));
         cx.update(|_, cx| {
             assert_eq!(
                 Actions::global(cx).read(cx).prompts.all(session(1)).count(),
@@ -4580,6 +4891,7 @@ pub(crate) mod tests {
         l.state.last_worked_ms = Some(4000);
         serve_live(cx, vec![(1, l)], 4);
         assert_eq!(sent_frame(&chat, id, cx), at, "the turn ended");
+        assert!(cx.debug_bounds("Write a follow-up").is_none());
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Ended {

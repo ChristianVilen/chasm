@@ -11,6 +11,7 @@
 {"at":"out:3712","event":{"ItemResult":{"id":"tool:1:toolu_01BxqoFCE3ApcVbAEDjW3BvH","result":{"outcome":"Success","preview":"Command running in background with ID: bcr2c5en8. Output is being written to: /private/tmp/claude-501/-private-var-folders-n7-sg58bw5n6kj3m8j3xq2gk0vr0000gn-T-tmp-IpK4L8tOcD/30cd1568-6f79-4a60-ab04-1e1d885b74e3/tasks/bcr2c5en8.output. You will be notified when it completes. To check interim output, use Read on that file path."}}}}
 {"at":"out:4649","event":{"Context":{"tokens":20661}}}
 {"at":"out:4649","event":{"ItemCompleted":{"item":{"at_ms":4649,"body":{"AssistantText":{"resume_at":"da6c6aa6-eb98-4df4-a5e9-52a0a5cad5d2","text":"started"}},"id":"msg:1:msg_011ChhNL8HkF5R8BvLW9QdCY:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:5444","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5444","event":{"Context":{"window":1000000}}}
 {"at":"out:5444","event":{"Usage":{"usage":{"cache_creation_tokens":20659,"cache_read_tokens":20354,"context_window":1000000,"cost_usd":0.00439524,"input_tokens":4,"output_tokens":119}}}}
 {"at":"out:5444","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
@@ -18,6 +19,7 @@
 {"at":"out:9549","event":{"TurnStarted":{"cause":{"Task":{"task":"bcr2c5en8"}},"turn":{"n":2,"run":1}}}}
 {"at":"out:9549","event":{"Context":{"tokens":21081}}}
 {"at":"out:9549","event":{"ItemCompleted":{"item":{"at_ms":9549,"body":{"AssistantText":{"resume_at":"cd3c54b3-a4c7-464c-b389-67915f9e337d","text":"The background command finished with exit code 0, printing \"finished\"."}},"id":"msg:1:msg_011ChhNLRt9kwghMKWfVKaQa:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:10409","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:10409","event":{"Context":{"window":1000000}}}
 {"at":"out:10409","event":{"Usage":{"usage":{"cache_creation_tokens":418,"cache_read_tokens":20659,"context_window":1000000,"cost_usd":0.0003005899999999999,"input_tokens":4,"output_tokens":20}}}}
 {"at":"out:10409","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
@@ -30,6 +32,7 @@
 {"at":"out:16396","event":{"ItemResult":{"id":"tool:1:toolu_01Mv83Hba2zGa3E6Rw7MKzhv","result":{"outcome":"Success","preview":"Command running in background with ID: bsc2c2wxb. Output is being written to: /private/tmp/claude-501/-private-var-folders-n7-sg58bw5n6kj3m8j3xq2gk0vr0000gn-T-tmp-IpK4L8tOcD/30cd1568-6f79-4a60-ab04-1e1d885b74e3/tasks/bsc2c2wxb.output. You will be notified when it completes. To check interim output, use Read on that file path."}}}}
 {"at":"out:17333","event":{"Context":{"tokens":21465}}}
 {"at":"out:17333","event":{"ItemCompleted":{"item":{"at_ms":17333,"body":{"AssistantText":{"resume_at":"31542487-b54c-4915-abe2-09dcdd36536a","text":"started"}},"id":"msg:1:msg_011ChhNNQJTnvoQ5P9H4t7Vy:0","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:18128","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:18128","event":{"Context":{"window":1000000}}}
 {"at":"out:18128","event":{"Usage":{"usage":{"cache_creation_tokens":386,"cache_read_tokens":42240,"context_window":1000000,"cost_usd":0.0005559999999999992,"input_tokens":4,"output_tokens":112}}}}
 {"at":"out:18128","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":3,"run":1}}}}

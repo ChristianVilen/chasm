@@ -6,7 +6,7 @@
 //! the chasm action it is for as `clientUserMessageId`, which the mapper
 //! reads back.
 
-use chasm_model::{ActionId, GoalChange};
+use chasm_model::{ActionId, GoalChange, TaskId};
 use serde_json::{Value, json};
 
 /// The ID suffixes of the handshake's requests besides the one opening
@@ -106,12 +106,15 @@ pub fn open(
     ask_approvals: bool,
     developer_instructions: Option<&str>,
 ) -> Vec<u8> {
-    let (policy, sandbox) = crate::launch::modes(ask_approvals);
+    let modes = crate::launch::modes(ask_approvals);
     let mut out = Vec::new();
     let mut params = json!({
         "cwd": cwd,
-        "approvalPolicy": policy,
-        "sandbox": sandbox,
+        "approvalPolicy": modes.policy,
+        "sandbox": modes.launch_sandbox,
+        // A session starts at Standard. Only its own confirmed choice
+        // can ask for a different tier after the thread opens.
+        "serviceTier": null,
         "developerInstructions": developer_instructions,
     });
     let method = match open {
@@ -168,11 +171,20 @@ pub fn compact(id: &str, thread: &str) -> Value {
 }
 
 /// A turn of `input` in thread `thread`, for chasm action `action`.
-pub fn turn(id: &str, thread: &str, action: ActionId, input: Vec<Value>) -> Value {
+pub fn turn(
+    id: &str,
+    thread: &str,
+    action: ActionId,
+    input: Vec<Value>,
+    ask_approvals: bool,
+) -> Value {
+    let modes = crate::launch::modes(ask_approvals);
     json!({
         "id": id,
         "method": "turn/start",
         "params": {
+            "approvalPolicy": modes.policy,
+            "sandboxPolicy": {"type": modes.turn_sandbox},
             "threadId": thread,
             "input": input,
             "clientUserMessageId": action.to_string(),
@@ -206,9 +218,42 @@ pub fn interrupt(id: &str, thread: &str, turn: &str) -> Value {
     json!({"id": id, "method": "turn/interrupt", "params": {"threadId": thread, "turnId": turn}})
 }
 
+/// Without a limit Codex returns the thread's entire process store.
+pub fn list_terminals(id: &str, thread: &str) -> Value {
+    json!({"id": id, "method": "thread/backgroundTerminals/list", "params": {"threadId": thread}})
+}
+
+/// Include the item so a later command reusing a process ID has a new task.
+pub(crate) fn terminal_task(thread: &str, process: &str, item: &str) -> TaskId {
+    TaskId(format!("terminal:{thread}:{process}:{item}"))
+}
+
+/// Recheck ownership before Stop. An exited command can still be draining
+/// output after its process ID has been released for reuse.
+pub fn check_terminal(id: &str, task: &TaskId) -> Option<Value> {
+    let (thread, rest) = task.0.strip_prefix("terminal:")?.split_once(':')?;
+    let (_, item) = rest.split_once(':')?;
+    Some(list_terminals(&format!("check:{id}:{item}"), thread))
+}
+
+pub(crate) fn terminate_terminal(id: &str, task: &TaskId) -> Option<Value> {
+    let (thread, rest) = task.0.strip_prefix("terminal:")?.split_once(':')?;
+    let (process, item) = rest.split_once(':')?;
+    Some(
+        json!({"id": format!("{id}:{item}"), "method": "thread/backgroundTerminals/terminate",
+        "params": {"threadId": thread, "processId": process}}),
+    )
+}
+
 /// Switches `thread`'s model for its next turns.
 pub fn set_model(id: &str, thread: &str, model: &str) -> Value {
     json!({"id": id, "method": "thread/settings/update", "params": {"threadId": thread, "model": model}})
+}
+
+/// An explicit null clears the tier. Omitting it leaves the thread unchanged.
+pub fn set_speed(id: &str, thread: &str, tier: &str) -> Value {
+    let tier = (tier != chasm_model::STANDARD).then_some(tier);
+    json!({"id": id, "method": "thread/settings/update", "params": {"threadId": thread, "serviceTier": tier}})
 }
 
 /// Sets `thread`'s reasoning effort for its next turns.
@@ -306,6 +351,7 @@ mod tests {
             "T",
             action,
             input(&[Input::Text("hi"), Input::Image("image/png", "AAAA")]),
+            true,
         );
         assert_eq!(turn_action(&msg), Some(action));
         assert_eq!(
@@ -368,6 +414,7 @@ mod tests {
                 "excludeTurns": true,
                 "approvalPolicy": "never",
                 "sandbox": "danger-full-access",
+                "serviceTier": null,
                 "developerInstructions": "hint",
             })
         );

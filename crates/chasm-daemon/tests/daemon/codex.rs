@@ -159,6 +159,159 @@ fn texts(items: &[(u64, Item)]) -> Vec<(String, String)> {
         .collect()
 }
 
+#[test]
+fn codex_mcp_startup_before_discovery_survives_a_failed_list() {
+    use chasm_protocol::{FetchReq, McpStatus, Topic};
+    let mut script = scripts("unsupported").remove(0);
+    script.push_str(r#"
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"failed","failureReason":"reauthenticationRequired"}}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"child","name":"docs","status":"ready"}}}
+{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"}}
+{"dir":"out","msg":{"id":"a","error":{"code":-32601,"message":"unavailable"}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    let request = FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: None,
+        callback: None,
+    };
+    assert!(app.fetch(request).is_err());
+    app.wait("startup", |a| {
+        a.live(handle).is_some_and(|s| !s.mcp.is_empty())
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    assert_eq!(rows.first().map(|r| r.status), Some(McpStatus::NeedsSignIn));
+}
+
+#[test]
+fn codex_mcp_refresh_orders_notifications_and_rejects_non_browser_urls() {
+    use chasm_protocol::{FetchReq, McpStatus, Topic};
+    let mut script = scripts("unsupported").remove(0);
+    script.push_str(r#"
+{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"starting"}}}
+{"dir":"out","msg":{"id":"a","result":{"data":[{"name":"docs","runtimeStatus":"connected"},{"name":"search","runtimeStatus":"failed","authStatus":"notLoggedIn"},{"name":"wiki","runtimeStatus":"authenticationRequired","authStatus":"oAuth"}],"nextCursor":"more"}}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"wiki","status":"ready"}}}
+{"dir":"in","msg":{"id":"b","method":"mcpServerStatus/list"}}
+{"dir":"out","msg":{"id":"b","result":{"data":[{"name":"web","runtimeStatus":"authenticationRequired","authStatus":"notLoggedIn"}]}}}
+{"dir":"in","msg":{"id":"c","method":"mcpServer/oauth/login"}}
+{"dir":"out","msg":{"id":"c","result":{"authorizationUrl":"file:///tmp/fixture"}}}
+{"dir":"in","msg":{"id":"d","method":"mcpServerStatus/list"}}
+{"do":"exit","code":0}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    app.fetch(request(None)).unwrap();
+    app.wait("list", |a| a.live(handle).is_some_and(|s| s.mcp.len() == 4));
+    let rows = app.live(handle).unwrap().mcp;
+    let unsafe_url = app.fetch(request(Some(rows[2].key.clone())));
+    let start = std::time::Instant::now();
+    let closed = app.fetch(request(None));
+    let elapsed = start.elapsed();
+    assert!(
+        rows[0].status == McpStatus::Connected
+            && rows[1].status == McpStatus::Failed
+            && rows[3].status == McpStatus::Connected
+            && rows[3].can_sign_in
+            && unsafe_url.is_err()
+            && closed.is_err()
+            && elapsed.as_secs() < 10,
+        "{rows:?} {unsafe_url:?} {closed:?} {elapsed:?}"
+    );
+}
+
+#[test]
+fn codex_mcp_follows_all_distinct_pages() {
+    use chasm_protocol::FetchReq;
+    let mut script = scripts("unsupported").remove(0);
+    for i in 0..21 {
+        let id = i.to_string();
+        script.push_str(&format!("\n{}\n{}\n",
+            serde_json::json!({"dir":"in","msg":{"id":id,"method":"mcpServerStatus/list"}}),
+            serde_json::json!({"dir":"out","msg":{"id":id,"result":{"data":[{"name":id,"runtimeStatus":"connected"}],"nextCursor":(i<20).then(||(i+1).to_string())}}})));
+    }
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    app.fetch(FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: None,
+        callback: None,
+    })
+    .unwrap();
+}
+
+#[test]
+fn codex_mcp_scopes_status_and_sign_in_to_the_thread_and_environment() {
+    use chasm_protocol::{FetchBody, FetchReq, McpStatus, Topic};
+    let mut script = scripts("unsupported").remove(0);
+    script.push_str(r#"
+{"dir":"in","msg":{"id":"a","method":"mcpServerStatus/list"},"match":{"params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","detail":"toolsAndAuthOnly"}}}
+{"dir":"out","msg":{"id":"a","result":{"data":[{"name":"docs","runtimeStatus":"connected","authStatus":"notLoggedIn"}],"nextCursor":"page2"}}}
+{"dir":"in","msg":{"id":"b","method":"mcpServerStatus/list"},"match":{"params":{"cursor":"page2"}}}
+{"dir":"out","msg":{"id":"b","result":{"data":[{"name":"docs","environmentId":"remote","runtimeStatus":"authenticationRequired","authStatus":"notLoggedIn","httpUrl":"private-fixture"}]}}}
+{"dir":"in","msg":{"id":"c","method":"mcpServer/oauth/login"},"match":{"params":{"name":"docs","environmentId":"remote","threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7"}}}
+{"dir":"out","msg":{"id":"c","result":{"authorizationUrl":"https://example.invalid/?state=private-fixture","loginId":"login"}}}
+{"do":"wait","file":"complete"}
+{"dir":"out","msg":{"method":"mcpServer/oauthLogin/completed","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","loginId":"login","success":false,"error":"private-fixture"}}}
+{"dir":"out","msg":{"method":"mcpServer/startupStatus/updated","params":{"threadId":"01a24def-bd19-7ba1-b239-cfdfe316bbf7","name":"docs","status":"failed","error":"private-fixture"}}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "MCP fixture");
+    wait_turn(&live, &session.to_string(), RunSeq(1), 1);
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    app.fetch(request(None)).unwrap();
+    app.wait("MCP pages", |a| {
+        a.live(handle).is_some_and(|s| s.mcp.len() == 2)
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    assert_eq!(rows[0].status, McpStatus::Connected);
+    assert_eq!(rows[1].status, McpStatus::NeedsSignIn);
+    let Ok(FetchBody::Mcp {
+        browser: Some(browser),
+        callback_expected: false,
+    }) = app.fetch(request(Some(rows[1].key.clone())))
+    else {
+        panic!("no sign-in")
+    };
+    assert!(browser.as_str().contains("private-fixture"));
+    fs::write(live.codex_dir().join("complete"), "").unwrap();
+    app.wait("MCP notifications", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.mcp[0].status == McpStatus::Failed && s.mcp[1].sign_in_failed)
+    });
+    let out =
+        fs::read_to_string(live.dir(&session.to_string(), "1").join(session_dir::OUT)).unwrap();
+    assert!(!out.contains("private-fixture"));
+}
+
 fn args(live: &Live, n: usize) -> Vec<String> {
     live.codex_record(n)["args"]
         .as_array()
@@ -514,6 +667,121 @@ fn project_close_rechecks_second_approval(queued: bool) {
     ));
 }
 
+fn speed_handshake() -> String {
+    let capture = &scripts("choose")[0];
+    let (handshake, _) = capture.split_once("\"method\": \"turn/start\"").unwrap();
+    handshake.rsplit_once('\n').unwrap().0.to_owned()
+}
+
+#[test]
+fn an_unrequested_paid_speed_is_cleared_before_a_turn() {
+    let mut script = speed_handshake().replace(
+        "\"serviceTier\": \"default\"",
+        "\"serviceTier\": \"priority\"",
+    );
+    script.push_str(r#"
+{"dir":"in","msg":{"method":"thread/settings/update","id":"clear"},"match":{"params":{"serviceTier":null}}}
+{"dir":"out","msg":{"id":"clear","result":{}}}
+{"dir":"in","msg":{"method":"turn/start","id":"one"}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    send(&mut app, session, "first");
+    wait_until("Standard and prompt", || {
+        written(&live, &session.to_string(), "1").len() >= 8
+    });
+    let writes = written(&live, &session.to_string(), "1");
+    assert_eq!(writes[6]["params"].get("serviceTier"), Some(&Value::Null));
+}
+
+#[test]
+fn a_speed_missing_from_the_running_models_catalog_is_not_replayed() {
+    let mut script = speed_handshake();
+    script.push_str(
+        r#"
+{"dir":"in","msg":{"method":"turn/start","id":"one"}}
+"#,
+    );
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    app.wait("Codex catalog", |app| {
+        app.live(handle).is_some_and(|s| !s.models().is_empty())
+    });
+    done(app.act(Action::SetSpeed {
+        session,
+        tier: "ultrafast".into(),
+        confirmed: true,
+    }));
+    send(&mut app, session, "first");
+    wait_until("first choice or prompt", || {
+        written(&live, &session.to_string(), "1").len() >= 7
+    });
+    let writes = written(&live, &session.to_string(), "1");
+    assert_eq!(writes[6]["method"], "turn/start");
+}
+
+#[test]
+fn a_failed_speed_change_holds_the_prompt_until_a_successful_retry() {
+    let mut script = speed_handshake();
+    script.push_str(r#"
+{"dir":"in","msg":{"method":"thread/settings/update","id":"denied"}}
+{"dir":"out","msg":{"id":"denied","error":{"message":"fast refused"}}}
+{"dir":"in","msg":{"method":"thread/settings/update","id":"fast"},"match":{"params":{"serviceTier":"priority"}}}
+{"dir":"out","msg":{"id":"fast","result":{}}}
+{"dir":"in","msg":{"method":"turn/start","id":"one"}}
+{"dir":"out","msg":{"id":"one","error":{"message":"turn refused"}}}
+{"dir":"in","msg":{"method":"thread/settings/update","id":"slow"},"match":{"params":{"serviceTier":null}}}
+{"dir":"out","msg":{"id":"slow","error":{"message":"tier refused"}}}
+{"dir":"in","msg":{"method":"thread/settings/update","id":"retry"}}
+{"dir":"out","msg":{"id":"retry","result":{}}}
+{"dir":"in","msg":{"method":"turn/start","id":"two"}}
+"#);
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let sid = session.to_string();
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    app.wait("Codex catalog", |app| {
+        app.live(handle).is_some_and(|s| !s.models().is_empty())
+    });
+    let speed = |id: &str| Action::SetSpeed {
+        session,
+        tier: id.into(),
+        confirmed: id == "priority",
+    };
+    done(app.act(speed("priority")));
+    send(&mut app, session, "first");
+    wait_until("Fast refused", || {
+        live.live_state(&sid).choices_answered == 1
+    });
+    done(app.act(speed("priority")));
+    wait_turn(&live, &sid, RunSeq(1), 1);
+    done(app.act(speed("default")));
+    send(&mut app, session, "second");
+    wait_until("tier refused", || {
+        live.live_state(&sid).choices_answered == 3
+    });
+    done(app.act(speed("default")));
+    wait_until("second turn", || written(&live, &sid, "1").len() >= 12);
+    let writes = written(&live, &sid, "1");
+    assert_eq!(
+        methods(&writes)[6..],
+        [
+            "thread/settings/update",
+            "thread/settings/update",
+            "turn/start",
+            "thread/settings/update",
+            "thread/settings/update",
+            "turn/start"
+        ]
+    );
+    assert_eq!(writes[6]["params"]["serviceTier"], "priority");
+    assert_eq!(writes[9]["params"].get("serviceTier"), Some(&Value::Null));
+}
+
 /// A model and an effort chosen while a turn runs, and a steer sent then,
 /// wait for the turn's end: Codex can't steer. The choices are written
 /// first, each once Codex answered the one before, and the prompt after
@@ -616,6 +884,76 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
 }
 
 #[test]
+fn codex_stops_only_the_selected_background_terminal() {
+    use chasm_model::TaskStatus;
+    let live =
+        Live::codex(&[include_str!("../../../chasm-codex/scenarios/terminals.ndjson").into()]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let state = || live.live_state(&id);
+    send(&mut app, session, "Start both");
+    wait_until("the idle thread's terminals and late output", || {
+        state().tasks.len() == 2 && live.timeline(&id).iter().any(|(_, item)| matches!(
+            &item.body, ItemBody::ToolCall { result: None, live_tail: Some(tail), .. } if tail == "late\n"))
+    });
+    let idle = state();
+    assert_eq!(idle.turn, TurnState::Idle {});
+    assert!(
+        idle.tasks
+            .iter()
+            .all(|t| t.backgrounded && t.status == TaskStatus::Running)
+    );
+    let server = idle
+        .tasks
+        .iter()
+        .find(|t| t.description == "server")
+        .unwrap();
+    let stop = Action::StopTask {
+        session,
+        run: RunSeq(1),
+        task: server.id.clone(),
+    };
+    done(app.act(stop.clone()));
+    wait_until("only the server stopped", || {
+        let tasks = state().tasks;
+        tasks
+            .iter()
+            .any(|t| t.id == server.id && t.status == TaskStatus::Stopped)
+            && tasks
+                .iter()
+                .any(|t| t.description == "watch" && t.status == TaskStatus::Running)
+    });
+    assert!(matches!(
+        app.act(stop),
+        ActResult::Rejected {
+            reason: Rejection::TaskNotRunning {},
+            ..
+        }
+    ));
+    send(&mut app, session, "Next");
+    wait_turn(&live, &id, RunSeq(1), 2);
+    assert!(
+        state()
+            .tasks
+            .iter()
+            .any(|t| t.description == "watch" && t.status == TaskStatus::Completed)
+    );
+    let timeline = live.timeline(&id);
+    for (command, outcome, output) in [
+        ("server", ToolOutcome::Interrupted, "starting\n"),
+        ("watch", ToolOutcome::Success, "late\nfinished\n"),
+    ] {
+        let matches: Vec<_> = timeline.iter().filter(|(_, item)| matches!(&item.body, ItemBody::ToolCall { input, .. } if input["command"] == command)).collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].1.turn, idle.last_turn);
+        assert!(
+            matches!(&matches[0].1.body, ItemBody::ToolCall { result: Some(r), .. } if r.outcome == outcome && r.preview == output)
+        );
+    }
+}
+
+#[test]
 fn late_items_keep_the_interrupted_turn_while_the_next_prompt_runs() {
     let live =
         Live::codex(&[include_str!("../../../chasm-codex/scenarios/stop-late.ndjson").into()]);
@@ -639,6 +977,15 @@ fn late_items_keep_the_interrupted_turn_while_the_next_prompt_runs() {
     let turn = state().last_turn.unwrap();
     done(app.act(Action::Interrupt { session, turn }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
+    wait_until(
+        "the command to be absent from Codex's terminal list",
+        || {
+            timeline().iter().any(|(_, item)| {
+                matches!(&item.body, ItemBody::ToolCall {
+            result: Some(result), .. } if result.outcome == ToolOutcome::Interrupted)
+            })
+        },
+    );
     let interrupted = timeline();
     let (check_seq, check) = interrupted
         .iter()
@@ -959,6 +1306,10 @@ fn a_steer_joins_the_turn_codex_runs() {
     wait_until("Codex to name its turn", || {
         live.live_state(&session_id).native_turn.is_some()
     });
+    done(app.act(Action::SetApprovals {
+        session,
+        mode: chasm_model::ApprovalMode::Ask,
+    }));
     let steer_action = send_as(&mut app, session, "Make it teal.", SendMode::Steer);
     wait_turn(&live, &session_id, RunSeq(1), 2);
     let writes = written(&live, &session_id, "1");
@@ -971,6 +1322,12 @@ fn a_steer_joins_the_turn_codex_runs() {
         "01a24e00-0000-7000-8000-000000000001"
     );
     assert_eq!(steer["params"]["input"][0]["text"], "Make it teal.");
+    assert!(steer["params"].get("approvalPolicy").is_none());
+    assert!(steer["params"].get("sandboxPolicy").is_none());
+    assert_eq!(
+        live.live_state(&session_id).mode.as_deref(),
+        Some("bypassPermissions")
+    );
     assert_eq!(
         writes
             .iter()
@@ -1633,20 +1990,96 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
 #[test]
 fn bypassing_permissions_is_codex_skipping_approvals() {
     use chasm_model::{AgentMode, ApprovalMode};
-    let live = Live::codex(&scripts("choose"));
+    let mut script = scripts("tool-approval").remove(0);
+    let start = script
+        .lines()
+        .find(|line| line.contains("turn/start"))
+        .unwrap();
+    script.insert_str(script.find(start).unwrap(), r#"{"dir":"in","msg":{"method":"thread/settings/update","id":"fast"},"match":{"params":{"serviceTier":"priority"}}}
+{"dir":"out","msg":{"id":"fast","result":{}}}
+"#);
+    script.push_str(r#"
+{"dir":"in","msg":{"method":"turn/start","id":"two"}}
+{"dir":"out","msg":{"id":"two","result":{"turn":{"id":"two"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"two","status":"completed"}}}}
+{"dir":"in","msg":{"method":"turn/start","id":"three"}}
+{"dir":"out","msg":{"id":"three","result":{"turn":{"id":"three"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"three","status":"completed"}}}}
+"#);
+    let live = Live::codex(&[script]);
     let mut app = App::new(&live);
-    let session = new_session(&live, &mut app, false);
+    let session = new_session(&live, &mut app, true);
+    let sid = session.to_string();
     let index = app.subscribe(chasm_protocol::Topic::Index {});
-    for (mode, approvals) in [
-        (AgentMode::Default, ApprovalMode::Ask),
-        (AgentMode::Bypass, ApprovalMode::Skip),
-    ] {
-        let set = app.act(Action::SetMode { session, mode });
-        assert!(matches!(set, ActResult::Done { .. }), "{set:?}");
+    let handle = app.subscribe(chasm_protocol::Topic::Live { session });
+    app.wait("Codex catalog", |app| {
+        app.live(handle).is_some_and(|s| !s.models().is_empty())
+    });
+    done(app.act(Action::SetSpeed {
+        session,
+        tier: "priority".into(),
+        confirmed: true,
+    }));
+    let select = |app: &mut App, mode, approvals| {
+        done(app.act(Action::SetMode { session, mode }));
         app.wait("the approvals published", |app| {
-            app.summary(index, session)
-                .is_some_and(|s| s.mode.is_none() && s.approvals == approvals)
+            app.summary(index, session).is_some_and(|s| {
+                s.mode.is_none() && s.approvals == approvals && s.run_approvals.is_none()
+            })
         });
+    };
+    send(&mut app, session, "Run the shell command `touch b.txt`.");
+    let open = wait_request(&live, &sid);
+    send(&mut app, session, "queued");
+    select(&mut app, AgentMode::Bypass, ApprovalMode::Skip);
+    assert_eq!(live.live_state(&sid).mode.as_deref(), Some("default"));
+    done(app.act(Action::Approve {
+        session,
+        request: open.id,
+    }));
+    wait_turn(&live, &sid, RunSeq(1), 2);
+    assert_eq!(
+        live.live_state(&sid).mode.as_deref(),
+        Some("bypassPermissions")
+    );
+
+    select(&mut app, AgentMode::Default, ApprovalMode::Ask);
+    send(&mut app, session, "ask again");
+    wait_turn(&live, &sid, RunSeq(1), 3);
+    let state = live.live_state(&sid);
+    assert_eq!(state.mode.as_deref(), Some("default"));
+    assert_eq!(state.speed.unwrap().tier, "priority");
+    let writes = written(&live, &sid, "1");
+    assert_eq!(
+        methods(&writes)[5..],
+        [
+            "thread/start",
+            "thread/settings/update",
+            "turn/start",
+            "reply",
+            "turn/start",
+            "turn/start"
+        ]
+    );
+    assert_eq!(writes[5]["params"]["sandbox"], "read-only");
+    assert_eq!(writes[6]["params"]["serviceTier"], "priority");
+    assert_eq!(writes[8]["result"]["decision"], "accept");
+    assert_eq!(writes[9]["params"]["input"][0]["text"], "queued");
+    for (i, policy, sandbox) in [
+        (7, "on-request", "readOnly"),
+        (9, "never", "dangerFullAccess"),
+        (10, "on-request", "readOnly"),
+    ] {
+        let params = &writes[i]["params"];
+        assert_eq!(params["threadId"], writes[7]["params"]["threadId"]);
+        assert_eq!(params["approvalPolicy"], policy);
+        assert_eq!(
+            params["sandboxPolicy"],
+            serde_json::json!({"type": sandbox})
+        );
+        for key in ["sandbox", "serviceTier", "collaborationMode"] {
+            assert!(params.get(key).is_none());
+        }
     }
     let plan = app.act(Action::SetMode {
         session,

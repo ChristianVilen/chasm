@@ -750,6 +750,25 @@ impl WorktreeLayout {
         axis: Axis,
         side: Side,
     ) -> Result<()> {
+        self.split_background(window, pane, new_pane, divider, binding, axis, side)?;
+        let w = self.window_mut(window)?;
+        w.selected = new_pane;
+        w.zoomed = false;
+        Ok(())
+    }
+
+    /// Splits a leaf without changing the window's selection or zoom.
+    #[allow(clippy::too_many_arguments)]
+    pub fn split_background(
+        &mut self,
+        window: WindowId,
+        pane: PaneId,
+        new_pane: PaneId,
+        divider: DividerId,
+        binding: Binding,
+        axis: Axis,
+        side: Side,
+    ) -> Result<()> {
         let w = self.window(window).ok_or(LayoutError::NotFound)?;
         let depth = w.root.depth_of(pane).ok_or(LayoutError::NotFound)?;
         if depth + 1 > MAX_DEPTH || w.root.leaves().len() >= MAX_PANES {
@@ -759,8 +778,6 @@ impl WorktreeLayout {
         let w = self.window_mut(window)?;
         w.root
             .split_leaf(pane, Node::leaf(new_pane, binding), divider, axis, side);
-        w.selected = new_pane;
-        w.zoomed = false;
         Ok(())
     }
 
@@ -1140,6 +1157,15 @@ pub enum Placement {
         pane: PaneId,
         axis: Axis,
         side: Side,
+    },
+    /// A command beside the pane showing `session`, preserving selection
+    /// and zoom. The name belongs to the command, not the window.
+    BesideAgent {
+        session: SessionId,
+        axis: Axis,
+        side: Side,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
 }
 

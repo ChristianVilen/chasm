@@ -37,7 +37,7 @@ fn every_key_is_read() {
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
          terminal:\n  shell: /bin/sh\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
-         ui:\n  text_size: 17\n",
+         ui:\n  text_size: 17\n  usage_meters: stacked\n",
     );
     assert_eq!(c.editor.as_deref(), Some("zed --new-window"));
     assert_eq!(c.project_roots, Some(vec![PathBuf::from("/a")]));
@@ -60,6 +60,8 @@ fn every_key_is_read() {
     );
     assert_eq!(c.worktree.cleanup_disposable, ["target", ".cache"]);
     assert_eq!(c.ui.text_size, 17);
+    assert_eq!(c.ui.usage_meters, UsageMeters::Stacked);
+    assert_eq!(config("").ui.usage_meters, UsageMeters::Columns);
 }
 
 #[test]
@@ -137,6 +139,10 @@ fn wrong_values_of_each_kind_are_errors() {
         (
             "ui: { text_size: 14.5 }",
             "ui.text_size: expected a text size from 11 to 22, not \"14.5\"",
+        ),
+        (
+            "ui: { usage_meters: rings }",
+            "ui.usage_meters: expected columns or stacked, not \"rings\"",
         ),
         (
             "ui: { text_size: [14] }",

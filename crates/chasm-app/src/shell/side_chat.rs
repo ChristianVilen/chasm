@@ -552,6 +552,11 @@ mod tests {
         double_click(cx);
         cx.simulate_keystrokes("enter");
         assert_eq!(renaming(cx), None);
+        shell.read_with(cx, |shell, _| {
+            let agent = shell.model.agent(parent);
+            assert_ne!(sidebar::model::agent_name(agent), "new session title");
+            assert_eq!(shell.header_title(parent, agent), "new session title");
+        });
         assert_eq!(
             last_acted(cx, rename).map(|(_, action)| action),
             Some(Action::RenameSession {

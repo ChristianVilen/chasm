@@ -18,6 +18,18 @@ use super::{
 };
 use crate::style;
 
+pub(in crate::chat) mod local;
+
+fn png_preview<R: std::io::BufRead + Seek>(
+    rows: PngRows<R>,
+    bounds: Size,
+) -> Option<Arc<RenderImage>> {
+    let size = fit(rows.size(), bounds);
+    let pixels = rows.pixels(size, |[r, g, b, a]| [b, g, r, a]).ok()?;
+    let bitmap = image::RgbaImage::from_raw(size.0, size.1, pixels)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(bitmap)])))
+}
+
 /// Budget in decoded bytes, including every frame of animated thumbnails.
 const IMAGE_BUDGET: usize = 16 * 1024 * 1024;
 
@@ -172,10 +184,7 @@ pub(in crate::chat) fn load(
             && let Some(bounds) = bounds
         {
             if let Some(rows) = PngRows::open(&mut file) {
-                let size = fit(rows.size(), bounds);
-                let pixels = rows.pixels(size, |[r, g, b, a]| [b, g, r, a]).ok()?;
-                let bitmap = image::RgbaImage::from_raw(size.0, size.1, pixels)?;
-                return Some(Arc::new(RenderImage::new(vec![image::Frame::new(bitmap)])));
+                return png_preview(rows, bounds);
             }
             file.rewind().ok()?;
         }

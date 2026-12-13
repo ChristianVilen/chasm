@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Replay local Claude, Codex and Pi runs to assess idle compaction (GSM-JNBV).
+
+No daemon, provider calls, database writes or transcript output. Counts cover
+retained evidence only. A candidate is a gap after a successful turn while the
+process is still alive. Historical drafts and all safety checks cannot be
+reconstructed, so the policy counts are opportunities, not a replay of a
+scheduler. Each gap is evaluated independently against the observed history.
+"""
+
+import argparse
+import json
+import statistics
+import subprocess
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+MINUTE = 60_000
+DAY = 1440 * MINUTE
+
+
+@dataclass
+class Gap:
+    harness: str
+    end: int
+    until: int  # Last opportunity to start while the old process is alive.
+    tokens: int | None
+    window: int | None
+    origin: str = "unobserved"
+    sent: int | None = None
+    restarted: bool = False
+    latency: int | None = None
+    auto: bool = False
+    first_auto_ms: int | None = None
+    blocking: bool = False
+
+    @property
+    def fill(self):
+        if self.tokens is not None and self.window:
+            return self.tokens * 100 / self.window
+        return None
+
+
+@dataclass
+class Compact:
+    harness: str
+    trigger: str
+    duration: int | None
+    phase: str
+    before: int | None
+    after: int | None
+    idle: int | None
+
+
+def replay(session, now):
+    harness = session["harness"]
+    gaps, compacts = [], []
+    counts = Counter()
+    tokens = window = waiting = None
+    for run in session["runs"]:
+        counts["runs"] += 1
+        active = responded = False
+        gap = compact_start = cause = None
+        for kind, at, *data in run["events"]:
+            if kind == "start":
+                counts["turns"] += 1
+                origin, queued = data
+                counts[origin] += 1
+                gap, waiting = waiting, None
+                if gap:
+                    gap.origin = origin
+                    gap.sent = queued if queued is not None else at
+                    gap.until = min(gap.until, gap.sent)
+                active, responded = True, False
+            elif kind == "response" and active:
+                responded = True
+                if gap and gap.origin == "user" and gap.end <= gap.sent <= at:
+                    gap.latency = at - gap.sent
+            elif kind == "end" and active:
+                active, gap = False, None
+                if compact_start is not None:
+                    counts["unfinished"] += 1
+                    compact_start = cause = None
+                if data[0]:
+                    waiting = Gap(harness, at, run["end"] or now, tokens, window)
+                    gaps.append(waiting)
+            elif kind == "context" or (kind == "split" and not active):
+                amount, size = data
+                if amount is not None:
+                    tokens = amount
+                if size:
+                    window = size
+                if waiting and not waiting.restarted:
+                    waiting.tokens, waiting.window = tokens, window
+            elif kind == "reset":
+                tokens = None
+                gap = None
+                if waiting:
+                    waiting.until = min(waiting.until, at)
+                    waiting = None
+            elif kind == "compacting":
+                # Claude repeats the status during long compactions.
+                if compact_start is None:
+                    compact_start, cause = at, data[0]
+                if waiting:
+                    waiting.until = min(waiting.until, at)
+            elif kind == "failed":
+                counts["failed"] += 1
+                compact_start = cause = None
+            elif kind == "compacted":
+                trigger, before, tokens, duration = data
+                trigger = trigger or cause or "unknown"
+                if duration is None and compact_start is not None and at >= compact_start:
+                    duration = at - compact_start
+                phase = "outside"
+                if active:
+                    phase = "mid" if responded else "early"
+                idle = None
+                if gap:
+                    idle = max(0, gap.sent - gap.end)
+                    if trigger == "auto":
+                        if not gap.auto:
+                            gap.first_auto_ms = duration
+                        gap.auto = True
+                        gap.blocking |= phase == "early"
+                compacts.append(Compact(harness, trigger, duration, phase, before, tokens, idle))
+                compact_start = cause = None
+        if compact_start is not None:
+            counts["unfinished"] += 1
+        if waiting and run["end"] is not None:
+            waiting.restarted = True
+    return gaps, compacts, counts
+
+
+def seconds(values):
+    if not values:
+        return "—"
+    return f"{statistics.median(values) / 1000:.1f}s"
+
+
+def correlation(pairs):
+    # Spearman's rho, with average ranks for ties. Latency has a long tail.
+    def ranks(values):
+        positions = defaultdict(list)
+        for i, value in enumerate(sorted(values)):
+            positions[value].append(i)
+        means = {k: statistics.mean(v) for k, v in positions.items()}
+        return [means[v] for v in values]
+
+    if len(pairs) < 3:
+        return "—"
+    x, y = zip(*pairs)
+    if len(set(x)) < 2 or len(set(y)) < 2:
+        return "—"
+    return f"{statistics.correlation(ranks(x), ranks(y)):+.2f}"
+
+
+def simulate(gaps, now, durations, minutes, pct):
+    result = Counter()
+    for gap in gaps:
+        when = gap.end + minutes * MINUTE
+        if gap.until <= when or gap.fill is None or gap.fill < pct:
+            continue
+        result["candidates"] += 1
+        result["hit"] += gap.auto
+        result["early"] += gap.blocking
+        result["elapsed"] += gap.first_auto_ms or 0
+        duration = durations.get(gap.harness)
+        if gap.sent is not None and duration is not None and gap.sent < when + duration:
+            result["overlap"] += 1
+        if gap.sent is None or gap.sent > when + DAY:
+            result["absent" if when + DAY <= now else "pending"] += 1
+    return result
+
+
+def policies(gaps, now, durations):
+    print("\nIdle min  Fill  Candidates  Next auto  Elapsed  Before reply  Return during  No return 24h  Pending 24h")
+    for minutes in (5, 15, 30):
+        for pct in (70, 80, 90):
+            r = simulate(gaps, now, durations, minutes, pct)
+            print(f"{minutes:8}  {pct:3}%  {r['candidates']:10}  {r['hit']:9}  {r['elapsed']/1000:6.1f}s"
+                  f"  {r['early']:12}  {r['overlap']:13}  {r['absent']:13}  {r['pending']:11}")
+    print("Next auto = next turn compacted automatically, even mid-turn. Before reply is a subset.")
+    print("Elapsed sums the first measured auto compaction per matching turn, not guaranteed savings.")
+    print("Return during uses the harness median auto duration where known. Returns include automation.")
+    print("Pending = insufficient follow-up. Drafts and other eligibility checks are unknown.")
+
+
+def report(sessions, now):
+    gaps, compacts, counts = [], [], Counter()
+    first = now
+    for session in sessions:
+        for run in session["runs"]:
+            if run["events"]:
+                first = min(first, run["events"][0][1])
+        idle, observed, stats = replay(session, now)
+        gaps.extend(idle)
+        compacts.extend(observed)
+        counts.update(stats)
+    if not counts["turns"]:
+        raise SystemExit("No recorded Claude, Codex or Pi turns found.")
+    start = datetime.fromtimestamp(first / 1000, timezone.utc).date()
+    print(f"Since {start} UTC · {len(sessions)} sessions · {counts['runs']} runs · {counts['turns']} turns")
+    print(f"Starts: {counts['user']} user, {counts['system']} automation/resume, {counts['unknown']} unknown")
+    auto = [c for c in compacts if c.trigger == "auto"]
+    print(f"Compactions: {len(auto)} automatic, {sum(c.trigger == 'manual' for c in compacts)} manual, "
+          f"{sum(c.trigger == 'unknown' for c in compacts)} unknown, {counts['failed']} failed, "
+          f"{counts['unfinished']} unfinished")
+    print("\nAutomatic   Count  Timed  Median    Total  Before reply  Mid-turn  Outside  After ≥5m idle")
+    durations = {}
+    for harness in sorted({s["harness"] for s in sessions}):
+        rows = [c for c in auto if c.harness == harness]
+        times = [c.duration for c in rows if c.duration is not None]
+        if times:
+            durations[harness] = statistics.median(times)
+        phases = Counter(c.phase for c in rows)
+        idle = sum(c.idle is not None and c.idle >= 5 * MINUTE for c in rows)
+        print(f"{harness:10}  {len(rows):5}  {len(times):5}  {seconds(times):>6}  {sum(times)/1000:6.1f}s"
+              f"  {phases['early']:12}  {phases['mid']:8}  {phases['outside']:7}  {idle:14}")
+    reductions = [c.before - c.after for c in auto if c.before is not None and c.after is not None]
+    if reductions:
+        print(f"Median context reduction: {statistics.median(reductions):,.0f} tokens ({len(reductions)} measured).")
+    print("Before reply = before the first main assistant text or tool call. Durations are elapsed, not savings.")
+    print(f"Context known for {sum(g.fill is not None for g in gaps)} of {len(gaps)} successful turn ends.")
+    policies(gaps, now, durations)
+    print("\nUser prompt → first text/tool after ≥5 min idle (median by window fill, Spearman ρ vs tokens)")
+    print("Harness    Process    N   <50%       50–70%     ≥70%       ρ")
+    groups = defaultdict(list)
+    for g in gaps:
+        if g.latency is not None and g.fill is not None and g.sent - g.end >= 5 * MINUTE:
+            groups[g.harness, g.restarted].append(g)
+    for (harness, restarted), rows in sorted(groups.items()):
+        process = "restarted" if restarted else "same"
+        def bucket(lo, hi):
+            times = [g.latency for g in rows if lo <= g.fill < hi]
+            return f"{seconds(times)} ({len(times)})"
+        rho = correlation([(g.tokens, g.latency) for g in rows])
+        print(f"{harness:10} {process:9} {len(rows):2}   {bucket(0,50):10} {bucket(50,70):10} "
+              f"{bucket(70,float('inf')):10} {rho}")
+    if not groups:
+        print("No matching prompts with retained queue times and known context.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=Path.home() / "Library/Application Support/chasm/stable",
+                        help="channel directory containing chasm.sqlite and sessions/ (default: stable)")
+    args = parser.parse_args()
+    cmd = ["cargo", "run", "--quiet", "--locked", "-p", "chasm-daemon", "--example",
+           "compaction-evidence", "--", str(args.data_dir.resolve())]
+    result = subprocess.run(cmd, cwd=Path(__file__).resolve().parents[1], stdout=subprocess.PIPE)
+    if result.returncode:
+        raise SystemExit(result.returncode)
+    report([json.loads(line) for line in result.stdout.splitlines()], int(time.time() * 1000))
+
+
+if __name__ == "__main__":
+    main()

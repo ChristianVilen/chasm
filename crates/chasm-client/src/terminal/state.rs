@@ -108,6 +108,7 @@ fn event_name(event: &Event) -> &'static str {
     match event {
         Event::HelloAck { .. } => "HelloAck",
         Event::Data { .. } => "Data",
+        Event::Private(_) => "Private",
         Event::WriteAck { .. } => "WriteAck",
         Event::Frame(_) => "Frame",
         Event::Rows { .. } => "Rows",
@@ -565,6 +566,7 @@ impl State {
             Event::Meta(_)
             | Event::HelloAck { .. }
             | Event::Data { .. }
+            | Event::Private(_)
             | Event::WriteAck { .. } => false,
         }
     }

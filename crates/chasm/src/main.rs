@@ -44,7 +44,7 @@ enum Commands {
     Agent(agent::AgentCmd),
     /// Search and read past sessions of every harness
     History(history::HistoryCmd),
-    /// Run commands in terminals of their own, in tabs of a worktree
+    /// Run commands in new terminal tabs or splits beside your chat
     Terminal(terminal::Terminal),
     /// List and restore removed worktrees
     #[command(subcommand)]

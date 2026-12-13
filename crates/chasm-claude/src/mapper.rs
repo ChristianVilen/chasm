@@ -94,6 +94,8 @@ pub struct Mapper {
     /// The efforts chasm's `apply_flag_settings` requests give, by request
     /// ID, until Claude answers them.
     efforts: HashMap<String, Option<String>>,
+    /// Only the latest mode request can release queued prompts.
+    mode_request: Option<(String, String)>,
     /// The permission mode Claude last reported.
     mode: Option<String>,
     /// Main-scope calls of the tools that change the task list, by
@@ -148,8 +150,7 @@ enum Asked {
 }
 
 /// Claude's stdout is nearly all its evidence: chasm's writes come back as
-/// echoes on it. Of `In`, only an effort chasm gives is read, as Claude's
-/// answer to it doesn't name it.
+/// echoes on it. Efforts and refused modes aren't named in the answer.
 impl RunMapper for Mapper {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent> {
         match ev {
@@ -170,14 +171,43 @@ impl RunMapper for Mapper {
     }
 }
 
+fn report_speed(frame: &Value, out: &mut Vec<CanonicalEvent>) {
+    let Some(state) = frame["fast_mode_state"].as_str() else {
+        return;
+    };
+    let tier = match state {
+        "on" | "cooldown" => "fast",
+        "off" => chasm_model::STANDARD,
+        _ => return,
+    };
+    out.push(CanonicalEvent::Speed {
+        report: chasm_model::SpeedReport {
+            tier: tier.into(),
+            cooldown: state == "cooldown",
+            disabled_reason: frame["fast_mode_disabled_reason"]
+                .as_str()
+                .map(str::to_owned),
+        },
+    });
+}
+
 impl Mapper {
-    /// Notes the effort of an `apply_flag_settings` chasm wrote.
+    /// Remember the choices whose answers need the original request.
     fn written(&mut self, bytes: &[u8]) {
         for line in bytes.split(|b| *b == b'\n') {
             let Ok(frame) = serde_json::from_slice::<Value>(line) else {
                 continue;
             };
             let request = &frame["request"];
+            if frame["type"] == "control_request"
+                && request["subtype"] == "set_permission_mode"
+                && let Some(id) = frame["request_id"]
+                    .as_str()
+                    .filter(|id| id.starts_with("chasm-"))
+                && let Some(mode) = request["mode"].as_str()
+            {
+                self.mode_request = Some((id.to_owned(), mode.to_owned()));
+            }
             if frame["type"] == "control_request"
                 && request["subtype"] == "apply_flag_settings"
                 && let Some(effort) = request["settings"].get("effortLevel")
@@ -221,6 +251,7 @@ impl Mapper {
             tasks: BTreeMap::new(),
             requests: HashMap::new(),
             efforts: HashMap::new(),
+            mode_request: None,
             mode: None,
             todo_calls: HashMap::new(),
             measured: None,
@@ -378,6 +409,7 @@ impl Mapper {
     }
 
     fn system(&mut self, frame: &Value, subtype: &str, out: &mut Vec<CanonicalEvent>) -> bool {
+        report_speed(frame, out);
         if matches!(subtype, "init" | "commands_changed")
             && let Some(commands) = self.commands.frame(frame)
         {
@@ -572,15 +604,31 @@ impl Mapper {
                     note(format!("{name} didn't install"), true, error, out);
                 }
             }
-            // The background task list repeats what the task frames say; a denied tool call's result tells of it; a retry
-            // shows as the turn running on; the rest is transient state or
-            // for other hosts.
+            "api_retry" => {
+                if frame["parent_tool_use_id"].is_null() {
+                    out.push(CanonicalEvent::ProviderRetry {
+                        retry: Some(chasm_model::ProviderRetry::new(
+                            frame["attempt"].as_u64(),
+                            frame["max_retries"].as_u64(),
+                            frame["retry_delay_ms"].as_f64(),
+                            text(&frame["error"])
+                                .filter(|s| s != "unknown")
+                                .or_else(|| text(&frame["error"]["message"]))
+                                .or_else(|| {
+                                    frame["error_status"].as_u64().map(|s| format!("HTTP {s}"))
+                                }),
+                        )),
+                    });
+                }
+            }
+            // The background task list repeats what the task frames say; a
+            // denied tool call's result tells of it. The rest is transient
+            // state or for other hosts.
             "background_tasks_changed"
             | "thinking_tokens"
             | "session_state_changed"
             | "hook_started"
             | "hook_progress"
-            | "api_retry"
             | "permission_denied"
             | "permission_check_status"
             | "post_turn_summary"
@@ -952,6 +1000,7 @@ impl Mapper {
     }
 
     fn result(&mut self, frame: &Value, out: &mut Vec<CanonicalEvent>) {
+        report_speed(frame, out);
         // A turn's instructions come in the turn.
         self.skill_loaded.clear();
         let usage = &frame["usage"];
@@ -1080,12 +1129,102 @@ impl Mapper {
             // with the model it resolved to, a `set_permission_mode`,
             // answered with the mode, or an `apply_flag_settings` giving
             // an effort, answered with nothing.
+            let mode_reply = self.mode_request.as_ref().filter(|(key, _)| key == id);
+            let current_reply = mode_reply.is_some();
+            if let Some((_, mode)) = mode_reply {
+                let key = id.strip_prefix("chasm-restore-");
+                let restoring = key.is_some();
+                let accepted = response["subtype"] == "success"
+                    && response["response"]["mode"] == mode.as_str();
+                if !accepted {
+                    let reason = response["error"]
+                        .as_str()
+                        .unwrap_or("Claude did not confirm the permission mode");
+                    if mode == "auto" {
+                        out.push(CanonicalEvent::AutoUnavailable {
+                            code: response["error_code"].as_str().map(str::to_owned),
+                            reason: reason
+                                .strip_prefix("Cannot set permission mode to auto: ")
+                                .unwrap_or(reason)
+                                .to_owned(),
+                        });
+                    }
+                    let action = if restoring {
+                        "Requesting Default instead."
+                    } else {
+                        "Choose a mode to release queued prompts."
+                    };
+                    out.push(CanonicalEvent::AgentError {
+                        message: format!("{reason}. {action}"),
+                    });
+                }
+                out.push(CanonicalEvent::ModeAnswered {
+                    id: key.unwrap_or(id).to_owned(),
+                    accepted,
+                    restoring,
+                });
+            }
             let effort = self.efforts.remove(id);
+            if id.starts_with("chasm-set-speed-") && response["subtype"] == "error" {
+                let reason = response["error"].as_str().unwrap_or("request failed");
+                out.push(CanonicalEvent::AgentError {
+                    message: format!(
+                        "Claude couldn't change speed: {reason}. Choose a speed to retry."
+                    ),
+                });
+            }
+            if id.starts_with("chasm-speed-") {
+                out.push(CanonicalEvent::ChoiceAnswered {});
+                if response["subtype"] != "success" {
+                    out.push(CanonicalEvent::AgentError {
+                        message: "Claude couldn't verify the speed setting".into(),
+                    });
+                }
+            }
             if id.starts_with("chasm-") && response["subtype"] == "success" {
                 let answer = &response["response"];
+                if id.starts_with("chasm-check-model-")
+                    && let Some(model) = crate::applied_model(answer)
+                {
+                    out.push(CanonicalEvent::ModelSwitched {
+                        model: model.to_owned(),
+                    });
+                    self.set_model(model, out);
+                }
+                report_speed(answer, out);
+                let models = crate::speed_models(answer);
+                if !models.is_empty() {
+                    out.push(CanonicalEvent::Models { models });
+                    let unsupported: Vec<_> = answer["models"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| m["supportsAutoMode"] == false)
+                        .flat_map(|m| [m["value"].as_str(), m["resolvedModel"].as_str()])
+                        .flatten()
+                        .map(str::to_owned)
+                        .collect();
+                    if !unsupported.is_empty() {
+                        out.push(CanonicalEvent::AutoUnsupported {
+                            models: unsupported,
+                        });
+                    }
+                }
+                if answer["effective"]["permissions"]["disableAutoMode"] == "disable" {
+                    out.push(CanonicalEvent::AutoUnavailable {
+                        code: Some("auto_mode_settings".into()),
+                        reason: "Disabled by Claude settings".into(),
+                    });
+                }
+                // initialize can name the active mode before the first turn.
+                if let Some(mode) = answer["current_permission_mode"].as_str() {
+                    self.set_mode(mode, out);
+                }
                 if let Some(effort) = effort.or_else(|| crate::applied_effort(answer)) {
                     out.push(CanonicalEvent::Effort { effort });
-                } else if let Some(mode) = answer["mode"].as_str() {
+                } else if let Some(mode) = answer["mode"].as_str()
+                    && (self.mode_request.is_none() || current_reply)
+                {
                     self.set_mode(mode, out);
                 } else if let Some(split) = context_split(answer) {
                     out.push(split);

@@ -921,6 +921,7 @@ pub(super) mod tests {
                     option_as_meta: false,
                     copy_on_select: true,
                     padding_color: Default::default(),
+                    usage_meters: Default::default(),
                     terminal_font: Default::default(),
                     interaction: Default::default(),
                     idle_stop_secs: None,

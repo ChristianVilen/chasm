@@ -46,10 +46,11 @@ const TAIL_LINES: usize = 1000;
 pub(crate) struct Link {
     pub kind: ShimKind,
     /// What the shim's `HelloAck` agreed to.
-    features: Features,
+    pub(crate) features: Features,
     /// Reads and shutdown must still work while a write is blocked.
     stream: UnixStream,
     write_lock: Mutex<()>,
+    pub mcp: crate::mcp::Controls,
 }
 
 impl Link {
@@ -59,6 +60,7 @@ impl Link {
             features,
             stream,
             write_lock: Mutex::new(()),
+            mcp: Default::default(),
         }
     }
 

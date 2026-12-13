@@ -79,7 +79,7 @@ impl Harness {
             },
             Self::Codex => HarnessCaps {
                 interrupt_turn_scoped: true,
-                stop_task: false,
+                stop_task: true,
                 subagent_items: true,
                 context_split: false,
                 reported_models: true,
@@ -120,7 +120,8 @@ pub struct HarnessCaps {
     /// An interrupt stops only the turn it names; without, it stops
     /// whatever turn runs when it arrives.
     pub interrupt_turn_scoped: bool,
-    /// A background task can be stopped on its own.
+    /// A background command can be stopped on its own. Subagents may
+    /// have a separate lifecycle.
     pub stop_task: bool,
     /// A subagent's own items show under it.
     pub subagent_items: bool,
@@ -182,13 +183,21 @@ pub enum AgentMode {
     /// It explores and proposes a plan, changing nothing until the plan
     /// is approved.
     Plan,
+    /// Claude reviews tool calls and can ask the user when unsure.
+    Auto,
     /// It runs every tool without asking. A harness that takes it only
-    /// at launch ([`HarnessCaps::approvals_mode`]) is restarted for it.
+    /// at launch is restarted for it.
     Bypass,
 }
 
 impl AgentMode {
-    pub const ALL: [AgentMode; 4] = [Self::Default, Self::AcceptEdits, Self::Plan, Self::Bypass];
+    pub const ALL: [AgentMode; 5] = [
+        Self::Default,
+        Self::AcceptEdits,
+        Self::Plan,
+        Self::Auto,
+        Self::Bypass,
+    ];
 
     /// Its name in `chasm ctl` and in Claude Code's `permissionMode`.
     pub fn as_str(self) -> &'static str {
@@ -196,6 +205,7 @@ impl AgentMode {
             Self::Default => "default",
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
+            Self::Auto => "auto",
             Self::Bypass => "bypassPermissions",
         }
     }
@@ -204,26 +214,21 @@ impl AgentMode {
         Self::ALL.into_iter().find(|m| m.as_str() == s)
     }
 
-    /// Whether stepping through the modes (⇧⇥) comes to it: bypassing
-    /// permissions is only ever chosen by name.
-    pub fn cycles(self) -> bool {
-        self != Self::Bypass
-    }
-
     /// Its short name, as a menu lists it.
     pub fn label(self) -> &'static str {
         match self {
             Self::Default => "Default",
             Self::AcceptEdits => "Accept edits",
             Self::Plan => "Plan",
+            Self::Auto => "Auto",
             Self::Bypass => "Bypass permissions",
         }
     }
 }
 
-/// The modes Claude Code and agy share, in the order Claude Code's ⇧⇥
-/// cycles them, bypassing permissions last.
-const CLAUDE_MODES: &[AgentMode] = &[
+/// Permission modes in menu order.
+const CLAUDE_MODES: &[AgentMode] = &AgentMode::ALL;
+const AGY_MODES: &[AgentMode] = &[
     AgentMode::Default,
     AgentMode::AcceptEdits,
     AgentMode::Plan,
@@ -253,7 +258,8 @@ impl Harness {
     /// asks for them.
     pub fn modes(self) -> &'static [AgentMode] {
         match self {
-            Self::Claude | Self::Agy => CLAUDE_MODES,
+            Self::Claude => CLAUDE_MODES,
+            Self::Agy => AGY_MODES,
             Self::Codex => CODEX_MODES,
             Self::Pi => &[],
         }
@@ -264,6 +270,11 @@ impl Harness {
     /// their next turn.
     pub fn mode_mid_turn(self) -> bool {
         matches!(self, Self::Claude)
+    }
+
+    /// Whether switching approvals requires a new process.
+    pub fn approvals_require_restart(self) -> bool {
+        matches!(self, Self::Agy)
     }
 
     /// Whether the agent itself switches between its modes between turns,
@@ -327,6 +338,12 @@ pub enum RunEvidence<'a> {
 /// restored projection rebuilds one.
 pub trait RunMapper: Send {
     fn evidence(&mut self, ev: RunEvidence<'_>) -> Vec<CanonicalEvent>;
+
+    /// A follow-up request prompted by the evidence, keyed once per run.
+    /// The write itself comes back through ordinary input evidence.
+    fn pending_control(&self) -> Option<(String, Vec<u8>)> {
+        None
+    }
 
     /// Ends the run as `outcome`, after its last evidence.
     fn end(&mut self, outcome: RunOutcome) -> Vec<CanonicalEvent>;

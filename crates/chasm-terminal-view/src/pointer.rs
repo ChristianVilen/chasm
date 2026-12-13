@@ -840,6 +840,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn cmd_click_opens_the_wrapped_server_url_only(cx: &mut TestAppContext) {
+        let (view, g) = view_of(
+            b"Web server is available at http://127.0.0.1:1111 (bound to 127.0.0.1:1111)",
+            cx,
+        );
+        let mut requests = cx.events(&view);
+        let cmd = Modifiers {
+            platform: true,
+            ..Modifiers::default()
+        };
+        let mut click = |col, row, modifiers| {
+            let position = at(&g, col, row);
+            view.update(cx, |v, cx| {
+                v.mouse_down(&down(position, 1, modifiers), &g, cx);
+                v.mouse_up(&up(position, 1, modifiers), &g, cx);
+            });
+        };
+        // The URL starts on row 1 and the port wraps onto row 2.
+        click(8, 1, Modifiers::default());
+        click(5, 3, cmd); // The bare address in parentheses.
+        assert!(requests.try_recv().is_err());
+        for (col, row) in [(8, 1), (6, 2)] {
+            click(col, row, cmd);
+            assert_eq!(
+                requests.try_recv().unwrap(),
+                ViewRequest::OpenLink("http://127.0.0.1:1111".into())
+            );
+        }
+    }
+
+    #[gpui::test]
     fn a_click_copies_nothing(cx: &mut TestAppContext) {
         let (view, g) = view_of(b"hello", cx);
         cx.write_to_clipboard(ClipboardItem::new_string("kept".into()));

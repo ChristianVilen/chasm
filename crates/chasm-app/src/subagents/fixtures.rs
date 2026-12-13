@@ -403,6 +403,8 @@ impl Scene {
             resume_blocked: None,
             heartbeats: Vec::new(),
             catalog: None,
+            speed: Default::default(),
+            mcp: Vec::new(),
         }
     }
 

@@ -1,5 +1,5 @@
-//! `chasm terminal`: starts a command in a terminal of its own, in a new
-//! tab of a worktree, and lists and closes terminals.
+//! `chasm terminal`: starts commands in new tabs or beside the calling
+//! agent, and lists and closes terminals.
 //!
 //! The target worktree is `--worktree`, else `CHASM_WORKTREE`, which chasmd
 //! sets for the agents it runs to the worktree that owns the session, else
@@ -21,7 +21,7 @@ use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::TerminalId;
 use chasm_protocol::layout::{
-    LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
+    Axis, LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement, Side,
 };
 use chasm_protocol::{
     ActResult, Action, Created, Key, Rejection, Row, TerminalRow, Topic, TopicSnapshot, WorktreeRef,
@@ -57,34 +57,80 @@ struct Target {
     worktree: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Split {
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+#[derive(Args)]
+struct Destination {
+    /// Name the terminal and, for a new tab, the tab
+    #[arg(long)]
+    name: Option<String>,
+    /// Split the calling agent's chat pane (CHASM_SESSION) in this worktree
+    /// without changing focus or zoom. For example, chasm terminal create
+    /// --split right --command 'exec npm run dev'
+    #[arg(long, value_enum)]
+    split: Option<Split>,
+}
+
+impl Destination {
+    fn placement(self) -> Result<Placement> {
+        let name = self.name;
+        let Some(split) = self.split else {
+            return Ok(Placement::NewTab {
+                name,
+                activate: false,
+            });
+        };
+        let session = crate::agent::me()
+            .context("--split requires a valid CHASM_SESSION from a chasm agent")?;
+        let (axis, side) = match split {
+            Split::Right => (Axis::LeftRight, Side::After),
+            Split::Left => (Axis::LeftRight, Side::Before),
+            Split::Up => (Axis::TopBottom, Side::Before),
+            Split::Down => (Axis::TopBottom, Side::After),
+        };
+        Ok(Placement::BesideAgent {
+            session,
+            axis,
+            side,
+            name,
+        })
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
-    /// Run a command in a terminal of its own, in a new tab at the end of
-    /// the worktree's tabs, without selecting it, and print its IDs. It
-    /// keeps running after the agent, the app and chasmd stop. Its tab
-    /// closes once it ends, unless it fails as it starts or
+    /// Run a command in a new background tab or split beside your chat
+    /// and print its IDs. By default the tab opens at the end of the
+    /// worktree's tabs. The command keeps running after the agent, the
+    /// app and chasmd stop. Its pane closes once it ends, unless it fails
+    /// as it starts or
     /// `--remain-on-exit` keeps it showing its exit status. With `--wait`,
     /// it waits for the command to end, prints its output and exits with its
     /// exit code (128 plus the signal if one ended it); 124 if `--timeout`
     /// ran out, leaving it running, and 125 if chasm couldn't tell how it
-    /// ended or lost some of its output. Its tab stays, showing its exit
+    /// ended or lost some of its output. Its pane stays, showing its exit
     /// status. The command's input
-    /// is the tab's; its output is captured as written to a pipe, and
+    /// is the terminal's; its output is captured as written to a pipe, and
     /// standard error is merged into it.
     Create {
         /// The command, run as one `-c` argument to the user's shell
         #[arg(long)]
         command: String,
-        /// The tab's name
-        #[arg(long)]
-        name: Option<String>,
+        #[command(flatten)]
+        destination: Destination,
         #[command(flatten)]
         target: Target,
         /// Where the command starts, inside the worktree; by default the
         /// current directory if it is in the worktree, else its root
         #[arg(long)]
         cwd: Option<PathBuf>,
-        /// Keep the tab once the command ends, showing its exit status
+        /// Keep the pane once the command ends, showing its exit status
         #[arg(long)]
         remain_on_exit: bool,
         /// Print the IDs as one JSON object
@@ -119,7 +165,7 @@ enum Command {
 pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<ExitCode> {
     if let Command::Create {
         command,
-        name,
+        destination,
         target,
         cwd,
         wait: true,
@@ -128,7 +174,7 @@ pub fn run(paths: &ChannelPaths, terminal: Terminal) -> Result<ExitCode> {
     } = terminal.command
     {
         return Ok(
-            match create_wait(paths, command, name, target, cwd, timeout) {
+            match create_wait(paths, command, destination, target, cwd, timeout) {
                 Ok(code) => code,
                 Err(e) => {
                     crate::closed_stdout::check(&e);
@@ -149,14 +195,22 @@ fn run_plain(paths: &ChannelPaths, terminal: Terminal) -> Result<bool> {
     match terminal.command {
         Command::Create {
             command,
-            name,
+            destination,
             target,
             cwd,
             remain_on_exit,
             json,
             wait: _,
             timeout: _,
-        } => create(paths, command, name, target, cwd, remain_on_exit, json),
+        } => create(
+            paths,
+            command,
+            destination,
+            target,
+            cwd,
+            remain_on_exit,
+            json,
+        ),
         Command::List { target, all, json } => list(paths, target, all, json),
         Command::Close { terminal } => {
             let id = chasm_client::new_action_id();
@@ -223,14 +277,14 @@ pub fn resolve_in(
 fn create(
     paths: &ChannelPaths,
     command: String,
-    name: Option<String>,
+    destination: Destination,
     target: Target,
     cwd: Option<PathBuf>,
     remain_on_exit: bool,
     json: bool,
 ) -> Result<bool> {
     let resolved = resolve(paths, target, cwd)?;
-    let placed = match place(paths, &resolved, &command, name.as_deref(), remain_on_exit)? {
+    let placed = match place(paths, &resolved, &command, destination, remain_on_exit)? {
         Ok(placed) => placed,
         Err(reason) => {
             eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
@@ -375,12 +429,12 @@ fn wait_ended(
     }
 }
 
-/// `create --wait`: runs the command in a tab that stays, and returns its
+/// `create --wait`: runs the command in a pane that stays, and returns its
 /// output and exit code.
 fn create_wait(
     paths: &ChannelPaths,
     command: String,
-    name: Option<String>,
+    mut destination: Destination,
     target: Target,
     cwd: Option<PathBuf>,
     timeout: Option<Duration>,
@@ -389,8 +443,8 @@ fn create_wait(
     let capture = Capture::new(&scratch.0);
     let wrapped = capture.wrap(&command);
     let resolved = resolve(paths, target, cwd)?;
-    let name = name.unwrap_or_else(|| tab_name(&command));
-    let placed = match place(paths, &resolved, &wrapped, Some(&name), true)? {
+    destination.name.get_or_insert_with(|| tab_name(&command));
+    let placed = match place(paths, &resolved, &wrapped, destination, true)? {
         Ok(placed) => placed,
         Err(reason) => {
             eprintln!("chasm: cannot create the terminal: {}", reason_text(&reason));
@@ -457,16 +511,15 @@ pub struct PlacedTerminal {
     pub pane: chasm_model::PaneId,
 }
 
-/// Runs `command` in a terminal of its own, in a new tab at the end of the
-/// target worktree's tabs, without selecting it, its tab remaining once it
-/// ends if `remain_on_exit`; chasmd's rejection if it refused.
-pub fn place(
+/// Starts a command without taking focus, returning chasmd's rejection if refused.
+fn place(
     paths: &ChannelPaths,
     resolved: &Resolved,
     command: &str,
-    name: Option<&str>,
+    destination: Destination,
     remain_on_exit: bool,
 ) -> Result<std::result::Result<PlacedTerminal, Rejection>> {
+    let at = destination.placement()?;
     let mut base_rev = resolved.layout_rev;
     let mut retries = CONFLICT_RETRIES;
     let mut id = chasm_client::new_action_id();
@@ -481,10 +534,7 @@ pub fn place(
                 cwd: resolved.cwd.clone(),
                 remain_on_exit,
             },
-            at: Placement::NewTab {
-                name: name.map(str::to_owned),
-                activate: false,
-            },
+            at: at.clone(),
         });
         // A lost result is retried under the same ID, inside `ack`, so the
         // command never starts twice; only a stored rejection gets a new one.
@@ -513,6 +563,14 @@ pub fn place(
                 retries -= 1;
                 base_rev = current;
                 id = chasm_client::new_action_id();
+            }
+            ActResult::Rejected {
+                reason: Rejection::NotFound {} | Rejection::NotPlaceable {} | Rejection::Archived {},
+            } if matches!(at, Placement::BesideAgent { .. }) => {
+                bail!(
+                    "--split requires both the calling agent's open chat pane and the command directory in {}",
+                    resolved.worktree.path
+                );
             }
             ActResult::Rejected { reason } => return Ok(Err(reason)),
         }

@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5422","event":{"RunStarted":{"provider_session":"a22747e7-ba8b-4fe9-a7f4-6ba0bc4a7522","run":1}}}
 {"at":"out:5620","event":{"TurnStarted":{"cause":{"Prompt":{"message":"2f76ec21-8685-4c1a-abb2-bf98bc2b3213"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5819","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5819","event":{"Commands":{"commands":[]}}}
 {"at":"out:5819","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:5819","event":{"Mode":{"mode":"plan"}}}
@@ -82,6 +83,7 @@
 {"at":"out:54507","event":{"ItemDelta":{"delta":{"Text":{"text":" followed by a tr"}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0"}}}
 {"at":"out:54809","event":{"ItemDelta":{"delta":{"Text":{"text":"ailing newline."}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0"}}}
 {"at":"out:55109","event":{"ItemCompleted":{"item":{"at_ms":52678,"body":{"AssistantText":{"resume_at":"9399ef5b-9cdc-4d30-a6dc-2ae06274f7f8","text":"I created `hello.txt` in the working directory with the word `hi` and read it back to confirm. The file contains `hi` followed by a trailing newline."}},"id":"msg:1:msg_011ChhNLVYfut5tjKVpbHhQP:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:57280","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:57280","event":{"Context":{"window":1000000}}}
 {"at":"out:57280","event":{"Usage":{"usage":{"cache_creation_tokens":32922,"cache_read_tokens":80307,"context_window":1000000,"cost_usd":0.09707481,"input_tokens":10,"output_tokens":677}}}}
 {"at":"out:57280","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

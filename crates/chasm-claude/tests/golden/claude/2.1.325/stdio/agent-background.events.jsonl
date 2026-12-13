@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5450","event":{"RunStarted":{"provider_session":"2393a9c9-20d5-4982-8aac-ffc96e6b2720","run":1}}}
 {"at":"out:5648","event":{"TurnStarted":{"cause":{"Prompt":{"message":"c430bf38-7ba2-4af3-9a35-b58fd062b614"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5847","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5847","event":{"Commands":{"commands":[]}}}
 {"at":"out:5847","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:5847","event":{"Mode":{"mode":"default"}}}
@@ -33,15 +34,18 @@
 {"at":"out:23535","event":{"ItemStarted":{"id":"msg:1:msg_011ChxXhQuJejMZiNKMx9siY:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:23822","event":{"ItemDelta":{"delta":{"Text":{"text":"started"}},"id":"msg:1:msg_011ChxXhQuJejMZiNKMx9siY:0"}}}
 {"at":"out:24114","event":{"ItemCompleted":{"item":{"at_ms":23535,"body":{"AssistantText":{"resume_at":"f9481458-b68a-438f-9034-4a57faef8c5e","text":"started"}},"id":"msg:1:msg_011ChxXhQuJejMZiNKMx9siY:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:26118","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:26118","event":{"Context":{"window":1000000}}}
 {"at":"out:26118","event":{"Usage":{"usage":{"cache_creation_tokens":8181,"cache_read_tokens":33356,"context_window":1000000,"cost_usd":0.00208516,"input_tokens":4,"output_tokens":230}}}}
 {"at":"out:26118","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"out:29142","event":{"TurnStarted":{"cause":{"Prompt":{"message":"d3dec3f3-5193-4435-bbe7-340536a2d1d9"}},"turn":{"n":2,"run":1}}}}
+{"at":"out:29341","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:31586","event":{"ItemCompleted":{"item":{"at_ms":31586,"body":{"UserMessage":{"text":"Reply with only the word hi."}},"id":"user:d3dec3f3-5193-4435-bbe7-340536a2d1d9","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
 {"at":"out:31848","event":{"Context":{"tokens":21145}}}
 {"at":"out:32789","event":{"ItemStarted":{"id":"msg:1:msg_011ChxXhTezvqU9bUH2EZzjr:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:33076","event":{"ItemDelta":{"delta":{"Text":{"text":"hi"}},"id":"msg:1:msg_011ChxXhTezvqU9bUH2EZzjr:0"}}}
 {"at":"out:33363","event":{"ItemCompleted":{"item":{"at_ms":32789,"body":{"AssistantText":{"resume_at":"9c7cbaae-c434-4a83-9147-5fa2527e5eed","text":"hi"}},"id":"msg:1:msg_011ChxXhTezvqU9bUH2EZzjr:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:35478","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:35478","event":{"Context":{"window":1000000}}}
 {"at":"out:35478","event":{"Usage":{"usage":{"cache_creation_tokens":40,"cache_read_tokens":21103,"context_window":1000000,"cost_usd":0.0002212300000000002,"input_tokens":2,"output_tokens":4}}}}
 {"at":"out:35478","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}
@@ -67,6 +71,7 @@
 {"at":"out:48877","event":{"TaskUpdated":{"task":{"agent_type":"general-purpose","backgrounded":true,"description":"Sleep, read a.txt and b.txt","id":"a75883fc3e03efc8e","item":"tool:1:toolu_01DprH9CDeva6nHTJA2BqcNm","kind":"Subagent","status":"Completed"}}}}
 {"at":"out:49134","event":{"SubagentInfo":{"agent":{"output_file":"/private/tmp/claude-501/-private-var-folders-n7-sg58bw5n6kj3m8j3xq2gk0vr0000gn-T-tmp-qzqd48ftZm/2393a9c9-20d5-4982-8aac-ffc96e6b2720/tasks/a75883fc3e03efc8e.output"},"id":"tool:1:toolu_01DprH9CDeva6nHTJA2BqcNm"}}}
 {"at":"out:49134","event":{"SubagentReported":{"stats":{"duration_ms":23901,"steps":3,"tokens":11969},"task":"a75883fc3e03efc8e","text":"- **a.txt:** contains the single line \"alpha\".\n- **b.txt:** contains the single line \"beta\".\n\nBoth files were read after the 20-second sleep completed. Each holds one word followed by a trailing newline."}}}
+{"at":"out:50040","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:52161","event":{"Context":{"tokens":21796}}}
 {"at":"out:53044","event":{"TurnStarted":{"cause":{"Task":{"task":"a75883fc3e03efc8e"}},"turn":{"n":3,"run":1}}}}
 {"at":"out:53044","event":{"ItemStarted":{"id":"msg:1:msg_011ChxXjBFaG6edPr8J2mg3D:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
@@ -83,6 +88,7 @@
 {"at":"out:56394","event":{"ItemDelta":{"delta":{"Text":{"text":"ds one word followed by a tr"}},"id":"msg:1:msg_011ChxXjBFaG6edPr8J2mg3D:0"}}}
 {"at":"out:56707","event":{"ItemDelta":{"delta":{"Text":{"text":"ailing newline."}},"id":"msg:1:msg_011ChxXjBFaG6edPr8J2mg3D:0"}}}
 {"at":"out:57007","event":{"ItemCompleted":{"item":{"at_ms":53044,"body":{"AssistantText":{"resume_at":"e79e74f5-2b13-4084-b407-85b18ef07080","text":"The background agent finished. Its report:\n\n- **a.txt:** contains the single line \"alpha\".\n- **b.txt:** contains the single line \"beta\".\n\nBoth files were read after the 20-second sleep completed. Each holds one word followed by a trailing newline."}},"id":"msg:1:msg_011ChxXjBFaG6edPr8J2mg3D:0","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
+{"at":"out:59338","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:59338","event":{"Context":{"window":1000000}}}
 {"at":"out:59338","event":{"Usage":{"usage":{"cache_creation_tokens":674,"cache_read_tokens":21118,"context_window":1000000,"cost_usd":0.0015776549999999999,"input_tokens":4,"output_tokens":84}}}}
 {"at":"out:59338","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":3,"run":1}}}}

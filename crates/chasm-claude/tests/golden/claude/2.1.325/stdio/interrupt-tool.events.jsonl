@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5426","event":{"RunStarted":{"provider_session":"2b790c67-42ac-4709-896e-01f9af89179f","run":1}}}
 {"at":"out:5624","event":{"TurnStarted":{"cause":{"Prompt":{"message":"908b7f3a-11b4-44da-b97d-3f5a49c52e63"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5823","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5823","event":{"Commands":{"commands":[]}}}
 {"at":"out:5823","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:5823","event":{"Mode":{"mode":"default"}}}
@@ -22,6 +23,7 @@
 {"at":"out:16399","event":{"TaskUpdated":{"task":{"description":"Sleep for 40 seconds using python3","id":"bbtnw92ru","item":"tool:1:toolu_015tGsEBZyx7CataTrGMBNsT","kind":"Bash","status":"Running"}}}}
 {"at":"out:16852","event":{"TaskUpdated":{"task":{"description":"Sleep for 40 seconds using python3","id":"bbtnw92ru","item":"tool:1:toolu_015tGsEBZyx7CataTrGMBNsT","kind":"Bash","status":"Stopped"}}}}
 {"at":"out:17180","event":{"ItemResult":{"id":"tool:1:toolu_015tGsEBZyx7CataTrGMBNsT","result":{"outcome":"Interrupted","preview":"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed. Correction to the text above: this call was stopped while running, not refused before it ran. It may have run in part or in full, and its changes may have been written. No permission prompt was involved. Work it started elsewhere (a remote command, a background process) may still be running, so check before starting the same work again. The instruction to stop and wait still stands."}}}}
+{"at":"out:18533","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:18533","event":{"Context":{"window":1000000}}}
 {"at":"out:18533","event":{"Usage":{"usage":{"cache_creation_tokens":7436,"cache_read_tokens":12922,"context_window":1000000,"cost_usd":0.00166612,"input_tokens":2,"output_tokens":99}}}}
 {"at":"out:18533","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":1,"run":1}}}}

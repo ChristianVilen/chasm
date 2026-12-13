@@ -257,7 +257,7 @@ pub fn relative_link_path(target: &str) -> Option<String> {
 }
 
 /// `text` with its `%XX` escapes decoded, if they are valid UTF-8.
-fn percent_decode(text: &str) -> Option<String> {
+pub fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

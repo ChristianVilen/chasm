@@ -1202,6 +1202,15 @@ fn bypassing_permissions_is_agy_skipping_approvals() {
     let live = Live::agy(&scripts("resume"));
     let mut app = App::new(&live);
     let session = new_session(&live, &mut app, true);
+    assert!(matches!(
+        app.act(Action::SetMode {
+            session,
+            mode: AgentMode::Auto
+        }),
+        ActResult::Rejected {
+            reason: chasm_protocol::Rejection::Unsupported {}
+        }
+    ));
     let index = app.subscribe(chasm_protocol::Topic::Index {});
     for (mode, approvals) in [
         (AgentMode::Bypass, ApprovalMode::Skip),

@@ -180,14 +180,18 @@ impl<'s> Walk<'s> {
                 (Some(Block::Paragraph(spans)), Some(Block::Paragraph(more))) if next_line => {
                     push_span(spans, "\n", SpanStyle::default(), None);
                     for span in more {
-                        push_span(spans, &span.text, span.style, span.link.as_deref());
+                        if span.image.is_some() {
+                            spans.push(span);
+                        } else {
+                            push_span(spans, &span.text, span.style, span.link.as_deref());
+                        }
                     }
                 }
                 (_, block) => blocks.extend(block),
             }
         }
         gap(&mut blocks, at..self.source.len());
-        blocks
+        image_paragraphs(blocks)
     }
 
     /// Whether quote or list `node` of a prompt shows its text as typed: a
@@ -232,10 +236,12 @@ impl<'s> Walk<'s> {
     }
 
     fn blocks<'a>(&self, parent: &'a AstNode<'a>) -> Vec<Block> {
-        parent
-            .children()
-            .filter_map(|node| self.block(node))
-            .collect()
+        image_paragraphs(
+            parent
+                .children()
+                .filter_map(|node| self.block(node))
+                .collect(),
+        )
     }
 
     fn block<'a>(&self, node: &'a AstNode<'a>) -> Option<Block> {
@@ -429,9 +435,30 @@ impl<'s> Walk<'s> {
                     };
                     self.collect_spans(node, style, link, out)
                 }
-                // Images are not loaded; the alt text links to the image unless
-                // an enclosing link already applies, as with linked badges.
-                NodeValue::Link(target) | NodeValue::Image(target) => {
+                NodeValue::Image(target) => {
+                    let mut alt = Vec::new();
+                    let link = Some(link.unwrap_or(&target.url));
+                    self.collect_spans(node, style, link, &mut alt);
+                    if !alt.is_empty()
+                        && (target.url.starts_with("//")
+                            || (target.url.contains("://") && !target.url.starts_with("file:///")))
+                    {
+                        out.extend(alt);
+                        continue;
+                    }
+                    let text: String = alt.into_iter().map(|s| s.text).collect();
+                    out.push(Span {
+                        text: if text.is_empty() {
+                            target.url.clone()
+                        } else {
+                            text
+                        },
+                        style,
+                        link: link.map(str::to_owned),
+                        image: Some(target.url.clone()),
+                    });
+                }
+                NodeValue::Link(target) => {
                     let link = Some(link.unwrap_or(&target.url));
                     self.collect_spans(node, style, link, out)
                 }
@@ -574,10 +601,47 @@ fn is_html_comment(html: &str) -> bool {
     html.trim_start().starts_with("<!--")
 }
 
+/// Give each preview a place immediately after its caption. Splitting here
+/// keeps selection, quoting, streaming and the list's rows in reading order.
+fn image_paragraphs(blocks: Vec<Block>) -> Vec<Block> {
+    if !blocks
+        .iter()
+        .any(|b| matches!(b, Block::Paragraph(s) if s.iter().any(|s| s.image.is_some())))
+    {
+        return blocks;
+    }
+    let mut out = Vec::new();
+    for block in blocks {
+        let Block::Paragraph(spans) = block else {
+            out.push(block);
+            continue;
+        };
+        let mut line = Vec::new();
+        for (i, mut span) in spans.into_iter().enumerate() {
+            if i > 0 && line.is_empty() && span.text.starts_with('\n') {
+                span.text.remove(0);
+                if span.text.is_empty() {
+                    continue;
+                }
+            }
+            let image = span.image.is_some();
+            line.push(span);
+            if image {
+                out.push(Block::Paragraph(std::mem::take(&mut line)));
+            }
+        }
+        if !line.is_empty() {
+            out.push(Block::Paragraph(line));
+        }
+    }
+    out
+}
+
 fn plain(text: String) -> Span {
     Span {
         text,
         style: SpanStyle::default(),
         link: None,
+        image: None,
     }
 }

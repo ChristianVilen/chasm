@@ -45,6 +45,8 @@ impl Features {
     pub const FIND: Self = Self(1 << 7);
     /// `Request::SignalForeground`, for a PTY shim's controller.
     pub const SIGNAL_FOREGROUND: Self = Self(1 << 8);
+    /// Unspooled control exchanges with an agent's controller.
+    pub const PRIVATE_RPC: Self = Self(1 << 9);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -55,7 +57,8 @@ impl Features {
             | Self::PACKED_FRAMES.0
             | Self::PAUSE_FRAMES.0
             | Self::FIND.0
-            | Self::SIGNAL_FOREGROUND.0,
+            | Self::SIGNAL_FOREGROUND.0
+            | Self::PRIVATE_RPC.0,
     );
 
     pub const fn is_empty(&self) -> bool {
@@ -89,6 +92,7 @@ pub trait Gated {
 impl Gated for Request {
     fn required_features(&self) -> Features {
         match self {
+            Request::Private(_) => Features::PRIVATE_RPC,
             Request::Input(input) => input.required_features(),
             Request::Hello { role, .. } => match role {
                 Role::Controller | Role::Viewer => Features::EMPTY,
@@ -159,6 +163,7 @@ impl Gated for InputEvent {
 impl Gated for Event {
     fn required_features(&self) -> Features {
         match self {
+            Event::Private(_) => Features::PRIVATE_RPC,
             Event::Frame(frame) => {
                 match frame.cursor.shape {
                     CursorShape::Block

@@ -105,6 +105,15 @@ fn agent_command(shared: &Shared, session: SessionId, t: &Target) -> Result<(), 
 /// the background.
 fn claude_task(shared: &Shared, session: SessionId, t: &Target) -> Option<(RunSeq, TaskId)> {
     let run = t.run?;
+    // A Codex terminal is addressed by its command item and process ID.
+    // A nearby OS process start time cannot identify it.
+    if shared
+        .with_db(|db| crate::harness::session_harness(db, &session.to_string()))
+        .ok()?
+        != chasm_model::Harness::Claude
+    {
+        return None;
+    }
     let live = shared.engine().live(&session.to_string()).ok()?;
     if !matches!(live.run, RunState::Running { run: r } if r == run) {
         return None;

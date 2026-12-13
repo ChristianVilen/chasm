@@ -1,30 +1,32 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"891de892-ff69-4ae5-b30f-ce26e342ad11","run":1}}}
-{"at":"out:172","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-msg-1"}},"turn":{"n":1,"run":1}}}}
-{"at":"out:345","event":{"Commands":{"commands":[]}}}
-{"at":"out:345","event":{"Context":{"model":"claude-haiku-5-5"}}}
-{"at":"out:345","event":{"Mode":{"mode":"default"}}}
-{"at":"out:2070","event":{"ItemCompleted":{"item":{"at_ms":2070,"body":{"UserMessage":{"text":"say hi"}},"id":"user:chasm-msg-1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:2284","event":{"Context":{"tokens":3085}}}
-{"at":"out:3174","event":{"ItemStarted":{"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:3461","event":{"ItemDelta":{"delta":{"Text":{"text":"Hi! What"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:3754","event":{"ItemDelta":{"delta":{"Text":{"text":" can I help you with today"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:4065","event":{"ItemDelta":{"delta":{"Text":{"text":"? I'm running"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:4363","event":{"ItemDelta":{"delta":{"Text":{"text":" in `"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:4653","event":{"ItemDelta":{"delta":{"Text":{"text":"/private/var/folders/"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:4959","event":{"ItemDelta":{"delta":{"Text":{"text":".../tmp.JR"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:5254","event":{"ItemDelta":{"delta":{"Text":{"text":"N07EzxHv`"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:5548","event":{"ItemDelta":{"delta":{"Text":{"text":", which isn't a git rep"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:5856","event":{"ItemDelta":{"delta":{"Text":{"text":"ository y"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:6150","event":{"ItemDelta":{"delta":{"Text":{"text":"et,"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:6438","event":{"ItemDelta":{"delta":{"Text":{"text":" so if"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:6729","event":{"ItemDelta":{"delta":{"Text":{"text":" you're"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:7021","event":{"ItemDelta":{"delta":{"Text":{"text":" starting a project here"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:7330","event":{"ItemDelta":{"delta":{"Text":{"text":" I can set"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:7625","event":{"ItemDelta":{"delta":{"Text":{"text":" one"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:7914","event":{"ItemDelta":{"delta":{"Text":{"text":" up."}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
-{"at":"out:8203","event":{"ItemCompleted":{"item":{"at_ms":3174,"body":{"AssistantText":{"resume_at":"d3fde9ba-3a7c-40b3-98f5-4130accfc8a4","text":"Hi! What can I help you with today? I'm running in `/private/var/folders/.../tmp.JRN07EzxHv`, which isn't a git repository yet, so if you're starting a project here I can set one up."}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:10450","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning","windows":[{"resets_at_ms":1796415000000,"span":"FiveHours","used_pct":11},{"resets_at_ms":1796410800000,"span":"SevenDays","used_pct":76}]}}}}
-{"at":"out:11037","event":{"Context":{"window":1000000}}}
-{"at":"out:11037","event":{"Usage":{"usage":{"cache_creation_tokens":461,"cache_read_tokens":2622,"context_window":1000000,"cost_usd":0.00015412,"input_tokens":2,"output_tokens":71}}}}
-{"at":"out:11037","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:173","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-msg-1"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:347","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
+{"at":"out:347","event":{"Commands":{"commands":[]}}}
+{"at":"out:347","event":{"Context":{"model":"claude-haiku-5-5"}}}
+{"at":"out:347","event":{"Mode":{"mode":"default"}}}
+{"at":"out:2074","event":{"ItemCompleted":{"item":{"at_ms":2074,"body":{"UserMessage":{"text":"say hi"}},"id":"user:chasm-msg-1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:2289","event":{"Context":{"tokens":3085}}}
+{"at":"out:3181","event":{"ItemStarted":{"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:3468","event":{"ItemDelta":{"delta":{"Text":{"text":"Hi! What"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:3761","event":{"ItemDelta":{"delta":{"Text":{"text":" can I help you with today"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:4072","event":{"ItemDelta":{"delta":{"Text":{"text":"? I'm running"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:4370","event":{"ItemDelta":{"delta":{"Text":{"text":" in `"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:4660","event":{"ItemDelta":{"delta":{"Text":{"text":"/private/var/folders/"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:4966","event":{"ItemDelta":{"delta":{"Text":{"text":".../tmp.JR"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:5261","event":{"ItemDelta":{"delta":{"Text":{"text":"N07EzxHv`"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:5555","event":{"ItemDelta":{"delta":{"Text":{"text":", which isn't a git rep"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:5863","event":{"ItemDelta":{"delta":{"Text":{"text":"ository y"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:6157","event":{"ItemDelta":{"delta":{"Text":{"text":"et,"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:6445","event":{"ItemDelta":{"delta":{"Text":{"text":" so if"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:6736","event":{"ItemDelta":{"delta":{"Text":{"text":" you're"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:7028","event":{"ItemDelta":{"delta":{"Text":{"text":" starting a project here"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:7337","event":{"ItemDelta":{"delta":{"Text":{"text":" I can set"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:7632","event":{"ItemDelta":{"delta":{"Text":{"text":" one"}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:7921","event":{"ItemDelta":{"delta":{"Text":{"text":" up."}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0"}}}
+{"at":"out:8210","event":{"ItemCompleted":{"item":{"at_ms":3181,"body":{"AssistantText":{"resume_at":"d3fde9ba-3a7c-40b3-98f5-4130accfc8a4","text":"Hi! What can I help you with today? I'm running in `/private/var/folders/.../tmp.JRN07EzxHv`, which isn't a git repository yet, so if you're starting a project here I can set one up."}},"id":"msg:1:msg_011ChgzTXkWVBurzPozU38TR:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:10459","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning","windows":[{"resets_at_ms":1796415000000,"span":"FiveHours","used_pct":11},{"resets_at_ms":1796410800000,"span":"SevenDays","used_pct":76}]}}}}
+{"at":"out:11046","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
+{"at":"out:11046","event":{"Context":{"window":1000000}}}
+{"at":"out:11046","event":{"Usage":{"usage":{"cache_creation_tokens":461,"cache_read_tokens":2622,"context_window":1000000,"cost_usd":0.00015412,"input_tokens":2,"output_tokens":71}}}}
+{"at":"out:11046","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

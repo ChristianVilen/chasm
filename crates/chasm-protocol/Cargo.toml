@@ -11,6 +11,7 @@ chasm-model = { path = "../chasm-model" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2"
 
 [dev-dependencies]
 proptest = "1"

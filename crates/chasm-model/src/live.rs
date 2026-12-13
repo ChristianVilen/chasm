@@ -6,6 +6,30 @@ use crate::event::{Request, RunOutcome, TurnCause, TurnOutcome};
 use crate::id::{ItemId, RequestId, RunSeq, TaskId, TurnId};
 use crate::item::{SubagentOutcome, SubagentPhase, TodoStatus};
 
+/// Retained across runs to distinguish a confirmed choice from a refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeAnswer {
+    pub run: RunSeq,
+    pub id: String,
+    pub accepted: bool,
+    pub restoring: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestriction {
+    pub reason: String,
+    pub code: Option<String>,
+}
+
+/// The latest attempt of a retry run. Its evidence keys the notice once
+/// the wait ends, even when the reducer resumes from a checkpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RetryWait {
+    pub retry: crate::ProviderRetry,
+    pub at_ms: i64,
+    pub pos: crate::SpoolPos,
+}
+
 /// A steer awaiting its harness's user message echo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingSteer {
@@ -78,6 +102,9 @@ pub struct LiveState {
     /// itself ([`Harness::models`](crate::Harness::models)).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelOption>,
+    /// Speed the provider reported, independent of any pending user choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<SpeedReport>,
     /// The model the agent last reported starting a turn with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -85,6 +112,14 @@ pub struct LiveState {
     /// answered, for a harness that answers them.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub choices_answered: u32,
+    /// The last permission switch the provider answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_answer: Option<ModeAnswer>,
+    /// Why Claude cannot currently enter Auto.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_unavailable: Option<AutoRestriction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_unsupported: Vec<String>,
     /// The permission mode the latest run last reported, in the agent's
     /// own words ([`AgentMode::parse`](crate::AgentMode::parse)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +142,8 @@ pub struct LiveState {
     /// passed is for the reader to judge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_limit_rejection: Option<RateLimitEpisode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_retry: Option<RetryWait>,
     /// The agent's latest model call as its own transcript records it, for
     /// a harness whose live protocol doesn't report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -264,6 +301,33 @@ pub enum GoalChange {
     Clear {},
 }
 
+/// An extra speed offered by a model. Standard is always implicit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedTier {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+pub const STANDARD: &str = "default";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedReport {
+    pub tier: String,
+    pub cooldown: bool,
+    pub disabled_reason: Option<String>,
+}
+
+impl SpeedReport {
+    /// Claude's SDK opt-in is the flag chasm sends when the user chooses
+    /// Fast. Other restrictions cannot be lifted by that choice.
+    pub fn blocked(&self) -> Option<&str> {
+        self.disabled_reason
+            .as_deref()
+            .filter(|reason| *reason != "sdk_opt_in_required")
+    }
+}
+
 /// A model the agent listed as one a session can switch to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
@@ -286,9 +350,26 @@ pub struct ModelOption {
     /// says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speeds: Vec<SpeedTier>,
 }
 
 impl ModelOption {
+    pub fn supports_speed(&self, tier: &str) -> bool {
+        self.speeds.iter().any(|t| t.id == tier)
+    }
+
+    /// Claude lists several aliases for the same resolved model.
+    pub fn speed_model<'a>(models: &'a [Self], id: Option<&str>) -> Option<&'a Self> {
+        match id {
+            Some(id) => models
+                .iter()
+                .find(|m| m.id == id)
+                .or_else(|| models.iter().find(|m| m.name == id)),
+            None => models.iter().find(|m| m.default),
+        }
+    }
+
     /// The model of this ID among `models`; else the only one whose ID
     /// ends in `/` and `id`, a model named without its provider, as Pi's
     /// settings may; else the only one named `id`, as agy's settings name
@@ -1192,6 +1273,7 @@ mod model_option_tests {
             efforts: Vec::new(),
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         }
     }
 

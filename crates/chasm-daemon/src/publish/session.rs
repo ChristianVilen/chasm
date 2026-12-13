@@ -360,6 +360,7 @@ pub struct SessionPub {
     facts_due: Option<Instant>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
+    pub(crate) mcp: Option<(chasm_model::RunSeq, Vec<chasm_protocol::McpServer>)>,
     outputs: Outputs,
 }
 
@@ -432,6 +433,7 @@ impl SessionPub {
             last_facts_at: None,
             facts_due: None,
             catalog: None,
+            mcp: None,
             outputs: Outputs::default(),
         }
     }
@@ -540,6 +542,13 @@ impl SessionPub {
         self.control.is_some()
     }
 
+    fn servers(&self, live: &LiveState) -> &[chasm_protocol::McpServer] {
+        match (&self.mcp, &live.run) {
+            (Some((seq, servers)), chasm_model::RunState::Running { run }) if seq == run => servers,
+            _ => &[],
+        }
+    }
+
     /// The live snapshot, from the durable state last read, if any was.
     fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> Option<LiveSnapshot> {
         self.control_unpublished = false;
@@ -558,6 +567,8 @@ impl SessionPub {
             outbox: self.outbox.clone()?,
             resume_blocked: control.resume_blocked.clone(),
             heartbeats,
+            speed: control.speed.clone(),
+            mcp: self.servers(live).to_vec(),
             catalog: self.catalog.clone(),
         })
     }
@@ -960,10 +971,9 @@ impl SessionPub {
         }
         // Built from the same read, so only the rest can differ.
         if !self.control_unpublished
-            && self
-                .live
-                .as_ref()
-                .is_some_and(|l| l.state == *live && l.catalog == self.catalog)
+            && self.live.as_ref().is_some_and(|l| {
+                l.state == *live && l.catalog == self.catalog && l.mcp == self.servers(live)
+            })
         {
             return;
         }
@@ -1090,6 +1100,7 @@ impl SessionPub {
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
             | FetchReq::Branches { .. }
+            | FetchReq::Mcp { .. }
             | FetchReq::RewindPreview { .. }
             | FetchReq::SessionInfo { .. }
             | FetchReq::Changes { .. }
@@ -1887,6 +1898,8 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            speed: Default::default(),
+            mcp: Vec::new(),
             catalog: None,
         }));
         conn.push_ops(SubId(0), vec![Op::Upsert(Box::new(row))], || unreachable!());

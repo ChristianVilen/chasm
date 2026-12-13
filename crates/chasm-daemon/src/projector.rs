@@ -146,6 +146,10 @@ impl Projector {
         self.saved.reducer.live()
     }
 
+    pub(crate) fn pending_control(&self) -> Option<(String, Vec<u8>)> {
+        self.mapper.as_ref()?.pending_control()
+    }
+
     pub(crate) fn report(&self) -> &crate::report::Turn {
         &self.saved.report
     }
@@ -440,7 +444,12 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         } => true,
         // These reports can also arrive on startup, while idle, or in
         // response to a setting change.
-        ContextReset { .. } | AgentError { .. } | Noted { .. } | Goal { .. } | Usage { .. } => {
+        ProviderRetry { .. }
+        | ContextReset { .. }
+        | AgentError { .. }
+        | Noted { .. }
+        | Goal { .. }
+        | Usage { .. } => {
             matches!(turn, TurnState::Running { .. })
         }
         // Context snapshots may describe earlier turns. Quota, settings
@@ -454,8 +463,12 @@ fn is_activity(event: &CanonicalEvent, turn: &TurnState) -> bool {
         | Commands { .. }
         | Models { .. }
         | ModelSwitched { .. }
+        | ModeAnswered { .. }
+        | AutoUnavailable { .. }
+        | AutoUnsupported { .. }
         | Mode { .. }
         | Effort { .. }
+        | Speed { .. }
         | ChoiceAnswered {}
         | RulesAllowed { .. }
         | RunStarted { .. }
@@ -471,6 +484,14 @@ mod tests {
 
     use super::*;
     use crate::harness::claude::Claude;
+
+    #[test]
+    fn retry_reports_while_idle_are_not_activity() {
+        assert!(!is_activity(
+            &CanonicalEvent::ProviderRetry { retry: None },
+            &TurnState::Idle {}
+        ));
+    }
 
     #[test]
     fn a_quiet_run_does_not_count_as_activity() {
@@ -904,6 +925,7 @@ mod tests {
                 _: &[chasm_model::PromptContent],
                 _: Option<&str>,
                 _: &std::collections::BTreeMap<String, String>,
+                _: bool,
             ) -> Option<Vec<u8>> {
                 unimplemented!()
             }

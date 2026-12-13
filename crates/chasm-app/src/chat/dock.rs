@@ -19,6 +19,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
+use super::approval::Review;
 use super::model::RowKey;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, attachments};
@@ -27,6 +28,45 @@ use crate::actions::{Actions, Busy};
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
+
+pub(super) fn retry_text(
+    retry: &chasm_model::ProviderRetry,
+    verb: &str,
+    delay: Option<u64>,
+) -> String {
+    let mut label = verb.to_owned();
+    match (retry.attempt, retry.max_attempts) {
+        (Some(a), Some(m)) => label.push_str(&format!(" ({a}/{m})")),
+        (Some(a), None) => label.push_str(&format!(" ({a})")),
+        (None, Some(m)) => label.push_str(&format!(" (up to {m})")),
+        (None, None) => {}
+    }
+    if let Some(ms) = delay {
+        label.push_str(&format!(" in {}s", ms.div_ceil(1000)));
+    }
+    if let Some(reason) = retry
+        .reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    {
+        label.push_str(": ");
+        label.push_str(&reason.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    label
+}
+
+fn retry_status(wait: &chasm_model::RetryWait, now: i64) -> (String, Option<i64>) {
+    let remaining = wait
+        .retry
+        .delay_ms
+        .and_then(|ms| wait.at_ms.checked_add_unsigned(ms))
+        .filter(|&at| at > now)
+        .map(|at| at.abs_diff(now));
+    // Wake when the rounded-up second changes, including at the deadline.
+    let next = remaining.map(|ms| now + ((ms - 1) % 1000 + 1) as i64);
+    (retry_text(&wait.retry, "Retrying", remaining), next)
+}
 
 /// The provider reports a reset. Whether chasmd can continue the turn
 /// afterwards depends on its settings and the session at that time.
@@ -124,22 +164,25 @@ impl ChatView {
             && (questions.len() > 1 || questions.first().is_some_and(|q| q.multi_select))
     }
 
-    pub(super) fn rate_limit_line(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn provider_wait_line(&mut self, cx: &mut Context<Self>) -> Option<Div> {
         let now = crate::sidebar::now_ms();
-        let Some((label, reset)) = self
-            .live_ref(cx)
-            .and_then(|l| rate_limit_status(&l.state, now))
+        let state = self.live_ref(cx).map(|l| &l.state);
+        let retry = state.and_then(|s| s.provider_retry.as_ref());
+        let retrying = retry.is_some();
+        let Some((label, next)) = retry
+            .map(|wait| retry_status(wait, now))
+            .or_else(|| state.and_then(|s| rate_limit_status(s, now)))
         else {
-            self.rate_limit_timer = None;
+            self.provider_wait_timer = None;
             return None;
         };
-        if self.rate_limit_timer.as_ref().map(|(at, _)| *at) != reset {
-            self.rate_limit_timer = reset.map(|at| {
+        if self.provider_wait_timer.as_ref().map(|(at, _)| *at) != next {
+            self.provider_wait_timer = next.map(|at| {
                 let delay = Duration::from_millis(at.abs_diff(now));
                 let task = cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(delay).await;
                     let _ = this.update(cx, |this, cx| {
-                        this.rate_limit_timer = None;
+                        this.provider_wait_timer = None;
                         cx.notify();
                     });
                 });
@@ -155,16 +198,27 @@ impl ChatView {
                 .pb(style::space::S9)
                 .child(
                     dock_row()
-                        .debug_selector(|| "rate-limit".into())
+                        .debug_selector(move || {
+                            if retrying {
+                                "provider-retry"
+                            } else {
+                                "rate-limit"
+                            }
+                            .into()
+                        })
                         .flex_row()
                         .items_center()
                         .gap(style::space::S6)
                         .ty(style::ty::LABEL)
                         .text_color(style::wait())
-                        .child(
-                            icon(Icon::StatusLimited, style::icon::I13).text_color(style::wait()),
-                        )
-                        .child(label),
+                        .child(if retrying {
+                            ui::spinner(style::icon::I13, style::wait())
+                        } else {
+                            icon(Icon::StatusLimited, style::icon::I13)
+                                .text_color(style::wait())
+                                .into_any_element()
+                        })
+                        .child(div().min_w_0().truncate().child(label)),
                 ),
         )
     }
@@ -409,7 +463,9 @@ impl ChatView {
             .flex_none()
             .w_full()
             .max_w(style::column::MAX_WIDTH);
-        let deny = self.deny_button(&open.id, enabled, cx);
+        let plan = self.is_claude()
+            && matches!(&open.req, Request::Approval { tool, .. } if tool == "ExitPlanMode");
+        let deny = self.deny_button(&open.id, plan, enabled, cx);
         match &open.req {
             Request::Approval {
                 tool,
@@ -418,7 +474,22 @@ impl ChatView {
                 subagent,
                 ..
             } => {
-                let (verb, body) = approval_text(tool, input, &self.dirs());
+                let harness = self.harness();
+                let mcp = super::rows::mcp_title(tool);
+                let (verb, body) =
+                    if (plan || mcp.is_some()) && (input.is_object() || input.is_null()) {
+                        (
+                            GENERIC_VERB,
+                            Review::new(input, plan.then_some(&self.markup))
+                                .map(IntoElement::into_any_element),
+                        )
+                    } else {
+                        let (verb, text) = approval_text(tool, input, &self.dirs());
+                        (
+                            verb,
+                            text.map(|(shell, b)| well(&open.id, shell, b).into_any_element()),
+                        )
+                    };
                 // The subagent that asks, where the request names one the
                 // chat knows of.
                 let asker = (subagent.as_ref()).and_then(|task| self.find_subagent(task, cx));
@@ -453,7 +524,6 @@ impl ChatView {
                     })
                 });
                 let request = open.id.clone();
-                let harness = self.harness();
                 // With nothing to contrast it with, Allow is just Allow; a
                 // Claude Code approval keeps saying once.
                 let lone = always.is_none() && harness != chasm_model::Harness::Claude;
@@ -473,12 +543,14 @@ impl ChatView {
                     format!("allow-{}", open.id.provider),
                     match (busy, lone) {
                         (true, _) => "Sending…",
+                        (false, _) if plan => "Approve plan",
                         (false, true) => "Allow",
                         (false, false) => "Allow once",
                     },
                     Tone::Primary,
                     enabled && !unsupported,
                 )
+                .debug_selector(|| format!("approve-{}", open.id.provider))
                 .when(enabled && !unsupported, |b| {
                     b.on_click(cx.listener(move |this, _, _, cx| {
                         let action = Action::Approve {
@@ -497,16 +569,19 @@ impl ChatView {
                         crate::subagents::Subagent::name,
                     )
                 });
-                let words = approval_heading(tool, verb, who.as_deref());
+                let title = if plan {
+                    ui::card_title().child("Proposed plan")
+                } else {
+                    let words = approval_heading(tool, verb, who.as_deref());
+                    ui::card_title()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(style::space::S6)
+                        .children((words.into_iter()).map(|w| heading_part(w, mcp.clone(), tone)))
+                };
                 let heading = ui::card_head(Icon::StatusApproval, tone)
-                    .child(
-                        ui::card_title()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(style::space::S6)
-                            .children(words.into_iter().map(|w| heading_part(w, tone))),
-                    )
+                    .child(title)
                     .children(asker.map(|agent| self.asker_link(&open.id, agent, cx)));
                 // The heading can wrap too. Scroll it with the input so
                 // even a shallow pane leaves every row of actions in view.
@@ -518,24 +593,39 @@ impl ChatView {
                         .flex()
                         .flex_col()
                         .child(heading)
-                        .children(body.map(|(shell, b)| {
+                        .children(body.map(|body| {
                             div()
+                                .flex_none()
                                 .px(style::space::S14)
                                 .pb(style::space::S12)
-                                .child(well(&open.id, shell, b))
+                                .child(body)
                         })),
                 );
+                let foot = ui::card_foot(true)
+                    .debug_selector(|| format!("approval-buttons-{}", open.id.provider));
+                let foot = if self.is_claude()
+                    && let Some(editor) = self.denial_feedback.get(&open.id)
+                {
+                    if busy {
+                        foot.ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child("Sending feedback…")
+                    } else {
+                        self.feedback_form(foot, &open.id, editor, enabled, cx)
+                    }
+                } else {
+                    foot.child(allow)
+                        .children(always)
+                        .child(div().flex_1())
+                        .children(no_always)
+                        .when(self.is_claude(), |foot| {
+                            foot.child(self.feedback_button(&open.id, enabled, cx))
+                        })
+                        .child(deny)
+                };
                 card.max_h(relative(1.))
                     .child(review)
-                    .child(
-                        ui::card_foot(true)
-                            .debug_selector(|| format!("approval-buttons-{}", open.id.provider))
-                            .child(allow)
-                            .children(always)
-                            .child(div().flex_1())
-                            .children(no_always)
-                            .child(deny),
-                    )
+                    .child(foot)
                     .into_any_element()
             }
             Request::Question { questions } if self.is_form(questions) => self.form_card(
@@ -624,26 +714,24 @@ impl ChatView {
         }
     }
 
-    fn deny_button(&self, request: &RequestId, enabled: bool, cx: &Context<Self>) -> Stateful<Div> {
-        let session = self.session;
+    fn deny_button(
+        &self,
+        request: &RequestId,
+        plan: bool,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
         let request = request.clone();
         button(
             format!("deny-{}", request.provider),
-            "Deny",
+            if plan { "Keep planning" } else { "Deny" },
             Tone::Secondary,
             enabled,
         )
+        .debug_selector(|| format!("deny-{}", request.provider))
         .when(enabled, |b| {
             b.on_click(cx.listener(move |this, _, _, cx| {
-                this.pick_timer = None;
-                let action = Action::Deny {
-                    session,
-                    request: request.clone(),
-                    message: None,
-                };
-                this.actions.update(cx, |a, cx| {
-                    a.act(Busy::Request(session, request.clone()), action, cx)
-                });
+                this.deny(&request, None, cx);
             }))
         })
     }
@@ -1518,10 +1606,22 @@ impl ChatView {
         )
     }
 
-    /// Forgets the picks of requests no longer open.
-    pub(super) fn prune_picks(&mut self, open: &[OpenRequest]) {
+    /// Forgets drafts and picks of requests no longer open.
+    pub(super) fn prune_requests(
+        &mut self,
+        open: &[OpenRequest],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.picks.retain(|id, _| open.iter().any(|r| r.id == *id));
         self.forms.retain(|id, _| open.iter().any(|r| r.id == *id));
+        self.denial_feedback.retain(|id, editor| {
+            let keep = open.iter().any(|r| r.id == *id);
+            if !keep && editor.focus_handle(cx).is_focused(window) {
+                window.focus(&self.editor.focus_handle(cx), cx);
+            }
+            keep
+        });
     }
 
     /// The form keys answer now, and its questions.
@@ -1923,9 +2023,11 @@ fn strip() -> Div {
 }
 
 /// The tool an approval names, in its title.
-fn tool_chip(tool: String) -> Div {
+fn tool_chip(tool: &str, mcp: Option<String>) -> Stateful<Div> {
     div()
+        .id("approval-tool")
         .flex_none()
+        .max_w_full()
         .px(style::space::S6)
         .py(px(1.))
         .rounded(style::radius::R4)
@@ -1933,7 +2035,11 @@ fn tool_chip(tool: String) -> Div {
         .ty(style::ty::CODE)
         .font_weight(FontWeight::MEDIUM)
         .text_color(style::wait())
-        .child(SharedString::from(tool))
+        .when(mcp.is_some(), |chip| {
+            let exact = SharedString::from(tool.to_owned());
+            chip.tooltip_beside(move |_, cx| crate::tooltip::text(exact.clone(), cx))
+        })
+        .child(SharedString::from(mcp.unwrap_or_else(|| tool.to_owned())))
 }
 
 /// A part of an approval card's heading.
@@ -1989,8 +2095,8 @@ fn approval_heading(tool: &str, verb: &'static str, who: Option<&str>) -> Vec<He
 
 /// A part of the heading as drawn: words as one run of text, spaced as
 /// words, with whoever asks in `tone`; a chip set off by the heading's
-/// gap.
-fn heading_part(part: Heading, tone: Rgba) -> AnyElement {
+/// gap, naming an MCP tool by its title `mcp`.
+fn heading_part(part: Heading, mcp: Option<String>, tone: Rgba) -> AnyElement {
     match part {
         Heading::Text { text, who } => {
             let marks = who.map(|at| {
@@ -2008,11 +2114,11 @@ fn heading_part(part: Heading, tone: Rgba) -> AnyElement {
                 .child(StyledText::new(text).with_highlights(marks))
                 .into_any_element()
         }
-        Heading::Tool(tool) => tool_chip(tool).into_any_element(),
+        Heading::Tool(tool) => tool_chip(&tool, mcp).into_any_element(),
         Heading::ToolAsked(tool) => div()
             .flex()
             .items_center()
-            .child(tool_chip(tool))
+            .child(tool_chip(&tool, mcp))
             .child("?")
             .into_any_element(),
     }
@@ -2416,6 +2522,67 @@ mod rate_limit_tests {
     use chrono::{Local, TimeZone};
     use chasm_model::{RateLimitEpisode, RunSeq};
 
+    fn wait(now: i64) -> chasm_model::RetryWait {
+        chasm_model::RetryWait {
+            retry: chasm_model::ProviderRetry {
+                attempt: Some(2),
+                max_attempts: Some(5),
+                delay_ms: Some(8000),
+                reason: Some(" overloaded\n".into()),
+            },
+            at_ms: now,
+            pos: chasm_model::SpoolPos {
+                run: RunSeq(1),
+                file: chasm_model::SpoolFile::Out,
+                offset: 1,
+                len: 1,
+            },
+        }
+    }
+
+    #[test]
+    fn retry_countdown_expires_without_claiming_recovery() {
+        let w = wait(1000);
+        assert_eq!(
+            retry_status(&w, 1100),
+            ("Retrying (2/5) in 8s: overloaded".into(), Some(2000))
+        );
+        assert_eq!(
+            retry_status(&w, 9000),
+            ("Retrying (2/5): overloaded".into(), None)
+        );
+        assert_eq!(
+            retry_text(&w.retry, "Retried", None),
+            "Retried (2/5): overloaded"
+        );
+        assert_eq!(
+            retry_text(&Default::default(), "Retrying", None),
+            "Retrying"
+        );
+    }
+
+    #[gpui::test]
+    fn retry_and_quota_share_one_line(cx: &mut gpui::TestAppContext) {
+        let (_chats, cx) = mount_split(cx);
+        let now = crate::sidebar::now_ms();
+        let mut snapshot = live(1, "");
+        snapshot.state = limited(now, Some(now + 60_000));
+        snapshot.state.provider_retry = Some(wait(now));
+        serve_live(
+            cx,
+            vec![(1, snapshot.clone()), (2, live(1, "")), (3, live(1, ""))],
+            0,
+        );
+        frames(cx);
+        assert!(cx.debug_bounds("provider-retry").is_some());
+        assert!(cx.debug_bounds("rate-limit").is_none());
+        snapshot.state.provider_retry = None;
+        serve_live(cx, vec![(1, snapshot)], 1);
+        frames(cx);
+        assert!(cx.debug_bounds("provider-retry").is_none());
+        assert!(cx.debug_bounds("rate-limit").is_some());
+    }
+
     fn limited(now: i64, reset: Option<i64>) -> LiveState {
         let run = RunSeq(1);
         LiveState {
@@ -2483,7 +2650,7 @@ mod rate_limit_tests {
         serve_live(cx, vec![(1, snapshot)], 1);
         frames(cx);
         assert!(cx.debug_bounds("rate-limit").is_none());
-        assert!(chats[0].read_with(cx, |chat, _| chat.rate_limit_timer.is_none()));
+        assert!(chats[0].read_with(cx, |chat, _| chat.provider_wait_timer.is_none()));
     }
 }
 

@@ -264,6 +264,26 @@ pub(crate) fn button(
     label: impl Into<SharedString>,
     look: Look,
 ) -> gpui::Stateful<gpui::Div> {
+    button_face(id, label, look)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+}
+
+/// A [`button`] that can't be pressed now: dimmed, and inert under the
+/// pointer. It keeps the button's size, so it holds the button's place.
+pub(crate) fn button_off(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    look: Look,
+) -> gpui::Stateful<gpui::Div> {
+    button_face(id, label, look).opacity(0.45).cursor_default()
+}
+
+fn button_face(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    look: Look,
+) -> gpui::Stateful<gpui::Div> {
     let (bg, border, fg) = match look {
         Look::Quiet => (style::panel(), style::panel(), style::muted()),
         Look::Plain => (style::panel2(), style::edge(), style::text()),
@@ -287,8 +307,6 @@ pub(crate) fn button(
         } else {
             FontWeight::MEDIUM
         })
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
         .child(label.into())
 }
 

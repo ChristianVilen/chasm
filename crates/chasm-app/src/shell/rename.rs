@@ -141,9 +141,19 @@ impl Shell {
                 if text != renaming.initial.trim() && self.hub.read(cx).state().can_act() {
                     let action = Action::RenameSession {
                         session,
-                        title: text,
+                        title: text.clone(),
                     };
-                    self.hub.update(cx, |hub, _| hub.act(action));
+                    let id = self.act_then(action, cx, move |this, id, _, cx| {
+                        if this
+                            .submitted_titles
+                            .get(&session)
+                            .is_some_and(|(latest, _)| *latest == id)
+                        {
+                            this.submitted_titles.remove(&session);
+                            cx.notify();
+                        }
+                    });
+                    self.submitted_titles.insert(session, (id, text));
                 }
                 return;
             }
@@ -207,7 +217,9 @@ impl Shell {
             return;
         };
         // An untitled session's placeholder isn't a name to edit.
-        let name = if agent.titled {
+        let name = if let Some((_, title)) = self.submitted_titles.get(&session) {
+            title.clone()
+        } else if agent.titled {
             agent.title.clone()
         } else {
             String::new()

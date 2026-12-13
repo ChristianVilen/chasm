@@ -182,12 +182,7 @@ impl ChatView {
                         window,
                         cx,
                     );
-                    if p.mode == chasm_protocol::SendMode::Steer
-                        && self.harness() == chasm_model::Harness::Codex
-                    {
-                        return frame(&row, user);
-                    }
-                    return frame(&row, div().opacity(0.7).child(user).into_any_element());
+                    return frame(&row, user);
                 }
                 let Some(view) = view else {
                     return div().into_any_element();
@@ -377,8 +372,14 @@ impl ChatView {
                             Some(agent) => agent.name(),
                             None => crate::subagents::FALLBACK_NAME.to_owned(),
                         });
-                request_line(req, resolution.as_ref(), asker, self.select_at(ix, 0))
-                    .into_any_element()
+                request_line(
+                    req,
+                    resolution.as_ref(),
+                    asker,
+                    self.select_at(ix, 0),
+                    self.is_claude(),
+                )
+                .into_any_element()
             }
             ItemBody::Notice {
                 notice: Notice::SignedOut {},
@@ -1938,7 +1939,7 @@ impl ChatView {
             let ends_turn = ends_turn || (latest && item.turn.is_none());
             if ends_turn
                 && status == ItemStatus::Complete
-                && let Some(actions) = self.reply_actions(item, total, None, me)
+                && let Some(actions) = self.reply_actions(item, total, None, !latest, me)
             {
                 // Every turn's reply keeps its actions' room, shown or
                 // not, and in a chat that doesn't take input, so no reply
@@ -1991,7 +1992,9 @@ impl ChatView {
         let actions = (row.members.first())
             .filter(|_| active)
             .and_then(|id| self.view(hub, &ScopeId::Main {})?.get(id))
-            .and_then(|reply| self.reply_actions(&reply.item, reply.text_total, ended.clone(), me));
+            .and_then(|reply| {
+                self.reply_actions(&reply.item, reply.text_total, ended.clone(), true, me)
+            });
         match actions {
             Some(actions) => status_row()
                 .pl_0()
@@ -2047,6 +2050,7 @@ impl ChatView {
         item: &Item,
         total: Option<u64>,
         after: Option<String>,
+        fade: bool,
         me: &WeakEntity<ChatView>,
     ) -> Option<Div> {
         let ItemBody::AssistantText { text, resume_at } = &item.body else {
@@ -2109,13 +2113,10 @@ impl ChatView {
                     })
                     .ok();
             });
-        // Drawn only while shown, so each showing fades in from nothing.
-        let shown = SharedString::from(format!("reply-actions-{:?}", item.id));
         let row = div()
             .flex()
             .items_center()
             .gap(style::r(2.))
-            .child(Hover::appearance(shown.clone()))
             .child(copy)
             .children(fork)
             .child(quote)
@@ -2127,7 +2128,12 @@ impl ChatView {
                     .ml(style::r(2.))
                     .ty(style::ty::CAPTION)
             }));
-        Some(Hover::appearing(row, &shown))
+        // The latest reply's actions are already visible in the status
+        // row when a send moves them onto the reply.
+        Some(row.when(fade, |row| {
+            let shown = SharedString::from(format!("reply-actions-{:?}", item.id));
+            Hover::appearing(row.child(Hover::appearance(shown.clone())), &shown)
+        }))
     }
 
     /// Time from the first printable output, even if the card is open or
@@ -2901,27 +2907,26 @@ pub(super) fn tool_call_title(tool: ToolKind, name: &str) -> String {
 /// A tool's name as its card's header shows it: an MCP tool's as its
 /// server and tool, "github · list issues".
 pub(super) fn tool_title(name: &str) -> String {
-    match (name, mcp_name(name)) {
-        (TOOL_SEARCH, _) => "tool search".to_owned(),
-        (_, Some((Some(server), tool))) => format!("{server}{DOT}{tool}"),
-        (_, Some((None, tool))) => tool,
-        (name, None) => name.to_owned(),
+    match name {
+        TOOL_SEARCH => "tool search".to_owned(),
+        _ => mcp_title(name).unwrap_or_else(|| name.to_owned()),
     }
 }
 
 /// The server and tool an MCP tool `name` names, in words: Claude's and
 /// Codex's `mcp__<server>__<tool>`, or agy's and Pi's `mcp_<tool>`, which
 /// may run the server into the tool. `None` for a tool not from MCP.
-fn mcp_name(name: &str) -> Option<(Option<String>, String)> {
+pub(super) fn mcp_title(name: &str) -> Option<String> {
     let words = |s: &str| s.replace(['_', '-'], " ").trim().to_owned();
     if let Some(rest) = name.strip_prefix("mcp__") {
         let (server, tool) = rest.split_once("__")?;
         // Claude names a claude.ai connector's server `claude_ai_<name>`.
         let server = server.strip_prefix("claude_ai_").unwrap_or(server);
-        return Some((Some(words(server)), words(tool)));
+        let (server, tool) = (words(server), words(tool));
+        return (!server.is_empty() && !tool.is_empty()).then(|| format!("{server}{DOT}{tool}"));
     }
-    let tool = name.strip_prefix("mcp_")?;
-    Some((None, words(tool)))
+    let tool = words(name.strip_prefix("mcp_")?);
+    (!tool.is_empty()).then_some(tool)
 }
 
 /// Claude's tool that loads the tools it holds back, by a `query` of
@@ -4031,20 +4036,39 @@ fn no_input(input: &serde_json::Value) -> bool {
 /// anything else as JSON on a line. `None` for input that isn't an object
 /// with keys.
 fn input_fields(input: &serde_json::Value) -> Option<Vec<(String, String)>> {
+    fields_with(input, |key, value| {
+        Some((
+            key.to_owned(),
+            field_value(value, |s| s.trim_end().to_owned()),
+        ))
+    })
+}
+
+pub(super) fn fields_with(
+    input: &serde_json::Value,
+    mut field: impl FnMut(&str, &serde_json::Value) -> Option<(String, String)>,
+) -> Option<Vec<(String, String)>> {
     let map = input.as_object().filter(|m| !m.is_empty())?;
-    let fields = map.iter().map(|(key, value)| {
-        let value = match value {
-            serde_json::Value::String(s) => s.trim_end().to_owned(),
-            value => value.to_string(),
-        };
-        (key.clone(), value)
-    });
-    Some(fields.collect())
+    Some(
+        map.iter()
+            .filter_map(|(key, value)| field(key, value))
+            .collect(),
+    )
+}
+
+pub(super) fn field_value(
+    value: &serde_json::Value,
+    string: impl FnOnce(&str) -> String,
+) -> String {
+    match value {
+        serde_json::Value::String(s) => string(s),
+        value => value.to_string(),
+    }
 }
 
 /// [`input_fields`] as a list, each key over its value, selectable as
 /// paragraphs from `select`'s on, two to a field.
-fn fields_list(fields: &[(String, String)], select: &Select) -> Div {
+pub(super) fn fields_list(fields: &[(String, String)], select: &Select) -> Div {
     let at = |n: usize| Select {
         key: (select.key.0, select.key.1 + n),
         ..select.clone()
@@ -4422,15 +4446,26 @@ fn request_line(
     resolution: Option<&Resolution>,
     asker: Option<String>,
     select: Select,
+    claude: bool,
 ) -> Div {
     let what = match req {
+        Request::Approval { tool, input, .. } if claude && tool == "ExitPlanMode" => input
+            .get("planFilePath")
+            .and_then(|path| path.as_str())
+            .filter(|path| !path.trim().is_empty())
+            .map_or_else(|| "Plan".to_owned(), |path| format!("Plan {path}")),
         Request::Approval { tool, input, .. } => {
             let arg = input
                 .get("command")
                 .or_else(|| input.get("file_path"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.lines().next().unwrap_or("").to_owned());
-            arg.map_or_else(|| tool.clone(), |a| format!("{tool} {a}"))
+            let title = tool_title(tool);
+            if let Some(a) = arg {
+                format!("{title} {a}")
+            } else {
+                title
+            }
         }
         Request::Question { questions } => {
             questions_summary(questions.iter().map(|q| q.question.as_str()))
@@ -5108,6 +5143,10 @@ pub(crate) fn context_text(notice: &Notice, status: ItemStatus) -> (String, Rgba
 /// What a notice's divider says, and in what color.
 fn notice_text(notice: &Notice) -> (String, Rgba) {
     match notice {
+        Notice::ProviderRetry { retry } => (
+            super::dock::retry_text(retry, "Retried", None),
+            style::wait(),
+        ),
         Notice::Compacted {
             pre_tokens,
             post_tokens,
@@ -5690,6 +5729,7 @@ mod tests {
             provider: None,
             default: false,
             default_effort: None,
+            speeds: Vec::new(),
         };
         let options = [neon];
         assert_eq!(

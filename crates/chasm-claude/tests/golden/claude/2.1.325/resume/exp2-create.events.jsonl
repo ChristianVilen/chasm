@@ -1,4 +1,5 @@
 {"at":"out:0","event":{"RunStarted":{"provider_session":"0cce5883-5211-457c-8845-d9b192dfa640","run":1}}}
+{"at":"out:0","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:0","event":{"Commands":{"commands":[]}}}
 {"at":"out:0","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:0","event":{"Mode":{"mode":"bypassPermissions"}}}
@@ -9,6 +10,7 @@
 {"at":"out:3270","event":{"ItemDelta":{"delta":{"Text":{"text":"OK"}},"id":"msg:1:msg_011ChgzC7nSd7YG7nENGksQi:0"}}}
 {"at":"out:3557","event":{"ItemCompleted":{"item":{"at_ms":2983,"body":{"AssistantText":{"resume_at":"cdbcea75-5523-463b-b6c2-e7231f57b5ca","text":"OK"}},"id":"msg:1:msg_011ChgzC7nSd7YG7nENGksQi:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:5561","event":{"RateLimit":{"limit":{"resets_at_ms":1796410800000,"status":"allowed_warning","windows":[{"resets_at_ms":1796415000000,"span":"FiveHours","used_pct":11},{"resets_at_ms":1796410800000,"span":"SevenDays","used_pct":76}]}}}}
+{"at":"out:6148","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:6148","event":{"Context":{"window":1000000}}}
 {"at":"out:6148","event":{"Usage":{"usage":{"cache_creation_tokens":4677,"cache_read_tokens":12934,"context_window":1000000,"cost_usd":0.00106694,"input_tokens":2,"output_tokens":4}}}}
 {"at":"out:6148","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}

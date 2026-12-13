@@ -2,7 +2,7 @@
 
 You run inside Chasm, which manages coding agents and their worktrees. The
 `chasm` command lets you see and talk to the other agents, read past
-sessions of any agent, and run long-lived commands in terminal tabs the
+sessions of any agent, and run commands in terminal tabs or splits the
 user can see. Every command takes `--help`; most take `--json` (one
 object, or one per line for lists).
 
@@ -182,14 +182,26 @@ calls.
 
 ## Terminals
 
-Use a Chasm terminal tab for dev servers, file watchers, tunnels, databases,
+Use a Chasm terminal for dev servers, file watchers, tunnels, databases,
 log tails: anything that should keep running after your turn ends or you
 stop, or that the user should be able to watch. Use your own background
 task for short work you wait on: builds, tests, linters, one-off scripts.
 
 ### Start
 
-Check first that it isn't already running (see List). Then:
+Check first that it isn't already running (see List). If the user asks
+for a split next to this chat, start it there in one command.
+
+```sh
+chasm terminal create --split right --name 'Dev server' --command 'exec npm run dev' --json
+```
+
+`--split right` (also `left`, `up`, `down`) splits your own chat pane
+using `CHASM_SESSION`. It keeps the tab, other panes, focus and zoom.
+If your chat has no pane in the target worktree, creation fails. Don't
+close or rebuild the chat tab with `ctl layout`.
+
+For a new background tab, omit `--split`.
 
 ```sh
 chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000' --json
@@ -199,11 +211,11 @@ chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000'
   a whole (single quotes keep `$VARS` and globs for that shell).
 - Keep the program in the foreground; no `&` or `nohup`. Prefix `exec` for
   a single long-running program.
-- `--name` labels the tab. The tab opens in your worktree without taking
-  focus. The command starts in the current directory if it is in that
-  worktree, else at its root; `--cwd DIR` picks a directory inside it, and
-  `--worktree PATH` another registered worktree.
-- The tab closes when the command ends. Add `--remain-on-exit` to keep it,
+- `--name` labels the terminal and any new tab. The command starts in the
+  current directory if it is in your worktree, else at its root. Use
+  `--cwd DIR` for a directory inside it and `--worktree PATH` for another
+  registered worktree.
+- The pane closes when the command ends. Add `--remain-on-exit` to keep it,
   showing the exit status, e.g. for a check the user should see the result
   of.
 - `--json` prints one object:
@@ -211,8 +223,8 @@ chasm terminal create --name 'Dev server' --command 'npm run dev -- --port 3000'
   Keep `terminal`, the ID that `close` takes.
 
 Creating it doesn't mean the command started: check it in `list` or through
-its endpoint (e.g. `curl` a server's URL), then tell the user the tab's name
-and, for a server, its URL. You can't read the output of a tab that keeps
+its endpoint (e.g. `curl` a server's URL), then tell the user the terminal's name
+and, for a server, its URL. You can't read the output of a terminal that keeps
 running; to run a command to its end and get its output, see Run and wait.
 
 ### Run and wait
@@ -225,7 +237,7 @@ chasm terminal create --wait --timeout 10m --name 'Tests' --command 'cargo test'
 merged in) and exits with the command's exit code, or 128 plus the signal
 if one ended it. `--timeout` (such as `90s`, `10m`; `0` or none waits for
 good) gives up waiting with exit code 124 and leaves the command running.
-125 means Chasm couldn't tell how it ended. The tab stays, showing the exit
+125 means Chasm couldn't tell how it ended. The pane stays, showing the exit
 status, so the user can look at the run.
 
 ### List
@@ -236,7 +248,7 @@ chasm terminal list --json   # one object per line; the ID is `id`
 ```
 
 `--all` lists every worktree's terminals. A command that ended leaves the
-list, and its tab closes. One that is still listed with a state other than
+list, and its pane closes. One that is still listed with a state other than
 `starting` or `running` (`exited N`, `killed by signal N`, `failed: …`)
 ended too: it failed as it started, was lost, or was created with
 `--remain-on-exit`; its pane stays, showing that.
@@ -254,4 +266,4 @@ close terminals you started, or ones the user asks you to.
 
 Chasm never reruns a command on its own: not when it exits, not after Chasm
 or the machine restarts. If one ended and is still needed, create a new one,
-after closing the old tab if it stayed.
+after closing the old terminal if it stayed.

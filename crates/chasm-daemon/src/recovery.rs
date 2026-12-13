@@ -392,8 +392,7 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
         frames: false,
         session_id: Some(session.to_owned()),
         run_id: Some(run.to_owned()),
-        // Only a PTY shim agrees to it.
-        features: Features::SIGNAL_FOREGROUND,
+        features: Features(Features::SIGNAL_FOREGROUND.0 | Features::PRIVATE_RPC.0),
     };
     write_msg(&mut stream, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
     // Read exactly the handshake frame. The follower buffers all later
@@ -544,6 +543,9 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
     let mut exited = false;
     let fenced: Option<String> = loop {
         match read_msg::<Event>(&mut reader) {
+            Ok(Some(Event::Private(line))) if kind == ShimKind::Agent => {
+                link.mcp.receive(shared, &key, line);
+            }
             Ok(Some(Event::Data { offset, bytes })) if kind == ShimKind::Agent => {
                 let feed = shared.feed(&key);
                 let pushed = feed.lock().unwrap().push(offset, &bytes, |at, record| {
@@ -699,6 +701,7 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
     };
     // Release the old socket before recovery tries to open another.
     drop(reader);
+    link.mcp.disconnected(shared, &key);
     drop(link);
     {
         let mut st = shared.state();

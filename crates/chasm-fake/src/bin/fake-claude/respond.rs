@@ -312,6 +312,8 @@ struct Agent<'a, W: Write> {
     prompt: Option<Value>,
     /// Whether the last rate limit status was `rejected`.
     rejected: bool,
+    mcp_fixture: bool,
+    authenticated: bool,
     /// Input tokens of the next model call.
     context: u64,
     /// The model turns report.
@@ -320,6 +322,7 @@ struct Agent<'a, W: Write> {
     mode: String,
     /// The effort `apply_flag_settings` gave it.
     effort: Option<String>,
+    fast: bool,
     /// The background tasks' ids and shells, each leading a session.
     background: Vec<(String, std::process::Child)>,
     /// The conversation has had a turn, so a compaction has something to
@@ -464,9 +467,12 @@ pub fn run(n: usize, stdin: impl BufRead + Send + 'static, stdout: &mut impl Wri
         open: None,
         prompt: None,
         rejected: false,
+        mcp_fixture: false,
+        authenticated: false,
         model: start_model(),
         mode: "default".to_owned(),
         effort: None,
+        fast: false,
         context: 18_000,
         background: Vec::new(),
         talked: false,
@@ -593,6 +599,7 @@ impl<W: Write> Agent<'_, W> {
                 _ => {}
             }
         }
+        self.mcp_fixture |= text == "MCP fixture";
         self.record(frame);
         // A typed skill echoes as claude records it.
         let typed =
@@ -1086,18 +1093,68 @@ impl<W: Write> Agent<'_, W> {
         }
         let answer = match subtype {
             Some("get_context_usage") => self.context_usage(),
-            Some("initialize") => commands(),
+            Some("mcp_status") if !self.mcp_fixture => json!({"mcpServers":[]}),
+            Some("mcp_status") => json!({"mcpServers":[
+                {"name":"calendar","status":if self.authenticated {"connected"} else {"needs-auth"},"config":{"type":"http","headers":{"Authorization":"private-fixture"}}},
+                {"name":"notes","status":"pending"},
+                {"name":"search","status":"failed","error":"private-fixture"}
+            ]}),
+            Some("mcp_authenticate") if request["serverName"] == "calendar" => {
+                if self.authenticated {
+                    json!({"requiresUserAction":false})
+                } else {
+                    self.authenticated = true;
+                    json!({"authUrl":"https://login.example.invalid/oauth?state=private-fixture","requiresUserAction":true})
+                }
+            }
+            Some("mcp_oauth_callback_url") => {
+                assert_eq!(request["serverName"], "calendar");
+                assert!(
+                    request["callbackUrl"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("code="))
+                );
+                self.authenticated = false;
+                json!({})
+            }
+            Some("mcp_reconnect") if request["serverName"] == "calendar" => {
+                self.authenticated = true;
+                json!({})
+            }
+            Some("initialize") => {
+                let mut answer = commands();
+                if self.fast {
+                    answer["fast_mode_state"] = json!("on");
+                    answer
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("fast_mode_disabled_reason");
+                }
+                answer
+            }
             Some("set_model") if request["model"].is_string() => {
                 self.model = resolve(request["model"].as_str().unwrap());
                 json!({"model": self.model})
             }
             Some("set_permission_mode") if request["mode"].is_string() => {
                 let mode = request["mode"].as_str().unwrap();
+                if mode == "auto"
+                    && settings().is_some_and(|s| s["permissions"]["disableAutoMode"] == "disable")
+                {
+                    self.emit(json!({"type": "control_response", "response": {
+                        "subtype": "error", "request_id": id, "error_code": "auto_mode_settings",
+                        "error": "Cannot set permission mode to auto: auto mode disabled by settings"
+                    }}));
+                    return;
+                }
                 self.mode = mode.to_owned();
                 json!({"mode": mode})
             }
             Some("get_settings") => settings_answer(&self.model, self.effort.as_deref()),
             Some("apply_flag_settings") => {
+                if let Some(fast) = request["settings"]["fastMode"].as_bool() {
+                    self.fast = fast;
+                }
                 if let Some(effort) = request["settings"]["effortLevel"].as_str() {
                     self.effort = Some(effort.to_owned());
                 }
@@ -2051,6 +2108,14 @@ pub(super) fn commands() -> Value {
     let command = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint});
     let builtin = |name: &str, description: &str, hint: &str| json!({"name": name, "description": description, "argumentHint": hint, "builtin": true});
     json!({
+        "models": [
+            {"value":"opus","resolvedModel":resolve("opus"),"supportsFastMode":true},
+            {"value":"fable","resolvedModel":resolve("fable"),"supportsFastMode":true},
+            {"value":"haiku","resolvedModel":resolve("haiku")},
+            {"value":"sonnet","resolvedModel":resolve("sonnet")}
+        ],
+        "fast_mode_state":"off",
+        "fast_mode_disabled_reason":"sdk_opt_in_required",
         "commands": [
             command("release", "Bump the version, write the changelog and tag (project)", "<version>"),
             command("fix-ci", "Read the failing checks and fix what they point at (project)", "[pr]"),

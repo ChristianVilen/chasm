@@ -36,7 +36,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
@@ -92,6 +92,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         changed: Condvar::new(),
         stdin_tx: Mutex::new(Some(stdin_tx)),
         stdin_queued: AtomicUsize::new(0),
+        private: AtomicBool::new(false),
         strays: Mutex::new(Vec::new()),
     });
 
@@ -243,6 +244,9 @@ struct Shim {
     /// ([`stdin_cost`]), within [`STDIN_BUDGET`]. Raised under the `in.log`
     /// lock.
     stdin_queued: AtomicUsize,
+    /// Once a private request goes out, late replies must remain private
+    /// for the rest of the run, even across a controller replacement.
+    private: AtomicBool,
     /// The child's descendants outside its process group when it was last
     /// signaled, such as the tool commands agy starts in sessions of
     /// their own: they outlive the child and lose their ancestry with it,
@@ -257,7 +261,7 @@ fn stdin_cost(payload: &[u8]) -> usize {
 }
 
 /// An accepted write for the stdin writer: its `req_id` and payload.
-type StdinWrite = (u128, Vec<u8>);
+type StdinWrite = (Option<u128>, Vec<u8>);
 
 /// The output files. `out_end` here leads `State::out_end`: bytes are
 /// written here first, then published.
@@ -453,6 +457,8 @@ struct State {
 }
 
 struct Conn {
+    features: Features,
+    private_id: Option<String>,
     /// Events for the connection's writer, sent before any `Data`.
     events: VecDeque<Event>,
     /// Next `out.bin` offset to send, once the client has attached.
@@ -510,10 +516,18 @@ impl Shim {
         }
     }
 
+    fn private_failure(id: &str) -> Event {
+        let reply = serde_json::json!({"id":id,"error":true});
+        Event::Private(chasm_shim_protocol::PrivateLine(
+            reply.to_string().into_bytes(),
+        ))
+    }
+
     fn drain(&self, mut pipe: impl Read, stream: Stream) {
         let mut buf = vec![0; CHUNK];
         let mut redactor = crate::redact::Redactor::new(&self.intent.redact);
-        let redacting = stream == Stream::Out && redactor.active();
+        let mut redacting = stream == Stream::Out && redactor.active();
+        let mut partial = false;
         loop {
             let (n, ended) = match pipe.read(&mut buf) {
                 Ok(0) => (0, true),
@@ -525,13 +539,45 @@ impl Shim {
                 }
             };
             let mut data = std::borrow::Cow::Borrowed(&buf[..n]);
+            if stream == Stream::Out && !redacting && self.private.load(Ordering::Acquire) {
+                // A line already being spooled predates the request. Finish
+                // it unmodified before switching to whole-line inspection.
+                let split = if partial {
+                    buf[..n].iter().position(|&b| b == b'\n').map(|i| i + 1)
+                } else {
+                    Some(0)
+                };
+                if let Some(start) = split {
+                    redacting = true;
+                    data = std::borrow::Cow::Borrowed(&buf[start..n]);
+                }
+            }
             if redacting {
                 // Lines are spooled once whole, cut down by their rule.
-                let mut out = redactor.feed(&buf[..n]);
+                let mut out = buf[..n - data.len()].to_vec();
+                out.extend(redactor.feed(&data));
                 if ended {
                     out.extend(redactor.finish());
                 }
+                for (reply, line) in redactor.private.drain(..) {
+                    let mut st = self.state();
+                    if let Some(id) = st.roles.controller
+                        && let Some(conn) = st.conns.get_mut(&id)
+                        && conn.features.contains(Features::PRIVATE_RPC)
+                    {
+                        if let Some(req) = reply {
+                            if conn.private_id.as_ref() != Some(&req) {
+                                continue;
+                            }
+                            conn.private_id = None;
+                        }
+                        queue(&mut st, id, Event::Private(line));
+                        self.changed.notify_all();
+                    }
+                }
                 data = std::borrow::Cow::Owned(out);
+            } else {
+                partial = !data.ends_with(b"\n");
             }
             if data.is_empty() {
                 if ended {
@@ -622,6 +668,7 @@ impl Shim {
             let written = stdin.write_all(&bytes).is_ok();
             self.stdin_queued
                 .fetch_sub(stdin_cost(&bytes), Ordering::Relaxed);
+            let Some(req_id) = req_id else { continue };
             let state = if written {
                 WriteState::Written
             } else {
@@ -696,6 +743,42 @@ impl Shim {
                 }
                 drop(st);
                 self.changed.notify_all();
+            }
+            Request::Private(line) => {
+                let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&line.0) else {
+                    return;
+                };
+                let Some(private_id) = frame["id"]
+                    .as_str()
+                    .or_else(|| frame["request_id"].as_str())
+                    .filter(|s| s.starts_with(chasm_shim_protocol::PRIVATE_PREFIX))
+                else {
+                    return;
+                };
+                let _log = self.in_log.lock().unwrap();
+                let mut st = self.state();
+                let cost = stdin_cost(&line.0);
+                if st.roles.controller == Some(id)
+                    && !st.child_exited
+                    && st.conns[&id].features.contains(Features::PRIVATE_RPC)
+                    && line.0.len() <= MAX_WRITE
+                    && self.stdin_queued.load(Ordering::Relaxed) + cost <= STDIN_BUDGET
+                {
+                    st.conns.get_mut(&id).unwrap().private_id = Some(private_id.to_owned());
+                    drop(st);
+                    self.private.store(true, Ordering::Release);
+                    self.stdin_queued.fetch_add(cost, Ordering::Relaxed);
+                    self.stdin_tx
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .send((None, line.0))
+                        .expect("stdin writer runs until child exits");
+                } else {
+                    queue(&mut st, id, Self::private_failure(private_id));
+                    self.changed.notify_all();
+                }
             }
             Request::Write { req_id, bytes } => {
                 if role != Role::Controller {
@@ -814,7 +897,7 @@ impl Shim {
         let tx = tx.as_ref().expect("stdin is open while the child runs");
         self.stdin_queued
             .fetch_add(stdin_cost(&payload), Ordering::Relaxed);
-        tx.send((req_id, payload))
+        tx.send((Some(req_id), payload))
             .expect("the stdin writer runs until stdin_tx is dropped");
         Event::WriteAck {
             req_id,
@@ -1022,8 +1105,12 @@ impl Shim {
 }
 
 impl Service for Shim {
-    fn features(&self, _: &Hello) -> Features {
-        Features::EMPTY
+    fn features(&self, hello: &Hello) -> Features {
+        if hello.role == Role::Controller {
+            Features::PRIVATE_RPC
+        } else {
+            Features::EMPTY
+        }
     }
 
     fn intent(&self) -> &Intent {
@@ -1060,6 +1147,8 @@ impl Service for Shim {
         st.conns.insert(
             id,
             Conn {
+                features: hello.features,
+                private_id: None,
                 events: VecDeque::from([ack]),
                 cursor: None,
                 attach_gen: 0,
@@ -1141,6 +1230,8 @@ mod tests {
         st.conns.insert(
             id,
             Conn {
+                features: Features::EMPTY,
+                private_id: None,
                 events: VecDeque::new(),
                 cursor: None,
                 attach_gen: 0,

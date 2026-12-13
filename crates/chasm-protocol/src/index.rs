@@ -96,9 +96,8 @@ pub struct SessionSummary {
     /// the agent reports its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<StartDefaults>,
-    /// The mode its current run was launched with, when that isn't
-    /// [`Self::approvals`]: a running one restarts with the new one once
-    /// its turn ends, and an ended one's next run takes it.
+    /// For agents that require a restart to change approvals, the launch
+    /// mode when it differs from [`Self::approvals`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_approvals: Option<ApprovalMode>,
     pub cwd: String,
@@ -387,7 +386,7 @@ pub struct TerminalRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalCommand {
     pub command: String,
-    /// The name it was given, which its tab starts with.
+    /// The name it was given, also used for a new tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
@@ -737,6 +736,8 @@ pub struct HarnessRow {
 /// known before it runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartDefaults {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_disabled: bool,
     /// The catalog entry for the chosen or default model, so a new chat
     /// can draw its name and effort scale before its Live snapshot arrives.
     #[serde(default, skip_serializing_if = "Option::is_none")]

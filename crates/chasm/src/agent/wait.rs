@@ -614,6 +614,8 @@ mod tests {
             outbox: Vec::new(),
             resume_blocked: None,
             heartbeats: Vec::new(),
+            speed: Default::default(),
+            mcp: Vec::new(),
             catalog: None,
         }
     }

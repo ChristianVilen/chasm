@@ -5,11 +5,104 @@ use serde::{Deserialize, Serialize};
 
 use crate::action::{DraftRev, SendMode};
 
+/// What the user chose and explicitly confirmed for this session.
+/// Provider reports never grant consent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedSelection {
+    pub tier: Option<String>,
+    pub confirmed: Vec<String>,
+}
+
+impl SpeedSelection {
+    fn is_empty(&self) -> bool {
+        self.tier.is_none() && self.confirmed.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct McpKey {
+    pub name: String,
+    pub environment: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum McpStatus {
+    Connecting,
+    Connected,
+    NeedsSignIn,
+    Failed,
+    Disabled,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServer {
+    pub key: McpKey,
+    pub status: McpStatus,
+    pub can_sign_in: bool,
+    pub sign_in_failed: bool,
+}
+
+/// A one-shot browser handoff. Never include it in a snapshot or receipt.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct BrowserAuth(String);
+
+impl TryFrom<String> for BrowserAuth {
+    type Error = &'static str;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        const INVALID: &str = "invalid sign-in destination";
+        if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(INVALID);
+        }
+        let url = url::Url::parse(&raw).map_err(|_| INVALID)?;
+        let local = match url.host() {
+            Some(url::Host::Domain("localhost")) => true,
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || !(url.scheme() == "https" || (url.scheme() == "http" && local))
+        {
+            return Err(INVALID);
+        }
+        Ok(Self(url.into()))
+    }
+}
+
+impl BrowserAuth {
+    pub fn is_callback(&self) -> bool {
+        url::Url::parse(&self.0).is_ok_and(|url| {
+            matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+                && url.query_pairs().any(|(key, value)| {
+                    matches!(key.as_ref(), "code" | "error") && !value.is_empty()
+                })
+        })
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for BrowserAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private browser URL>")
+    }
+}
+
 /// [`LiveState`] from the evidence, plus chasmd's durable state for the
 /// session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveSnapshot {
     pub state: LiveState,
+    #[serde(default, skip_serializing_if = "SpeedSelection::is_empty")]
+    pub speed: SpeedSelection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp: Vec<McpServer>,
     pub draft: Draft,
     /// Prompts waiting for the turn to end, in the order they go out.
     #[serde(default)]

@@ -59,6 +59,7 @@ mod jobs;
 pub mod launch;
 pub mod layout;
 mod live;
+mod mcp;
 pub(crate) mod merge;
 mod merge_removal;
 pub mod outbox;

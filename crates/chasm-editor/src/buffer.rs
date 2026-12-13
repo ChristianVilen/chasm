@@ -92,7 +92,7 @@ struct Transaction {
     changes: Vec<Change>,
     before: Selection,
     after: Selection,
-    /// The host's mark for the step; see [`Buffer::mark_last`].
+    /// The host's mark for the step; see [`Buffer::paste_marked`].
     mark: Option<u64>,
 }
 
@@ -171,9 +171,9 @@ impl Buffer {
         self.revision += 1;
     }
 
-    /// Moves the selection. Ends any undo grouping and the vertical goal, and
-    /// commits the IME composition if the selection leaves it, so later input
-    /// lands at the new selection rather than replacing the old composition.
+    /// Moving the selection ends typing and deletion runs and resets the
+    /// vertical goal. An IME composition stays open until the selection
+    /// leaves it, so moving within it preserves the same undo step.
     pub fn set_selection(&mut self, selection: Selection) {
         let anchor = self.clamp(selection.anchor);
         let head = self.clamp(selection.head);
@@ -189,7 +189,9 @@ impl Buffer {
             }
         }
         self.goal_x = None;
-        self.last_edit = None;
+        if self.marked.is_none() {
+            self.last_edit = None;
+        }
     }
 
     /// Selects `range` with the caret at its end, or at its start if `reversed`.
@@ -408,12 +410,33 @@ impl Buffer {
         text == self.text
     }
 
-    /// Marks the last undo step with `mark`, which undoing or redoing it
-    /// reports, and keeps later edits from joining it.
-    pub fn mark_last(&mut self, mark: u64) {
-        if let Some(top) = self.undo.last_mut() {
-            top.mark = Some(mark);
+    /// A host-side change such as removing an attachment needs its own
+    /// undo step even when the paste leaves the text unchanged.
+    pub fn paste_marked(&mut self, text: &str, mark: u64) {
+        if !text.is_empty()
+            && self.edit(
+                self.selection.range(),
+                &normalize_line_endings(text),
+                EditKind::Atomic,
+                SelectionAfter::Collapse,
+            )
+        {
+            self.undo.last_mut().unwrap().mark = Some(mark);
+        } else {
+            self.end_composition();
+            let before = self.selection;
+            if !text.is_empty() {
+                self.set_selection(Selection::caret(before.range().end));
+            }
+            self.redo.clear();
             self.last_edit = None;
+            self.undo.push(Transaction {
+                kind: EditKind::Atomic,
+                changes: Vec::new(),
+                before,
+                after: self.selection,
+                mark: Some(mark),
+            });
         }
     }
 
@@ -828,8 +851,7 @@ mod tests {
     fn a_marked_step_reports_its_mark_both_ways() {
         let mut b = Buffer::new("");
         type_str(&mut b, "ab");
-        b.paste("cd");
-        b.mark_last(7);
+        b.paste_marked("cd", 7);
         assert_eq!(b.undo_mark(), Some(7));
         b.undo();
         assert_eq!(
@@ -916,12 +938,16 @@ mod tests {
 
     #[test]
     fn moving_the_selection_within_the_composition_keeps_it() {
-        let mut b = Buffer::new("");
+        let (mut b, advance) = timed_buffer("");
         b.compose(None, "にほ", None);
         b.set_selection(Selection::caret(3));
         assert_eq!(b.marked(), Some(0..6));
+        advance(Duration::from_secs(2));
         b.insert("日本");
         assert_eq!(b.text(), "日本");
+        b.undo();
+        assert_eq!(b.text(), "");
+        assert!(!b.can_undo());
     }
 
     #[test]

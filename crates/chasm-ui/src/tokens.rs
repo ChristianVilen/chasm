@@ -128,6 +128,10 @@ pub mod color {
     pub const fn text2() -> Rgba {
         rgb(0xb4b7bf)
     }
+    /// Light backing for transparent diagrams.
+    pub const fn image_canvas() -> Rgba {
+        rgb(0xffffff)
+    }
     /// Emphasised text, brighter than `text` (`--strong`).
     pub const fn strong() -> Rgba {
         rgb(0xeceef2)

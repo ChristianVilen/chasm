@@ -1,0 +1,10 @@
+{
+  "ProviderRetry": {
+    "retry": {
+      "attempt": 2,
+      "max_attempts": 5,
+      "delay_ms": 8000,
+      "reason": "overloaded"
+    }
+  }
+}

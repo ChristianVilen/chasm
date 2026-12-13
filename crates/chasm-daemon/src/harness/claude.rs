@@ -103,6 +103,7 @@ impl HarnessDriver for Claude {
         content: &[PromptContent],
         _session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
+        _ask_approvals: bool,
     ) -> Option<Vec<u8>> {
         Some(user_message(content, Some(&action.user_uuid())).into_bytes())
     }
@@ -162,6 +163,7 @@ impl HarnessDriver for Claude {
         let project_skills = cwd.join(".claude/skills");
         let user_skills = config.join("skills");
         let mut listed: Option<Vec<chasm_model::AgentCommand>> = None;
+        let mut models = Vec::new();
         let mut started: Vec<Started> = Vec::new();
         let mut unasked: Vec<&str> = (chasm_model::Harness::Claude.models().iter().rev())
             .map(|m| m.id)
@@ -169,11 +171,12 @@ impl HarnessDriver for Claude {
         fn done(
             listed: &mut Option<Vec<chasm_model::AgentCommand>>,
             started: &mut Vec<Started>,
+            models: &mut Vec<chasm_model::ModelOption>,
         ) -> Read {
             Read::Done(Listing {
                 commands: listed.take().unwrap_or_default(),
                 started: std::mem::take(started),
-                ..Listing::default()
+                models: std::mem::take(models),
             })
         }
         Some(Probe {
@@ -196,7 +199,7 @@ impl HarnessDriver for Claude {
                 if frame["type"] != "control_response" {
                     // Its output ended before the last answer.
                     return match frame.is_null() && listed.is_some() {
-                        true => done(&mut listed, &mut started),
+                        true => done(&mut listed, &mut started, &mut models),
                         false => Read::More,
                     };
                 }
@@ -208,6 +211,9 @@ impl HarnessDriver for Claude {
                         "request": {"subtype": "get_settings"},
                     }))
                 };
+                if response["request_id"] == ID {
+                    models = chasm_claude::speed_models(answer);
+                }
                 // The next model the picker offers that no answer covers.
                 let mut next = |listed: &mut Option<_>, started: &mut Vec<Started>| {
                     while let Some(model) = unasked.pop() {
@@ -222,7 +228,7 @@ impl HarnessDriver for Claude {
                             })));
                         }
                     }
-                    done(listed, started)
+                    done(listed, started, &mut models)
                 };
                 if response["request_id"] == SETTINGS {
                     if let Some(model) = chasm_claude::applied_model(answer) {
@@ -234,7 +240,7 @@ impl HarnessDriver for Claude {
                     // Without the model it starts on, the others' answers
                     // would stand in for it.
                     if started.is_empty() {
-                        return done(&mut listed, &mut started);
+                        return done(&mut listed, &mut started, &mut models);
                     }
                     return next(&mut listed, &mut started);
                 }
@@ -288,14 +294,28 @@ impl HarnessDriver for Claude {
         let request = match choice {
             Choice::Model(model) => json!({"subtype": "set_model", "model": model}),
             Choice::Mode(mode) => json!({"subtype": "set_permission_mode", "mode": mode.as_str()}),
+            Choice::Speed(tier) => json!({
+                "subtype": "apply_flag_settings",
+                "settings": {"fastMode": tier == "fast"},
+            }),
             Choice::Effort(effort) => json!({
                 "subtype": "apply_flag_settings",
                 "settings": {"effortLevel": effort},
             }),
         };
-        let mut payload = control_request(intent, request);
+        let mut payload = if matches!(choice, Choice::Speed(_)) {
+            line(json!({
+                "type": "control_request",
+                "request_id": format!("chasm-set-speed-{}", outbox::req_id(intent)),
+                "request": request,
+            }))
+        } else {
+            control_request(intent, request)
+        };
         if matches!(choice, Choice::Model(_)) {
             payload.extend(get_settings(intent));
+        } else if matches!(choice, Choice::Speed(_)) {
+            payload.extend(read_speed(intent));
         }
         Some(payload)
     }
@@ -513,12 +533,38 @@ fn control_request(intent_id: &str, request: Value) -> Vec<u8> {
     }))
 }
 
+pub(crate) fn check_speed(intent: &str) -> Vec<u8> {
+    let mut payload = line(json!({
+        "type":"control_request", "request_id":format!("chasm-check-model-{}",outbox::req_id(intent)),
+        "request":{"subtype":"get_settings"}
+    }));
+    payload.extend(read_speed(intent));
+    payload
+}
+
+fn read_speed(intent: &str) -> Vec<u8> {
+    line(json!({
+        "type": "control_request",
+        "request_id": format!("chasm-speed-{}", outbox::req_id(intent)),
+        "request": {"subtype":"initialize"},
+    }))
+}
+
 /// The `get_settings` request following another of intent `intent_id`.
 fn get_settings(intent_id: &str) -> Vec<u8> {
     control_request(
         &format!("{intent_id}:settings"),
         json!({"subtype": "get_settings"}),
     )
+}
+
+/// A refused restoration requests Default, unlike a live switch.
+pub(crate) fn restore_auto(intent: &str) -> Vec<u8> {
+    line(json!({
+        "type":"control_request",
+        "request_id":format!("chasm-restore-{}", request_id(intent)),
+        "request":{"subtype":"set_permission_mode","mode":"auto"}
+    }))
 }
 
 /// The ID of the control request chasm writes for intent `intent_id`.
@@ -772,6 +818,7 @@ mod tests {
                 &[PromptContent::Text("hi".into())],
                 None,
                 &BTreeMap::new(),
+                true,
             )
             .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
@@ -789,6 +836,7 @@ mod tests {
                 &[image, PromptContent::Text("what?".into())],
                 None,
                 &BTreeMap::new(),
+                true,
             )
             .unwrap();
         let v: Value = serde_json::from_slice(&line).unwrap();
@@ -805,13 +853,30 @@ mod tests {
         let (content, line) = crate::attach::image_prompt(home.path());
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let sent = Claude
-            .prompt("", action, &content, None, &BTreeMap::new())
+            .prompt("", action, &content, None, &BTreeMap::new(), true)
             .unwrap();
         let v: Value = serde_json::from_slice(&sent).unwrap();
         let blocks = &v["message"]["content"];
         assert_eq!(blocks[0], json!({"type": "text", "text": line}));
         assert_eq!(blocks[1]["type"], "image");
         assert_eq!(blocks[2]["text"], "what is it?");
+    }
+
+    #[test]
+    fn fast_is_an_explicit_flag_followed_by_a_state_read() {
+        for (tier, on) in [("fast", true), (chasm_model::STANDARD, false)] {
+            let bytes = Claude.choose("i", Choice::Speed(tier), None).unwrap();
+            let requests: Vec<_> = serde_json::Deserializer::from_slice(&bytes)
+                .into_iter::<Value>()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(
+                requests[0]["request"],
+                json!({"subtype":"apply_flag_settings","settings":{"fastMode":on}})
+            );
+            assert_eq!(requests[1]["request"]["subtype"], "initialize");
+            assert_ne!(requests[0]["request_id"], requests[1]["request_id"]);
+        }
     }
 
     #[test]

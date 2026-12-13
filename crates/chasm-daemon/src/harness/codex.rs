@@ -314,6 +314,7 @@ impl HarnessDriver for Codex {
         content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
+        ask_approvals: bool,
     ) -> Option<Vec<u8>> {
         let thread = session?;
         let input = input(content, harness_env);
@@ -322,6 +323,7 @@ impl HarnessDriver for Codex {
             thread,
             action,
             input,
+            ask_approvals,
         )))
     }
 
@@ -359,8 +361,8 @@ impl HarnessDriver for Codex {
         )))
     }
 
-    fn stop_task(&self, _intent: &str, _task: &TaskId) -> Option<Vec<u8>> {
-        None
+    fn stop_task(&self, intent: &str, task: &TaskId) -> Option<Vec<u8>> {
+        Some(wire::line(&wire::check_terminal(&rpc_id(intent), task)?))
     }
 
     fn goal(
@@ -379,13 +381,13 @@ impl HarnessDriver for Codex {
         None
     }
 
-    /// Codex switches a thread's model and reasoning effort for its next
-    /// turns; chasm's modes are Claude's.
+    /// Model, speed and effort are thread settings. Approvals go on turn/start.
     fn choose(&self, intent: &str, choice: Choice<'_>, session: Option<&str>) -> Option<Vec<u8>> {
         let thread = session?;
         let id = rpc_id(intent);
         let msg = match choice {
             Choice::Model(model) => wire::set_model(&id, thread, model),
+            Choice::Speed(tier) => wire::set_speed(&id, thread, tier),
             Choice::Effort(effort) => wire::set_effort(&id, thread, effort),
             Choice::Mode(_) => return None,
         };
@@ -927,6 +929,20 @@ mod tests {
     const THREAD: &str = "01a24def-bd19-7ba1-b239-cfdfe316bbf7";
 
     #[test]
+    fn stopping_a_terminal_checks_who_owns_the_process_id_first() {
+        let task = TaskId("terminal:T:1234:one".into());
+        let request = Codex.stop_task("stop", &task).unwrap();
+        let msg = &parse(&request)[0];
+        assert_eq!(msg["method"], "thread/backgroundTerminals/list");
+        assert_eq!(msg["params"]["threadId"], "T");
+        assert!(
+            Codex
+                .stop_task("stop", &TaskId("subagent".into()))
+                .is_none()
+        );
+    }
+
+    #[test]
     fn the_handshake_initializes_then_opens_the_thread_once_per_run() {
         let data = tempfile::tempdir().unwrap();
         let plugins = crate::plugin::Plugins::new(data.path().to_owned());
@@ -1150,12 +1166,12 @@ mod tests {
         ];
         assert!(
             Codex
-                .prompt("i", action, &content, None, &BTreeMap::new())
+                .prompt("i", action, &content, None, &BTreeMap::new(), true)
                 .is_none()
         );
         let msg = parse(
             &Codex
-                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new())
+                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new(), true)
                 .unwrap(),
         )
         .remove(0);
@@ -1173,6 +1189,21 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(effort[0]["params"]["effort"], "low");
+        assert!(effort[0]["params"].get("serviceTier").is_none());
+        for (tier, expected) in [
+            ("priority", json!("priority")),
+            (chasm_model::STANDARD, Value::Null),
+        ] {
+            let change = parse(
+                &Codex
+                    .choose("i", Choice::Speed(tier), Some(THREAD))
+                    .unwrap(),
+            );
+            assert_eq!(
+                change[0]["params"],
+                json!({"threadId":THREAD,"serviceTier":expected})
+            );
+        }
         assert!(
             Codex
                 .choose("i", Choice::Mode(chasm_model::AgentMode::Plan), Some(THREAD))
@@ -1197,7 +1228,7 @@ mod tests {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let msg = parse(
             &Codex
-                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new())
+                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new(), true)
                 .unwrap(),
         )
         .remove(0);

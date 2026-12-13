@@ -1,6 +1,7 @@
 {"at":"out:0","event":{"RunStarted":{"run":1}}}
 {"at":"out:5450","event":{"RunStarted":{"provider_session":"68ac252f-2446-46d0-b3c5-fda45476e806","run":1}}}
 {"at":"out:5648","event":{"TurnStarted":{"cause":{"Prompt":{"message":"a1e085b3-7cbe-44f9-a675-41015d0e4719"}},"turn":{"n":1,"run":1}}}}
+{"at":"out:5847","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:5847","event":{"Commands":{"commands":[]}}}
 {"at":"out:5847","event":{"Context":{"model":"claude-haiku-5-5"}}}
 {"at":"out:5847","event":{"Mode":{"mode":"default"}}}
@@ -43,6 +44,7 @@
 {"at":"out:27137","event":{"ItemStarted":{"id":"msg:1:msg_011ChxYCbGhdXoWwnpZXEKvw:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:27424","event":{"ItemDelta":{"delta":{"Text":{"text":"started"}},"id":"msg:1:msg_011ChxYCbGhdXoWwnpZXEKvw:0"}}}
 {"at":"out:27716","event":{"ItemCompleted":{"item":{"at_ms":27137,"body":{"AssistantText":{"resume_at":"f30f6ebd-8bcd-489b-8143-f124432771fe","text":"started"}},"id":"msg:1:msg_011ChxYCbGhdXoWwnpZXEKvw:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:29720","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:29720","event":{"Context":{"window":1000000}}}
 {"at":"out:29720","event":{"Usage":{"usage":{"cache_creation_tokens":8251,"cache_read_tokens":33348,"context_window":1000000,"cost_usd":0.00213608,"input_tokens":4,"output_tokens":304}}}}
 {"at":"out:29720","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
@@ -70,6 +72,7 @@
 {"at":"out:44425","event":{"TaskUpdated":{"task":{"agent_type":"general-purpose","backgrounded":true,"description":"Replace alpha, touch file","id":"a9ae3ddc5017f30ee","item":"tool:1:toolu_01Bg88fUv6ZeCfsQT98GXsmz","kind":"Subagent","status":"Completed"}}}}
 {"at":"out:44682","event":{"SubagentInfo":{"agent":{"output_file":"/private/tmp/claude-501/-private-var-folders-n7-sg58bw5n6kj3m8j3xq2gk0vr0000gn-T-tmp-j5vdlEk1rN/68ac252f-2446-46d0-b3c5-fda45476e806/tasks/a9ae3ddc5017f30ee.output"},"id":"tool:1:toolu_01Bg88fUv6ZeCfsQT98GXsmz"}}}
 {"at":"out:44682","event":{"SubagentReported":{"stats":{"duration_ms":4053,"files":[{"added":1,"path":"/private/var/folders/n7/sg58bw5n6kj3m8j3xq2gk0vr0000gn/T/tmp.j5vdlEk1rN/a.txt","removed":1}],"steps":3,"tokens":12178},"task":"a9ae3ddc5017f30ee","text":"I replaced \"alpha\" with \"gamma\" in `/private/var/folders/n7/sg58bw5n6kj3m8j3xq2gk0vr0000gn/T/tmp.j5vdlEk1rN/a.txt` using Edit, and created the empty file `made-by-subagent.txt` in that directory with `touch`."}}}
+{"at":"out:45589","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:47710","event":{"Context":{"tokens":21870}}}
 {"at":"out:48517","event":{"TurnStarted":{"cause":{"Task":{"task":"a9ae3ddc5017f30ee"}},"turn":{"n":2,"run":1}}}}
 {"at":"out:48517","event":{"ItemStarted":{"id":"msg:1:msg_011ChxYCtXnFWhfsdZQQh7DE:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
@@ -82,6 +85,7 @@
 {"at":"out:50626","event":{"ItemDelta":{"delta":{"Text":{"text":"agent.txt` in the"}},"id":"msg:1:msg_011ChxYCtXnFWhfsdZQQh7DE:0"}}}
 {"at":"out:50928","event":{"ItemDelta":{"delta":{"Text":{"text":" working directory."}},"id":"msg:1:msg_011ChxYCtXnFWhfsdZQQh7DE:0"}}}
 {"at":"out:51232","event":{"ItemCompleted":{"item":{"at_ms":48517,"body":{"AssistantText":{"resume_at":"c4aed235-30dc-42ad-9cf8-6ef1df8b773f","text":"The background agent finished. It replaced \"alpha\" with \"gamma\" in `a.txt` and created an empty `made-by-subagent.txt` in the working directory."}},"id":"msg:1:msg_011ChxYCtXnFWhfsdZQQh7DE:0","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:53379","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":"sdk_opt_in_required","tier":"default"}}}}
 {"at":"out:53379","event":{"Context":{"window":1000000}}}
 {"at":"out:53379","event":{"Usage":{"usage":{"cache_creation_tokens":693,"cache_read_tokens":21173,"context_window":1000000,"cost_usd":0.002404935,"input_tokens":4,"output_tokens":54}}}}
 {"at":"out:53379","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":2,"run":1}}}}

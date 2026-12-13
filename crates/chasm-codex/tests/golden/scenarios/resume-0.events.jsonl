@@ -1,20 +1,23 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
-{"at":"out:251","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
-{"at":"out:4027","event":{"Handshake":{"stage":{"Configured":{}}}}}
-{"at":"out:4071","event":{"RunStarted":{"provider_session":"01a24df0-4e49-7532-a01e-c4730af5d480","run":1}}}
-{"at":"out:4071","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}}}
-{"at":"out:4071","event":{"Context":{"model":"gpt-6-astra"}}}
-{"at":"out:4071","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"out:255","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
+{"at":"out:4032","event":{"Handshake":{"stage":{"Configured":{}}}}}
+{"at":"out:4077","event":{"RunStarted":{"provider_session":"01a24df0-4e49-7532-a01e-c4730af5d480","run":1}}}
+{"at":"out:4077","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df0-4e49-7532-a01e-c4730af5d480"}}}}}
+{"at":"out:4077","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4077","event":{"Mode":{"mode":"default"}}}
+{"at":"out:4077","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:4077","event":{"Effort":{"effort":"xhigh"}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-10172"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5421,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-10172","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:6417","event":{"Context":{"model":"gpt-6.2-sol"}}}
-{"at":"out:6417","event":{"Effort":{"effort":"low"}}}
-{"at":"out:7115","event":{"TurnNamed":{"native":"01a24df0-75af-79f2-9dac-73839d6d4b54","turn":{"n":1,"run":1}}}}
-{"at":"out:9201","event":{"ItemStarted":{"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:9201","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0"}}}
-{"at":"out:10811","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":36608,"context_window":475000,"input_tokens":54430,"output_tokens":142}}}}
-{"at":"out:10811","event":{"Context":{"tokens":44729,"window":475000}}}
-{"at":"out:11736","event":{"ItemCompleted":{"item":{"at_ms":9201,"body":{"AssistantText":{"resume_at":"01a24df0-75af-79f2-9dac-73839d6d4b54","text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:11736","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5429,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-10172","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6426","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:6426","event":{"Context":{"model":"gpt-6.2-sol"}}}
+{"at":"out:6426","event":{"Effort":{"effort":"low"}}}
+{"at":"out:7124","event":{"TurnNamed":{"native":"01a24df0-75af-79f2-9dac-73839d6d4b54","turn":{"n":1,"run":1}}}}
+{"at":"out:9211","event":{"ItemStarted":{"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:9211","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0"}}}
+{"at":"out:10821","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":36608,"context_window":475000,"input_tokens":54430,"output_tokens":142}}}}
+{"at":"out:10821","event":{"Context":{"tokens":44729,"window":475000}}}
+{"at":"out:11746","event":{"ItemCompleted":{"item":{"at_ms":9211,"body":{"AssistantText":{"resume_at":"01a24df0-75af-79f2-9dac-73839d6d4b54","text":"pong"}},"id":"msg:1:msg_069a2b65a3b7757e016b16001f0bc087d28c96c4ebe07703a3:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11746","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

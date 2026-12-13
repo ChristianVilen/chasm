@@ -345,6 +345,7 @@ fn each_gated_message_needs_its_own_feature() {
             Request::Input(InputEvent::ImeCommit { text: "x".into() }),
             Features::IME_COMMIT,
         ),
+        (Request::Private(PrivateLine(vec![])), Features::PRIVATE_RPC),
         (Request::Frames { on: true }, Features::PAUSE_FRAMES),
         (Request::Find(FindQuery::default()), Features::FIND),
         (
@@ -354,6 +355,7 @@ fn each_gated_message_needs_its_own_feature() {
     ];
     let events = [
         (Event::Ownership { owned: true }, Features::OWNERSHIP),
+        (Event::Private(PrivateLine(vec![])), Features::PRIVATE_RPC),
         (Event::Found(Found::default()), Features::FIND),
         (frame(false), Features::PALETTE_RESETS),
         (

@@ -146,8 +146,8 @@ CREATE TABLE sessions (
   model       TEXT,
   model_action TEXT,
   -- The ask_approvals the session's current run was launched with, NULL
-  -- before its first launch. When it differs from ask_approvals, the
-  -- scheduler restarts the run once it is idle.
+  -- before its first launch. Used for the handshake and for harnesses
+  -- that require a restart to change approvals.
   run_ask_approvals INTEGER,
   -- The permission mode and reasoning effort the user chose for the
   -- session's turns, as for `model`: `mode` is a `chasm_model::AgentMode`

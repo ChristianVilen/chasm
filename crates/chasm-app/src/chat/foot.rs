@@ -181,6 +181,12 @@ impl ChatView {
             }
             note(text.note.as_deref(), &mut need);
         }
+        if let Some(label) = self.speed_label(cx) {
+            pills += 1;
+            let speed = SETTING_CHROME + width(&label, style::ty::LABEL);
+            need += speed;
+            savings[3] += speed + PILL_GAP;
+        }
         for (saving, more) in savings.iter_mut().zip(shorter) {
             *saving += more;
         }

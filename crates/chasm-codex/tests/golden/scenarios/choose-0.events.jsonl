@@ -1,32 +1,35 @@
 {"at":"in:1","event":{"RunStarted":{"run":1}}}
 {"at":"out:0","event":{"Handshake":{"stage":{"Initialized":{}}}}}
-{"at":"out:279","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol"},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra"},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra"}]}}}
-{"at":"out:4055","event":{"Handshake":{"stage":{"Configured":{}}}}}
-{"at":"out:4099","event":{"RunStarted":{"provider_session":"01a24df5-b011-7451-8a20-37a47ca63405","run":1}}}
-{"at":"out:4099","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df5-b011-7451-8a20-37a47ca63405"}}}}}
-{"at":"out:4099","event":{"Context":{"model":"gpt-6-astra"}}}
-{"at":"out:4099","event":{"Effort":{"effort":"xhigh"}}}
+{"at":"out:283","event":{"Models":{"models":[{"default":true,"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-sol","name":"GPT-6.2-Sol","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"},{"description":"The fastest available responses for latency-sensitive work.","id":"ultrafast","name":"Ultrafast"}]},{"default_effort":"low","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6.2-astra","name":"GPT-6.2-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]},{"default_effort":"medium","efforts":["low","medium","high","xhigh","max","ultra"],"id":"gpt-6-astra","name":"GPT-6-Astra","speeds":[{"description":"2x speed, increased usage","id":"priority","name":"Fast"}]}]}}}
+{"at":"out:4060","event":{"Handshake":{"stage":{"Configured":{}}}}}
+{"at":"out:4105","event":{"RunStarted":{"provider_session":"01a24df5-b011-7451-8a20-37a47ca63405","run":1}}}
+{"at":"out:4105","event":{"Handshake":{"stage":{"Ready":{"session":"01a24df5-b011-7451-8a20-37a47ca63405"}}}}}
+{"at":"out:4105","event":{"Context":{"model":"gpt-6-astra"}}}
+{"at":"out:4105","event":{"Mode":{"mode":"bypassPermissions"}}}
+{"at":"out:4105","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:4105","event":{"Effort":{"effort":"xhigh"}}}
 {"at":"in:7","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-305"}},"turn":{"n":1,"run":1}}}}
-{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5430,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-305","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:6426","event":{"TurnNamed":{"native":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","turn":{"n":1,"run":1}}}}
-{"at":"out:8510","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:8510","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0"}}}
-{"at":"out:10120","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15232,"context_window":475000,"input_tokens":10640,"output_tokens":5}}}}
-{"at":"out:10120","event":{"Context":{"tokens":25877,"window":475000}}}
-{"at":"out:11046","event":{"ItemCompleted":{"item":{"at_ms":8510,"body":{"AssistantText":{"resume_at":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
-{"at":"out:11046","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
-{"at":"out:11654","event":{"ModelSwitched":{"model":"gpt-6.2-sol"}}}
-{"at":"out:11654","event":{"ChoiceAnswered":{}}}
-{"at":"out:12371","event":{"Effort":{"effort":"low"}}}
-{"at":"out:12371","event":{"ChoiceAnswered":{}}}
+{"at":"in:7","event":{"ItemCompleted":{"item":{"at_ms":5438,"body":{"UserMessage":{"text":"Reply with one word: pong."}},"id":"user:1-chasm-turn-305","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:6435","event":{"TurnNamed":{"native":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","turn":{"n":1,"run":1}}}}
+{"at":"out:8520","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:8520","event":{"ItemDelta":{"delta":{"Text":{"text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0"}}}
+{"at":"out:10130","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":15232,"context_window":475000,"input_tokens":10640,"output_tokens":5}}}}
+{"at":"out:10130","event":{"Context":{"tokens":25877,"window":475000}}}
+{"at":"out:11056","event":{"ItemCompleted":{"item":{"at_ms":8520,"body":{"AssistantText":{"resume_at":"01a24df5-b07e-7bb2-9a08-4dece3bd770e","text":"pong"}},"id":"msg:1:msg_0831d3bd96d3353c016b160177d96487d2b7b995ce8d6e8b2b:0","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
+{"at":"out:11056","event":{"TurnEnded":{"outcome":{"Completed":{}},"turn":{"n":1,"run":1}}}}
+{"at":"out:11664","event":{"ModelSwitched":{"model":"gpt-6.2-sol"}}}
+{"at":"out:11664","event":{"ChoiceAnswered":{}}}
+{"at":"out:11699","event":{"Speed":{"report":{"cooldown":false,"disabled_reason":null,"tier":"default"}}}}
+{"at":"out:12382","event":{"Effort":{"effort":"low"}}}
+{"at":"out:12382","event":{"ChoiceAnswered":{}}}
 {"at":"in:10","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-turn-3407"}},"turn":{"n":2,"run":1}}}}
-{"at":"in:10","event":{"ItemCompleted":{"item":{"at_ms":12371,"body":{"UserMessage":{"text":"Write a 600-word essay about rivers. Do not use any tools."}},"id":"user:1-chasm-turn-3407","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
-{"at":"out:12405","event":{"TurnNamed":{"native":"01a24df5-bc9c-7040-9dc3-75f654bf9182","turn":{"n":2,"run":1}}}}
-{"at":"out:15302","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
-{"at":"out:15302","event":{"ItemDelta":{"delta":{"Text":{"text":"A"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
-{"at":"out:15554","event":{"ItemDelta":{"delta":{"Text":{"text":" river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
-{"at":"out:15841","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":475000,"input_tokens":0,"output_tokens":0}}}}
-{"at":"out:15841","event":{"Context":{"tokens":25877,"window":475000}}}
-{"at":"out:16498","event":{"ItemCompleted":{"item":{"at_ms":15302,"body":{"AssistantText":{"text":"A river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":2,"run":1}}}}}
-{"at":"out:16498","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":2,"run":1}}}}
+{"at":"in:10","event":{"ItemCompleted":{"item":{"at_ms":12382,"body":{"UserMessage":{"text":"Write a 600-word essay about rivers. Do not use any tools."}},"id":"user:1-chasm-turn-3407","scope":{"Main":{}},"status":"Complete","turn":{"n":2,"run":1}}}}}
+{"at":"out:12417","event":{"TurnNamed":{"native":"01a24df5-bc9c-7040-9dc3-75f654bf9182","turn":{"n":2,"run":1}}}}
+{"at":"out:15315","event":{"ItemStarted":{"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
+{"at":"out:15315","event":{"ItemDelta":{"delta":{"Text":{"text":"A"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
+{"at":"out:15567","event":{"ItemDelta":{"delta":{"Text":{"text":" river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0"}}}
+{"at":"out:15855","event":{"Usage":{"usage":{"cache_creation_tokens":0,"cache_read_tokens":0,"context_window":475000,"input_tokens":0,"output_tokens":0}}}}
+{"at":"out:15855","event":{"Context":{"tokens":25877,"window":475000}}}
+{"at":"out:16512","event":{"ItemCompleted":{"item":{"at_ms":15315,"body":{"AssistantText":{"text":"A river"}},"id":"msg:1:msg_0831d3bd96d3353c016b1601794e6487d280c2ca3c68f39b2c:0","scope":{"Main":{}},"status":"Interrupted","turn":{"n":2,"run":1}}}}}
+{"at":"out:16512","event":{"TurnEnded":{"outcome":{"Interrupted":{}},"turn":{"n":2,"run":1}}}}
 {"at":"end","event":{"RunEnded":{"outcome":{"Exited":{"status":0}}}}}

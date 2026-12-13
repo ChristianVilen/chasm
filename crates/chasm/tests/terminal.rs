@@ -1,10 +1,197 @@
-//! `chasm terminal create --wait` against a live chasmd.
+//! `chasm terminal create` against a live chasmd.
 
 mod support;
 
 use std::time::{Duration, Instant};
 
+use chasm_protocol::layout::{Axis, Binding, Node, WorktreeLayout};
 use support::{Chasm, text};
+
+fn layout(chasm: &Chasm) -> WorktreeLayout {
+    let snapshot: serde_json::Value =
+        serde_json::from_str(&chasm.ok(&["ctl", "layout", "show"])).unwrap();
+    snapshot["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|row| {
+            row.get("WorktreeLayout")
+                .map(|l| serde_json::from_value(l.clone()).unwrap())
+        })
+        .unwrap()
+}
+
+#[test]
+fn create_splits_the_callers_chat_and_close_restores_it() {
+    let chasm = Chasm::start("split", 0);
+    let help = chasm.ok(&["terminal", "create", "--help"]);
+    assert!(
+        help.contains("--split right") && help.contains("CHASM_SESSION"),
+        "{help}"
+    );
+    chasm.ok(&[
+        "ctl",
+        "layout",
+        "place",
+        ".",
+        "--new-agent",
+        "--name",
+        "Chat",
+    ]);
+    let before = layout(&chasm);
+    let chat = &before.windows[0];
+    let Binding::Agent { session } = before.bindings()[0] else {
+        panic!()
+    };
+    let out = chasm
+        .command(&[
+            "terminal",
+            "create",
+            "--split",
+            "right",
+            "--name",
+            "Server",
+            "--command",
+            "exec sleep 60",
+            "--json",
+        ])
+        .env("CHASM_SESSION", session.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let ids: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let after = layout(&chasm);
+    assert_eq!(after.windows.len(), 1);
+    let window = after.window(chat.id).unwrap();
+    assert_eq!(ids["window"], chat.id.to_string());
+    assert_eq!(window.name, chat.name);
+    assert_eq!(window.selected, chat.selected);
+    let Node::Split {
+        axis: Axis::LeftRight,
+        first,
+        second,
+        ..
+    } = &window.root
+    else {
+        panic!()
+    };
+    assert_eq!(**first, chat.root);
+    let id = ids["terminal"].as_str().unwrap();
+    assert_eq!(
+        **second,
+        Node::leaf(
+            ids["pane"].as_str().unwrap().parse().unwrap(),
+            Binding::Terminal {
+                terminal: id.parse().unwrap()
+            },
+        )
+    );
+    assert!(chasm.ok(&["terminal", "list"]).contains("Server"));
+    chasm.ok(&["terminal", "close", id]);
+    assert_eq!(layout(&chasm).windows, before.windows);
+
+    let out = chasm
+        .command(&[
+            "terminal",
+            "create",
+            "--split",
+            "up",
+            "--wait",
+            "--command",
+            "echo ok",
+        ])
+        .env("CHASM_SESSION", session.to_string())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert_eq!(out.stdout, b"ok\n");
+    let after = layout(&chasm);
+    assert!(
+        matches!(&after.windows[0].root, Node::Split { axis: Axis::TopBottom, second, .. } if **second == chat.root)
+    );
+}
+
+#[test]
+fn split_rejects_a_chat_in_another_worktree() {
+    let chasm = Chasm::start("foreign-split", 0);
+    chasm.ok(&["ctl", "layout", "place", ".", "--new-agent"]);
+    let caller = layout(&chasm);
+    let Binding::Agent { session } = caller.bindings()[0] else {
+        panic!()
+    };
+    let other = chasm.home.path().join("other");
+    let path = other.to_str().unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .current_dir(&chasm.repo)
+            .args(["worktree", "add", "-q", path])
+            .status()
+            .unwrap()
+            .success()
+    );
+    chasm.ok(&["ctl", "layout", "place", path, "--new-agent"]);
+    let snapshot = || chasm.ok(&["ctl", "layout", "show"]);
+    let before = snapshot();
+    let out = chasm
+        .command(&[
+            "terminal",
+            "create",
+            "--split",
+            "down",
+            "--worktree",
+            path,
+            "--command",
+            "touch started",
+            "--wait",
+        ])
+        .env("CHASM_SESSION", session.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out));
+    assert!(text(&out).contains("--split"), "{}", text(&out));
+    assert_eq!(snapshot(), before);
+    assert!(chasm.ok(&["terminal", "list", "--all"]).is_empty());
+    assert!(!other.join("started").exists());
+}
+
+#[test]
+fn split_never_falls_back_to_the_selected_pane_or_a_new_tab() {
+    let chasm = Chasm::start("no-split", 0);
+    chasm.ok(&["ctl", "layout", "place", ".", "--new-agent"]);
+    let before = layout(&chasm);
+    for session in [None, Some("bad"), Some("01JEB6R2A1B2C3D4E5F6G7H8J0")] {
+        let mut cmd = chasm.command(&[
+            "terminal",
+            "create",
+            "--split",
+            "right",
+            "--command",
+            "exec sleep 60",
+        ]);
+        if let Some(session) = session {
+            cmd.env("CHASM_SESSION", session);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            !out.status.success() && text(&out).contains("--split"),
+            "{}",
+            text(&out)
+        );
+    }
+    assert_eq!(layout(&chasm), before);
+    assert!(chasm.ok(&["terminal", "list"]).is_empty());
+    chasm.ok(&[
+        "terminal",
+        "create",
+        "--command",
+        "true",
+        "--remain-on-exit",
+    ]);
+    let after = layout(&chasm);
+    assert_eq!(after.windows.len(), 2);
+    assert_eq!(after.windows[0], before.windows[0]);
+    assert_eq!(after.active, before.active);
+}
 
 fn wait(chasm: &Chasm, command: &str, more: &[&str]) -> std::process::Output {
     let mut args = vec!["terminal", "create", "--wait", "--command", command];

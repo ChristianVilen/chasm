@@ -1198,6 +1198,64 @@ fn a_configuration_cut_off_by_the_exit_never_reaches_the_spool() {
 }
 
 #[test]
+fn private_replies_are_only_for_the_requesting_controller() {
+    use chasm_shim_protocol::PrivateLine;
+    let argv = ["/bin/sh","-c", r#"read -r first
+printf '{"method":"received"}\n'
+read -r second
+head -c 4200000 /dev/zero | tr '\000' x
+printf '\n'
+printf '{"id":"chasm-private-1","result":"old-secret"}\n{"id":"chasm-private-2","result":"new-secret"}\n'
+read -r end"#].map(String::from).to_vec();
+    let s = Session::start(argv, BTreeMap::new());
+    let connect = |role, epoch| {
+        let mut hello = s.hello(role, epoch);
+        let Request::Hello { features, .. } = &mut hello else {
+            unreachable!()
+        };
+        *features = Features::PRIVATE_RPC;
+        let mut client = Client::connect(&s.socket, &hello);
+        let Some(Event::HelloAck { features, .. }) = client.next() else {
+            panic!("missing ack")
+        };
+        assert_eq!(
+            features.contains(Features::PRIVATE_RPC),
+            role == Role::Controller
+        );
+        client
+    };
+    let private = |n| {
+        Request::Private(PrivateLine(
+            format!("{{\"id\":\"chasm-private-{n}\",\"params\":\"input-secret\"}}\n").into_bytes(),
+        ))
+    };
+    let mut viewer = connect(Role::Viewer, 0);
+    viewer.send(&private(1));
+    assert!(matches!(
+        viewer.next(),
+        Some(Event::Refused {
+            reason: Refusal::Unsupported,
+            ..
+        })
+    ));
+    let mut first = connect(Role::Controller, 1);
+    first.send(&private(1));
+    wait_until("first request", || {
+        has_line(&s.out(), b"{\"method\":\"received\"")
+    });
+    let mut second = connect(Role::Controller, 2);
+    second.send(&private(2));
+    let Some(Event::Private(line)) = second.next() else {
+        panic!("missing private reply")
+    };
+    assert!(String::from_utf8_lossy(&line.0).contains("new-secret"));
+    assert!(!String::from_utf8_lossy(&s.out()).contains("secret"));
+    assert!(
+        !String::from_utf8_lossy(&fs::read(s.dir().join("in.log")).unwrap()).contains("secret")
+    );
+}
+
+#[test]
 fn redacted_output_never_reaches_the_spool() {
     let rule = session_dir::Redaction {
         when: "/result/config".into(),

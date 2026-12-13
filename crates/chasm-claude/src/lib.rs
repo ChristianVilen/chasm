@@ -87,6 +87,38 @@ pub use commands::initialize_commands;
 pub use mapper::{Mapper, command_prompt};
 pub use tools::{content_text, tool_kind};
 
+/// Model aliases and resolved IDs from Claude's initialize response. Only
+/// explicit support enables Fast. The default alias resolves to its exact ID.
+pub fn speed_models(answer: &serde_json::Value) -> Vec<chasm_model::ModelOption> {
+    answer["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m["value"].as_str()?;
+            let resolved = m["resolvedModel"].as_str().unwrap_or(id);
+            let fast = m["supportsFastMode"] == true && m["disabled"] != true;
+            Some(chasm_model::ModelOption {
+                id: id.into(),
+                name: resolved.into(),
+                provider: None,
+                default: id == "default",
+                default_effort: None,
+                efforts: Vec::new(),
+                speeds: if fast {
+                    vec![chasm_model::SpeedTier {
+                        id: "fast".into(),
+                        name: "Fast".into(),
+                        description: "Costs more per token".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+            })
+        })
+        .collect()
+}
+
 /// What a `get_settings` answer says of the effort Claude's next turn
 /// takes, after its environment, settings, the organization's limits and
 /// the model's own default: `Some(None)` where it sends none, as for a

@@ -288,6 +288,36 @@ pub struct Ui {
     /// size from this unless a terminal has focus, and ⌘0 goes back to
     /// it. Default 14.
     pub text_size: u8,
+    /// `ui.usage_meters`: how the status bar draws each provider's plan
+    /// usage. Default columns.
+    pub usage_meters: UsageMeters,
+}
+
+/// The values of `ui.usage_meters`. Either way a provider has one bar for
+/// each window it reports, the five-hour one before the weekly one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum UsageMeters {
+    /// `columns`: upright bars side by side that fill from the bottom,
+    /// without a figure.
+    #[default]
+    Columns,
+    /// `stacked`: thin bars one over another, and one percentage: that of
+    /// the window furthest ahead of its pace, or of the fullest while
+    /// none is ahead.
+    Stacked,
+}
+
+impl UsageMeters {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Columns => "columns",
+            Self::Stacked => "stacked",
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// `sidebar`: what the app's sidebar lists.
@@ -335,7 +365,8 @@ pub struct Agents {
     /// `agents.default_mode.<harness>`: the mode a new session of
     /// `claude`, `agy` or `codex` starts in, one of its harness's modes by
     /// its `chasm ctl` name: `default`, `acceptEdits`, `plan` (Claude Code
-    /// and agy) or `bypassPermissions`. Default: Claude Code's own
+    /// and agy), `auto` (Claude Code only) or `bypassPermissions`.
+    /// Default: Claude Code's own
     /// (`permissions.defaultMode` of its settings), and for agy and Codex
     /// `bypassPermissions`. The composer's Mode menu writes it for the
     /// session's harness ("Use … for new … sessions").
@@ -554,6 +585,7 @@ impl Default for Config {
             },
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
+                usage_meters: UsageMeters::default(),
             },
             sidebar: Sidebar::default(),
             agents: Agents::default(),
@@ -1020,6 +1052,20 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.text_size.to_string()),
+        default: "",
+    },
+    Key {
+        path: "ui.usage_meters",
+        set: |c, n, _| {
+            let text = scalar(n, "columns or stacked")?;
+            c.ui.usage_meters = match text.trim() {
+                "columns" => UsageMeters::Columns,
+                "stacked" => UsageMeters::Stacked,
+                _ => return Err(format!("expected columns or stacked, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.ui.usage_meters.as_str().to_owned()),
         default: "",
     },
     Key {

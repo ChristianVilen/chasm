@@ -538,6 +538,7 @@ fn an_agy_subagent_is_named_by_the_model_its_variant_is_of() {
         provider: None,
         default: false,
         default_effort: None,
+        speeds: Vec::new(),
     };
     let options = [neon];
     assert_eq!(
@@ -571,6 +572,7 @@ fn a_listed_name_is_kept_whole_as_the_leads_is() {
         provider: None,
         default: false,
         default_effort: None,
+        speeds: Vec::new(),
     };
     let options = [opus];
     let mut scene = one(State::Working);
@@ -597,6 +599,7 @@ fn an_exact_model_outranks_an_effort_of_an_earlier_one() {
         provider: None,
         default: false,
         default_effort: None,
+        speeds: Vec::new(),
     };
     let options = [
         option("gemini-4-neon", "Gemini 4 Neon", &["medium"]),
