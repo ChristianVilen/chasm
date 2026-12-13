@@ -12,7 +12,7 @@ pub use chasm_ui::tokens::{border, column, design_px, height, icon, motion, r, r
 pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
     let body = ty::BODY;
     let mut s = chasm_markup_view::MarkupStyle::github(true);
-    s.explicit_link = Some(crate::chat::local_document_links(None));
+    s.explicit_link = Some(crate::chat::local_document_links(None, None));
     s.text_size = design_px(body.size);
     s.background = bg().into();
     s.line_height = body.line.0 / body.size.0;

@@ -4,7 +4,8 @@
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
 //! read off the main thread and kept, so checking a citation is a lookup.
-//! Explicit HTML and Markdown links can also open unindexed documents.
+//! Explicit HTML and Markdown links can also open unindexed documents, and
+//! explicit links to PNG and JPEG files open them in the chat's image viewer.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 use chasm_markup_view::{ExplicitLink, FileLinks, MarkupStyle};
 use chasm_protocol::WorktreeRef;
 use chasm_ui::inline_text::{Link, LinkAction};
-use gpui::{Context, SharedString};
+use gpui::{Context, SharedString, WeakEntity};
 use markup::file_links;
 
 use super::ChatView;
@@ -40,11 +41,20 @@ pub(super) struct LinkContext {
     listing: Option<usize>,
 }
 
-pub(crate) fn local_document_links(workspace: Option<(PathBuf, String)>) -> ExplicitLink {
-    Rc::new(move |target| local_document_link(target, workspace.as_ref()))
+/// Links explicit Markdown link targets to local documents and, given the
+/// `chat` whose viewer shows them, to local images.
+pub(crate) fn local_document_links(
+    workspace: Option<(PathBuf, String)>,
+    chat: Option<WeakEntity<ChatView>>,
+) -> ExplicitLink {
+    Rc::new(move |target| local_document_link(target, workspace.as_ref(), chat.as_ref()))
 }
 
-fn local_document_link(target: &str, workspace: Option<&(PathBuf, String)>) -> Option<Link> {
+fn local_document_link(
+    target: &str,
+    workspace: Option<&(PathBuf, String)>,
+    chat: Option<&WeakEntity<ChatView>>,
+) -> Option<Link> {
     if target.starts_with("//") {
         return None;
     }
@@ -63,6 +73,17 @@ fn local_document_link(target: &str, workspace: Option<&(PathBuf, String)>) -> O
         )
     };
     let ext = path.extension()?;
+    if ["png", "jpg", "jpeg"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+    {
+        return Some(image_link(
+            target.to_owned().into(),
+            path,
+            fallback,
+            chat?.clone(),
+        ));
+    }
     if !is_html(&path) && !ext.eq_ignore_ascii_case("md") && !ext.eq_ignore_ascii_case("markdown") {
         return None;
     }
@@ -85,6 +106,47 @@ fn document_link(target: SharedString, path: PathBuf, fallback: Option<PathBuf>)
             {
                 crate::dev_control::open_url(url.as_str(), cx);
             }
+        }),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
+    }))
+}
+
+/// Opens the image in `chat`'s viewer, or reveals a file the viewer can't
+/// read, such as one that isn't really a PNG or JPEG. It never launches it.
+fn image_link(
+    target: SharedString,
+    path: PathBuf,
+    fallback: Option<PathBuf>,
+    chat: WeakEntity<ChatView>,
+) -> Link {
+    Link::Action(Rc::new(LinkAction {
+        target: target.clone(),
+        open: Box::new(move |window, cx| {
+            let Some(path) = std::iter::once(&path)
+                .chain(&fallback)
+                .find(|p| p.is_file())
+                .cloned()
+            else {
+                return;
+            };
+            let read = super::attachments::images::local::original(path.clone(), cx);
+            let chat = chat.clone();
+            window
+                .spawn(cx, async move |cx| {
+                    let image = read.await;
+                    cx.update(|window, cx| match image {
+                        Some(image) => {
+                            let size = image.size(0);
+                            let natural = (size.width.0 as u32, size.height.0 as u32);
+                            let _ = chat.update(cx, |chat, cx| {
+                                chat.open_local_image(path, image, natural, window, cx);
+                            });
+                        }
+                        None => cx.reveal_path(&path),
+                    })
+                    .ok();
+                })
+                .detach();
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
     }))
@@ -122,7 +184,7 @@ impl ChatView {
             self.links_for.as_ref().map(|k| k.cwd.clone()),
             cx.weak_entity(),
         );
-        let documents = local_document_links(workspace);
+        let documents = local_document_links(workspace, Some(cx.weak_entity()));
         let styled = |mut markup: MarkupStyle| {
             markup.file_links = links.clone();
             markup.explicit_link = Some(documents.clone());
@@ -292,10 +354,48 @@ mod tests {
         );
     }
 
+    #[gpui::test]
+    fn explicit_image_links_open_in_the_viewer(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let shot = dir.path().join("masked.png");
+        image::RgbImage::from_pixel(300, 200, image::Rgb([40, 90, 160]))
+            .save(&shot)
+            .unwrap();
+        let (chat, markup) = {
+            let (chats, cx) = mount_split(cx);
+            let chat = chats[0].clone();
+            let markup = chat.update(cx, |chat, cx| {
+                let cwd = dir.path().display().to_string();
+                chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+                chat.style_links(false, cx);
+                chat.markup.clone()
+            });
+            (chat, markup)
+        };
+        let viewed = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            chat.read_with(cx, |chat, _| chat.viewer.is_some())
+        };
+
+        let markdown = format!("[View the masked request card]({})", shot.display());
+        click_first(&markdown, markup.clone(), cx);
+        assert!(viewed(cx));
+        assert_eq!(cx.opened_url(), None);
+        chat.update(cx, |chat, cx| chat.release_viewer(cx));
+
+        click_first("[Card](./masked.png)", markup, cx);
+        assert!(viewed(cx));
+    }
+
     #[test]
     fn relative_document_links_require_a_workspace_and_safe_targets() {
-        assert!(local_document_links(None)("notes/a.md").is_none());
-        let link = local_document_links(Some(("/repo".into(), "sub".into())));
+        assert!(local_document_links(None, None)("notes/a.md").is_none());
+        let images = local_document_links(None, Some(WeakEntity::new_invalid()));
+        assert!(images("/tmp/a.png").is_some() && images("/tmp/b.JPEG").is_some());
+        assert!(images("a.png").is_none());
+        // Without a chat to show them, images stay plain text.
+        assert!(local_document_links(None, None)("/tmp/a.png").is_none());
+        let link = local_document_links(Some(("/repo".into(), "sub".into())), None);
         for target in ["./a.MARKDOWN", "notes/b.htm", "report%20one.HTML"] {
             assert!(link(target).is_some(), "{target}");
         }
@@ -313,6 +413,7 @@ mod tests {
             "~/a.md",
             r"..\a.md",
             "a.sh",
+            "a.gif",
             "a.md:42",
         ] {
             assert!(link(target).is_none(), "{target}");
