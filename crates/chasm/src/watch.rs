@@ -89,7 +89,8 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 eprintln!("chasm: cannot connect: {e}");
                 None
             }
-            Event::Resubscribed { .. }
+            Event::OpenBrowser(_)
+            | Event::Resubscribed { .. }
             | Event::Ack { .. }
             | Event::MergeWaiting { .. }
             | Event::Fetched { .. } => None,

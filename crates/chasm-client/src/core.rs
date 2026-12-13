@@ -118,6 +118,7 @@ pub enum Incompatible {
 /// What the consumer hears.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    OpenBrowser(chasm_protocol::OpenBrowser),
     State(ConnState),
     Welcome {
         instance: InstanceId,
@@ -458,6 +459,7 @@ impl ClientCore {
                 title,
                 body,
             }),
+            ServerMsg::OpenBrowser(open) => fx.events.push(Event::OpenBrowser(open)),
             ServerMsg::WorktreeRemoved {
                 worktree,
                 branch,

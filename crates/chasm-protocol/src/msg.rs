@@ -106,8 +106,18 @@ pub enum ClientKind {
 #[serde(transparent)]
 pub struct FetchId(pub u32);
 
+/// A one-shot request to show a browser beside a chat. Only the app
+/// receives it. It is never stored in the workspace or replayed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenBrowser {
+    pub session: SessionId,
+    /// Omit to reveal the current page or the server picker.
+    pub url: Option<crate::BrowserUrl>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
+    OpenBrowser(OpenBrowser),
     /// Accepts a `Hello`.
     Welcome {
         /// The protocol both sides speak: the highest in both ranges.

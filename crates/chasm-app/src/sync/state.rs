@@ -28,6 +28,7 @@ pub struct SyncState {
     acks: Vec<(ActionId, ActResult)>,
     fetches: Vec<Fetch>,
     edges: Vec<AttentionEdge>,
+    browsers: Vec<chasm_protocol::OpenBrowser>,
     /// Counts the connections chasmd welcomed.
     connection: u64,
 }
@@ -77,6 +78,7 @@ pub struct Changes {
     /// Attention edges of the current connection, in the order they
     /// arrived.
     pub edges: Vec<AttentionEdge>,
+    pub browsers: Vec<chasm_protocol::OpenBrowser>,
 }
 
 /// How much one pump turn may do before it lets the UI run.
@@ -107,6 +109,7 @@ impl Default for SyncState {
             acks: Vec::new(),
             fetches: Vec::new(),
             edges: Vec::new(),
+            browsers: Vec::new(),
             connection: 0,
         }
     }
@@ -200,6 +203,7 @@ impl SyncState {
                     self.daemon_ready = false;
                     // Edges of a lost connection are not news on the next.
                     self.edges.clear();
+                    self.browsers.clear();
                 }
                 self.status_changed = true;
                 // Views turn stale or current with the connection.
@@ -243,6 +247,10 @@ impl SyncState {
             } => {
                 self.edges
                     .push(AttentionEdge::Cleared { session, cause_id });
+                return None;
+            }
+            Event::OpenBrowser(open) => {
+                self.browsers.push(open.clone());
                 return None;
             }
             Event::WorktreeRemoved {
@@ -355,6 +363,7 @@ impl SyncState {
             acks: std::mem::take(&mut self.acks),
             fetches: std::mem::take(&mut self.fetches),
             edges: std::mem::take(&mut self.edges),
+            browsers: std::mem::take(&mut self.browsers),
         }
     }
 }
@@ -512,6 +521,7 @@ pub(crate) mod tests {
                 acks: Vec::new(),
                 fetches: Vec::new(),
                 edges: Vec::new(),
+                browsers: Vec::new(),
             }
         );
     }
@@ -608,6 +618,7 @@ pub(crate) mod tests {
                 acks: Vec::new(),
                 fetches: Vec::new(),
                 edges: Vec::new(),
+                browsers: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());
@@ -675,6 +686,21 @@ pub(crate) mod tests {
             state.take_changes().fetches,
             [(chasm_protocol::FetchId(7), lost)]
         );
+    }
+
+    #[test]
+    fn browser_requests_are_delivered_once_and_never_replayed_after_disconnect() {
+        let mut state = connected();
+        let open = chasm_protocol::OpenBrowser {
+            session: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+            url: None,
+        };
+        state.apply(Event::OpenBrowser(open.clone()));
+        assert_eq!(state.take_changes().browsers, std::slice::from_ref(&open));
+        assert!(state.take_changes().browsers.is_empty());
+        state.apply(Event::OpenBrowser(open));
+        state.apply(Event::State(ConnState::Disconnected));
+        assert!(state.take_changes().browsers.is_empty());
     }
 
     #[test]

@@ -57,6 +57,46 @@ fn loopback(url: &url::Url) -> bool {
     }
 }
 
+/// A local page for the embedded browser. A URL may contain private
+/// query parameters, so keep it out of diagnostics.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct BrowserUrl(String);
+
+impl TryFrom<String> for BrowserUrl {
+    type Error = &'static str;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        const INVALID: &str = "expected a loopback HTTP(S) URL without credentials";
+        if raw.len() > 8192 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(INVALID);
+        }
+        let url = url::Url::parse(&raw).map_err(|_| INVALID)?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !loopback(&url)
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port() == Some(0)
+            || url.as_str().len() > 8192
+        {
+            return Err(INVALID);
+        }
+        Ok(Self(url.into()))
+    }
+}
+
+impl BrowserUrl {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for BrowserUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<private browser URL>")
+    }
+}
+
 impl TryFrom<String> for BrowserAuth {
     type Error = &'static str;
 

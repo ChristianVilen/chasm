@@ -507,6 +507,44 @@ impl Raw {
     }
 }
 
+#[test]
+fn browser_requests_go_only_to_the_app_for_the_calling_session() {
+    let live = Live::new(&[&script(1, 1, 0)]);
+    let (session, _) = live.new_session();
+    let open = chasm_protocol::OpenBrowser {
+        session: sid_of(&session),
+        url: Some(
+            "http://localhost:5173/a?private=1"
+                .to_owned()
+                .try_into()
+                .unwrap(),
+        ),
+    };
+    let request = Ctl::OpenBrowser(open.clone());
+    assert!(matches!(live.ctl(request.clone()), Response::Error(_)));
+    let connect = |kind| {
+        let mut conn = Raw::hello(&live.env.paths, kind, PROTOCOL, chasm_build::BUILD_SEQ);
+        assert!(matches!(conn.recv(), Some(ServerMsg::Welcome { .. })));
+        conn
+    };
+    let mut app = connect(ClientKind::App);
+    let mut caller = connect(ClientKind::Ctl);
+    caller.send(&ClientMsg::Ctl {
+        req: FetchId(1),
+        request: Box::new(request),
+    });
+    // A broadcast would put the private URL ahead of the caller's reply.
+    let Some(ServerMsg::CtlResult { response, .. }) = caller.recv() else {
+        panic!("expected only a receipt")
+    };
+    if cfg!(target_os = "macos") {
+        assert_eq!(*response, Response::BrowserRequested);
+        assert_eq!(app.recv(), Some(ServerMsg::OpenBrowser(open)));
+    } else {
+        assert!(matches!(*response, Response::Error(_)));
+    }
+}
+
 /// chasmd refuses to stop for an older build, welcomes an older client, and
 /// refuses a protocol it doesn't speak; an app is refused while another
 /// holds the UI lock; unknown and terminal actions are unsupported.

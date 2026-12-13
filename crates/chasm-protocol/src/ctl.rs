@@ -30,6 +30,8 @@ pub enum Request {
         token: crate::pane::Token,
         sid: u32,
     },
+    /// Ask the connected app to open the calling chat's browser.
+    OpenBrowser(crate::OpenBrowser),
     /// chasmd's state, bounded whatever the outbox holds.
     Status,
     /// Outbox rows enqueued after the position `after` (0 for the first),
@@ -178,6 +180,8 @@ pub enum Response {
         shell: crate::layout::ShellOrigin,
         target: crate::layout::LayoutTarget,
     },
+    /// Queued on the app's connection. Page loading is asynchronous.
+    BrowserRequested,
     Status(Status),
     Outbox(OutboxPage),
     ShuttingDown,

@@ -205,6 +205,36 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        SyncHub::init_offline(cx);
+    });
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
+    let url = chasm_protocol::BrowserUrl::try_from("http://localhost:5173/".to_owned()).unwrap();
+    pane.update(cx, |b, cx| {
+        b.collapsed = true;
+        b.request(Some(url.clone()), cx);
+        b.request(None, cx);
+        assert!(!b.collapsed);
+        assert_eq!(b.pending.take().as_ref(), Some(&url));
+        assert!(!b.host.has_page());
+        b.address.update(cx, |e, cx| e.set_text("localhost:8", cx));
+        b.request(Some(url.clone()), cx);
+        assert!(b.pending.is_none());
+        b.mode = Mode::Live;
+        b.page = Some("localhost:5173".into());
+        b.request(Some(url.clone()), cx);
+        assert!(b.pending.is_none());
+        b.mode = Mode::Capturing;
+        b.page = None;
+        b.request(Some(url), cx);
+        assert!(b.pending.is_none());
+    });
+}
+
+#[gpui::test]
 fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppContext) {
     cx.update(|cx| {
         chasm_editor::init(cx);
@@ -242,6 +272,14 @@ fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppCon
     };
     assert_eq!(mark((10., 10.), (160., 80.), cx), "150 × 70 · 0 elements");
     cx.simulate_keystrokes("f i x");
+    pane.update(cx, |b, cx| {
+        b.request(
+            Some("http://localhost:8080/".to_owned().try_into().unwrap()),
+            cx,
+        );
+        assert!(b.pending.is_none());
+        assert!(matches!(b.mode, Mode::Frozen { crop: Some(_), .. }));
+    });
     // The second area starts clear of the note beside the first.
     assert_eq!(
         mark((300., 300.), (400., 380.), cx),

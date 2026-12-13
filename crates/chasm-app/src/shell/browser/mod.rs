@@ -33,6 +33,40 @@ pub(super) fn bind_keys(cx: &mut App) {
 }
 
 impl Shell {
+    fn create_browser(
+        &mut self,
+        id: SessionId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Browser> {
+        let browser = cx.new(|cx| Browser::new(id, window, cx));
+        cx.subscribe(&browser, move |shell, _, _: &Close, cx| {
+            shell.browsers.remove(&id);
+            shell.focus_selected = true;
+            cx.notify();
+        })
+        .detach();
+        self.browsers.insert(id, browser.clone());
+        browser
+    }
+
+    /// An agent can reveal its own split without switching chats, taking
+    /// the keyboard, closing a diff or toggling an open pane off.
+    pub(super) fn request_browser(
+        &mut self,
+        open: &chasm_protocol::OpenBrowser,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let browser = self
+            .browsers
+            .get(&open.session)
+            .cloned()
+            .unwrap_or_else(|| self.create_browser(open.session, window, cx));
+        browser.update(cx, |b, cx| b.request(open.url.clone(), cx));
+        cx.notify();
+    }
+
     pub(super) fn open_browser(
         &mut self,
         id: SessionId,
@@ -50,16 +84,9 @@ impl Shell {
                 b.collapsed
             });
         } else {
-            let browser = cx.new(|cx| Browser::new(id, window, cx));
-            cx.subscribe(&browser, move |shell, _, _: &Close, cx| {
-                shell.browsers.remove(&id);
-                shell.focus_selected = true;
-                cx.notify();
-            })
-            .detach();
+            let browser = self.create_browser(id, window, cx);
             browser.update(cx, |b, cx| b.focus(window, cx));
             self.focus_selected = false;
-            self.browsers.insert(id, browser);
         }
         cx.notify();
     }
@@ -127,9 +154,12 @@ impl Shell {
         let row = self.all.agent(browser.read(cx).owner);
         let title = sidebar::model::agent_name(row);
         let worktree = row.and_then(|r| r.worktree.as_ref());
-        browser.update(cx, |b, _| {
+        browser.update(cx, |b, cx| {
             b.title = title;
             b.worktree = worktree.cloned();
+            if !covered && let Some(url) = b.pending.take() {
+                b.navigate(url.as_str(), cx);
+            }
         });
         let split = div()
             .flex()
@@ -194,6 +224,8 @@ pub(super) struct Browser {
     address: Entity<Editor>,
     /// The page's address as the toolbar shows it, once one was opened.
     page: Option<String>,
+    /// An agent's destination waits for the owning chat to be visible.
+    pending: Option<chasm_protocol::BrowserUrl>,
     editor: Entity<Editor>,
     focus: FocusHandle,
     mode: Mode,
@@ -300,6 +332,7 @@ impl Browser {
             bounds: Default::default(),
             address: editor(1, true, cx),
             page: None,
+            pending: None,
             editor: editor(3, false, cx),
             focus: cx.focus_handle(),
             mode: Mode::Address,
@@ -349,7 +382,28 @@ impl Browser {
         cx.notify();
     }
 
+    fn request(&mut self, url: Option<chasm_protocol::BrowserUrl>, cx: &mut Context<Self>) {
+        self.collapsed = false;
+        // A request must never replace a note, a capture or an address
+        // the user is editing. Repeating the current URL keeps page state.
+        if let Some(url) = url
+            && (matches!(self.mode, Mode::Live)
+                || (matches!(self.mode, Mode::Address) && self.address.read(cx).text().is_empty()))
+        {
+            self.pending =
+                (self.page.as_deref() != Some(&shown_address(url.as_str()))).then_some(url);
+        }
+        cx.notify();
+    }
+
     fn load(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(url, cx);
+        if matches!(self.mode, Mode::Live) {
+            self.focus(window, cx);
+        }
+    }
+
+    fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
         if let Some(address) = native::address(url) {
             let shown = shown_address(url);
             self.address.update(cx, |e, cx| e.set_text(&shown, cx));
@@ -357,7 +411,6 @@ impl Browser {
             self.mode = Mode::Live;
             self.status = Some(LOADING.into());
             self.error = None;
-            self.focus(window, cx);
             self.host.load(Some(&address));
         } else {
             self.error = Some("Enter a localhost or loopback HTTP(S) URL.".into());

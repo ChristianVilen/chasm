@@ -14,6 +14,7 @@ use chasm_run::session_dir;
 
 mod act;
 mod agent;
+mod browser;
 mod closed_stdout;
 mod config;
 mod chasmd;
@@ -53,6 +54,9 @@ enum Commands {
     Terminal(terminal::Terminal),
     /// Inspect and arrange the panes of a worktree
     Pane(pane::Pane),
+    /// Show a local web page beside the calling agent's chat on macOS
+    #[command(subcommand)]
+    Browser(browser::Command),
     /// List and restore removed worktrees
     #[command(subcommand)]
     Worktree(worktree::UserWorktree),
@@ -350,6 +354,10 @@ fn run() -> Result<ExitCode> {
         Commands::Pane(p) => return pane::run(&paths, p),
         Commands::Terminal(t) => {
             return terminal::run(&paths, t);
+        }
+        Commands::Browser(cmd) => {
+            browser::run(&paths, cmd)?;
+            return Ok(ExitCode::SUCCESS);
         }
         Commands::Worktree(w) => {
             return Ok(exit_code(worktree::run_user(&paths, w)?));

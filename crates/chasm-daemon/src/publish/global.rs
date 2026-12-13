@@ -119,6 +119,11 @@ pub enum GlobalMsg {
         done: Sender<()>,
     },
     Closed(ConnId),
+    /// Forward a private, transient request only to the channel's app.
+    OpenBrowser {
+        open: chasm_protocol::OpenBrowser,
+        reply: Sender<Result<(), &'static str>>,
+    },
     /// Sends `msg` to every welcomed connection.
     Broadcast(ServerMsg),
     /// The settings changed: merge removal sees the open pull requests
@@ -905,6 +910,9 @@ impl Actor {
                 });
                 self.welcomed.insert(conn.id, conn);
                 let _ = done.send(());
+            }
+            GlobalMsg::OpenBrowser { open, reply } => {
+                let _ = reply.send(self.open_browser(open));
             }
             GlobalMsg::Broadcast(msg) => self.broadcast(msg),
             GlobalMsg::Rearm => self.rearm(),
@@ -1985,6 +1993,32 @@ impl Actor {
         for edge in self.attention.take_edges() {
             self.broadcast(edge);
         }
+    }
+
+    fn open_browser(&self, open: chasm_protocol::OpenBrowser) -> Result<(), &'static str> {
+        let session = self
+            .index
+            .sessions
+            .get(&open.session)
+            .ok_or("unknown browser session")?;
+        if session.side_chat_of.is_some()
+            || matches!(
+                session.disposition,
+                Some(chasm_protocol::Disposition::Archived { .. })
+            )
+            || !self.index.known.contains(&session.profile)
+        {
+            return Err("the session has no available main chat");
+        }
+        let app = self
+            .welcomed
+            .values()
+            .find(|c| c.is_app() && !c.is_closed())
+            .ok_or("open the chasm app on this channel first")?;
+        if !app.push_global(ServerMsg::OpenBrowser(open)) {
+            return Err("the chasm app disconnected");
+        }
+        Ok(())
     }
 
     fn broadcast(&mut self, msg: ServerMsg) {

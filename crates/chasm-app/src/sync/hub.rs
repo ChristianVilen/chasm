@@ -71,6 +71,7 @@ pub struct Acked {
 }
 
 impl EventEmitter<Acked> for SyncHub {}
+impl EventEmitter<chasm_protocol::OpenBrowser> for SyncHub {}
 
 /// A fetch's result, delivered once to the view that asked, by
 /// [`SyncHub::fetch_to`] or [`SyncHub::fetch_then`]; never broadcast.
@@ -303,6 +304,9 @@ impl SyncHub {
         }
         if !changes.edges.is_empty() {
             cx.emit(AttentionEdges(changes.edges));
+        }
+        for open in changes.browsers {
+            cx.emit(open);
         }
     }
 

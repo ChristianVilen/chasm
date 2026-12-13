@@ -558,6 +558,15 @@ pub struct Shell {
 impl Shell {
     pub fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
+        #[cfg(target_os = "macos")]
+        cx.subscribe_in(
+            &hub,
+            window,
+            |this, _, open: &chasm_protocol::OpenBrowser, window, cx| {
+                this.request_browser(open, window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

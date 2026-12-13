@@ -191,6 +191,23 @@ hit starts with its ref: an agent address, or `<harness>:<id>` for a
 session outside Chasm. `show` prints prompts and replies, without tool
 calls.
 
+## Browser previews on macOS
+
+When the user wants to see a local app beside this chat, check its dev
+server first. Start it in a Chasm terminal if needed. Once it responds,
+open its port or a specific loopback HTTP(S) URL in the running Chasm app.
+
+```sh
+chasm browser open 5173
+chasm browser open http://127.0.0.1:5173/settings
+```
+
+`chasm browser open` without an address reveals the current page or the
+server list. The split belongs to your chat (`CHASM_SESSION`). It appears
+when the user views that chat and leaves an unfinished annotation in
+place. Success means the app was sent the request. The user controls
+browsing, drawing rectangles and sending notes.
+
 ## Terminals
 
 Use a Chasm terminal for dev servers, file watchers, tunnels, databases,
