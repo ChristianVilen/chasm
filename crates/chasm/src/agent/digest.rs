@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use chasm_model::{
     AlwaysOffer, Item, ItemBody, LiveState, OpenRequest, PromptSource, Request, RunState,
-    ToolOutcome, TurnState,
+    SubagentOutcome, ToolOutcome, TurnState,
 };
 use chasm_protocol::{
     AttentionRank, AttentionReason, Disposition, LiveSnapshot, SessionStatus, SessionSummary,
@@ -230,30 +230,7 @@ pub fn text(
             }
             _ => out.push_str("(no prompt)\n"),
         }
-        let mut replied = false;
-        for item in &turn.items {
-            match &item.body {
-                ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
-                    if !replied {
-                        out.push_str("reply:\n");
-                        replied = true;
-                    }
-                    indent(&mut out, text);
-                }
-                ItemBody::ToolCall { .. } | ItemBody::Subagent { .. } if tools => {
-                    let _ = writeln!(out, "  · {}", tool_line(item));
-                }
-                ItemBody::Notice {
-                    notice: chasm_model::Notice::Error { message },
-                } => {
-                    let _ = writeln!(out, "  ! {}", one_line(message, 200));
-                }
-                _ => {}
-            }
-        }
-        if !replied {
-            out.push_str("(no reply yet)\n");
-        }
+        turn_items(&mut out, &turn.items, tools);
     }
     if let Some(live) = live
         && let RunState::Ended { outcome, .. } = &live.state.run
@@ -262,6 +239,69 @@ pub fn text(
         let _ = writeln!(out, "\nrun ended: {outcome:?}");
     }
     out
+}
+
+/// A turn's items after its prompt: its reply, the reports of subagents
+/// that ended in it, its errors, and its tool calls one line each if
+/// `tools`.
+fn turn_items(out: &mut String, items: &[&Item], tools: bool) {
+    let mut replied = false;
+    // Whether the latest text printed is under the reply's heading.
+    let mut in_reply = false;
+    for item in items {
+        match &item.body {
+            ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
+                if !in_reply {
+                    out.push_str("reply:\n");
+                    in_reply = true;
+                }
+                replied = true;
+                indent(out, text);
+            }
+            ItemBody::SubagentReport {
+                title,
+                outcome,
+                text,
+                ..
+            } => {
+                let title = one_line(title, 100);
+                let how = outcome_word(*outcome);
+                match title.is_empty() {
+                    true => {
+                        let _ = writeln!(out, "subagent report ({how}):");
+                    }
+                    false => {
+                        let _ = writeln!(out, "subagent report ({how}): {title}:");
+                    }
+                }
+                if let Some(text) = text {
+                    indent(out, text);
+                }
+                in_reply = false;
+            }
+            ItemBody::ToolCall { .. } | ItemBody::Subagent { .. } if tools => {
+                let _ = writeln!(out, "  · {}", tool_line(item));
+            }
+            ItemBody::Notice {
+                notice: chasm_model::Notice::Error { message },
+            } => {
+                let _ = writeln!(out, "  ! {}", one_line(message, 200));
+            }
+            _ => {}
+        }
+    }
+    if !replied {
+        out.push_str("(no reply yet)\n");
+    }
+}
+
+/// How a subagent ended, in a word.
+fn outcome_word(outcome: SubagentOutcome) -> &'static str {
+    match outcome {
+        SubagentOutcome::Finished => "finished",
+        SubagentOutcome::Failed => "failed",
+        SubagentOutcome::Stopped => "stopped",
+    }
 }
 
 /// `text` with every line indented two spaces.
@@ -399,6 +439,23 @@ pub fn json(
                     _ => None,
                 })
                 .collect();
+            let reports: Vec<Value> = turn
+                .items
+                .iter()
+                .filter_map(|i| match &i.body {
+                    ItemBody::SubagentReport {
+                        title,
+                        outcome,
+                        text,
+                        ..
+                    } => Some(json!({
+                        "title": title,
+                        "outcome": outcome_word(*outcome),
+                        "text": text,
+                    })),
+                    _ => None,
+                })
+                .collect();
             let tools: Vec<String> = turn
                 .items
                 .iter()
@@ -410,7 +467,12 @@ pub fn json(
                 })
                 .map(|i| tool_line(i))
                 .collect();
-            json!({ "prompt": prompt, "reply": reply.join("\n\n"), "tools": tools })
+            json!({
+                "prompt": prompt,
+                "reply": reply.join("\n\n"),
+                "reports": reports,
+                "tools": tools,
+            })
         })
         .collect();
     json!({
@@ -458,4 +520,80 @@ fn chosen(chosen: Option<&String>, default: Option<&chasm_protocol::Preset>) -> 
     chosen
         .cloned()
         .or_else(|| default.map(|p| p.value().to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chasm_model::{ItemId, ItemStatus, ScopeId, TaskId};
+
+    fn item(n: u32, body: ItemBody) -> Item {
+        Item {
+            id: ItemId::user(&format!("i{n}")),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: None,
+            status: ItemStatus::Complete,
+            at_ms: 0,
+            body,
+        }
+    }
+
+    fn reply(n: u32, text: &str) -> Item {
+        item(
+            n,
+            ItemBody::AssistantText {
+                text: text.into(),
+                resume_at: None,
+            },
+        )
+    }
+
+    fn report(n: u32, outcome: SubagentOutcome, text: Option<&str>) -> Item {
+        item(
+            n,
+            ItemBody::SubagentReport {
+                task: TaskId("t".into()),
+                launch: None,
+                title: "Explore the dock".into(),
+                model: None,
+                agent_type: None,
+                outcome,
+                text: text.map(str::to_owned),
+                stats: Default::default(),
+                output_file: None,
+            },
+        )
+    }
+
+    /// A subagent's report reads as what it said, under who said it; the
+    /// lead's reply after it is under its own heading again.
+    #[test]
+    fn a_turn_shows_its_subagents_reports() {
+        let items = [
+            reply(1, "Handing it off."),
+            report(2, SubagentOutcome::Finished, Some("Found it.\nIn dock.rs.")),
+            report(3, SubagentOutcome::Stopped, None),
+            reply(4, "It is in dock.rs."),
+        ];
+        let mut out = String::new();
+        turn_items(&mut out, &items.iter().collect::<Vec<_>>(), false);
+        assert_eq!(
+            out,
+            "reply:\n  Handing it off.\n\
+             subagent report (finished): Explore the dock:\n  Found it.\n  In dock.rs.\n\
+             subagent report (stopped): Explore the dock:\n\
+             reply:\n  It is in dock.rs.\n"
+        );
+        let mut untitled = report(5, SubagentOutcome::Failed, None);
+        if let ItemBody::SubagentReport { title, .. } = &mut untitled.body {
+            title.clear();
+        }
+        let mut out = String::new();
+        turn_items(&mut out, &[&untitled], false);
+        assert_eq!(out, "subagent report (failed):\n(no reply yet)\n");
+        let mut alone = String::new();
+        turn_items(&mut alone, &[&items[1]], false);
+        assert!(alone.ends_with("(no reply yet)\n"), "{alone}");
+    }
 }

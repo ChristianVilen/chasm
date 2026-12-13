@@ -334,11 +334,15 @@ impl Subagent {
         let ended_ms = (launch_body.and_then(|b| *b.3))
             .or(report.map(|r| r.at_ms))
             .filter(|_| !phase.is_live());
-        let launch_id = (launch.map(|i| i.id.clone()))
-            .or_else(|| report_body.and_then(|r| r.0.clone()))
-            .or_else(|| task.and_then(|t| t.item.clone()));
+        // Its report, once made, says which launch is its own
+        // ([`Parts::claims`]); before that its task does.
+        let launch_id = (launch.map(|i| i.id.clone())).or_else(|| match report_body {
+            Some(r) => r.0.clone(),
+            None => task.and_then(|t| t.item.clone()),
+        });
+        let launched = launch_id.is_some() || task.is_some_and(|t| t.item.is_some());
         Some(Self {
-            openable: task_id.is_some() && launch_id.is_some(),
+            openable: task_id.is_some() && launched,
             task: task_id,
             launch: launch_id,
             report: (report.map(|r| r.id.clone())).or_else(|| agent.and_then(|a| a.report.clone())),
@@ -492,7 +496,7 @@ pub fn of_launch<'a>(
         part.task_id = Some(task.clone());
         part.task = live
             .and_then(|l| l.task(task))
-            .filter(|t| is_native_task(t));
+            .filter(|t| t.is_own_subagent());
     }
     Subagent::assemble(part, live)
 }
@@ -508,17 +512,32 @@ struct Parts<'a> {
 
 impl Parts<'_> {
     /// Whether launch item `item` is this subagent's: it names the task,
-    /// or the task or report names it.
+    /// or the report names it, or the task does. Where the report names
+    /// another launch, or none while `item` has a result of its own, it
+    /// is not: the reducer keeps a launch that got its own result before
+    /// its task named it apart.
     fn claims(&self, item: &Item) -> bool {
         let named = |id: &Option<ItemId>| id.as_ref() == Some(&item.id);
-        match &item.body {
-            ItemBody::Subagent {
-                task: Some(task), ..
-            } => self.task_id.as_ref() == Some(task),
-            _ => self.task.is_some_and(|t| named(&t.item))
-                || self.report.is_some_and(
-                    |r| matches!(&r.body, ItemBody::SubagentReport { launch, .. } if named(launch)),
-                ),
+        let ItemBody::Subagent {
+            task,
+            result,
+            agent,
+            ..
+        } = &item.body
+        else {
+            return false;
+        };
+        if let Some(task) = task {
+            return self.task_id.as_ref() == Some(task);
+        }
+        let own_result = result.is_some() && agent.report.is_none();
+        match self.report.map(|r| &r.body) {
+            Some(ItemBody::SubagentReport {
+                launch: Some(launch),
+                ..
+            }) => launch == &item.id,
+            Some(ItemBody::SubagentReport { launch: None, .. }) if own_result => false,
+            _ => self.task.is_some_and(|t| named(&t.item)),
         }
     }
 }
@@ -527,12 +546,6 @@ impl Parts<'_> {
 /// child, which its own card and the live state's children tell of.
 fn is_native_launch(item: &Item) -> bool {
     matches!(&item.body, ItemBody::Subagent { agent, .. } if !agent.detached)
-}
-
-/// A task of a subagent the session's own surfaces show: not one of a
-/// subagent's own.
-fn is_native_task(task: &TaskState) -> bool {
-    task.kind == TaskKind::Subagent && task.parent.is_none()
 }
 
 /// Every subagent's parts, from `live` and `main`. A subagent is its
@@ -572,7 +585,7 @@ fn join<'a>(
         }
     }
     for task in live.into_iter().flat_map(|l| &l.tasks) {
-        if is_native_task(task) {
+        if task.is_own_subagent() {
             let ix = at(&mut parts, &task.id);
             parts[ix].task = Some(task);
         }

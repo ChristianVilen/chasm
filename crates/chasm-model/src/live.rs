@@ -892,6 +892,15 @@ impl StepTape {
 }
 
 impl TaskState {
+    /// Whether it is a subagent the agent launched itself: a
+    /// [`TaskKind::Subagent`] that is no subagent's own
+    /// ([`Self::parent`]). A subagent's own subagents are left to its
+    /// transcript; every surface that lists or counts a session's
+    /// subagents counts these.
+    pub fn is_own_subagent(&self) -> bool {
+        self.kind == TaskKind::Subagent && self.parent.is_none()
+    }
+
     /// A task as its start reports it: running, in the foreground, with
     /// nothing else known of it.
     pub fn started(id: TaskId, kind: TaskKind, description: impl Into<String>) -> Self {
@@ -951,11 +960,12 @@ impl LiveState {
         self.tasks.iter().find(|t| &t.id == id)
     }
 
-    /// The subagents at work, in start order: none once the run ended.
+    /// The agent's own subagents at work ([`TaskState::is_own_subagent`]),
+    /// in start order: none once the run ended.
     pub fn live_subagents(&self) -> impl Iterator<Item = &TaskState> {
         let up = matches!(self.run, RunState::Running { .. });
         (self.tasks.iter())
-            .filter(move |t| up && t.kind == TaskKind::Subagent && t.status == TaskStatus::Running)
+            .filter(move |t| up && t.is_own_subagent() && t.status == TaskStatus::Running)
     }
 
     /// The tasks still running that are the agent's own, none of a

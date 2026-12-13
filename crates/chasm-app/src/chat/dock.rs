@@ -6,7 +6,7 @@
 
 use chasm_model::{
     ActionId, AlwaysOffer, LiveState, OpenRequest, Question, Request, RequestId, RunState,
-    SessionId, TaskKind, TaskStatus, TurnState,
+    SessionId, TurnState,
 };
 use chasm_protocol::{Action, LiveSnapshot, OutboxStatus, QuestionAnswer, QueuePlace, SendMode};
 use chasm_ui::tip::Beside as _;
@@ -218,9 +218,10 @@ impl ChatView {
         )
     }
 
-    /// Tasks other than subagents still running, each with Stop:
-    /// background commands, and commands in the foreground, which `Live`
-    /// doesn't tell apart.
+    /// The agent's own tasks still running
+    /// ([`LiveState::own_background_tasks`]), each with Stop: background
+    /// commands, and commands in the foreground, which `Live` doesn't
+    /// tell apart. A subagent's own commands are its pane's.
     fn running_tasks(
         &self,
         state: &LiveState,
@@ -228,11 +229,7 @@ impl ChatView {
         actions: &Actions,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        let running: Vec<_> = state
-            .tasks
-            .iter()
-            .filter(|t| t.status == TaskStatus::Running && t.kind != TaskKind::Subagent)
-            .collect();
+        let running: Vec<_> = state.own_background_tasks().collect();
         if running.is_empty() {
             return None;
         }
@@ -261,6 +258,7 @@ impl ChatView {
             .collect();
         Some(
             div()
+                .debug_selector(|| "running-tasks".into())
                 .flex()
                 .flex_col()
                 .border_1()
@@ -2486,6 +2484,40 @@ mod rate_limit_tests {
         frames(cx);
         assert!(cx.debug_bounds("rate-limit").is_none());
         assert!(chats[0].read_with(cx, |chat, _| chat.rate_limit_timer.is_none()));
+    }
+}
+
+#[cfg(test)]
+mod running_tasks_tests {
+    use super::*;
+    use crate::chat::find::tests::frames;
+    use crate::chat::tests::{live, mount_split, serve_live};
+    use chasm_model::{RunSeq, TaskId, TaskKind, TaskState};
+
+    /// The strip lists the agent's own commands; a subagent's own, which
+    /// the header and sidebar don't count either, is left to its pane.
+    #[gpui::test]
+    fn a_subagents_own_command_is_not_in_the_leads_strip(cx: &mut gpui::TestAppContext) {
+        let (_chats, cx) = mount_split(cx);
+        let bash = |id: &str, parent: Option<&str>| TaskState {
+            backgrounded: true,
+            parent: parent.map(|p| TaskId(p.into())),
+            ..TaskState::started(TaskId(id.into()), TaskKind::Bash, "cargo test")
+        };
+        let mut snapshot = live(1, "");
+        snapshot.state.run = RunState::Running { run: RunSeq(1) };
+        snapshot.state.tasks = vec![
+            TaskState::started(TaskId("a1".into()), TaskKind::Subagent, "explore"),
+            bash("sh1", Some("a1")),
+        ];
+        let mut own = snapshot.clone();
+        own.state.tasks.push(bash("sh0", None));
+        serve_live(cx, vec![(1, snapshot)], 0);
+        frames(cx);
+        assert!(cx.debug_bounds("running-tasks").is_none());
+        serve_live(cx, vec![(1, own)], 1);
+        frames(cx);
+        assert!(cx.debug_bounds("running-tasks").is_some());
     }
 }
 

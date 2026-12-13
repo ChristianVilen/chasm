@@ -709,14 +709,23 @@ fn a_subagents_own_task_is_neither_the_agents_nor_a_subagent() {
         parent: Some(task_id("a1")),
         ..TaskState::started(task_id("sh1"), TaskKind::Bash, "cargo test")
     };
+    // A subagent of the subagent's own is the subagent's to show.
+    let nested = TaskState {
+        parent: Some(task_id("a1")),
+        ..background_task("a2", &tool("toolu_nested"))
+    };
     f.ev(updated(&own));
     f.ev(updated(&child));
+    f.ev(updated(&nested));
     let ids = |tasks: Vec<&TaskState>| -> Vec<String> {
         tasks.into_iter().map(|t| t.id.0.clone()).collect()
     };
     assert_eq!(ids(f.live().live_subagents().collect()), ["a1"]);
     assert_eq!(ids(f.live().own_background_tasks().collect()), ["sh0"]);
-    assert_eq!(ids(f.live().tasks_of(&task_id("a1")).collect()), ["sh1"]);
+    assert_eq!(
+        ids(f.live().tasks_of(&task_id("a1")).collect()),
+        ["sh1", "a2"]
+    );
     // An update that doesn't say whose it is keeps it.
     f.ev(updated(&TaskState {
         parent: None,
@@ -729,7 +738,10 @@ fn a_subagents_own_task_is_neither_the_agents_nor_a_subagent() {
     // Its end is no subagent's end.
     f.ev(ended(&child, TaskStatus::Completed));
     assert!(reports(&f.view).is_empty());
-    assert_eq!(ids(f.live().tasks_of(&task_id("a1")).collect()), ["sh1"]);
+    assert_eq!(
+        ids(f.live().tasks_of(&task_id("a1")).collect()),
+        ["sh1", "a2"]
+    );
     assert_eq!(f.live().live_subagents().count(), 1);
 }
 

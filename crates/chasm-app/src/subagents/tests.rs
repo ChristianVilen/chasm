@@ -453,6 +453,59 @@ fn a_resolved_model_wins_over_the_one_asked_for() {
     assert_eq!(all(&scene)[0].model.as_deref(), Some("sonnet"));
 }
 
+/// A launch that got a result of its own before its task named it is
+/// not the task's when the task's report doesn't name it: the reducer
+/// keeps them apart, and so does every surface.
+#[test]
+fn a_launch_with_its_own_result_the_report_doesnt_name_stays_apart() {
+    let mut scene = one(State::Finished);
+    let ItemBody::SubagentReport { launch, .. } = &mut scene.rows[2].item.body else {
+        unreachable!()
+    };
+    *launch = None;
+    let ItemBody::Subagent {
+        task,
+        result,
+        agent,
+        ..
+    } = &mut scene.rows[1].item.body
+    else {
+        unreachable!()
+    };
+    *task = None;
+    agent.report = None;
+    let result = result.as_mut().unwrap();
+    result.outcome = chasm_model::ToolOutcome::Error;
+    result.preview = "its own answer".into();
+    let agents = all(&scene);
+    assert_eq!(agents.len(), 2, "{agents:?}");
+    let reported = find(Some(&scene.live), &scene.rows, &task_id("a")).unwrap();
+    assert_eq!(reported.launch, None);
+    assert_eq!(reported.phase, SubagentPhase::Finished);
+    // Its transcript is still its own to open.
+    assert!(reported.openable);
+    let launch = &scene.rows[1].item;
+    let card = of_launch(launch, Some(&scene.live), &scene.rows).unwrap();
+    assert_eq!(card.task, None);
+    assert_eq!(card.report, None);
+    assert_eq!(card.phase, SubagentPhase::Failed);
+    assert_ne!(card.report_text.as_deref(), reported.report_text.as_deref());
+}
+
+/// A report that names its launch names the only one: another launch
+/// its task names is not the subagent's.
+#[test]
+fn a_report_naming_its_launch_claims_no_other() {
+    let scene = one(State::Finished);
+    let mut other = one(State::Starting).rows[1].item.clone();
+    other.id = ItemId::user("other");
+    let mut live = scene.live.clone();
+    live.tasks[0].item = Some(other.id.clone());
+    let card = of_launch(&other, Some(&live), &scene.rows).unwrap();
+    assert_eq!(card.task, None);
+    assert_eq!(card.phase, SubagentPhase::Starting);
+}
+
 #[test]
 fn a_report_claims_a_launch_not_yet_told_its_task() {
     let mut scene = one(State::Finished);

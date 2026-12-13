@@ -235,17 +235,36 @@ fn line(item: &Item) -> Option<String> {
         ItemBody::Subagent {
             description,
             result,
+            agent,
             ..
         } => {
             let how = match result {
                 Some(result) => carry::outcome(result.outcome),
-                None if item.status == ItemStatus::Streaming => "running",
+                None if item.subagent_runs() && agent.background => "running in the background",
+                None if item.subagent_runs() => "running",
                 None => "unfinished",
             };
             Some(format!(
                 "- Subagent: {} ({how})",
                 carry::one_line(description, 120)
             ))
+        }
+        ItemBody::SubagentReport {
+            title,
+            outcome,
+            text,
+            ..
+        } => {
+            let how = carry::outcome(outcome.tool_outcome());
+            let mut line = match carry::one_line(title, 120) {
+                title if title.is_empty() => format!("- Subagent report ({how})"),
+                title => format!("- Subagent report: {title} ({how})"),
+            };
+            if let Some(text) = text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                line.push_str(": ");
+                line.push_str(&carry::one_line(text, SAID_BYTES));
+            }
+            Some(line)
         }
         ItemBody::Plan { markdown } if !markdown.trim().is_empty() => Some(format!(
             "- Plan: {}{unfinished}",
@@ -1144,11 +1163,83 @@ mod tests {
                 source: None,
             },
         );
-        let lines: Vec<String> = [inner, failed, cut, long, pasted]
-            .iter()
-            .filter_map(line)
-            .collect();
-        assert_eq!(lines.len(), 4, "{lines:?}");
+        let launch = |n: u32, status: ItemStatus, background: bool| {
+            let body = ItemBody::Subagent {
+                task: None,
+                description: "explore the dock".into(),
+                prompt: String::new(),
+                result: None,
+                ended_ms: None,
+                agent: chasm_model::AgentInfo {
+                    background,
+                    launch_ack: background.then(|| "Async agent launched".into()),
+                    ..Default::default()
+                },
+            };
+            item(n, 1, status, body)
+        };
+        let report = |n: u32, outcome, text: Option<&str>| {
+            let mut report = item(
+                n,
+                1,
+                ItemStatus::Complete,
+                ItemBody::SubagentReport {
+                    task: chasm_model::TaskId("t".into()),
+                    launch: None,
+                    title: "explore the dock".into(),
+                    model: None,
+                    agent_type: None,
+                    outcome,
+                    text: text.map(str::to_owned),
+                    stats: Default::default(),
+                    output_file: None,
+                },
+            );
+            report.turn = None;
+            report
+        };
+        let lines: Vec<String> = [
+            inner,
+            failed,
+            cut,
+            long,
+            pasted,
+            launch(7, ItemStatus::Complete, true),
+            launch(8, ItemStatus::Interrupted, true),
+            launch(9, ItemStatus::Streaming, false),
+            report(
+                10,
+                chasm_model::SubagentOutcome::Finished,
+                Some("Found it.\nIn dock.rs."),
+            ),
+            report(11, chasm_model::SubagentOutcome::Stopped, None),
+            {
+                let mut untitled = report(12, chasm_model::SubagentOutcome::Failed, None);
+                if let ItemBody::SubagentReport { title, .. } = &mut untitled.body {
+                    title.clear();
+                }
+                untitled
+            },
+        ]
+        .iter()
+        .filter_map(line)
+        .collect();
+        assert_eq!(lines.len(), 10, "{lines:?}");
+        assert_eq!(lines[9], "- Subagent report (failed)");
+        assert_eq!(
+            lines[4],
+            "- Subagent: explore the dock (running in the background)"
+        );
+        assert_eq!(lines[5], "- Subagent: explore the dock (unfinished)");
+        assert_eq!(lines[6], "- Subagent: explore the dock (running)");
+        assert_eq!(
+            lines[7],
+            "- Subagent report: explore the dock (ok): Found it. In dock.rs."
+        );
+        assert_eq!(
+            lines[8],
+            "- Subagent report: explore the dock (interrupted)"
+        );
         assert_eq!(lines[0], "- Tool Bash: make (failed)");
         assert_eq!(lines[1], "- Tool Bash: sleep 9 (unfinished)");
         assert!(lines[2].starts_with("- Assistant: éé"), "{}", lines[2]);
