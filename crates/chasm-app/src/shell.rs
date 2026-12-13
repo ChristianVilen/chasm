@@ -174,9 +174,20 @@ impl Notice {
     }
 }
 
+/// Which popup shell a popup shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum PopupOf {
+    /// The worktree's own, or a configured popup's command run over it.
+    Worktree(WorktreeRef),
+    /// A profile's global popup shell (`terminal.popup_scope: global`):
+    /// the shown profile's, or chasmd's active one if the window hasn't
+    /// learned which it shows.
+    Global(Option<String>),
+}
+
 /// The popup shell over the window, shown or waiting for its shell.
 struct Popup {
-    worktree: WorktreeRef,
+    of: PopupOf,
     /// What had focus when it opened, given back when it hides.
     restore: Option<FocusHandle>,
     /// The selection it opened over.
@@ -430,7 +441,7 @@ pub struct Shell {
     jobs_watch: chasm_client::JobsWatch,
     /// What chasmd was last told this window shows.
     told_showing: Option<chasm_client::Showing>,
-    ensuring: HashMap<WorktreeRef, Ensuring>,
+    ensuring: HashMap<PopupOf, Ensuring>,
     /// `RunPopup`s of popups closed before chasmd answered: the terminal each
     /// started is closed when it is named.
     orphaned_popups: Vec<ActionId>,
@@ -881,6 +892,7 @@ impl Shell {
                 .all
                 .shells()
                 .chain(self.all.popups.iter().filter(|p| p.is_live()))
+                .chain(self.all.global_popups.values().filter(|p| p.is_live()))
                 .chain(self.all.command_popups.iter())
                 .map(|s| (s.id, s.run))
                 .collect();
@@ -1246,18 +1258,22 @@ impl Shell {
             self.focus_selected = true;
         }
         if left {
-            // A rename keeps what was typed; a popup goes with its
-            // worktree. A session's rename waiting for this move waits on.
+            // A rename keeps what was typed; a worktree's popup goes with
+            // its worktree, while the global popup stays. A session's
+            // rename waiting for this move waits on.
             let pending = self.pending_rename;
             self.commit_rename(cx);
             self.pending_rename = pending;
-            if self
-                .popup
-                .as_ref()
-                .is_some_and(|p| worktree.as_ref() != Some(&p.worktree))
-            {
+            if self.popup.as_ref().is_some_and(|p| match &p.of {
+                PopupOf::Worktree(w) => worktree.as_ref() != Some(w),
+                PopupOf::Global(_) => false,
+            }) {
                 self.hide_popup(cx);
             }
+        }
+        // Another profile's global popup isn't this one's.
+        if reprofiled && (self.popup.as_ref()).is_some_and(|p| matches!(p.of, PopupOf::Global(_))) {
+            self.hide_popup(cx);
         }
         // chasmd moved, the app's doing or not: its project opens. Another
         // profile's selection shows its folds as they were.
@@ -2695,15 +2711,15 @@ impl Shell {
             .ensuring
             .iter()
             .find(|(_, e)| e.action == acked.id)
-            .map(|(w, _)| w.clone());
-        if let Some(worktree) = ensured {
-            self.ensuring.remove(&worktree);
+            .map(|(of, _)| of.clone());
+        if let Some(of) = ensured {
+            self.ensuring.remove(&of);
             // Its shell shows through the Index; only a refusal is news.
             if let ActResult::Rejected { reason } = &acked.result
                 && self
                     .popup
                     .as_ref()
-                    .is_some_and(|p| p.worktree == worktree && p.shown.is_none())
+                    .is_some_and(|p| p.of == of && p.shown.is_none())
             {
                 self.hide_popup(cx);
                 self.notice = Some(Notice::Failed(format!(
@@ -3359,8 +3375,8 @@ impl Shell {
             .and_then(|r| r.tab().filter(|(w, _)| *w == worktree).map(|t| (r, t.1)))
             .map(|(r, window)| (window, self.rename_editor(r, cx)));
         let popup = self
-            .model
-            .popup(worktree)
+            .scoped_popup(Some(worktree.clone()))
+            .and_then(|of| self.popup_row(&of))
             .filter(|p| p.is_live())
             .map(|p| (p.name().to_owned(), true));
         let _ = window;
@@ -4352,7 +4368,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
     }
 
-    fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
+    pub(super) fn acted(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
         cx.update(|_, cx| SyncHub::global(cx).read(cx).acted().to_vec())
     }
 

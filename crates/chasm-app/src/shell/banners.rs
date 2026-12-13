@@ -3,7 +3,7 @@
 
 use gpui::{Context, Window};
 
-use super::Shell;
+use super::{PopupOf, Shell};
 use crate::workspace::Selection;
 
 impl Shell {
@@ -23,17 +23,25 @@ impl Shell {
             self.focus_selected = true;
         }
         if let Selection::Terminal(id) = target
-            && let Some(popup) = self.all.popups.iter().find(|p| p.id == id)
+            && let Some(of) = self.popup_of(id)
         {
-            let worktree = popup.worktree.clone();
-            if self.popup.as_ref().is_some_and(|p| p.worktree == worktree) {
+            if self.popup.as_ref().is_some_and(|p| p.of == of) {
                 return;
             }
             self.hide_popup(cx);
-            if self.selected_worktree().as_ref() == Some(&worktree) {
-                self.toggle_popup(window, cx);
-            } else {
-                self.hint("That shell is another worktree's popup", cx);
+            match &of {
+                PopupOf::Worktree(w) if self.selected_worktree().as_ref() != Some(w) => {
+                    self.hint("That shell is another worktree's popup", cx);
+                }
+                PopupOf::Global(profile) if *profile != self.profile => {
+                    self.hint("That shell is another profile's popup", cx);
+                }
+                _ => {
+                    self.commit_rename(cx);
+                    if !self.keys_taken() {
+                        self.show_popup(of, window, cx);
+                    }
+                }
             }
             return;
         }

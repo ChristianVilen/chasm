@@ -28,7 +28,11 @@
 //! shell. The run's `terminal_runs` row keeps the command for the Index;
 //! no later run of the terminal runs it.
 //!
-//! A worktree has at most one open popup. `EnsurePopup` names it while its
+//! A worktree has at most one open popup, and so has each profile: its
+//! global popup, which `EnsureGlobalPopup` names. That one is in no
+//! worktree: it starts in the home directory and runs with its profile's
+//! accounts, where a worktree's terminals run with their project's.
+//! `EnsurePopup` names a worktree's popup while its
 //! current run hasn't ended, and starts its next run once it has; actions
 //! are decided one at a time, so concurrent ones get the same terminal.
 //! A run whose shim recorded its exit has ended, though chasmd may not have
@@ -114,8 +118,27 @@ pub(crate) enum Effect {
     Close { terminal: String, run: String },
 }
 
-/// What `EnsurePopup` found, before its transaction, about the current
-/// run of the worktree's open popup that the database doesn't say yet.
+/// Which popup shell an action names.
+#[derive(Clone, Copy)]
+pub(crate) enum PopupOf<'a> {
+    /// The popup of the worktree at `path` in `project`.
+    Worktree { project: &'a str, path: &'a str },
+    /// The global popup of `profile`.
+    Global { profile: &'a str },
+}
+
+/// What an `EnsureGlobalPopup` found before its transaction: the profile
+/// whose popup it names, the home directory a new run starts in, and its
+/// popup's current run.
+pub(crate) struct GlobalPopup {
+    pub profile: String,
+    pub home: String,
+    pub run: Option<PopupRun>,
+}
+
+/// What `EnsurePopup` or `EnsureGlobalPopup` found, before its
+/// transaction, about the current run of the open popup that the database
+/// doesn't say yet.
 pub(crate) enum PopupRun {
     /// Its shim recorded how the child exited.
     Exited {
@@ -128,17 +151,34 @@ pub(crate) enum PopupRun {
     Blocked { terminal: String, run: String },
 }
 
-/// Looks at the current run of the open popup of `path` in `project`, if
-/// it hasn't ended as far as the database says, in its run directory and
-/// in chasmd's state.
-pub(crate) fn prepare_popup(
+/// Resolves the profile an `EnsureGlobalPopup` names, the active one if
+/// none, and looks at its popup as [`prepare_popup`] does. `None` for a
+/// profile the config doesn't have.
+pub(crate) fn prepare_global(
     shared: &Shared,
-    project: &str,
-    path: &str,
-) -> Result<Option<PopupRun>, String> {
+    profile: Option<&str>,
+) -> Result<Option<GlobalPopup>, String> {
+    let config = shared.settings.config();
+    let profile = match profile {
+        Some(p) if !crate::ownership::known(&config).contains(p) => return Ok(None),
+        Some(p) => p.to_owned(),
+        None => shared
+            .with_db(|db| crate::profile::active(db, &config))
+            .map_err(|e| format!("cannot read the active profile: {e}"))?,
+    };
+    let home = crate::folder::home()
+        .and_then(|h| h.to_str().map(str::to_owned))
+        .ok_or("cannot find the home directory")?;
+    let run = prepare_popup(shared, PopupOf::Global { profile: &profile })?;
+    Ok(Some(GlobalPopup { profile, home, run }))
+}
+
+/// Looks at the current run of the open popup `of`, if it hasn't ended as
+/// far as the database says, in its run directory and in chasmd's state.
+pub(crate) fn prepare_popup(shared: &Shared, of: PopupOf) -> Result<Option<PopupRun>, String> {
     let open = shared
         .with_db(|db| {
-            let open = open_popup(db, project, path)?;
+            let open = open_popup(db, of)?;
             match open {
                 Some((terminal, run)) if seal::ended(db, &terminal, &run)?.is_none() => {
                     Ok(Some((terminal, run)))
@@ -177,19 +217,24 @@ pub(crate) fn prepare_popup(
     Ok(blocked.then_some(PopupRun::Blocked { terminal, run }))
 }
 
-/// The open popup of `path` in `project` and its current run.
-fn open_popup(
-    db: &Connection,
-    project: &str,
-    path: &str,
-) -> rusqlite::Result<Option<(String, String)>> {
-    db.query_row(
-        "SELECT terminal_id, current_run FROM terminals \
-         WHERE project_id = ?1 AND worktree = ?2 AND kind = 'popup' \
-         AND closed_at IS NULL",
-        [project, path],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
+/// The open popup `of` and its current run.
+fn open_popup(db: &Connection, of: PopupOf) -> rusqlite::Result<Option<(String, String)>> {
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+    match of {
+        PopupOf::Worktree { project, path } => db.query_row(
+            "SELECT terminal_id, current_run FROM terminals \
+             WHERE project_id = ?1 AND worktree = ?2 AND kind = 'popup' \
+             AND profile IS NULL AND closed_at IS NULL",
+            [project, path],
+            row,
+        ),
+        PopupOf::Global { profile } => db.query_row(
+            "SELECT terminal_id, current_run FROM terminals \
+             WHERE profile = ?1 AND kind = 'popup' AND closed_at IS NULL",
+            [profile],
+            row,
+        ),
+    }
     .optional()
 }
 
@@ -308,6 +353,7 @@ pub(crate) fn decide(
     target: Option<&Target>,
     reopen: Option<Reopen>,
     popup: Option<PopupRun>,
+    global: Option<GlobalPopup>,
     effects: &mut Vec<Effect>,
 ) -> rusqlite::Result<ActResult> {
     let now = now_ms();
@@ -339,38 +385,20 @@ pub(crate) fn decide(
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
-            let new = |effects: &mut Vec<Effect>| {
-                let (terminal, _, effect) = create(tx, &project, &path, "popup", &path, None, now)?;
-                effects.push(effect);
-                created(&terminal.to_string())
+            let of = PopupOf::Worktree {
+                project: &project,
+                path: &path,
             };
-            let Some((terminal, run)) = open_popup(tx, &project, &path)? else {
-                return new(effects);
+            ensure_popup(tx, of, &path, popup, now, effects)
+        }
+        Action::EnsureGlobalPopup { .. } => {
+            let Some(global) = global else {
+                return Ok(rejected(Rejection::NotFound {}));
             };
-            if seal::ended(tx, &terminal, &run)?.is_none() {
-                // What was found before the transaction, if it is still
-                // about the popup's current run.
-                match popup {
-                    Some(PopupRun::Exited {
-                        terminal: t,
-                        run: r,
-                        end,
-                        spool_broken_at,
-                    }) if (&t, &r) == (&terminal, &run) => {
-                        seal::record_end(tx, &terminal, &run, end, spool_broken_at, now)?;
-                    }
-                    Some(PopupRun::Blocked {
-                        terminal: t,
-                        run: r,
-                    }) if (&t, &r) == (&terminal, &run) => {
-                        mark_closed(tx, parse_terminal(&terminal)?, now, effects)?;
-                        return new(effects);
-                    }
-                    _ => return created(&terminal),
-                }
-            }
-            advance(tx, &terminal, parse_run(&run)?, &path, effects)?;
-            created(&terminal)
+            let of = PopupOf::Global {
+                profile: &global.profile,
+            };
+            ensure_popup(tx, of, &global.home, global.run, now, effects)
         }
         Action::RunPopup {
             worktree: w,
@@ -455,6 +483,56 @@ pub(crate) fn decide(
         }
         _ => unreachable!("not a terminal action"),
     }
+}
+
+/// Names popup `of`, starting it in `cwd` if it isn't open, or its next
+/// run there if its current one has ended. `popup` is what was found
+/// about its current run before the transaction.
+fn ensure_popup(
+    tx: &Connection,
+    of: PopupOf,
+    cwd: &str,
+    popup: Option<PopupRun>,
+    now: i64,
+    effects: &mut Vec<Effect>,
+) -> rusqlite::Result<ActResult> {
+    let new = |effects: &mut Vec<Effect>| {
+        let (project, worktree, profile) = match of {
+            PopupOf::Worktree { project, path } => (project, path, None),
+            PopupOf::Global { profile } => ("", cwd, Some(profile)),
+        };
+        let (terminal, _, effect) =
+            create_in(tx, project, worktree, "popup", cwd, None, profile, now)?;
+        effects.push(effect);
+        created(&terminal.to_string())
+    };
+    let Some((terminal, run)) = open_popup(tx, of)? else {
+        return new(effects);
+    };
+    if seal::ended(tx, &terminal, &run)?.is_none() {
+        // What was found before the transaction, if it is still about the
+        // popup's current run.
+        match popup {
+            Some(PopupRun::Exited {
+                terminal: t,
+                run: r,
+                end,
+                spool_broken_at,
+            }) if (&t, &r) == (&terminal, &run) => {
+                seal::record_end(tx, &terminal, &run, end, spool_broken_at, now)?;
+            }
+            Some(PopupRun::Blocked {
+                terminal: t,
+                run: r,
+            }) if (&t, &r) == (&terminal, &run) => {
+                mark_closed(tx, parse_terminal(&terminal)?, now, effects)?;
+                return new(effects);
+            }
+            _ => return created(&terminal),
+        }
+    }
+    advance(tx, &terminal, parse_run(&run)?, cwd, effects)?;
+    created(&terminal)
 }
 
 /// Closes `terminal` for good, if it is open, and leaves the effect that
@@ -583,6 +661,21 @@ pub(crate) fn create(
     command: Option<&TerminalCommand>,
     now: i64,
 ) -> rusqlite::Result<(TerminalId, RunSeq, Effect)> {
+    create_in(tx, project, worktree, kind, cwd, command, None, now)
+}
+
+/// [`create`], of `profile` if it is a global popup.
+#[allow(clippy::too_many_arguments)]
+fn create_in(
+    tx: &Connection,
+    project: &str,
+    worktree: &str,
+    kind: &str,
+    cwd: &str,
+    command: Option<&TerminalCommand>,
+    profile: Option<&str>,
+    now: i64,
+) -> rusqlite::Result<(TerminalId, RunSeq, Effect)> {
     let terminal = TerminalId(ulid::Ulid::generate());
     let id = terminal.to_string();
     let run = RunSeq(1);
@@ -592,8 +685,17 @@ pub(crate) fn create(
     };
     tx.execute(
         "INSERT INTO terminals (terminal_id, project_id, worktree, kind, current_run, \
-         created_at, one_shot) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![id, project, worktree, kind, run.to_string(), now, one_shot],
+         created_at, one_shot, profile) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id,
+            project,
+            worktree,
+            kind,
+            run.to_string(),
+            now,
+            one_shot,
+            profile
+        ],
     )?;
     reserve(tx, &id, run, cwd, command)?;
     let effect = Effect::Launch {
@@ -918,18 +1020,22 @@ fn start(
     }
     let shim = launch::shim_bin()?;
     let run_token = session_dir::new_run_token().map_err(|e| e.to_string())?;
-    // A shell runs with its project's accounts.
-    let project: Option<String> = shared
+    // A shell runs with its project's accounts, a global popup with its
+    // profile's.
+    let owner: Option<(String, Option<String>)> = shared
         .db()
         .query_row(
-            "SELECT project_id FROM terminals WHERE terminal_id = ?1",
+            "SELECT project_id, profile FROM terminals WHERE terminal_id = ?1",
             [terminal],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
         .map_err(|e| format!("cannot read the terminal's project: {e}"))?;
-    let profile = match project {
-        Some(project) => crate::profile::of_project(shared, &chasm_protocol::ProjectId(project))?,
+    let profile = match owner {
+        Some((_, Some(profile))) => crate::profile::Profile::resolve(&config, &profile)?,
+        Some((project, None)) => {
+            crate::profile::of_project(shared, &chasm_protocol::ProjectId(project))?
+        }
         None => crate::profile::for_new(shared, cwd)?,
     };
     let mut env = launch::child_env(

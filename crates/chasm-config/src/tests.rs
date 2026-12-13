@@ -219,6 +219,10 @@ fn wrong_values_of_each_kind_are_errors() {
             "terminal.popup_size: a size needs both width and height",
         ),
         (
+            "terminal: { popup_scope: app }",
+            "terminal.popup_scope: expected worktree or global, not \"app\"",
+        ),
+        (
             "terminal: { shell: sh }",
             "terminal.shell: expected an absolute path, not \"sh\"",
         ),
@@ -672,6 +676,20 @@ fn the_popup_shell_size_takes_a_popups_size() {
         config(text).terminal.popup_size,
         SizeSpec::Preset("small".into())
     );
+}
+
+#[test]
+fn the_popup_shell_is_the_worktrees_or_global() {
+    assert_eq!(config("").terminal.popup_scope, PopupScope::Worktree);
+    assert_eq!(
+        config("terminal: { popup_scope: global }")
+            .terminal
+            .popup_scope,
+        PopupScope::Global
+    );
+    // A channel's own scope replaces the file's.
+    let text = "terminal: { popup_scope: global }\nchannels:\n  dev-x:\n    terminal: { popup_scope: worktree }\n";
+    assert_eq!(config(text).terminal.popup_scope, PopupScope::Worktree);
 }
 
 #[test]

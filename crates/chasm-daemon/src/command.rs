@@ -555,6 +555,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::AssignPlaceProfile { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
+        | Action::EnsureGlobalPopup { .. }
         | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
@@ -784,6 +785,8 @@ enum Prep {
     Reopen(terminal::Reopen),
     /// What an `EnsurePopup` found about the popup's current run.
     Popup(Option<terminal::PopupRun>),
+    /// What an `EnsureGlobalPopup` found; `None` for an unknown profile.
+    GlobalPopup(Option<terminal::GlobalPopup>),
     /// A `StopAgent`'s writes to the agent as of before its state was
     /// read, and whether chasm continues turns a rate limit failed.
     StopAgent(Option<StopAgentSeen>),
@@ -1077,8 +1080,16 @@ fn prepare(shared: &Shared, action_id: ActionId, action: &Action) -> Result<Prep
         }
         Action::EnsurePopup { worktree: w } => {
             if let Some(terminal::Target::Worktree(path)) = &worktree {
-                prepared.kind = Prep::Popup(terminal::prepare_popup(shared, &w.project.0, path)?);
+                let of = terminal::PopupOf::Worktree {
+                    project: &w.project.0,
+                    path,
+                };
+                prepared.kind = Prep::Popup(terminal::prepare_popup(shared, of)?);
             }
+        }
+        Action::EnsureGlobalPopup { profile } => {
+            prepared.kind =
+                Prep::GlobalPopup(terminal::prepare_global(shared, profile.as_deref())?);
         }
         _ => {}
     }
@@ -1863,13 +1874,15 @@ fn decide(
         }
         Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
+        | Action::EnsureGlobalPopup { .. }
         | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. } => {
-            let (reopen, popup) = match prepared.kind {
-                Prep::Reopen(reopen) => (Some(reopen), None),
-                Prep::Popup(popup) => (None, popup),
-                _ => (None, None),
+            let (reopen, popup, global) = match prepared.kind {
+                Prep::Reopen(reopen) => (Some(reopen), None, None),
+                Prep::Popup(popup) => (None, popup, None),
+                Prep::GlobalPopup(global) => (None, None, global),
+                _ => (None, None, None),
             };
             terminal::decide(
                 tx,
@@ -1877,6 +1890,7 @@ fn decide(
                 prepared.worktree.as_ref(),
                 reopen,
                 popup,
+                global,
                 &mut fx.terminals,
             )?
         }
@@ -2135,6 +2149,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::SetActiveProfile { .. }
         | Action::CreateShell { .. }
         | Action::EnsurePopup { .. }
+        | Action::EnsureGlobalPopup { .. }
         | Action::RunPopup { .. }
         | Action::CloseTerminal { .. }
         | Action::ReopenTerminal { .. }
@@ -2173,11 +2188,13 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     // A pane closed, or a popup replaced, closes terminals: a replaced
     // popup's row goes before its replacement's, so a worktree never
     // shows two.
-    let replaced = matches!(action, Action::EnsurePopup { .. })
-        && fx
-            .terminals
-            .iter()
-            .any(|e| matches!(e, terminal::Effect::Close { .. }));
+    let replaced = matches!(
+        action,
+        Action::EnsurePopup { .. } | Action::EnsureGlobalPopup { .. }
+    ) && fx
+        .terminals
+        .iter()
+        .any(|e| matches!(e, terminal::Effect::Close { .. }));
     if closes_panes(action, &result) || replaced {
         shared.publish(GlobalMsg::ClosedTerminals);
     }
@@ -2547,6 +2564,7 @@ fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
         (
             Action::CreateShell { .. }
             | Action::EnsurePopup { .. }
+            | Action::EnsureGlobalPopup { .. }
             | Action::RunPopup { .. }
             | Action::ReopenTerminal { .. },
             ActResult::Done {

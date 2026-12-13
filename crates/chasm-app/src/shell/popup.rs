@@ -1,11 +1,46 @@
 //! The shell popup: toggling it over the selected worktree, keeping it in
 //! step with its terminal and drawing it.
+//!
+//! `terminal.popup_scope` says which popup shell ⌃F p shows: the selected
+//! worktree's own, or, when `global`, the shown profile's one popup shell,
+//! the same over every worktree and project. Changing the scope ends no
+//! shell: the worktrees' popups keep running, unshown while the scope is
+//! `global`, and the global one while it is `worktree`.
+
+use chasm_config::PopupScope;
 
 use super::*;
 
 impl Shell {
-    /// Shows the selected worktree's popup shell, starting one if it has
-    /// none, or hides the popup.
+    /// The popup shell ⌃F p shows over `worktree`, the selected one, as
+    /// `terminal.popup_scope` says; `None` for the worktree's own when
+    /// there is no worktree.
+    pub(super) fn scoped_popup(&self, worktree: Option<WorktreeRef>) -> Option<PopupOf> {
+        match self.interaction.popup_shell_scope {
+            PopupScope::Worktree => worktree.map(PopupOf::Worktree),
+            PopupScope::Global => Some(PopupOf::Global(self.profile.clone())),
+        }
+    }
+
+    /// The popup shell terminal `id` is, of any profile.
+    pub(super) fn popup_of(&self, id: TerminalId) -> Option<PopupOf> {
+        if let Some(popup) = self.all.popups.iter().find(|p| p.id == id) {
+            return Some(PopupOf::Worktree(popup.worktree.clone()));
+        }
+        let profile = self.all.global_popup_of(id)?;
+        Some(PopupOf::Global(Some(profile.to_owned())))
+    }
+
+    /// The shell of popup `of`, live or the last one that ended.
+    pub(super) fn popup_row(&self, of: &PopupOf) -> Option<&ShellRow> {
+        match of {
+            PopupOf::Worktree(worktree) => self.model.popup(worktree),
+            PopupOf::Global(profile) => self.model.global_popup(profile.as_deref()),
+        }
+    }
+
+    /// Shows the popup shell `terminal.popup_scope` names, starting one if
+    /// there is none, or hides the popup.
     pub(super) fn toggle_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_rename(cx);
         if self.popup.is_some() {
@@ -16,15 +51,20 @@ impl Shell {
         if self.keys_taken() {
             return;
         }
-        let Some(worktree) = self.selected_worktree() else {
+        let Some(of) = self.scoped_popup(self.selected_worktree()) else {
             self.notice = Some(Notice::Failed(
                 "A popup shell opens in a worktree, and this selection has none.".into(),
             ));
             cx.notify();
             return;
         };
-        let row = self.model.popup(&worktree);
-        let ensuring = self.ensuring.get(&worktree).copied();
+        self.show_popup(of, window, cx);
+    }
+
+    /// Shows popup shell `of`, starting one if there is none.
+    pub(super) fn show_popup(&mut self, of: PopupOf, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.popup_row(&of);
+        let ensuring = self.ensuring.get(&of).copied();
         let after = match (ensuring, row) {
             (Some(e), _) => e.after,
             (None, Some(row)) if self.popup_live(row, cx) => None,
@@ -40,12 +80,16 @@ impl Shell {
                 let after = row
                     .filter(|r| !matches!(r.lifecycle, TerminalLifecycle::Blocked { .. }))
                     .map(|r| (r.id, r.run));
-                let action = Action::EnsurePopup {
-                    worktree: worktree.clone(),
+                let action = match &of {
+                    PopupOf::Worktree(worktree) => Action::EnsurePopup {
+                        worktree: worktree.clone(),
+                    },
+                    PopupOf::Global(profile) => Action::EnsureGlobalPopup {
+                        profile: profile.clone(),
+                    },
                 };
                 let action = self.hub.update(cx, |hub, _| hub.act(action));
-                self.ensuring
-                    .insert(worktree.clone(), Ensuring { action, after });
+                self.ensuring.insert(of.clone(), Ensuring { action, after });
                 after
             }
         };
@@ -54,7 +98,7 @@ impl Shell {
         window.focus(&focus, cx);
         self.notice = None;
         self.popup = Some(Popup {
-            worktree,
+            of,
             restore,
             over: self.selected(),
             shown: None,
@@ -114,7 +158,7 @@ impl Shell {
         if popup.command.is_some() {
             return self.reconcile_command(window, cx);
         }
-        let row = self.model.popup(&popup.worktree).filter(|r| {
+        let row = self.popup_row(&popup.of).filter(|r| {
             popup
                 .after
                 .is_none_or(|(id, run)| r.id != id || r.run > run)
@@ -151,7 +195,7 @@ impl Shell {
                 }
                 // chasmd recovers it or replaces it.
                 Some((_, _, TerminalLifecycle::Blocked { .. }))
-                    if self.ensuring.contains_key(&popup.worktree) => {}
+                    if self.ensuring.contains_key(&popup.of) => {}
                 // Toggled again, it is replaced.
                 Some((_, _, TerminalLifecycle::Blocked { message })) => {
                     let notice = format!("chasmd can't reach the popup shell: {message}");
@@ -172,7 +216,7 @@ impl Shell {
                 }
                 // chasmd answered, and the current Index has no run for it:
                 // it ended, or was closed, before it ran.
-                None if !self.ensuring.contains_key(&popup.worktree) && self.index_current(cx) => {
+                None if !self.ensuring.contains_key(&popup.of) && self.index_current(cx) => {
                     self.hide_popup(cx);
                     self.notice = Some(Notice::Failed(
                         "The popup shell ended as it started.".to_owned(),
@@ -201,7 +245,7 @@ impl Shell {
 
     pub(super) fn popup_overlay(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         let popup = self.popup.as_ref()?;
-        let row = self.model.popup(&popup.worktree);
+        let row = self.popup_row(&popup.of);
         let mounted = popup
             .shown
             .and_then(|(id, run)| self.terminals.get(&id).filter(|m| m.run == run));
@@ -213,9 +257,15 @@ impl Shell {
         };
         let path = match command {
             Some(command) => command.dir.clone(),
+            // The global popup's row names the home directory it starts
+            // in as its worktree's path.
             None => row
                 .and_then(|r| r.cwd.clone())
-                .unwrap_or_else(|| popup.worktree.path.clone()),
+                .or_else(|| row.map(|r| r.worktree.path.clone()))
+                .unwrap_or_else(|| match &popup.of {
+                    PopupOf::Worktree(worktree) => worktree.path.clone(),
+                    PopupOf::Global(_) => "~".to_owned(),
+                }),
         };
         let viewport = window.viewport_size();
         let cell = command_popup::cell(window, cx);
@@ -354,5 +404,180 @@ impl Shell {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::layout::{LayoutRev, WorkspaceSelection};
+    use chasm_protocol::{DaemonRow, TerminalRow};
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::super::sidebar_view::tests::{index_events, mount};
+    use super::super::tests::{ack, acted, id, workspace_events_for_profile};
+    use super::*;
+    use crate::sidebar::model::tests::{of, profile_row, project, worktree};
+
+    fn wt(project: &str, path: &str) -> WorktreeRef {
+        WorktreeRef {
+            project: ProjectId(project.into()),
+            path: path.into(),
+        }
+    }
+
+    /// Shows the `work` profile with `selected` selected, at `rev`, with
+    /// popups of `scope`.
+    fn select(
+        shell: &Entity<Shell>,
+        cx: &mut VisualTestContext,
+        selected: WorktreeRef,
+        rev: u64,
+        scope: PopupScope,
+    ) {
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let selection = Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(rev),
+            worktree: Some(selected),
+        });
+        let seq = hub.read_with(cx, |hub, _| {
+            hub.state()
+                .snapshots(hub.handle(&Topic::Workspace {}).unwrap())
+        });
+        let events = workspace_events_for_profile(cx, seq, vec![selection], Some("work".into()));
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+        // The snapshot has no config, which is the default's.
+        shell.update(cx, |shell, _| shell.interaction.popup_shell_scope = scope);
+    }
+
+    fn toggle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        shell.update_in(cx, |shell, window, cx| shell.toggle_popup(window, cx));
+        cx.run_until_parked();
+    }
+
+    fn ensures(cx: &mut VisualTestContext) -> Vec<(ActionId, Action)> {
+        (acted(cx).into_iter())
+            .filter(|(_, a)| {
+                matches!(
+                    a,
+                    Action::EnsurePopup { .. } | Action::EnsureGlobalPopup { .. }
+                )
+            })
+            .collect()
+    }
+
+    /// What the popup over the window shows, and the terminal it has.
+    fn shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<(PopupOf, TerminalId)> {
+        shell.read_with(cx, |shell, _| {
+            let popup = shell.popup.as_ref()?;
+            let row = shell.popup_row(&popup.of)?;
+            Some((popup.of.clone(), row.id))
+        })
+    }
+
+    /// In global scope ⌃F p shows one shell over every worktree and
+    /// project, asked of chasmd once; in worktree scope each worktree has
+    /// its own again.
+    #[gpui::test]
+    fn the_global_popup_is_one_shell_over_every_worktree(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let rows = vec![
+            Row::Daemon(DaemonRow {
+                profiles: vec![profile_row("work", "Work")],
+                phase: DaemonPhase::Ready {},
+                harnesses: vec![],
+                usage: vec![],
+                plugin_problem: None,
+            }),
+            of("work", project("p", "Repo", "/repo")),
+            worktree("p", "/repo", Some("main"), true),
+            worktree("p", "/repo-b", Some("b"), false),
+            of("work", project("q", "Other", "/other")),
+            worktree("q", "/other", Some("main"), true),
+        ];
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, true, 0, rows), cx);
+        });
+        let global_scope = PopupScope::Global;
+        select(&shell, cx, wt("p", "/repo"), 1, global_scope);
+
+        toggle(&shell, cx);
+        let [(action, sent)] = &ensures(cx)[..] else {
+            panic!("{:?}", ensures(cx));
+        };
+        let global = PopupOf::Global(Some("work".into()));
+        assert_eq!(
+            *sent,
+            Action::EnsureGlobalPopup {
+                profile: Some("work".into())
+            }
+        );
+        let terminal: TerminalId = id(40);
+        // chasmd sends its row before the `Ack`.
+        let row = TerminalRow {
+            id: terminal,
+            worktree: wt("", "/Users/me"),
+            kind: chasm_protocol::TerminalKind::GlobalPopup,
+            profile: Some("work".into()),
+            run: RunSeq(1),
+            lifecycle: TerminalLifecycle::Starting {},
+            title: None,
+            cwd: None,
+            foreground: None,
+            created_ms: 1,
+            last_activity_ms: 1,
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        };
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, 1, vec![Row::Terminal(row)]), cx);
+        });
+        cx.run_until_parked();
+        ack(
+            cx,
+            *action,
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                draft_rev: None,
+            },
+        );
+        assert_eq!(shown(&shell, cx), Some((global.clone(), terminal)));
+
+        // Another worktree selected leaves it shown; shown again there, or
+        // in another project, it is the same shell.
+        select(&shell, cx, wt("p", "/repo-b"), 2, global_scope);
+        assert_eq!(shown(&shell, cx), Some((global.clone(), terminal)));
+        toggle(&shell, cx);
+        assert_eq!(shown(&shell, cx), None);
+        toggle(&shell, cx);
+        assert_eq!(shown(&shell, cx), Some((global.clone(), terminal)));
+        toggle(&shell, cx);
+        select(&shell, cx, wt("q", "/other"), 3, global_scope);
+        toggle(&shell, cx);
+        assert_eq!(shown(&shell, cx), Some((global.clone(), terminal)));
+        assert_eq!(ensures(cx).len(), 1);
+        // Hidden, it keeps running.
+        toggle(&shell, cx);
+
+        // In worktree scope the worktree's own is asked for.
+        shell.update(cx, |shell, _| {
+            shell.interaction.popup_shell_scope = PopupScope::Worktree;
+        });
+        toggle(&shell, cx);
+        assert_eq!(
+            ensures(cx).last().map(|(_, a)| a.clone()),
+            Some(Action::EnsurePopup {
+                worktree: wt("q", "/other")
+            })
+        );
+        let own = PopupOf::Worktree(wt("q", "/other"));
+        assert_eq!(
+            shell.read_with(cx, |shell, _| shell.popup.as_ref().map(|p| p.of.clone())),
+            Some(own)
+        );
     }
 }

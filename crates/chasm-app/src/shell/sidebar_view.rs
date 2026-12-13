@@ -1647,6 +1647,7 @@ pub(super) mod tests {
                 path: "/w/0".into(),
             },
             kind: TerminalKind::Shell {},
+            profile: None,
             run: chasm_model::RunSeq(1),
             lifecycle: TerminalLifecycle::Running {},
             title: None,

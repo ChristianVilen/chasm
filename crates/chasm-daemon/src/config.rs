@@ -127,6 +127,7 @@ impl Settings {
                 popups: current.config.popups.clone(),
                 popup_sizes: current.config.popup_sizes.clone(),
                 popup_shell_size: current.config.terminal.popup_size.clone(),
+                popup_shell_scope: current.config.terminal.popup_scope,
             }),
             idle_stop_secs: current.config.agents.idle_stop.map(|d| d.as_secs()),
             outside_processes: current.config.sidebar.outside_processes,

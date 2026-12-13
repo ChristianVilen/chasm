@@ -448,6 +448,126 @@ fn replays_and_popup_races_converge() {
     fx.child_pid(next, "1");
 }
 
+/// The global popup is one terminal whichever worktree asks, beside the
+/// worktree's own popup: an interactive shell in the home directory, in no
+/// worktree, whose next run starts there too.
+#[test]
+fn the_global_popup_is_in_no_worktree_beside_the_worktrees_own() {
+    let fx = Fixture::remaining();
+    let mut app = fx.app();
+    let ix = app.subscribe(Topic::Index {});
+    let home = fs::canonicalize(fx.live.env.home.path()).unwrap();
+    let home = home.to_str().unwrap().to_owned();
+    let own = terminal(&app.act(Action::EnsurePopup {
+        worktree: fx.worktree_ref(),
+    }));
+    let global = Action::EnsureGlobalPopup { profile: None };
+    let first = terminal(&app.act(global.clone()));
+    assert_ne!(first, own);
+    // Asked again, or by its profile's name, it is the same one; so is the
+    // worktree's.
+    assert_eq!(terminal(&app.act(global.clone())), first);
+    let implicit = Action::EnsureGlobalPopup {
+        profile: Some(chasm_config::IMPLICIT_PROFILE.into()),
+    };
+    assert_eq!(terminal(&app.act(implicit)), first);
+    assert_eq!(
+        terminal(&app.act(Action::EnsurePopup {
+            worktree: fx.worktree_ref(),
+        })),
+        own
+    );
+    let unknown = Action::EnsureGlobalPopup {
+        profile: Some("nope".into()),
+    };
+    assert_eq!(
+        app.act(unknown),
+        ActResult::Rejected {
+            reason: Rejection::NotFound {}
+        }
+    );
+
+    let row = wait_row(&mut app, ix, first, "Running", |t| {
+        t.lifecycle == TerminalLifecycle::Running {}
+    });
+    assert_eq!(row.kind, TerminalKind::GlobalPopup);
+    assert_eq!(row.profile.as_deref(), Some(chasm_config::IMPLICIT_PROFILE));
+    assert_eq!(
+        row.worktree,
+        WorktreeRef {
+            project: ProjectId(String::new()),
+            path: home.clone(),
+        }
+    );
+    let own_row = terminal_row(&app, ix, own).unwrap();
+    assert_eq!((own_row.kind, own_row.profile), (TerminalKind::Popup, None));
+
+    // It starts in the home directory with no worktree or session of its
+    // own in its environment.
+    let intent = |run: &str| -> Intent {
+        let dir = chasm_run::run_dir(&fx.live.env.paths, &first.to_string(), run);
+        serde_json::from_slice(&fs::read(dir.join(INTENT)).unwrap()).unwrap()
+    };
+    let started = intent("1");
+    assert_eq!(started.cwd.as_deref(), Some(Path::new(&home)));
+    for key in ["CHASM_WORKTREE", "CHASM_SESSION"] {
+        assert!(!started.env.contains_key(key), "{key} in {:?}", started.env);
+    }
+    assert!(started.direnv_keys.is_empty());
+
+    // Once its shell has exited, its next run starts in the home directory.
+    let pid = fx.child_pid(first, "1");
+    fx.viewer(first, "1").type_line("cd /tmp; exit");
+    wait_until(
+        "the global popup's run to end",
+        || matches!(fx.run(first, "1"), Some(r) if matches!(r.state, RunState::Exited { .. })),
+    );
+    assert_eq!(terminal(&app.act(global)), first);
+    assert_ne!(fx.child_pid(first, "2"), pid);
+    assert_eq!(intent("2").cwd.as_deref(), Some(Path::new(&home)));
+    assert!(alive(fx.child_pid(own, "1")));
+}
+
+/// Each profile has its own global popup, run with its accounts; with no
+/// profile named, it is the active profile's.
+#[test]
+fn each_profile_has_its_own_global_popup() {
+    let base = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(base.path()).unwrap();
+    for id in ["work", "personal"] {
+        fs::create_dir_all(base.join(format!(".claude-{id}"))).unwrap();
+    }
+    let config = format!(
+        "terminal:\n  shell: /bin/sh\nprofiles:\n  \
+         work:\n    claude_dir: '{b}/.claude-work'\n  \
+         personal:\n    default: true\n    claude_dir: '{b}/.claude-personal'\n",
+        b = base.display()
+    );
+    let fx = Fixture::with_config(&config);
+    let mut app = fx.app();
+    let ix = app.subscribe(Topic::Index {});
+    let of = |profile: Option<&str>| Action::EnsureGlobalPopup {
+        profile: profile.map(str::to_owned),
+    };
+    let personal = terminal(&app.act(of(Some("personal"))));
+    let work = terminal(&app.act(of(Some("work"))));
+    assert_ne!(personal, work);
+    assert_eq!(terminal(&app.act(of(None))), personal);
+    app.act(Action::SetActiveProfile {
+        profile: "work".into(),
+    });
+    assert_eq!(terminal(&app.act(of(None))), work);
+    for (id, profile) in [(personal, "personal"), (work, "work")] {
+        fx.child_pid(id, "1");
+        let row = terminal_row(&app, ix, id).unwrap();
+        assert_eq!(row.profile.as_deref(), Some(profile));
+        let claude_dir = base.join(format!(".claude-{profile}"));
+        let mut viewer = fx.viewer(id, "1");
+        viewer.type_line("echo \"dir=$CLAUDE_CONFIG_DIR\"");
+        assert_eq!(viewer.wait_row("dir="), claude_dir.to_str().unwrap());
+    }
+}
+
 /// A config file naming `shell` as the terminals' shell.
 fn shell_config(shell: &Path) -> String {
     format!("terminal:\n  shell: '{}'\n", shell.display())

@@ -480,7 +480,8 @@ pub(crate) fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecy
 
 const TERMINAL_COLUMNS: &str = "t.terminal_id, t.project_id, t.worktree, \
      CASE WHEN t.one_shot THEN 'command-popup' ELSE t.kind END, t.current_run, \
-     t.created_at, r.reported_cwd, r.command, r.command_name, r.last_activity_at FROM terminals t \
+     t.created_at, r.reported_cwd, r.command, r.command_name, r.last_activity_at, t.profile \
+     FROM terminals t \
      LEFT JOIN terminal_runs r \
      ON r.terminal_id = t.terminal_id AND r.run_id = t.current_run WHERE t.closed_at IS NULL";
 
@@ -527,6 +528,7 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
     let kind: String = r.get(3)?;
     let run: String = r.get(4)?;
     let created_ms: i64 = r.get(5)?;
+    let profile: Option<String> = r.get(10)?;
     let (Ok(id), Some(run)) = (id.parse::<TerminalId>(), parse_run(&run)) else {
         return Ok(None);
     };
@@ -537,10 +539,12 @@ fn read_terminal(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TerminalRow>>
             path: r.get(2)?,
         },
         kind: match kind.as_str() {
+            "popup" if profile.is_some() => TerminalKind::GlobalPopup,
             "popup" => TerminalKind::Popup,
             "command-popup" => TerminalKind::CommandPopup,
             _ => TerminalKind::Shell,
         },
+        profile,
         run,
         lifecycle: TerminalLifecycle::Starting {},
         title: None,
@@ -658,6 +662,7 @@ mod tests {
                 path: "/w".into(),
             },
             kind: TerminalKind::Shell,
+            profile: None,
             run: RunSeq(1),
             lifecycle: TerminalLifecycle::Running {},
             title: None,

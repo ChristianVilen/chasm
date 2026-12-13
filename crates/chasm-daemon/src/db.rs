@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0015_archive.sql"),
     include_str!("../migrations/0016_checkouts.sql"),
     include_str!("../migrations/0017_speed.sql"),
+    include_str!("../migrations/0018_global_popups.sql"),
 ];
 
 /// The last of the migrations the first one replaced, for databases they

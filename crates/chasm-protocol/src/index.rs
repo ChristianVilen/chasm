@@ -350,9 +350,16 @@ pub struct WorktreeRef {
 pub struct TerminalRow {
     pub id: TerminalId,
     /// The worktree the terminal belongs to, fixed at creation. The shell's
-    /// own directory is [`Self::cwd`].
+    /// own directory is [`Self::cwd`]. A
+    /// [`TerminalKind::GlobalPopup`] belongs to none: its project is
+    /// empty and its path is the home directory it starts in.
     pub worktree: WorktreeRef,
     pub kind: TerminalKind,
+    /// The profile a [`TerminalKind::GlobalPopup`] is of, whose accounts
+    /// it runs with; `None` for a worktree's terminal, which runs with its
+    /// project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// The current run: with [`Self::id`], the PTY shim to attach to.
     pub run: RunSeq,
     pub lifecycle: TerminalLifecycle,
@@ -413,6 +420,10 @@ pub enum TerminalKind {
     /// A command run once over the window by a configured popup. It is
     /// in no layout and is closed when its result is read.
     CommandPopup,
+    /// A profile's global popup shell, shown over every worktree when
+    /// `terminal.popup_scope` is `global`; at most one per profile is
+    /// live. It belongs to no worktree.
+    GlobalPopup,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -55,7 +55,8 @@
               }
             },
             "popup_sizes": { "wide": { "width": { "Cells": 100 }, "height": { "Percent": 50 } } },
-            "popup_shell_size": { "Preset": "large" }
+            "popup_shell_size": { "Preset": "large" },
+            "popup_shell_scope": "Global"
           },
           "notification_sounds": {
             "needs_you": "Glass",

@@ -169,6 +169,33 @@ pub struct Terminal {
     /// window's size and the terminal font set it as the popup opens and
     /// whenever either changes. Default `big`.
     pub popup_size: SizeSpec,
+    /// `terminal.popup_scope`: whether ⌃F p shows the selected worktree's
+    /// own popup shell or one popup shell shared by every worktree and
+    /// project. Default `worktree`.
+    pub popup_scope: PopupScope,
+}
+
+/// The values of `terminal.popup_scope`: which popup shell ⌃F p shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PopupScope {
+    /// `worktree`: each worktree has its own popup shell, started in it.
+    #[default]
+    Worktree,
+    /// `global`: one popup shell for the whole app (one per profile, with
+    /// that profile's accounts), started in the home directory and tied to
+    /// no worktree, so it stays the same across worktree and project
+    /// switches. The worktrees' own popup shells keep running, unshown,
+    /// until the scope is `worktree` again.
+    Global,
+}
+
+impl PopupScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Worktree => "worktree",
+            Self::Global => "global",
+        }
+    }
 }
 
 /// The values of `terminal.padding_color`, Ghostty's
@@ -676,6 +703,7 @@ impl Default for Config {
                 remain_on_exit: false,
                 copy_on_select: true,
                 popup_size: SizeSpec::Preset(POPUP_SHELL_PRESET.to_owned()),
+                popup_scope: PopupScope::default(),
             },
             worktree: Worktree {
                 hook_timeout: Duration::from_secs(10 * 60),
@@ -1122,6 +1150,20 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(popups::show_size(&c.terminal.popup_size)),
+        default: "",
+    },
+    Key {
+        path: "terminal.popup_scope",
+        set: |c, n, _| {
+            let text = scalar(n, "worktree or global")?;
+            c.terminal.popup_scope = match text.trim() {
+                "worktree" => PopupScope::Worktree,
+                "global" => PopupScope::Global,
+                _ => return Err(format!("expected worktree or global, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.terminal.popup_scope.as_str().to_owned()),
         default: "",
     },
     Key {

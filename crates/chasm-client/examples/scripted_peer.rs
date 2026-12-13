@@ -134,6 +134,7 @@ fn terminal(n: u128, kind: TerminalKind, lifecycle: TerminalLifecycle) -> Termin
             path: "/w/feature".into(),
         },
         kind,
+        profile: None,
         run: RunSeq(1),
         lifecycle,
         title: None,

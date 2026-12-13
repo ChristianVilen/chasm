@@ -390,6 +390,8 @@ fn fixtures_cover_every_variant() {
         ("Dir", variants::<chasm_config::Dir>()),
         ("Paste", variants::<chasm_config::Paste>()),
         ("SizeSpec", variants::<chasm_config::SizeSpec>()),
+        // `Worktree`, the default, is left out of `Interaction`.
+        ("PopupScope", &["Global"][..]),
         ("ToolKind", variants::<model::ToolKind>()),
         ("ToolOutcome", variants::<model::ToolOutcome>()),
         ("SpoolFile", variants::<model::SpoolFile>()),

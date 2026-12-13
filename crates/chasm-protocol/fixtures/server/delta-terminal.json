@@ -45,6 +45,27 @@
         }
       },
       {
+        "Upsert": {
+          "Terminal": {
+            "id": "01JEB6T0000000000000000005",
+            "worktree": {
+              "project": "",
+              "path": "/Users/me"
+            },
+            "kind": "GlobalPopup",
+            "profile": "work",
+            "run": 2,
+            "lifecycle": {
+              "Running": {}
+            },
+            "cwd": "/Users/me",
+            "created_ms": 1764850000000,
+            "last_activity_ms": 1764850200000,
+            "bell_seq": 0
+          }
+        }
+      },
+      {
         "Remove": {
           "Terminal": {
             "id": "01JEB6T0000000000000000003"

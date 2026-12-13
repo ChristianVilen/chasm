@@ -230,6 +230,7 @@ mod tests {
             id: ulid::<TerminalId>(n),
             worktree: wt("/a"),
             kind: TerminalKind::Shell,
+            profile: None,
             run: RunSeq(1),
             lifecycle: TerminalLifecycle::Running {},
             title: None,

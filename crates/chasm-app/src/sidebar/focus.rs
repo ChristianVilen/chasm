@@ -1159,6 +1159,7 @@ mod tests {
             id: tid(n),
             worktree: wt(path),
             kind: TerminalKind::Shell,
+            profile: None,
             run: RunSeq(1),
             lifecycle: TerminalLifecycle::Running {},
             title: None,

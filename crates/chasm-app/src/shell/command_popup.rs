@@ -23,7 +23,7 @@ use chasm_protocol::TerminalLifecycle;
 use chasm_protocol::{ActResult, Action, Created};
 use gpui::{ClipboardItem, Context, FocusHandle, Focusable as _, WeakEntity, Window};
 
-use super::{Notice, Popup, Shell};
+use super::{Notice, Popup, PopupOf, Shell};
 use crate::chat::ChatView;
 use crate::keymap::Call;
 
@@ -163,7 +163,7 @@ impl Shell {
         window.focus(&focus, cx);
         self.notice = None;
         self.popup = Some(Popup {
-            worktree,
+            of: PopupOf::Worktree(worktree),
             restore,
             over: self.selected(),
             shown: None,

@@ -644,6 +644,17 @@ pub enum Action {
     /// Names the worktree's live popup shell in [`Created::Terminal`],
     /// starting one if there is none. Concurrent calls get the same one.
     EnsurePopup { worktree: WorktreeRef },
+    /// Names `profile`'s global popup shell (`terminal.popup_scope:
+    /// global`) in [`Created::Terminal`], starting one if there is none:
+    /// an interactive shell in the home directory, in no worktree, with
+    /// the profile's accounts. Its row is of kind
+    /// [`TerminalKind::GlobalPopup`](crate::TerminalKind::GlobalPopup).
+    /// `None` is the active profile. Concurrent calls get the same one;
+    /// rejected as `NotFound` for a profile config.yaml doesn't set.
+    EnsureGlobalPopup {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+    },
     /// Starts a terminal that runs `command` once, in `cwd`, with `env`
     /// added to its environment, outside the worktree's layout; `Done`
     /// names it with [`Created::Terminal`]. Its row is of kind

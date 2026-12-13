@@ -279,6 +279,12 @@ enum Command {
     CreateShell(WorktreeArgs),
     /// Name the worktree's popup shell, starting one if it has none
     EnsurePopup(WorktreeArgs),
+    /// Name a profile's global popup shell, starting one if it has none
+    EnsureGlobalPopup {
+        /// The profile; the active one if not given
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Rebase a worktree's branch onto its base, as the palette's "Rebase
     /// onto" does
     RebaseWorktree(WorktreeArgs),
@@ -613,6 +619,7 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
         Command::EnsurePopup(args) => Action::EnsurePopup {
             worktree: worktree(paths, args)?,
         },
+        Command::EnsureGlobalPopup { profile } => Action::EnsureGlobalPopup { profile },
         Command::RebaseWorktree(args) => Action::RebaseWorktree {
             worktree: worktree(paths, args)?,
             onto: None,

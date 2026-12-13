@@ -31,6 +31,9 @@ pub struct SidebarModel {
     /// Popup shells, which the sidebar doesn't list: at most one row per
     /// worktree, its live one, else its last.
     pub popups: Vec<ShellRow>,
+    /// Each profile's global popup shell, by profile, which the sidebar
+    /// doesn't list: its live one, else its last.
+    pub global_popups: BTreeMap<String, ShellRow>,
     /// Terminals running a configured popup's command, which the sidebar
     /// doesn't list.
     pub command_popups: Vec<ShellRow>,
@@ -360,6 +363,7 @@ impl SidebarModel {
         let mut sessions: Vec<&SessionSummary> = Vec::new();
         let mut terminals: Vec<&TerminalRow> = Vec::new();
         let mut popups: Vec<&TerminalRow> = Vec::new();
+        let mut global_popups: Vec<&TerminalRow> = Vec::new();
         let mut command_popups: Vec<ShellRow> = Vec::new();
         let mut daemon = None;
         let mut harnesses = Vec::new();
@@ -390,6 +394,7 @@ impl SidebarModel {
                 Row::Session(s) => sessions.push(s),
                 Row::Terminal(t) if t.kind == TerminalKind::Shell => terminals.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::Popup => popups.push(t),
+                Row::Terminal(t) if t.kind == TerminalKind::GlobalPopup => global_popups.push(t),
                 Row::Terminal(t) if t.kind == TerminalKind::CommandPopup => {
                     command_popups.push(ShellRow::new(t));
                 }
@@ -496,19 +501,25 @@ impl SidebarModel {
                 None => project.loose_shells.push(row),
             }
         }
-        // A worktree's live popup wins over its ended ones, then the newest.
-        popups.sort_by_key(|t| {
+        // A worktree's or profile's live popup wins over its ended ones,
+        // then the newest.
+        let order = |t: &&TerminalRow| {
             let live = matches!(
                 t.lifecycle,
                 TerminalLifecycle::Starting {} | TerminalLifecycle::Running {}
             );
             (live, t.created_ms, t.id)
-        });
+        };
+        popups.sort_by_key(order);
+        global_popups.sort_by_key(order);
         let mut by_worktree = BTreeMap::new();
         for t in popups {
             by_worktree.insert((&t.worktree.project, &t.worktree.path), ShellRow::new(t));
         }
         let popups = by_worktree.into_values().collect();
+        let global_popups = (global_popups.into_iter())
+            .map(|t| (t.profile.clone().unwrap_or_default(), ShellRow::new(t)))
+            .collect();
         let mut projects: Vec<_> = projects.into_values().collect();
         for p in &mut projects {
             p.worktrees.sort_by(|a, b| {
@@ -527,6 +538,7 @@ impl SidebarModel {
             other,
             other_shells,
             popups,
+            global_popups,
             command_popups,
             archived,
             side_chats,
@@ -648,6 +660,7 @@ impl SidebarModel {
                 .map(|(id, m)| (*id, m.clone()))
                 .collect(),
             popups: shells(&self.popups),
+            global_popups: self.global_popups.clone(),
             command_popups: shells(&self.command_popups),
             other_shells: self.other_shells.clone(),
             archived: self.archived.iter().filter(mine).cloned().collect(),
@@ -691,6 +704,9 @@ impl SidebarModel {
                 Some(self.agent(id)?.profile.as_str()).filter(|p| !p.is_empty())
             }
             Selection::Terminal(id) => {
+                if let Some(profile) = self.global_popup_of(id) {
+                    return Some(profile);
+                }
                 let shell = (self.shell(id))
                     .or_else(|| self.popups.iter().find(|p| p.id == id))
                     .or_else(|| self.command_popup(id))?;
@@ -792,6 +808,20 @@ impl SidebarModel {
     /// The popup shell of `worktree`, live or the last one that ended.
     pub fn popup(&self, worktree: &WorktreeRef) -> Option<&ShellRow> {
         self.popups.iter().find(|p| p.worktree == *worktree)
+    }
+
+    /// The global popup shell of `profile`, live or the last one that
+    /// ended; with no profile, that of the profile the model is scoped to.
+    pub fn global_popup(&self, profile: Option<&str>) -> Option<&ShellRow> {
+        let profile = profile.or(self.scope.as_deref())?;
+        self.global_popups.get(profile)
+    }
+
+    /// Whether terminal `id` is a global popup shell, and whose.
+    pub fn global_popup_of(&self, id: TerminalId) -> Option<&str> {
+        (self.global_popups.iter())
+            .find(|(_, p)| p.id == id)
+            .map(|(profile, _)| profile.as_str())
     }
 
     /// The worktree the selection works in, as a popup shell needs one: a
@@ -1091,6 +1121,7 @@ pub(crate) mod tests {
                 path: path.into(),
             },
             kind,
+            profile: None,
             run: RunSeq(1),
             lifecycle: TerminalLifecycle::Running {},
             title: None,

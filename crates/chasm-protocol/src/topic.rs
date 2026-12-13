@@ -109,6 +109,14 @@ pub struct Interaction {
     /// `terminal.popup_size`, the popup shell's size.
     #[serde(default = "popup_shell_size")]
     pub popup_shell_size: chasm_config::SizeSpec,
+    /// `terminal.popup_scope`, which popup shell ⌃F p shows; absent for
+    /// the default, the worktree's own.
+    #[serde(default, skip_serializing_if = "is_worktree_scope")]
+    pub popup_shell_scope: chasm_config::PopupScope,
+}
+
+fn is_worktree_scope(scope: &chasm_config::PopupScope) -> bool {
+    *scope == chasm_config::PopupScope::Worktree
 }
 
 fn popup_shell_size() -> chasm_config::SizeSpec {
@@ -123,6 +131,7 @@ impl Default for Interaction {
             popups: Default::default(),
             popup_sizes: Default::default(),
             popup_shell_size: popup_shell_size(),
+            popup_shell_scope: Default::default(),
         }
     }
 }
@@ -160,7 +169,8 @@ pub struct AppConfig {
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_config::TerminalFont,
-    /// `keys`, `popups`, `popup_sizes` and `terminal.popup_size`.
+    /// `keys`, `popups`, `popup_sizes`, `terminal.popup_size` and
+    /// `terminal.popup_scope`.
     pub interaction: Box<Interaction>,
     /// `agents.idle_stop` in seconds: how long an agent waits for a prompt
     /// before chasm stops its process; `None` when it never does.

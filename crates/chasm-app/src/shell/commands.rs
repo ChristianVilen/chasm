@@ -43,7 +43,8 @@ impl Shell {
                 return (!self.all.multi()).then(|| "There is only one profile.".into());
             }
             Cmd::TogglePopup => {
-                return self.selected_worktree().is_none().then(|| {
+                let of = self.scoped_popup(self.selected_worktree());
+                return of.is_none().then(|| {
                     "A popup shell opens in a worktree, and this selection has none.".into()
                 });
             }

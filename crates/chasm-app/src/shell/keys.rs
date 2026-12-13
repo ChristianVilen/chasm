@@ -1488,10 +1488,10 @@ mod tests {
             assert_eq!(shell.visible_leaves(), []);
 
             shell.popup = Some(super::super::Popup {
-                worktree: WorktreeRef {
+                of: super::super::PopupOf::Worktree(WorktreeRef {
                     project: chasm_protocol::ProjectId("p".into()),
                     path: "/w".into(),
-                },
+                }),
                 restore: None,
                 over: None,
                 shown: Some((id(2), chasm_model::RunSeq(1))),

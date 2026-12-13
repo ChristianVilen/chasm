@@ -585,6 +585,7 @@ impl Publisher {
             } else {
                 TerminalKind::Shell
             },
+            profile: None,
             run,
             lifecycle,
             title: Some(format!("terminal {n}")),
