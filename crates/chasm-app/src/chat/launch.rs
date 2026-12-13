@@ -1324,7 +1324,7 @@ impl ChatView {
                     .tooltip_beside(|_, cx| {
                         crate::tooltip::keyed(
                             "Where the agent runs: a new worktree, or one that exists.",
-                            Some("⌥L"),
+                            Some(chasm_editor::by_platform!("⌥L", "Alt+L")),
                             cx,
                         )
                     })
@@ -1550,7 +1550,11 @@ impl ChatView {
                             .cursor_pointer()
                             .hover(|s| s.bg(style::hover()))
                             .tooltip_beside(|_, cx| {
-                                crate::tooltip::keyed("Choose the starting branch", Some("⌥B"), cx)
+                                crate::tooltip::keyed(
+                                    "Choose the starting branch",
+                                    Some(chasm_editor::by_platform!("⌥B", "Alt+B")),
+                                    cx,
+                                )
                             })
                             .child(
                                 icon(Icon::ChevronDown, style::icon::I10)

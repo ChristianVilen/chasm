@@ -1227,6 +1227,7 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    const PREFIX_SPACE: &str = chasm_editor::by_platform!("ctrl-f space", "ctrl-shift-space space");
     use chasm_protocol::{
         AttentionRank, AttentionReason, DaemonPhase, DaemonRow, EffectiveAttention, Row, Topic,
     };
@@ -1295,9 +1296,10 @@ mod tests {
             ],
         );
         assert_eq!(shell.read_with(cx, |s, _| s.selected()), None);
-        for (keys, expected) in [("ctrl-f space", 2), ("shift-cmd-a", 4), ("ctrl-f space", 2)] {
+        let attention = chasm_editor::by_platform!("shift-cmd-a", "ctrl-shift-a");
+        for (keys, expected) in [(PREFIX_SPACE, 2), (attention, 4), (PREFIX_SPACE, 2)] {
             cx.simulate_keystrokes(keys);
-            if keys == "ctrl-f space" {
+            if keys == PREFIX_SPACE {
                 cx.simulate_event(gpui::KeyUpEvent {
                     keystroke: gpui::Keystroke::parse("space").unwrap(),
                 });
@@ -1314,7 +1316,7 @@ mod tests {
         let workspace = workspace_events_for_profile(cx, 1, vec![], Some("work".into()));
         hub.update(cx, |hub, cx| hub.apply_events(workspace, cx));
         cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-f space");
+        cx.simulate_keystrokes(PREFIX_SPACE);
         assert_eq!(
             shell.read_with(cx, |s, _| s.selected()),
             Some(Selection::Agent(id(1)))
@@ -1325,7 +1327,7 @@ mod tests {
     fn next_attention_does_not_reverse_a_pending_profile_switch(cx: &mut TestAppContext) {
         let (shell, cx) = attention_queue(cx, vec![waiting(1, "home", AttentionRank::NeedsYou)]);
         shell.update(cx, |s, cx| assert!(s.switch_profile("work", cx)));
-        cx.simulate_keystrokes("ctrl-f space");
+        cx.simulate_keystrokes(PREFIX_SPACE);
         shell.read_with(cx, |s, _| {
             assert_eq!(s.switching.as_ref().unwrap().1, "work");
             assert!(s.pending_jump.is_none());
@@ -1336,7 +1338,7 @@ mod tests {
     #[gpui::test]
     fn next_attention_is_empty_when_only_another_profile_needs_you(cx: &mut TestAppContext) {
         let (shell, cx) = attention_queue(cx, vec![waiting(1, "work", AttentionRank::NeedsYou)]);
-        cx.simulate_keystrokes("ctrl-f space");
+        cx.simulate_keystrokes(PREFIX_SPACE);
         shell.read_with(cx, |s, cx| {
             assert!(s.switching.is_none());
             assert_eq!(s.selected(), None);

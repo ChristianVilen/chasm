@@ -68,18 +68,30 @@ mod tests {
         cx.update(|cx| keymap::apply(&Keymap::default(), cx));
         assert_eq!(
             shown(cx, focus),
-            ("Focus on this project".to_owned(), vec!["⌥⌘F".to_owned()])
+            (
+                "Focus on this project".to_owned(),
+                chasm_editor::by_platform!(
+                    vec!["⌥⌘F".to_owned()],
+                    vec!["Ctrl+Shift+Space".to_owned(), "Ctrl+O".to_owned()]
+                )
+            )
         );
 
         // The file's key replaces the built-in one.
         let rebound = "keys:\n  direct:\n    alt-cmd-f: none\n    ctrl-cmd-o: toggle-focus\n";
         cx.update(|cx| keymap::apply(&configured(rebound), cx));
-        assert_eq!(shown(cx, focus).1, vec!["⌃⌘O"]);
+        assert_eq!(
+            shown(cx, focus).1,
+            vec![chasm_editor::by_platform!("⌃⌘O", "Ctrl+Super+O")]
+        );
 
         // Without a direct key, the prefix and the key after it, a cap each.
         let prefix_only = "keys:\n  direct:\n    alt-cmd-f: none\n";
         cx.update(|cx| keymap::apply(&configured(prefix_only), cx));
-        assert_eq!(shown(cx, focus).1, vec!["⌃F", "⌃O"]);
+        assert_eq!(
+            shown(cx, focus).1,
+            chasm_editor::by_platform!(vec!["⌃F", "⌃O"], vec!["Ctrl+Shift+Space", "Ctrl+O"])
+        );
 
         // Unbound everywhere: the label alone.
         let unbound = "keys:\n  direct:\n    alt-cmd-f: none\n  prefix:\n    ctrl-o: none\n";

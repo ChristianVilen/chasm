@@ -375,7 +375,10 @@ impl ChatView {
             danger: false,
             icon_image: false,
         };
-        let items = [item("Quote in reply", ">", true), item("Copy", "⌘C", false)];
+        let items = [
+            item("Quote in reply", ">", true),
+            item("Copy", chasm_editor::by_platform!("⌘C", "Ctrl+C"), false),
+        ];
         let pick = cx.entity().downgrade();
         let dismiss = pick.clone();
         Some(

@@ -22,6 +22,32 @@ fn rendered(parsed: &Parsed) -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_quit_is_reserved() {
+    for yaml in [
+        "keys: {prefix_key: ctrl-shift-q}",
+        "keys: {direct: {shift-ctrl-q: search}}",
+        "keys: {composer: {ctrl-Q: send}}",
+    ] {
+        assert!(parse(yaml).has_errors(), "{yaml}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_shifted_symbols_need_the_typed_symbol() {
+    let parsed = parse("keys: {direct: {ctrl-shift-+: none}}");
+    assert!(parsed.has_errors());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_clipboard_overrides_explain_terminal_scope() {
+    let parsed = parse("keys: {direct: {ctrl-shift-c: search}}");
+    assert!(rendered(&parsed)[0].contains("while a terminal has focus"));
+}
+
 #[test]
 fn no_text_is_every_default() {
     assert_eq!(parse(""), Parsed::defaults());
@@ -112,7 +138,10 @@ fn every_key_is_read() {
     assert_eq!(c.terminal.scrollback, Some(500));
     assert!(c.terminal.cursor_blink);
     assert!(c.terminal.option_as_meta);
-    assert!(!config("").terminal.option_as_meta);
+    assert_eq!(
+        config("").terminal.option_as_meta,
+        cfg!(target_os = "linux")
+    );
     assert_eq!(c.terminal.padding_color, PaddingColor::ExtendAlways);
     assert_eq!(config("").terminal.padding_color, PaddingColor::Extend);
     assert!(c.terminal.remain_on_exit);
@@ -523,9 +552,16 @@ fn show_lists_each_named_entry_with_its_source() {
     assert_eq!(line("keys.prefix.ctrl-g"), ("popup p --x", Source::File));
     assert_eq!(line("keys.prefix.x"), ("none", Source::File));
     assert_eq!(line("keys.prefix.c"), ("new-shell-tab", Source::Default));
-    assert_eq!(line("keys.prefix_key"), ("ctrl-f", Source::Default));
     assert_eq!(
-        line("keys.direct.cmd-t"),
+        line("keys.prefix_key"),
+        (DEFAULT_PREFIX_KEY, Source::Default)
+    );
+    assert_eq!(
+        line(if cfg!(target_os = "linux") {
+            "keys.direct.ctrl-shift-t"
+        } else {
+            "keys.direct.cmd-t"
+        }),
         ("new-agent-tab", Source::Default)
     );
     assert_eq!(line("popups.p.command"), ("b", Source::Channel));
@@ -652,6 +688,12 @@ fn a_channel_overrides_single_keys_and_popups() {
 #[test]
 fn bad_keys_and_popups_are_errors_that_leave_the_default() {
     for (text, message) in [
+        #[cfg(target_os = "linux")]
+        (
+            "keys: { prefix_key: ctrl-v }",
+            "keys.prefix_key: \"ctrl-v\" can't be the prefix: the app needs it",
+        ),
+        #[cfg(not(target_os = "linux"))]
         (
             "keys: { prefix_key: cmd-v }",
             "keys.prefix_key: \"cmd-v\" can't be the prefix: the app needs it",
@@ -707,15 +749,20 @@ fn bad_keys_and_popups_are_errors_that_leave_the_default() {
 
 #[test]
 fn a_pane_key_warns_but_rebinding_a_built_in_is_quiet() {
-    let parsed = parse(
-        "popups: { p: { command: x } }\nkeys:\n  direct:\n    cmd-v: popup p\n    cmd-k: popup p\n    cmd-shift-e: popup p\n",
-    );
+    let paste = if cfg!(target_os = "linux") {
+        "ctrl-v"
+    } else {
+        "cmd-v"
+    };
+    let parsed = parse(&format!(
+        "popups: {{ p: {{ command: x }} }}\nkeys:\n  direct:\n    {paste}: popup p\n    cmd-k: popup p\n    cmd-shift-e: popup p\n"
+    ));
     let c = parsed.config.as_ref().unwrap();
     assert_eq!(c.keys.direct.len(), 3);
     assert!(!parsed.has_errors());
     let warnings = rendered(&parsed);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains("keys.direct.cmd-v"));
+    assert!(warnings[0].contains(&format!("keys.direct.{paste}")));
 }
 
 #[test]
@@ -746,11 +793,13 @@ fn an_unknown_command_suggests_the_nearest() {
 
 #[test]
 fn a_direct_key_that_is_the_prefix_key_is_dropped() {
-    let parsed = parse("keys:\n  direct:\n    ctrl-f: split-right\n    cmd-j: split-down\n");
+    let parsed = parse(
+        "keys:\n  prefix_key: ctrl-f\n  direct:\n    ctrl-f: split-right\n    cmd-j: split-down\n",
+    );
     assert_eq!(
         rendered(&parsed),
         [
-            "config.yaml:3: keys.direct.ctrl-f: is the prefix key; bind it under keys.prefix, \
+            "config.yaml:4: keys.direct.ctrl-f: is the prefix key; bind it under keys.prefix, \
           or change keys.prefix_key"
         ]
     );
@@ -769,6 +818,15 @@ fn a_direct_ctrl_or_alt_key_without_cmd_warns() {
         "keys:\n  direct:\n    ctrl-l: split-right\n    alt-x: split-down\n    ctrl-cmd-x: split-down\n    alt-cmd-x: split-down\n    ctrl-y: none\n    ctrl-alt-l: split-down\n",
     );
     assert!(!parsed.has_errors());
+    if cfg!(target_os = "linux") {
+        assert_eq!(rendered(&parsed).len(), 3);
+        assert!(
+            rendered(&parsed)
+                .iter()
+                .all(|w| w.contains("while a terminal has focus"))
+        );
+        return;
+    }
     assert_eq!(
         rendered(&parsed),
         [
@@ -1644,12 +1702,27 @@ fn composer_keys_are_read_and_checked() {
     let has = |k: &str, c: &str| bound.contains(&(k.to_owned(), KeyBinding::Command(c.to_owned())));
     assert!(!bound.iter().any(|(k, _)| k == "enter"));
     assert!(has("cmd-enter", "send") && has("alt-cmd-enter", "steer"));
-    assert!(has("cmd-s", "stash-draft") && has("escape", "stop"));
+    assert!(
+        has(
+            if cfg!(target_os = "linux") {
+                "ctrl-s"
+            } else {
+                "cmd-s"
+            },
+            "stash-draft"
+        ) && has("escape", "stop")
+    );
     for (text, message) in [
         (
             "keys:\n  composer:\n    x: send\n",
             "config.yaml:3: keys.composer.x: \"x\" types in the text field; use one with ctrl, alt or cmd",
         ),
+        #[cfg(target_os = "linux")]
+        (
+            "keys:\n  composer:\n    ctrl-v: send\n",
+            "config.yaml:3: keys.composer.ctrl-v: \"ctrl-v\" can't be rebound: the text field needs it",
+        ),
+        #[cfg(not(target_os = "linux"))]
         (
             "keys:\n  composer:\n    cmd-v: send\n",
             "config.yaml:3: keys.composer.cmd-v: \"cmd-v\" can't be rebound: the text field needs it",

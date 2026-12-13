@@ -1844,8 +1844,10 @@ mod tests {
 
     #[test]
     fn the_file_s_keys_show_with_their_lines_and_what_they_took() {
+        let choose_key = chasm_editor::by_platform!("cmd-p", "ctrl-shift-o");
+        let split_key = chasm_editor::by_platform!("cmd-d", "ctrl-shift-d");
         let parsed = chasm_config::parse(
-            "popups: { files: { command: x } }\nkeys:\n  prefix:\n    y: choose-window\n    w: none\n    g: popup files\n  direct:\n    cmd-e: toggle-changes\n    cmd-d: toggle-zoom\n",
+            &"popups: { files: { command: x } }\nkeys:\n  prefix:\n    y: choose-window\n    w: none\n    g: popup files\n  direct:\n    cmd-e: toggle-changes\n    cmd-d: toggle-zoom\n".replace("cmd-d",split_key),
             "",
             std::path::Path::new("/"),
         );
@@ -1862,7 +1864,7 @@ mod tests {
         let choose = get("choose-window");
         let keys: Vec<_> = choose.keys.iter().map(|k| (&*k.key, k.line)).collect();
         // ⌘P is the built-in key; the file's `y` comes after it.
-        assert_eq!(keys, [("cmd-p", None), ("y", Some(4))]);
+        assert_eq!(keys, [(choose_key, None), ("y", Some(4))]);
         // `w` was taken away and unbound.
         assert_eq!(
             choose.lost,
@@ -1878,7 +1880,7 @@ mod tests {
         assert_eq!(
             get("split-right").lost,
             [Lost {
-                key: "cmd-d".into(),
+                key: split_key.into(),
                 direct: true,
                 line: 9,
                 now: Some("toggle-zoom".into()),
@@ -1895,13 +1897,13 @@ mod tests {
             format!(
                 "choose-window under keys in config.yaml\n{}\n^F {y}, set at config.yaml:4\n\
                  ^F {w} unbound at config.yaml:5",
-                display_key("cmd-p")
+                display_key(choose_key)
             )
         );
         assert!(
             tip("split-right").ends_with(&format!(
                 "\n{} runs toggle-zoom at config.yaml:9",
-                display_key("cmd-d")
+                display_key(split_key)
             )),
             "{}",
             tip("split-right")

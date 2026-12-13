@@ -24,7 +24,7 @@ def run(ui):
         ui.shot("returned")
 
     with ui.step("search for passkey"):
-        ui.demo("keys", "cmd-k")
+        ui.demo("keys", "ctrl-shift-s")
         ui.wait_id("search-query")
         ui.demo("keys", *"passkey")
         result = "search-selected-passkey"

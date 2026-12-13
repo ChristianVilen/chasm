@@ -42,12 +42,15 @@ actions!(
     ]
 );
 
-/// Binds the pane's own keys: ⌘V pastes and ⌘C copies the selection, with
-/// the find bar's keys.
+/// Clipboard shortcut in a terminal pane.
+pub const PASTE_KEY: &str = chasm_editor::by_platform!("cmd-v", "ctrl-shift-v");
+const COPY_KEY: &str = chasm_editor::by_platform!("cmd-c", "ctrl-shift-c");
+
+/// Bind clipboard actions and the find bar, leaving Ctrl+C to the program.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-v", Paste, Some(KEY_CONTEXT)),
-        KeyBinding::new("cmd-c", Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new(PASTE_KEY, Paste, Some(KEY_CONTEXT)),
+        KeyBinding::new(COPY_KEY, Copy, Some(KEY_CONTEXT)),
     ]);
     crate::find::bind_keys(cx);
 }
@@ -522,6 +525,35 @@ mod tests {
         assert_eq!(mods, Mods(Mods::SHIFT));
         assert_eq!(text.as_deref(), Some("A"));
         assert_eq!(shifted_key, Some('A'));
+    }
+
+    #[test]
+    fn finnish_altgr_and_composed_text_are_not_meta_chords() {
+        // XKB's level-three modifier is separate from Mod1 (Alt). GPUI
+        // names non-ASCII symbols after the US key at the same position.
+        let mut kb = Keyboard {
+            option_as_meta: true,
+            ..Default::default()
+        };
+        for (name, text) in [("@", "@"), ("e", "€")] {
+            let key = plain(name, Some(text));
+            assert_eq!(kb.key_down(&key, false, false), KeyDown::TextInput);
+            assert_eq!(kb.insert(text), Some(press(char_key(name), 0, Some(text))));
+            assert!(kb.key_up(&key).is_some());
+        }
+        kb.compose();
+        let composed = plain("eacute", Some("é"));
+        assert_eq!(kb.key_down(&composed, false, false), KeyDown::Ignore);
+        assert_eq!(
+            kb.insert("é"),
+            Some(InputEvent::ImeCommit { text: "é".into() })
+        );
+        assert_eq!(kb.key_up(&composed), None);
+        let interrupt = ks("c", None, |m| m.control = true);
+        assert_eq!(
+            kb.key_down(&interrupt, false, false),
+            KeyDown::Send(press(char_key("c"), Mods::CTRL, None))
+        );
     }
 
     #[test]

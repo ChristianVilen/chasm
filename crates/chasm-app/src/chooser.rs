@@ -66,7 +66,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("up", Previous, ctx),
             KeyBinding::new("ctrl-p", Previous, ctx),
             KeyBinding::new("enter", Confirm, ctx),
-            KeyBinding::new("cmd-enter", ConfirmOther, ctx),
+            KeyBinding::new(chasm_editor::secondary!("enter"), ConfirmOther, ctx),
             KeyBinding::new("escape", Dismiss, ctx),
             KeyBinding::new("tab", Complete, ctx),
         ]);
@@ -1328,7 +1328,7 @@ impl Chooser {
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.choose(at, e.modifiers.platform, None, cx);
+                    this.choose(at, e.modifiers.secondary(cx), None, cx);
                 }),
             )
             .when(tab, |d| {
@@ -1710,7 +1710,9 @@ impl Render for Chooser {
                             .text_color(style::faint())
                             .child(key_hint(&["↑", "↓"], "choose"))
                             .children(enter.map(|enter| key_hint(&["↵"], enter)))
-                            .children(other.map(|other| key_hint(&["⌘↵"], other)))
+                            .children(other.map(|other| {
+                                key_hint(chasm_editor::by_platform!(&["⌘↵"], &["Ctrl+↵"]), other)
+                            }))
                             .when(self.picker.is_some(), |d| {
                                 d.child(key_hint(&["⇥"], "complete path"))
                             })
@@ -2421,7 +2423,7 @@ mod tests {
                 .detach()
             });
             vcx.simulate_keystrokes("enter");
-            vcx.simulate_keystrokes("cmd-enter");
+            vcx.simulate_keystrokes(chasm_editor::secondary!("enter"));
             let alpha = Target::OpenRepo("/code/alpha".into());
             assert_eq!(
                 *chosen.borrow(),

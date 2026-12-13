@@ -134,15 +134,22 @@ fn attach(target: Target) -> (Viewer, UnixStream) {
     (viewer, socket)
 }
 
-fn next_paste(socket: &mut UnixStream) -> String {
+fn next_input(socket: &mut UnixStream) -> InputEvent {
     loop {
         match read_msg(socket).unwrap().unwrap() {
-            Request::Input(InputEvent::Paste(text)) => return text,
             Request::Input(InputEvent::Focus(_) | InputEvent::Theme { .. })
             | Request::Frames { .. }
             | Request::Resize { .. } => {}
+            Request::Input(event) => return event,
             other => panic!("unexpected {other:?}"),
         }
+    }
+}
+
+fn next_paste(socket: &mut UnixStream) -> String {
+    match next_input(socket) {
+        InputEvent::Paste(text) => text,
+        other => panic!("unexpected {other:?}"),
     }
 }
 
@@ -193,7 +200,20 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
             ClipboardItem::new_string("before".into()),
         )))
     });
-    cx.simulate_keystrokes("cmd-v");
+    // Copy must not leak into the PTY, and interrupt must reach it.
+    cx.simulate_keystrokes(chasm_editor::by_platform!(
+        "cmd-c ctrl-c",
+        "ctrl-shift-c ctrl-c"
+    ));
+    assert_eq!(
+        next_input(&mut a),
+        InputEvent::key(
+            chasm_shim_protocol::Key::Char("c".into()),
+            chasm_shim_protocol::Mods(chasm_shim_protocol::Mods::CTRL),
+            None
+        )
+    );
+    cx.simulate_keystrokes(crate::keyboard::PASTE_KEY);
     assert_eq!(next_paste(&mut a), "before");
     let original = tmp.path().join("a b.png");
     fs::write(&original, b"original").unwrap();
@@ -238,7 +258,7 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
             ClipboardItem::new_string(text.into()),
         )))
     });
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes(crate::keyboard::PASTE_KEY);
     assert_eq!(next_paste(&mut b), text);
     let image =
         |bytes| ClipboardItem::new_image(&gpui::Image::from_bytes(gpui::ImageFormat::Bmp, bytes));
@@ -249,16 +269,19 @@ fn drops_target_the_hovered_pane_and_pastes_stay_with_their_run(cx: &mut gpui::T
             [original.clone()].into_iter().collect(),
         )));
     cx.update(|_, cx| cx.set_global(chasm_editor::ClipboardOverride(Some(copied))));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes(crate::keyboard::PASTE_KEY);
     assert_eq!(next_paste(&mut b), shell_path(&original).unwrap());
     cx.update(|_, cx| cx.set_global(chasm_editor::ClipboardOverride(Some(image(vec![0])))));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes(crate::keyboard::PASTE_KEY);
     assert!(right.read_with(cx, |p, _| {
         p.notice.as_ref().unwrap().starts_with("Cannot paste image")
     }));
     cx.update(|window, cx| {
         cx.set_global(chasm_editor::ClipboardOverride(Some(image(bitmap()))));
-        window.dispatch_keystroke(gpui::Keystroke::parse("cmd-v").unwrap(), cx);
+        window.dispatch_keystroke(
+            gpui::Keystroke::parse(crate::keyboard::PASTE_KEY).unwrap(),
+            cx,
+        );
         right.update(cx, |p, cx| p.paste_text("later".into(), cx));
         window.focus(&left.read(cx).focus_handle.clone(), cx);
         right.update(cx, |p, cx| p.set_shown(false, cx));

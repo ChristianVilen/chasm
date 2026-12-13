@@ -81,9 +81,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
 use gpui::{
     AnyWindowHandle, App, AsyncApp, Bounds, Hitbox, IntoElement, KeyUpEvent, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels,
-    PlatformInput, Point, ScrollDelta, ScrollEvent, SharedString, Styled, TouchPhase, Window,
-    point, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    ScrollDelta, ScrollEvent, SharedString, Styled, TouchPhase, Window, point, px, size,
 };
 
 #[cfg_attr(target_os = "macos", path = "dev_control/appkit.rs")]
@@ -536,9 +535,16 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             cx.update(|cx| {
                 cx.set_global(chasm_editor::ClipboardOverride(Some(item)));
             });
+            let terminal = window.update(cx, |_, window, _| {
+                window
+                    .context_stack()
+                    .iter()
+                    .any(|ctx| ctx.contains(chasm_terminal_view::KEY_CONTEXT))
+            })?;
             let key = match command {
-                "paste" => Keystroke::parse("cmd-v")?,
-                _ => Keystroke::parse("cmd-shift-v")?,
+                "paste" if !terminal => Keystroke::parse(chasm_editor::secondary!("v"))?,
+                "paste" => Keystroke::parse(chasm_terminal_view::PASTE_KEY)?,
+                _ => Keystroke::parse(chasm_editor::secondary!("shift-v"))?,
             };
             window.update(cx, |_, window, cx| {
                 window.dispatch_keystroke(key.clone(), cx);
@@ -921,7 +927,7 @@ fn inside(window: AnyWindowHandle, at: Point<gpui::Pixels>, cx: &mut AsyncApp) -
 
 fn parse_keys(keys: &[&str]) -> Result<Vec<Keystroke>> {
     keys.iter()
-        .map(|k| Keystroke::parse_with_os(k, OperatingSystem::Mac).map_err(|e| anyhow!("{e}")))
+        .map(|k| Keystroke::parse_with_os(k, crate::keymap::KEY_OS).map_err(|e| anyhow!("{e}")))
         .collect()
 }
 

@@ -109,12 +109,19 @@ actions!(
 /// config key on [`crate::keymap::RESTART_KEY`] binds in a context, so it
 /// wins.
 pub fn bind_static(cx: &mut App) {
+    use chasm_config::QUIT_KEY as QUIT;
     cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new(QUIT, Quit, None),
         KeyBinding::new(crate::keymap::RESTART_KEY, RestartApp, None),
     ]);
-    // The editor's undo and redo are bound outside every context too.
-    prefix::bind_keys(&["cmd-q", "cmd-z", "cmd-shift-z"], cx);
+    // The macOS editor also binds undo and redo outside every context.
+    prefix::bind_keys(
+        chasm_editor::by_platform!(
+            &[QUIT, "cmd-z", "cmd-shift-z"],
+            &[QUIT, crate::keymap::RESTART_KEY]
+        ),
+        cx,
+    );
 }
 
 /// Binds every key of the window: the built-in ones until chasmd publishes

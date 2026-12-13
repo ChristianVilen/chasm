@@ -390,7 +390,10 @@ impl Render for Switcher {
                             .ty(style::ty::CAPTION)
                             .text_color(style::faint())
                             .whitespace_nowrap()
-                            .child("⌃P next   ↑ ↓ move   esc close"),
+                            .child(chasm_editor::by_platform!(
+                                "⌃P next   ↑ ↓ move   esc close",
+                                "Ctrl+P next   ↑ ↓ move   esc close"
+                            )),
                     ),
             )
     }

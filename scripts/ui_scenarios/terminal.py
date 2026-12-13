@@ -11,6 +11,12 @@ def run(ui):
         ui.demo("keys", *"echo", "space", *"chasm", "space", "space", *"ready")
         ui.wait_id("terminal-input")
 
+    with ui.step("interrupt input and type again"):
+        ui.demo("keys", "ctrl-c")
+        ui.wait_id("terminal-ready")
+        ui.demo("keys", *"echo", "space", *"chasm", "space", "space", *"ready")
+        ui.wait_id("terminal-input")
+
     with ui.step("verify shell output"):
         ui.demo("keys", "enter")
         ui.wait_id("terminal-output")

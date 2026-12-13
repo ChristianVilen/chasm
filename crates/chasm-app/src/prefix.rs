@@ -511,6 +511,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
         "App",
         &[
             row(&["command-palette"], &["⇧⌘P"], "commands"),
+            row(&["show-history"], &[], "history"),
             row(&["search"], &["⌘K"], "search past sessions"),
             row(&["find"], &["⌘F"], "find"),
             row(
@@ -586,6 +587,12 @@ fn shown(commands: &[&str], labels: &[&str], also: &[&str], keymap: &Keymap) -> 
         .filter(|(_, name)| commands.contains(name))
         .map(|(key, _)| key.as_str())
         .collect();
+    // Single prefix keys have no grouping to preserve.
+    let labels = if cfg!(target_os = "linux") && defaults.len() == 1 {
+        &[][..]
+    } else {
+        labels
+    };
     shown_keys(&bound, &defaults, labels, also)
 }
 
@@ -615,7 +622,7 @@ fn shown_keys(bound: &[&str], defaults: &[&str], labels: &[&str], also: &[&str])
             .map(|l| SharedString::from((*l).to_owned()))
             .collect()
     };
-    if same(bound, defaults) {
+    if !labels.is_empty() && same(bound, defaults) {
         return (owned(labels), owned(also));
     }
     let mut seen = Vec::new();
@@ -641,14 +648,24 @@ fn shown_direct(commands: &[&str], labels: &[&str], also: &[&str], keymap: &Keym
         .iter()
         .filter_map(|name| Cmd::from_name(name))
         .collect();
-    let bound: Vec<&str> = (keymap.direct_keys())
-        .filter(|(_, cmd)| cmds.contains(cmd))
-        .map(|(key, _)| key)
-        .collect();
+    // Show one key per command before listing alternative bindings.
+    let mut bound = Vec::new();
+    let mut aliases = Vec::new();
+    for cmd in cmds {
+        let mut keys = keymap
+            .direct_keys()
+            .filter(|(_, c)| *c == cmd)
+            .map(|(key, _)| key);
+        bound.extend(keys.next());
+        aliases.extend(keys);
+    }
+    bound.extend(aliases);
     let defaults: Vec<&str> = (keymap.default_direct().iter())
         .filter(|(_, name)| commands.contains(name))
         .map(|(key, _)| key.as_str())
         .collect();
+    // The compact direct labels describe the macOS defaults.
+    let labels = chasm_editor::by_platform!(labels, &[][..]);
     shown_keys(&bound, &defaults, labels, also)
 }
 
@@ -829,13 +846,13 @@ const CARD_KEY: &str = "?";
 /// Whether `keystroke` is [`CARD_KEY`], unbound, which opens the card.
 pub fn asks_for_card(keymap: &Keymap, keystroke: &Keystroke) -> bool {
     keymap.step(None, keystroke) == Step::None
-        && Keystroke::parse_with_os(CARD_KEY, gpui::OperatingSystem::Mac)
+        && Keystroke::parse(CARD_KEY)
             .is_ok_and(|k| keystroke.should_match(&gpui::KeybindingKeystroke::from_keystroke(k)))
 }
 
 /// [`CARD_KEY`], if the keymap leaves it to open the card.
 fn card_key(keymap: &Keymap) -> Option<&'static str> {
-    Keystroke::parse_with_os(CARD_KEY, gpui::OperatingSystem::Mac)
+    Keystroke::parse(CARD_KEY)
         .is_ok_and(|k| keymap.step(None, &k) == Step::None)
         .then_some(CARD_KEY)
 }
@@ -1506,6 +1523,10 @@ fn line_view(line: Line) -> Div {
             div()
                 .flex_none()
                 .flex()
+                .when(
+                    cfg!(target_os = "linux") && line.keys.iter().any(|k| k.len() > 8),
+                    |d| d.flex_col(),
+                )
                 .gap(style::r(3.))
                 .children(line.keys.into_iter().map(card_kbd)),
         )
@@ -1595,6 +1616,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn shortcut_card_lists_linux_direct_keys_and_replacements() {
+        let map = Keymap::default();
+        let direct = direct_groups(&map, &BTreeMap::new(), &SPLIT);
+        assert_eq!(
+            line(&direct, "larger / smaller text").keys,
+            ["Ctrl+=", "Ctrl+-"]
+        );
+        let caps: Vec<_> = direct
+            .iter()
+            .flat_map(|(_, lines)| lines.iter().flat_map(keys))
+            .collect();
+        for (key, _) in map.direct_keys() {
+            assert!(
+                caps.contains(&chasm_config::display_key(key).as_str()),
+                "{key}"
+            );
+        }
+        let (map, popups) = configured("keys:\n  direct:\n    shift-ctrl-s: show-history\n");
+        let direct = direct_groups(&map, &popups, &SPLIT);
+        assert_eq!(
+            keys(line(&direct, "history")),
+            ["Ctrl+Shift+Y", "Ctrl+Shift+S"]
+        );
+        assert_eq!(map.shortcut(Cmd::Search), None);
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
     fn archive_keys_dispatch_and_follow_the_bindings_in_help() {
         let map = Keymap::default();
         let archive = Some(Cmd::ArchiveSession);
@@ -1627,7 +1677,7 @@ mod tests {
     #[test]
     fn a_rebound_row_shows_the_keys_now_bound() {
         let (keymap, popups) = configured(
-            "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n  direct:\n    cmd-b: none\n    cmd-e: toggle-changes\n",
+            "keys:\n  prefix:\n    '|': split-right\n    v: none\n    '%': none\n    y: choose-window\n    p: none\n  direct:\n    cmd-b: none\n    ctrl-shift-b: none\n    cmd-e: toggle-changes\n",
         );
         let groups = groups(&keymap, &popups, &SPLIT);
         // Its commands lost their grouping: the keys bound now, in order,
@@ -1650,7 +1700,10 @@ mod tests {
             }
         }
         let direct = direct_groups(&keymap, &popups, &SPLIT);
-        assert_eq!(keys(line(&direct, "show changes")), ["⌘E"]);
+        assert_eq!(
+            keys(line(&direct, "show changes")),
+            [chasm_editor::by_platform!("⌘E", "Super+E")]
+        );
     }
 
     #[test]
@@ -1670,11 +1723,31 @@ mod tests {
             shown,
             [
                 (vec!["p"], "shell", None),
-                (vec!["⌃D"], "dirs-zoxide", None),
-                (vec!["f", "⌃F"], "files", None),
-                (vec!["⌃Y"], "files", Some("--include-ignored")),
-                (vec!["⌃R"], "files", Some("-d")),
-                (vec!["⌃N"], "notes", None),
+                (
+                    vec![chasm_editor::by_platform!("⌃D", "Ctrl+D")],
+                    "dirs-zoxide",
+                    None
+                ),
+                (
+                    vec!["f", chasm_editor::by_platform!("⌃F", "Ctrl+F")],
+                    "files",
+                    None
+                ),
+                (
+                    vec![chasm_editor::by_platform!("⌃Y", "Ctrl+Y")],
+                    "files",
+                    Some("--include-ignored")
+                ),
+                (
+                    vec![chasm_editor::by_platform!("⌃R", "Ctrl+R")],
+                    "files",
+                    Some("-d")
+                ),
+                (
+                    vec![chasm_editor::by_platform!("⌃N", "Ctrl+N")],
+                    "notes",
+                    None
+                ),
             ]
         );
     }
@@ -1823,7 +1896,7 @@ mod tests {
             (typed("{", none, Some("{")), SwapCycle { forward: false }),
             (typed("}", none, Some("}")), SwapCycle { forward: true }),
             (typed("p", none, Some("p")), TogglePopup),
-            (typed("f", ctrl, None), SendPrefix),
+            (ks(chasm_config::DEFAULT_PREFIX_KEY), SendPrefix),
             (typed("space", none, Some(" ")), NextAttention),
             (typed("a", ctrl, None), ArchiveSession),
             (typed("d", none, Some("d")), ToggleChanges),

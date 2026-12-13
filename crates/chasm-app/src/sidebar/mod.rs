@@ -501,6 +501,7 @@ pub fn render(
     undo: Option<AnyElement>,
     on_event: OnEvent,
     width: f32,
+    cx: &gpui::App,
 ) -> Stateful<Div> {
     div()
         .id("sidebar")
@@ -513,7 +514,7 @@ pub fn render(
         .border_r_1()
         .border_color(style::border())
         .child(top_row(top, focus.focused, &on_event))
-        .child(search_field(&on_event))
+        .child(search_field(&on_event, cx))
         .child(list)
         .children(undo)
         .child(footer(&focus.archived, &on_event))
@@ -521,7 +522,7 @@ pub fn render(
 
 /// What looks like a search field under the top row: it opens the search
 /// of past sessions, as ⌘K does, which is where the typing goes.
-fn search_field(on_event: &OnEvent) -> Stateful<Div> {
+fn search_field(on_event: &OnEvent, cx: &gpui::App) -> Stateful<Div> {
     let on_search = on_event.clone();
     div()
         .id("sidebar-search")
@@ -547,7 +548,10 @@ fn search_field(on_event: &OnEvent) -> Stateful<Div> {
         .on_click(move |_: &ClickEvent, window, cx| on_search(SidebarEvent::Search, window, cx))
         .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
         .child(div().flex_1().min_w_0().truncate().child("Search sessions"))
-        .child(crate::chat::ui::kbd("⌘K", crate::chat::ui::Cap::Outline))
+        .children(
+            crate::keymap::shortcut(Cmd::Search, cx)
+                .map(|key| crate::chat::ui::kbd(key, crate::chat::ui::Cap::Outline)),
+        )
 }
 
 /// The sidebar's foot: History, which browses past sessions,

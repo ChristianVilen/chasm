@@ -1,5 +1,84 @@
 # Keys
 
+## Linux
+
+Press **Ctrl+Shift+Space** for the prefix, then `?` for prefix help or
+`:` for commands. Press the prefix twice to send it through. The
+prefix sequences below work on both platforms. Use the prefix then 1–9
+to select a tab, `a v` or `a s` to split with an agent, and `r` or
+`m` then an arrow to resize or move a pane.
+
+In terminals, **Ctrl+Shift+C** copies and **Ctrl+Shift+V** pastes.
+Ctrl+C interrupts, Ctrl+V quotes the next key in shells that support it,
+and Ctrl+F goes to the program. Alt sends Meta by default. AltGr and
+composed text use the keyboard layout. In text fields use Ctrl+C/X/V,
+Ctrl+Shift+V for plain text and Ctrl+A to select all. Ctrl+Z undoes and
+Ctrl+Y or Ctrl+Shift+Z redoes.
+
+### Linux direct keys
+
+| Key | Command |
+|---|---|
+| Ctrl+Shift+D | `split-right` |
+| Ctrl+Shift+E | `split-down` |
+| Ctrl+Shift+H | `focus-left` |
+| Ctrl+Shift+J | `focus-down` |
+| Ctrl+Shift+K | `focus-up` |
+| Ctrl+Shift+L | `focus-right` |
+| Ctrl+PageUp | `navigate-back` |
+| Ctrl+PageDown | `navigate-forward` |
+| Ctrl+Shift+PageDown | `next-pane` |
+| Ctrl+Shift+PageUp | `prev-pane` |
+| Ctrl+Shift+↩ | `toggle-zoom` |
+| Ctrl+Tab | `next-tab` |
+| Ctrl+Shift+Tab | `prev-tab` |
+| Ctrl+Shift+O | `choose-window` |
+| Ctrl+Shift+T | `new-agent-tab` |
+| Ctrl+Shift+N | `new-shell-tab` |
+| Ctrl+Shift+W | `close-pane` |
+| Ctrl+Shift+B | `toggle-changes` |
+| Ctrl+Shift+A | `next-attention` |
+| Ctrl+Shift+P | `command-palette` |
+| Ctrl+Shift+S | `search` |
+| Ctrl+Shift+Y | `show-history` |
+| Ctrl+Shift+F | `find` |
+| Ctrl+Shift+G | `find-next` |
+| Ctrl+Shift+R | `find-prev` |
+| Ctrl+= | `text-larger` |
+| Ctrl++ | `text-larger` |
+| Ctrl+- | `text-smaller` |
+| Ctrl+0 | `text-reset` |
+| Ctrl+Shift+I | `show-keys` |
+
+Ctrl+Shift+Q is reserved for Quit. In History, Ctrl+Shift+Backspace asks to delete the
+selection when the query is empty. In the terminal find field, Alt+C
+toggles case and Alt+R toggles regular expressions.
+
+### Linux composer
+
+| Key | Command |
+|---|---|
+| ↩ | `steer` |
+| Alt+↩ | `send` |
+| Ctrl+↩ | `steer` |
+| Ctrl+S | `stash-draft` |
+| Esc | `stop` |
+| Shift+Tab | `cycle-agent` |
+| Alt+↑ | `increase-effort` |
+| Alt+↓ | `decrease-effort` |
+
+The configuration syntax below is shared. On Linux, `cmd` means Super.
+Rebinding a Linux direct key keeps it active in terminals. Other Ctrl
+and Alt direct keys leave terminal input alone. The prefix takes
+precedence over direct keys, which take precedence over composer keys.
+For symbols, write the character the layout types, omitting Shift.
+For example, use `ctrl-+` even when typing + requires Shift.
+
+## macOS
+
+The shortcuts and configuration examples below use macOS defaults.
+See [Linux](#linux) for the corresponding keys and terminal rules.
+
 Chasm has one keymap. It holds two kinds of key, which work side by side:
 
 - **⌘ keys** run a command from anywhere. Every one has ⌘, which a terminal
@@ -12,7 +91,7 @@ and to the composer, where it moves forward a character, and only the ⌘ keys
 remain. `⌘/` opens the list of every key without the prefix, and `⇧⌘P` lists
 every command with its keys.
 
-## Terminal paste
+### Terminal paste
 
 Drop files or folders onto a terminal pane to insert their original paths at
 the cursor. Chasm escapes shell characters and separates paths with spaces.
@@ -23,14 +102,14 @@ With an image on the clipboard, ⌘V saves a private PNG and inserts its path.
 The file stays available when you switch panes and is deleted when that
 terminal run ends. Neither action presses Enter.
 
-## Terminal links
+### Terminal links
 
 Hold ⌘ over a URL to underline it and preview its destination. ⌘-click to
 open it, even when the URL wraps across rows. Right-click for **Open Link**
 and **Copy Link**. If the running program takes mouse input, hold ⌘ while
 right-clicking to get the link menu.
 
-## Changing keys
+### Changing keys
 
 Keys go in the config file under `keys`. A key is written as modifiers joined
 with `-` and then the key: `cmd-shift-e`, `ctrl-f`, `alt-cmd-left`. Its value
@@ -72,7 +151,7 @@ default:
 
 The command palette lists each of them by name.
 
-## The composer's keys
+### The composer's keys
 
 `keys.composer` sets what a key does in the composer's text field.
 While the agent is working, Enter steers the current turn immediately.
@@ -345,7 +424,7 @@ you were in the project.
 | ⌘- | `text-smaller` |
 | ⌘0 | `text-reset` |
 
-## What stays fixed
+## What stays fixed on macOS
 
 Keys that operate the focused text field, list or dialog are the same
 everywhere, so they can't be rebound.

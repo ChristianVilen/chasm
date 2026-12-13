@@ -56,11 +56,14 @@ pub(crate) fn bind_keys(cx: &mut App) {
             KeyBinding::new("enter", FindOlder, ctx),
             KeyBinding::new("shift-enter", FindNewer, ctx),
             KeyBinding::new("escape", CloseFind, ctx),
-            KeyBinding::new("alt-cmd-r", ToggleRegex, ctx),
-            KeyBinding::new("alt-cmd-c", ToggleCase, ctx),
+            KeyBinding::new(REGEX, ToggleRegex, ctx),
+            KeyBinding::new(CASE, ToggleCase, ctx),
         ]);
     }
 }
+
+const REGEX: &str = chasm_editor::by_platform!("alt-cmd-r", "alt-r");
+const CASE: &str = chasm_editor::by_platform!("alt-cmd-c", "alt-c");
 
 /// A match's first cell, which orders matches.
 type At = (u64, u16);
@@ -589,7 +592,7 @@ impl TerminalPane {
                         "find-case",
                         "Aa",
                         bar.case_sensitive,
-                        Tip::Fixed("Match case", "⌥⌘C"),
+                        Tip::Fixed("Match case", CASE),
                     )
                     .on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| {
@@ -602,7 +605,7 @@ impl TerminalPane {
                         "find-regex",
                         ".*",
                         bar.regex,
-                        Tip::Fixed("Regular expression", "⌥⌘R"),
+                        Tip::Fixed("Regular expression", REGEX),
                     )
                     .on_click(cx.listener(
                         |this, _: &ClickEvent, window, cx| {
@@ -643,7 +646,7 @@ fn button(id: &'static str, label: &'static str, tip: Tip) -> gpui::Stateful<gpu
         .hover(|s| s.bg(color::hover()).text_color(color::text()))
         .tooltip_beside(move |_, cx| {
             let (label, key) = match tip {
-                Tip::Fixed(label, key) => (label, Some(key.to_owned())),
+                Tip::Fixed(label, key) => (label, Some(chasm_config::display_key(key))),
                 Tip::Older => ("Older match", FindKeys::of(cx).older),
                 Tip::Newer => ("Newer match", FindKeys::of(cx).newer),
             };

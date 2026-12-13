@@ -664,6 +664,7 @@ impl Render for SidebarView {
             toast,
             on_event,
             inputs.width,
+            cx,
         )
         .child(chasm_ui::scroll_edges::scroll_edges(&self.list));
         // After the list, so its rows are laid out where they are drawn.

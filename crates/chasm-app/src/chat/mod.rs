@@ -4436,12 +4436,12 @@ pub(crate) mod tests {
                     .map(str::to_owned)
             })
         };
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes(chasm_editor::secondary!("s"));
         assert!(notice(cx).is_some_and(|n| n.starts_with("Nothing to stash")));
 
         // Typed and not saved yet, it goes at once, and not to the agent.
         cx.simulate_input("long prompt");
-        cx.simulate_keystrokes("cmd-s");
+        cx.simulate_keystrokes(chasm_editor::secondary!("s"));
         assert_eq!(text(&chat, cx), "");
         assert_eq!(sent(cx), 0);
         assert!(cx.update(|_, cx| {

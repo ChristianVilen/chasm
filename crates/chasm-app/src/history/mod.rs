@@ -75,6 +75,8 @@ pub enum HistoryEvent {
     Close,
 }
 
+const DELETE_KEY: &str = chasm_editor::by_platform!("cmd-backspace", "ctrl-shift-backspace");
+
 actions!(history, [DeleteSelected]);
 
 type FetchFn = Box<dyn Fn(FetchReq, &mut Context<HistoryBrowser>) -> FetchId>;
@@ -299,7 +301,7 @@ pub fn init(cx: &mut App) {
             KeyBinding::new("ctrl-p", Previous, ctx),
             KeyBinding::new("enter", Confirm, ctx),
             KeyBinding::new("escape", Dismiss, ctx),
-            KeyBinding::new("cmd-backspace", DeleteSelected, ctx),
+            KeyBinding::new(DELETE_KEY, DeleteSelected, ctx),
         ]);
     }
 }
@@ -936,8 +938,8 @@ impl HistoryBrowser {
         }
     }
 
-    /// ⌘⌫: deletes the selected session while the query is empty, and
-    /// otherwise edits the query as ⌘⌫ does in a field.
+    /// Deletes the selected session while the query is empty, and
+    /// otherwise clears the query to the start of the line.
     fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.query.read(cx).text().is_empty() {
             return window.dispatch_action(Box::new(DeleteToLineStart), cx);
@@ -1023,7 +1025,14 @@ impl HistoryBrowser {
             separator(),
             entry(
                 "Move to Trash…",
-                Some(if live { "open in Chasm" } else { "⌘⌫" }.into()),
+                Some(
+                    if live {
+                        "open in Chasm"
+                    } else {
+                        chasm_editor::by_platform!("⌘⌫", "Ctrl+Shift+Backspace")
+                    }
+                    .into(),
+                ),
                 RowPick::Delete,
                 !live,
             ),
@@ -2688,13 +2697,16 @@ mod tests {
         });
         assert!(focused, "the search field has the keys");
 
-        cx.simulate_keystrokes("cmd-1 alt-cmd-2 cmd-t alt-cmd-] ctrl-f");
+        cx.simulate_keystrokes(chasm_editor::by_platform!(
+            "cmd-1 alt-cmd-2 cmd-t alt-cmd-] ctrl-f",
+            "ctrl-tab ctrl-shift-y ctrl-shift-t ctrl-shift-pagedown ctrl-shift-space"
+        ));
         let seen = host.read_with(cx, |host, _| host.seen.clone());
         assert_eq!(
             seen,
             [
-                "Tab(1)",
-                "Line(2)",
+                chasm_editor::by_platform!("Tab(1)", "StepTab { forward: true }"),
+                chasm_editor::by_platform!("Line(2)", "ShowHistory"),
                 "NewAgentTab",
                 "Cycle { forward: true }",
                 "prefix"
@@ -2730,14 +2742,14 @@ mod tests {
                 }
             })
         });
-        cx.simulate_keystrokes("cmd-backspace");
+        cx.simulate_keystrokes(DELETE_KEY);
         assert_eq!(*asked.borrow(), ["s0"]);
         // With a query, it edits the query.
         view.update(cx, |view, cx| {
             view.query.update(cx, |q, cx| q.set_text("yak", cx))
         });
         cx.simulate_keystrokes(chasm_editor::by_platform!("cmd-right", "end"));
-        cx.simulate_keystrokes("cmd-backspace");
+        cx.simulate_keystrokes(DELETE_KEY);
         assert_eq!(asked.borrow().len(), 1);
         view.read_with(cx, |view, cx| assert_eq!(view.query.read(cx).text(), ""));
 
@@ -2780,7 +2792,7 @@ mod tests {
             view.hits[1].session = Some(format!("{:026}", 1).parse().unwrap());
             view.select(Some(key(&hit(2))), cx);
         });
-        cx.simulate_keystrokes("cmd-backspace");
+        cx.simulate_keystrokes(DELETE_KEY);
         assert_eq!(asked.borrow().len(), 2);
     }
 

@@ -59,8 +59,8 @@ pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
     COMMAND_NAMES, COMPOSER_COMMAND_NAMES, DEFAULT_COMPOSER, DEFAULT_DIRECT, DEFAULT_PREFIX,
-    DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS, canonical, display_key, parse_key,
-    parse_sequence,
+    DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS, QUIT_KEY, RESTART_KEY, canonical, display_key,
+    parse_key, parse_sequence, terminal_direct,
 };
 pub use crate::popups::{
     DEFAULT_PRESET, Dim, Dims, Dir, POPUP_SHELL_PRESET, PRESETS, Paste, Popup, SizeSpec,
@@ -138,7 +138,7 @@ pub struct Terminal {
     pub cursor_blink: bool,
     /// `terminal.option_as_meta`: whether Option chords reach a terminal's
     /// program as Meta (Esc-prefixed) instead of composing characters.
-    /// Default false.
+    /// Enabled by default on Linux, disabled on macOS.
     pub option_as_meta: bool,
     /// `terminal.padding_color`: what colours the space round a
     /// terminal's grid. Default `extend`.
@@ -662,7 +662,7 @@ impl Default for Config {
                 shell: None,
                 scrollback: None,
                 cursor_blink: false,
-                option_as_meta: false,
+                option_as_meta: cfg!(target_os = "linux"),
                 padding_color: PaddingColor::default(),
                 font: TerminalFont::default(),
                 remain_on_exit: false,

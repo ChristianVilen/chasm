@@ -15,8 +15,8 @@
 //!     cmd-enter: send
 //! ```
 //!
-//! The built-in tables hold both the prefix keys and the ⌘ keys, which work
-//! side by side; `prefix_key: none` leaves only the ⌘ ones. Keys that
+//! The built-in tables hold both the prefix keys and direct keys, which work
+//! side by side; `prefix_key: none` leaves only the direct ones. Keys that
 //! operate the focused text field, list or dialog are fixed: see
 //! `docs/keys.md`.
 //!
@@ -50,8 +50,8 @@ pub enum KeyBinding {
 /// bindings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keys {
-    /// `keys.prefix_key`: the key that arms the prefix, `ctrl-f` by
-    /// default; `None` when the file says `none`: nothing arms it.
+    /// The key that arms the prefix. Defaults to [`DEFAULT_PREFIX_KEY`].
+    /// `None` when the file says `none`.
     pub prefix_key: Option<String>,
     /// `keys.prefix.<key>`: a key, or a sequence of two such as `a c`.
     pub prefix: BTreeMap<String, KeyBinding>,
@@ -69,7 +69,22 @@ pub struct Keys {
     pub composer_lines: BTreeMap<String, u32>,
 }
 
-pub const DEFAULT_PREFIX_KEY: &str = "ctrl-f";
+pub const QUIT_KEY: &str = if cfg!(target_os = "linux") {
+    "ctrl-shift-q"
+} else {
+    "cmd-q"
+};
+pub const RESTART_KEY: &str = if cfg!(target_os = "linux") {
+    "ctrl-shift-f5"
+} else {
+    "cmd-r"
+};
+
+pub const DEFAULT_PREFIX_KEY: &str = if cfg!(target_os = "linux") {
+    "ctrl-shift-space"
+} else {
+    "ctrl-f"
+};
 
 impl Default for Keys {
     fn default() -> Self {
@@ -103,7 +118,9 @@ impl Keys {
         let Some(prefix_key) = &self.prefix_key else {
             return Vec::new();
         };
+        let prefix = canonical(prefix_key);
         (DEFAULT_PREFIX.iter())
+            .filter(|(key, _)| canonical(key) != prefix)
             .map(|(key, name)| ((*key).to_owned(), *name))
             .chain([(prefix_key.clone(), "send-prefix")])
             .collect()
@@ -135,12 +152,23 @@ impl Keys {
 
     /// Every key bound in the composer's text field.
     pub fn composer_bindings(&self) -> Vec<(String, KeyBinding)> {
-        overlay(self.default_composer(), &self.composer)
+        let taken: std::collections::BTreeSet<_> = self
+            .direct_bindings()
+            .into_iter()
+            .map(|(key, _)| canonical(&key))
+            .chain(self.prefix_key.as_deref().map(canonical))
+            .collect();
+        let mut keys = overlay(self.default_composer(), &self.composer);
+        keys.retain(|(key, _)| !taken.contains(&canonical(key)));
+        keys
     }
 
     /// Every key bound without the prefix.
     pub fn direct_bindings(&self) -> Vec<(String, KeyBinding)> {
-        overlay(self.default_direct(), &self.direct)
+        let prefix = self.prefix_key.as_deref().map(canonical);
+        let mut keys = overlay(self.default_direct(), &self.direct);
+        keys.retain(|(key, _)| prefix.as_ref().is_none_or(|p| *p != canonical(key)));
+        keys
     }
 
     /// The file's entry that replaces the built-in `key`, if one does: the
@@ -312,8 +340,22 @@ pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
 pub const DEFAULT_COMPOSER: &[(&str, &str)] = &[
     ("enter", "steer"),
     ("alt-enter", "send"),
-    ("cmd-enter", "steer"),
-    ("cmd-s", "stash-draft"),
+    (
+        if cfg!(target_os = "linux") {
+            "ctrl-enter"
+        } else {
+            "cmd-enter"
+        },
+        "steer",
+    ),
+    (
+        if cfg!(target_os = "linux") {
+            "ctrl-s"
+        } else {
+            "cmd-s"
+        },
+        "stash-draft",
+    ),
     ("escape", "stop"),
     ("shift-tab", "cycle-agent"),
     ("alt-up", "increase-effort"),
@@ -406,11 +448,57 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
     (":", "command-palette"),
 ];
 
+/// Linux reserves these chords even in a terminal. Plain Ctrl letters,
+/// Alt chords and function keys belong to the running program.
+#[cfg(target_os = "linux")]
+pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
+    ("ctrl-shift-d", "split-right"),
+    ("ctrl-shift-e", "split-down"),
+    ("ctrl-shift-h", "focus-left"),
+    ("ctrl-shift-j", "focus-down"),
+    ("ctrl-shift-k", "focus-up"),
+    ("ctrl-shift-l", "focus-right"),
+    ("ctrl-pageup", "navigate-back"),
+    ("ctrl-pagedown", "navigate-forward"),
+    ("ctrl-shift-pagedown", "next-pane"),
+    ("ctrl-shift-pageup", "prev-pane"),
+    ("ctrl-shift-enter", "toggle-zoom"),
+    ("ctrl-tab", "next-tab"),
+    ("ctrl-shift-tab", "prev-tab"),
+    ("ctrl-shift-o", "choose-window"),
+    ("ctrl-shift-t", "new-agent-tab"),
+    ("ctrl-shift-n", "new-shell-tab"),
+    ("ctrl-shift-w", "close-pane"),
+    ("ctrl-shift-b", "toggle-changes"),
+    ("ctrl-shift-a", "next-attention"),
+    ("ctrl-shift-p", "command-palette"),
+    ("ctrl-shift-s", "search"),
+    ("ctrl-shift-y", "show-history"),
+    ("ctrl-shift-f", "find"),
+    ("ctrl-shift-g", "find-next"),
+    ("ctrl-shift-r", "find-prev"),
+    ("ctrl-=", "text-larger"),
+    ("ctrl-+", "text-larger"),
+    ("ctrl--", "text-smaller"),
+    ("ctrl-0", "text-reset"),
+    ("ctrl-shift-i", "show-keys"),
+];
+
+/// A replacement for a built-in shortcut keeps its reach. Other Ctrl
+/// and Alt bindings leave the terminal's input alone.
+pub fn terminal_direct(key: &str) -> bool {
+    let key = canonical(key);
+    parse_key(&key).is_ok_and(|k| k.cmd || !(k.ctrl || k.alt))
+        || (cfg!(target_os = "linux")
+            && (key == RESTART_KEY || DEFAULT_DIRECT.iter().any(|(k, _)| *k == key)))
+}
+
 /// The keys that run a command without the prefix. Every key has ⌘, which a
 /// terminal never takes. They avoid the combinations macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H,
 /// ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the screenshot keys) and the ⌃⌥ ones window
 /// managers take. Commands left out are bound by the user or run from the
 /// palette.
+#[cfg(not(target_os = "linux"))]
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-d", "split-right"),
     ("shift-cmd-d", "split-down"),
@@ -505,6 +593,20 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
 
 /// Keys a terminal or the composer takes for itself; a direct binding
 /// of one hides it.
+#[cfg(target_os = "linux")]
+pub const PANE_KEYS: &[&str] = &[
+    "ctrl-v",
+    "ctrl-shift-v",
+    "ctrl-c",
+    "ctrl-shift-c",
+    "ctrl-x",
+    "ctrl-a",
+    "ctrl-z",
+    "ctrl-shift-z",
+    "ctrl-y",
+];
+
+#[cfg(not(target_os = "linux"))]
 pub const PANE_KEYS: &[&str] = &[
     "cmd-v",
     "shift-cmd-v",
@@ -563,9 +665,21 @@ pub fn parse_key(key: &str) -> Result<Canonical, String> {
     {
         return Err(bad());
     }
-    if last.chars().count() > 1 {
-        out.key = last.to_ascii_lowercase();
+    // XKB delivers the typed symbol without Shift, even on a Ctrl chord.
+    if cfg!(target_os = "linux")
+        && out.shift
+        && last.chars().count() == 1
+        && last.to_lowercase() == last.to_uppercase()
+    {
+        return Err(format!(
+            "{key:?} cannot match on Linux; write the typed symbol without shift"
+        ));
     }
+    // GPUI reads a single uppercase ASCII letter as Shift plus the letter.
+    if last.len() == 1 && last.as_bytes()[0].is_ascii_uppercase() {
+        out.shift = true;
+    }
+    out.key.make_ascii_lowercase();
     Ok(out)
 }
 
@@ -635,7 +749,13 @@ pub fn check_prefix_key(key: &str) -> Result<(), String> {
             "{key:?} would take a plain key as the prefix; use one with ctrl, alt or cmd"
         ));
     }
-    if UNUSABLE_PREFIX.contains(&canonical(key).as_str()) {
+    let reserved = if cfg!(target_os = "linux") {
+        PANE_KEYS
+    } else {
+        UNUSABLE_PREFIX
+    };
+    let key_id = canonical(key);
+    if key_id == QUIT_KEY || reserved.contains(&key_id.as_str()) {
         return Err(format!("{key:?} can't be the prefix: the app needs it"));
     }
     Ok(())
@@ -754,17 +874,32 @@ pub fn display_key(key: &str) -> String {
     let mut out = String::new();
     let letter = parsed.key.chars().count() == 1;
     let bare_shift = parsed.shift && letter && !(parsed.ctrl || parsed.alt || parsed.cmd);
+    let linux = cfg!(target_os = "linux");
     for (on, symbol) in [
-        (parsed.ctrl, "⌃"),
-        (parsed.alt, "⌥"),
-        (parsed.shift && !bare_shift, "⇧"),
-        (parsed.cmd, "⌘"),
+        (parsed.ctrl, if linux { "Ctrl+" } else { "⌃" }),
+        (parsed.alt, if linux { "Alt+" } else { "⌥" }),
+        (
+            parsed.shift && !bare_shift,
+            if linux { "Shift+" } else { "⇧" },
+        ),
+        (parsed.cmd, if linux { "Super+" } else { "⌘" }),
     ] {
         if on {
             out.push_str(symbol);
         }
     }
     out.push_str(&match parsed.key.as_str() {
+        name if linux
+            && name
+                .strip_prefix('f')
+                .is_some_and(|n| n.parse::<u8>().is_ok()) =>
+        {
+            name.to_ascii_uppercase()
+        }
+        "pageup" if linux => "PageUp".to_owned(),
+        "pagedown" if linux => "PageDown".to_owned(),
+        "backspace" if linux => "Backspace".to_owned(),
+        "tab" if linux => "Tab".to_owned(),
         "space" => "Space".to_owned(),
         "tab" => "⇥".to_owned(),
         "enter" => "↩".to_owned(),
@@ -793,6 +928,7 @@ mod tests {
     fn keys_are_read_and_spelled_one_way() {
         assert_eq!(canonical("cmd-shift-e"), canonical("shift-cmd-e"));
         assert_eq!(canonical("ctrl-f"), "ctrl-f");
+        assert_eq!(canonical("ctrl-C"), "ctrl-shift-c");
         assert_eq!(canonical("ctrl--"), "ctrl--");
         assert!(parse_key("ctrl-").is_ok());
         assert!(parse_key("hyper-f").is_err());
@@ -826,8 +962,13 @@ mod tests {
         assert!(check_prefix_key("ctrl-space").is_ok());
         assert!(check_prefix_key("f").is_err());
         assert!(check_prefix_key("shift-f").is_err());
-        assert!(check_prefix_key("cmd-v").is_err());
-        assert!(check_prefix_key("cmd-q").is_err());
+        for key in if cfg!(target_os = "linux") {
+            &["ctrl-v", "ctrl-c", "ctrl-shift-c", "ctrl-shift-v"][..]
+        } else {
+            &["cmd-v", "cmd-q"]
+        } {
+            assert!(check_prefix_key(key).is_err());
+        }
     }
 
     #[test]
@@ -866,12 +1007,40 @@ mod tests {
 
     #[test]
     fn keys_are_labelled_as_keycaps() {
-        assert_eq!(display_key("ctrl-o"), "⌃O");
+        assert_eq!(
+            display_key("ctrl-o"),
+            if cfg!(target_os = "linux") {
+                "Ctrl+O"
+            } else {
+                "⌃O"
+            }
+        );
         assert_eq!(display_key("shift-n"), "N");
         assert_eq!(display_key("space"), "Space");
-        assert_eq!(display_key("tab"), "⇥");
-        assert_eq!(display_key("cmd-shift-e"), "⇧⌘E");
-        assert_eq!(display_key("ctrl-space"), "⌃Space");
+        assert_eq!(
+            display_key("tab"),
+            if cfg!(target_os = "linux") {
+                "Tab"
+            } else {
+                "⇥"
+            }
+        );
+        assert_eq!(
+            display_key("cmd-shift-e"),
+            if cfg!(target_os = "linux") {
+                "Shift+Super+E"
+            } else {
+                "⇧⌘E"
+            }
+        );
+        assert_eq!(
+            display_key("ctrl-space"),
+            if cfg!(target_os = "linux") {
+                "Ctrl+Space"
+            } else {
+                "⌃Space"
+            }
+        );
         assert_eq!(display_key("&"), "&");
         assert_eq!(display_key("f"), "f");
         assert_eq!(display_key("shift-f"), "F");
@@ -879,7 +1048,10 @@ mod tests {
 
     #[test]
     fn the_file_merges_over_the_built_ins() {
-        let mut keys = Keys::default();
+        let mut keys = Keys {
+            prefix_key: Some("ctrl-f".into()),
+            ..Keys::default()
+        };
         keys.prefix.insert("x".into(), KeyBinding::None);
         keys.prefix.insert(
             "ctrl-f".into(),
@@ -910,7 +1082,7 @@ mod tests {
         let keys = Keys::default();
         assert!(
             keys.prefix_bindings()
-                .contains(&("ctrl-f".into(), send.clone()))
+                .contains(&(DEFAULT_PREFIX_KEY.into(), send.clone()))
         );
         let keys = Keys {
             prefix_key: Some("ctrl-space".into()),
@@ -926,7 +1098,14 @@ mod tests {
         assert_eq!(parse_sequence("a c").map(|k| k.len()), Ok(2));
         assert_eq!(canonical("a cmd-shift-e"), "a shift-cmd-e");
         assert_eq!(display_key("a c"), "a c");
-        assert_eq!(display_key("ctrl-x shift-k"), "⌃X K");
+        assert_eq!(
+            display_key("ctrl-x shift-k"),
+            if cfg!(target_os = "linux") {
+                "Ctrl+X K"
+            } else {
+                "⌃X K"
+            }
+        );
         assert!(parse_sequence("a b c").is_err());
         assert!(parse_sequence("a  c").is_err());
         assert!(parse_sequence(" a").is_err());

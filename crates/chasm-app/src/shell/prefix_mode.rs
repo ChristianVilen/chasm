@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::keymap::{Leader, Step};
-use gpui::{Keystroke, OperatingSystem};
+use gpui::Keystroke;
 
 impl Shell {
     pub(super) fn arm_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -317,7 +317,7 @@ impl Shell {
     /// program, or the editor, where ⌃F moves forward a character.
     pub(super) fn send_prefix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(keystroke)) = (self.keymap.prefix_key.as_deref())
-            .map(|key| Keystroke::parse_with_os(key, OperatingSystem::Mac))
+            .map(|key| Keystroke::parse_with_os(key, crate::keymap::KEY_OS))
         else {
             return;
         };

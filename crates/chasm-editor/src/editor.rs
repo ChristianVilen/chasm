@@ -223,10 +223,10 @@ fn ctrl_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-x", Cut, ctx),
         KeyBinding::new("ctrl-v", Paste, ctx),
         KeyBinding::new("ctrl-shift-v", PasteAsText, ctx),
-        // Without a context, so the host can undo from outside an editor.
-        KeyBinding::new("ctrl-z", Undo, None),
-        KeyBinding::new("ctrl-shift-z", Redo, None),
-        KeyBinding::new("ctrl-y", Redo, None),
+        // A terminal needs Ctrl+Z for suspend and Ctrl+Y for yank.
+        KeyBinding::new("ctrl-z", Undo, ctx),
+        KeyBinding::new("ctrl-shift-z", Redo, ctx),
+        KeyBinding::new("ctrl-y", Redo, ctx),
         KeyBinding::new("escape", DismissMenu, ctx),
     ]
 }

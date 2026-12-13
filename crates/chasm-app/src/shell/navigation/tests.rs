@@ -149,8 +149,11 @@ fn step(cx: &mut VisualTestContext, key: &str, at: u8, open: bool) {
     ack(cx, *pane_id, done);
 }
 
+const BACK: &str = chasm_editor::by_platform!("cmd-[", "ctrl-pageup");
+const FORWARD: &str = chasm_editor::by_platform!("cmd-]", "ctrl-pagedown");
+
 #[gpui::test]
-fn brackets_retrace_chats_and_terminals_across_projects(cx: &mut TestAppContext) {
+fn navigation_keys_retrace_chats_and_terminals_across_projects(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
     shell.update_in(cx, |shell, window, cx| {
         assert!(
@@ -163,14 +166,14 @@ fn brackets_retrace_chats_and_terminals_across_projects(cx: &mut TestAppContext)
                 .is_focused(window)
         );
     });
-    step(cx, "cmd-[", 2, true);
+    step(cx, BACK, 2, true);
     shell.update_in(cx, |shell, window, cx| {
         assert!(shell.terminal_focused(window, cx))
     });
-    step(cx, "cmd-[", 1, true);
-    step(cx, "cmd-]", 2, true);
-    step(cx, "cmd-]", 3, true);
-    step(cx, "cmd-[", 2, true);
+    step(cx, BACK, 1, true);
+    step(cx, FORWARD, 2, true);
+    step(cx, FORWARD, 3, true);
+    step(cx, BACK, 2, true);
     publish(cx, 4, true);
     shell.read_with(cx, |shell, cx| {
         assert!(shell.navigation_target(true, cx).is_none())
@@ -181,14 +184,15 @@ fn brackets_retrace_chats_and_terminals_across_projects(cx: &mut TestAppContext)
 fn closed_terminal_is_skipped_in_both_directions(cx: &mut TestAppContext) {
     let (_shell, cx) = start(cx);
     publish(cx, 3, false);
-    step(cx, "cmd-[", 1, false);
-    step(cx, "cmd-]", 3, false);
+    step(cx, BACK, 1, false);
+    step(cx, FORWARD, 3, false);
 }
 
 #[gpui::test]
 fn repeated_back_steps_from_the_pending_target(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
-    cx.simulate_keystrokes("cmd-[ cmd-[");
+    cx.simulate_keystrokes(BACK);
+    cx.simulate_keystrokes(BACK);
     publish(cx, 2, true);
     shell.read_with(cx, |shell, cx| {
         assert!(shell.navigation_target(false, cx).is_none());
@@ -206,8 +210,8 @@ fn repeated_back_steps_from_the_pending_target(cx: &mut TestAppContext) {
         |l| matches!(l, LayoutAction::SelectPane {window,..} if *window == id(1)),
     );
     finish(cx, |l| matches!(l, LayoutAction::SelectWorktree { .. }));
-    step(cx, "cmd-]", 2, true);
-    step(cx, "cmd-]", 3, true);
+    step(cx, FORWARD, 2, true);
+    step(cx, FORWARD, 3, true);
 }
 
 #[gpui::test]
@@ -237,7 +241,10 @@ fn profile_jump_skips_the_profiles_initial_selection(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_chooser_keeps_its_keys(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
-    cx.simulate_keystrokes("cmd-p cmd-[");
+    cx.simulate_keystrokes(chasm_editor::by_platform!(
+        "cmd-p cmd-[",
+        "ctrl-shift-o ctrl-pageup"
+    ));
     shell.read_with(cx, |shell, _| {
         assert!(shell.chooser.is_some());
         assert!(!shell.ops.selecting());
@@ -248,7 +255,10 @@ fn the_chooser_keeps_its_keys(cx: &mut TestAppContext) {
 fn back_after_cycling_panes_before_the_daemon_replies(cx: &mut TestAppContext) {
     let (shell, cx) = start(cx);
     publish(cx, 5, true);
-    cx.simulate_keystrokes("alt-cmd-]");
+    cx.simulate_keystrokes(chasm_editor::by_platform!(
+        "alt-cmd-]",
+        "ctrl-shift-pagedown"
+    ));
     shell.read_with(cx, |shell, cx| {
         assert_eq!(shell.selected(), Some(Selection::Terminal(id(102))));
         let (_, place) = shell.navigation_target(false, cx).unwrap();
@@ -285,13 +295,13 @@ fn opening_a_shell_skips_the_worktrees_previous_tab(cx: &mut TestAppContext) {
     finish(cx, |l| matches!(l, LayoutAction::SelectWorktree { .. }));
     publish(cx, 2, true);
     finish(cx, |l| matches!(l, LayoutAction::Place { .. }));
-    step(cx, "cmd-[", 3, true);
+    step(cx, BACK, 3, true);
 }
 
 #[gpui::test]
 fn a_pane_closed_during_back_does_not_add_its_sibling(cx: &mut TestAppContext) {
     let (_shell, cx) = start(cx);
-    cx.simulate_keystrokes("cmd-[");
+    cx.simulate_keystrokes(BACK);
     let (pane, _) = last_acted(cx, |a| {
         matches!(a, Action::Layout(LayoutAction::SelectPane { .. }))
     })
@@ -315,5 +325,5 @@ fn a_pane_closed_during_back_does_not_add_its_sibling(cx: &mut TestAppContext) {
     publish(cx, 1, false);
     finish(cx, |l| matches!(l, LayoutAction::SelectPane { .. }));
     finish(cx, |l| matches!(l, LayoutAction::SelectWorktree { .. }));
-    step(cx, "cmd-]", 3, false);
+    step(cx, FORWARD, 3, false);
 }
