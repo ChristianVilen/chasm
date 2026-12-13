@@ -360,6 +360,7 @@ pub struct SessionPub {
     facts_due: Option<Instant>,
     /// What the live snapshot carries as its `catalog`.
     catalog: Option<CommandCatalog>,
+    pub(crate) secret: Option<chasm_protocol::secret::Pending>,
     pub(crate) mcp: Option<(chasm_model::RunSeq, Vec<chasm_protocol::McpServer>)>,
     outputs: Outputs,
 }
@@ -433,6 +434,7 @@ impl SessionPub {
             last_facts_at: None,
             facts_due: None,
             catalog: None,
+            secret: None,
             mcp: None,
             outputs: Outputs::default(),
         }
@@ -568,6 +570,7 @@ impl SessionPub {
             resume_blocked: control.resume_blocked.clone(),
             heartbeats,
             speed: control.speed.clone(),
+            secret: self.secret.clone(),
             mcp: self.servers(live).to_vec(),
             catalog: self.catalog.clone(),
         })
@@ -972,7 +975,10 @@ impl SessionPub {
         // Built from the same read, so only the rest can differ.
         if !self.control_unpublished
             && self.live.as_ref().is_some_and(|l| {
-                l.state == *live && l.catalog == self.catalog && l.mcp == self.servers(live)
+                l.secret == self.secret
+                    && l.state == *live
+                    && l.catalog == self.catalog
+                    && l.mcp == self.servers(live)
             })
         {
             return;
@@ -1035,6 +1041,23 @@ impl SessionPub {
             control,
             stopped,
         );
+        if let Some(pending) = &self.secret {
+            let reason = chasm_protocol::AttentionReason::Secret {};
+            facts.status = chasm_protocol::SessionStatus::Blocked {};
+            facts.causes.insert(
+                live.open_requests.len().min(facts.causes.len()),
+                super::Cause {
+                    attention: chasm_protocol::EffectiveAttention {
+                        rank: reason.rank(),
+                        reason,
+                        cause_id: format!("secret:{}:{}", self.session, pending.id),
+                        cause_ms: pending.deadline_ms
+                            - chasm_protocol::secret::WAIT_SECS as i64 * 1000,
+                    },
+                    until_ms: Some(pending.deadline_ms),
+                },
+            );
+        }
         if let Some(previous) = &self.facts {
             facts.last_activity_ms = facts.last_activity_ms.max(previous.last_activity_ms);
             if previous.same_state(&facts) {
@@ -1086,8 +1109,9 @@ impl SessionPub {
             FetchReq::SessionPrompts { before, .. } => super::prompts::before(items, before)
                 .map(|prompts| FetchBody::SessionPrompts { prompts })
                 .map_err(|message| FetchError::Internal { message }),
-            // Not a session's to answer.
-            FetchReq::SearchHistory { .. }
+            // Answered elsewhere.
+            FetchReq::Secret { .. }
+            | FetchReq::SearchHistory { .. }
             | FetchReq::BrowseHistory { .. }
             | FetchReq::HistorySession { .. }
             | FetchReq::HistoryMessages { .. }
@@ -1900,6 +1924,7 @@ mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             speed: Default::default(),
+            secret: None,
             mcp: Vec::new(),
             catalog: None,
         }));

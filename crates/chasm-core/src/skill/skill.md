@@ -6,6 +6,25 @@ sessions of any agent, and run commands in terminal tabs or splits the
 user can see. Every command takes `--help`; most take `--json` (one
 object, or one per line for lists).
 
+## Missing credentials
+
+Only when a credential is missing, allow ten minutes for the user to answer.
+The name and purpose are public. Never ask for a chat paste.
+
+```sh
+path=$(chasm secret request DEPLOY_TOKEN --purpose "Authenticate the staging deploy") &&
+  deploy login --token-stdin < "$path"
+```
+
+Prefer file input or stdin. Quote the path. Never print the value, enable shell
+tracing, pass the value in argv or use commands known to echo it. Commands
+running as you can read the file. Retry with the same path until interruption,
+turn end or 30 minutes from submission, whichever comes first. After decline
+(exit 3), explain what is blocked and continue without it. After timeout (4)
+or expiry, request afresh only if still needed. If the sandbox cannot read
+the path, report the limitation. Never broaden permissions or copy the file
+into the worktree.
+
 ## Agents
 
 ```sh

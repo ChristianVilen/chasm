@@ -146,6 +146,7 @@ fn project_name(row: &SessionSummary, rows: &HashMap<Key, Row>) -> Option<String
 pub fn body(reason: &AttentionReason) -> &'static str {
     match reason {
         AttentionReason::Approval { .. } => "An agent is waiting for approval",
+        AttentionReason::Secret {} => "Secret requested",
         AttentionReason::Question {} => "An agent has a question",
         AttentionReason::UnsupportedRequest { .. } => "An agent needs you",
         AttentionReason::RateLimited { .. } => "An agent hit a rate limit",
@@ -261,6 +262,17 @@ mod tests {
     }
 
     const HIDDEN: fn(SessionId) -> bool = |_| false;
+
+    #[test]
+    fn secret_attention_is_generic() {
+        let start = Instant::now();
+        let rows = rows([row(id(1), Some(("secret", AttentionReason::Secret {})))]);
+        let mut policy = Policy::default();
+        policy.edge(&raised(id(1), "secret"), start);
+        let banners = policy.due(start + COALESCE, &rows, HIDDEN);
+        assert_eq!(banners[0].body, "Secret requested");
+        assert_eq!(banners[0].rank, AttentionRank::NeedsYou);
+    }
 
     #[test]
     fn a_raised_edge_posts_once_its_burst_is_due() {

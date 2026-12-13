@@ -441,6 +441,11 @@ fn fixtures_cover_every_variant() {
         ("RunawayKind", variants::<RunawayKind>()),
         ("GoalChange", variants::<model::GoalChange>()),
         ("GoalStatus", variants::<model::GoalStatus>()),
+        (
+            "SecretRequest",
+            variants::<chasm_protocol::secret::Request>(),
+        ),
+        ("SecretReply", variants::<chasm_protocol::secret::Reply>()),
         ("CtlRequest", variants::<ctl::Request>()),
         ("CtlResponse", variants::<ctl::Response>()),
         ("CtlRunState", variants::<ctl::RunState>()),

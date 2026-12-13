@@ -74,6 +74,7 @@ mod live;
 mod msg;
 pub mod queue;
 mod schedule;
+pub mod secret;
 mod session_info;
 mod topic;
 pub mod wire;
@@ -100,4 +101,4 @@ pub use topic::*;
 /// and refuses a `Hello` whose range lacks it, so a client built for
 /// another version is stopped at the handshake instead of failing on rows
 /// it can't decode.
-pub const PROTOCOL: u16 = 88;
+pub const PROTOCOL: u16 = 89;

@@ -47,6 +47,7 @@ mod recall;
 mod reveal;
 mod rewind_keys;
 mod rows;
+mod secret;
 pub(crate) use rows::{context_row, context_text, tool_arg};
 mod settings;
 mod setup;
@@ -127,6 +128,7 @@ pub struct ChatView {
     /// Optional feedback for each open Claude approval, separate from the composer.
     denial_feedback: HashMap<RequestId, Entity<Editor>>,
     interactions: HashMap<RequestId, interaction::Card>,
+    secret: Option<secret::Card>,
     /// Inline answers leave the follow-up composer available while a turn runs.
     async_answers: HashMap<String, Entity<Editor>>,
     /// Where each inline question stands, as the rows last showed it.
@@ -496,6 +498,9 @@ impl ChatView {
         cx.observe(&hub, |this, hub, cx| {
             if !hub.read(cx).state().connected() {
                 this.interactions.clear();
+                this.clear_secret(cx);
+            } else {
+                this.sync_secret(cx);
             }
             cx.notify();
         })
@@ -582,6 +587,7 @@ impl ChatView {
             picks: HashMap::new(),
             denial_feedback: HashMap::new(),
             interactions: HashMap::new(),
+            secret: None,
             async_answers: HashMap::new(),
             async_states: HashMap::new(),
             async_keyed: None,
@@ -2516,6 +2522,7 @@ pub(crate) mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             speed: Default::default(),
+            secret: None,
             mcp: Vec::new(),
             catalog: None,
         }

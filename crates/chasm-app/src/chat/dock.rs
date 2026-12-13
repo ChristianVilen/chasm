@@ -238,6 +238,7 @@ impl ChatView {
             .open_requests
             .iter()
             .map(|open| self.request_card(open, can_act, unsupported, running, typing, actions, cx))
+            .chain(self.secret_card(can_act, cx))
             .collect();
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
         let prompts = self.prompts(live, can_act, actions, cx);
@@ -2213,7 +2214,10 @@ fn answered(picks: Option<&Picks>, form: Option<&Form>, qi: usize) -> bool {
 /// the question card gives it.
 pub(super) fn typing(window: &Window) -> Option<&'static str> {
     let stack = window.context_stack();
-    if !stack.iter().any(|c| c.contains("Editor")) {
+    if !stack
+        .iter()
+        .any(|c| c.contains("Editor") || c.contains("Secret"))
+    {
         return None;
     }
     let field = stack.iter().rev().find_map(|c| {

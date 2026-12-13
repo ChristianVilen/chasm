@@ -210,12 +210,13 @@ impl Input {
 
 impl ChatView {
     pub(crate) fn interaction_field_focused(&self, window: &Window, cx: &App) -> bool {
-        self.interactions.values().flat_map(|card| &card.inputs).any(|input| {
+        self.secret_focused(window,cx) || self.interactions.values().flat_map(|card| &card.inputs).any(|input| {
             matches!(input, Input::Text(editor) if editor.focus_handle(cx).contains_focused(window, cx))
         })
     }
 
     pub(super) fn sync_interactions(&mut self, cx: &mut Context<Self>) {
+        self.sync_secret(cx);
         let open: Vec<_> = self
             .live_ref(cx)
             .filter(|_| self.mode == Mode::Active)

@@ -118,9 +118,11 @@ pub(super) fn slot(row: &AgentRow, now_ms: i64) -> Option<Slot> {
             worked_ms,
         } => {
             let what = match row.effective.as_ref().map(|c| &c.reason) {
-                Some(AttentionReason::Question {} | AttentionReason::UnsupportedRequest { .. }) => {
-                    "Waiting for your answer"
-                }
+                Some(
+                    AttentionReason::Secret {}
+                    | AttentionReason::Question {}
+                    | AttentionReason::UnsupportedRequest { .. },
+                ) => "Waiting for your answer",
                 _ => "Waiting for approval",
             };
             let before = worked_ms.map_or_else(String::new, |ms| {

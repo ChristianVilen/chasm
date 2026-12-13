@@ -1,5 +1,7 @@
 //! `chasm agent` against a live chasmd whose agents are fake-claude.
 
+#[path = "agent/secret.rs"]
+mod secret;
 mod support;
 
 use std::os::unix::fs::PermissionsExt;

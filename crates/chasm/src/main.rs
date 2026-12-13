@@ -22,6 +22,7 @@ mod launch_agent;
 mod layout;
 mod peek;
 mod search;
+mod secret;
 mod terminal;
 mod watch;
 mod worktree;
@@ -37,6 +38,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Request a temporary credential file from the current chat
+    #[command(subcommand)]
+    Secret(secret::Command),
     /// Inspect and control chasm from scripts, agents and tests
     #[command(subcommand)]
     Ctl(Ctl),
@@ -274,7 +278,18 @@ fn main() -> Result<ExitCode> {
 }
 
 fn run() -> Result<ExitCode> {
-    let command = Cli::parse().command;
+    let command = Cli::try_parse()
+        .unwrap_or_else(|error| {
+            if std::env::args_os().nth(1).is_some_and(|s| s == "secret") && error.use_stderr() {
+                eprintln!("usage: chasm secret request NAME --purpose PURPOSE");
+                std::process::exit(2);
+            }
+            error.exit()
+        })
+        .command;
+    if let Commands::Secret(cmd) = command {
+        return Ok(secret::run(cmd));
+    }
     if let Commands::Skill { topic } = command {
         print!(
             "{}",
@@ -290,7 +305,7 @@ fn run() -> Result<ExitCode> {
     let paths = ChannelPaths::current()?;
     let ctl = match command {
         Commands::Ctl(ctl) => ctl,
-        Commands::Skill { .. } => unreachable!("handled above"),
+        Commands::Secret(_) | Commands::Skill { .. } => unreachable!("handled above"),
         Commands::Agent(cmd) => return agent::run(&paths, cmd),
         Commands::History(cmd) => {
             history::run(&paths, cmd)?;

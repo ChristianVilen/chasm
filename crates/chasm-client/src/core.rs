@@ -835,6 +835,30 @@ mod tests {
     }
 
     #[test]
+    fn secret_answers_are_never_replayed() {
+        use chasm_protocol::secret::{Answer, Request};
+        let mut c = core();
+        c.connected();
+        c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        let (req, fx) = c.fetch(FetchReq::Secret {
+            session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+            request: Request::Provide {
+                id: "example".into(),
+                answer: Answer::try_from("synthetic".to_owned()).unwrap(),
+            },
+        });
+        assert_eq!(fx.send.len(), 1);
+        assert!(
+            c.disconnected()
+                .events
+                .iter()
+                .any(|e| matches!(e,Event::Fetched{req:r,body:Err(_)} if *r==req))
+        );
+        c.connected();
+        assert!(c.on_msg(welcome(1, DaemonPhase::Ready {})).send.is_empty());
+    }
+
+    #[test]
     fn a_jobs_watch_is_sent_on_every_connection_until_changed() {
         let mut c = core();
         let wt = WorktreeRef {

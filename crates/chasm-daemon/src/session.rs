@@ -137,6 +137,7 @@ pub(crate) struct Snapshot {
 }
 
 enum Msg {
+    SecretWritten(crate::secrets::Written),
     Mcp(RunSeq, Vec<chasm_protocol::McpServer>),
     Line {
         run: RunSeq,
@@ -209,6 +210,7 @@ pub(crate) struct CloseEvidence {
 }
 
 pub struct Engine {
+    pub(crate) secrets: Arc<crate::secrets::Registry>,
     this: Weak<Engine>,
     paths: ChannelPaths,
     /// The guide bundles of the channel's data directory.
@@ -326,6 +328,7 @@ impl Engine {
         let db = open_db(&db_path).map_err(|e| e.to_string())?;
         Ok(Arc::new_cyclic(|this| Self {
             this: this.clone(),
+            secrets: crate::secrets::Registry::new(paths.clone()),
             plugins: crate::plugin::Plugins::new(paths.data_dir.clone()),
             paths,
             source,
@@ -402,6 +405,7 @@ impl Engine {
     /// cache rows go, so it no longer [exists](Self::exists), and its actor
     /// stops.
     pub(crate) fn discarded(&self, session: &str) {
+        self.secrets.sync(session, None);
         let dir = (self.paths.data_dir.join(chasm_run::SESSIONS_DIR)).join(session);
         if let Err(e) = std::fs::remove_dir_all(&dir)
             && e.kind() != io::ErrorKind::NotFound
@@ -449,6 +453,7 @@ impl Engine {
                     resume_blocked: None,
                     heartbeats: Vec::new(),
                     speed: Default::default(),
+                    secret: None,
                     mcp: Vec::new(),
                     catalog: None,
                 }),
@@ -1046,7 +1051,8 @@ impl Actor {
     /// Whether the session has no run being decoded, no subscription and
     /// no agent files to watch.
     fn idle(&mut self) -> bool {
-        self.publish.facts_due().is_none()
+        !self.engine.secrets.active(&self.session)
+            && self.publish.facts_due().is_none()
             && !self.publish.subscribed()
             && !self.decoding()
             && !self.settling()
@@ -1121,6 +1127,9 @@ impl Actor {
         }
         let live = Self::overlaid(self.projector.as_ref().unwrap(), &self.observer);
         let live = &*live;
+        if self.publish.secret.is_some() || self.engine.secrets.active(&self.session) {
+            self.publish.secret = self.engine.secrets.sync(&self.session, self.secret_turn());
+        }
         self.record_close_evidence(live);
         if !live.commands.is_empty() {
             // The agent's own list stands for chasmd's.
@@ -1173,6 +1182,26 @@ impl Actor {
             });
         }
         self.publish.reported()
+    }
+
+    fn secret_turn(&self) -> Option<TurnId> {
+        let live = self.projector.as_ref()?.live();
+        if let RunState::Running { run } = live.run
+            && let TurnState::Running { turn, .. } = live.turn
+            && run == turn.run
+            && !crate::stop::is_stopped(self.db.as_ref()?, &self.session, run).unwrap_or(true)
+        {
+            Some(turn)
+        } else {
+            None
+        }
+    }
+
+    fn current_secret_turn(&mut self) -> Option<TurnId> {
+        self.catch_up().ok()?;
+        self.catch_up_live().ok()?;
+        self.db().ok()?;
+        self.secret_turn()
     }
 
     fn handle(&mut self, msg: Msg) {
@@ -1262,6 +1291,30 @@ impl Actor {
                     && let Some((publish, items)) = self.split()
                 {
                     publish.load_older(conn, sub, cursor, &items);
+                }
+            }
+            Msg::SecretWritten(done) => {
+                let turn = self.current_secret_turn();
+                self.engine.secrets.finish(&self.session, turn, done);
+            }
+            Msg::Fetch {
+                conn,
+                req,
+                what: FetchReq::Secret { request, .. },
+            } => {
+                let turn = self.current_secret_turn();
+                if let Some(job) = self.engine.secrets.fetch(
+                    &self.session,
+                    turn,
+                    crate::secrets::Caller(conn, req),
+                    request,
+                ) {
+                    let engine = self.engine.clone();
+                    let session = self.session.clone();
+                    thread::spawn(move || {
+                        let done = engine.secrets.write(job);
+                        engine.tell(&session, Msg::SecretWritten(done));
+                    });
                 }
             }
             Msg::Fetch { conn, req, what } => {
@@ -2465,6 +2518,29 @@ mod tests {
             mono_ns: obs_seq,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn secret_checks_consume_backlogged_evidence() {
+        use chasm_run::session_dir::{OUT, OUT_IDX};
+        let home = tempfile::tempdir().unwrap();
+        let engine = engine(home.path());
+        let mut a = actor(&engine);
+        let run = RunSeq(1);
+        let dir = engine.source.dir(SESSION, run);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(OUT), "{}\n").unwrap();
+        std::fs::write(dir.join(OUT_IDX), index_frame(3, 1)).unwrap();
+        a.written(run).unwrap();
+        std::fs::write(dir.join(OUT), "{}\n{}\n").unwrap();
+        std::fs::write(
+            dir.join(OUT_IDX),
+            [index_frame(3, 1), index_frame(6, 2)].concat(),
+        )
+        .unwrap();
+        a.backlog.behind.store(true, Ordering::Relaxed);
+        a.current_secret_turn();
+        assert_eq!(a.projector().cursor().offset, 6);
     }
 
     #[test]

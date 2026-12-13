@@ -101,6 +101,76 @@ impl Session {
         result
     }
 
+    /// One long fetch on this connection. A disconnect ends the request.
+    pub fn secret(
+        mut self,
+        session: chasm_model::SessionId,
+        label: chasm_protocol::secret::Label,
+    ) -> io::Result<chasm_protocol::secret::Reply> {
+        use chasm_protocol::{
+            FetchReq,
+            secret::{Request, WAIT_SECS},
+        };
+        let req = FetchId(1);
+        self.send(&ClientMsg::Fetch {
+            req,
+            what: FetchReq::Secret {
+                session,
+                request: Request::Start(label),
+            },
+        })?;
+        self.wait_secret(req, Duration::from_secs(WAIT_SECS))
+    }
+    fn wait_secret(
+        &mut self,
+        req: FetchId,
+        budget: Duration,
+    ) -> io::Result<chasm_protocol::secret::Reply> {
+        use chasm_protocol::{FetchBody, secret::Reply};
+        // A notification or a partial frame must not restart the wait.
+        struct Wait<'a>(&'a mut BufReader<UnixStream>, std::time::Instant);
+        impl io::Read for Wait<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let left = self.1.saturating_duration_since(std::time::Instant::now());
+                if left.is_zero() {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                if self.0.buffer().is_empty()
+                    && let Err(e) = self.0.get_ref().set_read_timeout(Some(left))
+                    && e.kind() != io::ErrorKind::InvalidInput
+                {
+                    return Err(e);
+                }
+                self.0.read(buf)
+            }
+        }
+        let mut reader = Wait(&mut self.reader, std::time::Instant::now() + budget);
+        loop {
+            let frame = match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                    ) =>
+                {
+                    return Ok(Reply::Timeout);
+                }
+                other => other?,
+            };
+            match frame {
+                Some(ServerMsg::FetchResult {
+                    req: r,
+                    body: Ok(FetchBody::Secret(reply)),
+                }) if r == req => return Ok(reply),
+                None => return Ok(Reply::Cancelled),
+                Some(ServerMsg::Refused { .. } | ServerMsg::FetchResult { .. }) => {
+                    return Ok(Reply::Failed);
+                }
+                Some(_) => continue,
+            }
+        }
+    }
+
     fn exchange(&mut self, request: &Request) -> io::Result<Response> {
         self.last = FetchId(self.last.0 + 1);
         let req = self.last;
@@ -126,5 +196,32 @@ impl Session {
 
     fn send(&mut self, msg: &ClientMsg) -> io::Result<()> {
         wire::write_with(&mut self.writer, &mut self.frame, msg).map_err(wire::io_error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unrelated_messages_do_not_extend_the_secret_wait() {
+        let (client, mut peer) = UnixStream::pair().unwrap();
+        let mut session = Session {
+            writer: client.try_clone().unwrap(),
+            reader: BufReader::new(client),
+            last: FetchId(1),
+            frame: vec![],
+        };
+        let producer = std::thread::spawn(move || {
+            for _ in 0..10 {
+                wire::write(&mut peer, &ServerMsg::DaemonReady {}).unwrap();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let result = session.wait_secret(FetchId(1), Duration::from_millis(80));
+        producer.join().unwrap();
+        assert!(
+            matches!(result, Ok(chasm_protocol::secret::Reply::Timeout)),
+            "{result:?}"
+        );
     }
 }

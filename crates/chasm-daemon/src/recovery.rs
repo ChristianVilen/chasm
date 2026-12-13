@@ -401,7 +401,9 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
     // frames, even those the shim already sent alongside HelloAck.
     let (kind, build_id, child_pid, ack_run, out_end, features) =
         match read_msg::<Event>(&mut stream) {
-            Ok(Some(Event::HelloAck { protocol, .. })) if !chasm_shim_protocol::speaks(protocol) => {
+            Ok(Some(Event::HelloAck { protocol, .. }))
+                if !chasm_shim_protocol::speaks(protocol) =>
+            {
                 return Err(Fatal(format!(
                     "shim speaks protocol {protocol}, chasmd {PROTOCOL}"
                 )));
@@ -712,6 +714,10 @@ fn follow(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path, link: Arc<
         }
         st.conns.remove(&key);
         st.unaccepted.remove(&key);
+    }
+    if kind == ShimKind::Agent && shared.engine().secrets.active(session) {
+        shared.engine().secrets.sync(session, None);
+        shared.engine().control_changed(session);
     }
     if let Some(detail) = fenced {
         return shared.set_run(blocked(session, run, format!("fenced: {detail}")));

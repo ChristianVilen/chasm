@@ -404,6 +404,7 @@ impl Scene {
             heartbeats: Vec::new(),
             catalog: None,
             speed: Default::default(),
+            secret: None,
             mcp: Vec::new(),
         }
     }

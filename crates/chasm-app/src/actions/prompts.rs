@@ -291,6 +291,7 @@ mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             speed: Default::default(),
+            secret: None,
             mcp: Vec::new(),
             catalog: None,
         }

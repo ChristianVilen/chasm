@@ -109,6 +109,8 @@ impl std::fmt::Debug for BrowserAuth {
 /// session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LiveSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<crate::secret::Pending>,
     pub state: LiveState,
     #[serde(default, skip_serializing_if = "SpeedSelection::is_empty")]
     pub speed: SpeedSelection,

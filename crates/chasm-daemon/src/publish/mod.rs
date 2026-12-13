@@ -1147,7 +1147,8 @@ fn handle(
         }
         ClientMsg::Fetch { req, what } => {
             let session = match &what {
-                FetchReq::ItemContent { session, .. }
+                FetchReq::Secret { session, .. }
+                | FetchReq::ItemContent { session, .. }
                 | FetchReq::Peek { session, .. }
                 | FetchReq::SessionPrompts { session, .. } => session.to_string(),
                 FetchReq::SearchHistory { .. }

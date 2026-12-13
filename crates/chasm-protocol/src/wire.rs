@@ -67,7 +67,7 @@ pub fn json_len<T: Serialize + ?Sized>(value: &T) -> Result<usize, Error> {
 
 /// Decodes a message from a verified frame payload.
 pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(payload).map_err(|e| Error::Decode(e.to_string()))
+    serde_json::from_slice(payload).map_err(|_| Error::Decode("invalid protocol message".into()))
 }
 
 /// Encodes `msg` and writes it as one frame. Doesn't flush.

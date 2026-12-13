@@ -1423,9 +1423,9 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
     if let Some(cause) = cause.filter(|_| !(finished && !row.subagents.is_empty())) {
         return match cause.reason {
             AttentionReason::Approval { .. } => (Icon::StatusApproval, style::wait()),
-            AttentionReason::Question {} | AttentionReason::UnsupportedRequest { .. } => {
-                (Icon::StatusAsk, style::ask())
-            }
+            AttentionReason::Secret {}
+            | AttentionReason::Question {}
+            | AttentionReason::UnsupportedRequest { .. } => (Icon::StatusAsk, style::ask()),
             AttentionReason::RateLimited { .. } => (Icon::StatusLimited, style::wait()),
             AttentionReason::TurnFailed { .. }
             | AttentionReason::SignedOut {}
@@ -1788,6 +1788,7 @@ pub fn status_label(
             AttentionReason::Question {} if matches!(row.status, SessionStatus::Working {}) => {
                 fixed("Working · Has a question", style::ask())
             }
+            AttentionReason::Secret {} => fixed("Secret requested", style::ask()),
             AttentionReason::Question {} => fixed("Waiting for your answer", style::ask()),
             AttentionReason::UnsupportedRequest { .. } => fixed("Waiting for input", style::ask()),
             AttentionReason::RateLimited { resets_at_ms } => {
@@ -1822,6 +1823,7 @@ pub(crate) fn detail(row: &AgentRow) -> Option<String> {
     };
     let text = match &cause.reason {
         AttentionReason::Approval { tool } => request().unwrap_or_else(|| format!("Run {tool}?")),
+        AttentionReason::Secret {} => "Secret requested".into(),
         AttentionReason::Question {} => request().unwrap_or_else(|| "Asks a question".into()),
         AttentionReason::UnsupportedRequest { subtype } => {
             request().unwrap_or_else(|| format!("Waits on {subtype}"))

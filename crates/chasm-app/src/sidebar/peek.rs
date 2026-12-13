@@ -476,7 +476,11 @@ fn call(row: &AgentRow, detail: Option<String>) -> Option<AnyElement> {
         (Some(text), Some(AttentionReason::Approval { .. })) => (text, style::wait(), true),
         (
             Some(text),
-            Some(AttentionReason::Question {} | AttentionReason::UnsupportedRequest { .. }),
+            Some(
+                AttentionReason::Secret {}
+                | AttentionReason::Question {}
+                | AttentionReason::UnsupportedRequest { .. },
+            ),
         ) => (text, style::ask(), false),
         (Some(text), Some(AttentionReason::RateLimited { .. })) => (text, style::wait(), false),
         (

@@ -297,6 +297,8 @@ pub enum AttentionRank {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AttentionReason {
+    /// A local CLI is waiting for private input.
+    Secret {},
     /// A tool call waits for approval.
     Approval { tool: String },
     /// The agent asked the user a question.

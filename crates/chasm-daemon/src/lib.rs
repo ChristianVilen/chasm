@@ -79,6 +79,7 @@ pub(crate) mod rewind;
 pub mod schedule;
 pub mod scheduler;
 pub mod seal;
+mod secrets;
 pub mod session;
 mod session_info;
 pub(crate) mod side_chat;
@@ -388,6 +389,7 @@ impl Daemon {
             watches: Arc::default(),
             merges: Default::default(),
         });
+        shared.engine.secrets.start(Arc::downgrade(&shared));
         inboxes
             .start(&shared)
             .map_err(|e| other("cannot start the publisher", &e))?;
@@ -522,6 +524,7 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        self.shared.engine.secrets.shutdown();
         let mut st = self.shared.state();
         st.closing = true;
         for link in st.conns.values() {
@@ -655,6 +658,7 @@ impl Shared {
     /// Stops taking work, for a `Shutdown` or an upgrade.
     pub fn stop(&self) {
         self.state().stopping = true;
+        self.engine.secrets.shutdown();
         self.publish(GlobalMsg::Phase);
     }
 

@@ -1262,8 +1262,20 @@ fn execute_with(
     if let Err(e) = tx.commit() {
         return (internal(e), Effects::default());
     }
+    let cleanup = match action {
+        Action::Interrupt { session, turn } if matches!(result, ActResult::Done { .. }) => Some(
+            shared
+                .engine()
+                .secrets
+                .interrupt(&session.to_string(), *turn),
+        ),
+        _ => None,
+    };
     drop(close_evidence);
     drop(st);
+    if let Some(cleanup) = cleanup {
+        cleanup();
+    }
     (result, fx)
 }
 

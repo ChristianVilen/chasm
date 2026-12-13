@@ -276,7 +276,9 @@ fn state(summary: &SessionSummary, live: &LiveSnapshot) -> State {
         || summary.effective_attention.as_ref().is_some_and(|a| {
             matches!(
                 a.reason,
-                AttentionReason::Approval { .. } | AttentionReason::Question {}
+                AttentionReason::Approval { .. }
+                    | AttentionReason::Secret {}
+                    | AttentionReason::Question {}
             )
         });
     match (for_request, &live.state.turn) {
@@ -289,7 +291,7 @@ fn state(summary: &SessionSummary, live: &LiveSnapshot) -> State {
 /// An unfenced wait's outcome: idle with nothing queued or on its way,
 /// waiting on the user, or failed.
 fn idle_outcome(summary: &SessionSummary, live: &LiveSnapshot) -> Option<Outcome> {
-    if !live.state.open_requests.is_empty() {
+    if live.secret.is_some() || !live.state.open_requests.is_empty() {
         return Some(Outcome::NeedsYou);
     }
     let pending = live
@@ -329,7 +331,7 @@ fn fenced_outcome(
     if delivery_failed(live, action) {
         return Some(Outcome::Failed);
     }
-    if !live.state.open_requests.is_empty() {
+    if live.secret.is_some() || !live.state.open_requests.is_empty() {
         return Some(Outcome::NeedsYou);
     }
     if state(summary, live) == State::Failed {
@@ -615,6 +617,7 @@ mod tests {
             resume_blocked: None,
             heartbeats: Vec::new(),
             speed: Default::default(),
+            secret: None,
             mcp: Vec::new(),
             catalog: None,
         }

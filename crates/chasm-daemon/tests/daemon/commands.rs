@@ -375,6 +375,72 @@ fn set_draft(session: SessionId) -> Action {
     }
 }
 
+#[test]
+fn secret_cleanup_precedes_reattaching_to_a_surviving_shim() {
+    use chasm_protocol::secret::{Answer, Label, Reply, Request};
+    let script = fs::read_to_string(claude::dir("approval-pending").join("script-0")).unwrap();
+    let mut live = Live::new(&[&script]);
+    let (sid, _) = live.new_session();
+    let session = sid.parse().unwrap();
+    live.sent(&sid, INIT);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(
+        app.act(send(session, "list the files", SendMode::Queue)),
+        done(None)
+    );
+    app.wait("approval", |a| {
+        a.live(handle)
+            .is_some_and(|l| !l.state.open_requests.is_empty())
+    });
+    let mut cli = App::with_kind(&live, chasm_protocol::ClientKind::Ctl);
+    let ready = cli.subscribe(Topic::Live { session });
+    cli.wait("connected caller", |c| c.live(ready).is_some());
+    let req = cli.ask(FetchReq::Secret {
+        session,
+        request: Request::Start(Label {
+            name: "TOKEN".into(),
+            purpose: "Test".into(),
+        }),
+    });
+    app.wait("secret beside approval", |a| {
+        a.live(handle).is_some_and(|l| l.secret.is_some())
+            && a.summary(index, session).is_some_and(|s| {
+                matches!(
+                    s.effective_attention.map(|e| e.reason),
+                    Some(chasm_protocol::AttentionReason::Approval { .. })
+                )
+            })
+    });
+    let id = app.live(handle).unwrap().secret.unwrap().id;
+    let submit = FetchReq::Secret {
+        session,
+        request: Request::Provide {
+            id,
+            answer: Answer::try_from("synthetic".to_owned()).unwrap(),
+        },
+    };
+    assert_eq!(
+        app.fetch(submit.clone()),
+        Ok(FetchBody::Secret(Reply::Settled))
+    );
+    let Ok(FetchBody::Secret(Reply::Path(path))) = cli.answers(&[req]).remove(0) else {
+        panic!("missing path")
+    };
+    drop(cli);
+    drop(app);
+    live.kill9();
+    assert!(Path::new(&path).exists());
+    live.start();
+    assert!(!Path::new(&path).exists());
+    assert_eq!(live.live_state(&sid).open_requests.len(), 1);
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("reconnected", |a| a.live(handle).is_some());
+    assert_eq!(app.fetch(submit), Ok(FetchBody::Secret(Reply::Failed)));
+}
+
 /// The approval-pending scenario, approved with chasmd killed while the
 /// approval is decided and written: whatever point it died at, the answer
 /// reaches the run once.
@@ -4188,7 +4254,38 @@ fn an_interrupt_names_its_turns_prompt() {
     let TurnState::Running { turn, .. } = live.live_state(&session_id).turn else {
         unreachable!()
     };
+    use chasm_protocol::secret::{Label, Reply, Request};
+    let handle = app.subscribe(Topic::Live { session });
+    let index = app.subscribe(Topic::Index {});
+    let mut cli = App::with_kind(&live, chasm_protocol::ClientKind::Ctl);
+    let ready = cli.subscribe(Topic::Live { session });
+    cli.wait("connected caller", |c| c.live(ready).is_some());
+    let req = cli.ask(FetchReq::Secret {
+        session,
+        request: Request::Start(Label {
+            name: "TOKEN".into(),
+            purpose: "Test".into(),
+        }),
+    });
+    app.wait("secret attention", |a| {
+        a.live(handle).is_some_and(|l| l.secret.is_some())
+            && a.summary(index, session).is_some_and(|s| {
+                matches!(
+                    s.effective_attention.map(|e| e.reason),
+                    Some(chasm_protocol::AttentionReason::Secret {})
+                )
+            })
+    });
     assert_eq!(app.act(Action::Interrupt { session, turn }), done(None));
+    assert_eq!(
+        cli.answers(&[req]),
+        [Ok(FetchBody::Secret(Reply::Cancelled))]
+    );
+    app.wait("secret gone before acknowledgement", |a| {
+        a.live(handle).is_some_and(|l| {
+            l.secret.is_none() && matches!(l.state.turn, TurnState::Running { .. })
+        })
+    });
     let interrupt = || {
         accepted(&live, &session_id, &run)
             .into_iter()

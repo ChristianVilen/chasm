@@ -127,7 +127,12 @@ pub(super) fn folded_badge(w: &Workers, cx: &Ctx) -> Stateful<Div> {
     let target = first.id;
     let (glyph, color) = agent_glyph(Some(first));
     let questions = waiting.iter().all(|a| {
-        (a.effective.as_ref()).is_some_and(|e| matches!(e.reason, AttentionReason::Question {}))
+        (a.effective.as_ref()).is_some_and(|e| {
+            matches!(
+                e.reason,
+                AttentionReason::Secret {} | AttentionReason::Question {}
+            )
+        })
     });
     let (count, why) = match (questions, waiting.len()) {
         (true, _) => ("waiting", "waiting for your answer"),

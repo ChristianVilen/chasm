@@ -96,6 +96,7 @@ pub fn status(agent: &Agent, now_ms: i64, since_ms: Option<i64>) -> String {
 fn reason(reason: &AttentionReason) -> String {
     match reason {
         AttentionReason::Approval { tool } => format!("approval ({tool})"),
+        AttentionReason::Secret {} => "secret requested".to_owned(),
         AttentionReason::Question {} => "question".to_owned(),
         AttentionReason::UnsupportedRequest { subtype } => format!("request ({subtype})"),
         AttentionReason::RateLimited { .. } => "rate limited".to_owned(),

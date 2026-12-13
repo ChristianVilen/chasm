@@ -9,6 +9,10 @@ use crate::topic::{TimelinePos, TimelineRow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchReq {
+    Secret {
+        session: SessionId,
+        request: crate::secret::Request,
+    },
     /// Never replayed or stored in action history.
     Interaction {
         session: SessionId,
@@ -184,6 +188,7 @@ pub enum FetchReq {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FetchBody {
+    Secret(crate::secret::Reply),
     Interaction {
         prompt: Option<Box<crate::interaction::Prompt>>,
         browser: Option<crate::BrowserAuth>,
