@@ -230,6 +230,9 @@ pub enum Cmd {
     /// Archives and closes what the selected project has live, as its
     /// menu's "Close project" does.
     CloseProject,
+    /// Freezes the local page shown beside the chat to mark an area of
+    /// it, as its toolbar's Annotate does.
+    AnnotatePage,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
     Script(usize),
@@ -441,6 +444,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             .needs(Needs::Panes),
             row(&["toggle-zoom"], &["⌃⌘Z", "⇧⌘↩"], "zoom").needs(Needs::Panes),
             row(&["close-pane"], &["⌘W"], "close pane").needs(Needs::Closes),
+            row(&["annotate-page"], &["⇧⌘M"], "annotate the local page"),
         ],
     ),
     (

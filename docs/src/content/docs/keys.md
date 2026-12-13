@@ -28,6 +28,10 @@ When every sequence starting with a first key runs a repeating command (`resize-
 
 Set `keys.prefix_key: none` to turn off the prefix completely. Only direct keys remain active, and the former prefix key returns to terminals and the composer (on macOS, `Ctrl+F` moves forward a character in the composer again). Existing entries under `keys.prefix` stay in your config file for when you re-enable a prefix, and `chasm config check` warns that they have no effect while `prefix_key` is `none`.
 
+### Annotating a browser page
+
+When a local page has loaded beside the chat, press `⇧⌘M` on macOS (`annotate-page`) to freeze it and mark a region. The shortcut works from the chat or the page. Press `Esc` to cancel.
+
 ### Discovering keys in the app
 
 - `show-keys` (`⌘/` on macOS, `Ctrl+Shift+I` on Linux): opens the shortcut card showing your effective direct and prefix bindings.
@@ -233,6 +237,7 @@ On macOS, the default prefix key is `⌃F` (`ctrl-f`). Every built-in direct sho
 | `⌃⌘A` | `ctrl-cmd-a` | `archive-session` |
 | `⌘B` | `cmd-b` | `toggle-changes` |
 | `⇧⌘B` | `shift-cmd-b` | `maximise-changes` |
+| `⇧⌘M` | `shift-cmd-m` | `annotate-page` |
 | `⌘O` | `cmd-o` | `open-in-editor` |
 | `⇧⌘J` | `shift-cmd-j` | `switch-project` |
 | `⌥⌘P` | `alt-cmd-p` | `switch-profile` |
@@ -380,6 +385,6 @@ Every command below can be bound under `keys.prefix` or `keys.direct` and run fr
 - **Panes**: `split-right`, `split-down`, `split-agent-right`, `split-agent-down`, `focus-left`, `focus-down`, `focus-up`, `focus-right`, `next-pane`, `prev-pane`, `toggle-zoom`, `swap-left`, `swap-down`, `swap-up`, `swap-right`, `swap-prev`, `swap-next`, `rotate-panes` *(unbound)*, `resize-left`, `resize-down`, `resize-up`, `resize-right`, `close-pane`, `close-terminal` *(unbound)*
 - **Tabs and windows**: `new-shell-tab`, `new-shell-in`, `new-agent-tab`, `new-agent-in`, `next-tab`, `prev-tab`, `tab-1`–`tab-9`, `last-tab`, `choose-window`, `rename-tab`, `close-tab`, `reopen-side-chat` *(macOS only)*
 - **Navigation and sidebar**: `navigate-back`, `navigate-forward`, `next-line`, `prev-line`, `line-1`–`line-9` *(macOS only)*, `next-attention`, `switch-project`, `last-project`, `move-project-up`, `move-project-down`, `switch-profile`, `toggle-focus`, `close-project` *(unbound)*
-- **Worktrees and editor**: `new-worktree`, `open-in-editor`, `reveal-in-finder` *(unbound)*, `toggle-changes`, `maximise-changes`, `set-up-git` *(unbound)*, `rebase-worktree` *(unbound)*, `merge-worktree` *(unbound)*, `merge-and-remove-worktree`, `remove-worktree`, `clean-up-worktrees`, `recently-removed` *(unbound)*, `copy-branch-name` *(unbound)*
+- **Worktrees and editor**: `new-worktree`, `open-in-editor`, `reveal-in-finder` *(unbound)*, `toggle-changes`, `maximise-changes`, `annotate-page`, `set-up-git` *(unbound)*, `rebase-worktree` *(unbound)*, `merge-worktree` *(unbound)*, `merge-and-remove-worktree`, `remove-worktree`, `clean-up-worktrees`, `recently-removed` *(unbound)*, `copy-branch-name` *(unbound)*
 - **Sessions and agents**: `rename-session` *(unbound)*, `copy-debug-info` *(unbound)*, `archive-session`, `restore-session` *(unbound)*, `snooze-session` *(unbound)*, `wake-session` *(unbound)*, `toggle-read` *(unbound)*, `stop-agent` *(unbound)*, `stop-turn` *(unbound)*, `fork-session` *(unbound)*, `edit-last-prompt` *(unbound)*, `hand-over` *(unbound)*, `choose-agent` *(macOS only)*, `choose-model` *(macOS only)*, `choose-mode` *(macOS only)*, `choose-effort` *(macOS only)*, `focus-composer` *(unbound)*
 - **Popups, processes and app**: `toggle-popup`, `send-prefix`, `command-palette`, `search`, `show-history` *(Linux only)*, `show-keys`, `open-config` *(macOS only)*, `show-processes` *(unbound)*, `open-port` *(unbound)*, `stop-process` *(unbound)*, `find`, `find-next`, `find-prev`, `text-larger`, `text-smaller`, `text-reset`

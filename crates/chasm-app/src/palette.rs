@@ -363,6 +363,12 @@ const SPECS: &[Spec] = &[
         "shell kill",
     ),
     spec(
+        "annotate-page",
+        "Annotate the local page",
+        Group::Panes,
+        "browser web page mark area region screenshot capture note comment",
+    ),
+    spec(
         "toggle-popup",
         "Popup shell",
         Group::Panes,

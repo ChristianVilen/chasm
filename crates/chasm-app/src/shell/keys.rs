@@ -221,6 +221,8 @@ impl Shell {
                 return;
             }
             Cmd::ToggleChanges => return self.toggle_changes(window, cx),
+            #[cfg(target_os = "macos")]
+            Cmd::AnnotatePage => return self.annotate_page(window, cx),
             Cmd::ShowProcesses => return self.toggle_all_processes(window, cx),
             Cmd::MaximiseChanges => return self.maximise_changes(None, window, cx),
             Cmd::CommandPalette => return self.open_palette(None, window, cx),

@@ -282,6 +282,8 @@ pub struct Shell {
     browsers: HashMap<SessionId, Entity<browser::Browser>>,
     #[cfg(target_os = "macos")]
     browser_owner: Option<SessionId>,
+    #[cfg(target_os = "macos")]
+    browser_divider: browser::Divider,
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
     /// A press on the top rows' empty space, which moves the window.
@@ -781,6 +783,8 @@ impl Shell {
             browsers: HashMap::new(),
             #[cfg(target_os = "macos")]
             browser_owner: None,
+            #[cfg(target_os = "macos")]
+            browser_divider: Default::default(),
             closing: HashMap::new(),
             opening: None,
             setting_up: None,
@@ -3847,7 +3851,18 @@ impl Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
-            .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
+            .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| {
+                // Where no page shows to annotate its key does nothing,
+                // and goes on to the focused page or field.
+                #[cfg(target_os = "macos")]
+                let inert = |this: &Self, cx: &App| !this.annotate_key_applies(cx);
+                #[cfg(not(target_os = "macos"))]
+                let inert = |_: &Self, _: &App| true;
+                if *cmd == prefix::Cmd::AnnotatePage && inert(this, cx) {
+                    return cx.propagate();
+                }
+                this.run(*cmd, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &TextLarger, w, cx| this.step_size(Some(true), w, cx)))
             .on_action(
                 cx.listener(|this, _: &TextSmaller, w, cx| this.step_size(Some(false), w, cx)),
@@ -3868,12 +3883,16 @@ impl Shell {
             // A divider is let go wherever the mouse is, over what lets
             // the window see it or not.
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                this.release_drag(event.position, cx)
+                this.release_drag(event.position, cx);
+                #[cfg(target_os = "macos")]
+                this.release_browser_divider(event, cx);
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
-                    this.release_drag(event.position, cx)
+                    this.release_drag(event.position, cx);
+                    #[cfg(target_os = "macos")]
+                    this.release_browser_divider(event, cx);
                 }),
             )
             // A click disarms the prefix and goes on to what it clicked.

@@ -17,6 +17,7 @@ static bool local(NSURL *url) {
 bool chasm_browser_local(const char *url) { return local([NSURL URLWithString:@(url)]); }
 
 typedef void (*Status)(void *, const char *);
+typedef void (*Focused)(void *);
 typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
 
 @interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate>
@@ -24,6 +25,9 @@ typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
 @property(copy) NSURL *pendingAddress;
 @property BOOL blocked;
 @property(copy) void (^status)(const char *);
+@property(copy) void (^focused)(void);
+// Take the keys back once shown again, as they were before it hid.
+@property BOOL focusWhenShown;
 @end
 
 @implementation ChasmBrowser
@@ -91,6 +95,14 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     decide(WKPermissionDecisionDeny);
 }
 
+// A click into the page takes the keys natively, out of GPUI's sight.
+- (BOOL)becomeFirstResponder {
+    BOOL became = [super becomeFirstResponder];
+    if (became)
+        self.focused();
+    return became;
+}
+
 // The page's native menu includes actions that open URLs in other apps.
 - (void)rightMouseDown:(NSEvent *)event {
 }
@@ -98,7 +110,7 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 
 // Rust owns one retained view. Delegates and the status callback are detached
 // before its event channel is dropped.
-void *chasm_browser_new(void *context, Status status) {
+void *chasm_browser_new(void *context, Status status, Focused focused) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
@@ -108,17 +120,27 @@ void *chasm_browser_new(void *context, Status status) {
     web.status = ^(const char *message) {
       status(context, message);
     };
+    web.focused = ^{
+      focused(context);
+    };
     web.hidden = YES;
     return (__bridge_retained void *)web;
 }
 
-void chasm_browser_focus(ChasmBrowser *web) {
+bool chasm_browser_has_focus(ChasmBrowser *web) {
     NSResponder *responder = web.window.firstResponder;
-    if ([responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:web])
+    return [responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:web];
+}
+
+void chasm_browser_focus(ChasmBrowser *web) {
+    if (chasm_browser_has_focus(web))
         [web.window makeFirstResponder:web.superview];
 }
 
+void chasm_browser_focus_when_shown(ChasmBrowser *web) { web.focusWhenShown = YES; }
+
 void chasm_browser_hide(ChasmBrowser *web) {
+    web.focusWhenShown = NO;
     if (!web.hidden) {
         web.generation++;
         chasm_browser_focus(web);
@@ -134,6 +156,8 @@ void chasm_browser_drop(void *owned) {
     web.status = ^(const char *message) {
       (void)message;
     };
+    web.focused = ^{
+    };
     [web stopLoading];
     [web removeFromSuperview];
 }
@@ -147,6 +171,10 @@ void chasm_browser_show(ChasmBrowser *web, NSView *view, float x, float y, float
         web.frame = frame;
     }
     web.hidden = NO;
+    if (web.focusWhenShown) {
+        web.focusWhenShown = NO;
+        [web.window makeFirstResponder:web];
+    }
 }
 
 // The committed page's address, copied into buf with its NUL. False when no

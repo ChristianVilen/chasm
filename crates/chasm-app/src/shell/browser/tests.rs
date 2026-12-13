@@ -10,6 +10,8 @@ fn browser_split_places_the_page_on_the_requested_side(cx: &mut TestAppContext) 
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().flex().w(px(1000.)).h(px(600.)).child(split_layout(
                 self.0,
+                divider::SHARE,
+                None,
                 div().debug_selector(|| "chat".into()),
                 div().debug_selector(|| "browser".into()),
             ))
@@ -334,6 +336,69 @@ fn marking_another_area_replaces_the_crop_and_keeps_the_note(cx: &mut TestAppCon
     pane.read_with(cx, |b, cx| assert_eq!(b.editor.read(cx).text(), "fix it"));
 }
 
+#[gpui::test]
+fn a_frozen_page_too_big_for_its_pane_shrinks_and_keeps_its_marks(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        SyncHub::init_offline(cx);
+    });
+    let (pane, cx) =
+        cx.add_window_view(|w, cx| Browser::new(format!("{:026}", 1).parse().unwrap(), w, cx));
+    let (width, height) = (4000, 3000);
+    pane.update(cx, |b, cx| {
+        b.mode = Mode::Frozen {
+            frame: Frame::new(
+                width,
+                height,
+                vec![255; (width * height * 4) as usize],
+                br#"{"width":4000,"height":3000,"elements":[]}"#,
+            )
+            .unwrap(),
+            size: size(px(4000.), px(3000.)),
+            drag: None,
+            crop: None,
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (origin, scale) = pane.read_with(cx, |b, _| (b.bounds.get().origin, b.scale.get()));
+    assert!(scale < 0.5, "drawn at {scale}");
+    let at = |x: f32, y: f32| origin + point(px(x), px(y));
+    cx.simulate_mouse_down(at(10., 10.), MouseButton::Left, Modifiers::none());
+    let to = at(10. + 150. * scale, 10. + 70. * scale);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    let marked = |cx: &mut gpui::VisualTestContext| {
+        pane.read_with(cx, |b, _| match &b.mode {
+            Mode::Frozen {
+                crop: Some(crop),
+                drag,
+                ..
+            } => (crop.summary.to_string(), *drag),
+            _ => panic!("no area is marked"),
+        })
+    };
+    let (summary, area) = marked(cx);
+    // In the page's own pixels, whatever it is drawn at.
+    assert_eq!(summary, "150 × 70 · 0 elements");
+    cx.simulate_keystrokes("f i x");
+    // Narrower, it draws smaller; the area and the note stay with it.
+    cx.simulate_resize(size(px(500.), px(400.)));
+    cx.run_until_parked();
+    // The pane learns its new size as it paints, and draws to it next.
+    cx.update(|w, cx| w.simulate_next_frame(cx));
+    cx.run_until_parked();
+    let smaller = pane.read_with(cx, |b, _| b.scale.get());
+    assert!(smaller < scale, "{smaller} < {scale}");
+    assert_eq!(marked(cx), (summary.clone(), area));
+    pane.read_with(cx, |b, cx| assert_eq!(b.editor.read(cx).text(), "fix"));
+    // Beside the page, drawn narrower than its pane, a click keeps them.
+    let pane_rect = pane.read_with(cx, |b, _| b.bounds.get());
+    let beside = point(pane_rect.right() - px(1.), pane_rect.center().y);
+    cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
+    assert_eq!(marked(cx), (summary, area));
+}
+
 #[test]
 fn the_toolbar_shows_an_address_without_what_every_local_page_shares() {
     for (url, shown) in [
@@ -347,5 +412,299 @@ fn the_toolbar_shows_an_address_without_what_every_local_page_shares() {
         (" localhost:3000 ", "localhost:3000"),
     ] {
         assert_eq!(shown_address(url), shown);
+    }
+}
+
+mod in_the_shell {
+    use super::*;
+    use crate::shell::sidebar_view::tests::{index_events, mount, rows};
+    use crate::shell::tests::{id, serve_chats, workspace_events};
+    use chasm_protocol::layout::{Node, WorkspaceSelection, WorktreeLayout};
+    use chasm_protocol::{ProjectId, Row, Topic};
+    use gpui::{MouseMoveEvent, VisualTestContext};
+
+    /// A shell showing agent 0's chat in `/w/0`, the composer focused,
+    /// and its browser open beside it, live on a page that has loaded.
+    fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, Entity<Browser>, &mut VisualTestContext) {
+        let (shell, cx) = mount(cx);
+        cx.update(|_, cx| crate::shell::init(cx));
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/w/0".into(),
+        };
+        let mut layout = WorktreeLayout::new(worktree.clone(), LayoutRev(1));
+        layout.windows.push(chasm_protocol::layout::Window {
+            id: id(50),
+            name: None,
+            root: Node::leaf(id(1), Binding::Agent { session: id(0) }),
+            selected: id(1),
+            zoomed: false,
+        });
+        layout.active = Some(id(50));
+        let layout = vec![
+            Row::WorktreeLayout(layout),
+            Row::WorkspaceSelection(WorkspaceSelection {
+                rev: LayoutRev(1),
+                worktree: Some(worktree),
+            }),
+        ];
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = workspace_events(cx, 0, layout);
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(workspace, cx);
+        });
+        cx.run_until_parked();
+        serve_chats(cx);
+        let agent: SessionId = id(0);
+        shell.update_in(cx, |s, w, cx| s.open_browser(agent, w, cx));
+        cx.run_until_parked();
+        let browser = shell.read_with(cx, |s, _| s.browsers[&agent].clone());
+        focus_composer(&shell, cx);
+        (shell, browser, cx)
+    }
+
+    fn focus_composer(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+        let chat = shell.read_with(cx, |s, _| s.slots[&id(1)].chat.clone().unwrap());
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).composer_focus(cx).expect("an active chat");
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn load(browser: &Entity<Browser>, cx: &mut VisualTestContext) {
+        browser.update(cx, |b, cx| {
+            b.mode = Mode::Live;
+            b.page = Some("localhost:5173".into());
+            b.status = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn hint(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+        shell.read_with(cx, |s, _| s.hint.as_ref().map(|(text, _)| text.to_string()))
+    }
+
+    #[gpui::test]
+    fn the_annotate_key_works_from_the_chat_and_does_nothing_elsewhere(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        let composer = cx.update(|window, cx| window.focused(cx)).unwrap();
+        let mode = |cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| match b.mode {
+                Mode::Address => "address",
+                Mode::Live => "live",
+                Mode::Capturing => "capturing",
+                Mode::Frozen { .. } => "frozen",
+            })
+        };
+        // No page yet: the key does nothing, says nothing, and leaves the
+        // keyboard in the chat.
+        cx.simulate_keystrokes("cmd-shift-m");
+        assert_eq!(mode(cx), "address");
+        assert_eq!(hint(&shell, cx), None);
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+        // The palette, which runs it by name, says why.
+        shell.update_in(cx, |s, w, cx| s.run(prefix::Cmd::AnnotatePage, w, cx));
+        assert_eq!(
+            hint(&shell, cx).as_deref(),
+            Some("No local page is open beside the chat.")
+        );
+
+        load(&browser, cx);
+        browser.update(cx, |b, _| b.status = Some(LOADING.into()));
+        cx.simulate_keystrokes("cmd-shift-m");
+        assert_eq!(mode(cx), "live");
+
+        // Something over the page: the key passes on, and nothing waits
+        // for the page to show.
+        load(&browser, cx);
+        browser.read_with(cx, |b, _| b.covered.set(true));
+        cx.simulate_keystrokes("cmd-shift-m");
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live) && !b.annotate_when_shown.get());
+        });
+
+        // Loaded: the key freezes the page from the chat, and takes the
+        // keyboard from the composer, whose Esc would stop the turn. The
+        // host here has no page, so the capture fails, as it would for a
+        // page that changed, and the keyboard goes back.
+        load(&browser, cx);
+        browser.read_with(cx, |b, _| b.covered.set(false));
+        cx.simulate_keystrokes("cmd-shift-m");
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert!(
+                b.error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("Capture failed"))
+            );
+            assert!(b.restore.is_none());
+        });
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+
+        // Marking an area, the key does nothing; Esc puts the area away
+        // and gives the keyboard back to the chat.
+        browser.update_in(cx, |b, w, cx| {
+            b.restore = Some(Restore::Field(composer.clone()));
+            w.focus(&b.focus, cx);
+            b.mode = Mode::Frozen {
+                frame: Frame::new(1, 1, vec![255; 4], br#"{"width":300,"height":200}"#).unwrap(),
+                size: size(px(300.), px(200.)),
+                drag: None,
+                crop: None,
+            };
+            cx.notify();
+        });
+        cx.simulate_keystrokes("cmd-shift-m");
+        assert_eq!(mode(cx), "frozen");
+        assert_eq!(
+            hint(&shell, cx).as_deref(),
+            Some("No local page is open beside the chat.")
+        );
+        cx.simulate_keystrokes("escape");
+        assert_eq!(mode(cx), "live");
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+
+        // A page that had the keys and lost them before GPUI heard leaves
+        // them where they went.
+        browser.update_in(cx, |b, w, cx| b.hear(super::super::Event::Focused, w, cx));
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+
+        load(&browser, cx);
+
+        // Hidden, the browser's page can't be annotated.
+        shell.update_in(cx, |s, w, cx| s.open_browser(id(0), w, cx));
+        cx.run_until_parked();
+        focus_composer(&shell, cx);
+        cx.simulate_keystrokes("cmd-shift-m");
+        assert_eq!(mode(cx), "live");
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+    }
+
+    #[gpui::test]
+    fn an_annotate_asked_for_while_the_page_is_covered_waits_for_it_to_show(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update_in(cx, |b, w, cx| {
+            b.covered.set(true);
+            b.annotate(w, cx);
+            assert!(matches!(b.mode, Mode::Live));
+            assert!(b.annotate_when_shown.get());
+        });
+        // The shell's next frame uncovers it, and the one after captures.
+        shell.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        browser.read_with(cx, |b, _| assert!(matches!(b.mode, Mode::Live)));
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        browser.read_with(cx, |b, _| {
+            assert!(!b.annotate_when_shown.get());
+            assert!(
+                b.error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("Capture failed"))
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn the_divider_keeps_each_side_its_room_and_resets_on_double_click(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        let laid_out = |cx: &mut VisualTestContext| {
+            let l = shell.read_with(cx, |s, _| s.browser_divider.laid_out.get().unwrap());
+            (l.split, l.browser)
+        };
+        let (split, pane) = laid_out(cx);
+        assert_eq!(pane.right(), split.right());
+        assert!((pane.size.width / split.size.width - divider::SHARE).abs() < 0.01);
+        let grab = cx.debug_bounds("browser-divider").expect("a divider");
+        // Over the chat and the browser's edge only, never the page.
+        assert_eq!(grab.right(), pane.left() + px(1.));
+        assert!(grab.size.width > px(4.));
+
+        let drag = |from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext| {
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+            for step in 1..=4 {
+                let at = from + (to - from).map(|c| c * (step as f32 / 4.));
+                cx.simulate_event(MouseMoveEvent {
+                    position: at,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                });
+            }
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+            cx.run_until_parked();
+        };
+        let at = grab.center();
+        drag(at, at - point(px(100.), px(0.)), cx);
+        let (split, pane) = laid_out(cx);
+        assert!((pane.size.width - (split.size.width * divider::SHARE + px(100.))).abs() < px(1.5));
+        // The share is this chat's alone.
+        shell.read_with(cx, |s, _| {
+            assert_eq!(s.browser_divider.shares.len(), 1);
+        });
+
+        // Dragged as far as it goes either way, each side keeps its room.
+        let grab = cx.debug_bounds("browser-divider").unwrap();
+        drag(
+            grab.center(),
+            point(split.left() + px(10.), grab.center().y),
+            cx,
+        );
+        let (split, pane) = laid_out(cx);
+        assert_eq!(
+            pane.left() - split.left(),
+            style::r(240.).to_pixels(cx.update(|w, _| w.rem_size()))
+        );
+        let grab = cx.debug_bounds("browser-divider").unwrap();
+        drag(
+            grab.center(),
+            point(split.right() - px(10.), grab.center().y),
+            cx,
+        );
+        let (_, pane) = laid_out(cx);
+        assert_eq!(
+            pane.size.width,
+            style::r(280.).to_pixels(cx.update(|w, _| w.rem_size()))
+        );
+
+        // A split too small for both keeps the browser whole inside it.
+        cx.simulate_resize(size(px(700.), px(500.)));
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+        }
+        cx.run_until_parked();
+        let (split, pane) = laid_out(cx);
+        assert!(split.size.width < px(240. + 280.), "{split:?}");
+        assert!(pane.left() >= split.left() && pane.right() <= split.right());
+        cx.simulate_resize(size(px(1920.), px(1080.)));
+        for _ in 0..2 {
+            cx.run_until_parked();
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+        }
+        cx.run_until_parked();
+
+        // A double click puts it back.
+        let grab = cx.debug_bounds("browser-divider").unwrap();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: grab.center(),
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(grab.center(), MouseButton::Left, Modifiers::none());
+        }
+        cx.run_until_parked();
+        let (split, pane) = laid_out(cx);
+        assert!((pane.size.width / split.size.width - divider::SHARE).abs() < 0.01);
+        let _ = browser;
     }
 }

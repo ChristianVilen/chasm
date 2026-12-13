@@ -609,6 +609,7 @@ impl Cmd {
             "reveal-in-finder" => RevealInFileManager,
             "recently-removed" => RecentlyRemoved,
             "close-project" => CloseProject,
+            "annotate-page" => AnnotatePage,
             _ => return None,
         })
     }

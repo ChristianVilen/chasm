@@ -327,6 +327,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "reveal-in-finder",
     "recently-removed",
     "close-project",
+    "annotate-page",
 ];
 
 /// The commands a key of `keys.composer` can name.
@@ -549,6 +550,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-p", "choose-window"),
     ("cmd-b", "toggle-changes"),
     ("shift-cmd-b", "maximise-changes"),
+    ("shift-cmd-m", "annotate-page"),
     ("shift-cmd-a", "next-attention"),
     ("ctrl-cmd-a", "archive-session"),
     ("alt-cmd-p", "switch-profile"),

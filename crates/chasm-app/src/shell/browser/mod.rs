@@ -1,6 +1,7 @@
 //! A local browser beside the initiating session. Only the page itself is
 //! native. Selection, editing and sending all belong to GPUI.
 mod capture;
+mod divider;
 mod native;
 #[cfg(test)]
 mod tests;
@@ -10,6 +11,9 @@ use super::*;
 use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
 use capture::{Crop, Frame};
+pub(super) use divider::Divider;
+#[cfg(test)]
+use divider::split_layout;
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;
 use gpui::{Bounds, EventEmitter, Size};
@@ -25,6 +29,14 @@ actions!(browser, [OpenAddress]);
 /// trouble under the toolbar.
 const LOADING: &str = "Loading…";
 
+/// What the page's host tells the browser.
+enum Event {
+    /// What the page is doing: [`LOADING`], trouble, or `None` once loaded.
+    Status(Option<String>),
+    /// The page took the keyboard, natively, from a click into it.
+    Focused,
+}
+
 pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(
         "enter",
@@ -37,7 +49,7 @@ impl Shell {
     fn create_browser(
         &mut self,
         id: SessionId,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<Browser> {
         let browser = cx.new(|cx| Browser::new(id, window, cx));
@@ -56,7 +68,7 @@ impl Shell {
     pub(super) fn request_browser(
         &mut self,
         open: &chasm_protocol::OpenBrowser,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let browser = self
@@ -97,24 +109,12 @@ impl Shell {
         (self.browsers.get(&id)).is_some_and(|browser| !browser.read(cx).collapsed)
     }
 
-    pub(super) fn browser_split(
-        &mut self,
-        pane: AnyElement,
-        toasts: Option<Div>,
-        resources: bool,
-        cx: &mut Context<Self>,
-    ) -> (AnyElement, Option<Div>) {
-        if self.browsers.is_empty() {
-            return (pane, toasts);
-        }
-        if self.index_current(cx) {
-            self.browsers.retain(|id, _| self.all.agent(*id).is_some());
-        }
+    /// The chat whose browser shows beside it, if it is open: the
+    /// selected agent's, or the browser's chat sharing the tab with a
+    /// selected terminal. History and the changes panel take its place.
+    fn browser_shown_for(&self, cx: &App) -> Option<SessionId> {
         let owner = match self.selected() {
-            Some(Selection::Agent(id)) => {
-                self.browser_owner = Some(id);
-                Some(id)
-            }
+            Some(Selection::Agent(id)) => Some(id),
             // A terminal can share the tab with the browser's chat.
             Some(Selection::Terminal(_)) if self.loose.is_none() => {
                 self.tab.as_ref().and_then(|tab| {
@@ -126,8 +126,58 @@ impl Shell {
                 })
             }
             _ => None,
+        };
+        owner
+            .filter(|_| self.history.is_none() && self.shown_changes().is_none())
+            .filter(|id| self.browser_open(*id, cx))
+    }
+
+    /// Why `annotate-page` can't run now: the browser beside the chat
+    /// must show a page that has loaded, and not be marking one already.
+    pub(super) fn annotate_blocked(&self, cx: &App) -> Option<&'static str> {
+        let Some(id) = self.browser_shown_for(cx) else {
+            return Some("No local page is open beside the chat.");
+        };
+        self.browsers[&id].read(cx).annotate_blocked()
+    }
+
+    /// Whether `annotate-page`'s key has a page to act on: one that
+    /// shows beside the chat, loaded, with nothing over it.
+    pub(in crate::shell) fn annotate_key_applies(&self, cx: &App) -> bool {
+        !self.keys_taken()
+            && self.annotate_blocked(cx).is_none()
+            && self
+                .browser_shown_for(cx)
+                .is_some_and(|id| !self.browsers[&id].read(cx).covered.get())
+    }
+
+    /// Freezes the page beside the chat to mark an area of it.
+    pub(super) fn annotate_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.browser_shown_for(cx) {
+            let browser = self.browsers[&id].clone();
+            browser.update(cx, |b, cx| b.annotate(window, cx));
         }
-        .filter(|_| self.history.is_none() && self.shown_changes().is_none());
+    }
+
+    pub(super) fn browser_split(
+        &mut self,
+        pane: AnyElement,
+        toasts: Option<Div>,
+        resources: bool,
+        cx: &mut Context<Self>,
+    ) -> (AnyElement, Option<Div>) {
+        let shares = !self.browser_divider.shares.is_empty();
+        if (shares || !self.browsers.is_empty()) && self.index_current(cx) {
+            self.browsers.retain(|id, _| self.all.agent(*id).is_some());
+            self.forget_browser_shares();
+        }
+        if self.browsers.is_empty() {
+            return (pane, toasts);
+        }
+        if let Some(Selection::Agent(id)) = self.selected() {
+            self.browser_owner = Some(id);
+        }
+        let owner = self.browser_shown_for(cx);
         let covered = self.sidebar_covered()
             || resources
             || self.peek.read(cx).shown().is_some()
@@ -140,9 +190,12 @@ impl Shell {
         let mut shown = None;
         for (&id, browser) in &self.browsers {
             let b = browser.read(cx);
-            let visible = owner == Some(id) && !b.collapsed;
+            let visible = owner == Some(id);
             if !visible || covered {
                 b.host.hide()
+            }
+            if !visible {
+                b.annotate_when_shown.set(false);
             }
             b.covered.set(covered || !visible);
             if visible {
@@ -152,7 +205,8 @@ impl Shell {
         let Some(browser) = shown else {
             return (pane, toasts);
         };
-        let row = self.all.agent(browser.read(cx).owner);
+        let owner = browser.read(cx).owner;
+        let row = self.all.agent(owner);
         let title = sidebar::model::agent_name(row);
         let worktree = row.and_then(|r| r.worktree.as_ref());
         browser.update(cx, |b, cx| {
@@ -164,28 +218,11 @@ impl Shell {
         });
         // Toasts belong above GPUI content. A native child would obscure them.
         let chat = div().relative().flex().child(pane).children(toasts);
-        let split =
-            split_layout(browser.read(cx).split, chat, div().child(browser)).into_any_element();
+        let direction = browser.read(cx).split;
+        let split = self
+            .browser_layout(owner, direction, chat, div().child(browser), cx)
+            .into_any_element();
         (split, None)
-    }
-}
-
-fn split_layout(direction: Direction, chat: Div, browser: Div) -> Div {
-    let split = div().flex().flex_1().min_w_0().min_h_0().h_full();
-    let chat = chat.flex_1().min_w_0().min_h_0();
-    let browser = browser.flex_none().border_color(style::border());
-    let share = relative(0.45);
-    match direction {
-        Direction::Right => split.child(chat).child(browser.w(share).border_l_1()),
-        Direction::Left => split.child(browser.w(share).border_r_1()).child(chat),
-        Direction::Down => split
-            .flex_col()
-            .child(chat)
-            .child(browser.h(share).border_t_1()),
-        Direction::Up => split
-            .flex_col()
-            .child(browser.h(share).border_b_1())
-            .child(chat),
     }
 }
 
@@ -204,6 +241,15 @@ enum Mode {
     },
 }
 
+/// Where the keys were when Annotate began.
+#[derive(PartialEq)]
+enum Restore {
+    /// The page itself, natively.
+    Page,
+    /// A field or pane of GPUI's, as a chat's composer.
+    Field(FocusHandle),
+}
+
 #[derive(PartialEq)]
 enum Delivery {
     Idle,
@@ -219,7 +265,13 @@ pub(super) struct Browser {
     host: Rc<Host>,
     collapsed: bool,
     covered: Cell<bool>,
+    /// Annotate was asked for while something covered the page: it
+    /// starts once the page shows again, unless the chat changes first.
+    annotate_when_shown: Cell<bool>,
     bounds: Rc<Cell<Rect>>,
+    /// How much smaller than captured the frozen page is drawn, to fit
+    /// the pane, as last rendered.
+    scale: Cell<f32>,
     address: Entity<Editor>,
     /// The page's address as the toolbar shows it, once one was opened.
     page: Option<String>,
@@ -227,6 +279,9 @@ pub(super) struct Browser {
     pending: Option<chasm_protocol::BrowserUrl>,
     editor: Entity<Editor>,
     focus: FocusHandle,
+    /// Where the keyboard was when Annotate began, to go back to once
+    /// the note is sent or put away.
+    restore: Option<Restore>,
     mode: Mode,
     epoch: u64,
     status: Option<String>,
@@ -272,23 +327,13 @@ fn shown_address(url: &str) -> String {
 }
 
 impl Browser {
-    fn new(owner: SessionId, window: &Window, cx: &mut Context<Self>) -> Self {
-        let (tx, rx) = async_channel::bounded(1);
+    fn new(owner: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = async_channel::unbounded();
         let host = Host::new(tx);
-        cx.spawn(async move |this, cx| {
-            while let Ok(message) = rx.recv().await {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
                 if this
-                    .update(cx, |b, cx| {
-                        // A page that finished loading may have moved on
-                        // from the address typed.
-                        if message.is_none()
-                            && let Some(url) = b.host.url()
-                        {
-                            b.page = Some(shown_address(&url));
-                        }
-                        b.status = message;
-                        cx.notify();
-                    })
+                    .update_in(cx, |b, window, cx| b.hear(event, window, cx))
                     .is_err()
                 {
                     break;
@@ -296,6 +341,11 @@ impl Browser {
             }
         })
         .detach();
+        let focus = cx.focus_handle();
+        // GPUI's keys and the page's go together: a page keeping the
+        // keyboard natively would take what was typed for elsewhere.
+        cx.on_blur(&focus, window, |b, _, _| b.host.return_focus())
+            .detach();
         cx.subscribe_in(
             &SyncHub::global(cx),
             window,
@@ -306,10 +356,12 @@ impl Browser {
                 b.delivery = Delivery::Idle;
                 match &acked.result {
                     ActResult::Done { .. } => {
-                        if b.editor.focus_handle(cx).is_focused(window) {
-                            window.focus(&b.focus, cx);
+                        if b.focus.contains_focused(window, cx) {
+                            b.stop_annotating(window, cx)
+                        } else {
+                            b.restore = None;
+                            b.resume(cx)
                         }
-                        b.resume(cx)
                     }
                     ActResult::Rejected { reason } => b.failed(describe(reason).to_string(), cx),
                 }
@@ -329,12 +381,15 @@ impl Browser {
             host,
             collapsed: false,
             covered: Cell::new(false),
+            annotate_when_shown: Cell::new(false),
             bounds: Default::default(),
+            scale: Cell::new(1.),
             address: editor(1, true, cx),
             page: None,
             pending: None,
             editor: editor(3, false, cx),
-            focus: cx.focus_handle(),
+            focus,
+            restore: None,
             mode: Mode::Address,
             epoch: 0,
             status: None,
@@ -345,6 +400,86 @@ impl Browser {
 
     pub(super) fn return_focus(&self) {
         self.host.return_focus()
+    }
+
+    fn hear(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Status(message) => {
+                // A page that finished loading may have moved on from the
+                // address typed.
+                if message.is_none()
+                    && let Some(url) = self.host.url()
+                {
+                    self.page = Some(shown_address(&url));
+                }
+                self.status = message;
+                cx.notify();
+            }
+            // GPUI saw nothing of the click, and its keys would still go
+            // to where they went before it, a chat's composer perhaps.
+            // Unless the keys went elsewhere since.
+            Event::Focused if !self.host.has_focus() => {}
+            Event::Focused if matches!(self.mode, Mode::Live) && !self.covered.get() => {
+                window.focus(&self.focus, cx)
+            }
+            Event::Focused => self.host.return_focus(),
+        }
+    }
+
+    /// Why Annotate can't start: it needs a page that has loaded, and no
+    /// area being marked.
+    fn annotate_blocked(&self) -> Option<&'static str> {
+        match (&self.mode, self.status.as_deref()) {
+            (Mode::Address, _) => Some("No local page is open beside the chat."),
+            (Mode::Live, Some(LOADING)) => Some("The page is still loading."),
+            (Mode::Live, Some(_)) => Some("The page didn't load; reload it first."),
+            (Mode::Live, None) => None,
+            (Mode::Capturing | Mode::Frozen { .. }, _) => {
+                Some("An area of the page is being marked already.")
+            }
+        }
+    }
+
+    /// Freezes the page to mark an area of it, now or, if something
+    /// covers it, once it shows.
+    fn annotate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.annotate_blocked().is_some() {
+            return;
+        }
+        if self.covered.get() {
+            self.annotate_when_shown.set(true);
+            cx.notify();
+        } else {
+            self.freeze(window, cx)
+        }
+    }
+
+    /// Gives up a capture under way, quietly: what it would show is of
+    /// the page as it was.
+    fn cancel_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.mode, Mode::Capturing) {
+            self.stop_annotating(window, cx)
+        }
+    }
+
+    /// Puts the marked area away, and the keyboard back where it was
+    /// when Annotate began.
+    fn stop_annotating(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.resume(cx);
+        self.refocus(window, cx)
+    }
+
+    /// Puts the keyboard back where it was when Annotate began, if that
+    /// is still on screen, or on the browser.
+    fn refocus(&mut self, window: &mut Window, cx: &mut App) {
+        match self.restore.take() {
+            Some(Restore::Field(handle)) if !self.covered.get() => window.focus(&handle, cx),
+            Some(Restore::Page) if !self.covered.get() => {
+                window.focus(&self.focus, cx);
+                self.host.focus_when_shown();
+            }
+            _ => window.focus(&self.focus, cx),
+        }
     }
 
     fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -445,15 +580,25 @@ impl Browser {
     }
 
     fn freeze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore = match window.focused(cx) {
+            _ if self.host.has_focus() => Some(Restore::Page),
+            Some(handle) if !self.focus.contains_focused(window, cx) => {
+                Some(Restore::Field(handle))
+            }
+            _ => None,
+        };
+        // Esc must reach GPUI to cancel, and a key typed while capturing
+        // must not reach the page.
+        self.host.return_focus();
         self.mode = Mode::Capturing;
         self.focus(window, cx);
         let epoch = self.epoch;
         let size = self.bounds.get().size;
         let rx = self.host.freeze();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let frame = rx.recv().await.ok().flatten();
-            let _ = this.update(cx, |b, cx| {
-                if epoch != b.epoch {
+            let _ = this.update_in(cx, |b, window, cx| {
+                if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
                     return;
                 }
                 if let Some(frame) =
@@ -470,6 +615,7 @@ impl Browser {
                 } else {
                     b.mode = Mode::Live;
                     b.error = Some("Capture failed or page changed. Try Annotate again.".into());
+                    b.refocus(window, cx);
                 }
                 cx.notify();
             });

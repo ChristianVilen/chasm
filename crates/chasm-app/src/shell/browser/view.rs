@@ -89,6 +89,27 @@ fn trouble(message: &str) -> Div {
         )
 }
 
+/// How much smaller than captured the frozen page draws, to fit `room`
+/// whole: never larger, so its pixels stay sharp.
+fn fit(page: Size<Pixels>, room: Size<Pixels>) -> f32 {
+    if page.width <= px(0.)
+        || page.height <= px(0.)
+        || room.width <= px(0.)
+        || room.height <= px(0.)
+    {
+        return 1.;
+    }
+    (room.width / page.width)
+        .min(room.height / page.height)
+        .min(1.)
+}
+
+/// Where `at` in the window is on a frozen page drawn at `pane`'s top
+/// left, `scale` as large as captured.
+fn on_page(at: Point<Pixels>, pane: Rect, scale: f32) -> Point<Pixels> {
+    (at - pane.origin).map(|c| c / scale)
+}
+
 impl Browser {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
@@ -110,8 +131,7 @@ impl Browser {
             (Mode::Capturing | Mode::Frozen { .. }, "escape") => {
                 cx.stop_propagation();
                 if !event.is_held && self.delivery == Delivery::Idle {
-                    self.resume(cx);
-                    self.focus(window, cx);
+                    self.stop_annotating(window, cx)
                 }
             }
             _ => {}
@@ -145,9 +165,12 @@ impl Browser {
         };
         let cancel = || {
             text_button("browser-cancel", "Cancel", "esc").on_click(cx.listener(
-                |b, _: &ClickEvent, w, cx| {
-                    b.resume(cx);
-                    b.focus(w, cx)
+                |b, _: &ClickEvent, w, cx| match b.mode {
+                    Mode::Address => {
+                        b.resume(cx);
+                        b.focus(w, cx)
+                    }
+                    _ => b.stop_annotating(w, cx),
                 },
             ))
         };
@@ -168,7 +191,7 @@ impl Browser {
                     )),
                 )
                 .child(self.address_pill(window, cx))
-                .child(self.annotate_button(cx))
+                .child(self.annotate_button(window, cx))
                 .child(close()),
             Mode::Capturing => bar
                 .child(ui::spinner(style::icon::I12, style::accent()))
@@ -257,9 +280,12 @@ impl Browser {
             .child(target("browser-address"))
     }
 
-    /// Freezes the page to mark an area of it, once the page has loaded.
-    fn annotate_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+    /// Freezes the page to mark an area of it, once the page has loaded,
+    /// with the key that does the same while the pane has room for it.
+    fn annotate_button(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let ready = self.status.is_none();
+        let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
+        let key = crate::keymap::shortcut(crate::prefix::Cmd::AnnotatePage, cx).filter(|_| !narrow);
         div()
             .id("browser-annotate")
             .relative()
@@ -278,6 +304,7 @@ impl Browser {
             .text_color(style::accent())
             .child(icon(Icon::Region, style::icon::I13).text_color(style::accent()))
             .child("Annotate")
+            .children(key.map(|key| ui::kbd(key, ui::Cap::Outline)))
             .child(target("browser-annotate"))
             .map(|button| match ready {
                 true => button
@@ -286,7 +313,7 @@ impl Browser {
                         s.bg(style::alpha(style::accent(), 0.18))
                             .border_color(style::accent())
                     })
-                    .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.freeze(window, cx))),
+                    .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.annotate(window, cx))),
                 false => button.opacity(0.45),
             })
     }
@@ -533,10 +560,18 @@ impl Browser {
         if self.delivery != Delivery::Idle {
             return;
         }
-        let at = event.position - self.bounds.get().origin;
-        let Mode::Frozen { drag, crop, .. } = &mut self.mode else {
+        let at = self.on_page(event.position);
+        let Mode::Frozen {
+            drag, crop, size, ..
+        } = &mut self.mode
+        else {
             return;
         };
+        // Beside a page drawn smaller than its pane there is nothing to
+        // mark, and what is marked stays.
+        if at.x > size.width || at.y > size.height {
+            return;
+        }
         if let Some(crop) = crop.take() {
             // A window being updated rejoins the app's window list after dispatch.
             cx.defer(move |cx| cx.drop_image(crop.image, None));
@@ -561,9 +596,12 @@ impl Browser {
             return;
         }
         let Some((a, b)) = drag else { return };
-        *b = event.position - self.bounds.get().origin;
+        let scale = self.scale.get();
+        *b = on_page(event.position, self.bounds.get(), scale);
         let rect = capture::selection(*a, *b, *size);
-        if rect.size.width < px(4.) || rect.size.height < px(4.) {
+        // A click that slipped a little, as it shows.
+        let least = px(4.) / scale;
+        if rect.size.width < least || rect.size.height < least {
             *drag = None;
         } else {
             *crop = frame.crop(*size, rect);
@@ -577,16 +615,22 @@ impl Browser {
         cx.notify();
     }
 
-    /// The frozen page dimmed around `rect`, the area's outline and its
-    /// size, which tells a gap or a control's measure while dragging.
-    fn marked(&self, selection: Rect, size: Size<Pixels>, window: &Window) -> Vec<Div> {
+    /// Where the pane's point `at` is on the frozen page as drawn.
+    fn on_page(&self, at: Point<Pixels>) -> Point<Pixels> {
+        on_page(at, self.bounds.get(), self.scale.get())
+    }
+
+    /// The frozen page dimmed around `selection`, the area's outline and
+    /// its size, which tells a gap or a control's measure while dragging.
+    /// Both are in the page's pixels, drawn `scale` as large.
+    fn marked(&self, selection: Rect, size: Size<Pixels>, scale: f32, window: &Window) -> Vec<Div> {
         // GPUI rounds absolute positions and lengths independently. Snap
         // both corners first so adjacent shades meet on the same pixel
         // even when the pointer is between pixels.
-        let rect = Rect::from_corners(
-            window.pixel_snap_point(selection.origin),
-            window.pixel_snap_point(selection.bottom_right()),
-        );
+        let shown = |at: Point<Pixels>| window.pixel_snap_point(at.map(|c| c * scale));
+        let rect = Rect::from_corners(shown(selection.origin), shown(selection.bottom_right()));
+        let far = shown(gpui::point(size.width, size.height));
+        let size = gpui::size(far.x, far.y);
         let shade = |left: Pixels, top: Pixels, width: Pixels, height: Pixels| {
             div()
                 .absolute()
@@ -806,9 +850,19 @@ impl Render for Browser {
         let visible = matches!(self.mode, Mode::Live | Mode::Capturing) && !self.covered.get();
         let host = Rc::downgrade(&self.host);
         let bounds = self.bounds.clone();
+        if self.annotate_when_shown.get() && !self.covered.get() {
+            self.annotate_when_shown.set(false);
+            // Once the page shows again, as the frame after this paints it.
+            cx.on_next_frame(window, |b, window, cx| b.annotate(window, cx));
+        }
         let mut body = div().flex_1().min_h_0().relative().overflow_hidden().child(
             gpui::canvas(
                 move |r, w, _| {
+                    // What renders from the pane's size, the frozen page
+                    // and the note, renders again once it changes.
+                    if bounds.get().size != r.size {
+                        w.request_animation_frame();
+                    }
                     bounds.set(r);
                     r.intersect(&w.content_mask().bounds)
                 },
@@ -834,14 +888,16 @@ impl Render for Browser {
                 drag,
                 crop,
             } => {
+                let scale = fit(*size, self.bounds.get().size);
+                self.scale.set(scale);
                 body = body
                     .child(
                         img(frame.image.clone())
                             .absolute()
                             .top_0()
                             .left_0()
-                            .w(size.width)
-                            .h(size.height),
+                            .w(size.width * scale)
+                            .h(size.height * scale),
                     )
                     .cursor(gpui::CursorStyle::Crosshair)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::start_drag))
@@ -853,7 +909,7 @@ impl Render for Browser {
                                 ..
                             } = &mut b.mode
                         {
-                            *end = e.position - b.bounds.get().origin;
+                            *end = on_page(e.position, b.bounds.get(), b.scale.get());
                             cx.notify();
                         }
                     }))
@@ -862,10 +918,14 @@ impl Render for Browser {
                 match drag {
                     Some((start, end)) => {
                         let rect = capture::selection(*start, *end, *size);
-                        body = body.children(self.marked(rect, *size, window));
+                        body = body.children(self.marked(rect, *size, scale, window));
                         if let Some(crop) = crop {
                             noted = true;
-                            body = body.child(self.note(crop, rect, window, cx))
+                            let shown = Rect::from_corners(
+                                rect.origin.map(|c| c * scale),
+                                rect.bottom_right().map(|c| c * scale),
+                            );
+                            body = body.child(self.note(crop, shown, window, cx))
                         }
                     }
                     // A light veil says the page is held still.

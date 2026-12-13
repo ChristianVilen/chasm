@@ -3,10 +3,10 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 
-use super::Rect;
 use super::capture::Frame;
+use super::{Event, Rect};
 
-type Status = async_channel::Sender<Option<String>>;
+type Events = async_channel::Sender<Event>;
 type Reply = async_channel::Sender<Option<Frame>>;
 
 unsafe extern "C" {
@@ -14,6 +14,7 @@ unsafe extern "C" {
     fn chasm_browser_new(
         ctx: *const c_void,
         status: unsafe extern "C" fn(*const c_void, *const c_char),
+        focused: unsafe extern "C" fn(*const c_void),
     ) -> *mut c_void;
     fn chasm_browser_drop(web: *mut c_void);
     fn chasm_browser_load(web: *mut c_void, address: *const c_char);
@@ -21,6 +22,8 @@ unsafe extern "C" {
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
     fn chasm_browser_hide(web: *mut c_void);
     fn chasm_browser_focus(web: *mut c_void);
+    fn chasm_browser_has_focus(web: *mut c_void) -> bool;
+    fn chasm_browser_focus_when_shown(web: *mut c_void);
     fn chasm_browser_freeze(
         web: *mut c_void,
         script: *const c_char,
@@ -31,18 +34,24 @@ unsafe extern "C" {
 
 pub(super) struct Host {
     web: std::cell::OnceCell<*mut c_void>,
-    status: Box<Status>,
+    events: Box<Events>,
 }
 
 unsafe extern "C" fn status(ctx: *const c_void, message: *const c_char) {
     // SAFETY: Host keeps the sender alive until the delegate is detached.
-    let tx = unsafe { &*ctx.cast::<Status>() };
+    let tx = unsafe { &*ctx.cast::<Events>() };
     let message = (!message.is_null()).then(|| {
         unsafe { CStr::from_ptr(message) }
             .to_string_lossy()
             .into_owned()
     });
-    let _ = tx.force_send(message);
+    let _ = tx.try_send(Event::Status(message));
+}
+
+unsafe extern "C" fn focused(ctx: *const c_void) {
+    // SAFETY: as for `status`.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let _ = tx.try_send(Event::Focused);
 }
 
 unsafe extern "C" fn receive(
@@ -69,17 +78,17 @@ impl Host {
     pub fn has_page(&self) -> bool {
         self.web.get().is_some()
     }
-    pub fn new(status: Status) -> std::rc::Rc<Self> {
+    pub fn new(events: Events) -> std::rc::Rc<Self> {
         std::rc::Rc::new(Self {
             web: Default::default(),
-            status: Box::new(status),
+            events: Box::new(events),
         })
     }
 
     pub fn load(&self, address: Option<&CStr>) {
         let web = self.web.get_or_init(|| {
-            // SAFETY: the box keeps status at a stable address on GPUI's main thread.
-            unsafe { chasm_browser_new(ptr::from_ref(&*self.status).cast(), status) }
+            // SAFETY: the box keeps the sender at a stable address on GPUI's main thread.
+            unsafe { chasm_browser_new(ptr::from_ref(&*self.events).cast(), status, focused) }
         });
         // SAFETY: all calls borrow the live retained view and copy strings immediately.
         unsafe { chasm_browser_load(*web, address.map_or(ptr::null(), CStr::as_ptr)) }
@@ -126,6 +135,23 @@ impl Host {
         let Some(&web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_focus(web) }
+    }
+
+    /// Whether the page has the keys natively.
+    pub fn has_focus(&self) -> bool {
+        let Some(&web) = self.web.get() else {
+            return false;
+        };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_has_focus(web) }
+    }
+
+    /// Gives the page the keys natively once it shows next, unless it
+    /// hides first.
+    pub fn focus_when_shown(&self) {
+        let Some(&web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_focus_when_shown(web) }
     }
 
     pub fn freeze(&self) -> async_channel::Receiver<Option<Frame>> {

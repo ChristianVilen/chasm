@@ -252,8 +252,12 @@ impl Shell {
             return self.selection_moved(window, cx);
         }
         self.give_focus(origin, window, cx);
-        if let Some(command) = command {
-            window.dispatch_action(Box::new(Run(command)), cx);
+        match command {
+            // Its own key passes on where it can't act; run from here it
+            // says why, or waits for the page to show.
+            Some(prefix::Cmd::AnnotatePage) => self.run(prefix::Cmd::AnnotatePage, window, cx),
+            Some(command) => window.dispatch_action(Box::new(Run(command)), cx),
+            None => {}
         }
         cx.notify();
     }
