@@ -15,7 +15,8 @@ use std::time::Duration;
 use chasm_model::{ItemBody, ScopeId};
 use gpui::{
     AnimationExt as _, AnyElement, App, ClickEvent, Context, Div, ElementId, Focusable, FontWeight,
-    KeyDownEvent, SharedString, Stateful, Window, div, prelude::*, px, relative,
+    HighlightStyle, KeyDownEvent, Rgba, SharedString, Stateful, StyledText, Window, div,
+    prelude::*, px, relative,
 };
 
 use super::model::RowKey;
@@ -506,21 +507,7 @@ impl ChatView {
                             .flex_wrap()
                             .items_center()
                             .gap(style::space::S6)
-                            .children(words.into_iter().map(|word| {
-                                match word {
-                                    Heading::Text(text) => div().child(text).into_any_element(),
-                                    Heading::Who(who) => {
-                                        div().text_color(tone).child(who).into_any_element()
-                                    }
-                                    Heading::Tool(tool) => tool_chip(tool).into_any_element(),
-                                    Heading::ToolAsked(tool) => div()
-                                        .flex()
-                                        .items_center()
-                                        .child(tool_chip(tool))
-                                        .child("?")
-                                        .into_any_element(),
-                                }
-                            })),
+                            .children(words.into_iter().map(|w| heading_part(w, tone))),
                     )
                     .children(asker.map(|agent| self.asker_link(&open.id, agent, cx)));
                 // The heading can wrap too. Scroll it with the input so
@@ -1951,16 +1938,36 @@ fn tool_chip(tool: String) -> Div {
         .child(SharedString::from(tool))
 }
 
-/// A word of an approval card's heading.
+/// A part of an approval card's heading.
 #[derive(Debug, PartialEq)]
 enum Heading {
-    Text(&'static str),
-    /// The subagent that asks.
-    Who(String),
+    /// Words, with whoever asks at `who`.
+    Text {
+        text: String,
+        who: Option<std::ops::Range<usize>>,
+    },
     /// The tool, as a chip.
     Tool(String),
     /// The tool, as a chip ending the question.
     ToolAsked(String),
+}
+
+impl Heading {
+    fn text(text: &str) -> Self {
+        Self::Text {
+            text: text.to_owned(),
+            who: None,
+        }
+    }
+
+    /// "Allow `who` `rest`", with `who` marked.
+    fn asked_by(who: &str, rest: &str) -> Self {
+        let at = "Allow ".len();
+        Self::Text {
+            text: format!("Allow {who} {rest}"),
+            who: Some(at..at + who.len()),
+        }
+    }
 }
 
 /// An approval's heading: "Allow `Bash` to run this command?", or, asked
@@ -1970,21 +1977,46 @@ enum Heading {
 fn approval_heading(tool: &str, verb: &'static str, who: Option<&str>) -> Vec<Heading> {
     match who {
         None => vec![
-            Heading::Text("Allow"),
+            Heading::text("Allow"),
             Heading::Tool(tool.to_owned()),
-            Heading::Text(verb),
+            Heading::text(verb),
         ],
         Some(who) if verb == GENERIC_VERB => vec![
-            Heading::Text("Allow"),
-            Heading::Who(who.to_owned()),
-            Heading::Text("to run"),
+            Heading::asked_by(who, "to run"),
             Heading::ToolAsked(tool.to_owned()),
         ],
-        Some(who) => vec![
-            Heading::Text("Allow"),
-            Heading::Who(who.to_owned()),
-            Heading::Text(verb),
-        ],
+        Some(who) => vec![Heading::asked_by(who, verb)],
+    }
+}
+
+/// A part of the heading as drawn: words as one run of text, spaced as
+/// words, with whoever asks in `tone`; a chip set off by the heading's
+/// gap.
+fn heading_part(part: Heading, tone: Rgba) -> AnyElement {
+    match part {
+        Heading::Text { text, who } => {
+            let marks = who.map(|at| {
+                let color = Some(tone.into());
+                (
+                    at,
+                    HighlightStyle {
+                        color,
+                        ..Default::default()
+                    },
+                )
+            });
+            div()
+                .min_w_0()
+                .child(StyledText::new(text).with_highlights(marks))
+                .into_any_element()
+        }
+        Heading::Tool(tool) => tool_chip(tool).into_any_element(),
+        Heading::ToolAsked(tool) => div()
+            .flex()
+            .items_center()
+            .child(tool_chip(tool))
+            .child("?")
+            .into_any_element(),
     }
 }
 
@@ -2312,8 +2344,14 @@ fn an_approval_names_the_subagent_that_asks_and_reads_as_before_otherwise() {
         let (verb, _) = approval_text(tool, &serde_json::json!({}), &[]);
         (approval_heading(tool, verb, who).into_iter())
             .map(|w| match w {
-                Heading::Text(t) => t.to_owned(),
-                Heading::Who(who) => who,
+                // The asker in braces, as marked.
+                Heading::Text { mut text, who } => {
+                    if let Some(at) = who {
+                        text.insert(at.end, '}');
+                        text.insert(at.start, '{');
+                    }
+                    text
+                }
                 Heading::Tool(tool) => format!("[{tool}]"),
                 Heading::ToolAsked(tool) => format!("[{tool}]?"),
             })
@@ -2327,15 +2365,15 @@ fn an_approval_names_the_subagent_that_asks_and_reads_as_before_otherwise() {
     );
     assert_eq!(
         said("Bash", Some("Sonnet 5.5")),
-        "Allow Sonnet 5.5 to run this command?"
+        "Allow {Sonnet 5.5} to run this command?"
     );
     assert_eq!(
         said("Write", Some("Agent")),
-        "Allow Agent to write this file?"
+        "Allow {Agent} to write this file?"
     );
     assert_eq!(
         said("mcp__db__query", Some("Haiku 4.5")),
-        "Allow Haiku 4.5 to run [mcp__db__query]?"
+        "Allow {Haiku 4.5} to run [mcp__db__query]?"
     );
 }
 

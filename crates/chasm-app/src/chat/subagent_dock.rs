@@ -16,20 +16,20 @@ use crate::subagents::{self, Subagent, TapeForm};
 #[derive(Default)]
 pub(super) struct State {}
 
-/// The header's counts of `live`, each in its colour: those at work, then
-/// those waiting on the user ("2 working", "1 needs approval", "2 need
-/// approval").
+/// The header's counts of `live`, each in its colour: those waiting on
+/// the user first, then those at work ("1 needs approval", "2 need
+/// approval", "2 working").
 pub(super) fn dock_counts(live: &[Subagent]) -> Vec<(String, Rgba)> {
     let asking = (live.iter())
         .filter(|a| a.phase == SubagentPhase::NeedsApproval)
         .count();
     let working = live.len() - asking;
     [
-        (working > 0).then(|| (format!("{working} working"), style::run())),
         (asking > 0).then(|| {
             let needs = if asking == 1 { "needs" } else { "need" };
             (format!("{asking} {needs} approval"), style::wait())
         }),
+        (working > 0).then(|| (format!("{working} working"), style::run())),
     ]
     .into_iter()
     .flatten()
@@ -38,10 +38,19 @@ pub(super) fn dock_counts(live: &[Subagent]) -> Vec<(String, Rgba)> {
 
 /// What `agent` is doing this second, as words and, where it waits on a
 /// command, that command's first line: "Waiting for you to allow",
-/// `cargo test`. `asks` is the open request attributed to it.
-pub(super) fn doing(agent: &Subagent, asks: Option<&OpenRequest>) -> (String, Option<String>) {
+/// `cargo test`. `asks` is the open request attributed to it. Where the
+/// harness `tells_steps`, one at work that has taken none and says
+/// nothing of what it does is still starting up.
+pub(super) fn doing(
+    agent: &Subagent,
+    asks: Option<&OpenRequest>,
+    tells_steps: bool,
+) -> (String, Option<String>) {
+    let says = (agent.activity.as_deref()).is_some_and(|a| !a.trim().is_empty());
+    let unstarted = agent.task.is_some() && agent.step_count().unwrap_or(0) == 0 && !says;
     match agent.phase {
         SubagentPhase::Starting => ("Starting up".into(), None),
+        SubagentPhase::Working if tells_steps && unstarted => ("Starting up".into(), None),
         SubagentPhase::NeedsApproval => {
             let command = asks.and_then(|open| match &open.req {
                 Request::Approval { tool, input, .. } => Some(
@@ -174,12 +183,13 @@ impl ChatView {
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_agents_folded(cx)));
         let requests = self.live_ref(cx).map(|l| &l.state.open_requests[..]);
         let rows = (!folded).then(|| {
-            live.iter()
-                .map(|agent| {
+            let last = live.len() - 1;
+            (live.iter().enumerate())
+                .map(|(ix, agent)| {
                     let asks = (requests.into_iter().flatten()).find(|open| {
                         agent.task.is_some() && open.req.subagent() == agent.task.as_ref()
                     });
-                    self.subagent_dock_row(agent, asks, cx)
+                    self.subagent_dock_row(agent, asks, ix == last, cx)
                 })
                 .collect::<Vec<_>>()
         });
@@ -198,10 +208,13 @@ impl ChatView {
         )
     }
 
+    /// `agent`'s row; the `last` one rounds its tint into the dock's
+    /// corners.
     fn subagent_dock_row(
         &self,
         agent: &Subagent,
         asks: Option<&OpenRequest>,
+        last: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
         // Keyed by the agent, so what a row keeps stays with it as others
@@ -248,7 +261,10 @@ impl ChatView {
                 Hover::revealed(stop, &group)
             });
         let stoppable = stop.is_some();
-        let (words, command) = doing(agent, asks);
+        // Only once the session's harness is known.
+        let tells_steps =
+            (self.facts.as_ref()).is_some_and(|f| f.harness == chasm_model::Harness::Claude);
+        let (words, command) = doing(agent, asks, tells_steps);
         let waits = agent.phase == SubagentPhase::NeedsApproval;
         let opens = agent.task.clone().filter(|_| agent.openable);
         let open = opens.is_some() && self.subagent_open() == agent.task.as_ref();
@@ -300,6 +316,8 @@ impl ChatView {
             .border_color(style::border())
             .ty(style::ty::LABEL)
             .whitespace_nowrap()
+            // Inside the dock's 1px border.
+            .when(last, |d| d.rounded_b(style::radius::R7))
             .when(open, |d| d.bg(style::sel()))
             .child(
                 div()
@@ -310,10 +328,13 @@ impl ChatView {
                     .justify_center()
                     .child(glyph(agent.phase)),
             )
+            // The title takes its width up to a third of the row, and what
+            // the agent does takes the rest, so a row in a narrow chat
+            // still says what its agent is doing.
             .child(
                 div()
                     .min_w(style::r(72.))
-                    .max_w(gpui::relative(0.4))
+                    .max_w(gpui::relative(1. / 3.))
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_color(style::text())
@@ -474,7 +495,7 @@ mod tests {
         let scene = three();
         let (chat, cx) = shown(cx, &scene);
         assert!(["a", "b", "c"].iter().all(|n| row(n, cx)));
-        assert_eq!(counts(&chat, cx), vec!["2 working", "1 needs approval"]);
+        assert_eq!(counts(&chat, cx), vec!["1 needs approval", "2 working"]);
         let header = cx.debug_bounds("agents-dock-header").unwrap();
         cx.simulate_click(header.center(), gpui::Modifiers::none());
         frames(cx);
@@ -523,7 +544,7 @@ mod tests {
         scene.live.open_requests.push(fixtures::approval("c"));
         let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
         let counts: Vec<String> = dock_counts(&agents).into_iter().map(|(t, _)| t).collect();
-        assert_eq!(counts, vec!["1 working", "2 need approval"]);
+        assert_eq!(counts, vec!["2 need approval", "1 working"]);
     }
 
     #[gpui::test]
@@ -549,19 +570,42 @@ mod tests {
         let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
         let asks = scene.live.open_requests.first();
         assert_eq!(
-            doing(&agents[0], asks),
+            doing(&agents[0], asks, true),
             (
                 "Waiting for you to allow".into(),
                 Some("cargo test -p chasm-app".into())
             )
         );
         assert_eq!(
-            doing(&agents[0], None),
+            doing(&agents[0], None, true),
             ("Waiting for your approval".into(), None)
         );
         let starting = one(State::Starting);
         let agents = crate::subagents::subagents(Some(&starting.live), &starting.rows);
-        assert_eq!(doing(&agents[0], None), ("Starting up".into(), None));
+        assert_eq!(doing(&agents[0], None, true), ("Starting up".into(), None));
+    }
+
+    #[test]
+    fn one_at_work_before_its_first_step_is_starting_up() {
+        let scene = one(State::Working);
+        let mut agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
+        let agent = &mut agents[0];
+        assert_eq!(doing(agent, None, true), ("Editing dock.rs".into(), None));
+        agent.activity = None;
+        agent.steps = None;
+        agent.tape = Default::default();
+        assert_eq!(doing(agent, None, true), ("Starting up".into(), None));
+        agent.activity = Some("  ".into());
+        assert_eq!(doing(agent, None, true), ("Starting up".into(), None));
+        // A harness that tells no steps may be well into its work.
+        assert_eq!(doing(agent, None, false), ("  ".into(), None));
+        agent.activity = None;
+        agent.steps = Some(3);
+        assert_eq!(doing(agent, None, true), (String::new(), None));
+        // Without a task, nothing tells it has steps to take.
+        agent.steps = None;
+        agent.task = None;
+        assert_eq!(doing(agent, None, true), (String::new(), None));
     }
 
     #[gpui::test]
@@ -595,6 +639,9 @@ mod tests {
             "Message Fable 5.2. Sonnet 5.5 keeps working."
         );
         show(&three(), 2, cx);
-        assert_eq!(placeholder(cx), "Message Fable 5.2. 3 agents keep working.");
+        assert_eq!(
+            placeholder(cx),
+            "Message Fable 5.2. Its agents keep working."
+        );
     }
 }

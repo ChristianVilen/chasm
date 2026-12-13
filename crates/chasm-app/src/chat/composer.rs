@@ -2401,12 +2401,13 @@ pub(super) fn approvals_now(
 }
 
 /// The idle composer's placeholder: whom a message reaches, `lead`, and
-/// that the subagents `working` carry on meanwhile.
+/// that the subagents `working` carry on meanwhile. Several go
+/// uncounted: the dock above counts them.
 fn idle_placeholder(lead: &str, working: &[String]) -> String {
     match working {
         [] => format!("Message {lead}"),
         [one] => format!("Message {lead}. {one} keeps working."),
-        many => format!("Message {lead}. {} agents keep working.", many.len()),
+        _ => format!("Message {lead}. Its agents keep working."),
     }
 }
 
@@ -2880,7 +2881,7 @@ mod tests {
         let three = ["Sonnet 5.5", "Haiku 4.5", "Agent"].map(String::from);
         assert_eq!(
             idle_placeholder("Fable 5.2", &three),
-            "Message Fable 5.2. 3 agents keep working."
+            "Message Fable 5.2. Its agents keep working."
         );
     }
 
