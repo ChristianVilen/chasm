@@ -838,6 +838,7 @@ fn placed(shown: Result<crate::side_chat::Shown, Rejection>, session: SessionId)
     match shown {
         Ok((window, pane)) => ActResult::Done {
             created: Some(Created::Placed {
+                row: None,
                 window,
                 pane,
                 resource: Placed::Agent { session },

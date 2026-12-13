@@ -14,10 +14,12 @@
             "line_height": 1.25
           },
           "interaction": {
+            "scripts": { "dev": { "command": "chasm-dev", "title": "Dev server" } },
             "keys": {
               "prefix_key": "ctrl-f",
               "prefix": {
                 "ctrl-f": { "Popup": { "name": "files", "args": "--zoxide" } },
+                "d": { "Script": "dev" },
                 "x": "None"
               },
               "direct": { "cmd-shift-e": { "Command": "toggle-changes" } },

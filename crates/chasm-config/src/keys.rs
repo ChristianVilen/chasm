@@ -41,7 +41,11 @@ pub enum KeyBinding {
     /// A built-in command, by its name in [`COMMAND_NAMES`].
     Command(String),
     /// A popup of `popups`, with `args` appended to its command.
-    Popup { name: String, args: String },
+    Popup {
+        name: String,
+        args: String,
+    },
+    Script(String),
     /// Nothing: the key is unbound.
     None,
 }
@@ -805,6 +809,12 @@ pub fn parse_binding(text: &str) -> Result<KeyBinding, String> {
     let (word, rest) = text
         .split_once(char::is_whitespace)
         .map_or((text, ""), |(w, r)| (w, r.trim()));
+    if word == "script" {
+        if rest.is_empty() || rest.contains(char::is_whitespace) {
+            return Err("expected `script <name>`".into());
+        }
+        return Ok(KeyBinding::Script(rest.into()));
+    }
     if word == "popup" {
         let (name, args) = rest
             .split_once(char::is_whitespace)

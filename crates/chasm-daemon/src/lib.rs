@@ -88,6 +88,7 @@ pub mod singleton;
 pub mod sink;
 pub use chasm_core::skill;
 pub mod report;
+mod script;
 pub(crate) mod slash;
 pub mod source;
 pub mod spool;
@@ -156,6 +157,7 @@ pub struct Daemon {
 
 /// State shared by recovery, shim connections and the ctl server.
 pub struct Shared {
+    scripts: script::Running,
     pub paths: ChannelPaths,
     pub epoch: u64,
     db: Mutex<Connection>,
@@ -362,6 +364,7 @@ impl Daemon {
             .map_err(|e| other("cannot start the session engine", &e))?;
         let history = history::History::start(&paths, settings.clone());
         let shared = Arc::new(Shared {
+            scripts: Default::default(),
             paths,
             epoch,
             db: Mutex::new(conn),
@@ -527,6 +530,7 @@ impl Daemon {
 
 impl Drop for Daemon {
     fn drop(&mut self) {
+        self.shared.scripts.shutdown();
         self.shared.engine.secrets.shutdown();
         let mut st = self.shared.state();
         st.closing = true;

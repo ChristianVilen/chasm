@@ -113,7 +113,7 @@ right-clicking to get the link menu.
 
 Keys go in the config file under `keys`. A key is written as modifiers joined
 with `-` and then the key: `cmd-shift-e`, `ctrl-f`, `alt-cmd-left`. Its value
-is a command, `popup <name> [args]` or `none`, which unbinds it.
+is a command, `script <name>`, `popup <name> [args]` or `none`, which unbinds it.
 
 ```yaml
 keys:
@@ -150,6 +150,98 @@ default:
 - The app: `show-history`, `show-processes`, `open-port` and `stop-process`.
 
 The command palette lists each of them by name.
+
+### Personal scripts
+
+Add a command to `scripts` in your Chasm config to list it in the command
+palette. The title defaults to the script name. Bind it under `prefix` or
+`direct` with no arguments, or leave it unbound.
+
+```yaml
+scripts:
+  dev:
+    title: Dev server and logs
+    command: ~/.local/bin/chasm-dev
+keys:
+  prefix:
+    d: script dev
+```
+
+For example, save this as the executable `~/.local/bin/chasm-dev` and
+adjust the commands for your project. Run it from a chat to put the
+server on the right and its logs underneath. Running it again reuses
+the named commands in this worktree, including those in another tab.
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+find_or_start() {
+    local name=$1 anchor=$2 direction=$3 command=$4 status
+    chasm pane find --name "$name" --kind command && return 0
+    status=$?
+    if [[ $status != 3 ]]; then
+        return "$status"
+    fi
+    chasm pane split "$direction" --name "$name" --pane "$anchor" \
+        --command "$command"
+}
+
+server=$(find_or_start dev-server "$CHASM_PANE" right 'exec npm run dev')
+find_or_start dev-logs "$server" down 'exec tail -F logs/development.log' >/dev/null
+```
+
+The configured shell runs the command with `-c` at the worktree root
+under its profile. It has no terminal. Standard input and output are
+discarded. Failure shows a notice with the end of standard error.
+After 30 seconds chasmd stops the script group. Panes it created stay
+open. Scripts run with your permissions, so review any project code they
+invoke. Chasm never discovers scripts from the checkout.
+
+The script gets `CHASM_CHANNEL`, `CHASM_WORKTREE`, `CHASM_WINDOW`,
+`CHASM_PANE`, `CHASM_PANE_DIR` and either `CHASM_CHAT` or `CHASM_TERMINAL`.
+These identify the pane you invoked it from, even if you switch tabs.
+The pane directory falls back to the worktree root.
+
+#### Using chasm pane
+
+Use `chasm pane list --json` for one object per pane in tab and tree order.
+The path records the horizontal or vertical axis, the pane's side and the
+first child's share in thousandths at each split. A pane ID follows its
+resource through moves. A window ID names a tab. Use `--worktree PATH`
+to override `CHASM_WORKTREE` or the worktree containing your current directory.
+
+`new`, `split`, `find`, `neighbor` and `replace` print a pane ID, or one
+object with `--json`. A successful split reserves a run before the command
+is ready. Creation preserves focus and zoom unless you pass `--focus`.
+For example, this shortcut swaps a new shell with your chat and returns
+focus to the chat.
+
+```bash
+chat=$CHASM_PANE
+shell=$(chasm pane split right --pane "$chat" --name scratch --focus)
+chasm pane swap "$chat" "$shell"
+chasm pane focus "$chat"
+```
+
+`find` matches the exact name. Add `--window "$CHASM_WINDOW"` to search
+only the invoking tab. Concurrent scripts can race and create duplicates.
+Only exit 3 means the name was absent.
+
+| Exit | Meaning |
+|---|---|
+| 0 | One placed chat or starting or running terminal |
+| 1 | Invalid scope or operational failure |
+| 2 | Invalid usage |
+| 3 | No match |
+| 4 | Multiple matches |
+| 5 | Blocked terminal |
+| 6 | Retained terminal that exited or failed |
+
+At an interactive Chasm shell prompt, `chasm pane replace --here --new-agent`
+opens a blank chat in the same position. The shell moves to a new background
+tab with its jobs and scrollback. The chat starts its agent on first send.
+Use `chasm pane --help` for the full list of layout commands.
 
 ### The composer's keys
 

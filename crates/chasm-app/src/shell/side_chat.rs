@@ -420,6 +420,7 @@ mod tests {
             }
         );
         let created = Some(Created::Placed {
+            row: None,
             window: id(50),
             pane: id(3),
             resource: Placed::Agent {

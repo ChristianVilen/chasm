@@ -1815,7 +1815,23 @@ fn decide(
                 unreachable!("prepared before deciding")
             };
             let (terminals, discarded) = (&mut fx.terminals, &mut fx.discarded);
-            crate::layout::decide(
+            if let LayoutAction::Place {
+                at: chasm_protocol::layout::Placement::Replace { shell, .. },
+                resource,
+                ..
+            } = layout
+            {
+                let key = (shell.terminal.to_string(), shell.run.to_string());
+                if !matches!(resource, chasm_protocol::layout::PlaceResource::Agent { .. })
+                    || !st.runs.get(&key).is_some_and(|run| {
+                        matches!(run.state, crate::ctl::RunState::Attached { .. })
+                            && run.kind == Some(chasm_shim_protocol::ShimKind::Pty)
+                    })
+                {
+                    return Ok(rejected(Rejection::NotPlaceable {}));
+                }
+            }
+            let mut result = crate::layout::decide(
                 tx,
                 &prepared.config,
                 layout,
@@ -1824,7 +1840,26 @@ fn decide(
                 fresh,
                 terminals,
                 discarded,
-            )?
+            )?;
+            // A reattached terminal can already be running or blocked. New
+            // reservations always report their initial state.
+            if let LayoutAction::Place {
+                resource: chasm_protocol::layout::PlaceResource::Existing { .. },
+                ..
+            } = layout
+                && let ActResult::Done {
+                    created: Some(Created::Placed { row: Some(row), .. }),
+                    ..
+                } = &mut result
+                && let Some(t) = &mut row.terminal
+                && matches!(t.lifecycle, chasm_protocol::TerminalLifecycle::Starting {})
+                && let Some(live) = st.runs.get(&(t.terminal.to_string(), t.run.to_string()))
+                && let Some(state) =
+                    crate::publish::global::terminals::lifecycle(&live.state, &live.detail)
+            {
+                t.lifecycle = state;
+            }
+            result
         }
         Action::CreateShell { .. }
         | Action::EnsurePopup { .. }

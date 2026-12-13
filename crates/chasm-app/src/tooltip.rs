@@ -54,6 +54,7 @@ mod tests {
         let config = parsed.config.unwrap();
         Keymap::new(&chasm_protocol::Interaction {
             keys: config.keys,
+            scripts: config.scripts,
             popups: config.popups,
             popup_sizes: config.popup_sizes,
             ..Default::default()

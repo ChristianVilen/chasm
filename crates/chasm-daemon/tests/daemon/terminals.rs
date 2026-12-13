@@ -1255,6 +1255,7 @@ fn placed(
             window,
             pane,
             resource,
+            ..
         })) => (window, pane, resource),
         other => panic!("not placed: {other:?}"),
     }
@@ -2946,4 +2947,152 @@ fn an_untouched_blank_tab_leaves_no_trace() {
     }
     assert!(app.summary(ix, asked).is_none());
     assert!(app.summary(ix, archived).is_none());
+}
+
+#[test]
+fn pane_replacement_checks_the_session_and_replays_the_same_chat() {
+    use chasm_protocol::layout::{LayoutAction, PlaceResource, Placement};
+    use chasm_protocol::pane::Token;
+    let fx = Fixture::new();
+    let worktree = fx.worktree_ref();
+    let terminal = terminal(&fx.app().act(Action::CreateShell {
+        worktree: worktree.clone(),
+    }));
+    let sid = fx.child_pid(terminal, "1") as u32;
+    let dir = chasm_run::run_dir(&fx.live.env.paths, &terminal.to_string(), "1");
+    let child = session_dir::read_json::<ChildInfo>(&dir, CHILD)
+        .unwrap()
+        .unwrap();
+    let caller = |sid| {
+        fx.live.ctl(Ctl::CallingShell {
+            token: Token(child.run_token.clone()),
+            sid,
+        })
+    };
+    assert!(matches!(caller(sid + 1), Response::Error(_)));
+    let Response::CallingShell { shell, target } = caller(sid) else {
+        panic!("no caller")
+    };
+    let replace = Action::Layout(LayoutAction::Place {
+        target,
+        resource: PlaceResource::Agent {
+            cwd: None,
+            harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
+        },
+        at: Placement::Replace {
+            shell,
+            auto_harness: true,
+        },
+    });
+    let lost = chasm_client::new_action_id();
+    act_and_hang_up(&fx, lost, replace.clone());
+    let mut app = fx.app();
+    let result = app.act_as(lost, replace.clone());
+    assert!(matches!(result, ActResult::Done { .. }), "{result:?}");
+    assert_eq!(app.act_as(lost, replace), result);
+    assert_eq!(count(&fx, "sessions"), 1);
+    assert_eq!(fx.child_pid(terminal, "1") as u32, sid);
+    let Response::Panes(read) = fx.live.ctl(Ctl::Panes { worktree }) else {
+        panic!("no layout")
+    };
+    assert_eq!(read.layout.windows.len(), 2);
+}
+
+#[test]
+fn pane_reads_refuse_a_missing_run_record() {
+    let fx = Fixture::new();
+    let worktree = fx.worktree_ref();
+    let shell = terminal(&fx.app().act(Action::CreateShell {
+        worktree: worktree.clone(),
+    }));
+    fx.child_pid(shell, "1");
+    assert_eq!(
+        fx.live
+            .env
+            .db()
+            .execute(
+                "DELETE FROM terminal_runs WHERE terminal_id=?1",
+                [shell.to_string()]
+            )
+            .unwrap(),
+        1
+    );
+    let response = fx.live.ctl(Ctl::Panes { worktree });
+    assert!(matches!(response, Response::Error(_)), "{response:?}");
+}
+
+#[test]
+fn pane_receipts_survive_a_lost_reply_and_reject_stale_focus() {
+    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PaneEdit, PlaceResource, Placement};
+    let mut fx = Fixture::new();
+    let read = |fx: &Fixture| match fx.live.ctl(Ctl::Panes {
+        worktree: fx.worktree_ref(),
+    }) {
+        Response::Panes(s) => s,
+        other => panic!("{other:?}"),
+    };
+    let before = read(&fx);
+    let place = Action::Layout(LayoutAction::Place {
+        target: LayoutTarget {
+            worktree: fx.worktree_ref(),
+            base_rev: None,
+        },
+        resource: PlaceResource::Shell { cwd: None },
+        at: Placement::Pane {
+            beside: None,
+            name: Some("scratch".into()),
+            focus: None,
+            auto_harness: false,
+        },
+    });
+    let lost = chasm_client::new_action_id();
+    act_and_hang_up(&fx, lost, place.clone());
+    let result = fx.app().act_as(lost, place.clone());
+    let ActResult::Done {
+        created:
+            Some(Created::Placed {
+                pane,
+                row: Some(ref row),
+                ..
+            }),
+        ..
+    } = result
+    else {
+        panic!("{result:?}")
+    };
+    let terminal = row.terminal.as_ref().unwrap().terminal;
+    let pid = fx.child_pid(terminal, "1");
+    assert_eq!(row.name.as_deref(), Some("scratch"));
+    assert_eq!(
+        row.terminal.as_ref().unwrap().lifecycle,
+        TerminalLifecycle::Starting {}
+    );
+    let target = LayoutTarget {
+        worktree: fx.worktree_ref(),
+        base_rev: Some(read(&fx).layout.rev),
+    };
+    let focus = Action::Layout(LayoutAction::Pane {
+        target,
+        pane,
+        edit: PaneEdit::Focus {
+            expected: before.focus,
+            zoom: false,
+        },
+    });
+    assert!(matches!(
+        fx.app().act(focus.clone()),
+        ActResult::Done { .. }
+    ));
+    assert!(matches!(
+        fx.app().act(focus),
+        ActResult::Rejected {
+            reason: Rejection::LayoutConflict { .. }
+        }
+    ));
+    fx.live.kill9();
+    fx.live.start();
+    assert_eq!(fx.app().act_as(lost, place), result);
+    assert_eq!(fx.child_pid(terminal, "1"), pid);
+    assert_eq!(read(&fx).layout.windows.len(), 1);
 }

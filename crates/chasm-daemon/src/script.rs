@@ -1,0 +1,211 @@
+//! Personal shortcuts run on the control connection's worker. Scripts can
+//! call chasmd while it waits, including to reserve independent PTY runs.
+use std::io::Read;
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::{
+    RwLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::{Shared, launch, layout, profile, terminal};
+use chasm_protocol::{layout::Binding, pane::Launch};
+
+#[derive(Default)]
+pub(crate) struct Running {
+    closing: AtomicBool,
+    active: RwLock<()>,
+}
+
+impl Running {
+    pub fn shutdown(&self) {
+        self.closing.store(true, Ordering::Release);
+        // Workers hold a shared guard through wait(), including escalation.
+        drop(self.active.write().unwrap());
+    }
+
+    fn execute(&self, command: &mut Command, limit: Duration) -> Result<(), String> {
+        let _running = self.active.read().unwrap();
+        if self.closing.load(Ordering::Acquire) {
+            return Err("chasmd is stopping".into());
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        chasm_core::spawn::reset_signal_mask(command);
+        let mut child = chasm_core::spawn::spawn(command).map_err(|e| e.to_string())?;
+        let mut pipe = child.stderr.take().expect("piped");
+        let (send, tail) = mpsc::channel();
+        let reader = thread::Builder::new().spawn(move || {
+            let mut kept = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n @ 1..) = pipe.read(&mut buf) {
+                kept.extend_from_slice(&buf[..n]);
+                let discard = kept.len().saturating_sub(8192);
+                kept.drain(..discard);
+            }
+            let _ = send.send(kept);
+        });
+        let until = Instant::now() + limit;
+        let result = loop {
+            if reader.is_err() {
+                break Err("cannot read script errors".to_owned());
+            }
+            if self.closing.load(Ordering::Acquire) {
+                break Err("chasmd is stopping".into());
+            }
+            if Instant::now() >= until {
+                break Err(format!("timed out after {}s", limit.as_secs()));
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => thread::sleep(Duration::from_millis(15)),
+                Err(e) => break Err(e.to_string()),
+            }
+        };
+        let reason = match result {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => status.to_string(),
+            Err(why) => {
+                let group = -(child.id() as i32);
+                // SAFETY: the unreaped child owns a separate process group.
+                unsafe {
+                    libc::kill(group, libc::SIGTERM);
+                }
+                thread::sleep(Duration::from_millis(150));
+                unsafe {
+                    libc::kill(group, libc::SIGKILL);
+                }
+                let _ = child.wait();
+                why
+            }
+        };
+        let bytes = tail
+            .recv_timeout(Duration::from_millis(150))
+            .unwrap_or_default();
+        let excerpt: String = String::from_utf8_lossy(&bytes)
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        Err(format!("{reason} {}", excerpt.trim()).trim_end().to_owned())
+    }
+}
+
+fn context(
+    shared: &Shared,
+    call: &Launch,
+) -> Result<(chasm_config::Script, profile::Profile, String), String> {
+    let config = shared.settings.config();
+    let script = config
+        .scripts
+        .get(&call.name)
+        .filter(|s| **s == call.expected)
+        .ok_or("script definition changed")?;
+    let db = shared.db();
+    let profile = profile::of_project_in(&db, &config, &call.worktree.project)?;
+    if profile.id != call.profile
+        || profile::active(&db, &config).map_err(|e| e.to_string())? != call.profile
+    {
+        return Err("script profile changed".into());
+    }
+    if !layout::origin(&db, call).map_err(|e| e.to_string())? {
+        return Err("original pane is gone".into());
+    }
+    let dir: String = match call.binding {
+        Binding::Agent { session } => db.query_row(
+            "SELECT cwd FROM sessions WHERE session_id=?1 AND profile_id=?2",
+            [&session.to_string(), &profile.id],
+            |r| r.get(0),
+        ),
+        Binding::Terminal { terminal } => db.query_row(
+            "SELECT coalesce(r.reported_cwd,r.launch_cwd) FROM terminals t \
+             JOIN terminal_runs r ON r.terminal_id=t.terminal_id AND r.run_id=t.current_run \
+             WHERE t.terminal_id=?1 AND t.closed_at IS NULL",
+            [terminal.to_string()],
+            |r| r.get(0),
+        ),
+    }
+    .map_err(|e| e.to_string())?;
+    Ok((script.clone(), profile, dir))
+}
+
+pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
+    if !shared.state().global_blockers().is_empty() {
+        return Err("chasmd unavailable".into());
+    }
+    let (script, profile, dir) = context(shared, call)?;
+    let root = &call.worktree.path;
+    let cwd = Path::new(root);
+    let shell = terminal::shell(shared.settings.config().terminal.shell.as_deref())?;
+    let cli = launch::cli_dir().ok_or("matching chasm executable unavailable")?;
+    let mut env = launch::child_env(&profile, None, std::env::vars_os(), launch::shell_inherits)?;
+    launch::direnv_env(shared, &profile, &mut env, cwd, "a workspace script", |k| {
+        k == "SHELL" || k.starts_with("CHASM_")
+    });
+    env.retain(|k, _| !k.starts_with("CHASM_"));
+    launch::managed_env(&shared.paths, &mut env, Some(root));
+    if env
+        .get("PATH")
+        .and_then(|path| std::env::split_paths(path).next())
+        != Some(cli)
+    {
+        return Err("cannot put matching chasm on PATH".into());
+    }
+    env.insert("SHELL".into(), shell.clone());
+    env.insert("CHASM_PANE".into(), call.pane.to_string());
+    env.insert("CHASM_WINDOW".into(), call.window.to_string());
+    env.insert(
+        "CHASM_PANE_DIR".into(),
+        if terminal::valid_cwd(&dir) && Path::new(&dir).is_dir() {
+            dir
+        } else {
+            root.clone()
+        },
+    );
+    let (key, value) = match call.binding {
+        Binding::Agent { session } => ("CHASM_CHAT", session.to_string()),
+        Binding::Terminal { terminal } => ("CHASM_TERMINAL", terminal.to_string()),
+    };
+    env.insert(key.into(), value);
+    // Directory setup can run user code and take time. Recheck before spawning.
+    context(shared, call)?;
+    let mut cmd = Command::new(shell);
+    cmd.arg("-c")
+        .arg(script.command)
+        .current_dir(cwd)
+        .env_clear()
+        .envs(env);
+    shared.scripts.execute(&mut cmd, Duration::from_secs(30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn drains_noisy_stderr_and_stops_a_stubborn_process_group() {
+        let running = Running::default();
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "yes error | head -n 9000 >&2; printf '\\033last' >&2; exit 7",
+        ]);
+        let error = running
+            .execute(&mut cmd, Duration::from_secs(5))
+            .unwrap_err();
+        assert!(error.ends_with("last") && !error.contains('\x1b') && error.len() < 8300);
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "trap '' TERM; sleep 60 & wait"]);
+        assert!(
+            running
+                .execute(&mut cmd, Duration::from_millis(100))
+                .unwrap_err()
+                .contains("timed out")
+        );
+    }
+}

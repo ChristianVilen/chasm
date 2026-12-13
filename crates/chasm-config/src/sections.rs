@@ -27,7 +27,7 @@ impl Table {
     }
 }
 
-pub(crate) const SECTIONS: [&str; 4] = ["keys", "popups", "popup_sizes", "profiles"];
+pub(crate) const SECTIONS: [&str; 5] = ["keys", "scripts", "popups", "popup_sizes", "profiles"];
 
 impl Merge<'_> {
     /// Applies a top-level `keys`, `popups`, `popup_sizes` or `profiles`.
@@ -51,7 +51,7 @@ impl Merge<'_> {
         self.sources.insert(name, source);
         match name {
             "keys" => self.keys(entries, label, source),
-            "popups" => self.popups(entries, label, source),
+            "popups" | "scripts" => self.commands(entries, label, source, entry.key == "scripts"),
             "profiles" => self.profiles(entry.line, entries, label),
             _ => self.popup_sizes(entries, label, source),
         }
@@ -289,7 +289,10 @@ impl Merge<'_> {
                 .iter()
                 .filter_map(|(key, binding)| match binding {
                     KeyBinding::Popup { name, .. } if !self.config.popups.contains_key(name) => {
-                        Some((key.clone(), Some(name.clone())))
+                        Some((key.clone(), Some(format!("no popup named {name:?}"))))
+                    }
+                    KeyBinding::Script(name) if !self.config.scripts.contains_key(name) => {
+                        Some((key.clone(), Some(format!("no script named {name:?}"))))
                     }
                     _ if direct
                         && *binding != KeyBinding::None
@@ -300,14 +303,14 @@ impl Merge<'_> {
                     _ => None,
                 })
                 .collect();
-            for (key, popup) in bad {
+            for (key, problem) in bad {
                 let canonical = keys::canonical(&key);
                 let (line, shown) = self
                     .binding_lines
                     .get(&(table, canonical.clone()))
                     .map_or((1, key.clone()), |w| (w.line, w.label.clone()));
-                let message = match popup {
-                    Some(name) => format!("no popup named {name:?}"),
+                let message = match problem {
+                    Some(message) => message,
                     None => "is the prefix key; bind it under keys.prefix, \
                              or change keys.prefix_key"
                         .to_owned(),
@@ -485,7 +488,7 @@ impl Merge<'_> {
         ok.then_some(preset)
     }
 
-    fn popups(&mut self, entries: &[Entry], label: &str, source: Source) {
+    fn commands(&mut self, entries: &[Entry], label: &str, source: Source, scripts: bool) {
         for entry in entries {
             let shown = format!("{label}.{}", entry.key);
             if entry.value.is_null() {
@@ -503,11 +506,47 @@ impl Merge<'_> {
                 self.error(
                     entry.line,
                     &shown,
-                    "a popup's name is letters, digits, - and _".to_owned(),
+                    format!(
+                        "a {}'s name is letters, digits, - and _",
+                        if scripts { "script" } else { "popup" }
+                    ),
                 );
                 continue;
             }
-            if let Some(popup) = self.popup(fields, &shown, entry.line) {
+            if scripts {
+                let mut title = entry.key.clone();
+                let mut command = None;
+                for field in fields.iter().filter(|f| !f.value.is_null()) {
+                    let key = format!("{shown}.{}", field.key);
+                    let result = match field.key.as_str() {
+                        "command" => crate::command(&field.value).map(|c| command = Some(c)),
+                        "title" => scalar(&field.value, "a title").map(|s| {
+                            if !s.trim().is_empty() {
+                                title = s.trim().into();
+                            }
+                        }),
+                        _ => {
+                            self.warning(field.line, &key, "unknown key".into());
+                            continue;
+                        }
+                    };
+                    if let Err(message) = result {
+                        self.error(field.line, &key, message);
+                    }
+                }
+                if let Some(command) = command {
+                    self.config
+                        .scripts
+                        .insert(entry.key.clone(), crate::Script { title, command });
+                    self.entries
+                        .insert(format!("scripts.{}", entry.key), source);
+                } else if !fields
+                    .iter()
+                    .any(|f| f.key == "command" && !f.value.is_null())
+                {
+                    self.error(entry.line, &shown, "a script needs a command".into());
+                }
+            } else if let Some(popup) = self.popup(fields, &shown, entry.line) {
                 self.config.popups.insert(entry.key.clone(), popup);
                 self.entries.insert(format!("popups.{}", entry.key), source);
             }

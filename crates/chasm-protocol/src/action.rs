@@ -994,6 +994,8 @@ pub enum Created {
         window: WindowId,
         pane: PaneId,
         resource: Placed,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        row: Option<Box<crate::pane::Row>>,
     },
     /// An `Archive`'s session went instead: a blank tab's, never sent
     /// anything and with no draft. There is nothing to undo.

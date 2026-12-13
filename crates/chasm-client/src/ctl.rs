@@ -97,7 +97,16 @@ impl Session {
     /// connection may be partway through a frame: it is shut down, and
     /// later requests fail.
     pub fn request(&mut self, request: &Request) -> io::Result<Response> {
+        let script = matches!(request, Request::RunScript(_));
+        if script {
+            self.reader
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(45)))?;
+        }
         let result = self.exchange(request);
+        if script && result.is_ok() {
+            self.reader.get_ref().set_read_timeout(Some(TIMEOUT))?;
+        }
         if result.is_err() {
             let _ = self.writer.shutdown(Shutdown::Both);
         }

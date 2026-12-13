@@ -445,7 +445,7 @@ impl Shell {
 
     fn node(&self, tab: &Tab, node: &Node, multi: bool, cx: &Context<Self>) -> AnyElement {
         let (divider, axis, ratio, first, second) = match node {
-            Node::Leaf { pane, binding } => return self.leaf(tab, *pane, binding, multi, cx),
+            Node::Leaf { pane, binding, .. } => return self.leaf(tab, *pane, binding, multi, cx),
             Node::Split {
                 divider,
                 axis,

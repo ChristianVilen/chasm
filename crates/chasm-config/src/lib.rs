@@ -71,6 +71,13 @@ use crate::yaml::{Entry, Kind, Node};
 /// Names the config file instead of the default location.
 pub const CONFIG_ENV: &str = "CHASM_CONFIG";
 
+/// A personal command invoked from the palette or a key.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Script {
+    pub title: String,
+    pub command: String,
+}
+
 /// The effective settings of one channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -100,6 +107,7 @@ pub struct Config {
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
     pub popups: BTreeMap<String, Popup>,
+    pub scripts: BTreeMap<String, Script>,
     /// `popup_sizes`: presets for a popup's `size`, over the built-in ones.
     pub popup_sizes: BTreeMap<String, Dims>,
     /// `profiles`: the sets of accounts, in the file's order, one of them
@@ -687,6 +695,7 @@ impl Default for Config {
             titles: Titles::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
+            scripts: BTreeMap::new(),
             popup_sizes: BTreeMap::new(),
             profiles: None,
         }

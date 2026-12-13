@@ -71,6 +71,29 @@ pub fn spawn(
 
 fn answer(shared: &Arc<Shared>, request: Request) -> Response {
     match request {
+        Request::RunScript(call) => match crate::script::run(shared, &call) {
+            Ok(()) => Response::Done,
+            Err(e) => Response::Error(e),
+        },
+        Request::CallingShell { token, sid } => {
+            crate::layout::panes::caller(shared, token, sid).unwrap_or_else(Response::Error)
+        }
+        Request::Panes { worktree } => {
+            if !shared.state().global_blockers().is_empty() {
+                return Response::Error("chasmd is unavailable".into());
+            }
+            for _ in 0..5 {
+                let (reply, result) = std::sync::mpsc::channel();
+                shared.publish(GlobalMsg::Panes(worktree.clone(), reply));
+                match result.recv_timeout(Duration::from_secs(2)) {
+                    Ok(Ok(Some(read))) => return Response::Panes(Box::new(read)),
+                    Ok(Ok(None)) => thread::sleep(Duration::from_millis(15)),
+                    Ok(Err(e)) => return Response::Error(e),
+                    Err(_) => break,
+                }
+            }
+            Response::Error("cannot confirm current pane state".into())
+        }
         Request::Status => Response::Status(shared.status()),
         Request::Outbox { after, limit } => match shared.outbox(after, limit) {
             Ok(page) => Response::Outbox(page),

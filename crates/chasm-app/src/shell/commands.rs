@@ -27,6 +27,7 @@ impl Shell {
     pub(super) fn blocked(&self, cmd: Cmd, cx: &App) -> Option<SharedString> {
         let why = |text: &str| Some(SharedString::from(text.to_owned()));
         match cmd {
+            Cmd::Script(i) => return self.capture_script(i, cx).err().map(SharedString::from),
             Cmd::Reserved(text) => return why(text),
             Cmd::SendPrefix
             | Cmd::Popup(_)
@@ -399,11 +400,15 @@ impl Shell {
             Chosen::Popup(_) => self.popup_blocked(cx).map(SharedString::from),
             #[cfg(target_os = "linux")]
             Chosen::ToggleBanners => None,
+            Chosen::Script(_) => None,
         });
         #[cfg(target_os = "linux")]
         if let Some(enabled) = crate::notifications::Notifier::enabled(cx) {
             items.push(palette::banner_toggle(enabled));
         }
+        items.extend(palette::scripts(&self.keymap, |i| {
+            self.capture_script(i, cx)
+        }));
         // Profiles aren't named until there are two.
         if !self.all.multi() {
             items.retain(|i| i.run != Chosen::Cmd(crate::prefix::Cmd::SwitchProfile));
@@ -507,11 +512,69 @@ impl Shell {
         cx.notify();
     }
 
+    pub(super) fn capture_script(
+        &self,
+        index: usize,
+        cx: &App,
+    ) -> Result<chasm_protocol::pane::Launch, &'static str> {
+        if !self.hub.read(cx).state().can_act() {
+            return Err(CHASMD_AWAY);
+        }
+        let place = self
+            .place
+            .as_ref()
+            .filter(|_| self.loose.is_none() && self.popup.is_none())
+            .ok_or("Select a chat or terminal pane.")?;
+        let (name, expected) = self
+            .keymap
+            .scripts
+            .get(index)
+            .ok_or("Script is no longer configured.")?;
+        Ok(chasm_protocol::pane::Launch {
+            name: name.clone(),
+            expected: expected.clone(),
+            worktree: place.worktree.clone(),
+            window: place.window,
+            pane: place.pane,
+            binding: place.shows.binding(),
+            profile: self
+                .profile
+                .clone()
+                .unwrap_or_else(|| chasm_config::IMPLICIT_PROFILE.into()),
+        })
+    }
+
+    pub(super) fn run_script(
+        &mut self,
+        call: Box<chasm_protocol::pane::Launch>,
+        cx: &mut Context<Self>,
+    ) {
+        use chasm_client::ctl::{self, Request, Response};
+        let paths = self.paths.clone();
+        let name = call.name.clone();
+        let result =
+            cx.background_spawn(async move { ctl::request(&paths, &Request::RunScript(call)) });
+        cx.spawn(async move |this, cx| {
+            let why = match result.await {
+                Ok(Response::Done) => return,
+                Ok(Response::Error(message)) => message,
+                _ => "Lost the reply from chasmd. Check the layout before retrying.".into(),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.notice = Some(super::Notice::Failed(format!("Script {name}: {why}")));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Runs what the palette chose, and remembers it.
     fn run_item(&mut self, item: &Item, window: &mut Window, cx: &mut Context<Self>) {
         palette::remember(&mut self.palette_recent, &item.name);
         match &item.run {
             Chosen::Cmd(cmd) => self.run(*cmd, window, cx),
+            Chosen::Script(Some(call)) => self.run_script(call.clone(), cx),
+            Chosen::Script(None) => {}
             Chosen::Popup(call) => self.run_popup(call.clone(), window, cx),
             #[cfg(target_os = "linux")]
             Chosen::ToggleBanners => cx.defer(crate::notifications::Notifier::toggle),

@@ -21,7 +21,7 @@ use chasm_client::ctl::{self, Response};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::TerminalId;
 use chasm_protocol::layout::{
-    Axis, LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement, Side,
+    LayoutAction, LayoutRev, LayoutTarget, PlaceResource, Placed, Placement,
 };
 use chasm_protocol::{
     ActResult, Action, Created, Key, Rejection, Row, TerminalRow, Topic, TopicSnapshot, WorktreeRef,
@@ -41,7 +41,7 @@ const EXIT_TIMEOUT: u8 = 124;
 /// end, learn how it ended, or capture all of its output.
 const EXIT_UNKNOWN: u8 = 125;
 /// How often a create retries when another edit moved the layout on.
-const CONFLICT_RETRIES: usize = 5;
+pub(crate) const CONFLICT_RETRIES: usize = 5;
 
 #[derive(Args)]
 pub struct Terminal {
@@ -58,7 +58,7 @@ struct Target {
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
-enum Split {
+pub(crate) enum Split {
     Right,
     Left,
     Up,
@@ -88,12 +88,7 @@ impl Destination {
         };
         let session = crate::agent::me()
             .context("--split requires a valid CHASM_SESSION from a chasm agent")?;
-        let (axis, side) = match split {
-            Split::Right => (Axis::LeftRight, Side::After),
-            Split::Left => (Axis::LeftRight, Side::Before),
-            Split::Up => (Axis::TopBottom, Side::Before),
-            Split::Down => (Axis::TopBottom, Side::After),
-        };
+        let (axis, side) = split.parts();
         Ok(Placement::BesideAgent {
             session,
             axis,
@@ -545,6 +540,7 @@ fn place(
                         window,
                         pane,
                         resource: Placed::Terminal { terminal, run },
+                        ..
                     }),
                 ..
             } => {

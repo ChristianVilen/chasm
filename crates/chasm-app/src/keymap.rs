@@ -116,6 +116,7 @@ pub struct Keymap {
     lost: Vec<(&'static str, Lost)>,
     /// What `Cmd::Popup(n)` runs, by `n`.
     pub calls: Vec<Call>,
+    pub scripts: Vec<(String, chasm_config::Script)>,
 }
 
 impl Default for Keymap {
@@ -126,9 +127,14 @@ impl Default for Keymap {
 
 impl Keymap {
     pub fn new(config: &Interaction) -> Self {
+        let scripts: Vec<_> = config.scripts.clone().into_iter().collect();
         let mut calls = Vec::new();
         let mut cmd_of = |binding: &KeyBinding| match binding {
             KeyBinding::Command(name) => Cmd::from_name(name),
+            KeyBinding::Script(name) => scripts
+                .binary_search_by(|(n, _)| n.cmp(name))
+                .ok()
+                .map(Cmd::Script),
             KeyBinding::Popup { name, args } => {
                 calls.push(Call {
                     name: name.clone(),
@@ -204,6 +210,7 @@ impl Keymap {
             composer,
             lost: lost_keys(&config.keys),
             calls,
+            scripts,
         }
     }
 
@@ -408,6 +415,11 @@ impl Keymap {
     /// What the config file calls `cmd`: its command's name, or `popup`
     /// and the popup's.
     pub fn name_of(&self, cmd: Cmd) -> String {
+        if let Cmd::Script(i) = cmd
+            && let Some((name, _)) = self.scripts.get(i)
+        {
+            return format!("script {name}");
+        }
         if let Some(call) = self.call(cmd) {
             return format!("popup {}", call.name);
         }
@@ -443,6 +455,7 @@ fn lost_keys(keys: &chasm_config::Keys) -> Vec<(&'static str, Lost)> {
                     continue;
                 }
                 KeyBinding::Command(now) => Some(now.clone()),
+                KeyBinding::Script(name) => Some(format!("script {name}")),
                 KeyBinding::Popup { name, .. } => Some(format!("popup {name}")),
                 KeyBinding::None => None,
             };
@@ -780,7 +793,13 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             Reach::NotTerminal
         };
         for ctx in contexts(reach) {
-            bind(cx, key, Run(*cmd), &ctx);
+            if let Cmd::Script(i) = cmd {
+                if let Ok(stroke) = Keystroke::parse_with_os(key, OperatingSystem::Mac) {
+                    bind(cx, key, crate::prefix::ScriptKey(*i, stroke.key), &ctx);
+                }
+            } else {
+                bind(cx, key, Run(*cmd), &ctx);
+            }
         }
     }
 
@@ -938,6 +957,7 @@ mod tests {
         let config = parsed.config.unwrap();
         Keymap::new(&Interaction {
             keys: config.keys,
+            scripts: config.scripts,
             popups: config.popups,
             popup_sizes: config.popup_sizes,
             ..Default::default()

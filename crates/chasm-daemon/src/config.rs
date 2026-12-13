@@ -123,6 +123,7 @@ impl Settings {
             terminal_font: current.config.terminal.font.clone(),
             interaction: Box::new(chasm_protocol::Interaction {
                 keys: current.config.keys.clone(),
+                scripts: current.config.scripts.clone(),
                 popups: current.config.popups.clone(),
                 popup_sizes: current.config.popup_sizes.clone(),
                 popup_shell_size: current.config.terminal.popup_size.clone(),

@@ -416,6 +416,7 @@ fn fixtures_cover_every_variant() {
         ("TerminalKind", variants::<TerminalKind>()),
         ("TerminalLifecycle", variants::<TerminalLifecycle>()),
         ("LayoutAction", variants::<LayoutAction>()),
+        ("PaneEdit", variants::<chasm_protocol::layout::PaneEdit>()),
         ("PlaceResource", variants::<PlaceResource>()),
         ("Placement", variants::<Placement>()),
         ("Placed", variants::<Placed>()),

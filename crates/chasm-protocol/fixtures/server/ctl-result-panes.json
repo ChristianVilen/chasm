@@ -1,0 +1,49 @@
+{
+  "CtlResult": {
+    "req": 34,
+    "response": {
+      "Panes": {
+        "layout": {
+          "worktree": {
+            "project": "p-chasm",
+            "path": "/Users/me/code/chasm"
+          },
+          "rev": 7,
+          "windows": [
+            {
+              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F7",
+              "root": {
+                "Leaf": {
+                  "pane": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+                  "binding": {
+                    "Terminal": {
+                      "terminal": "01JEB6Q9X1Y2Z3A4B5C6D7E8F6"
+                    }
+                  },
+                  "name": "dev"
+                }
+              },
+              "selected": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8"
+            }
+          ],
+          "active": "01JEB6Q9X1Y2Z3A4B5C6D7E8F7"
+        },
+        "focus": {
+          "profile": "work",
+          "rev": 3
+        },
+        "active": true,
+        "terminals": [
+          {
+            "terminal": "01JEB6Q9X1Y2Z3A4B5C6D7E8F6",
+            "run": 1,
+            "command": true,
+            "lifecycle": {
+              "Running": {}
+            }
+          }
+        ]
+      }
+    }
+  }
+}

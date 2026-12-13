@@ -50,16 +50,18 @@ pub enum Group {
     Worktrees,
     View,
     Popups,
+    Scripts,
     App,
 }
 
-const GROUPS: [Group; 7] = [
+const GROUPS: [Group; 8] = [
     Group::Windows,
     Group::Panes,
     Group::Agents,
     Group::Worktrees,
     Group::View,
     Group::Popups,
+    Group::Scripts,
     Group::App,
 ];
 
@@ -71,6 +73,7 @@ impl Group {
             Group::Agents => "Agents",
             Group::Worktrees => "Worktrees",
             Group::View => "View",
+            Group::Scripts => "Scripts",
             Group::Popups => "Popups",
             Group::App => "App",
         }
@@ -701,6 +704,7 @@ pub enum Run {
     Popup(Call),
     #[cfg(target_os = "linux")]
     ToggleBanners,
+    Script(Option<Box<chasm_protocol::pane::Launch>>),
 }
 
 /// A listed command, as the window has it now.
@@ -797,6 +801,31 @@ pub fn items(
         .map(|mut item| {
             item.blocked = blocked(&item.run);
             item
+        })
+        .collect()
+}
+
+/// Script items retain the exact origin and definition from before the palette took focus.
+pub fn scripts(
+    keymap: &Keymap,
+    capture: impl Fn(usize) -> Result<chasm_protocol::pane::Launch, &'static str>,
+) -> Vec<Item> {
+    keymap
+        .scripts
+        .iter()
+        .enumerate()
+        .map(|(i, (name, def))| {
+            let captured = capture(i);
+            Item {
+                name: format!("script {name}"),
+                title: def.title.clone(),
+                group: Group::Scripts,
+                keywords: "script",
+                blocked: captured.as_ref().err().map(|why| SharedString::from(*why)),
+                run: Run::Script(captured.ok().map(Box::new)),
+                keys: keymap.bound_to(Cmd::Script(i)),
+                lost: vec![],
+            }
         })
         .collect()
 }
@@ -1854,6 +1883,7 @@ mod tests {
         let config = parsed.config.unwrap();
         let interaction = Interaction {
             keys: config.keys,
+            scripts: config.scripts,
             popups: config.popups,
             popup_sizes: config.popup_sizes,
             ..Default::default()

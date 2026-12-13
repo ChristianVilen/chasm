@@ -72,6 +72,14 @@ impl Ratio {
         Self::clamped(i32::from(self.0).saturating_add(delta))
     }
 
+    /// The first child's share given the share of the child at `side`.
+    pub fn first(self, side: Side) -> Self {
+        match side {
+            Side::Before => self,
+            Side::After => Self(1000 - self.0),
+        }
+    }
+
     pub const fn get(self) -> u16 {
         self.0
     }
@@ -142,6 +150,8 @@ pub enum Node {
     Leaf {
         pane: PaneId,
         binding: Binding,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     Split {
         divider: DividerId,
@@ -206,44 +216,58 @@ enum Taken {
 
 impl Node {
     pub fn leaf(pane: PaneId, binding: Binding) -> Node {
-        Node::Leaf { pane, binding }
+        Node::Leaf {
+            pane,
+            binding,
+            name: None,
+        }
     }
 
     /// The leaves in order, first child before second: the cycle order.
     pub fn leaves(&self) -> Vec<(PaneId, &Binding)> {
         let mut out = Vec::new();
-        self.each_leaf(&mut |pane, binding| out.push((pane, binding)));
-        out
-    }
-
-    fn each_leaf<'a>(&'a self, f: &mut impl FnMut(PaneId, &'a Binding)) {
-        match self {
-            Node::Leaf { pane, binding } => f(*pane, binding),
-            Node::Split { first, second, .. } => {
-                first.each_leaf(f);
-                second.each_leaf(f);
+        self.visit(&mut |leaf| {
+            if let Node::Leaf { pane, binding, .. } = leaf {
+                out.push((*pane, binding));
             }
-        }
+        });
+        out
     }
 
     /// Rewrites the leaves, in leaf order, with `f`'s reordering of them;
     /// the splits, their dividers and ratios stay where they are.
-    fn permute_leaves(&mut self, f: impl FnOnce(&mut [(PaneId, Binding)])) {
-        let mut leaves: Vec<(PaneId, Binding)> = (self.leaves().into_iter())
-            .map(|(pane, binding)| (pane, binding.clone()))
-            .collect();
+    fn permute_leaves(&mut self, f: impl FnOnce(&mut [Node])) {
+        let mut leaves = Vec::new();
+        self.visit(&mut |leaf| leaves.push(leaf.clone()));
         f(&mut leaves);
         self.put_leaves(&mut leaves.into_iter());
     }
 
-    fn put_leaves(&mut self, leaves: &mut impl Iterator<Item = (PaneId, Binding)>) {
+    fn put_leaves(&mut self, leaves: &mut impl Iterator<Item = Node>) {
         match self {
-            Node::Leaf { pane, binding } => {
-                (*pane, *binding) = leaves.next().expect("one leaf for each place");
-            }
+            Node::Leaf { .. } => *self = leaves.next().expect("one leaf per position"),
             Node::Split { first, second, .. } => {
                 first.put_leaves(leaves);
                 second.put_leaves(leaves);
+            }
+        }
+    }
+
+    fn visit<'a>(&'a self, f: &mut impl FnMut(&'a Node)) {
+        match self {
+            Node::Leaf { .. } => f(self),
+            Node::Split { first, second, .. } => {
+                first.visit(f);
+                second.visit(f);
+            }
+        }
+    }
+
+    pub fn pane_name(&self, id: PaneId) -> Option<&str> {
+        match self {
+            Node::Leaf { pane, name, .. } => name.as_deref().filter(|_| *pane == id),
+            Node::Split { first, second, .. } => {
+                first.pane_name(id).or_else(|| second.pane_name(id))
             }
         }
     }
@@ -264,7 +288,9 @@ impl Node {
 
     pub fn binding(&self, pane: PaneId) -> Option<&Binding> {
         match self {
-            Node::Leaf { pane: p, binding } => (*p == pane).then_some(binding),
+            Node::Leaf {
+                pane: p, binding, ..
+            } => (*p == pane).then_some(binding),
             Node::Split { first, second, .. } => {
                 first.binding(pane).or_else(|| second.binding(pane))
             }
@@ -357,7 +383,9 @@ impl Node {
 
     fn take(self, pane: PaneId) -> Taken {
         match self {
-            Node::Leaf { pane: p, binding } if p == pane => Taken::Removed {
+            Node::Leaf {
+                pane: p, binding, ..
+            } if p == pane => Taken::Removed {
                 rest: None,
                 binding,
                 next: None,
@@ -610,10 +638,10 @@ impl<'a> Seen<'a> {
     fn add(&mut self, layout: &'a WorktreeLayout) -> Result<()> {
         for w in &layout.windows {
             let mut fresh = self.windows.insert(w.id);
-            w.root.each_leaf(&mut |pane, binding| {
+            for (pane, binding) in w.root.leaves() {
                 fresh &= self.panes.insert(pane);
                 fresh &= self.bindings.insert(binding);
-            });
+            }
             w.root
                 .each_divider(&mut |d| fresh &= self.dividers.insert(d));
             if !fresh {
@@ -845,6 +873,116 @@ impl WorktreeLayout {
             .collect())
     }
 
+    pub fn containing(&self, pane: PaneId) -> Result<&Window> {
+        self.windows
+            .iter()
+            .find(|w| w.root.binding(pane).is_some())
+            .ok_or(LayoutError::NotFound)
+    }
+
+    pub fn name_pane(&mut self, pane: PaneId, value: Option<String>) -> Result<()> {
+        let Some(Node::Leaf { name, .. }) =
+            self.windows.iter_mut().find_map(|w| w.root.leaf_mut(pane))
+        else {
+            return Err(LayoutError::NotFound);
+        };
+        *name = clean_name(value)?;
+        Ok(())
+    }
+
+    /// Insert a background leaf beside another or in a new tab.
+    pub fn insert_pane(
+        &mut self,
+        pane: PaneId,
+        binding: Binding,
+        beside: Option<Beside>,
+        name: Option<String>,
+        window: WindowId,
+        divider: DividerId,
+    ) -> Result<WindowId> {
+        let name = clean_name(name)?;
+        let dest = if let Some(Beside {
+            anchor,
+            axis,
+            side,
+            share,
+        }) = beside
+        {
+            let id = self.containing(anchor)?.id;
+            self.split_background(id, anchor, pane, divider, binding, axis, side)?;
+            self.set_ratio(id, divider, share.first(side))?;
+            id
+        } else {
+            self.open_window(window, pane, binding, None, false)?;
+            window
+        };
+        self.name_pane(pane, name)?;
+        Ok(dest)
+    }
+
+    /// Stage removal and insertion together so even a failed insertion keeps the source intact.
+    pub fn move_pane(
+        &mut self,
+        pane: PaneId,
+        beside: Option<Beside>,
+        window: WindowId,
+        divider: DividerId,
+    ) -> Result<WindowId> {
+        let source = self.containing(pane)?;
+        let name = source.root.pane_name(pane).map(str::to_owned);
+        let mut next = self.clone();
+        let binding = next.close_pane(source.id, pane)?;
+        let dest = next.insert_pane(pane, binding, beside, name, window, divider)?;
+        if dest == source.id {
+            let w = next.window_mut(dest)?;
+            w.selected = source.selected;
+            w.zoomed = source.zoomed;
+        }
+        next.validate()?;
+        *self = next;
+        Ok(dest)
+    }
+
+    /// Park the original shell in its own tab without ending its run.
+    pub fn replace_shell(
+        &mut self,
+        shell: PaneId,
+        new: PaneId,
+        session: SessionId,
+        parked: WindowId,
+    ) -> Result<WindowId> {
+        let id = self.containing(shell)?.id;
+        let mut next = self.clone();
+        let w = next.window_mut(id)?;
+        let leaf = w.root.leaf_mut(shell).ok_or(LayoutError::NotFound)?;
+        if !matches!(
+            leaf,
+            Node::Leaf {
+                binding: Binding::Terminal { .. },
+                ..
+            }
+        ) {
+            return invalid("expected an interactive shell");
+        }
+        let root = std::mem::replace(leaf, Node::leaf(new, Binding::Agent { session }));
+        if w.selected == shell {
+            w.selected = new;
+        }
+        if next.windows.len() >= MAX_WINDOWS {
+            return Err(LayoutError::Limit);
+        }
+        next.windows.push(Window {
+            id: parked,
+            name: None,
+            root,
+            selected: shell,
+            zoomed: false,
+        });
+        next.validate()?;
+        *self = next;
+        Ok(id)
+    }
+
     /// Sets or, with `None` or a blank name, clears the window's name.
     pub fn rename(&mut self, window: WindowId, name: Option<String>) -> Result<()> {
         let name = clean_name(name)?;
@@ -974,6 +1112,13 @@ impl WorktreeLayout {
             if w.zoomed && matches!(w.root, Node::Leaf { .. }) {
                 return invalid("a window of one pane is zoomed");
             }
+            for (pane, _) in w.root.leaves() {
+                if let Some(name) = w.root.pane_name(pane)
+                    && clean_name(Some(name.to_owned()))?.as_deref() != Some(name)
+                {
+                    return invalid("a pane name is blank or untrimmed");
+                }
+            }
             if w.name.is_some() && clean_name(w.name.clone())? != w.name {
                 return invalid("a window name is blank or untrimmed");
             }
@@ -1013,6 +1158,11 @@ pub struct LayoutTarget {
 /// moved on or one of them is gone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum LayoutAction {
+    Pane {
+        target: LayoutTarget,
+        pane: PaneId,
+        edit: PaneEdit,
+    },
     /// Creates a resource and places it, in one transaction with the
     /// receipt; `Done` names both with [`Created::Placed`].
     ///
@@ -1140,9 +1290,56 @@ pub enum PlaceResource {
     Existing { binding: Binding },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Beside {
+    pub anchor: PaneId,
+    pub axis: Axis,
+    pub side: Side,
+    pub share: Ratio,
+}
+
+/// The active profile and selection revision at invocation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Focus {
+    pub profile: String,
+    pub rev: Option<LayoutRev>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PaneEdit {
+    Focus {
+        expected: Focus,
+        zoom: bool,
+    },
+    Move {
+        beside: Option<Beside>,
+        focus: Option<Focus>,
+    },
+    Rename {
+        name: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShellOrigin {
+    pub pane: PaneId,
+    pub terminal: TerminalId,
+    pub run: RunSeq,
+}
+
 /// Where a `Place` puts its resource.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Placement {
+    Pane {
+        beside: Option<Beside>,
+        name: Option<String>,
+        focus: Option<Focus>,
+        auto_harness: bool,
+    },
+    Replace {
+        shell: ShellOrigin,
+        auto_harness: bool,
+    },
     /// A new window at the end of the tabs, active if `activate` or if it is
     /// the worktree's only one.
     NewTab {

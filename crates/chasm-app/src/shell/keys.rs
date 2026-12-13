@@ -104,6 +104,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::Search
         | Cmd::StepLine { .. }
         | Cmd::Line(_)
+        | Cmd::Script(_)
         | Cmd::Popup(_)
         | Cmd::NewWorktree
         | Cmd::OpenConfig
@@ -207,6 +208,12 @@ impl Shell {
         }
         // The app's own: it doesn't wait for chasmd.
         match cmd {
+            Cmd::Script(i) => {
+                return match self.capture_script(i, cx) {
+                    Ok(call) => self.run_script(Box::new(call), cx),
+                    Err(why) => self.hint(why, cx),
+                };
+            }
             Cmd::ToggleFocus => return self.toggle_focus(cx),
             Cmd::StepProject { down } => {
                 if let Some(project) = self.current_project() {

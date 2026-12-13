@@ -22,27 +22,46 @@ use crate::layout::LayoutRev;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename = "CtlRequest")]
 pub enum Request {
+    RunScript(Box<crate::pane::Launch>),
+    Panes {
+        worktree: WorktreeRef,
+    },
+    CallingShell {
+        token: crate::pane::Token,
+        sid: u32,
+    },
     /// chasmd's state, bounded whatever the outbox holds.
     Status,
     /// Outbox rows enqueued after the position `after` (0 for the first),
     /// at most `limit` of them and never more than [`OUTBOX_PAGE`].
-    Outbox { after: i64, limit: u32 },
+    Outbox {
+        after: i64,
+        limit: u32,
+    },
     /// Exit cleanly, leaving every shim running.
     Shutdown,
     /// [`Self::Shutdown`] for the chasmd of `epoch` only; another answers
     /// with an error.
-    ShutdownEpoch { epoch: u64 },
+    ShutdownEpoch {
+        epoch: u64,
+    },
     /// Run a retention pass now.
     Prune,
     /// Stop the agents idle for `agents.idle_stop` as of `now_ms`, or of
     /// now.
-    IdleStop { now_ms: Option<i64> },
+    IdleStop {
+        now_ms: Option<i64>,
+    },
     /// Continue, as of `now_ms` or of now, the next session whose turn a
     /// rate limit failed and that `agents.auto_continue` continues.
-    AutoContinue { now_ms: Option<i64> },
+    AutoContinue {
+        now_ms: Option<i64>,
+    },
     /// Look at the heartbeats as of `now_ms` or of now: fall due and admit
     /// the wakes.
-    Heartbeats { now_ms: Option<i64> },
+    Heartbeats {
+        now_ms: Option<i64>,
+    },
     /// The latest jobs snapshot, sampled again first if `fresh`.
     Jobs {
         #[serde(default)]
@@ -83,16 +102,24 @@ pub enum Request {
         after_seq: Option<u64>,
     },
     /// The session's live state.
-    Live { session_id: String },
+    Live {
+        session_id: String,
+    },
     /// Continue the session, whose current run has ended, in a new run
     /// resuming its provider session.
-    Resume { session_id: String },
+    Resume {
+        session_id: String,
+    },
     /// Register the git project containing `path` and list its worktrees.
-    ProjectAdd { path: PathBuf },
+    ProjectAdd {
+        path: PathBuf,
+    },
     /// The project containing `path`: as last listed if a worktree chasmd
     /// has listed holds `path`, else registered and listed as by
     /// `ProjectAdd`.
-    ProjectOf { path: PathBuf },
+    ProjectOf {
+        path: PathBuf,
+    },
     /// Make a new project, as `CreateProject` does: `target` is an
     /// absolute path, or a name to make in `root`, else in the only root
     /// new projects are made in. With `init`, set git up in the folder
@@ -107,17 +134,28 @@ pub enum Request {
     /// The profiles, and which projects and places are whose.
     Profiles,
     /// Move the project holding `path` to profile `profile`.
-    ProfileMove { path: PathBuf, profile: String },
+    ProfileMove {
+        path: PathBuf,
+        profile: String,
+    },
     /// Choose profile `profile` for `path`, a place outside every
     /// profile's roots, or a project yet to have one.
-    ProfilePlace { path: PathBuf, profile: String },
+    ProfilePlace {
+        path: PathBuf,
+        profile: String,
+    },
     /// The rows owned by a profile not among `profiles`, the IDs a config
     /// has: what that config would leave without a profile.
-    UnknownProfiles { profiles: Vec<String> },
+    UnknownProfiles {
+        profiles: Vec<String>,
+    },
     /// Stop run `run_id`, the current run of agent session `session_id`,
     /// and what it left running. Asking again for the same run changes
     /// nothing.
-    StopRun { session_id: String, run_id: String },
+    StopRun {
+        session_id: String,
+        run_id: String,
+    },
     /// Where `chasm terminal create`, run in `caller`, puts a terminal:
     /// `worktree`, a registered worktree, or else the deepest one holding
     /// `caller`. It starts in `launch`, which must belong to that worktree,
@@ -135,6 +173,11 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename = "CtlResponse")]
 pub enum Response {
+    Panes(Box<crate::pane::Snapshot>),
+    CallingShell {
+        shell: crate::layout::ShellOrigin,
+        target: crate::layout::LayoutTarget,
+    },
     Status(Status),
     Outbox(OutboxPage),
     ShuttingDown,

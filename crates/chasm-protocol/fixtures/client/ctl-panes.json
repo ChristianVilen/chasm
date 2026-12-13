@@ -1,0 +1,13 @@
+{
+  "Ctl": {
+    "req": 34,
+    "request": {
+      "Panes": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm"
+        }
+      }
+    }
+  }
+}

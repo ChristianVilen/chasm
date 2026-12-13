@@ -20,6 +20,7 @@ mod chasmd;
 mod history;
 mod launch_agent;
 mod layout;
+mod pane;
 mod peek;
 mod search;
 mod secret;
@@ -50,6 +51,8 @@ enum Commands {
     History(history::HistoryCmd),
     /// Run commands in new terminal tabs or splits beside your chat
     Terminal(terminal::Terminal),
+    /// Inspect and arrange the panes of a worktree
+    Pane(pane::Pane),
     /// List and restore removed worktrees
     #[command(subcommand)]
     Worktree(worktree::UserWorktree),
@@ -311,6 +314,7 @@ fn run() -> Result<ExitCode> {
             history::run(&paths, cmd)?;
             return Ok(ExitCode::SUCCESS);
         }
+        Commands::Pane(p) => return pane::run(&paths, p),
         Commands::Terminal(t) => {
             return terminal::run(&paths, t);
         }

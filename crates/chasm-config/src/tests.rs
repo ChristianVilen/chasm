@@ -1765,7 +1765,7 @@ fn the_keys_doc_matches_the_tables() {
         );
         blocks += 1;
     }
-    assert_eq!(blocks, 3);
+    assert_eq!(blocks, 4);
 }
 
 #[test]
@@ -1786,4 +1786,30 @@ fn default_harness_names_a_harness_or_is_left_unset() {
         "{:?}",
         rendered(&parse("agents: { default_harness: gpt }\n"))
     );
+}
+
+#[test]
+fn scripts_bind_only_personal_names_without_arguments() {
+    let parsed = parse(
+        "scripts:\n  dev: {command: x}\n  bad: {command: ' '}\nkeys:\n  prefix:\n    d: script dev\n    b: script bad\n  direct:\n    cmd-d: script dev\n    cmd-y: script dev extra\nchannels:\n  dev-x:\n    scripts:\n      dev: {command: y}\n",
+    );
+    let issues = rendered(&parsed).join("\n");
+    assert!(
+        issues.contains("no script named")
+            && issues.contains("script <name>")
+            && issues.contains("empty string"),
+        "{issues}"
+    );
+    let cfg = parsed.config.unwrap();
+    assert_eq!(
+        cfg.scripts["dev"],
+        Script {
+            title: "dev".into(),
+            command: "y".into()
+        }
+    );
+    assert_eq!(cfg.keys.prefix["d"], KeyBinding::Script("dev".into()));
+    assert_eq!(cfg.keys.direct["cmd-d"], cfg.keys.prefix["d"]);
+    assert!(!cfg.keys.prefix.contains_key("b"));
+    assert!(!cfg.keys.direct.contains_key("cmd-y"));
 }

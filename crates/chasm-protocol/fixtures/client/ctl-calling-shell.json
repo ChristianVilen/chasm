@@ -1,0 +1,11 @@
+{
+  "Ctl": {
+    "req": 34,
+    "request": {
+      "CallingShell": {
+        "token": "fixture",
+        "sid": 42
+      }
+    }
+  }
+}

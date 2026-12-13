@@ -906,6 +906,7 @@ fn project_close_ends_the_terminal_and_keeps_its_snoozed_neighbor() {
                 window,
                 pane,
                 resource: Placed::Agent { session },
+                ..
             }),
         ..
     } = place(

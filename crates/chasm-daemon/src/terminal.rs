@@ -1009,7 +1009,7 @@ fn failed(shared: &Shared, terminal: &str, run: &str, detail: &str) {
 
 /// The shell to run: `configured` (the config's `terminal.shell`), or the
 /// user's login shell, or [`FALLBACK_SHELL`].
-fn shell(configured: Option<&Path>) -> Result<String, String> {
+pub(crate) fn shell(configured: Option<&Path>) -> Result<String, String> {
     let shell = match configured {
         Some(shell) => shell.to_owned(),
         None => login_shell().unwrap_or_else(|| FALLBACK_SHELL.into()),

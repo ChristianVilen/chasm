@@ -65,7 +65,7 @@ use crate::source::parse_run;
 use crate::{Shared, cache, disposition, now_ms, seal};
 
 mod attention;
-mod terminals;
+pub(crate) mod terminals;
 
 pub use self::terminals::MetaInbox;
 
@@ -194,6 +194,10 @@ pub enum GlobalMsg {
     Phase,
     /// Answers once every message sent before it is handled.
     Fence(Sender<()>),
+    Panes(
+        WorktreeRef,
+        Sender<Result<Option<chasm_protocol::pane::Snapshot>, String>>,
+    ),
     /// Answers who owns which process ([`crate::jobs`]).
     JobOwners(Sender<crate::jobs::Owners>),
     /// A stop of a run of the session was asked for, failed or completed
@@ -1138,6 +1142,15 @@ impl Actor {
                 }
             }
             GlobalMsg::CatchUpFailed(session) => self.catch_up_failed(session),
+            GlobalMsg::Panes(worktree, reply) => {
+                let snapshot = crate::layout::panes::snapshot(
+                    &self.setup.db,
+                    &self.setup.settings.config(),
+                    worktree,
+                    &self.index.terminals,
+                );
+                let _ = reply.send(snapshot.map_err(|e| e.to_string()));
+            }
             GlobalMsg::Fence(done) => {
                 let _ = done.send(());
             }

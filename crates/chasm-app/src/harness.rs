@@ -73,7 +73,7 @@ pub fn availability(rows: &[HarnessRow], harness: Harness) -> Availability {
 
 /// The harnesses a new session falls back through, in order, when its
 /// project's last one can't run.
-pub const FALLBACKS: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::Pi, Harness::Agy];
+pub use chasm_protocol::pane::FALLBACKS;
 
 /// What a new session runs, as `rows` say what its profile can start:
 /// `last`, its project's last harness, if that can run, else the first of
@@ -81,12 +81,7 @@ pub const FALLBACKS: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::P
 /// says how to set up. The second is `last` when it falls back from it.
 pub fn pick(rows: &[HarnessRow], last: Option<Harness>) -> (Harness, Option<Harness>) {
     let ready = |h: Harness| availability(rows, h).ready();
-    if let Some(last) = last.filter(|h| ready(*h)) {
-        return (last, None);
-    }
-    let first = (FALLBACKS.into_iter())
-        .find(|h| ready(*h))
-        .unwrap_or(Harness::Claude);
+    let first = chasm_protocol::pane::ready_harness(last, ready).unwrap_or(Harness::Claude);
     (first, last.filter(|h| *h != first))
 }
 

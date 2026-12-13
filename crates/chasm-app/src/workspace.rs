@@ -298,7 +298,8 @@ enum Record {
 fn record(action: &LayoutAction) -> Record {
     match action {
         LayoutAction::SelectWorktree { .. } => Record::Selection,
-        LayoutAction::Place { target, .. }
+        LayoutAction::Pane { target, .. }
+        | LayoutAction::Place { target, .. }
         | LayoutAction::OpenAgent { target, .. }
         | LayoutAction::ClosePane { target, .. }
         | LayoutAction::CloseTab { target, .. }
@@ -361,7 +362,8 @@ fn worst(a: Readiness, b: Readiness) -> Readiness {
 fn set_base(action: &mut LayoutAction, rev: Option<LayoutRev>) {
     match action {
         LayoutAction::SelectWorktree { base_rev, .. } => *base_rev = rev,
-        LayoutAction::Place { target, .. }
+        LayoutAction::Pane { target, .. }
+        | LayoutAction::Place { target, .. }
         | LayoutAction::OpenAgent { target, .. }
         | LayoutAction::ClosePane { target, .. }
         | LayoutAction::CloseTab { target, .. }

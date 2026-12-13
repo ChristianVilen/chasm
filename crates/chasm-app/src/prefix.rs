@@ -233,6 +233,7 @@ pub enum Cmd {
     CloseProject,
     /// Runs a configured popup: the call `n` of the keymap.
     Popup(u16),
+    Script(usize),
     /// A key kept for a later feature: it only says so.
     Reserved(&'static str),
 }
@@ -241,6 +242,11 @@ pub enum Cmd {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = prefix, no_json)]
 pub struct Run(pub Cmd);
+
+/// A direct shortcut retains its key so auto-repeat cannot start more scripts.
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = prefix, no_json)]
+pub struct ScriptKey(pub usize, pub String);
 
 /// The key context of the armed prefix's element.
 pub const KEY_CONTEXT: &str = "Prefix";
@@ -702,6 +708,7 @@ fn direct_groups(
             (*name, lines)
         })
         .collect();
+    out.push(("Scripts", script_lines(keymap, false)));
     out.push(("Popups", popup_lines(keymap, popups, false)));
     out.retain(|(_, lines)| !lines.is_empty());
     out
@@ -776,9 +783,37 @@ fn groups(
             (*name, lines)
         })
         .collect();
+    out.push(("Scripts", script_lines(keymap, true)));
     out.push(("Popups", popup_lines(keymap, popups, true)));
     out.retain(|(_, lines)| !lines.is_empty());
     out
+}
+
+fn script_lines(keymap: &Keymap, prefix: bool) -> Vec<Line> {
+    keymap
+        .scripts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, script))| {
+            let keys: Vec<_> = keymap
+                .bound_to(Cmd::Script(i))
+                .into_iter()
+                .filter(|b| b.direct != prefix)
+                .map(|b| SharedString::from(crate::keymap::display_key(&b.key)))
+                .collect();
+            if keys.is_empty() {
+                return None;
+            }
+            let (keys, also) = split_keys(keys);
+            Some(Line {
+                keys,
+                also,
+                text: script.title.clone().into(),
+                args: None,
+                dim: None,
+            })
+        })
+        .collect()
 }
 
 /// The popups the prefix's keys open, when `prefix`, else those the keys
@@ -1579,6 +1614,7 @@ mod tests {
         let config = parsed.config.unwrap();
         let interaction = chasm_protocol::Interaction {
             keys: config.keys,
+            scripts: config.scripts,
             popups: config.popups,
             popup_sizes: config.popup_sizes,
             ..Default::default()

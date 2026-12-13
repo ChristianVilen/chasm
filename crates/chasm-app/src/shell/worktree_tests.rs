@@ -159,6 +159,7 @@ fn placement(cx: &mut VisualTestContext) -> (Created, WorktreeLayout) {
         .unwrap();
     workspace(cx, layout.clone());
     let placed = Created::Placed {
+        row: None,
         window,
         pane,
         resource: Placed::Agent { session },
@@ -756,4 +757,51 @@ fn an_unselected_worktree_uses_a_listed_git_project(cx: &mut TestAppContext) {
             ..
         }) if target == workspace::target(&repo())
     ));
+}
+
+#[gpui::test]
+fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppContext) {
+    let (shell, cx) = shown(cx, Start::Placed);
+    let (_, mut layout) = placement(cx);
+    facts(cx);
+    let yaml = "scripts:\n  dev: { command: start, title: Start server }\n  logs: { command: logs }\nkeys:\n  prefix:\n    d: script dev\n  direct:\n    cmd-d: script dev\n";
+    let saved = shell.update(cx, |shell, cx| {
+        let config = chasm_config::parse(yaml, "", std::path::Path::new("/"))
+            .config
+            .unwrap();
+        shell.interaction.keys = config.keys;
+        shell.interaction.scripts = config.scripts;
+        shell.keymap = crate::keymap::Keymap::new(&shell.interaction);
+        let items = shell.palette_items(cx);
+        let item = items.iter().find(|i| i.name == "script dev").unwrap();
+        assert_eq!(item.title, "Start server");
+        assert_eq!(item.keys.len(), 2);
+        assert!(item.keys[0].direct && !item.keys[1].direct);
+        assert!(
+            items
+                .iter()
+                .any(|i| i.name == "script logs" && i.keys.is_empty())
+        );
+        let crate::palette::Run::Script(Some(call)) = &item.run else {
+            panic!("{item:?}")
+        };
+        assert_eq!(**call, shell.capture_script(0, cx).unwrap());
+        call.clone()
+    });
+    layout
+        .open_window(
+            id(21),
+            id(22),
+            Binding::Agent { session: id(1) },
+            None,
+            true,
+        )
+        .unwrap();
+    layout.rev = LayoutRev(3);
+    workspace(cx, layout);
+    assert_eq!(saved.pane, id(11));
+    assert_eq!(saved.profile, "work");
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.place.as_ref().unwrap().pane, id(22))
+    });
 }

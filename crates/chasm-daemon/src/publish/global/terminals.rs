@@ -445,7 +445,7 @@ impl TerminalEntry {
 
 /// The lifecycle a run state shows; `None` for a state that says nothing
 /// about the shell.
-fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
+pub(crate) fn lifecycle(state: &RunState, detail: &str) -> Option<TerminalLifecycle> {
     let failed = |fallback: &str| TerminalLifecycle::Failed {
         message: if detail.is_empty() {
             fallback.to_owned()
@@ -507,7 +507,7 @@ fn open_terminal_ids(db: &Connection) -> rusqlite::Result<std::collections::Hash
 }
 
 /// Open terminal `id`'s row, as [`open_terminals`] reads it.
-fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option<TerminalRow>> {
+pub(crate) fn terminal_row(db: &Connection, id: &str) -> rusqlite::Result<Option<TerminalRow>> {
     db.query_row(
         &format!("SELECT {TERMINAL_COLUMNS} AND t.terminal_id = ?1"),
         [id],

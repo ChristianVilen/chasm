@@ -61,6 +61,19 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
         }
     }
 
+    for (name, script) in &config.scripts {
+        let source = entry(&format!("scripts.{name}"));
+        row(
+            format!("scripts.{name}.command"),
+            script.command.clone(),
+            source,
+        );
+        row(
+            format!("scripts.{name}.title"),
+            script.title.clone(),
+            source,
+        );
+    }
     for (name, popup) in &config.popups {
         let source = entry(&format!("popups.{name}"));
         let key = |field: &str| format!("popups.{name}.{field}");
@@ -132,6 +145,7 @@ pub(crate) fn sections(config: &Config, parsed: &Parsed, rows: &mut Vec<Shown>) 
 fn binding_text(binding: &KeyBinding) -> String {
     match binding {
         KeyBinding::Command(name) => name.clone(),
+        KeyBinding::Script(name) => format!("script {name}"),
         KeyBinding::Popup { name, args } if args.is_empty() => format!("popup {name}"),
         KeyBinding::Popup { name, args } => format!("popup {name} {args}"),
         KeyBinding::None => "none".to_owned(),

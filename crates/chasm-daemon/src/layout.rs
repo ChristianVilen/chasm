@@ -43,6 +43,7 @@
 //! Every write keeps the whole `Workspace` snapshot, layouts, selection and
 //! stored UI state, inside [`BUDGET`], so it always fits in one frame.
 
+pub(crate) mod panes;
 use std::path::{Path, PathBuf};
 
 use chasm_model::{DividerId, Harness, PaneId, SessionId, TerminalId, WindowId};
@@ -126,6 +127,18 @@ fn stored(db: &Connection, worktree: &WorktreeRef) -> rusqlite::Result<Stored> {
             layout: read_layout(worktree.clone(), rev, body)?,
         },
     })
+}
+
+pub(crate) fn origin(
+    db: &Connection,
+    call: &chasm_protocol::pane::Launch,
+) -> rusqlite::Result<bool> {
+    let layout = stored(db, &call.worktree)?.layout;
+    Ok(layout
+        .as_ref()
+        .and_then(|l| l.window(call.window))
+        .and_then(|w| w.root.binding(call.pane))
+        == Some(&call.binding))
 }
 
 /// Every worktree layout with windows, by project and path.
@@ -279,9 +292,9 @@ pub(crate) fn display_state(db: &Connection) -> rusqlite::Result<Option<String>>
 /// target of one that places a binding, and a selected worktree.
 pub(crate) fn resolves(action: &LayoutAction) -> Option<&WorktreeRef> {
     match action {
-        LayoutAction::Place { target, .. } | LayoutAction::OpenAgent { target, .. } => {
-            Some(&target.worktree)
-        }
+        LayoutAction::Pane { target, .. }
+        | LayoutAction::Place { target, .. }
+        | LayoutAction::OpenAgent { target, .. } => Some(&target.worktree),
         LayoutAction::SelectWorktree { worktree, .. } => Some(worktree),
         _ => None,
     }
@@ -649,13 +662,13 @@ pub(crate) fn prepare(
         Some(command) => Some(TerminalCommand {
             command: command.clone(),
             name: match at {
-                Placement::NewTab { name, .. } | Placement::BesideAgent { name, .. } => {
-                    match clean_name(name.clone()) {
-                        Ok(name) => name,
-                        Err(_) => return Ok(Some(Err(Rejection::LayoutLimit {}))),
-                    }
-                }
-                Placement::Split { .. } => None,
+                Placement::Pane { name, .. }
+                | Placement::NewTab { name, .. }
+                | Placement::BesideAgent { name, .. } => match clean_name(name.clone()) {
+                    Ok(name) => name,
+                    Err(_) => return Ok(Some(Err(Rejection::LayoutLimit {}))),
+                },
+                Placement::Split { .. } | Placement::Replace { .. } => None,
             },
         }),
         None => None,
@@ -671,6 +684,31 @@ pub(crate) fn prepare(
         let profile = match profile {
             Ok(profile) => profile,
             Err(rejection) => return Ok(Some(Err(rejection))),
+        };
+        let harness = if matches!(
+            at,
+            Placement::Pane {
+                auto_harness: true,
+                ..
+            } | Placement::Replace {
+                auto_harness: true,
+                ..
+            }
+        ) {
+            let last = shared
+                .db()
+                .query_row(
+                    "SELECT last_harness FROM projects WHERE project_id = ?1",
+                    [&target.worktree.project.0],
+                    |r| crate::publish::global::last_harness(r, 0),
+                )
+                .map_err(|e| e.to_string())?;
+            chasm_protocol::pane::ready_harness(last, |h| {
+                crate::harness::startable(h, &profile).is_ok()
+            })
+            .unwrap_or(harness)
+        } else {
+            harness
         };
         if let Err(unavailable) = crate::harness::startable(harness, &profile) {
             return Ok(Some(Err(unavailable.into())));
@@ -736,6 +774,16 @@ pub(crate) fn decide(
         None => Some(w.clone()),
     };
     match action {
+        LayoutAction::Pane {
+            target,
+            pane,
+            edit: change,
+        } => {
+            if key(&target.worktree).as_ref() != Some(&target.worktree) {
+                return Ok(rejected(Rejection::NotFound {}));
+            }
+            edit(tx, target, |l| panes::modify(tx, config, l, *pane, change))
+        }
         LayoutAction::SelectWorktree { worktree, base_rev } => {
             let Some(worktree) = key(worktree) else {
                 return Ok(rejected(Rejection::NotFound {}));
@@ -784,6 +832,9 @@ pub(crate) fn decide(
                         }
                     }
                 };
+                if matches!(at, Placement::Pane { .. } | Placement::Replace { .. }) {
+                    return panes::insert(tx, config, layout, at, binding, placed);
+                }
                 Ok(place(layout, at, binding, placed))
             })
         }
@@ -799,6 +850,7 @@ pub(crate) fn decide(
             let placed = Placed::Agent { session: *session };
             let created = |window, pane| {
                 Some(Created::Placed {
+                    row: None,
                     window,
                     pane,
                     resource: placed.clone(),
@@ -968,6 +1020,9 @@ fn create(
 fn place(layout: &mut WorktreeLayout, at: &Placement, binding: Binding, placed: Placed) -> Edited {
     let pane = PaneId(ulid::Ulid::generate());
     let (window, result) = match at {
+        Placement::Pane { .. } | Placement::Replace { .. } => {
+            unreachable!("handled in panes::insert")
+        }
         Placement::NewTab { name, activate } => {
             let window = WindowId(ulid::Ulid::generate());
             let r = layout.open_window(window, pane, binding, name.clone(), *activate);
@@ -1000,6 +1055,7 @@ fn place(layout: &mut WorktreeLayout, at: &Placement, binding: Binding, placed: 
     result
         .map(|()| {
             Some(Created::Placed {
+                row: None,
                 window,
                 pane,
                 resource: placed,

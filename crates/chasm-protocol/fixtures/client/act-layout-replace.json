@@ -1,0 +1,31 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8F9",
+    "action": {
+      "Layout": {
+        "Place": {
+          "target": {
+            "worktree": {
+              "project": "p-chasm",
+              "path": "/Users/me/code/chasm"
+            },
+            "base_rev": 7
+          },
+          "resource": {
+            "Agent": {}
+          },
+          "at": {
+            "Replace": {
+              "shell": {
+                "pane": "01JEB6Q9X1Y2Z3A4B5C6D7E8F8",
+                "terminal": "01JEB6Q9X1Y2Z3A4B5C6D7E8F6",
+                "run": 1
+              },
+              "auto_harness": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

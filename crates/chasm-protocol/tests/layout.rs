@@ -19,6 +19,56 @@ fn worktree(n: usize) -> WorktreeRef {
     }
 }
 
+#[test]
+fn stored_leaves_gain_names_without_losing_bindings_and_moves_are_atomic() {
+    use chasm_protocol::layout::Beside;
+    let (mut l, w) = window_of(split(1, Axis::LeftRight, 300, leaf(A), leaf(B)), A);
+    let old = serde_json::to_string(&l).unwrap();
+    assert!(!old.contains("name"));
+    l = serde_json::from_str(&old).unwrap();
+    assert_eq!(l.bindings(), [&binding(1), &binding(2)]);
+    l.name_pane(pane(A), Some(" shell ".into())).unwrap();
+    l.set_zoom(w, true).unwrap();
+    let beside = Beside {
+        anchor: pane(B),
+        axis: Axis::TopBottom,
+        side: Side::After,
+        share: Ratio::HALF,
+    };
+    l.move_pane(pane(A), Some(beside), WindowId(id(202)), DividerId(id(203)))
+        .unwrap();
+    assert!(l.windows[0].zoomed);
+    assert_eq!(l.windows[0].selected, pane(A));
+    l.swap_panes(w, pane(A), pane(B)).unwrap();
+    l.rotate_panes(w, true).unwrap();
+    let encoded = serde_json::to_vec(&l).unwrap();
+    let mut l: WorktreeLayout = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(l.windows[0].root.pane_name(pane(A)), Some("shell"));
+    for n in 1..MAX_WINDOWS as u128 {
+        l.open_window(
+            WindowId(id(300 + n)),
+            pane(300 + n),
+            Binding::Agent {
+                session: SessionId(id(500 + n)),
+            },
+            None,
+            false,
+        )
+        .unwrap();
+    }
+    let before = l.clone();
+    assert_eq!(
+        l.move_pane(pane(A), None, WindowId(id(1000)), DividerId(id(1001))),
+        Err(LayoutError::Limit)
+    );
+    assert_eq!(l, before);
+    assert_eq!(
+        l.replace_shell(pane(A), pane(1002), SessionId(id(1003)), WindowId(id(1004))),
+        Err(LayoutError::Limit)
+    );
+    assert_eq!(l, before);
+}
+
 /// Binding `n` of a small pool, so picks often collide.
 fn binding(n: u8) -> Binding {
     let n = n % 24;
@@ -650,10 +700,12 @@ fn leaf_pairs(node: &Node) -> Vec<Pair> {
         Node::Leaf {
             pane: a,
             binding: ab,
+            ..
         },
         Node::Leaf {
             pane: b,
             binding: bb,
+            ..
         },
     ) = (&**first, &**second)
     {

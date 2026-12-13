@@ -98,9 +98,11 @@ pub enum TopicSnapshot {
     },
 }
 
-/// The configured key bindings and popups.
+/// The configured key bindings, personal scripts and popups.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interaction {
+    #[serde(default)]
+    pub scripts: std::collections::BTreeMap<String, chasm_config::Script>,
     pub keys: chasm_config::Keys,
     pub popups: std::collections::BTreeMap<String, chasm_config::Popup>,
     pub popup_sizes: std::collections::BTreeMap<String, chasm_config::Dims>,
@@ -117,6 +119,7 @@ impl Default for Interaction {
     fn default() -> Self {
         Self {
             keys: Default::default(),
+            scripts: Default::default(),
             popups: Default::default(),
             popup_sizes: Default::default(),
             popup_shell_size: popup_shell_size(),

@@ -299,7 +299,7 @@ pub(crate) fn managed_env(
 
 /// The directory of the `chasm` matching this chasmd: [`CLI_BIN_ENV`], or the
 /// `chasm` next to chasmd's executable, if it is an executable named `chasm`.
-fn cli_dir() -> Option<PathBuf> {
+pub(crate) fn cli_dir() -> Option<PathBuf> {
     let bin = match std::env::var_os(CLI_BIN_ENV).filter(|b| !b.is_empty()) {
         Some(bin) => std::path::absolute(bin).ok()?,
         None => chasm_core::executable().ok()?.with_file_name("chasm"),
