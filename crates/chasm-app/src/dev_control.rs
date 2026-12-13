@@ -34,6 +34,7 @@
 //!   for a unique, unclipped [target] whose center accepts mouse input.
 //!   `click-id ID` also moves to its center and clicks there if the ID
 //!   still has those bounds after hover.
+//! - `badge` answers the Dock badge's label, empty for none.
 //! - `opened` answers the URLs the app was asked to open in the user's own
 //!   application, oldest first, space separated. Under dev control it
 //!   opens none ([`open_url`] records them), as a demo must not launch
@@ -295,6 +296,9 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
                 drawn(window, cx).await?;
             }
             Ok(String::new())
+        }
+        (Some("badge"), []) => {
+            Ok(cx.update(|cx| chasm_ui::notify::badge_label(cx).unwrap_or_default()))
         }
         (Some("opened"), []) => Ok(OPENED
             .lock()
@@ -582,7 +586,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         _ => bail!(
             "unknown request {line:?}; one of: frame, size WxH, front [WxH] [passthrough] [corner], \
              back, capture PATH (with demo-capture), \
-             keys KEY..., move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
+             keys KEY..., badge, move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, paste-as-text PATH|text:TEXT, drop X Y PATH..., \
              mark TEXT, info"

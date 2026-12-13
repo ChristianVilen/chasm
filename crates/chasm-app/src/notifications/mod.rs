@@ -138,6 +138,12 @@ impl Notifier {
         cx.global::<GlobalNotifier>().0.clone()
     }
 
+    /// The count last put on the Dock.
+    #[cfg(test)]
+    pub(crate) fn badge(cx: &App) -> Option<usize> {
+        Self::global(cx).read(cx).badge
+    }
+
     /// Gives the notifier the main window: what it shows suppresses
     /// banners, and clicks open their agent there.
     pub fn attach(window: WindowHandle<Root>, cx: &mut App) {
@@ -156,8 +162,13 @@ impl Notifier {
         }
         // Permission may have changed in System Settings meanwhile.
         window
-            .update(cx, |_, window, cx| {
+            .update(cx, |root, window, cx| {
+                // What the window shows, and whether it's key, changes
+                // what the Dock counts.
+                let shell = root.shell().clone();
                 notifier.update(cx, |_, cx| {
+                    cx.observe(&shell, |this, _, cx| this.update_badge(cx))
+                        .detach();
                     cx.observe_window_activation(window, |this, window, cx| {
                         if this.enabled && window.is_window_active() {
                             notify::refresh(cx).detach();
@@ -167,7 +178,10 @@ impl Notifier {
                 })
             })
             .ok();
-        notifier.update(cx, |this, cx| this.route_click(cx));
+        notifier.update(cx, |this, cx| {
+            this.update_badge(cx);
+            this.route_click(cx);
+        });
     }
 
     fn set_menus(&self, cx: &mut App) {
@@ -189,20 +203,40 @@ impl Notifier {
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.hub.read(cx).snapshots(&self.index);
-        let rows = current_rows(&self.hub, &self.index, cx);
-        let count = rows.map_or(0, |rows| policy::badge_count(rows.values()));
+        let current = current_rows(&self.hub, &self.index, cx).is_some();
         // What waits was gathered against a view that's gone, even if a
         // new snapshot replaced it within one batch.
-        if rows.is_none() || snapshot != self.index_snapshot {
+        if !current || snapshot != self.index_snapshot {
             self.index_snapshot = snapshot;
             self.policy.reset();
             self.timer = None;
         }
+        self.update_badge(cx);
+        self.route_click(cx);
+    }
+
+    /// Puts the count on the Dock, leaving out agents the user sees.
+    fn update_badge(&mut self, cx: &mut App) {
+        let visible = self.visible_agents(cx);
+        let count = current_rows(&self.hub, &self.index, cx).map_or(0, |rows| {
+            policy::badge_count(rows.values(), |id| visible.contains(&id))
+        });
         if self.badge != Some(count) {
             self.badge = Some(count);
             notify::set_badge(cx, count);
         }
-        self.route_click(cx);
+    }
+
+    /// The agents the window shows the user now.
+    fn visible_agents(&self, cx: &App) -> Vec<SessionId> {
+        self.shell
+            .and_then(|root| root.read(cx).ok())
+            .map(|root| {
+                (root.shell().read(cx).visible_leaves().into_iter())
+                    .filter_map(Selection::agent)
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     fn edges(&mut self, edges: &AttentionEdges, cx: &mut Context<Self>) {
@@ -286,15 +320,7 @@ impl Notifier {
     }
 
     fn post_due(&mut self, cx: &mut Context<Self>) {
-        let visible: Vec<SessionId> = self
-            .shell
-            .and_then(|root| root.read(cx).ok())
-            .map(|root| {
-                (root.shell().read(cx).visible_leaves().into_iter())
-                    .filter_map(Selection::agent)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let visible = self.visible_agents(cx);
         let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
             self.policy.reset();
             self.timer = None;

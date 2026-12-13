@@ -3944,6 +3944,75 @@ pub(crate) mod tests {
     use gpui::VisualTestContext;
     use std::cell::Cell;
 
+    /// An agent asking something while the user looks at it leaves the
+    /// Dock alone; it counts once the window loses focus or shows another.
+    #[gpui::test]
+    fn the_dock_leaves_out_the_agent_the_user_is_looking_at(cx: &mut gpui::TestAppContext) {
+        use super::Selection;
+        use crate::notifications::Notifier;
+        use crate::shell::sidebar_view::tests::{index_events, mount};
+        use crate::sidebar::model::tests::{id, session};
+        use chasm_core::channel::{Channel, ChannelPaths};
+        use chasm_protocol::{AttentionReason, EffectiveAttention, SessionStatus};
+
+        let (shell, cx) = mount(cx);
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ChannelPaths::new(Channel::parse("test").unwrap(), dir.path(), 0);
+        let root = cx.update(|window, cx| {
+            chasm_ui::notify::init(cx);
+            Notifier::init(&paths, cx);
+            window.window_handle().downcast::<super::Root>().unwrap()
+        });
+        // Outside the window's update, as the app attaches it.
+        cx.cx.update(|cx| Notifier::attach(root, cx));
+        let asking = |n| {
+            let Row::Session(mut s) = session(n, "/w", None, SessionStatus::Blocked {}) else {
+                unreachable!()
+            };
+            let reason = AttentionReason::Question {};
+            s.effective_attention = Some(EffectiveAttention {
+                rank: reason.rank(),
+                reason,
+                cause_id: format!("q{n}"),
+                cause_ms: 1,
+            });
+            Row::Session(s)
+        };
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        hub.update(cx, |hub, cx| {
+            let handle = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(handle, true, 0, vec![asking(1)]), cx);
+        });
+        let badge = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|_, cx| Notifier::badge(cx))
+        };
+        assert_eq!(badge(cx), Some(1));
+
+        cx.update(|window, _| window.activate_window());
+        shell.update(cx, |shell, cx| {
+            shell.window_visible = true;
+            shell.loose = Some(Selection::Agent(id(1)));
+            cx.notify();
+        });
+        assert_eq!(badge(cx), Some(0), "the agent in view counted");
+
+        cx.deactivate_window();
+        assert_eq!(
+            badge(cx),
+            Some(1),
+            "the window without focus didn't count it"
+        );
+
+        cx.update(|window, _| window.activate_window());
+        assert_eq!(badge(cx), Some(0));
+        shell.update(cx, |shell, cx| {
+            shell.loose = Some(Selection::Agent(id(2)));
+            cx.notify();
+        });
+        assert_eq!(badge(cx), Some(1), "the agent left didn't count again");
+    }
+
     #[gpui::test]
     fn new_agent_uses_the_sidebar_projects_worktree_at_a_shared_path(
         cx: &mut gpui::TestAppContext,

@@ -159,14 +159,19 @@ pub fn body(reason: &AttentionReason) -> &'static str {
 }
 
 /// The Dock's count: sessions that need the user, neither snoozed nor
-/// archived.
-pub fn badge_count<'a>(rows: impl IntoIterator<Item = &'a Row>) -> usize {
+/// archived, and whose agent isn't visible, as for a banner. One the user
+/// stops looking at counts again while it still needs them.
+pub fn badge_count<'a>(
+    rows: impl IntoIterator<Item = &'a Row>,
+    visible: impl Fn(SessionId) -> bool,
+) -> usize {
     rows.into_iter()
         .filter(|row| {
             matches!(row, Row::Session(s)
                 if s.disposition.is_none()
                     && s.effective_attention.as_ref()
-                        .is_some_and(|a| a.rank == AttentionRank::NeedsYou))
+                        .is_some_and(|a| a.rank == AttentionRank::NeedsYou)
+                    && !visible(s.id))
         })
         .count()
 }
@@ -490,7 +495,18 @@ mod tests {
                 Some(("e", AttentionReason::RateLimited { resets_at_ms: None })),
             ),
         ]);
-        assert_eq!(badge_count(rows.values()), 2);
-        assert_eq!(badge_count(std::iter::empty()), 0);
+        assert_eq!(badge_count(rows.values(), HIDDEN), 2);
+        assert_eq!(badge_count(std::iter::empty(), HIDDEN), 0);
+    }
+
+    #[test]
+    fn the_badge_leaves_out_a_visible_agent_until_it_is_hidden_again() {
+        let rows = rows([
+            row(id(1), Some(("a", approval()))),
+            row(id(2), Some(("b", AttentionReason::Question {}))),
+        ]);
+        assert_eq!(badge_count(rows.values(), |s| s == id(2)), 1);
+        assert_eq!(badge_count(rows.values(), |_| true), 0);
+        assert_eq!(badge_count(rows.values(), HIDDEN), 2);
     }
 }
