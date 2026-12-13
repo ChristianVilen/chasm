@@ -367,7 +367,19 @@ impl ChatView {
             } => refused_row(req, self.harness()).into_any_element(),
             ItemBody::Request {
                 req, resolution, ..
-            } => request_line(req, resolution.as_ref(), self.select_at(ix, 0)).into_any_element(),
+            } => {
+                // A subagent's open request sits in the lead's transcript;
+                // it names the subagent that waits.
+                let asker =
+                    (req.subagent())
+                        .filter(|_| resolution.is_none())
+                        .map(|task| match self.find_subagent(task, cx) {
+                            Some(agent) => agent.name(),
+                            None => crate::subagents::FALLBACK_NAME.to_owned(),
+                        });
+                request_line(req, resolution.as_ref(), asker, self.select_at(ix, 0))
+                    .into_any_element()
+            }
             ItemBody::Notice {
                 notice: Notice::SignedOut {},
             } => self.signed_out(&item.id, cx),
@@ -4404,8 +4416,13 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
 /// a line for each question answered. The card to answer it is in the
 /// dock while it is open.
 /// A request and how it was answered; a denial's message is selectable as
-/// `select`.
-fn request_line(req: &Request, resolution: Option<&Resolution>, select: Select) -> Div {
+/// `select`. `asker` names the subagent that asks, where one does.
+fn request_line(
+    req: &Request,
+    resolution: Option<&Resolution>,
+    asker: Option<String>,
+    select: Select,
+) -> Div {
     let what = match req {
         Request::Approval { tool, input, .. } => {
             let arg = input
@@ -4449,10 +4466,12 @@ fn request_line(req: &Request, resolution: Option<&Resolution>, select: Select) 
     let glyph = || -> (AnyElement, _) {
         match resolution {
             None => {
-                let (tone, label) = if question {
-                    (style::ask(), "Waiting for an answer")
-                } else {
-                    (style::wait(), "Waiting for approval")
+                let (tone, label) = match (question, &asker) {
+                    (true, _) => (style::ask(), "Waiting for an answer".into()),
+                    (false, Some(asker)) => {
+                        (style::wait(), format!("{asker} waiting for approval"))
+                    }
+                    (false, None) => (style::wait(), "Waiting for approval".into()),
                 };
                 (
                     div()
@@ -4511,7 +4530,13 @@ fn request_line(req: &Request, resolution: Option<&Resolution>, select: Select) 
             .gap_2()
             .min_w_0()
             .child(glyph)
-            .child(div().flex_none().text_color(style::faint()).child(label))
+            // A long subagent name gives way before the line's subject does.
+            .child(
+                ellipsis(label)
+                    .flex_none()
+                    .max_w(relative(0.6))
+                    .text_color(style::faint()),
+            )
             .child(
                 ellipsis(what)
                     .ty(style::ty::CAPTION.mono())

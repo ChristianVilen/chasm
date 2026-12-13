@@ -146,6 +146,13 @@ impl ScrollEdges {
         self
     }
 
+    /// Shades only the left and right edges, for an area that scrolls only
+    /// sideways.
+    pub fn horizontal(mut self) -> Self {
+        self.edges = [false, false, true, true];
+        self
+    }
+
     /// Rounds the shadows' outer corners by `radius`, for a viewport inside
     /// rounded corners.
     pub fn rounded(mut self, radius: Pixels) -> Self {

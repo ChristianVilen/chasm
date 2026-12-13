@@ -1172,9 +1172,14 @@ impl ChatView {
     }
 
     /// `agent` as this session's harness tells it: with no transcript to
-    /// open where the harness keeps none of a subagent's.
+    /// open where the harness keeps none of a subagent's, and starting up
+    /// until its first step where the harness reports steps (only once
+    /// the session's harness is known).
     fn own_harness(&self, agent: &mut crate::subagents::Subagent) {
         agent.openable &= self.harness().caps().subagent_items;
+        let tells_steps =
+            (self.facts.as_ref()).is_some_and(|f| f.harness == chasm_model::Harness::Claude);
+        agent.settle_starting(tells_steps);
     }
 
     /// Subagent `task` of the session, if anything in view tells of it.

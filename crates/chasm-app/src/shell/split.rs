@@ -1318,6 +1318,22 @@ impl Shell {
         let pr = agent
             .and_then(|a| self.model.pr(a))
             .map(|pr| sidebar::pr_badge(format!("header-pr-{id}"), pr, true));
+        // A part that gives way takes its separator with it, so no
+        // separator is left beside nothing.
+        let with_sep = |part: Stateful<Div>, shrink: f32| {
+            div()
+                .min_w_0()
+                .flex_shrink(shrink)
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(style::space::S10)
+                // Room for the part's hover pill past its right edge.
+                .pr(style::space::S4)
+                .mr(-style::space::S4)
+                .child(sep())
+                .child(part)
+        };
         let meta = div()
             .h(style::height::H18)
             .min_w_0()
@@ -1325,13 +1341,17 @@ impl Shell {
             .items_center()
             .gap(style::space::S10)
             .overflow_hidden()
+            // Room for the hover pills that reach past the first part's
+            // edge.
+            .pl(style::space::S4)
+            .ml(-style::space::S4)
             .ty(style::ty::LABEL)
             .text_color(style::muted())
             .child(status)
-            .when_some(harness, |m, h| m.child(sep()).child(h))
+            .when_some(harness, |m, h| m.child(with_sep(h, 100.)))
             .when_some(bypass, |m, b| m.child(sep()).child(b))
             .children(beats)
-            .when_some(place, |m, p| m.child(sep()).child(p))
+            .when_some(place, |m, p| m.child(with_sep(p, 10000.)))
             .children(pr);
         let title = match self.renaming.as_ref().filter(|r| r.session() == Some(id)) {
             Some(renaming) => self.rename_editor(renaming, cx),

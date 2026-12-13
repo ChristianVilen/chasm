@@ -147,6 +147,18 @@ impl Subagent {
         Some(crate::fmt::duration(self.elapsed_ms(now_ms)? / 1000))
     }
 
+    /// Calls it [`SubagentPhase::Starting`] where it is at work but has
+    /// taken no step and says nothing of what it does, and its harness
+    /// `tells_steps`: one that reports none may be well into its work.
+    /// Every surface that names its phase reads it after this.
+    pub fn settle_starting(&mut self, tells_steps: bool) {
+        let says = (self.activity.as_deref()).is_some_and(|a| !a.trim().is_empty());
+        let unstarted = self.task.is_some() && self.step_count().unwrap_or(0) == 0 && !says;
+        if tells_steps && unstarted && self.phase == SubagentPhase::Working {
+            self.phase = SubagentPhase::Starting;
+        }
+    }
+
     /// The most anything counts of its steps.
     pub fn step_count(&self) -> Option<u32> {
         let tape = self.tape.total();

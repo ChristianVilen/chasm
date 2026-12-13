@@ -38,19 +38,10 @@ pub(super) fn dock_counts(live: &[Subagent]) -> Vec<(String, Rgba)> {
 
 /// What `agent` is doing this second, as words and, where it waits on a
 /// command, that command's first line: "Waiting for you to allow",
-/// `cargo test`. `asks` is the open request attributed to it. Where the
-/// harness `tells_steps`, one at work that has taken none and says
-/// nothing of what it does is still starting up.
-pub(super) fn doing(
-    agent: &Subagent,
-    asks: Option<&OpenRequest>,
-    tells_steps: bool,
-) -> (String, Option<String>) {
-    let says = (agent.activity.as_deref()).is_some_and(|a| !a.trim().is_empty());
-    let unstarted = agent.task.is_some() && agent.step_count().unwrap_or(0) == 0 && !says;
+/// `cargo test`. `asks` is the open request attributed to it.
+pub(super) fn doing(agent: &Subagent, asks: Option<&OpenRequest>) -> (String, Option<String>) {
     match agent.phase {
         SubagentPhase::Starting => ("Starting up".into(), None),
-        SubagentPhase::Working if tells_steps && unstarted => ("Starting up".into(), None),
         SubagentPhase::NeedsApproval => {
             let command = asks.and_then(|open| match &open.req {
                 Request::Approval { tool, input, .. } => Some(
@@ -261,10 +252,7 @@ impl ChatView {
                 Hover::revealed(stop, &group)
             });
         let stoppable = stop.is_some();
-        // Only once the session's harness is known.
-        let tells_steps =
-            (self.facts.as_ref()).is_some_and(|f| f.harness == chasm_model::Harness::Claude);
-        let (words, command) = doing(agent, asks, tells_steps);
+        let (words, command) = doing(agent, asks);
         let waits = agent.phase == SubagentPhase::NeedsApproval;
         let opens = agent.task.clone().filter(|_| agent.openable);
         let open = opens.is_some() && self.subagent_open() == agent.task.as_ref();
@@ -397,7 +385,7 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Harness, Request, ScopeId};
+    use chasm_model::{Harness, Request, ScopeId, SubagentPhase};
     use chasm_protocol::Action;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -570,42 +558,52 @@ mod tests {
         let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
         let asks = scene.live.open_requests.first();
         assert_eq!(
-            doing(&agents[0], asks, true),
+            doing(&agents[0], asks),
             (
                 "Waiting for you to allow".into(),
                 Some("cargo test -p chasm-app".into())
             )
         );
         assert_eq!(
-            doing(&agents[0], None, true),
+            doing(&agents[0], None),
             ("Waiting for your approval".into(), None)
         );
         let starting = one(State::Starting);
         let agents = crate::subagents::subagents(Some(&starting.live), &starting.rows);
-        assert_eq!(doing(&agents[0], None, true), ("Starting up".into(), None));
+        assert_eq!(doing(&agents[0], None), ("Starting up".into(), None));
     }
 
     #[test]
     fn one_at_work_before_its_first_step_is_starting_up() {
         let scene = one(State::Working);
-        let mut agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
-        let agent = &mut agents[0];
-        assert_eq!(doing(agent, None, true), ("Editing dock.rs".into(), None));
+        let agents = crate::subagents::subagents(Some(&scene.live), &scene.rows);
+        let settled = |agent: &crate::subagents::Subagent, tells_steps| {
+            let mut agent = agent.clone();
+            agent.settle_starting(tells_steps);
+            agent
+        };
+        let mut agent = agents[0].clone();
+        assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
+        assert_eq!(doing(&agent, None), ("Editing dock.rs".into(), None));
         agent.activity = None;
         agent.steps = None;
         agent.tape = Default::default();
-        assert_eq!(doing(agent, None, true), ("Starting up".into(), None));
+        assert_eq!(settled(&agent, true).phase, SubagentPhase::Starting);
+        assert_eq!(
+            doing(&settled(&agent, true), None),
+            ("Starting up".into(), None)
+        );
         agent.activity = Some("  ".into());
-        assert_eq!(doing(agent, None, true), ("Starting up".into(), None));
+        assert_eq!(settled(&agent, true).phase, SubagentPhase::Starting);
         // A harness that tells no steps may be well into its work.
-        assert_eq!(doing(agent, None, false), ("  ".into(), None));
+        assert_eq!(settled(&agent, false).phase, SubagentPhase::Working);
         agent.activity = None;
         agent.steps = Some(3);
-        assert_eq!(doing(agent, None, true), (String::new(), None));
+        assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
         // Without a task, nothing tells it has steps to take.
         agent.steps = None;
         agent.task = None;
-        assert_eq!(doing(agent, None, true), (String::new(), None));
+        assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
     }
 
     #[gpui::test]
@@ -629,16 +627,22 @@ mod tests {
 
     #[gpui::test]
     fn the_placeholder_says_who_keeps_working(cx: &mut TestAppContext) {
-        let (chat, cx) = shown(cx, &one(State::Finished));
+        let mut none = one(State::Finished);
+        none.rows.clear();
+        none.live.tasks.clear();
+        let (chat, cx) = shown(cx, &none);
         let placeholder =
             |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.idle_placeholder(cx));
         assert_eq!(placeholder(cx), "Message Claude");
-        show(&one(State::Working), 1, cx);
+        // Its lead keeps the name its agents' cards give it.
+        show(&one(State::Finished), 1, cx);
+        assert_eq!(placeholder(cx), "Message Fable 5.2");
+        show(&one(State::Working), 2, cx);
         assert_eq!(
             placeholder(cx),
             "Message Fable 5.2. Sonnet 5.5 keeps working."
         );
-        show(&three(), 2, cx);
+        show(&three(), 3, cx);
         assert_eq!(
             placeholder(cx),
             "Message Fable 5.2. Its agents keep working."

@@ -2215,13 +2215,16 @@ impl ChatView {
     }
 
     /// The composer's placeholder while the lead is idle: whom a message
-    /// reaches, and which of the session's subagents keep working.
+    /// reaches, and which of the session's subagents keep working. A
+    /// session that has had subagents names its lead by model, as their
+    /// cards do, after they have ended too.
     pub(super) fn idle_placeholder(&self, cx: &App) -> String {
-        let working: Vec<String> = (self.session_subagents(cx).iter())
+        let all = self.session_subagents(cx);
+        let working: Vec<String> = (all.iter())
             .filter(|a| a.is_live())
             .map(|a| a.name())
             .collect();
-        let lead = (!working.is_empty())
+        let lead = (!all.is_empty())
             .then(|| self.model_name(cx))
             .flatten()
             .unwrap_or_else(|| crate::harness::short_name(self.harness()).into());

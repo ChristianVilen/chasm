@@ -22,8 +22,8 @@ use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
 use chasm_ui::selectable::{Scroller, TextSelection};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _,
-    FollowMode, ListAlignment, ListOffset, ListState, Pixels, SharedString, Stateful, Window,
-    canvas, div, list, prelude::*, px, relative,
+    FollowMode, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
+    Window, canvas, div, list, prelude::*, px, relative,
 };
 
 use super::ChatView;
@@ -67,6 +67,10 @@ pub(super) struct State {
     drawing: bool,
     brief_open: bool,
     launch_open: bool,
+    /// The tab strip, which scrolls sideways once its tabs outgrow it.
+    tabs: ScrollHandle,
+    /// An agent was opened: its tab is scrolled into view.
+    reveal_tab: bool,
 }
 
 impl State {
@@ -94,6 +98,8 @@ impl State {
             drawing: false,
             brief_open: false,
             launch_open: false,
+            tabs: ScrollHandle::new(),
+            reveal_tab: false,
         }
     }
 
@@ -101,6 +107,7 @@ impl State {
     pub(super) fn opened(&mut self) {
         self.fresh = true;
         self.dirty = true;
+        self.reveal_tab = true;
         self.brief_open = false;
         self.launch_open = false;
     }
@@ -522,7 +529,7 @@ impl ChatView {
 
     /// A tab per subagent of the session that has a transcript to show,
     /// and the pane's close.
-    fn subagent_pane_tabs(&self, open: &TaskId, cx: &mut Context<Self>) -> Div {
+    fn subagent_pane_tabs(&mut self, open: &TaskId, cx: &mut Context<Self>) -> Div {
         let mut agents = self.session_subagents(cx);
         agents.retain(|a| a.openable && a.task.is_some());
         // The open one has a tab even when nothing in view lists it.
@@ -530,6 +537,15 @@ impl ChatView {
             && let Some(agent) = self.open_agent(cx)
         {
             agents.push(agent);
+        }
+        // The strip scrolls only once it has been laid out, so the reveal
+        // is asked again until then; the pane's first frame is followed by
+        // another as it measures its width.
+        if let Some(ix) = agents.iter().position(|a| a.task.as_ref() == Some(open))
+            && self.agent_pane.reveal_tab
+        {
+            self.agent_pane.tabs.scroll_to_item(ix);
+            self.agent_pane.reveal_tab = self.agent_pane.tabs.bounds().size.width <= px(0.);
         }
         let tabs = agents.into_iter().filter_map(|agent| {
             let task = agent.task.clone()?;
@@ -549,11 +565,12 @@ impl ChatView {
                     })
                     // The window's tabs': a cell, the open one on the
                     // pane's ground under an accent edge. It keeps its
-                    // width as the others give theirs up.
+                    // width as the others give theirs up, down to a few
+                    // words each; past that the strip scrolls.
                     .relative()
                     .flex()
                     .when(on, |d| d.flex_none().bg(style::bg()))
-                    .when(!on, |d| d.flex_shrink(1.).min_w(style::r(60.)))
+                    .when(!on, |d| d.flex_shrink(1.).min_w(style::r(104.)))
                     .max_w(style::r(168.))
                     .items_center()
                     .gap(style::r(7.))
@@ -627,16 +644,19 @@ impl ChatView {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .relative()
                     .flex()
-                    .child(chasm_ui::scroll_edges::shaded(
+                    .child(
                         div()
                             .id("agent-pane-tabs")
                             .flex()
                             .items_stretch()
                             .min_w_0()
                             .overflow_x_scroll()
+                            .track_scroll(&self.agent_pane.tabs)
                             .children(tabs),
-                    )),
+                    )
+                    .child(chasm_ui::scroll_edges::scroll_edges(&self.agent_pane.tabs).horizontal()),
             )
             .child(close)
     }
@@ -811,14 +831,18 @@ impl ChatView {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(style::space::S8)
-                    .min_h(style::height::H26)
                     .child(
-                        // A long title wraps rather than hide what it says.
+                        // A long title wraps rather than hide what it says;
+                        // Stop stays beside its first line.
                         div()
                             .flex_1()
                             .min_w_0()
+                            .min_h(style::height::H26)
+                            .flex()
+                            .flex_col()
+                            .justify_center()
                             .ty(style::ty::UI)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(style::strong())
