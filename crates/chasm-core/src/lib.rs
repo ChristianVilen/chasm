@@ -14,6 +14,34 @@ pub mod new_project;
 pub mod skill;
 pub mod spawn;
 
+/// Common binary entry point. The Linux installer probes every executable
+/// before publication, without starting a daemon, shim or window.
+pub fn startup(binary: &'static str, build_id: &'static str) {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().skip(1).eq(["--version"]) {
+        println!("{binary} {build_id}");
+        std::process::exit(0);
+    }
+    crash::install(binary, build_id);
+}
+
+/// Linux follows the running inode through a directory exchange and reports
+/// a deleted path after cleanup. Channel resolution at startup captures the
+/// original pathname, where the next app and its companions will be.
+pub fn executable() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        if let Some(path) = EXE.get() {
+            return Ok(path.clone());
+        }
+        let path = std::env::current_exe()?;
+        Ok(EXE.get_or_init(|| path).clone())
+    }
+    #[cfg(not(target_os = "linux"))]
+    std::env::current_exe()
+}
+
 /// Names, in an agent run's environment, the chasm session the run belongs
 /// to: what `chasm agent` run by the agent marks as the caller, and names as
 /// the sender of the prompts it sends.

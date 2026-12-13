@@ -151,7 +151,7 @@ pub fn kickstart_launch_agent(paths: &ChannelPaths) -> io::Result<bool> {
 pub fn chasmd_bin() -> io::Result<PathBuf> {
     match std::env::var_os(CHASMD_BIN_ENV) {
         Some(path) => Ok(PathBuf::from(path)),
-        None => Ok(std::fs::canonicalize(std::env::current_exe()?)?.with_file_name("chasmd")),
+        None => Ok(std::fs::canonicalize(crate::executable()?)?.with_file_name("chasmd")),
     }
 }
 
@@ -192,6 +192,25 @@ pub fn spawn_chasmd(paths: &ChannelPaths) -> io::Result<Child> {
     let mut command = Command::new(&chasmd);
     #[cfg(target_os = "linux")]
     command.envs(paths.channel_env());
+    // Desktop launchers often supply only the system PATH. Keep shell
+    // precedence and make user tools available before harness discovery.
+    #[cfg(target_os = "linux")]
+    if chasmd.with_file_name(".chasm-channel").is_file()
+        && let Some(home) = std::env::home_dir()
+    {
+        let path = std::env::var_os("PATH")
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "/usr/local/bin:/usr/bin:/bin".into());
+        let mut dirs: Vec<_> = std::env::split_paths(&path).collect();
+        for dir in [home.join(".local/bin"), home.join(".cargo/bin")] {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+        if let Ok(path) = std::env::join_paths(dirs) {
+            command.env("PATH", path);
+        }
+    }
     command
         .env(CHANNEL_ENV, paths.channel.as_str())
         // Started from a chasm terminal, chasmd would otherwise carry that

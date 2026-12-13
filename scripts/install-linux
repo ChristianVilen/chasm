@@ -1,0 +1,251 @@
+#!/usr/bin/python3 -I
+"""Install or upgrade chasm from the extracted Linux distribution."""
+
+import argparse
+import ctypes
+import errno
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+PROGRAMS = ("chasm", "chasm-app", "chasmd", "chasm-shim", "chasm-file-picker")
+APP_ID = "fi.zendit.chasm"
+
+
+def desktop(app, channel, identity):
+    name = "Chasm" if channel == "stable" else f"Chasm ({channel})"
+    exe = str(app / "chasm-app")
+    # Desktop string escapes are decoded before Exec quoting and field codes.
+    quoted = re.sub(r'["\\$`]', lambda m: "\\" + m[0], exe)
+    quoted = quoted.replace("\\", "\\\\").replace("%", "%%")
+    plain = exe.replace("\\", "\\\\")
+    # GIO checks argv[0] before expanding %%. Pass the path as an argument.
+    prefix = "/usr/bin/env -- " if "%" in exe else ""
+    return f"""[Desktop Entry]
+Type=Application
+Name={name}
+Comment=Manage coding agents and terminals
+Exec={prefix}"{quoted}"
+TryExec={plain}
+Icon={identity}
+Terminal=false
+Categories=Development;
+StartupWMClass={APP_ID}
+"""
+
+
+def replace(new, app):
+    exchange = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)
+    if exchange:
+        at_fdcwd, rename_exchange = -100, 2
+        if exchange(at_fdcwd, bytes(new), at_fdcwd, bytes(app), rename_exchange) == 0:
+            return new
+        error = ctypes.get_errno()
+        if error not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise OSError(error, os.strerror(error), app)
+
+    # Keep the backup outside the staging cleanup even if rollback fails.
+    old = Path(tempfile.mkdtemp(dir=app.parent, prefix=".chasm-save-"))
+    try:
+        app.rename(old)
+    except OSError:
+        old.rmdir()
+        raise
+    try:
+        new.rename(app)
+    except BaseException:
+        try:
+            old.rename(app)
+        except OSError as error:
+            raise OSError(f"restore {old} to {app} manually: {error}") from error
+        raise
+    return old
+
+
+def stage(sources, new, channel, links, entry):
+    for name in (*PROGRAMS, "chasm.svg"):
+        src = sources[name]
+        info = src.lstat()
+        if not stat.S_ISREG(info.st_mode) or not info.st_size:
+            raise ValueError(f"expected a nonempty regular file at {src}")
+        if name in PROGRAMS and not os.access(src, os.X_OK):
+            raise ValueError(f"not executable: {src}")
+        target = new / name
+        shutil.copyfile(src, target)
+        target.chmod(0o755 if name in PROGRAMS else 0o644)
+    if ET.parse(new / "chasm.svg").getroot().tag != "{http://www.w3.org/2000/svg}svg":
+        raise ValueError("invalid chasm.svg")
+    (new / ".chasm-channel").write_text(channel + "\n")
+    (new / ".chasm-links").write_text(links)
+    (new / "chasm.desktop").write_text(entry)
+
+    # Probe the staged copies on the destination filesystem, including
+    # their dynamic libraries. No display, session or real settings.
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(HOME=home, PATH="/usr/bin:/bin", CHASM_CHANNEL=f"install-check-{os.getpid()}")
+        subprocess.run(["bash", "-n", new / "chasm-file-picker"], env=env, check=True)
+        build = None
+        for name in PROGRAMS:
+            if name == "chasm-file-picker":
+                continue
+            result = subprocess.check_output([new / name, "--version"], env=env,
+                                             text=True, timeout=10).strip()
+            binary, _, version = result.partition(" ")
+            if binary != name or not version or (build and build != version):
+                raise ValueError(f"unexpected build for {name}: {result!r}")
+            build = version
+
+
+FILES = {*PROGRAMS, ".chasm-channel", ".chasm-links", "chasm.desktop", "chasm.svg"}
+
+
+def check_owned(app, channel, manifest):
+    if (app.is_symlink() or not app.is_dir()
+            or any(p.name not in FILES or not stat.S_ISREG(p.lstat().st_mode)
+                   for p in app.iterdir())
+            or not (app / ".chasm-channel").is_file()
+            or (app / ".chasm-channel").read_bytes() != (channel + "\n").encode()
+            or not (app / ".chasm-links").is_file()):
+        raise ValueError(f"refusing to change an unrelated or modified installation: {app}")
+    if (app / ".chasm-links").read_bytes() != manifest.encode():
+        raise ValueError(f"use the original --bin-dir and XDG_DATA_HOME for {app}")
+
+
+def discard(tree):
+    # Never recursively delete a displaced tree. Unexpected additions stay.
+    for name in FILES:
+        (tree / name).unlink(missing_ok=True)
+    tree.rmdir()
+
+
+def unlink(link, target):
+    if link.is_symlink() and os.readlink(link) == str(target):
+        link.unlink()
+
+
+def install(args):
+    channel = args.channel
+    if not re.fullmatch("[a-z0-9][a-z0-9_-]{0,47}", channel):
+        raise ValueError(f"invalid channel: {channel}")
+    name = "chasm" if channel == "stable" else f"chasm-{channel}"
+    identity = APP_ID if channel == "stable" else f"{APP_ID}.{channel}"
+    app = args.dest.resolve() / name
+    if "=" in str(app):
+        raise ValueError("desktop executable paths cannot contain '='")
+    data = Path(os.environ.get("XDG_DATA_HOME", ""))
+    if not data.is_absolute():
+        data = Path.home() / ".local/share"
+    command = args.bin_dir.resolve() / name
+    links = {
+        command: app / "chasm",
+        (data / "applications").resolve() / f"{identity}.desktop": app / "chasm.desktop",
+        (data / "icons/hicolor/scalable/apps").resolve() / f"{identity}.svg": app / "chasm.svg",
+    }
+    for path in (app, *links):
+        if not path.is_absolute() or not str(path).isprintable() or ":" in str(path):
+            raise ValueError(f"unsupported installation path: {path!r}")
+        if any((parent / ".chasm-links").is_file() for parent in path.parents):
+            raise ValueError(f"cannot install inside another chasm installation: {path}")
+    if any(link == app or app in link.parents or link in app.parents for link in links):
+        raise ValueError("installation and links overlap")
+    manifest = json.dumps([str(link) for link in links])
+    if not args.uninstall:
+        app.parent.mkdir(parents=True, exist_ok=True)
+    lock = os.open(app.parent, os.O_DIRECTORY) if app.parent.exists() else None
+    try:
+        if lock is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        existing = os.path.lexists(app)
+        if existing:
+            check_owned(app, channel, manifest)
+        missing = []
+        for link, target in links.items():
+            if not os.path.lexists(link):
+                missing.append(link)
+            elif not link.is_symlink() or os.readlink(link) != str(target):
+                raise ValueError(f"refusing to change an unrelated file: {link}")
+        if args.uninstall:
+            for link, target in links.items():
+                unlink(link, target)
+            if existing:
+                discard(app)
+            print(f"Uninstalled {app}. Kept channel data and settings.")
+            return
+
+        source = Path(__file__).resolve().parent
+        if args.from_checkout:
+            root = source.parent
+            paths = subprocess.check_output([source / "bundle-files", root / "target/release"],
+                                            text=True).splitlines()
+            sources = {Path(p).name: Path(p) for p in paths}
+            sources["chasm.svg"] = root / "assets/icon/chasm.svg"
+        else:
+            sources = {name: source / name for name in (*PROGRAMS, "chasm.svg")}
+        new = Path(tempfile.mkdtemp(dir=app.parent, prefix=".chasm-stage-"))
+        created = []
+        published = False
+        try:
+            stage(sources, new, channel, manifest, desktop(app, channel, identity))
+            if existing:
+                check_owned(app, channel, manifest)
+            else:
+                new.rename(app)
+                published = True
+            for link in missing:
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(links[link])
+                created.append(link)
+            if existing:
+                old = replace(new, app)
+        except BaseException:
+            for link in created:
+                unlink(link, links[link])
+            if published:
+                check_owned(app, channel, manifest)
+                discard(app)
+            elif new.exists():
+                discard(new)
+            raise
+        if existing:
+            try:
+                check_owned(old, channel, manifest)
+                discard(old)
+            except (OSError, ValueError) as error:
+                print(f"Kept previous tree at {old}: {error}", file=sys.stderr)
+        print(f"Installed {app}. Quit and reopen chasm to use the new build.")
+        found = shutil.which(name)
+        if not found or not command.samefile(found):
+            print(f"Put {command.parent} first on PATH to run {name}.")
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--from-checkout", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--channel", default="stable")
+    parser.add_argument("--dest", type=Path, default=Path.home() / ".local/lib",
+                        help="application parent directory (default ~/.local/lib)")
+    parser.add_argument("--bin-dir", type=Path, default=Path.home() / ".local/bin",
+                        help="CLI link directory (default ~/.local/bin)")
+    parser.add_argument("--uninstall", action="store_true", help="keep data and settings")
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        parser.error("this installer requires Linux")
+    try:
+        install(args)
+    except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
+        sys.exit(f"install: {error}")
+
+
+if __name__ == "__main__":
+    main()

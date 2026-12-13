@@ -73,9 +73,8 @@ package *args:
 signing-identity *args:
     scripts/signing-identity "$@"
 
-# Build the release Chasm.app and install or upgrade it in ~/Applications,
-# with its LaunchAgent and a `chasm` link in ~/.local/bin; sessions keep
-# running (see `scripts/install --help`)
+# Install or upgrade chasm in ~/Applications on macOS or ~/.local/lib on
+# Linux, with a CLI link in ~/.local/bin (see scripts/install --help)
 install *args:
     scripts/install "$@"
 
@@ -85,8 +84,7 @@ install *args:
 install-lean *args:
     scripts/install --no-symbols "$@"
 
-# Unload the LaunchAgent, remove the `chasm` link and the bundle that
-# `just install` put in place; the channel's data stays
+# Remove the application and its desktop integration, keeping channel data
 uninstall *args:
     scripts/install --uninstall "$@"
 
@@ -118,7 +116,7 @@ soak *args:
 
 # Lint the shell scripts and hooks
 shellcheck:
-    shellcheck $(find scripts hooks -maxdepth 1 -type f ! -name '*.py' ! -name '*.c' ! -name '*.swift' | sort)
+    shellcheck $(find scripts hooks -maxdepth 1 -type f -exec grep -lE '^#!/.*[ /](ba|da|k)?sh$' {} + | sort)
 
 # Configure Git to use the repository hooks
 install-hooks:

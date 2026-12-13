@@ -3,7 +3,8 @@
 //! A process takes the first of:
 //!
 //! 1. `CHASM_CHANNEL`, which chasmd also sets for the processes it starts;
-//! 2. the `ChasmChannel` string in the `Info.plist` of the `.app` bundle
+//! 2. the installed Linux tree's `.chasm-channel` or the `ChasmChannel`
+//!    string in the `Info.plist` of the `.app` bundle
 //!    whose `Contents/MacOS` holds the executable, so a packaged bundle
 //!    names its own channel and every binary inside it agrees;
 //! 3. the build default: `stable` for release builds, `dev-<checkout>` for
@@ -63,16 +64,41 @@ impl Channel {
     }
 
     /// Resolves the channel for this process from `CHASM_CHANNEL`, the
-    /// enclosing bundle's `Info.plist` and the build profile.
+    /// installed channel and the build profile.
     pub fn current() -> Result<Self, ChannelError> {
-        let plist = std::env::current_exe()
-            .ok()
-            .and_then(|exe| bundle_info_plist(&exe));
-        resolve(
-            std::env::var_os(CHANNEL_ENV),
-            plist.as_deref(),
-            build_default(),
-        )
+        // Capture the path even for chasmd, which inherits CHASM_CHANNEL.
+        let exe = crate::executable().ok();
+        let env = std::env::var_os(CHANNEL_ENV);
+        #[cfg(target_os = "linux")]
+        if let Some(exe) = &exe {
+            // The exchange can win even before main. Never use a displaced
+            // tree or fall through to stable after its marker disappears.
+            if exe
+                .parent()
+                .and_then(Path::file_name)
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.starts_with(".chasm-stage-") || s.starts_with(".chasm-save-"))
+            {
+                return Err(ChannelError::InstallChannel(
+                    exe.clone(),
+                    "installation changed during startup, retry".into(),
+                ));
+            }
+            if env.is_some() {
+                return resolve(env, None, build_default());
+            }
+            let path = exe.with_file_name(".chasm-channel");
+            match fs::read_to_string(&path) {
+                Ok(name) => return Self::parse(name.trim_end_matches('\n')),
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        && exe.is_file()
+                        && !exe.with_file_name(".chasm-links").exists() => {}
+                Err(e) => return Err(ChannelError::InstallChannel(path, e.to_string())),
+            }
+        }
+        let plist = exe.and_then(|exe| bundle_info_plist(&exe));
+        resolve(env, plist.as_deref(), build_default())
     }
 
     pub fn as_str(&self) -> &str {
@@ -399,6 +425,7 @@ fn check_private_dir(path: &Path, uid: u32) -> io::Result<()> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChannelError {
     UnsafePath(String),
+    InstallChannel(PathBuf, String),
     InvalidName(String),
     NoHome,
     InvalidSocketName(String),
@@ -422,6 +449,9 @@ impl fmt::Display for ChannelError {
                 "invalid channel {name:?}: use 1-{MAX_CHANNEL_LEN} characters of a-z, 0-9, \
                  '_' or '-', starting with a letter or digit"
             ),
+            Self::InstallChannel(path, reason) => {
+                write!(f, "cannot read {}: {reason}", path.display())
+            }
             Self::NoHome => f.write_str("cannot determine the home directory"),
             Self::InvalidSocketName(name) => write!(
                 f,

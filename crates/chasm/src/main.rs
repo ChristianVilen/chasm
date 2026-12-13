@@ -272,7 +272,7 @@ enum Session {
 const TAIL_POLL: Duration = Duration::from_millis(200);
 
 fn main() -> Result<ExitCode> {
-    chasm_core::crash::install("chasm", chasm_build::BUILD_ID);
+    chasm_core::startup("chasm", chasm_build::BUILD_ID);
     closed_stdout::install();
     run().inspect_err(closed_stdout::check)
 }

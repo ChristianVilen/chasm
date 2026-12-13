@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Installs or upgrades the release Chasm.app for a channel, or uninstalls
-# it; see usage below.
+# Install, upgrade or remove a channel's desktop application.
 set -euo pipefail
 
 usage() {
+  if [[ $(uname -s) == Linux ]]; then
+    "$root/scripts/install-linux" --help
+    echo "scripts/install builds from source. Pass --no-build to use target/release."
+    return
+  fi
   cat <<'USAGE'
 Usage: scripts/install [--channel CHANNEL] [--dest DIR] [--bin-dir DIR]
                        [--no-build] [--no-symbols]
@@ -48,7 +52,7 @@ die() {
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 channel=stable
-dest="$HOME/Applications"
+dest=""
 bin_dir="$HOME/.local/bin"
 build=true
 symbols=true
@@ -72,6 +76,24 @@ while (($#)); do
   esac
   shift
 done
+if [[ $(uname -s) == Linux ]]; then
+  $symbols || die "--no-symbols applies only to macOS bundles"
+  if $uninstall && ! $build; then usage >&2; exit 2; fi
+  args=(--channel "$channel" --bin-dir "$bin_dir")
+  [[ -z "$dest" ]] || args+=(--dest "$dest")
+  if $uninstall; then
+    exec "$root/scripts/install-linux" --uninstall "${args[@]}"
+  fi
+  if $build; then
+    export CARGO_TARGET_DIR="$root/target"
+    export CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$(git -C "$root" log -1 --format=%ct)}"
+    # Keep GPUI features out of the daemon build.
+    cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm -p chasm-daemon -p chasm-shim
+    cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm-app
+  fi
+  exec "$root/scripts/install-linux" --from-checkout "${args[@]}"
+fi
+dest=${dest:-"$HOME/Applications"}
 # shellcheck source=scripts/release-bundle
 source "$root/scripts/release-bundle"
 release_bundle "$channel"

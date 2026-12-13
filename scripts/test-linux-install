@@ -1,0 +1,138 @@
+#!/usr/bin/python3 -I
+"""Installer ownership and rollback tests. No running chasm required."""
+
+import ctypes
+import errno
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+root = Path(__file__).resolve().parents[1]
+script = root / "scripts/install-linux"
+installer = runpy.run_path(str(script))
+names = subprocess.check_output([root / "scripts/bundle-files", "--names"], text=True)
+assert set(names.splitlines()) == set(installer["PROGRAMS"])
+if sys.platform != "linux":
+    sys.exit(0)
+
+with tempfile.TemporaryDirectory() as tmp:
+    home = Path(tmp)
+    tree = home / "distribution"
+    tree.mkdir()
+    dest = home / "lib"
+    bin_dir = home / "bin"
+    data = home / "share"
+    app = dest / "chasm-canary"
+    command = bin_dir / app.name
+    icon = data / "icons/hicolor/scalable/apps/fi.zendit.chasm.canary.svg"
+    entry = data / "applications/fi.zendit.chasm.canary.desktop"
+    settings = home / ".config/chasm/config.yaml"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("keep")
+    shutil.copy(script, tree / "install")
+    shutil.copy(root / "assets/icon/chasm.svg", tree)
+    for name in names.splitlines():
+        (tree / name).write_text(f"#!/bin/sh\necho {name} build\n")
+        (tree / name).chmod(0o755)
+
+    def run(*args, channel="canary", ok=True):
+        result = subprocess.run(
+            [tree / "install", "--channel", channel, "--dest", dest, "--bin-dir", bin_dir, *args],
+            env=dict(HOME=tmp, PATH="/usr/bin:/bin", XDG_DATA_HOME=str(data)),
+            capture_output=True, text=True,
+        )
+        assert (result.returncode == 0) == ok, result
+        assert settings.read_text() == "keep"
+        return result.stdout
+
+    run(channel="../other", ok=False)
+    assert "PATH" in run()
+    run("--u", ok=False)
+    run("--dest", app, channel="nested", ok=False)
+    run("--bin-dir", app, channel="nested", ok=False)
+    assert command.resolve() == app / "chasm"
+    assert icon.read_bytes() == (tree / "chasm.svg").read_bytes()
+    assert f'Exec="{app}/chasm-app"' in entry.read_text()
+    run(channel="other")
+    run()
+    before = app.stat().st_ino
+    daemon = tree / "chasmd"
+    original = daemon.read_bytes()
+    daemon.write_bytes(b"\x7fELF")
+    run(ok=False)
+    daemon.write_text("#!/bin/sh\necho chasmd other\n")
+    run(ok=False)
+    daemon.write_bytes(original)
+    (tree / "chasmd").chmod(0o644)
+    run(ok=False)
+    (tree / "chasmd").chmod(0o755)
+    (tree / "chasm-shim").unlink()
+    (tree / "chasm-shim").symlink_to("/bin/true")
+    run(ok=False)
+    assert app.stat().st_ino == before
+    (tree / "chasm-shim").unlink()
+    (tree / "chasm-shim").write_text("#!/bin/sh\necho chasm-shim build\n")
+    (tree / "chasm-shim").chmod(0o755)
+    for link in (command, icon, entry):
+        target = os.readlink(link)
+        link.unlink()
+        link.symlink_to(home / "unrelated")
+        run(ok=False)
+        run("--uninstall", ok=False)
+        assert os.readlink(link) == str(home / "unrelated")
+        link.unlink()
+        link.symlink_to(target)
+    extra = app / "unrelated"
+    daemon.write_text(f'#!/bin/sh\ntouch "{extra}"\necho chasmd build\n')
+    run(ok=False)
+    daemon.write_bytes(original)
+    run("--uninstall", ok=False)
+    assert extra.is_file()
+    extra.unlink()
+    assert app.stat().st_ino == before
+    (tree / "chasm-file-picker").write_text("#!/bin/sh\necho upgraded\n")
+    run()
+    assert app.stat().st_ino != before
+    assert subprocess.check_output([app / "chasm-file-picker"]) == b"upgraded\n"
+    run("--uninstall")
+    assert not any(os.path.lexists(p) for p in (app, command, entry, icon))
+    assert (bin_dir / "chasm-other").is_file()
+    shutil.rmtree(dest)
+    run("--uninstall", channel="other")
+    assert not (bin_dir / "chasm-other").is_symlink()
+    dest.mkdir()
+    app.mkdir()
+    run(ok=False)
+    run("--uninstall", ok=False)
+    assert app.is_dir()
+
+    # Simulate unsupported exchange and a failed second rename.
+    replace = installer["replace"]
+    new = dest / "new"
+    with patch.object(ctypes, "CDLL") as libc:
+        libc.return_value.renameat2.return_value = -1
+        with patch.object(ctypes, "get_errno", return_value=errno.EOPNOTSUPP):
+            try:
+                replace(new, app)
+            except FileNotFoundError:
+                assert app.is_dir()
+            else:
+                raise AssertionError("missing replacement accepted")
+            new.mkdir()
+            (new / "version").write_text("new")
+            replace(new, app)
+            assert (app / "version").read_text() == "new"
+        with patch.object(ctypes, "get_errno", return_value=errno.EACCES):
+            new.mkdir()
+            try:
+                replace(new, app)
+            except PermissionError:
+                assert new.exists() and (app / "version").is_file()
+            else:
+                raise AssertionError("unexpected exchange error ignored")
+print("Linux install, upgrade, ownership and rollback checks passed")

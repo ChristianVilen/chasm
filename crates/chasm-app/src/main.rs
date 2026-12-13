@@ -70,7 +70,7 @@ fn agent_window_refused(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> boo
 }
 
 fn main() -> Result<()> {
-    chasm_core::crash::install("chasm-app", chasm_build::BUILD_ID);
+    chasm_core::startup("chasm-app", chasm_build::BUILD_ID);
     // Only the shell supports hidden dev control. The markdown viewer
     // always opens a desktop window.
     let controlled = dev_control::enabled() && std::env::args_os().len() == 1;

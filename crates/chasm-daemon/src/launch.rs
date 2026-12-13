@@ -302,7 +302,7 @@ pub(crate) fn managed_env(
 fn cli_dir() -> Option<PathBuf> {
     let bin = match std::env::var_os(CLI_BIN_ENV).filter(|b| !b.is_empty()) {
         Some(bin) => std::path::absolute(bin).ok()?,
-        None => std::env::current_exe().ok()?.with_file_name("chasm"),
+        None => chasm_core::executable().ok()?.with_file_name("chasm"),
     };
     if bin.file_name() != Some(OsStr::new("chasm")) || !is_executable(&bin) {
         return None;
@@ -318,7 +318,7 @@ pub(crate) fn is_executable(path: &Path) -> bool {
 pub(crate) fn shim_bin() -> Result<PathBuf, String> {
     let bin = match std::env::var_os(SHIM_BIN_ENV) {
         Some(bin) => PathBuf::from(bin),
-        None => std::env::current_exe()
+        None => chasm_core::executable()
             .map_err(|e| format!("cannot find chasmd's executable: {e}"))?
             .with_file_name("chasm-shim"),
     };

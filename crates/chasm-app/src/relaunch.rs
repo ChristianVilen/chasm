@@ -15,7 +15,7 @@ use crate::dev_control;
 /// once the app has launched; a bare executable, as `cargo run` starts,
 /// runs again with this process's arguments and environment.
 pub fn spawn() -> Result<()> {
-    let exe = std::env::current_exe().context("find this app's executable")?;
+    let exe = chasm_core::executable().context("find this app's executable")?;
     match bundle_of(&exe) {
         Some(bundle) => {
             let mut open = Command::new("/usr/bin/open");
@@ -77,6 +77,58 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_after_linux_tree_replacement() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        // Run this test in a disposable copy so /proc/self/exe really
+        // follows the old tree through rename and removal.
+        let exe = std::env::current_exe().unwrap();
+        if std::env::var_os("CHASM_TEST_RELAUNCH_COPY").as_deref() == Some(exe.as_os_str()) {
+            let dir = exe.parent().unwrap();
+            let old = dir.with_file_name(".chasm-stage-test");
+            let late = std::env::var_os("CHASM_TEST_LATE").is_some();
+            if !late {
+                chasm_core::channel::Channel::current().unwrap();
+            }
+            fs::rename(dir, &old).unwrap();
+            fs::remove_file(old.join("chasm-app")).unwrap();
+            fs::remove_dir(old).unwrap();
+            if late {
+                assert!(chasm_core::channel::Channel::current().is_err());
+                return;
+            }
+            fs::create_dir(dir).unwrap();
+            fs::write(&exe, "#!/bin/sh\necho restarted\n").unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(chasm_core::daemon::chasmd_bin().unwrap(), dir.join("chasmd"));
+            spawn().unwrap();
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("install");
+        fs::create_dir(&dir).unwrap();
+        let copy = dir.join("chasm-app");
+        fs::copy(exe, &copy).unwrap();
+        let mut cmd = Command::new(&copy);
+        cmd.env_clear()
+            .env("CHASM_TEST_RELAUNCH_COPY", &copy)
+            .env("HOME", tmp.path())
+            .arg("restart_after_linux_tree_replacement");
+        let output = cmd.env("CHASM_CHANNEL", "test-relaunch").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("restarted"));
+        fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+        let output = cmd
+            .env_remove("CHASM_CHANNEL")
+            .env("CHASM_TEST_LATE", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
 
     #[test]
     fn a_bundle_is_found_only_around_its_executable() {
