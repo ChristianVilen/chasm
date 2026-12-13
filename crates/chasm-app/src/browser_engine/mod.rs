@@ -1,0 +1,548 @@
+//! A local page rendered offscreen on Linux, for a pane that paints it
+//! itself. `helper.c` runs WebKitGTK in its own process on a private
+//! broadway display, with WebKit's sandbox on and no stored website data,
+//! and streams the page's pixels back; this module owns that process and
+//! forwards input to it. It mirrors `shell/browser/native.rs`: statuses,
+//! the committed address, the local-only rule and `freeze` mean the same.
+//!
+//! All pixels are tightly packed premultiplied BGRA at one pixel per
+//! point, which `capture::Frame::new` and GPUI's `RenderImage` take.
+mod protocol;
+#[cfg(test)]
+mod tests;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::io::{self, Read};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use chasm_protocol::BrowserUrl;
+use protocol::{Command as Cmd, Message};
+
+/// The status of a page on its way, as `helper.c` and `WebView.m` send it.
+pub(crate) const LOADING: &str = "Loading…";
+
+/// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it.
+const HELPER: Option<&str> = option_env!("CHASM_WEBKIT_HELPER");
+
+/// How long the helper gets to exit once told to, before it is killed.
+const EXIT_GRACE: Duration = Duration::from_secs(3);
+
+/// A page's pixels.
+pub(crate) struct Bitmap {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// A frozen page: the pixels and `layout.js`'s reading of them, taken
+/// together while the layout held still.
+pub(crate) struct Capture {
+    pub bitmap: Bitmap,
+    pub layout: String,
+}
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub platform: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pointer {
+    Move,
+    Down(Button),
+    Up(Button),
+    /// The pointer left the page, so hover ends.
+    Leave,
+}
+
+/// The local page `text` names, reading a bare `host:port` as HTTP.
+pub(crate) fn address(text: &str) -> Option<BrowserUrl> {
+    let text = text.trim();
+    let url = if text.contains("://") {
+        text.to_owned()
+    } else {
+        format!("http://{text}")
+    };
+    BrowserUrl::try_from(url).ok()
+}
+
+/// One page and the helper process that shows it, started by the first
+/// `load` and again by a `load` after it stopped. Dropping it stops the
+/// helper without waiting for it. Every method only queues work for the
+/// helper, so none blocks on the page.
+pub(crate) struct Engine {
+    status: async_channel::Sender<Option<String>>,
+    frames: async_channel::Sender<()>,
+    process: RefCell<Option<Process>>,
+    /// The last address `load` was given.
+    address: RefCell<Option<BrowserUrl>>,
+    shown: Cell<Option<(u32, u32)>>,
+    focused: Cell<bool>,
+}
+
+impl Engine {
+    /// `status` gets what `WebView.m` reports: `Some(LOADING)` as a page
+    /// starts, `None` once it has loaded, or a line of trouble. `frames`
+    /// gets a nudge when `take_frame` has a new frame.
+    pub fn new(
+        status: async_channel::Sender<Option<String>>,
+        frames: async_channel::Sender<()>,
+    ) -> Self {
+        Self {
+            status,
+            frames,
+            process: RefCell::new(None),
+            address: RefCell::new(None),
+            shown: Cell::new(None),
+            focused: Cell::new(false),
+        }
+    }
+
+    /// Whether a helper is running.
+    pub fn has_page(&self) -> bool {
+        self.process.borrow().as_ref().is_some_and(Process::alive)
+    }
+
+    /// Opens `address`, or retries the last address that didn't finish
+    /// loading, or reloads the page. After the helper stopped, `None` opens
+    /// the address it last showed, or else the last address asked for.
+    pub fn load(&self, address: Option<&BrowserUrl>) {
+        if let Some(address) = address {
+            *self.address.borrow_mut() = Some(address.clone());
+        }
+        if self.has_page() {
+            return self.send(Cmd::Load(address.map(BrowserUrl::as_str)));
+        }
+        let last = self.url().and_then(|url| BrowserUrl::try_from(url).ok());
+        let Some(target) = address
+            .cloned()
+            .or(last)
+            .or_else(|| self.address.borrow().clone())
+        else {
+            return;
+        };
+        let process = match Process::spawn(self.status.clone(), self.frames.clone()) {
+            Ok(process) => process,
+            Err(e) => {
+                let _ = self
+                    .status
+                    .force_send(Some(format!("Cannot start the page: {e}.")));
+                return;
+            }
+        };
+        if let Some((w, h)) = self.shown.get() {
+            process.send(Cmd::Show(w, h));
+        }
+        if self.focused.get() {
+            process.send(Cmd::Focus(true));
+        }
+        process.send(Cmd::Load(Some(target.as_str())));
+        *self.process.borrow_mut() = Some(process);
+    }
+
+    /// The last local address the page showed, once it has shown one.
+    pub fn url(&self) -> Option<String> {
+        let process = self.process.borrow();
+        process.as_ref()?.shared.state.lock().unwrap().url.clone()
+    }
+
+    /// Lays the page out at `width` by `height` points and lets it paint.
+    pub fn show(&self, width: u32, height: u32) {
+        if self.shown.replace(Some((width, height))) != Some((width, height)) {
+            self.send(Cmd::Show(width, height));
+        }
+    }
+
+    /// Stops painting, drops an unread frame, releases held buttons and
+    /// fails pending freezes.
+    pub fn hide(&self) {
+        self.shown.set(None);
+        self.focused.set(false);
+        if let Some(process) = self.process.borrow().as_ref() {
+            process.shared.state.lock().unwrap().frame = None;
+            process.send(Cmd::Hide);
+        }
+    }
+
+    /// Whether keys go to the page, as when its pane has the keyboard.
+    pub fn focus(&self, focused: bool) {
+        self.focused.set(focused);
+        self.send(Cmd::Focus(focused));
+    }
+
+    /// A pointer event at `x`, `y` points from the page's top left.
+    pub fn pointer(&self, pointer: Pointer, x: f32, y: f32, modifiers: Modifiers) {
+        let (kind, button) = match pointer {
+            Pointer::Move => (0, Button::Left),
+            Pointer::Down(button) => (1, button),
+            Pointer::Up(button) => (2, button),
+            Pointer::Leave => (3, Button::Left),
+        };
+        let button = match button {
+            Button::Left => 1,
+            Button::Middle => 2,
+            Button::Right => 3,
+        };
+        self.send(Cmd::Pointer {
+            kind,
+            button,
+            mods: protocol::modifiers(modifiers),
+            x: x.into(),
+            y: y.into(),
+        });
+    }
+
+    /// Scrolls the page under `x`, `y` by `dx`, `dy` points; positive `dy`
+    /// shows what is further down.
+    pub fn scroll(&self, x: f32, y: f32, dx: f32, dy: f32, modifiers: Modifiers) {
+        self.send(Cmd::Scroll {
+            mods: protocol::modifiers(modifiers),
+            x: x.into(),
+            y: y.into(),
+            dx: dx.into(),
+            dy: dy.into(),
+        });
+    }
+
+    /// A key going down or up. `key` is a GPUI key name such as `enter`,
+    /// `left` or `a`, and `text` what it types, such as `A` with shift.
+    /// Returns false for a key the page can't be given.
+    pub fn key(&self, key: &str, text: Option<&str>, modifiers: Modifiers, down: bool) -> bool {
+        let Some(keyval) = protocol::keyval(key, text) else {
+            return false;
+        };
+        self.send(Cmd::Key {
+            down,
+            keyval,
+            mods: protocol::modifiers(modifiers),
+        });
+        true
+    }
+
+    /// The newest frame since the last call. Taking it lets the helper send
+    /// the next, so an unread page costs nothing.
+    pub fn take_frame(&self) -> Option<Bitmap> {
+        let process = self.process.borrow();
+        let process = process.as_ref()?;
+        let frame = process.shared.state.lock().unwrap().frame.take();
+        if frame.is_some() {
+            process.send(Cmd::Ack);
+        }
+        frame
+    }
+
+    /// The shown page's pixels and layout, or `None` when it is hidden,
+    /// loading, not local or wouldn't hold still, or a script outlasts the
+    /// helper's five-second limit. While an earlier freeze still waits on
+    /// a busy page, this one fails at once.
+    pub fn freeze(&self) -> async_channel::Receiver<Option<Capture>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let process = self.process.borrow();
+        let Some(process) = process.as_ref() else {
+            let _ = tx.try_send(None);
+            return rx;
+        };
+        let id = process.shared.next_freeze.fetch_add(1, Ordering::Relaxed);
+        {
+            // The reader marks the helper stopped before it fails the
+            // freezes under this lock, so none is left waiting.
+            let mut state = process.shared.state.lock().unwrap();
+            if !process.alive() {
+                let _ = tx.try_send(None);
+                return rx;
+            }
+            state.freezes.insert(id, tx);
+        }
+        process.send(Cmd::Freeze(id, include_str!("../shell/browser/layout.js")));
+        rx
+    }
+
+    fn send(&self, command: Cmd) {
+        if let Some(process) = self.process.borrow().as_ref() {
+            process.send(command);
+        }
+    }
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// The process is gone or going.
+    stopped: AtomicBool,
+    next_freeze: AtomicU32,
+    pid: u32,
+    dir: PathBuf,
+}
+
+#[derive(Default)]
+struct State {
+    url: Option<String>,
+    frame: Option<Bitmap>,
+    freezes: HashMap<u32, async_channel::Sender<Option<Capture>>>,
+}
+
+/// A running helper: a writer thread feeds it commands, and a reader thread
+/// takes its messages, then reaps it and removes its private directory.
+struct Process {
+    commands: mpsc::Sender<Vec<u8>>,
+    socket: UnixStream,
+    shared: Arc<Shared>,
+}
+
+impl Process {
+    fn spawn(
+        status: async_channel::Sender<Option<String>>,
+        frames: async_channel::Sender<()>,
+    ) -> io::Result<Self> {
+        let helper = HELPER.ok_or_else(|| {
+            io::Error::other("this build has no WebKitGTK 4.1 2.40 or later, which the page needs")
+        })?;
+        let dir = Runtime::create()?;
+        let (socket, theirs) = UnixStream::pair()?;
+        let (mut writer, reader) = (socket.try_clone()?, socket.try_clone()?);
+        let (commands, queue) = mpsc::channel::<Vec<u8>>();
+        std::thread::Builder::new()
+            .name("browser-engine-writer".into())
+            .spawn(move || {
+                use std::io::Write;
+                for message in queue {
+                    if writer.write_all(&message).is_err() {
+                        break;
+                    }
+                }
+                let _ = writer.shutdown(std::net::Shutdown::Write);
+            })?;
+        let child = helper_command(helper, &dir.0, theirs)?.spawn()?;
+        let shared = Arc::new(Shared {
+            state: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            next_freeze: AtomicU32::new(1),
+            pid: child.id(),
+            dir: dir.0.clone(),
+        });
+        // If this thread can't start, the closure drops the socket, so the
+        // helper reads its end and exits, though no one reaps it.
+        let reading = Reader {
+            shared: shared.clone(),
+            status,
+            frames,
+        };
+        std::thread::Builder::new()
+            .name("browser-engine-reader".into())
+            .spawn(move || reading.run(reader, child, dir))?;
+        Ok(Self {
+            commands,
+            socket,
+            shared,
+        })
+    }
+
+    fn alive(&self) -> bool {
+        !self.shared.stopped.load(Ordering::Acquire)
+    }
+
+    fn send(&self, command: Cmd) {
+        if self.alive() {
+            let _ = self.commands.send(command.encode());
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.shared.stopped.store(true, Ordering::Release);
+        // The helper reads the end of its commands and exits; the reader
+        // wakes, reaps it and cleans up.
+        let _ = self.socket.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+fn helper_command(helper: &str, dir: &Path, theirs: UnixStream) -> io::Result<Command> {
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let home = dir.join("home");
+    std::fs::create_dir(&home)?;
+    let mut command = Command::new(helper);
+    command
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env("HOME", &home)
+        .env("TMPDIR", dir)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("GDK_BACKEND", "broadway")
+        .env("BROADWAY_DISPLAY", ":0")
+        .env("GDK_SCALE", "1")
+        .env("GDK_DPI_SCALE", "1")
+        .env("NO_AT_BRIDGE", "1")
+        .env("GTK_A11Y", "none")
+        // Desktop input methods need the session's daemons, which the
+        // helper doesn't reach; GTK's own composes keys into text.
+        .env("GTK_IM_MODULE", "gtk-im-context-simple")
+        .env("GSETTINGS_BACKEND", "memory")
+        .env("GIO_USE_VFS", "local");
+    for name in ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "LANGUAGE", "TZ"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    let fd = OwnedFd::from(theirs);
+    // SAFETY: dup2 and fcntl are async-signal-safe. The child gets the
+    // socket as fd 3 without close-on-exec; `fd` stays open until spawn
+    // returns because the closure owns it.
+    unsafe {
+        command.pre_exec(move || {
+            let raw = fd.as_raw_fd();
+            let ok = if raw == 3 {
+                libc::fcntl(raw, libc::F_SETFD, 0) == 0
+            } else {
+                libc::dup2(raw, 3) == 3
+            };
+            if ok {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        });
+    }
+    Ok(command)
+}
+
+/// The helper's private directory: its `XDG_RUNTIME_DIR`, `HOME` and
+/// broadway sockets, readable only by the user. The helper removes it as
+/// it exits, and the reader does once the helper is gone, in case it was
+/// killed. `helper.c` relies on the `chasm-webkit-` prefix.
+struct Runtime(PathBuf);
+
+impl Runtime {
+    fn create() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute() && p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = base.join(format!("chasm-webkit-{}-{n}", std::process::id()));
+            match builder.create(&dir) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Reader {
+    shared: Arc<Shared>,
+    status: async_channel::Sender<Option<String>>,
+    frames: async_channel::Sender<()>,
+}
+
+impl Reader {
+    fn run(self, mut socket: UnixStream, mut child: Child, dir: Runtime) {
+        let ended = loop {
+            match protocol::read(&mut socket) {
+                Ok(Some(message)) => self.handle(message),
+                Ok(None) => break None,
+                Err(e) => break Some(e),
+            }
+        };
+        let deliberate = self.shared.stopped.swap(true, Ordering::AcqRel);
+        let _ = socket.shutdown(std::net::Shutdown::Both);
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            state.freezes.clear();
+            state.frame = None;
+        }
+        if !deliberate {
+            let message = match ended {
+                Some(e) if e.kind() == io::ErrorKind::Other => {
+                    format!("Cannot start the page: {e}.")
+                }
+                _ => "Page stopped. Reload to try again.".to_owned(),
+            };
+            let _ = self.status.force_send(Some(message));
+        }
+        reap(&mut child);
+        drop(dir);
+    }
+
+    fn handle(&self, message: Message) {
+        match message {
+            Message::Ready => {}
+            Message::Status(status) => {
+                let _ = self.status.force_send(status);
+            }
+            Message::Url(url) => self.shared.state.lock().unwrap().url = url,
+            Message::Frame(bitmap) => {
+                self.shared.state.lock().unwrap().frame = Some(bitmap);
+                // The helper sends a frame only after the last was taken
+                // or the page hidden, so these nudges stay few.
+                let _ = self.frames.try_send(());
+            }
+            Message::Frozen(id, capture) => {
+                let tx = self.shared.state.lock().unwrap().freezes.remove(&id);
+                if let Some(tx) = tx {
+                    let _ = tx.try_send(capture);
+                }
+            }
+        }
+    }
+}
+
+/// Waits for the helper to exit, killing it once `EXIT_GRACE` runs out.
+fn reap(child: &mut Child) {
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if start.elapsed() > EXIT_GRACE => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// Reads exactly `n` bytes, or `None` at a clean end before the first.
+fn read_exact_or_end(socket: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match socket.read(&mut buf[filled..]) {
+            Ok(0) if filled == 0 => return Ok(false),
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}

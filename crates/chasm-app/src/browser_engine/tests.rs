@@ -1,0 +1,598 @@
+use super::protocol::{self, Command as Cmd, Message};
+use super::*;
+
+#[test]
+fn browser_address_takes_only_local_pages() {
+    for (text, url) in [
+        ("localhost:3000", "http://localhost:3000/"),
+        (
+            " http://127.0.0.2:5173/p?q=1 ",
+            "http://127.0.0.2:5173/p?q=1",
+        ),
+        ("https://[::1]:8000", "https://[::1]:8000/"),
+        ("HTTPS://LOCALHOST/", "https://localhost/"),
+    ] {
+        assert_eq!(address(text).unwrap().as_str(), url, "{text}");
+    }
+    for text in [
+        "",
+        "file:///tmp/foo",
+        "https://localhost.example",
+        "http://localhost@evil.test/",
+        "http://user:pw@localhost",
+        "http://0.0.0.0",
+        "https://[::2]",
+        "http://127.0.0.1.example",
+        "javascript:alert(1)",
+        "https://example.test/",
+    ] {
+        assert!(address(text).is_none(), "{text}");
+    }
+}
+
+#[test]
+fn browser_engine_keys_map_to_keysyms() {
+    assert_eq!(protocol::keyval("enter", None), Some(0xff0d));
+    assert_eq!(protocol::keyval("f1", None), Some(0xffbe));
+    assert_eq!(protocol::keyval("f12", None), Some(0xffc9));
+    assert_eq!(protocol::keyval("space", Some(" ")), Some(0x20));
+    assert_eq!(protocol::keyval("a", Some("A")), Some(0x41));
+    assert_eq!(protocol::keyval("a", None), Some(0x61));
+    assert_eq!(protocol::keyval("e", Some("é")), Some(0xe9));
+    assert_eq!(protocol::keyval("x", Some("€")), Some(0x0100_20ac));
+    assert_eq!(protocol::keyval("shift", None), None);
+    assert_eq!(protocol::keyval("a", Some("ab")), None);
+    // Control+A types a control character, but the page wants the A key.
+    assert_eq!(protocol::keyval("a", Some("\u{1}")), Some(0x61));
+    let all = Modifiers {
+        shift: true,
+        control: true,
+        alt: true,
+        platform: true,
+    };
+    assert_eq!(protocol::modifiers(all), 1 | 4 | 8 | 64 | (1 << 26));
+}
+
+#[test]
+fn browser_engine_messages_decode_and_reject_bad_input() {
+    let mut frame = b"I".to_vec();
+    frame.extend_from_slice(&2u32.to_le_bytes());
+    frame.extend_from_slice(&1u32.to_le_bytes());
+    frame.extend_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
+    let Message::Frame(b) = protocol::decode(&frame).unwrap() else {
+        panic!("frame")
+    };
+    assert_eq!((b.width, b.height, b.bgra.len()), (2, 1, 8));
+    frame.pop();
+    assert!(protocol::decode(&frame).is_err(), "short frame");
+
+    let mut frozen = b"Z".to_vec();
+    for v in [7u32, 1, 1, 2] {
+        frozen.extend_from_slice(&v.to_le_bytes());
+    }
+    frozen.extend_from_slice(b"{}");
+    frozen.extend_from_slice(&[0, 0, 0, 255]);
+    let Message::Frozen(7, Some(c)) = protocol::decode(&frozen).unwrap() else {
+        panic!("frozen")
+    };
+    assert_eq!((c.layout.as_str(), c.bitmap.bgra.len()), ("{}", 4));
+    let mut failed = b"Z".to_vec();
+    for v in [8u32, 0, 0, 0] {
+        failed.extend_from_slice(&v.to_le_bytes());
+    }
+    assert!(matches!(
+        protocol::decode(&failed),
+        Ok(Message::Frozen(8, None))
+    ));
+
+    assert!(matches!(
+        protocol::decode(b"S\x00"),
+        Ok(Message::Status(None))
+    ));
+    let Ok(Message::Status(Some(s))) = protocol::decode("S\x01Loading…".as_bytes()) else {
+        panic!("status")
+    };
+    assert_eq!(s, "Loading…");
+    assert!(matches!(protocol::decode(b"U"), Ok(Message::Url(None))));
+    let err = protocol::decode(b"Xbroadwayd exited").err().unwrap();
+    assert_eq!(
+        (err.kind(), err.to_string()),
+        (io::ErrorKind::Other, "broadwayd exited".into())
+    );
+    assert!(protocol::decode(b"?").is_err());
+    assert!(protocol::decode(b"").is_err());
+
+    let mut stream: &[u8] = &[0, 0, 0, 0];
+    assert!(protocol::read(&mut stream).is_err(), "empty message");
+    let mut stream: &[u8] = &[];
+    assert!(protocol::read(&mut stream).unwrap().is_none(), "clean end");
+    let mut stream: &[u8] = &[2, 0, 0, 0, b'U'];
+    assert!(protocol::read(&mut stream).is_err(), "cut short");
+    let mut stream: &[u8] = &[0xff, 0xff, 0xff, 0xff];
+    assert!(protocol::read(&mut stream).is_err(), "too long");
+}
+
+#[test]
+fn browser_engine_commands_are_length_prefixed() {
+    let show = Cmd::Show(640, 400).encode();
+    assert_eq!(show, [9, 0, 0, 0, b'S', 128, 2, 0, 0, 144, 1, 0, 0]);
+    let pointer = Cmd::Pointer {
+        kind: 1,
+        button: 3,
+        mods: 4,
+        x: 1.5,
+        y: 2.0,
+    }
+    .encode();
+    assert_eq!(pointer.len(), 4 + 23);
+    assert_eq!(&pointer[..7], &[23, 0, 0, 0, b'P', 1, 3]);
+    let scroll = Cmd::Scroll {
+        mods: 0,
+        x: 0.,
+        y: 0.,
+        dx: 0.,
+        dy: 1.,
+    }
+    .encode();
+    assert_eq!(scroll.len(), 4 + 37);
+    assert_eq!(
+        Cmd::Key {
+            down: true,
+            keyval: 0x61,
+            mods: 0
+        }
+        .encode()
+        .len(),
+        4 + 10
+    );
+    assert_eq!(Cmd::Load(None).encode(), [1, 0, 0, 0, b'L']);
+    assert_eq!(
+        Cmd::Freeze(5, "x").encode(),
+        [6, 0, 0, 0, b'Z', 5, 0, 0, 0, b'x']
+    );
+    for c in [Cmd::Hide, Cmd::Ack, Cmd::Focus(true)] {
+        assert_eq!(c.encode()[0] as usize, c.encode().len() - 4);
+    }
+}
+
+#[test]
+fn browser_engine_without_a_helper_reports_why() {
+    if HELPER.is_some() {
+        return;
+    }
+    let (status, rx) = async_channel::unbounded();
+    let (frames, _frames) = async_channel::unbounded();
+    let engine = Engine::new(status, frames);
+    engine.load(address("localhost:1").as_ref());
+    assert!(!engine.has_page());
+    let message = rx.try_recv().unwrap().unwrap();
+    assert!(message.starts_with("Cannot start the page:"), "{message}");
+    assert!(
+        futures_lite::future::block_on(engine.freeze().recv())
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// The real engine, against pages served from this process.
+#[cfg(chasm_webkit)]
+mod real {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    const WAIT: Duration = Duration::from_secs(30);
+
+    const PAGE: &str = r#"<!doctype html><html><head><title>fixture</title><style>
+html, body { margin: 0; background: rgb(255, 255, 255); }
+#hit { position: absolute; left: 20px; top: 20px; width: 160px; height: 60px;
+       background: rgb(0, 0, 255); border: 0; }
+#field { position: absolute; left: 20px; top: 100px; width: 200px; height: 30px; }
+#typed { position: absolute; left: 240px; top: 100px; width: 60px; height: 30px;
+         background: rgb(0, 0, 0); }
+#away { position: absolute; left: 320px; top: 20px; width: 80px; height: 40px;
+        display: block; background: rgb(255, 255, 0); }
+#edge { position: fixed; right: 0; top: 0; width: 40px; height: 40px;
+        background: rgb(0, 255, 0); }
+#tick { position: fixed; left: 0; bottom: 0; width: 4px; height: 4px; }
+#tall { position: absolute; left: 0; top: 200px; width: 100%; height: 3000px;
+        background: rgb(255, 0, 0); }
+</style></head><body>
+<button id="hit"></button><input id="field"><div id="typed"></div>
+<a id="away" href="https://example.test/"></a>
+<div id="tall"></div><div id="edge"></div><div id="tick"></div>
+<script>
+// The layout read runs in its own world, out of the page's reach.
+JSON.stringify = () => "spoofed";
+hit.onclick = () => hit.style.background = "rgb(255, 128, 0)";
+field.onfocus = () => typed.style.background = "rgb(100, 100, 100)";
+field.oninput = () => {
+    if (field.value === "hi") typed.style.background = "rgb(0, 200, 200)";
+};
+window.open("http://127.0.0.1:9/");
+alert("a dialog shows nothing");
+let on = false;
+setInterval(() => tick.style.background = (on = !on) ? "black" : "white", 40);
+</script></body></html>"#;
+
+    const STORE: &str = r#"<!doctype html><html><body style="margin:0"><script>
+document.body.style.background =
+    localStorage.getItem("k") || document.cookie ? "rgb(255, 0, 0)" : "rgb(0, 255, 0)";
+localStorage.setItem("k", "1");
+document.cookie = "c=1";
+</script></body></html>"#;
+
+    /// Paints nothing on its own. Magenta once the page has focus.
+    const STILL: &str = r#"<!doctype html><html><body style="margin:0;background:rgb(0,255,0)">
+<a id="next" href="/store" style="position:absolute;left:0;top:0;width:100px;height:40px;
+   display:block;background:rgb(0,0,255)"></a>
+<button id="blank" style="position:absolute;left:0;top:60px;width:100px;height:30px;
+   border:0;background:rgb(255,255,0)"></button>
+<input id="field" style="position:absolute;left:120px;top:0;width:10px;height:10px">
+<script>
+// Focus events fire only while the page has focus. The blur stops the
+// caret blinking.
+field.onfocus = () => {
+    document.body.style.background = "rgb(255,0,255)";
+    field.blur();
+};
+field.focus();
+addEventListener("beforeunload", e => { e.preventDefault(); e.returnValue = ""; });
+blank.onclick = () => location = "about:blank";
+</script></body></html>"#;
+
+    /// Serves `STILL` at `/still`, `STORE` at `/store` and `PAGE` at
+    /// anything else on a loopback port.
+    fn serve() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut request = [0; 2048];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]);
+                let body = if request.starts_with("GET /store ") {
+                    STORE
+                } else if request.starts_with("GET /still ") {
+                    STILL
+                } else {
+                    PAGE
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port
+    }
+
+    struct Harness {
+        engine: Engine,
+        status: async_channel::Receiver<Option<String>>,
+        seen: Vec<Option<String>>,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let (status_tx, status) = async_channel::unbounded();
+            let (frames, _) = async_channel::unbounded();
+            Self {
+                engine: Engine::new(status_tx, frames),
+                status,
+                seen: Vec::new(),
+            }
+        }
+
+        fn wait_status(&mut self, want: Option<&str>) {
+            let start = Instant::now();
+            while start.elapsed() < WAIT {
+                while let Ok(s) = self.status.try_recv() {
+                    let hit = s.as_deref() == want;
+                    self.seen.push(s);
+                    if hit {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("no status {want:?}, saw {:?}", self.seen);
+        }
+
+        /// The first frame that `check` accepts.
+        fn wait_frame(&self, what: &str, check: impl Fn(&Bitmap) -> bool) -> Bitmap {
+            let start = Instant::now();
+            let mut last = None;
+            while start.elapsed() < WAIT {
+                if let Some(frame) = self.engine.take_frame() {
+                    if check(&frame) {
+                        return frame;
+                    }
+                    last = Some((frame.width, frame.height));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("no frame with {what}; last was {last:?}");
+        }
+
+        fn freeze(&self) -> Option<Capture> {
+            futures_lite::future::block_on(self.engine.freeze().recv())
+                .ok()
+                .flatten()
+        }
+
+        fn click(&self, x: f32, y: f32) {
+            let none = Modifiers::default();
+            self.engine.pointer(Pointer::Move, x, y, none);
+            self.engine.pointer(Pointer::Down(Button::Left), x, y, none);
+            self.engine.pointer(Pointer::Up(Button::Left), x, y, none);
+        }
+
+        fn helper(&self) -> (u32, PathBuf) {
+            let process = self.engine.process.borrow();
+            let shared = &process.as_ref().unwrap().shared;
+            (shared.pid, shared.dir.clone())
+        }
+    }
+
+    fn rgb(b: &Bitmap, x: u32, y: u32) -> [u8; 3] {
+        let i = ((y * b.width + x) * 4) as usize;
+        [b.bgra[i + 2], b.bgra[i + 1], b.bgra[i]]
+    }
+
+    fn near(b: &Bitmap, x: u32, y: u32, want: [u8; 3]) -> bool {
+        rgb(b, x, y)
+            .iter()
+            .zip(want)
+            .all(|(&a, b)| a.abs_diff(b) <= 3)
+    }
+
+    fn sized(b: &Bitmap, w: u32, h: u32) -> bool {
+        b.width == w && b.height == h
+    }
+
+    /// The process IDs under `pid`, with their names.
+    fn descendants(pid: u32) -> Vec<(u32, String)> {
+        let mut parents = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(id) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
+                continue;
+            };
+            let Some((name, rest)) = stat.split_once(" (").and_then(|(_, r)| r.rsplit_once(") "))
+            else {
+                continue;
+            };
+            let ppid = rest.split(' ').nth(1).and_then(|p| p.parse().ok());
+            parents.push((id, ppid.unwrap_or(0), name.to_owned()));
+        }
+        let mut found = vec![(pid, String::new())];
+        let mut i = 0;
+        while i < found.len() {
+            let parent = found[i].0;
+            for (id, ppid, name) in &parents {
+                if *ppid == parent {
+                    found.push((*id, name.clone()));
+                }
+            }
+            i += 1;
+        }
+        found.remove(0);
+        found
+    }
+
+    fn mount_namespace(pid: u32) -> PathBuf {
+        std::fs::read_link(format!("/proc/{pid}/ns/mnt")).unwrap()
+    }
+
+    const BLUE: [u8; 3] = [0, 0, 255];
+    const ORANGE: [u8; 3] = [255, 128, 0];
+    const RED: [u8; 3] = [255, 0, 0];
+    const GREEN: [u8; 3] = [0, 255, 0];
+    const WHITE: [u8; 3] = [255, 255, 255];
+    const CYAN: [u8; 3] = [0, 200, 200];
+    const GRAY: [u8; 3] = [100, 100, 100];
+
+    #[test]
+    fn browser_engine_renders_interacts_resizes_and_freezes() {
+        let url = address(&format!("127.0.0.1:{}/", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(640, 400);
+        h.engine.load(Some(&url));
+        h.wait_status(Some(LOADING));
+        h.wait_status(None);
+        assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
+
+        let first = h.wait_frame("the page at 640x400", |b| {
+            sized(b, 640, 400) && near(b, 100, 50, BLUE) && near(b, 620, 20, GREEN)
+        });
+        assert!(near(&first, 300, 300, RED) && near(&first, 300, 150, WHITE));
+
+        h.click(100., 50.);
+        h.wait_frame("the clicked button", |b| near(b, 100, 50, ORANGE));
+
+        // WebKit queues keys apart from clicks, so a key sent at once
+        // could reach the page before the click focuses the field.
+        h.engine.focus(true);
+        h.click(120., 115.);
+        h.wait_frame("the field focused", |b| near(b, 270, 115, GRAY));
+        for c in ["h", "i"] {
+            for down in [true, false] {
+                assert!(h.engine.key(c, Some(c), Modifiers::default(), down));
+            }
+        }
+        h.wait_frame("typed text", |b| near(b, 270, 115, CYAN));
+
+        h.engine.scroll(300., 300., 0., 100., Modifiers::default());
+        h.wait_frame("the page scrolled", |b| near(b, 300, 150, RED));
+        let capture = h.freeze().expect("a frozen page");
+        assert!(sized(&capture.bitmap, 640, 400));
+        let layout: serde_json::Value = serde_json::from_str(&capture.layout).unwrap();
+        assert_eq!(
+            (layout["width"].as_f64(), layout["height"].as_f64()),
+            (Some(640.), Some(400.))
+        );
+        let scrolled = layout["scroll"][1].as_f64().unwrap();
+        assert_eq!(scrolled, 100.);
+        // Each element's bounds cover its pixels in the same capture.
+        let tall = layout["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|el| el["bounds"][2].as_f64() == Some(640.) && el["display"] == "block")
+            .and_then(|el| el["bounds"][1].as_f64())
+            .unwrap();
+        assert!((tall - (200. - scrolled)).abs() <= 1., "tall at {tall}");
+        assert!(near(&capture.bitmap, 300, tall as u32 + 2, RED));
+        assert!(near(&capture.bitmap, 300, tall as u32 - 2, WHITE));
+
+        h.engine.scroll(300., 300., 0., -100., Modifiers::default());
+        h.engine.show(900, 500);
+        h.wait_frame("the page at 900x500", |b| {
+            sized(b, 900, 500) && near(b, 880, 20, GREEN) && near(b, 100, 50, ORANGE)
+        });
+        let capture = h.freeze().expect("a frozen page");
+        assert!(sized(&capture.bitmap, 900, 500));
+        assert!(near(&capture.bitmap, 880, 20, GREEN));
+        assert!(capture.layout.contains(r#""width":900,"height":500"#));
+
+        // Only local pages open, and popups go nowhere.
+        h.click(360., 40.);
+        h.wait_status(Some("Only local web pages can open here."));
+        assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
+        // The page's native menus and a middle click open nothing either.
+        let none = Modifiers::default();
+        for button in [Button::Right, Button::Middle] {
+            h.engine.pointer(Pointer::Down(button), 360., 40., none);
+            h.engine.pointer(Pointer::Up(button), 360., 40., none);
+        }
+        h.engine.pointer(Pointer::Leave, 0., 0., none);
+        h.click(100., 50.);
+        assert!(h.freeze().is_some(), "the page still answers");
+        assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
+
+        // A hidden page sends nothing and won't freeze.
+        h.engine.hide();
+        std::thread::sleep(Duration::from_millis(200));
+        h.engine.take_frame();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(h.engine.take_frame().is_none());
+        assert!(h.freeze().is_none());
+        h.engine.show(900, 500);
+        h.wait_frame("the page shown again", |b| sized(b, 900, 500));
+
+        // WebKit's sandbox holds the page's process in its own mounts.
+        let (pid, dir) = h.helper();
+        let tree = descendants(pid);
+        let web = tree
+            .iter()
+            .find(|(_, name)| name.starts_with("WebKitWebProces"))
+            .unwrap_or_else(|| panic!("no web process in {tree:?}"));
+        assert_ne!(mount_namespace(web.0), mount_namespace(pid));
+        assert!(tree.iter().any(|(_, name)| name == "broadwayd"), "{tree:?}");
+
+        drop(h);
+        let start = Instant::now();
+        let alive = |id: u32| Path::new(&format!("/proc/{id}")).exists();
+        while start.elapsed() < Duration::from_secs(10)
+            && (alive(pid) || tree.iter().any(|(id, _)| alive(*id)) || dir.exists())
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid) && !dir.exists(), "helper left behind");
+        let left: Vec<_> = tree.iter().filter(|(id, _)| alive(*id)).collect();
+        assert!(left.is_empty(), "left running: {left:?}");
+    }
+
+    #[test]
+    fn browser_engine_follows_the_pane() {
+        const MAGENTA: [u8; 3] = [255, 0, 255];
+        let port = serve();
+        let still = address(&format!("127.0.0.1:{port}/still")).unwrap();
+        let store = address(&format!("127.0.0.1:{port}/store")).unwrap();
+        let mut h = Harness::new();
+        // Nothing opens without an address.
+        h.engine.load(None);
+        assert!(!h.engine.has_page());
+
+        // Focus given before the page shows still reaches it.
+        h.engine.focus(true);
+        h.engine.load(Some(&still));
+        h.engine.show(200, 100);
+        h.wait_status(None);
+        h.wait_frame("the focused page", |b| near(b, 150, 50, MAGENTA));
+
+        // A pane that shows the page on every paint gets no new frames
+        // from a page that doesn't change.
+        std::thread::sleep(Duration::from_millis(300));
+        h.engine.take_frame();
+        let mut frames = 0;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(600) {
+            h.engine.show(200, 100);
+            frames += usize::from(h.engine.take_frame().is_some());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(frames, 0, "frames from a still page");
+
+        // A beforeunload handler doesn't hold the page.
+        h.click(50., 20.);
+        h.wait_status(Some(LOADING));
+        h.wait_status(None);
+        assert_eq!(h.engine.url().as_deref(), Some(store.as_str()));
+
+        // A page that empties itself is refused, and a reload brings it
+        // back.
+        h.engine.load(Some(&still));
+        h.wait_status(None);
+        h.click(50., 75.);
+        h.wait_status(Some("Only local web pages can open here."));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(h.engine.url().as_deref(), Some(still.as_str()));
+        assert!(h.freeze().is_none(), "nothing local to freeze");
+        h.engine.load(None);
+        h.wait_status(None);
+        assert!(h.freeze().is_some(), "the page is back");
+
+        // Focus asked for while hidden goes with the next hide.
+        h.engine.hide();
+        h.engine.focus(true);
+        h.engine.hide();
+        h.engine.load(Some(&still));
+        h.engine.show(200, 100);
+        h.wait_status(None);
+        h.wait_frame("the unfocused page", |b| near(b, 150, 50, GREEN));
+    }
+
+    #[test]
+    fn browser_engine_pages_keep_no_data_and_restart() {
+        let store = address(&format!("127.0.0.1:{}/store", serve())).unwrap();
+        let open = |h: &mut Harness, address: Option<&BrowserUrl>, want: [u8; 3]| {
+            h.engine.load(address);
+            h.wait_status(None);
+            h.wait_frame("the stored state", |b| near(b, 10, 10, want));
+        };
+        let mut a = Harness::new();
+        a.engine.show(200, 100);
+        open(&mut a, Some(&store), GREEN);
+        open(&mut a, None, RED);
+
+        let mut b = Harness::new();
+        b.engine.show(200, 100);
+        open(&mut b, Some(&store), GREEN);
+
+        let (pid, _) = a.helper();
+        // SAFETY: signals the helper this test started.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        a.wait_status(Some("Page stopped. Reload to try again."));
+        assert!(!a.engine.has_page());
+        assert!(a.freeze().is_none());
+        open(&mut a, None, GREEN);
+        assert!(a.engine.has_page());
+    }
+}

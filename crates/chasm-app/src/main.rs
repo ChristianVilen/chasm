@@ -1,4 +1,7 @@
 mod actions;
+#[cfg(target_os = "linux")]
+#[cfg_attr(not(test), expect(dead_code, reason = "only its tests drive it"))]
+mod browser_engine;
 mod changes;
 mod chat;
 mod chooser;

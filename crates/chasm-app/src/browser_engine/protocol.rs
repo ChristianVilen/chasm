@@ -1,0 +1,272 @@
+//! The framing between `Engine` and `helper.c`. Every message is a
+//! little-endian `u32` length, then that many bytes: a kind byte and its
+//! fields, little-endian, with text as UTF-8 to the end of the message.
+//!
+//! To the helper: `L` url (empty to retry or reload), `S` width height,
+//! `H`, `F` focused, `P` kind button modifiers x y, `K` down keyval
+//! modifiers, `W` modifiers x y dx dy, `A` (a frame was taken) and `Z` id
+//! script. From it: `R` (ready), `S` some text, `U` url (empty for none),
+//! `I` width height pixels, `Z` id width height layout-length layout
+//! pixels (zero width on failure) and `X` text (it couldn't start).
+use std::io::{self, Read};
+
+use super::{Bitmap, Capture, Modifiers, read_exact_or_end};
+
+/// The largest message the helper may send: a 16-megapixel frame and its
+/// layout.
+const MAX_MESSAGE: usize = 16_000_000 * 4 + 4 * 1024 * 1024;
+
+pub(super) enum Command<'a> {
+    Load(Option<&'a str>),
+    Show(u32, u32),
+    Hide,
+    Focus(bool),
+    Pointer {
+        kind: u8,
+        button: u8,
+        mods: u32,
+        x: f64,
+        y: f64,
+    },
+    Key {
+        down: bool,
+        keyval: u32,
+        mods: u32,
+    },
+    Scroll {
+        mods: u32,
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    },
+    Ack,
+    Freeze(u32, &'a str),
+}
+
+impl Command<'_> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = vec![0; 4];
+        match *self {
+            Command::Load(url) => {
+                b.push(b'L');
+                b.extend_from_slice(url.unwrap_or_default().as_bytes());
+            }
+            Command::Show(w, h) => {
+                b.push(b'S');
+                b.extend_from_slice(&w.to_le_bytes());
+                b.extend_from_slice(&h.to_le_bytes());
+            }
+            Command::Hide => b.push(b'H'),
+            Command::Focus(focused) => b.extend_from_slice(&[b'F', focused.into()]),
+            Command::Pointer {
+                kind,
+                button,
+                mods,
+                x,
+                y,
+            } => {
+                b.extend_from_slice(&[b'P', kind, button]);
+                b.extend_from_slice(&mods.to_le_bytes());
+                b.extend_from_slice(&x.to_le_bytes());
+                b.extend_from_slice(&y.to_le_bytes());
+            }
+            Command::Key { down, keyval, mods } => {
+                b.extend_from_slice(&[b'K', down.into()]);
+                b.extend_from_slice(&keyval.to_le_bytes());
+                b.extend_from_slice(&mods.to_le_bytes());
+            }
+            Command::Scroll { mods, x, y, dx, dy } => {
+                b.push(b'W');
+                b.extend_from_slice(&mods.to_le_bytes());
+                for v in [x, y, dx, dy] {
+                    b.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            Command::Ack => b.push(b'A'),
+            Command::Freeze(id, script) => {
+                b.push(b'Z');
+                b.extend_from_slice(&id.to_le_bytes());
+                b.extend_from_slice(script.as_bytes());
+            }
+        }
+        let len = (b.len() - 4) as u32;
+        b[..4].copy_from_slice(&len.to_le_bytes());
+        b
+    }
+}
+
+pub(super) enum Message {
+    Ready,
+    Status(Option<String>),
+    Url(Option<String>),
+    Frame(Bitmap),
+    Frozen(u32, Option<Capture>),
+}
+
+fn invalid(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("bad {what} from the page"),
+    )
+}
+
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn u32(&mut self) -> io::Result<u32> {
+        let (head, rest) = self
+            .0
+            .split_first_chunk::<4>()
+            .ok_or_else(|| invalid("field"))?;
+        self.0 = rest;
+        Ok(u32::from_le_bytes(*head))
+    }
+
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        let (head, rest) = self.0.split_at_checked(n).ok_or_else(|| invalid("field"))?;
+        self.0 = rest;
+        Ok(head)
+    }
+}
+
+fn text(bytes: &[u8]) -> io::Result<Option<String>> {
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid("text"))?;
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
+fn bitmap(width: u32, height: u32, pixels: &[u8]) -> io::Result<Bitmap> {
+    let size = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if width == 0 || height == 0 || size != Some(pixels.len()) {
+        return Err(invalid("frame"));
+    }
+    Ok(Bitmap {
+        width,
+        height,
+        bgra: pixels.to_vec(),
+    })
+}
+
+/// The next message, or `None` once the helper has closed its end. A
+/// helper that couldn't start yields an error of kind `Other` with its
+/// reason.
+pub(super) fn read(socket: &mut impl Read) -> io::Result<Option<Message>> {
+    let mut len = [0; 4];
+    if !read_exact_or_end(socket, &mut len)? {
+        return Ok(None);
+    }
+    let len = u32::from_le_bytes(len) as usize;
+    if len == 0 || len > MAX_MESSAGE {
+        return Err(invalid("length"));
+    }
+    let mut body = vec![0; len];
+    if !read_exact_or_end(socket, &mut body)? {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    decode(&body).map(Some)
+}
+
+pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
+    let (&kind, rest) = body.split_first().ok_or_else(|| invalid("message"))?;
+    let mut f = Fields(rest);
+    Ok(match kind {
+        b'R' => Message::Ready,
+        b'S' => {
+            let some = f.take(1)?[0] != 0;
+            let message = text(f.0)?;
+            Message::Status(if some {
+                Some(message.unwrap_or_default())
+            } else {
+                None
+            })
+        }
+        b'U' => Message::Url(text(f.0)?),
+        b'I' => {
+            let (w, h) = (f.u32()?, f.u32()?);
+            Message::Frame(bitmap(w, h, f.0)?)
+        }
+        b'Z' => {
+            let (id, w, h, n) = (f.u32()?, f.u32()?, f.u32()?, f.u32()?);
+            let layout = f.take(n as usize)?;
+            let capture = if w == 0 {
+                None
+            } else {
+                Some(Capture {
+                    layout: text(layout)?.ok_or_else(|| invalid("layout"))?,
+                    bitmap: bitmap(w, h, f.0)?,
+                })
+            };
+            Message::Frozen(id, capture)
+        }
+        b'X' => {
+            let reason = text(f.0)?.unwrap_or_default();
+            return Err(io::Error::other(reason));
+        }
+        _ => return Err(invalid("message")),
+    })
+}
+
+/// GDK's modifier mask: shift, control, mod1 (alt), and super with mod4.
+pub(super) fn modifiers(m: Modifiers) -> u32 {
+    let mut mask = 0;
+    if m.shift {
+        mask |= 1;
+    }
+    if m.control {
+        mask |= 1 << 2;
+    }
+    if m.alt {
+        mask |= 1 << 3;
+    }
+    if m.platform {
+        mask |= (1 << 6) | (1 << 26);
+    }
+    mask
+}
+
+/// The X keysym for a GPUI key name, or for the one character it types.
+pub(super) fn keyval(key: &str, text: Option<&str>) -> Option<u32> {
+    let named = match key {
+        "backspace" => 0xff08,
+        "tab" => 0xff09,
+        "enter" => 0xff0d,
+        "escape" => 0xff1b,
+        "home" => 0xff50,
+        "left" => 0xff51,
+        "up" => 0xff52,
+        "right" => 0xff53,
+        "down" => 0xff54,
+        "pageup" => 0xff55,
+        "pagedown" => 0xff56,
+        "end" => 0xff57,
+        "insert" => 0xff63,
+        "delete" => 0xffff,
+        "space" => 0x20,
+        _ => match key.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
+            Some(n @ 1..=24) => 0xffbd + n,
+            _ => 0,
+        },
+    };
+    if named != 0 {
+        return Some(named);
+    }
+    // With control held, `text` can be a control character; the key
+    // itself names what was pressed.
+    match text {
+        Some(text) if !text.chars().all(char::is_control) => char_keyval(text),
+        _ => char_keyval(key),
+    }
+}
+
+/// The keysym that types `text`, when it is one printable character.
+fn char_keyval(text: &str) -> Option<u32> {
+    let mut chars = text.chars();
+    let c = chars.next().filter(|_| chars.next().is_none())? as u32;
+    Some(match c {
+        0x20..=0x7e | 0xa0..=0xff => c,
+        0..=0x1f | 0x7f..=0x9f => return None,
+        _ => 0x0100_0000 | c,
+    })
+}

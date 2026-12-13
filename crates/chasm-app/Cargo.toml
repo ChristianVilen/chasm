@@ -80,5 +80,5 @@ tempfile = "3"
 cc = "1"
 
 [package.metadata.cargo-machete]
-# build.rs compiles the web view with it.
+# build.rs compiles the native page code with it.
 ignored = ["cc"]

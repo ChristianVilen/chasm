@@ -1,0 +1,830 @@
+// The page process behind `browser_engine`: one WebKitGTK view in a
+// GtkOffscreenWindow on a private broadway display that no one watches.
+// chasm-app talks to it over the socket on fd 3 using the framing in
+// `browser_engine/protocol.rs`; everything else it spawns gets no copy of
+// that socket. All GTK work happens on this process's main loop.
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <glib-unix.h>
+#include <gtk/gtk.h>
+#include <math.h>
+#include <signal.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <webkit2/webkit2.h>
+
+enum { FD = 3 };
+// Largest viewport and capture, in pixels, matching WebView.m's bound.
+enum { MAX_SIDE = 8192, MAX_PIXELS = 16000000 };
+// Live frames go out at most this often.
+enum { FRAME_MS = 33 };
+// A freeze that hasn't finished by then fails, as when a page script spins.
+enum { FREEZE_MS = 5000 };
+
+static const char LOADING[] = "Loading…";
+static const char NOT_LOCAL[] = "Only local web pages can open here.";
+
+static GtkWidget *window;
+static WebKitWebView *web;
+static GPid broadway;
+static GByteArray *inbox;
+static gboolean visible, focused, dirty, awaiting_ack, blocked, failed;
+static guint frame_timer;
+static gint64 last_frame;
+static guint generation;
+static char *pending;
+// The last local address the view showed. It stands in for an empty
+// document the page sent itself to, which `refused` marks.
+static char *last_local;
+static gboolean refused;
+static int width = 800, height = 600;
+static guint buttons;
+
+static void stop_broadway(void);
+static void remove_runtime(void);
+
+// Ends this process without returning to GTK, as when chasm-app is gone.
+static void quit_now(int code) {
+    stop_broadway();
+    remove_runtime();
+    _exit(code);
+}
+
+// --- Writing to chasm-app ---------------------------------------------------
+
+static void put(const void *data, size_t len) {
+    const char *p = data;
+    while (len) {
+        ssize_t n = write(FD, p, len);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            quit_now(0); // chasm-app is gone.
+        p += n;
+        len -= (size_t)n;
+    }
+}
+
+static void put_u32(uint32_t v) {
+    uint8_t b[4] = {v, v >> 8, v >> 16, v >> 24};
+    put(b, 4);
+}
+
+static void header(char kind, size_t body) {
+    put_u32((uint32_t)body + 1);
+    put(&kind, 1);
+}
+
+static void send_text(char kind, const char *text) {
+    size_t len = text ? strlen(text) : 0;
+    header(kind, len);
+    put(text, len);
+}
+
+static void status(const char *message) {
+    uint8_t some = message != NULL;
+    size_t len = message ? strlen(message) : 0;
+    header('S', 1 + len);
+    put(&some, 1);
+    put(message, len);
+}
+
+static void fatal(const char *message) {
+    send_text('X', message);
+    quit_now(1);
+}
+
+// --- The local page rule, as WebView.m and BrowserUrl state it -------------
+
+static gboolean local(const char *text) {
+    if (!text)
+        return FALSE;
+    g_autoptr(GUri) uri = g_uri_parse(text, G_URI_FLAGS_ENCODED, NULL);
+    if (!uri)
+        return FALSE;
+    const char *scheme = g_uri_get_scheme(uri), *host = g_uri_get_host(uri);
+    if (g_ascii_strcasecmp(scheme, "http") && g_ascii_strcasecmp(scheme, "https"))
+        return FALSE;
+    if (g_uri_get_userinfo(uri) || !host || g_uri_get_port(uri) == 0)
+        return FALSE;
+    if (!g_ascii_strcasecmp(host, "localhost"))
+        return TRUE;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET, host, &v4) == 1)
+        return (ntohl(v4.s_addr) >> 24) == 127;
+    return inet_pton(AF_INET6, host, &v6) == 1 && IN6_IS_ADDR_LOOPBACK(&v6);
+}
+
+static gboolean blank(const char *text) {
+    return text && (!strcmp(text, "about:blank") || !strcmp(text, "about:srcdoc"));
+}
+
+// --- Pixels ----------------------------------------------------------------
+
+// Copies an image surface as tightly packed premultiplied BGRA, the layout
+// of little-endian cairo ARGB32. Returns NULL for anything else or too big.
+static uint8_t *bgra(cairo_surface_t *surface, int *w, int *h) {
+    if (!surface || cairo_surface_get_type(surface) != CAIRO_SURFACE_TYPE_IMAGE)
+        return NULL;
+    cairo_surface_flush(surface);
+    cairo_format_t format = cairo_image_surface_get_format(surface);
+    *w = cairo_image_surface_get_width(surface);
+    *h = cairo_image_surface_get_height(surface);
+    if ((format != CAIRO_FORMAT_ARGB32 && format != CAIRO_FORMAT_RGB24) || *w <= 0 || *h <= 0 ||
+        *w > MAX_SIDE || *h > MAX_SIDE || (gint64)*w * *h > MAX_PIXELS)
+        return NULL;
+    int stride = cairo_image_surface_get_stride(surface);
+    const uint8_t *src = cairo_image_surface_get_data(surface);
+    if (!src || stride < *w * 4)
+        return NULL;
+    uint8_t *out = g_malloc((size_t)*w * *h * 4);
+    for (int y = 0; y < *h; y++) {
+        uint8_t *row = out + (size_t)y * *w * 4;
+        memcpy(row, src + (size_t)y * stride, (size_t)*w * 4);
+        if (format == CAIRO_FORMAT_RGB24)
+            for (int x = 0; x < *w; x++)
+                row[x * 4 + 3] = 0xff;
+    }
+    return out;
+}
+
+static gboolean send_frame(gpointer unused) {
+    frame_timer = 0;
+    if (!visible || awaiting_ack || !dirty)
+        return G_SOURCE_REMOVE;
+    int w, h;
+    g_autofree uint8_t *pixels =
+        bgra(gtk_offscreen_window_get_surface(GTK_OFFSCREEN_WINDOW(window)), &w, &h);
+    if (!pixels)
+        return G_SOURCE_REMOVE;
+    dirty = FALSE;
+    awaiting_ack = TRUE;
+    last_frame = g_get_monotonic_time();
+    size_t len = (size_t)w * h * 4;
+    header('I', 8 + len);
+    put_u32(w);
+    put_u32(h);
+    put(pixels, len);
+    return G_SOURCE_REMOVE;
+}
+
+static void schedule_frame(void) {
+    if (!visible || awaiting_ack || !dirty || frame_timer)
+        return;
+    gint64 wait = FRAME_MS - (g_get_monotonic_time() - last_frame) / 1000;
+    frame_timer = g_timeout_add(wait > 0 ? (guint)wait : 0, send_frame, NULL);
+}
+
+static gboolean damaged(GtkWidget *widget, GdkEvent *event, gpointer unused) {
+    dirty = TRUE;
+    schedule_frame();
+    return FALSE;
+}
+
+// --- Freeze ----------------------------------------------------------------
+
+typedef struct {
+    uint32_t id;
+    guint generation;
+    char *script;
+    char *before;
+    cairo_surface_t *image;
+    guint timeout;
+    gboolean done;
+} Freeze;
+
+static void finish(Freeze *f, cairo_surface_t *image) {
+    if (!f->done) {
+        int w = 0, h = 0;
+        g_autofree uint8_t *pixels = image ? bgra(image, &w, &h) : NULL;
+        size_t layout = pixels ? strlen(f->before) : 0, len = pixels ? (size_t)w * h * 4 : 0;
+        header('Z', 16 + layout + len);
+        put_u32(f->id);
+        put_u32(pixels ? w : 0);
+        put_u32(pixels ? h : 0);
+        put_u32(layout);
+        put(f->before, layout);
+        put(pixels, len);
+    }
+    f->done = TRUE;
+}
+
+// The freeze still waiting on WebKit. A page whose scripts spin holds one
+// until it stops spinning, and later freezes fail meanwhile.
+static Freeze *freezing;
+
+static void freeze_free(Freeze *f) {
+    if (freezing == f)
+        freezing = NULL;
+    if (f->timeout)
+        g_source_remove(f->timeout);
+    if (f->image)
+        cairo_surface_destroy(f->image);
+    g_free(f->script);
+    g_free(f->before);
+    g_free(f);
+}
+
+static gboolean freeze_timeout(gpointer data) {
+    Freeze *f = data;
+    f->timeout = 0;
+    finish(f, NULL);
+    return G_SOURCE_REMOVE;
+}
+
+static char *layout_result(GAsyncResult *result) {
+    g_autoptr(GError) error = NULL;
+    g_autoptr(JSCValue) value = webkit_web_view_evaluate_javascript_finish(web, result, &error);
+    return value && jsc_value_is_string(value) ? jsc_value_to_string(value) : NULL;
+}
+
+static gboolean current(Freeze *f) {
+    return !f->done && f->generation == generation;
+}
+
+static void after_layout(GObject *source, GAsyncResult *result, gpointer data);
+
+static void snapshotted(GObject *source, GAsyncResult *result, gpointer data) {
+    Freeze *f = data;
+    g_autoptr(GError) error = NULL;
+    f->image = webkit_web_view_get_snapshot_finish(web, result, &error);
+    if (!f->image || !current(f)) {
+        finish(f, NULL);
+        return freeze_free(f);
+    }
+    webkit_web_view_evaluate_javascript(web, f->script, -1, "chasm", NULL, NULL, after_layout, f);
+}
+
+static void after_layout(GObject *source, GAsyncResult *result, gpointer data) {
+    Freeze *f = data;
+    g_autofree char *after = layout_result(result);
+    finish(f, current(f) && after && !strcmp(after, f->before) ? f->image : NULL);
+    freeze_free(f);
+}
+
+static void before_layout(GObject *source, GAsyncResult *result, gpointer data) {
+    Freeze *f = data;
+    f->before = layout_result(result);
+    if (!f->before || !current(f)) {
+        finish(f, NULL);
+        return freeze_free(f);
+    }
+    webkit_web_view_get_snapshot(web, WEBKIT_SNAPSHOT_REGION_VISIBLE, WEBKIT_SNAPSHOT_OPTIONS_NONE,
+                                 NULL, snapshotted, f);
+}
+
+static void freeze(uint32_t id, const char *script, size_t len) {
+    Freeze *f = g_new0(Freeze, 1);
+    f->id = id;
+    f->generation = generation;
+    if (freezing || !visible || webkit_web_view_is_loading(web) || pending ||
+        !local(webkit_web_view_get_uri(web))) {
+        finish(f, NULL);
+        return freeze_free(f);
+    }
+    freezing = f;
+    f->script = g_strndup(script, len);
+    f->timeout = g_timeout_add(FREEZE_MS, freeze_timeout, f);
+    webkit_web_view_evaluate_javascript(web, f->script, -1, "chasm", NULL, NULL, before_layout, f);
+}
+
+// --- Input -----------------------------------------------------------------
+
+static guint32 now(void) {
+    return (guint32)(g_get_monotonic_time() / 1000);
+}
+
+static GdkSeat *seat(void) {
+    return gdk_display_get_default_seat(gdk_display_get_default());
+}
+
+static GdkEvent *event(GdkEventType type, GdkDevice *device) {
+    GdkEvent *e = gdk_event_new(type);
+    e->any.window = g_object_ref(gtk_widget_get_window(GTK_WIDGET(web)));
+    e->any.send_event = TRUE;
+    gdk_event_set_device(e, device);
+    gdk_event_set_source_device(e, device);
+    return e;
+}
+
+static void dispatch(GdkEvent *e) {
+    gtk_main_do_event(e);
+    gdk_event_free(e);
+}
+
+static guint button_mask(guint button) {
+    return button == 1 ? GDK_BUTTON1_MASK : button == 2 ? GDK_BUTTON2_MASK : GDK_BUTTON3_MASK;
+}
+
+// kind: 0 move, 1 press, 2 release, 3 leave.
+static void pointer(uint8_t kind, uint8_t button, guint mods, double x, double y) {
+    if (button < 1 || button > 3)
+        button = 1;
+    GdkDevice *device = gdk_seat_get_pointer(seat());
+    if (kind == 3) {
+        GdkEvent *e = event(GDK_LEAVE_NOTIFY, device);
+        e->crossing.time = now();
+        e->crossing.x = e->crossing.x_root = x;
+        e->crossing.y = e->crossing.y_root = y;
+        e->crossing.mode = GDK_CROSSING_NORMAL;
+        e->crossing.detail = GDK_NOTIFY_ANCESTOR;
+        e->crossing.state = mods | buttons;
+        return dispatch(e);
+    }
+    if (kind == 0) {
+        GdkEvent *e = event(GDK_MOTION_NOTIFY, device);
+        e->motion.time = now();
+        e->motion.x = e->motion.x_root = x;
+        e->motion.y = e->motion.y_root = y;
+        e->motion.state = mods | buttons;
+        return dispatch(e);
+    }
+    GdkEvent *e = event(kind == 1 ? GDK_BUTTON_PRESS : GDK_BUTTON_RELEASE, device);
+    e->button.time = now();
+    e->button.x = e->button.x_root = x;
+    e->button.y = e->button.y_root = y;
+    e->button.button = button;
+    e->button.state = mods | buttons;
+    if (kind == 1)
+        buttons |= button_mask(button);
+    else
+        buttons &= ~button_mask(button);
+    dispatch(e);
+}
+
+static void key(gboolean pressed, guint keyval, guint mods) {
+    GdkEvent *e = event(pressed ? GDK_KEY_PRESS : GDK_KEY_RELEASE, gdk_seat_get_keyboard(seat()));
+    GdkKeymapKey *keys = NULL;
+    gint n = 0;
+    gdk_keymap_get_entries_for_keyval(gdk_keymap_get_for_display(gdk_display_get_default()),
+                                      keyval, &keys, &n);
+    e->key.time = now();
+    e->key.keyval = keyval;
+    e->key.state = mods;
+    e->key.hardware_keycode = n ? keys[0].keycode : 0;
+    e->key.group = n ? keys[0].group : 0;
+    g_free(keys);
+    dispatch(e);
+}
+
+// WebKitGTK scrolls a mouse wheel's smooth delta by this many pixels per
+// unit along a view side this long (WebCore's Scrollbar::pixelsPerLineStep).
+static double line_step(int side) {
+    return (int)pow(side, 2. / 3.);
+}
+
+// dx and dy are CSS pixels; smooth scrolling is off, so they land exactly.
+static void scroll(guint mods, double x, double y, double dx, double dy) {
+    GdkEvent *e = event(GDK_SCROLL, gdk_seat_get_pointer(seat()));
+    e->scroll.time = now();
+    e->scroll.x = e->scroll.x_root = x;
+    e->scroll.y = e->scroll.y_root = y;
+    e->scroll.direction = GDK_SCROLL_SMOOTH;
+    e->scroll.delta_x = dx / line_step(width);
+    e->scroll.delta_y = dy / line_step(height);
+    // Shift would swap the axes, which chasm-app has already chosen.
+    e->scroll.state = (mods & ~GDK_SHIFT_MASK) | buttons;
+    dispatch(e);
+}
+
+static void focus(gboolean in) {
+    GdkEvent *e = gdk_event_new(GDK_FOCUS_CHANGE);
+    e->focus_change.window = g_object_ref(gtk_widget_get_window(window));
+    e->focus_change.send_event = TRUE;
+    e->focus_change.in = in;
+    gdk_event_set_device(e, gdk_seat_get_keyboard(seat()));
+    if (in)
+        gtk_widget_grab_focus(GTK_WIDGET(web));
+    dispatch(e);
+}
+
+// --- Visibility and size ---------------------------------------------------
+
+static void release_buttons(void) {
+    for (guint b = 1; b <= 3; b++)
+        if (buttons & button_mask(b))
+            pointer(2, b, 0, -1, -1);
+}
+
+// Showing again at the same size changes nothing, so a pane may call it
+// on every paint.
+static void show(int w, int h) {
+    w = CLAMP(w, 1, MAX_SIDE);
+    h = MIN(CLAMP(h, 1, MAX_SIDE), MAX_PIXELS / w);
+    if (w != width || h != height) {
+        generation++;
+        width = w;
+        height = h;
+        gtk_widget_set_size_request(GTK_WIDGET(web), w, h);
+        gtk_window_resize(GTK_WINDOW(window), w, h);
+        dirty = TRUE;
+    }
+    if (!visible) {
+        visible = TRUE;
+        gtk_widget_show(window);
+        if (focused)
+            focus(TRUE);
+        dirty = TRUE;
+    }
+    schedule_frame();
+}
+
+static void hide(void) {
+    focused = FALSE;
+    if (!visible)
+        return;
+    generation++;
+    release_buttons();
+    focus(FALSE);
+    visible = FALSE;
+    gtk_widget_hide(window);
+    if (frame_timer)
+        g_source_remove(frame_timer);
+    frame_timer = 0;
+    // chasm-app drops an unread frame on hiding, so showing again sends one.
+    awaiting_ack = FALSE;
+}
+
+// --- Navigation ------------------------------------------------------------
+
+static void load(const char *address, size_t len) {
+    if (!len && !pending) {
+        if (!local(webkit_web_view_get_uri(web)) && last_local)
+            webkit_web_view_load_uri(web, last_local);
+        else
+            webkit_web_view_reload(web);
+        return;
+    }
+    g_autofree char *url = len ? g_strndup(address, len) : g_strdup(pending);
+    if (!local(url))
+        return;
+    g_free(pending);
+    pending = g_strdup(url);
+    webkit_web_view_load_uri(web, url);
+}
+
+static void send_url(void) {
+    const char *uri = webkit_web_view_get_uri(web);
+    if (local(uri)) {
+        g_free(last_local);
+        last_local = g_strdup(uri);
+    }
+    send_text('U', last_local);
+}
+
+static void uri_changed(GObject *object, GParamSpec *spec, gpointer unused) {
+    send_url();
+}
+
+static void load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer unused) {
+    const char *uri = webkit_web_view_get_uri(web);
+    if (event == WEBKIT_LOAD_STARTED) {
+        generation++;
+        blocked = failed = refused = FALSE;
+        status(LOADING);
+    } else if (event == WEBKIT_LOAD_COMMITTED && !local(uri)) {
+        // Navigation policy lets every frame open an empty document, but
+        // this signal is the page's own, which must stay local. WebKitGTK
+        // says which frame navigated only now, so the empty page stays
+        // until a reload goes back to the last local one.
+        refused = TRUE;
+        status(NOT_LOCAL);
+    } else if (event == WEBKIT_LOAD_FINISHED && !failed && !refused) {
+        g_clear_pointer(&pending, g_free);
+        status(NULL);
+    }
+}
+
+static gboolean load_failed(WebKitWebView *view, WebKitLoadEvent event, char *uri, GError *error,
+                            gpointer unused) {
+    generation++;
+    failed = TRUE;
+    gboolean ours = error->domain == WEBKIT_POLICY_ERROR ||
+                    g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED);
+    if (!blocked && !ours)
+        status("Cannot load this page. Check the server and try again.");
+    return TRUE;
+}
+
+static void terminated(WebKitWebView *view, WebKitWebProcessTerminationReason reason,
+                       gpointer unused) {
+    generation++;
+    status("Page stopped. Reload to try again.");
+}
+
+static gboolean decide(WebKitWebView *view, WebKitPolicyDecision *decision,
+                       WebKitPolicyDecisionType type, gpointer unused) {
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+        // WebKitGTK doesn't say which frame navigates, so every frame may
+        // also go to an empty document; load_changed refuses the page's own.
+        WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(
+            WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+        const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(action));
+        if (local(uri) || blank(uri)) {
+            webkit_policy_decision_use(decision);
+        } else {
+            webkit_policy_decision_ignore(decision);
+            status(NOT_LOCAL);
+        }
+    } else if (type == WEBKIT_POLICY_DECISION_TYPE_RESPONSE) {
+        WebKitResponsePolicyDecision *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
+        gboolean main = webkit_response_policy_decision_is_main_frame_main_resource(response);
+        const char *uri =
+            webkit_uri_response_get_uri(webkit_response_policy_decision_get_response(response));
+        if (webkit_response_policy_decision_is_mime_type_supported(response) &&
+            (local(uri) || (!main && blank(uri)))) {
+            webkit_policy_decision_use(decision);
+        } else {
+            webkit_policy_decision_ignore(decision);
+            if (main) {
+                blocked = TRUE;
+                status("Cannot open this response.");
+            }
+        }
+    } else {
+        webkit_policy_decision_ignore(decision);
+    }
+    return TRUE;
+}
+
+// --- Native UI the page must not reach ---------------------------------------
+
+static GtkWidget *no_window(WebKitWebView *view, WebKitNavigationAction *action, gpointer unused) {
+    return NULL;
+}
+
+static gboolean deny_permission(WebKitWebView *view, WebKitPermissionRequest *request,
+                                gpointer unused) {
+    webkit_permission_request_deny(request);
+    return TRUE;
+}
+
+static gboolean cancel_file_chooser(WebKitWebView *view, WebKitFileChooserRequest *request,
+                                    gpointer unused) {
+    webkit_file_chooser_request_cancel(request);
+    return TRUE;
+}
+
+static gboolean cancel_authentication(WebKitWebView *view, WebKitAuthenticationRequest *request,
+                                      gpointer unused) {
+    webkit_authentication_request_cancel(request);
+    return TRUE;
+}
+
+static gboolean close_option_menu(WebKitWebView *view, WebKitOptionMenu *menu, GdkEvent *event,
+                                  GdkRectangle *rect, gpointer unused) {
+    webkit_option_menu_close(menu);
+    return TRUE;
+}
+
+// Alerts close, confirms and prompts decline, and leaving a page always
+// goes ahead, as in WebView.m.
+static gboolean answer_dialog(WebKitWebView *view, WebKitScriptDialog *dialog, gpointer unused) {
+    if (webkit_script_dialog_get_dialog_type(dialog) == WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM)
+        webkit_script_dialog_confirm_set_confirmed(dialog, TRUE);
+    return TRUE;
+}
+
+static void cancel_download(WebKitWebContext *context, WebKitDownload *download, gpointer unused) {
+    webkit_download_cancel(download);
+}
+
+// --- Commands from chasm-app --------------------------------------------------
+
+static uint32_t u32(const uint8_t *p) {
+    return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static double f64(const uint8_t *p) {
+    uint64_t bits = 0;
+    for (int i = 7; i >= 0; i--)
+        bits = bits << 8 | p[i];
+    double v;
+    memcpy(&v, &bits, 8);
+    return isfinite(v) ? v : 0;
+}
+
+static void command(const uint8_t *m, size_t len) {
+    if (!len)
+        return;
+    const uint8_t *a = m + 1;
+    size_t n = len - 1;
+    switch (m[0]) {
+    case 'L':
+        return load((const char *)a, n);
+    case 'S':
+        if (n == 8)
+            show((int)MIN(u32(a), MAX_SIDE), (int)MIN(u32(a + 4), MAX_SIDE));
+        return;
+    case 'H':
+        return hide();
+    case 'F':
+        if (n == 1) {
+            focused = a[0];
+            if (visible)
+                focus(focused);
+        }
+        return;
+    case 'P':
+        if (n == 22 && visible)
+            pointer(a[0], a[1], u32(a + 2), f64(a + 6), f64(a + 14));
+        return;
+    case 'K':
+        if (n == 9 && visible)
+            key(a[0], u32(a + 1), u32(a + 5));
+        return;
+    case 'W':
+        if (n == 36 && visible)
+            scroll(u32(a), f64(a + 4), f64(a + 12), f64(a + 20), f64(a + 28));
+        return;
+    case 'A':
+        awaiting_ack = FALSE;
+        schedule_frame();
+        return;
+    case 'Z':
+        if (n >= 4)
+            freeze(u32(a), (const char *)a + 4, n - 4);
+        return;
+    }
+}
+
+static gboolean readable(gint fd, GIOCondition condition, gpointer unused) {
+    uint8_t buf[65536];
+    ssize_t n = read(fd, buf, sizeof buf);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+        return G_SOURCE_CONTINUE;
+    if (n <= 0) {
+        gtk_main_quit();
+        return G_SOURCE_REMOVE;
+    }
+    g_byte_array_append(inbox, buf, (guint)n);
+    while (inbox->len >= 4) {
+        uint32_t len = u32(inbox->data);
+        if (len > 64 * 1024 * 1024)
+            fatal("command too large");
+        if (inbox->len < 4 + len)
+            break;
+        command(inbox->data + 4, len);
+        g_byte_array_remove_range(inbox, 0, 4 + len);
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean terminate(gpointer unused) {
+    gtk_main_quit();
+    return G_SOURCE_REMOVE;
+}
+
+// --- Startup ---------------------------------------------------------------
+
+static pid_t parent;
+
+static void die_with_parent(gpointer unused) {
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() != parent)
+        _exit(1);
+}
+
+// Starts broadwayd on display :0 of the private XDG_RUNTIME_DIR, its web
+// side on a socket file there, and waits until GDK can connect.
+static void start_broadway(void) {
+    const char *dir = g_getenv("XDG_RUNTIME_DIR");
+    g_autofree char *program = g_find_program_in_path("broadwayd");
+    if (!program)
+        program = g_strdup(CHASM_BROADWAYD);
+    g_autofree char *http = g_build_filename(dir, "http", NULL);
+    char *argv[] = {program, "--unixsocket", http, ":0", NULL};
+    g_autoptr(GError) error = NULL;
+    parent = getpid();
+    if (!g_spawn_async(NULL, argv, NULL,
+                       G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL |
+                           G_SPAWN_STDERR_TO_DEV_NULL,
+                       die_with_parent, NULL, &broadway, &error))
+        fatal("cannot start broadwayd");
+    // GDK's client socket for display :0, in the abstract namespace.
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    int path = snprintf(addr.sun_path + 1, sizeof addr.sun_path - 1, "%s/broadway1.socket", dir);
+    if (path <= 0 || (size_t)path >= sizeof addr.sun_path - 1)
+        fatal("runtime directory path too long");
+    socklen_t size = offsetof(struct sockaddr_un, sun_path) + 1 + path;
+    for (int i = 0; i < 500; i++) {
+        int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        gboolean up = s >= 0 && connect(s, (struct sockaddr *)&addr, size) == 0;
+        if (s >= 0)
+            close(s);
+        if (up)
+            return;
+        if (waitpid(broadway, NULL, WNOHANG) == broadway) {
+            broadway = 0;
+            fatal("broadwayd exited");
+        }
+        g_usleep(10000);
+    }
+    fatal("broadwayd did not start");
+}
+
+static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    remove(path);
+    return 0;
+}
+
+// Removes the private directory chasm-app made for this process, which
+// chasm-app also does if this process is killed instead.
+static void remove_runtime(void) {
+    const char *dir = g_getenv("XDG_RUNTIME_DIR");
+    g_autofree char *name = dir ? g_path_get_basename(dir) : NULL;
+    if (name && g_str_has_prefix(name, "chasm-webkit-"))
+        nftw(dir, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+}
+
+static void stop_broadway(void) {
+    if (broadway > 0) {
+        kill(broadway, SIGTERM);
+        waitpid(broadway, NULL, 0);
+        broadway = 0;
+    }
+}
+
+static WebKitWebView *create_view(void) {
+    g_autoptr(WebKitMemoryPressureSettings) memory = webkit_memory_pressure_settings_new();
+    webkit_memory_pressure_settings_set_memory_limit(memory, 1024);
+    webkit_website_data_manager_set_memory_pressure_settings(memory);
+    g_autoptr(WebKitWebsiteDataManager) data = webkit_website_data_manager_new_ephemeral();
+    g_autoptr(WebKitWebContext) context = g_object_new(
+        WEBKIT_TYPE_WEB_CONTEXT, "website-data-manager", data, "memory-pressure-settings", memory,
+        NULL);
+    webkit_web_context_set_sandbox_enabled(context, TRUE);
+    webkit_web_context_set_cache_model(context, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+    g_signal_connect(context, "download-started", G_CALLBACK(cancel_download), NULL);
+    if (!webkit_web_context_get_sandbox_enabled(context) ||
+        !webkit_website_data_manager_is_ephemeral(data))
+        fatal("cannot isolate the page");
+
+    WebKitSettings *settings = webkit_settings_new_with_settings(
+        "enable-developer-extras", FALSE, "javascript-can-open-windows-automatically", FALSE,
+        "enable-smooth-scrolling", FALSE, "enable-fullscreen", FALSE, "enable-webrtc", FALSE, "enable-media-stream", FALSE,
+        "enable-write-console-messages-to-stdout", FALSE, "allow-file-access-from-file-urls", FALSE,
+        "allow-universal-access-from-file-urls", FALSE, NULL);
+    WebKitWebView *view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context, "settings",
+                                       settings, "is-ephemeral", TRUE, NULL);
+    g_object_unref(settings);
+
+    g_signal_connect(view, "decide-policy", G_CALLBACK(decide), NULL);
+    g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), NULL);
+    g_signal_connect(view, "load-failed", G_CALLBACK(load_failed), NULL);
+    g_signal_connect(view, "notify::uri", G_CALLBACK(uri_changed), NULL);
+    g_signal_connect(view, "web-process-terminated", G_CALLBACK(terminated), NULL);
+    g_signal_connect(view, "create", G_CALLBACK(no_window), NULL);
+    g_signal_connect(view, "permission-request", G_CALLBACK(deny_permission), NULL);
+    g_signal_connect(view, "run-file-chooser", G_CALLBACK(cancel_file_chooser), NULL);
+    g_signal_connect(view, "authenticate", G_CALLBACK(cancel_authentication), NULL);
+    g_signal_connect(view, "show-option-menu", G_CALLBACK(close_option_menu), NULL);
+    g_signal_connect(view, "script-dialog", G_CALLBACK(answer_dialog), NULL);
+    const char *quiet[] = {"context-menu", "print", "show-notification", "enter-fullscreen",
+                           "run-color-chooser"};
+    for (size_t i = 0; i < G_N_ELEMENTS(quiet); i++)
+        g_signal_connect(view, quiet[i], G_CALLBACK(gtk_true), NULL);
+    return view;
+}
+
+int main(int argc, char **argv) {
+    if (fcntl(FD, F_SETFD, FD_CLOEXEC) < 0)
+        return 2;
+    signal(SIGPIPE, SIG_IGN);
+    start_broadway();
+    gdk_set_allowed_backends("broadway");
+    if (!gtk_init_check(&argc, &argv))
+        fatal("cannot open the private display");
+    // Broadway reports no resolution, which WebKit reads as a negative zoom.
+    g_object_set(gtk_settings_get_default(), "gtk-xft-dpi", 96 * 1024, NULL);
+    gdk_screen_set_resolution(gdk_screen_get_default(), 96.0);
+
+    web = create_view();
+    window = gtk_offscreen_window_new();
+    gtk_widget_set_size_request(GTK_WIDGET(web), width, height);
+    gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(web));
+    gtk_widget_show(GTK_WIDGET(web));
+    gtk_widget_realize(window);
+    g_signal_connect(window, "damage-event", G_CALLBACK(damaged), NULL);
+
+    inbox = g_byte_array_new();
+    g_unix_fd_add(FD, G_IO_IN | G_IO_HUP | G_IO_ERR, readable, NULL);
+    g_unix_signal_add(SIGTERM, terminate, NULL);
+    g_unix_signal_add(SIGINT, terminate, NULL);
+    send_text('R', NULL);
+    gtk_main();
+
+    gtk_widget_destroy(window);
+    stop_broadway();
+    remove_runtime();
+    return 0;
+}
