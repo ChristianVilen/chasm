@@ -1702,6 +1702,124 @@ fn async_questions_take_prompts_after_completion_and_during_work() {
     );
 }
 
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A Codex agent in a project's main checkout that ended its turn on an
+/// async question takes a plain follow-up at once while another worktree
+/// merges into that checkout: the merge's pre_merge hook still runs when
+/// `turn/start` goes out.
+#[test]
+fn a_prompt_starts_a_turn_while_a_worktree_merges_into_its_checkout() {
+    let live = Live::codex(&[include_str!("async-questions.ndjson").into()]);
+    let mut app = App::new(&live);
+    let base = live.env.home.path().join(format!("merge-{}", now_ns()));
+    let (root, feature) = (base.join("repo"), base.join("feature"));
+    fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    fs::write(
+        root.join(".workmux.yaml"),
+        r#"pre_merge:
+  - |
+    echo $$ > "$WM_PROJECT_ROOT/../merge.pid"
+    while [ ! -e "$WM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+"#,
+    )
+    .unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "init"]);
+    git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            feature.to_str().unwrap(),
+        ],
+    );
+    git(
+        &feature,
+        &["commit", "-q", "--allow-empty", "-m", "feature"],
+    );
+    let project = match live.ctl(Ctl::ProjectAdd { path: root.clone() }) {
+        Response::ProjectAdded { project_id, .. } => chasm_protocol::ProjectId(project_id),
+        other => panic!("{other:?}"),
+    };
+    let session = match app.act(Action::NewSession {
+        parent: None,
+        harness: Harness::Codex,
+        cwd: root.to_str().unwrap().to_owned(),
+        resume: None,
+        fork: false,
+        ask_approvals: false,
+    }) {
+        ActResult::Done {
+            created: Some(Created::Session { session }),
+            ..
+        } => session,
+        other => panic!("{other:?}\n{}", live.log()),
+    };
+    let id = session.to_string();
+    send(&mut app, session, "Choose an accent colour");
+    wait_turn(&live, &id, RunSeq(1), 1);
+    wait_until("the async question", || {
+        live.timeline(&id)
+            .iter()
+            .any(|(_, item)| matches!(item.body, ItemBody::AsyncQuestions { .. }))
+    });
+
+    let merge = chasm_client::new_action_id();
+    app.client.act_with_id(
+        merge,
+        Action::MergeWorktree {
+            worktree: chasm_protocol::WorktreeRef {
+                project,
+                path: feature.to_str().unwrap().to_owned(),
+            },
+            wait: false,
+            into: None,
+            rebase: Some(true),
+            no_verify: false,
+            from: None,
+            remove: false,
+        },
+    );
+    wait_until("the pre_merge hook to start", || {
+        base.join("merge.pid").exists()
+    });
+    send(&mut app, session, "What would the second option look like?");
+    let starts = || {
+        written(&live, &id, "1")
+            .iter()
+            .filter(|w| w["method"] == "turn/start")
+            .count()
+    };
+    // The hook waits for `release`, so the merge still runs.
+    wait_until("the follow-up's turn/start", || starts() == 2);
+
+    fs::write(base.join("release"), "").unwrap();
+    let result = app.ack(merge);
+    assert!(
+        matches!(
+            result,
+            ActResult::Done {
+                created: Some(Created::Merged { .. }),
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+}
+
 /// Codex's question for the user opens a question card, and the answer
 /// goes back by the question's ID.
 #[test]

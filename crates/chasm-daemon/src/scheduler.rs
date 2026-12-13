@@ -1640,8 +1640,9 @@ fn commit(
     if crate::removal::holds_session(&tx, session).map_err(|e| e.to_string())? {
         return Ok(Committed::No);
     }
-    // Nor while a rebase, merge or unlock works in its checkout, which
-    // checked that no turn ran; releasing the hold pokes the session.
+    // Nor while a rebase, merge or unlock rewrites its checkout's branch,
+    // which checked that no turn ran; releasing the hold pokes the
+    // session. A merge into its checkout doesn't wait for its turns.
     if let Some(cwd) = tx
         .query_row(
             "SELECT cwd FROM sessions WHERE session_id = ?1",

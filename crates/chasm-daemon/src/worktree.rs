@@ -129,7 +129,7 @@ pub struct Running {
     /// By operation ID.
     runs: Mutex<HashMap<ActionId, Waiters>>,
     /// The checkouts each rebase, merge or unlock works in, by its action.
-    held: Mutex<HashMap<ActionId, Vec<PathBuf>>>,
+    held: Mutex<HashMap<ActionId, Vec<HeldCheckout>>>,
     /// The front of each queue owns the target, even between releasing
     /// the previous merge's checkouts and acquiring the next pair.
     merges: Mutex<HashMap<MergeTarget, VecDeque<ActionId>>>,
@@ -141,6 +141,12 @@ pub struct Running {
 
 /// The repository and branch, including branches checked out nowhere.
 type MergeTarget = (PathBuf, String);
+
+/// A checkout a rebase, merge or unlock holds.
+struct HeldCheckout {
+    path: PathBuf,
+    role: CheckoutRole,
+}
 
 impl Running {
     pub(crate) fn connection_closed(&self) {
@@ -655,23 +661,31 @@ fn busy(shared: &Shared, running: &HashMap<ActionId, Waiters>, path: &Path) -> b
     running
         .values()
         .any(|w| Path::new(&w.progress.row().path) == path)
-        || held.values().flatten().any(|held| held == path)
+        || held.values().flatten().any(|held| held.path == path)
 }
 
 /// Whether a rebase, merge or unlock works on, in or above the worktree
 /// at `dir`.
 fn held_over(ops: &Running, dir: &Path) -> bool {
-    let held = ops.held.lock().unwrap();
-    held.values()
-        .flatten()
-        .any(|path| path.starts_with(dir) || dir.starts_with(path))
+    held_over_by(ops, dir, |_| true)
 }
 
-/// Whether a rebase, merge or unlock works on, in or above `dir`, where a
-/// session's turn would start.
+fn held_over_by(ops: &Running, dir: &Path, counts: impl Fn(&CheckoutRole) -> bool) -> bool {
+    let held = ops.held.lock().unwrap();
+    held.values().flatten().any(|held| {
+        counts(&held.role) && (held.path.starts_with(dir) || dir.starts_with(&held.path))
+    })
+}
+
+/// Whether a rebase, merge or unlock rewrites the branch of the worktree
+/// on, in or above `dir`, where a session's turn would start. A merge's
+/// target checkout doesn't count: a turn running there doesn't stop the
+/// merge either, and its files change only as the merge fast-forwards it.
 pub(crate) fn landing_in(shared: &Shared, dir: &Path) -> bool {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
-    held_over(&shared.worktree_ops, &dir)
+    held_over_by(&shared.worktree_ops, &dir, |role| {
+        matches!(role, CheckoutRole::Source)
+    })
 }
 
 /// Queues `result` as `conn`'s `Ack` and waits until it is queued.
@@ -2836,7 +2850,7 @@ pub(crate) fn land(
         target: None,
         wait: matches!(action, Action::MergeWorktree { wait: true, .. }).then_some(conn),
     };
-    hold.add(Path::new(&worktree.path))?;
+    hold.add(Path::new(&worktree.path), CheckoutRole::Source)?;
     let result = match action {
         Action::UnlockWorktree { .. } => unlock(shared, worktree),
         Action::RebaseWorktree { onto, from, .. } => {
@@ -2889,14 +2903,14 @@ struct Hold<'a> {
 }
 
 impl Hold<'_> {
-    /// Holds the worktree at `path` too, unless an operation, another
-    /// rebase, merge or unlock, or a rewind or undo putting files back is
-    /// there.
-    fn add(&mut self, path: &Path) -> Result<(), Rejection> {
+    /// Holds the worktree at `path` too, as `role`, unless an operation,
+    /// another rebase, merge or unlock, or a rewind or undo putting files
+    /// back is there.
+    fn add(&mut self, path: &Path, role: CheckoutRole) -> Result<(), Rejection> {
         let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         let ops = &self.shared.worktree_ops;
-        let mine =
-            (ops.held.lock().unwrap().get(&self.action)).is_some_and(|paths| paths.contains(&path));
+        let mine = (ops.held.lock().unwrap().get(&self.action))
+            .is_some_and(|held| held.iter().any(|h| h.path == path));
         if mine {
             return Ok(());
         }
@@ -2910,7 +2924,9 @@ impl Hold<'_> {
             return Err(Rejection::WorktreeBusy {});
         }
         let mut held = ops.held.lock().unwrap();
-        held.entry(self.action).or_default().push(path);
+        held.entry(self.action)
+            .or_default()
+            .push(HeldCheckout { path, role });
         Ok(())
     }
 
@@ -3169,7 +3185,8 @@ fn merge(
             if let Some(reason) = shared.state().rejection() {
                 return Err(rejected(reason));
             }
-            hold.add(Path::new(&worktree.path)).map_err(rejected)?;
+            hold.add(Path::new(&worktree.path), CheckoutRole::Source)
+                .map_err(rejected)?;
             let (fresh, source, tools, target) = inspect()?;
             if fresh.project.git_dir != catalog.project.git_dir
                 || source.branch != found.branch
@@ -3194,7 +3211,7 @@ fn merge(
         .map(|w| w.path.clone());
     if let Some(dir) = base_dir.filter(|dir| *dir != found.path) {
         // Its rebase or conflict isn't the merge's to abort.
-        if let Err(reason) = hold.add(&dir) {
+        if let Err(reason) = hold.add(&dir, CheckoutRole::MergeTarget) {
             return rejected(reason);
         }
         if let Err(result) = agents_busy(shared, &dir, from, CheckoutRole::MergeTarget) {
