@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -109,6 +110,57 @@ awk() { cat >/dev/null; return 2; }
         result = subprocess.run(["bash", "-c", code], env=dict(os.environ, HOME=str(self.out)),
                                 capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 1)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin" and shutil.which("magick"),
+                         "requires macOS Vision and ImageMagick")
+    def test_shoot_scans_only_current_captures(self):
+        root = self.out.parent
+        state = root / "state"
+        state.mkdir()
+        (state / "data").write_text("lumen")
+        stale = self.out / "nested" / "old.png"
+        stale.parent.mkdir(parents=True)
+        for name, label in (("control", "lumen project"), ("other", "demo project"),
+                            ("blank", " ")):
+            subprocess.run(["magick", "-size", "900x200", "xc:white", "-font", "Arial",
+                            "-pointsize", "72", "-gravity", "center", "-annotate", "0",
+                            label, root / f"{name}.png"], check=True)
+
+        # Run shoot's capture loop and Vision with synthetic frames and needles.
+        source = ui.DEMO.read_text()
+        scanner = source[source.index("ocr() {"):source.index("# shoot's exit")]
+        start = source.index("    scenes=${scenes:-")
+        selection = source[start:source.index("    mkdir", start)]
+        start = source.index('    for capture in "${captures[@]}"')
+        loop = source[start:source.index("\n    exit\n", start)]
+        script = """set -euo pipefail
+state=$1; out=$2; scenes=$4; size=900x200; scale=1
+die() { echo "$*" >&2; exit 1; }
+check_scene() { :; }
+needles() { echo syntheticsecret; }
+scene() { :; }
+undo_scene() { :; }
+sleep() { :; }
+control() { cp "$s.png" "${1#capture }"; }
+""" + scanner + 'if [[ $3 == batch ]]; then scan "" "$out"; exit; fi\n' + selection + loop
+
+        def check(first, second, old, error=None, mode="shoot", scenes="overview,approval"):
+            for name, image in (("overview.png", first), ("approval.png", second), (stale, old)):
+                shutil.copyfile(root / f"{image}.png", root / name)
+            result = subprocess.run(["/bin/bash", "-c", script, "test", state, self.out, mode, scenes],
+                                    cwd=root, capture_output=True, timeout=30)
+            self.assertEqual(result.returncode == 0, error is None, result.stderr)
+            if error:
+                self.assertIn(error, result.stderr)
+
+        shutil.copyfile(root / "blank.png", self.out / "history.png")
+        check("control", "other", "blank")
+        (self.out / "history.png").unlink()
+        check("control", "other", "blank", b"OCR failed", "batch")
+        check("other", "other", "control", b"OCR found none")
+        check("control", "blank", "control", b"OCR failed")
+        check("control", "other", "blank", b"duplicate scene", scenes="overview,overview")
+        check("control", "other", "blank", b"no scenes", scenes=",")
 
     def test_scan_privacy(self):
         # Exercise the scanner with synthetic inputs on either platform.

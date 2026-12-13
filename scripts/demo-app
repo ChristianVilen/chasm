@@ -145,7 +145,7 @@ Options:
 
 Commands:
   shoot        Set the showcase up in a new temporary DIR with a frozen
-               clock, paused, then capture each scene (all by default:
+               clock, paused, then capture each scene once (all by default:
                overview approval diff-review focus-mode palette history)
                offscreen to OUTDIR/<scene>.png at WxH points (1440x900 by
                default) and N pixels per point (2), scan the fixture and
@@ -1100,8 +1100,8 @@ print("\n".join(sorted(seen)))
 PY
 }
 
-# Recognizes the text in PNGs under $1 with macOS's Vision, printing each
-# image's lines.
+# Recognizes the text in the named captures in $1, or all PNGs below it
+# for a directory scan.
 ocr() {
   local swift
   swift="$(xcrun --find swift 2>/dev/null)" || return 1
@@ -1109,11 +1109,9 @@ ocr() {
 import AppKit
 import Vision
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
-    errorHandler: { _, _ in exit(1) }) else { exit(1) }
-for case let url as URL in files where url.pathExtension.lowercased() == "png" {
+func recognize(_ url: URL) throws {
     let path = url.path
-    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { exit(1) }
+    guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { exit(1) }
     guard let image = NSImage(contentsOfFile: path),
           let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { exit(1) }
     let request = VNRecognizeTextRequest()
@@ -1124,11 +1122,21 @@ for case let url as URL in files where url.pathExtension.lowercased() == "png" {
         if let t = o.topCandidates(1).first { print(t.string) }
     }
 }
+let captures = CommandLine.arguments.dropFirst(2)
+if captures.isEmpty {
+    guard let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil,
+        errorHandler: { _, _ in exit(1) }) else { exit(1) }
+    for case let url as URL in files where url.pathExtension.lowercased() == "png" {
+        try recognize(url)
+    }
+} else {
+    for name in captures { try recognize(root.appendingPathComponent(name)) }
+}
 SWIFT
 }
 
-# Fails if fixture $1's files, or the text of the PNGs in directory $2,
-# hold any of needles' strings. Names how many, never which.
+# Check fixture $1 and the named PNGs in $2 (all recursively if unnamed)
+# for needles' strings. Report how many matched, never which.
 scan() (
   local fixture=$1 shots=${2:-} text="" path
   local -a files=()
@@ -1148,7 +1156,7 @@ scan() (
   if [[ -n "$shots" ]]; then
     [[ -d "$shots" ]] || die "scan: no shots directory"
     shots="$(cd "$shots" && pwd -P)"
-    text="$(ocr "$shots")" || die "scan: OCR failed (needs macOS Vision and Xcode's swift)"
+    text="$(ocr "$shots" "${@:3}")" || die "scan: OCR failed (needs macOS Vision and Xcode's swift)"
     printf '%s\n' "$text" | grep -iE 'lumen|ferrite|handbook' >/dev/null ||
       die "scan: OCR found none of the showcase's project names in the shots; can't trust it"
   fi
@@ -1250,9 +1258,13 @@ case "$command" in
     scale=${scale:-2}
     scenes=${scenes:-$all_scenes}
     scenes=${scenes//,/ }
+    captures=()
     for s in $scenes; do
       check_scene "$s"
+      [[ " ${captures[*]-} " != *" $s.png "* ]] || die "shoot: duplicate scene $s"
+      captures+=("$s.png")
     done
+    ((${#captures[@]})) || die "shoot: no scenes requested"
     mkdir -p "${args[0]}"
     out="$(cd "${args[0]}" && pwd -P)"
     if $build; then
@@ -1280,7 +1292,8 @@ case "$command" in
     load "$state"
     isolation "$state"
     control "size $size" >/dev/null
-    for s in $scenes; do
+    for capture in "${captures[@]}"; do
+      s=${capture%.png}
       scene "$s"
       # What the scene opened arrives over the next few frames.
       sleep 2
@@ -1295,7 +1308,7 @@ case "$command" in
       undo_scene "$s"
       sleep 0.5
     done
-    scan "$state" "$out"
+    scan "$state" "$out" "${captures[@]}"
     exit
     ;;
 esac
