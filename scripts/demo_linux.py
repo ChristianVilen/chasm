@@ -107,6 +107,26 @@ def processes(state, name):
             continue
 
 
+def channel_busy(name, owner):
+    # A terminal can outlive its shim. Its channel blocks deletion but
+    # cannot authorize a signal.
+    field = f"CHASM_CHANNEL={name}".encode()
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            pid = int(proc.name)
+            if pid == os.getpid() or proc.stat().st_uid != os.getuid():
+                continue
+            if field not in (proc / "environ").read_bytes().split(b"\0"):
+                continue
+            # The launcher's EXIT trap waits for this cleanup to finish.
+            if pid == os.getppid() == owner["pid"] and proc_stat(pid)[2] == owner["start"]:
+                continue
+            return True
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    return False
+
+
 class Cleanup:
     def __init__(self, dry):
         self.dry = dry
@@ -150,6 +170,11 @@ class Cleanup:
             print(f"would remove {state} and {RUNTIME / name}")
             return
         require(not list(processes(state, name)), "processes remain, keeping fixture")
+        # A separate launcher may still be returning from run_app.
+        end = time.monotonic() + 1
+        while channel_busy(name, owner):
+            require(time.monotonic() < end, "channel still in use, keeping fixture")
+            time.sleep(0.05)
         with locked(RUNTIME):
             runtime = RUNTIME / name
             verify(state, name, missing=True)

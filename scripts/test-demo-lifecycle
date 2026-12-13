@@ -22,8 +22,10 @@ UP = ("up", "--headless", "--scenario", "showcase", "--clock", "frozen", "--paus
 def demo(*args, fail=False, script=DEMO):
     p = subprocess.run([script, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        text=True, timeout=120)
-    if (p.returncode != 0) != fail:
+    if (p.returncode != 0) != bool(fail):
         sys.exit(f"unexpected status {p.returncode} for {args[0]}: {p.stderr[-1000:]}")
+    if isinstance(fail, str):
+        assert fail in p.stderr
     return p.stdout
 
 
@@ -166,6 +168,23 @@ def foreign_process(tmp, state, name):
         assert cat.poll() is None and (state / "demo.env").exists()
 
 
+def orphaned_child(state, name):
+    # Keep a process alive on a pipe after its launcher has exited.
+    owner = RUNTIME / name / "demo-owner"
+    proof = owner.read_bytes()
+    with subprocess.Popen(["/bin/bash", "-c", "cat <&0 >/dev/null & echo $!"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"CHASM_CHANNEL": name}) as launcher:
+        assert launcher.wait(timeout=5) == 0
+        pid = int(launcher.stdout.readline())
+        assert demo_linux.proc_stat(pid)[1] != launcher.pid
+        for args in (("down", "--state", state), ("reap",)):
+            demo(*args, fail="channel still in use, keeping fixture")
+            assert live(name) == {pid: "cat"}
+            assert owner.read_bytes() == proof
+            assert (state / "bin/.channel").read_text().strip() == name
+
+
 def lifecycle(tmp):
     state = tmp / "fixture"
     name = channel(state)
@@ -234,6 +253,7 @@ def lifecycle(tmp):
         manifest.unlink()
         assert live(name) and str(state) in demo("reap", "--dry-run")
         assert "would send" in demo("down", "--state", state, "--dry-run")
+        orphaned_child(state, name)
         demo("reap")
         assert not state.exists() and not runtime.exists() and not live(name)
         partial_failure(tmp)
