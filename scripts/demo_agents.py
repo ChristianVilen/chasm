@@ -867,12 +867,13 @@ def setup(fixture, root, story):
     demo.chasm("project", "add", repo)
     count = 0
 
-    def session(cwd, script, prompt, at):
+    def session(cwd, script, prompt, title, at):
         nonlocal count
         write(claude / f"script-{count}", script)
         count += 1
         demo.set_clock(at)
         sid = find_session(json.loads(demo.chasm("act", "new-session", "--cwd", cwd, "--harness", "claude")))
+        demo.chasm("act", "rename-session", sid, title)
         demo.chasm("act", "send", sid, prompt)
         wait_for(claude / f"record-{count - 1}", f"the session in {cwd}")
         time.sleep(1)
@@ -890,18 +891,21 @@ def setup(fixture, root, story):
             time.sleep(0.05)
         sys.exit(f"demo_agents: fake claude {n} didn't finish")
 
-    session(repo, finished(repo, "1d4f6a08-7c2e-4b9a-8e35-0a6c9d2f1e74", "Tooltip hotkey audit",
+    prompt = "Audit every tooltip that names a hotkey and show the hotkey in one key cap style."
+    session(repo, finished(repo, "1d4f6a08-7c2e-4b9a-8e35-0a6c9d2f1e74", prompt,
                            "Every tooltip with a hotkey now shows it in the same key cap style.",
-                           ["crates/chasm-app/src/tooltip.rs"]), "Tooltip hotkey audit", T0 - 2 * HOUR)
+                           ["crates/chasm-app/src/tooltip.rs"]), prompt, "Tooltip hotkey audit", T0 - 2 * HOUR)
     exited(0)
+    prompt = "Show the memory meter's breakdown in a tooltip when it is hovered."
     session(worktrees["memory-hover"], finished(
-        worktrees["memory-hover"], "8b3e1c5d-2f7a-4e09-b6d4-1a9c3e7f5b20", "Memory tooltip on hover",
+        worktrees["memory-hover"], "8b3e1c5d-2f7a-4e09-b6d4-1a9c3e7f5b20", prompt,
         "The memory meter shows its breakdown in a tooltip on hover.", ["crates/chasm-app/src/status_bar.rs"]),
-        "Memory tooltip on hover", T0 - 41 * MIN)
+        prompt, "Memory tooltip on hover", T0 - 41 * MIN)
     exited(1)
+    prompt = "Phase 3 of the speed plan: batch the daemon's publishes per tick."
     session(worktrees["phased-chasm-speed"], working(
-        worktrees["phased-chasm-speed"], "3c7d9e2a-6b1f-4a58-9d03-e2f4b6a8c1d7", "Phase 3: batch publishes"),
-        "Phase 3: batch publishes", T0 - 12 * MIN)
+        worktrees["phased-chasm-speed"], "3c7d9e2a-6b1f-4a58-9d03-e2f4b6a8c1d7", prompt),
+        prompt, "Phase 3: batch publishes", T0 - 12 * MIN)
     cwd = worktrees["ui-dialog-redesign"]
     script = Script(cwd, SID)
     script.story(story)

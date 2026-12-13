@@ -1070,9 +1070,9 @@ agent_scene() {
   case "$1" in
     one-follow-up | one-narrow) click_when "subagent-dock-row-$task_cards" ;;
     one-report-back) click_when "subagent-report-read-$task_cards" ;;
-    one-failed | one-stopped) click_when "subagent-handoff-$task_cards" ;;
+    one-failed | one-stopped) click_when "subagent-report-open-$task_cards" ;;
     three-fan-out) click_when "subagent-dock-row-$task_callers" ;;
-    three-all-reported) click_when "subagent-handoff-$task_tests" ;;
+    three-all-reported) click_when "subagent-report-open-$task_tests" ;;
     six-long-title) click_when "subagent-dock-row-$task_long" ;;
     six-tape) click_when "subagent-dock-row-$task_sweep" ;;
     six-no-model) click_when "subagent-dock-row-$task_no_model" ;;
