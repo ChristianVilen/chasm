@@ -211,11 +211,6 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     let row = a.row;
     let selected = cx.props.selected.is_some_and(|s| l.shows(s));
     let (glyph, color) = agent_glyph(row);
-    let color = if glyph == Icon::StatusDone {
-        style::done()
-    } else {
-        color
-    };
     let needs = row.is_some_and(|r| r.needs_attention() && r.needs_you);
     // The common part gives way first, then the tail.
     let give_way = |mut d: Div| {

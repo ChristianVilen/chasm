@@ -1438,7 +1438,7 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
             | AttentionReason::SignedOut {}
             | AttentionReason::SpawnFailed { .. }
             | AttentionReason::RunLost { .. } => (Icon::StatusFailed, style::fail()),
-            AttentionReason::TurnCompleted {} => (Icon::StatusDone, style::text()),
+            AttentionReason::TurnCompleted {} => (Icon::StatusDone, style::done()),
         };
     }
     if row.subagents.iter().any(|s| s.needs_approval) {
@@ -2233,10 +2233,19 @@ mod tests {
             cause_id: "done".into(),
             cause_ms: 0,
         });
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusRunning);
+        assert_eq!(
+            agent_glyph(Some(&idle)),
+            (Icon::StatusRunning, style::soft())
+        );
         assert_eq!(status_label(Some(&idle), true, None).text, "Prompt queued");
         idle.queued = 0;
-        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusDone);
+        // An unseen finished turn is green wherever the glyph shows: the
+        // sidebar line, its tab, the chooser.
+        assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusDone, style::done()));
+        // Once seen, the agent is just idle.
+        idle.effective = None;
+        idle.background = None;
+        assert_eq!(agent_glyph(Some(&idle)), (Icon::StatusIdle, style::muted()));
         let mut archived = row(SessionStatus::Idle {});
         archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
         assert_eq!(status_label(Some(&archived), true, None).text, "Archived");
