@@ -32,9 +32,9 @@ use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FontWeight,
-    HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task,
-    Window, actions, anchored, deferred, div, font, prelude::*, px,
+    AnimationExt as _, AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FollowMode,
+    FontWeight, HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString,
+    StyledText, Task, Window, actions, anchored, deferred, div, font, prelude::*, px,
 };
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
@@ -1471,7 +1471,9 @@ impl ChatView {
         if self.manual_compact(self.editor.read(cx).text()) {
             if self.compact_hint(cx).is_none() {
                 let session = self.session;
-                self.actions.update(cx, |a, cx| a.compact(session, cx));
+                if self.actions.update(cx, |a, cx| a.compact(session, cx)) {
+                    self.follow_sent(cx);
+                }
             }
             return;
         }
@@ -1489,7 +1491,19 @@ impl ChatView {
             (mode, _) => mode,
         };
         let session = self.session;
-        self.actions.update(cx, |a, cx| a.send(session, mode, cx));
+        if self.actions.update(cx, |a, cx| a.send(session, mode, cx)) {
+            self.follow_sent(cx);
+        }
+    }
+
+    /// Takes the transcript to its end, however far up it was read, and
+    /// follows it from there, so what the user just sent is in view.
+    /// Following, the list lands on the sent row once it is laid out, not
+    /// on the end as it was before the row went in.
+    fn follow_sent(&mut self, cx: &mut Context<Self>) {
+        self.cancel_jump();
+        self.list.set_follow_mode(FollowMode::Tail);
+        cx.notify();
     }
 
     /// Makes a recalled prompt showing the draft, for sending or stashing

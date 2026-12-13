@@ -4073,6 +4073,69 @@ pub(crate) mod tests {
         cx.update(|_, cx| Actions::global(cx).read(cx).prompts.all(session(1)).count())
     }
 
+    /// Sending from the composer takes a transcript read far up to its
+    /// end, with the sent prompt in view; what arrives otherwise leaves
+    /// the reader where they are.
+    #[gpui::test]
+    fn sending_scrolls_to_the_sent_prompt_from_anywhere(cx: &mut TestAppContext) {
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let replies = |n: u64| {
+            (1..=n)
+                .map(|n| reply(n, "a reply", chasm_model::ItemStatus::Complete))
+                .collect()
+        };
+        serve_timeline(cx, 1, replies(40));
+        for n in 2..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        find::tests::frames(cx);
+        chat.update(cx, |chat, _| chat.list.scroll_by(px(-10000.)));
+        find::tests::frames(cx);
+        let top = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.list.logical_scroll_top().item_ix)
+        };
+        let read_at = top(cx);
+        assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
+
+        // A reply arriving doesn't move the reader.
+        timeline_delta(
+            cx,
+            1,
+            upsert(reply(41, "a reply", chasm_model::ItemStatus::Complete)),
+        );
+        find::tests::frames(cx);
+        assert_eq!(top(cx), read_at);
+        assert!(!chat.read_with(cx, |chat, _| chat.list.is_following_tail()));
+
+        cx.simulate_input("hello");
+        cx.simulate_keystrokes("enter");
+        find::tests::frames(cx);
+        assert_eq!(sent(cx), 1);
+        chat.read_with(cx, |chat, _| {
+            assert!(chat.list.is_following_tail());
+            // The sent prompt is the transcript's last item.
+            let ix = (chat.rows.iter())
+                .rposition(|r| matches!(r.key, RowKey::Item(..)))
+                .unwrap();
+            let RowKey::Item(_, id) = &chat.rows[ix].key else {
+                unreachable!()
+            };
+            let served = (1..=41).any(|n| *id == ItemId::user(&format!("i{n}")));
+            assert!(!served, "the last item isn't the sent prompt: {id:?}");
+            // Following, the list lays out up from its end: the last rows,
+            // the prompt and the status under it, are what shows.
+            assert_eq!(ix, chat.rows.len() - 2);
+            assert_eq!(chat.rows[ix + 1].key, RowKey::Status);
+            assert_eq!(chat.list.logical_scroll_top().item_ix, chat.rows.len());
+        });
+    }
+
     #[gpui::test]
     fn a_slash_lists_commands_and_enter_chooses_then_sends(cx: &mut TestAppContext) {
         let (chat, cx) = asked(cx, commanding());

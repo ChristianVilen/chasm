@@ -356,6 +356,11 @@ impl ChatView {
         self.minimap.jump.is_some()
     }
 
+    /// Gives up a jump to an earlier prompt still waiting for its page.
+    pub(super) fn cancel_jump(&mut self) {
+        self.minimap.jump = None;
+    }
+
     /// Goes on with a jump to an earlier prompt once rows changed: to the
     /// prompt once it is loaded, else to the next older page.
     pub(super) fn resume_jump(&mut self, cx: &mut Context<Self>) {
