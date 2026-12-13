@@ -287,7 +287,7 @@ pub struct ChatView {
     selection: Entity<TextSelection>,
     /// The find bar, while open.
     find: Option<find::Find>,
-    /// The sent image shown at full size, while one is.
+    /// The sent or replied image shown at full size, while one is.
     viewer: Option<viewer::Viewer>,
     /// The minimap's prompts, and its preview or list of them.
     minimap: minimap::Minimap,
@@ -2964,6 +2964,12 @@ pub(crate) mod tests {
                     cx.opened_url().as_deref(),
                     Some(if linked { outer.as_str() } else { src })
                 );
+            } else if width.is_some() {
+                // A shown image opens larger in the app instead.
+                assert!(revealed.borrow().is_none());
+                assert!(chats[0].read_with(cx, |chat, _| chat.viewer.is_some()));
+                cx.simulate_keystrokes("escape");
+                assert!(chats[0].read_with(cx, |chat, _| chat.viewer.is_none()));
             } else {
                 assert_eq!(revealed.take().as_deref(), Some(src));
             }

@@ -121,6 +121,8 @@ and sent to a working turn, allowing it keeps the turn working.
 `mcp-form` and `mcp-url` ask for a publication audience with an optional
 note and a browser handoff on an invalid example domain. Browser launches are simulated
 under --control.
+`say TEXT` completes with TEXT as its reply, Markdown and all, so
+a reply can show an image file in the worktree.
 `form` asks a form of three questions, the second taking any number of
 answers. `context P` completes with the context P percent full; every
 reply fills it a little more. `subagent S` runs a subagent for S
@@ -204,7 +206,8 @@ permission:
                the left one twice as a double click, or three times as
                a triple click. With cmd, ⌘ is held.
   wait-id      Wait up to three seconds for one painted target in a hidden
-               debug window: history, history-close, search-query (focused),
+               debug window: history, history-close, image-close, search-query
+               (focused),
                or session-title-<session id>. Duplicate IDs, clipped targets
                and covered centers fail immediately.
   click-id     Wait as above, then click the center if the target stays

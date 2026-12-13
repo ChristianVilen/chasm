@@ -522,6 +522,12 @@ impl<W: Write> Agent<'_, W> {
                     "is_error": true, "terminal_reason": "aborted_streaming"}));
             }
             "long" => self.long(),
+            // The rest of the prompt as the reply, Markdown and all.
+            "say" => {
+                let reply = text.trim_start().strip_prefix("say").unwrap_or_default();
+                self.text(reply.trim());
+                self.success();
+            }
             // The model loads a skill, then works by it.
             "skill" => {
                 let args = "how the sidebar groups projects, UX and all";

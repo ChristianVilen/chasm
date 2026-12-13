@@ -1,16 +1,19 @@
-//! A sent image at full size. A click on its thumbnail in the transcript
-//! opens it over the transcript, fitted to it; a click on the image, or
-//! the 1:1 button, shows it at its own pixels, scrolled. Esc or the close
-//! button shuts it and gives focus back to where it was, the transcript
-//! where it was left.
+//! A chat image at full size. A click on a sent image's thumbnail or on an
+//! image in a reply opens it over the whole window, fitted. A click on the
+//! image, the keys, a pinch or the wheel magnify it around the pointer, up
+//! to several screen pixels per image pixel, and a drag or a scroll moves
+//! it. Esc, the close button or a click beside the image shuts it and
+//! gives focus back to where it was, the transcript where it was left.
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use chasm_model::Attachment;
-use chasm_ui::tip::Beside as _;
+use chasm_ui::{fade::Hover, tip::Beside as _};
 use gpui::{
-    AnyElement, App, ClickEvent, Context, FocusHandle, KeyBinding, MouseButton, ObjectFit,
-    RenderImage, ScrollHandle, SharedString, Task, Window, actions, div, img, prelude::*, px,
+    AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, FocusHandle, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
+    Point, RenderImage, ScrollDelta, ScrollEvent, SharedString, Size, Subscription, Task, Window,
+    actions, anchored, deferred, div, img, point, prelude::*, px, size,
 };
 
 use super::ChatView;
@@ -23,6 +26,22 @@ actions!(
     [
         /// Closes the image viewer.
         CloseImage,
+        /// Magnifies the viewed image to its next step.
+        ZoomImageIn,
+        /// Shrinks the viewed image to its previous step.
+        ZoomImageOut,
+        /// Fits the viewed image to the window.
+        FitImage,
+        /// Shows the viewed image at one screen pixel per image pixel.
+        ActualImageSize,
+        /// Moves the view of a magnified image left.
+        PanImageLeft,
+        /// Moves the view of a magnified image right.
+        PanImageRight,
+        /// Moves the view of a magnified image up.
+        PanImageUp,
+        /// Moves the view of a magnified image down.
+        PanImageDown,
     ]
 );
 
@@ -30,48 +49,277 @@ actions!(
 const CONTEXT: &str = "ChatImage";
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseImage, Some(CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new("escape", CloseImage, Some(CONTEXT)),
+        KeyBinding::new("=", ZoomImageIn, Some(CONTEXT)),
+        KeyBinding::new("+", ZoomImageIn, Some(CONTEXT)),
+        KeyBinding::new("cmd-=", ZoomImageIn, Some(CONTEXT)),
+        KeyBinding::new("cmd-+", ZoomImageIn, Some(CONTEXT)),
+        KeyBinding::new("-", ZoomImageOut, Some(CONTEXT)),
+        KeyBinding::new("cmd--", ZoomImageOut, Some(CONTEXT)),
+        KeyBinding::new("0", FitImage, Some(CONTEXT)),
+        KeyBinding::new("cmd-0", FitImage, Some(CONTEXT)),
+        KeyBinding::new("1", ActualImageSize, Some(CONTEXT)),
+        KeyBinding::new("cmd-1", ActualImageSize, Some(CONTEXT)),
+        KeyBinding::new("left", PanImageLeft, Some(CONTEXT)),
+        KeyBinding::new("right", PanImageRight, Some(CONTEXT)),
+        KeyBinding::new("up", PanImageUp, Some(CONTEXT)),
+        KeyBinding::new("down", PanImageDown, Some(CONTEXT)),
+    ]);
+}
+
+/// The most screen pixels an image pixel is drawn across.
+const MAX_LEVEL: f32 = 8.;
+/// The levels the keys and buttons step through, between the fit and
+/// [`MAX_LEVEL`].
+const STEPS: [f32; 12] = [0.1, 0.25, 0.33, 0.5, 0.67, 1., 1.5, 2., 3., 4., 6., 8.];
+/// How far the pointer moves with the button down before the press is a
+/// drag rather than a click.
+const DRAG_SLOP: Pixels = px(3.);
+/// How far an arrow key moves a magnified image.
+const PAN_STEP: Pixels = px(96.);
+
+/// How large the image is drawn, and which part of it is in view.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Zoom {
+    /// Screen pixels per image pixel; `None` fits the image to the stage.
+    level: Option<f32>,
+    /// The image's centre from the stage's.
+    pan: Point<Pixels>,
+}
+
+/// What an image is fitted into and magnified in.
+#[derive(Clone, Copy, Debug)]
+struct Stage {
+    /// The image's own size, in its pixels.
+    image: Size<f32>,
+    /// The part of the window a fitted image stays inside, clear of the
+    /// controls.
+    area: Bounds<Pixels>,
+    /// Screen pixels per point.
+    scale: f32,
+}
+
+impl Stage {
+    /// The level that shows the whole image, never larger than its own
+    /// pixels.
+    fn fit(&self) -> f32 {
+        let across = f32::from(self.area.size.width) * self.scale / self.image.width;
+        let down = f32::from(self.area.size.height) * self.scale / self.image.height;
+        across.min(down).clamp(f32::MIN_POSITIVE, 1.)
+    }
+
+    fn level(&self, zoom: &Zoom) -> f32 {
+        zoom.level.unwrap_or_else(|| self.fit())
+    }
+
+    /// The level a click on a fitted image goes to: its own pixels, or
+    /// twice them for an image that already shows at them.
+    fn detail(&self) -> f32 {
+        if self.fit() < 1. { 1. } else { 2. }
+    }
+
+    fn size(&self, level: f32) -> Size<Pixels> {
+        size(
+            px(self.image.width * level / self.scale),
+            px(self.image.height * level / self.scale),
+        )
+    }
+
+    /// Keeps `zoom` within the levels on offer and the image over the
+    /// stage: an edge leaves the stage's edge only while the image is
+    /// narrower than the stage, and then the image is centred.
+    fn settle(&self, zoom: &mut Zoom) {
+        let fit = self.fit();
+        zoom.level = zoom
+            .level
+            .map(|level| level.min(MAX_LEVEL))
+            .filter(|level| *level > fit * 1.001);
+        let shown = self.size(self.level(zoom));
+        let reach = |shown: Pixels, stage: Pixels| ((shown - stage) / 2.).max(px(0.));
+        let (x, y) = (
+            reach(shown.width, self.area.size.width),
+            reach(shown.height, self.area.size.height),
+        );
+        zoom.pan = point(zoom.pan.x.clamp(-x, x), zoom.pan.y.clamp(-y, y));
+    }
+
+    /// Goes to `level`, the image point under `at` staying under it.
+    fn zoom_to(&self, zoom: &mut Zoom, level: f32, at: Point<Pixels>) {
+        let old = self.level(zoom);
+        let level = level.clamp(self.fit(), MAX_LEVEL);
+        let at = at - self.area.center();
+        let ratio = level / old;
+        zoom.pan = point(
+            at.x - (at.x - zoom.pan.x) * ratio,
+            at.y - (at.y - zoom.pan.y) * ratio,
+        );
+        zoom.level = Some(level);
+        self.settle(zoom);
+    }
+
+    /// The next level up or down from `zoom`'s. The fit is the lowest.
+    fn step(&self, zoom: &Zoom, closer: bool) -> f32 {
+        let (level, fit) = (self.level(zoom), self.fit());
+        if closer {
+            (STEPS.into_iter().find(|step| *step > level * 1.01)).unwrap_or(MAX_LEVEL)
+        } else {
+            (STEPS.into_iter().rev())
+                .find(|step| *step < level / 1.01)
+                .map_or(fit, |step| step.max(fit))
+        }
+    }
+
+    /// Where the image is drawn, on whole screen pixels so that its own
+    /// pixels land on them at 100%.
+    fn bounds(&self, zoom: &Zoom) -> Bounds<Pixels> {
+        let shown = self.size(self.level(zoom));
+        let centre = self.area.center() + zoom.pan;
+        let snap = |at: Pixels| px((f32::from(at) * self.scale).round() / self.scale);
+        Bounds::new(
+            point(
+                snap(centre.x - shown.width / 2.),
+                snap(centre.y - shown.height / 2.),
+            ),
+            shown,
+        )
+    }
+}
+
+/// The image the viewer shows.
+enum Picture {
+    /// One the user sent, from the attachment store.
+    Sent(Attachment),
+    /// One a reply's Markdown names, from the file at `path`.
+    Local {
+        path: PathBuf,
+        /// The transcript's bitmap of it.
+        preview: Arc<RenderImage>,
+        /// The file's own size in pixels.
+        natural: (u32, u32),
+    },
+}
+
+/// A press of the left button on the viewer, until its release.
+struct Press {
+    at: Point<Pixels>,
+    /// Where the image was when it began.
+    pan: Point<Pixels>,
+    on_image: bool,
+    dragged: bool,
 }
 
 /// The image shown, and how.
 pub(super) struct Viewer {
-    image: Attachment,
+    picture: Picture,
     /// Full-resolution bitmap loaded on demand for the viewer and dropped from
     /// the GPU atlas on close.
     full: Option<Arc<RenderImage>>,
     _load: Option<Task<()>>,
-    /// At its own pixels rather than fitted.
-    actual: bool,
+    zoom: Zoom,
+    press: Option<Press>,
     focus: FocusHandle,
     /// What had focus when it opened.
     restore: Option<FocusHandle>,
-    scroll: ScrollHandle,
+    /// Closes the viewer when focus goes to something else in the window.
+    _blur: Subscription,
 }
+
+impl Viewer {
+    /// The image's own size in pixels.
+    fn natural(&self) -> (u32, u32) {
+        match &self.picture {
+            Picture::Sent(Attachment::Image { width, height, .. }) => (*width, *height),
+            Picture::Sent(_) => (1, 1),
+            Picture::Local { natural, .. } => *natural,
+        }
+    }
+
+    fn stage(&self, window: &Window) -> Stage {
+        let (w, h) = self.natural();
+        let rem = window.rem_size();
+        let viewport = window.viewport_size();
+        let (x, y) = (MARGIN_X.to_pixels(rem), MARGIN_Y.to_pixels(rem));
+        Stage {
+            image: size(w.max(1) as f32, h.max(1) as f32),
+            area: Bounds::new(
+                point(x, y),
+                size(
+                    (viewport.width - x * 2.).max(px(1.)),
+                    (viewport.height - y * 2.).max(px(1.)),
+                ),
+            ),
+            scale: window.scale_factor(),
+        }
+    }
+
+    /// The bitmap to draw `across` screen pixels wide: the transcript's
+    /// smaller one while it has pixels enough, since it was scaled down
+    /// with a better filter than the GPU's, and otherwise the original
+    /// once read.
+    fn bitmap(&self, across: f32, cx: &App) -> Option<Arc<RenderImage>> {
+        let preview = match &self.picture {
+            Picture::Sent(image) => super::attachments::images::cached(image.blob(), cx),
+            Picture::Local { preview, .. } => Some(preview.clone()),
+        };
+        let width = |image: &Arc<RenderImage>| image.size(0).width.0 as f32;
+        match (preview, self.full.clone()) {
+            (Some(preview), Some(full)) => {
+                let enough = width(&preview) >= across && width(&preview) < width(&full);
+                Some(if enough { preview } else { full })
+            }
+            (preview, full) => full.or(preview),
+        }
+    }
+
+    /// The bitmaps only the viewer still draws, to drop from the GPU atlas.
+    fn into_owned_bitmaps(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        let preview = match self.picture {
+            // The transcript drops its bitmap when the row goes; one that
+            // outlived the row was uploaded again for the viewer alone.
+            Picture::Local { preview, .. } if Arc::strong_count(&preview) == 1 => Some(preview),
+            _ => None,
+        };
+        self.full.into_iter().chain(preview)
+    }
+}
+
+/// The room a fitted image leaves at the window's sides, and above and
+/// below it for the controls.
+const MARGIN_X: gpui::Rems = style::r(24.);
+const MARGIN_Y: gpui::Rems = style::r(56.);
 
 impl ChatView {
     /// Returns focus to the control below the viewer and frees its atlas entry.
     pub(super) fn dismiss_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(viewer) = self.viewer.take() {
-            if let Some(full) = viewer.full {
-                cx.drop_image(full, Some(window));
+        if let Some(mut viewer) = self.viewer.take() {
+            let restore = viewer.restore.take();
+            for image in viewer.into_owned_bitmaps() {
+                cx.drop_image(image, Some(window));
             }
-            if let Some(restore) = viewer.restore {
+            if let Some(restore) = restore {
                 window.focus(&restore, cx);
             }
+            cx.notify();
         }
     }
 
     /// Drops any full-resolution lightbox bitmap from every window's GPU sprite
     /// atlas when the chat view itself is released.
     pub(super) fn release_viewer(&mut self, cx: &mut App) {
-        if let Some(full) = self.viewer.take().and_then(|v| v.full) {
+        if let Some(viewer) = self.viewer.take() {
+            let images: Vec<_> = viewer.into_owned_bitmaps().collect();
             // During a window update the current atlas becomes accessible again
             // when the update returns.
-            cx.defer(move |cx| cx.drop_image(full, None));
+            cx.defer(move |cx| {
+                for image in images {
+                    cx.drop_image(image, None);
+                }
+            });
         }
     }
 
-    /// Shows image attachment `image` over the transcript, fitted.
+    /// Shows image attachment `image` over the window, fitted.
     pub(super) fn open_image(
         &mut self,
         image: Attachment,
@@ -81,13 +329,46 @@ impl ChatView {
         if !image.is_image() {
             return;
         }
+        let read = super::attachments::images::load(&image, None, cx);
+        self.show_picture(Picture::Sent(image), read, window, cx);
+    }
+
+    /// Shows the image file at `path`, which the transcript draws as
+    /// `preview`, over the window, fitted.
+    pub(super) fn open_local_image(
+        &mut self,
+        path: PathBuf,
+        preview: Arc<RenderImage>,
+        natural: (u32, u32),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let drawn = preview.size(0);
+        // A file no larger than its preview is already at its own pixels.
+        let read = (natural.0 > drawn.width.0 as u32 || natural.1 > drawn.height.0 as u32)
+            .then(|| super::attachments::images::local::original(path.clone(), cx));
+        let picture = Picture::Local {
+            path,
+            preview,
+            natural,
+        };
+        self.show_picture(picture, read, window, cx);
+    }
+
+    fn show_picture(
+        &mut self,
+        picture: Picture,
+        read: Option<Task<Option<Arc<RenderImage>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_viewer(window, cx);
         let restore = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // The viewer owns its foreground task. Replacing or closing it cancels
         // delivery even if the background decoder has already started.
-        let load = super::attachments::images::load(&image, None, cx).map(|read| {
+        let load = read.map(|read| {
             cx.spawn(async move |this, cx| {
                 let full = read.await;
                 let _ = this.update(cx, |this, cx| {
@@ -98,130 +379,241 @@ impl ChatView {
                 });
             })
         });
+        // Whatever took focus is in front now, and keeps it.
+        let blur = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            // Another application coming to the front takes nothing here.
+            if !window.is_window_active() {
+                return;
+            }
+            if let Some(viewer) = &mut this.viewer {
+                viewer.restore = None;
+            }
+            this.dismiss_viewer(window, cx);
+        });
         self.viewer = Some(Viewer {
-            image,
+            picture,
             full: None,
             _load: load,
-            actual: false,
+            zoom: Zoom::default(),
+            press: None,
             focus,
             restore,
-            scroll: ScrollHandle::new(),
+            _blur: blur,
         });
         cx.notify();
     }
 
     fn close_image(&mut self, _: &CloseImage, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_viewer(window, cx);
-        cx.notify();
     }
 
-    fn toggle_actual(&mut self, cx: &mut Context<Self>) {
+    /// Changes the open image's zoom as `change` says, within its limits.
+    fn zoom_image(
+        &mut self,
+        window: &Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&Stage, &mut Zoom),
+    ) {
         if let Some(viewer) = &mut self.viewer {
-            viewer.actual = !viewer.actual;
-            viewer.scroll = ScrollHandle::new();
+            let stage = viewer.stage(window);
+            // The window may have been resized since the last change.
+            stage.settle(&mut viewer.zoom);
+            change(&stage, &mut viewer.zoom);
+            stage.settle(&mut viewer.zoom);
             cx.notify();
         }
     }
 
-    /// The open image, over the transcript.
+    /// Steps the zoom around the middle of the window.
+    fn step_image(&mut self, closer: bool, window: &Window, cx: &mut Context<Self>) {
+        self.zoom_image(window, cx, |stage, zoom| {
+            let level = stage.step(zoom, closer);
+            stage.zoom_to(zoom, level, stage.area.center());
+        });
+    }
+
+    fn fit_image(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.zoom_image(window, cx, |_, zoom| *zoom = Zoom::default());
+    }
+
+    fn actual_image(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.zoom_image(window, cx, |stage, zoom| {
+            stage.zoom_to(zoom, 1., stage.area.center());
+        });
+    }
+
+    fn pan_image(&mut self, by: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.zoom_image(window, cx, |_, zoom| zoom.pan += by);
+    }
+
+    fn press_image(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        // Focus back from wherever it went, for the keys.
+        window.focus(&viewer.focus, cx);
+        let stage = viewer.stage(window);
+        stage.settle(&mut viewer.zoom);
+        viewer.press = Some(Press {
+            at: event.position,
+            pan: viewer.zoom.pan,
+            on_image: stage.bounds(&viewer.zoom).contains(&event.position),
+            dragged: false,
+        });
+        cx.notify();
+    }
+
+    fn drag_image(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        let Some(press) = &mut viewer.press else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // Released where the viewer didn't see it.
+            viewer.press = None;
+            cx.notify();
+            return;
+        }
+        let moved = event.position - press.at;
+        press.dragged |= moved.x.abs().max(moved.y.abs()) > DRAG_SLOP;
+        if press.dragged {
+            viewer.zoom.pan = press.pan + moved;
+            viewer.stage(window).settle(&mut viewer.zoom);
+            cx.notify();
+        }
+    }
+
+    /// A click on the image goes between the fit and its detail, and one
+    /// beside it closes the viewer. The end of a drag does neither.
+    fn release_image(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(press) = self.viewer.as_mut().and_then(|viewer| viewer.press.take()) else {
+            return;
+        };
+        cx.notify();
+        if press.dragged {
+            return;
+        }
+        if !press.on_image {
+            self.dismiss_viewer(window, cx);
+            return;
+        }
+        let at = event.position;
+        self.zoom_image(window, cx, |stage, zoom| match zoom.level {
+            Some(_) => *zoom = Zoom::default(),
+            None => stage.zoom_to(zoom, stage.detail(), at),
+        });
+    }
+
+    /// A wheel's notches and a held ⌘ or ⌃ magnify around the pointer; a
+    /// trackpad's scroll moves the image, as it would a page.
+    fn scroll_image(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at = event.position;
+        let held = event.modifiers.platform || event.modifiers.control;
+        match event.delta {
+            ScrollDelta::Lines(lines) => self.magnify_image((lines.y * 0.2).exp(), at, window, cx),
+            ScrollDelta::Pixels(by) if held => {
+                self.magnify_image((f32::from(by.y) * 0.01).exp(), at, window, cx)
+            }
+            ScrollDelta::Pixels(by) => self.pan_image(by, window, cx),
+        }
+    }
+
+    fn magnify_image(
+        &mut self,
+        by: f32,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.zoom_image(window, cx, |stage, zoom| {
+            stage.zoom_to(zoom, stage.level(zoom) * by.clamp(0.5, 2.), at);
+        });
+    }
+
+    /// The open image, over the window.
     pub(super) fn render_viewer(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let viewer = self.viewer.as_ref()?;
-        let Attachment::Image {
-            width,
-            height,
-            bytes,
-            name,
-            ..
-        } = &viewer.image
-        else {
-            return None;
+        let stage = viewer.stage(window);
+        let mut zoom = viewer.zoom;
+        stage.settle(&mut zoom);
+        let level = stage.level(&zoom);
+        let bounds = stage.bounds(&zoom);
+        let viewport = window.viewport_size();
+
+        let (name, detail, path) = match &viewer.picture {
+            Picture::Sent(Attachment::Image { name, bytes, .. }) => (
+                name.clone().unwrap_or_else(|| "Image".to_owned()),
+                Some(crate::fmt::bytes(*bytes)),
+                None,
+            ),
+            Picture::Sent(_) => return None,
+            Picture::Local { path, .. } => (
+                path.file_name().map_or_else(
+                    || "Image".to_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                None,
+                Some(path.clone()),
+            ),
         };
-        let source = viewer
-            .full
-            .clone()
-            .or_else(|| super::attachments::images::cached(viewer.image.blob(), cx));
-        let (w, h) = (*width.max(&1) as f32, *height.max(&1) as f32);
-        let picture = match source {
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(Icon::Image, style::icon::I22).text_color(style::faint()))
-                .into_any_element(),
-            // Its own pixels, the device's: scrolled where larger than the
-            // view.
-            Some(source) if viewer.actual => {
-                let scale = window.scale_factor();
-                div()
-                    .id("image-actual")
-                    .size_full()
-                    .overflow_scroll()
-                    .track_scroll(&viewer.scroll)
-                    .flex()
-                    .items_start()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_actual(cx)))
-                    // As large as the image or the view, whichever is
-                    // larger: centred in a smaller view's, its start
-                    // reachable in a larger one's.
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w_full()
-                            .min_h_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(img(source).flex_none().w(px(w / scale)).h(px(h / scale))),
-                    )
-                    .child(chasm_ui::scroll_edges::scroll_edges(&viewer.scroll))
-                    .into_any_element()
-            }
-            // Fitted to the view, never larger than its own pixels.
-            Some(source) => {
-                let scale = window.scale_factor();
-                div()
-                    .size_full()
+        let (w, h) = viewer.natural();
+        let caption = [Some(name.clone()), Some(format!("{w}×{h}")), detail]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+
+        let dragging = viewer.press.as_ref().is_some_and(|press| press.dragged);
+        let cursor = match zoom.level {
+            _ if dragging => CursorStyle::ClosedHand,
+            Some(_) => CursorStyle::OpenHand,
+            None => CursorStyle::PointingHand,
+        };
+        let placed = |bounds: Bounds<Pixels>| {
+            div()
+                .absolute()
+                .left(bounds.origin.x)
+                .top(bounds.origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+        };
+        let source = viewer.bitmap(f32::from(bounds.size.width) * stage.scale, cx);
+        let local = path.is_some();
+        let picture = placed(bounds)
+            .id("image-picture")
+            .debug_selector(|| "image-picture".to_owned())
+            .role(gpui::Role::Image)
+            .aria_label(SharedString::from(name.clone()))
+            .cursor(cursor)
+            .map(|picture| match source {
+                Some(source) => picture
+                    // Light behind a reply's transparent diagram, as in the
+                    // transcript.
+                    .when(local, |d| d.bg(style::image_canvas()))
+                    .child(img(source).size_full().object_fit(ObjectFit::Fill)),
+                None => picture
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .id("image-fit")
-                            .relative()
-                            .size_full()
-                            .max_w(px(w / scale))
-                            .max_h(px(h / scale))
-                            .cursor_pointer()
-                            .on_click(
-                                cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_actual(cx)),
-                            )
-                            // Out of the flow, so its own size doesn't size
-                            // the box it is fitted into.
-                            .child(
-                                img(source)
-                                    .absolute()
-                                    .inset_0()
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
-                            ),
-                    )
-                    .into_any_element()
-            }
-        };
-        let title = format!(
-            "{} · {width}×{height} · {}",
-            name.as_deref().unwrap_or("Image"),
-            crate::fmt::bytes(*bytes)
-        );
-        let button = |id: &'static str| {
+                    .bg(style::panel())
+                    .child(icon(Icon::Image, style::icon::I22).text_color(style::faint())),
+            });
+        // A hairline keeps a dark screenshot apart from the dark backdrop.
+        let edge = placed(bounds.dilate(px(1.)))
+            .border_1()
+            .border_color(style::border());
+
+        let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .role(gpui::Role::Button)
+                .aria_label(label)
                 .flex_none()
                 .h(style::height::H24)
                 .min_w(style::height::H24)
@@ -235,76 +627,192 @@ impl ChatView {
                 .cursor_pointer()
                 .hover(|s| s.bg(style::hover()).text_color(style::text()))
         };
-        let (zoom, zoom_tip) = match viewer.actual {
-            true => ("Fit", "Fit to the window"),
-            false => ("1:1", "Show at actual size"),
+        let glyph = |glyph| icon(glyph, style::icon::I11).text_color(style::muted());
+        let rule = || {
+            div()
+                .flex_none()
+                .w(px(1.))
+                .h(style::height::H16)
+                .bg(style::border())
         };
-        let bar = div()
-            .flex_none()
+        // Its controls float on the backdrop, clear of the title bar's own.
+        let surface = || {
+            div()
+                .flex()
+                .items_center()
+                .rounded(style::radius::R8)
+                .border_1()
+                .border_color(style::border())
+                .bg(style::panel())
+                .shadow(crate::style::modal_shadow())
+                // A press on a control is not one on the image or backdrop.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let at_fit = zoom.level.is_none();
+        let reset = match at_fit {
+            // An image that fits at its own pixels has nothing to go to.
+            true => button("image-actual", "Actual size")
+                .child("1:1")
+                .when(stage.fit() >= 1., |d| d.opacity(0.4))
+                .tooltip_beside(|_, cx| crate::tooltip::keyed("Actual size", Some("1"), cx))
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.actual_image(window, cx)),
+                ),
+            false => button("image-fit", "Fit to window")
+                .child("Fit")
+                .tooltip_beside(|_, cx| crate::tooltip::keyed("Fit to window", Some("0"), cx))
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.fit_image(window, cx)),
+                ),
+        };
+        let tools = surface()
+            .max_w(viewport.width - MARGIN_X.to_pixels(window.rem_size()))
             .h(style::height::H32)
-            .px(style::space::S10)
-            .flex()
-            .items_center()
-            .gap(style::space::S4)
-            .ty(style::ty::CAPTION)
-            .text_color(style::muted())
+            .px(style::space::S4)
+            .gap(style::space::S2)
+            // The caption goes first where the window is too narrow for both.
+            .when(viewport.width >= CAPTION_FROM, |d| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .px(style::space::S6)
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .child(SharedString::from(caption)),
+                )
+                .child(rule())
+            })
+            .child(
+                button("image-zoom-out", "Zoom out")
+                    .child(glyph(Icon::Minus))
+                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Zoom out", Some("-"), cx))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.step_image(false, window, cx)
+                    })),
+            )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(title)),
+                    .flex_none()
+                    .w(style::r(40.))
+                    .flex()
+                    .justify_center()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::text())
+                    .debug_selector(|| "image-level".to_owned())
+                    .child(SharedString::from(format!("{:.0}%", level * 100.))),
             )
             .child(
-                button("image-zoom")
-                    .child(zoom)
-                    .tooltip_beside(move |_, cx| crate::tooltip::text(zoom_tip, cx))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_actual(cx))),
-            )
-            .child(
-                button("image-close")
-                    .child(icon(Icon::X, style::icon::I11).text_color(style::muted()))
-                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
+                button("image-zoom-in", "Zoom in")
+                    .child(glyph(Icon::Plus))
+                    .tooltip_beside(|_, cx| crate::tooltip::keyed("Zoom in", Some("+"), cx))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.close_image(&CloseImage, window, cx)
+                        this.step_image(true, window, cx)
                     })),
-            );
-        Some(
+            )
+            .child(reset)
+            .children(path.map(|path| {
+                // Revealing a file never launches it.
+                button("image-reveal", "Reveal in Finder")
+                    .child(glyph(Icon::Folder))
+                    .tooltip_beside(|_, cx| crate::tooltip::text("Reveal in Finder", cx))
+                    .on_click(move |_, _, cx| cx.reveal_path(&path))
+            }));
+        let close = surface().child(
+            button("image-close", "Close")
+                .h(style::height::H28)
+                .min_w(style::height::H28)
+                .child(glyph(Icon::X))
+                .tooltip_beside(|_, cx| crate::tooltip::keyed("Close", Some("esc"), cx))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_image(&CloseImage, window, cx)
+                }))
+                .when(crate::dev_control::targets_enabled(), |d| {
+                    d.child(crate::dev_control::target("image-close"))
+                }),
+        );
+
+        let shown: SharedString = "image-viewer".into();
+        let overlay =
             div()
                 .id("image-viewer")
                 .key_context(CONTEXT)
                 .track_focus(&viewer.focus)
+                .role(gpui::Role::Dialog)
+                .aria_label(SharedString::from(name))
                 .on_action(cx.listener(Self::close_image))
-                // Focus back from wherever it went, for esc.
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        if let Some(viewer) = &this.viewer {
-                            window.focus(&viewer.focus, cx);
-                        }
-                    }),
-                )
+                .on_action(cx.listener(|this, _: &ZoomImageIn, window, cx| {
+                    this.step_image(true, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ZoomImageOut, window, cx| {
+                    this.step_image(false, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &FitImage, window, cx| this.fit_image(window, cx)))
+                .on_action(cx.listener(|this, _: &ActualImageSize, window, cx| {
+                    this.actual_image(window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PanImageLeft, window, cx| {
+                    this.pan_image(point(PAN_STEP, px(0.)), window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PanImageRight, window, cx| {
+                    this.pan_image(point(-PAN_STEP, px(0.)), window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PanImageUp, window, cx| {
+                    this.pan_image(point(px(0.), PAN_STEP), window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PanImageDown, window, cx| {
+                    this.pan_image(point(px(0.), -PAN_STEP), window, cx)
+                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::press_image))
+                .on_mouse_move(cx.listener(Self::drag_image))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::release_image))
+                .on_scroll(cx.listener(Self::scroll_image))
+                .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
+                    this.magnify_image(1. + event.delta, event.position, window, cx)
+                }))
                 .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .bg(style::modal_scrim())
-                .child(bar)
+                .relative()
+                .w(viewport.width)
+                .h(viewport.height)
+                .overflow_hidden()
+                .bg(style::lightbox_scrim())
+                .child(edge)
+                .child(picture)
                 .child(
                     div()
-                        .flex_1()
-                        .min_h_0()
-                        .px(style::space::S16)
-                        .pb(style::space::S16)
-                        .child(picture),
+                        .absolute()
+                        .top(style::space::S12)
+                        .right(style::space::S12)
+                        .child(close),
                 )
-                .into_any_element(),
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom(style::space::S12)
+                        .flex()
+                        .justify_center()
+                        .child(tools),
+                )
+                .child(Hover::appearance(shown.clone()));
+        Some(
+            // Over the whole window, whichever pane the chat is in.
+            deferred(
+                anchored()
+                    .position(point(px(0.), px(0.)))
+                    .child(Hover::appearing(overlay, &shown)),
+            )
+            .with_priority(3)
+            .into_any_element(),
         )
     }
 }
+
+/// The narrowest window that has room for the caption beside the controls.
+const CAPTION_FROM: Pixels = px(520.);
 
 #[cfg(test)]
 mod tests {
@@ -314,9 +822,293 @@ mod tests {
     use chasm_model::Attachment;
     use gpui::TestAppContext;
 
+    use gpui::{Bounds, Entity, Modifiers, MouseButton, VisualTestContext, point, px, size};
+
+    use super::super::ChatView;
     use super::super::attachments;
-    use super::super::find::FindInChat;
-    use super::super::tests::{live, mount_split, serve_live};
+    use super::super::find::{FindInChat, tests::frames};
+    use super::super::tests::{facts, live, mount_split, reply, serve_live, serve_timeline};
+    use super::{MAX_LEVEL, Stage, Zoom};
+
+    /// A stage of 1000 × 600 points at two screen pixels a point.
+    fn stage(w: f32, h: f32) -> Stage {
+        Stage {
+            image: size(w, h),
+            area: Bounds::new(point(px(24.), px(56.)), size(px(1000.), px(600.))),
+            scale: 2.,
+        }
+    }
+
+    #[test]
+    fn an_image_fits_whole_at_its_own_shape_and_never_past_its_pixels() {
+        let large = stage(2720., 1720.);
+        let zoom = Zoom::default();
+        let bounds = large.bounds(&zoom);
+        assert_eq!(bounds.size.height, px(600.));
+        let shape = f32::from(bounds.size.width) / f32::from(bounds.size.height);
+        assert!((shape - 2720. / 1720.).abs() < 1e-4);
+        assert_eq!(large.area.union(&bounds), large.area);
+        assert_eq!(large.detail(), 1.);
+
+        let small = stage(400., 200.);
+        assert_eq!(small.fit(), 1.);
+        assert_eq!(small.bounds(&zoom).size, size(px(200.), px(100.)));
+        assert_eq!(small.bounds(&zoom).center(), small.area.center());
+        assert_eq!(small.detail(), 2.);
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_pointer() {
+        let stage = stage(2720., 1720.);
+        let mut zoom = Zoom::default();
+        let at = stage.area.center() + point(px(-180.), px(90.));
+        let part = |zoom: &Zoom| {
+            let bounds = stage.bounds(zoom);
+            (
+                (at.x - bounds.origin.x) / bounds.size.width,
+                (at.y - bounds.origin.y) / bounds.size.height,
+            )
+        };
+        let before = part(&zoom);
+        for level in [1., 3., 1.5] {
+            stage.zoom_to(&mut zoom, level, at);
+            assert_eq!(zoom.level, Some(level));
+            let after = part(&zoom);
+            assert!((before.0 - after.0).abs() < 1e-3, "{level}");
+            assert!((before.1 - after.1).abs() < 1e-3, "{level}");
+        }
+        // At 100% each image pixel is one screen pixel, on the pixel grid.
+        stage.zoom_to(&mut zoom, 1., at);
+        let bounds = stage.bounds(&zoom);
+        assert_eq!(bounds.size, size(px(1360.), px(860.)));
+        assert_eq!(f32::from(bounds.origin.x * 2.).fract(), 0.);
+        assert_eq!(f32::from(bounds.origin.y * 2.).fract(), 0.);
+    }
+
+    #[test]
+    fn a_magnified_image_stops_at_the_stage_s_edges() {
+        let stage = stage(2720., 1720.);
+        let mut zoom = Zoom {
+            level: Some(1.),
+            pan: point(px(9000.), px(-9000.)),
+        };
+        stage.settle(&mut zoom);
+        let bounds = stage.bounds(&zoom);
+        assert_eq!(bounds.left(), stage.area.left());
+        assert_eq!(bounds.bottom(), stage.area.bottom());
+        // Back at the fit, it is centred again.
+        zoom.level = Some(0.01);
+        stage.settle(&mut zoom);
+        assert_eq!(zoom, Zoom::default());
+        zoom.level = Some(99.);
+        stage.settle(&mut zoom);
+        assert_eq!(zoom.level, Some(MAX_LEVEL));
+    }
+
+    #[test]
+    fn steps_run_from_the_fit_through_100_percent_to_the_limit() {
+        let stage = stage(2720., 1720.);
+        let mut zoom = Zoom::default();
+        let mut seen = Vec::new();
+        loop {
+            let level = stage.step(&zoom, true);
+            if Some(level) == zoom.level {
+                break;
+            }
+            stage.zoom_to(&mut zoom, level, stage.area.center());
+            seen.push(level);
+        }
+        assert_eq!(seen, [1., 1.5, 2., 3., 4., 6., 8.]);
+        for _ in 0..seen.len() {
+            let level = stage.step(&zoom, false);
+            stage.zoom_to(&mut zoom, level, stage.area.center());
+        }
+        assert_eq!(zoom, Zoom::default());
+    }
+
+    /// A chat whose latest reply is `source`, in a directory holding a
+    /// 4800 × 3000 `shot.png`, with the composer focused.
+    fn reply_with_image<'a>(
+        source: &str,
+        cx: &'a mut gpui::TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        Entity<ChatView>,
+        &'a mut VisualTestContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(4800, 3000, image::Rgb([40, 90, 160]))
+            .save(dir.path().join("shot.png"))
+            .unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let chat = chats[0].clone();
+        chat.update(cx, |chat, cx| {
+            let cwd = dir.path().display().to_string();
+            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+            chat.style_links(false, cx);
+        });
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        cx.update(|window, cx| window.focus(&composer, cx));
+        let row = reply(1, source, chasm_model::ItemStatus::Complete);
+        serve_timeline(cx, 1, vec![row]);
+        frames(cx);
+        (dir, chat, cx)
+    }
+
+    fn level(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<f32> {
+        chat.read_with(cx, |c, _| {
+            c.viewer.as_ref().expect("viewer open").zoom.level
+        })
+    }
+
+    #[gpui::test]
+    fn a_click_on_a_reply_s_image_opens_it_to_zoom_pan_and_close(cx: &mut gpui::TestAppContext) {
+        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)\n\nAfter", cx);
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        let scrolled = |cx: &mut VisualTestContext| {
+            let top = chat.read_with(cx, |c, _| c.list.logical_scroll_top());
+            (top.item_ix, top.offset_in_item)
+        };
+        let top = scrolled(cx);
+
+        // A drag across the image selects its alt text and opens nothing.
+        let none = Modifiers::none();
+        cx.simulate_mouse_down(
+            inline.center() - point(px(30.), px(0.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_move(
+            inline.center() + point(px(30.), px(0.)),
+            MouseButton::Left,
+            none,
+        );
+        cx.simulate_mouse_up(
+            inline.center() + point(px(30.), px(0.)),
+            MouseButton::Left,
+            none,
+        );
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        let selection = chat.read_with(cx, |c, _| c.selection.clone());
+        selection.update(cx, |s, cx| s.clear(cx));
+        frames(cx);
+
+        // A press on the transcript had already taken focus for its selection.
+        let focused = |cx: &mut VisualTestContext| cx.update(|window, cx| window.focused(cx));
+        let before = focused(cx);
+        assert!(before.is_some());
+        cx.simulate_click(inline.center(), none);
+        frames(cx);
+        assert_ne!(focused(cx), before);
+        // The original's pixels replace the transcript's smaller bitmap.
+        let full = chat
+            .read_with(cx, |c, _| c.viewer.as_ref().and_then(|v| v.full.clone()))
+            .expect("the file at its own size");
+        assert_eq!(full.size(0), gpui::size(4800.into(), 3000.into()));
+
+        // Fitted: whole, in shape, inside the window, which it covers.
+        let (viewport, scale) =
+            cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+        let fitted = cx.debug_bounds("image-picture").unwrap();
+        assert_eq!(level(&chat, cx), None);
+        assert!((f32::from(fitted.size.width) / f32::from(fitted.size.height) - 1.6).abs() < 0.01);
+        let window = Bounds::new(point(px(0.), px(0.)), viewport);
+        assert!(window.contains(&fitted.origin) && window.contains(&fitted.bottom_right()));
+        assert!(fitted.size.width > inline.size.width);
+
+        // A click on it shows its own pixels, the clicked point in place.
+        let at = fitted.origin + point(fitted.size.width * 0.25, fitted.size.height * 0.75);
+        cx.simulate_click(at, none);
+        frames(cx);
+        assert_eq!(level(&chat, cx), Some(1.));
+        let actual = cx.debug_bounds("image-picture").unwrap();
+        assert_eq!(actual.size, size(px(4800. / scale), px(3000. / scale)));
+        let under = actual.origin + point(actual.size.width * 0.25, actual.size.height * 0.75);
+        assert!((under.x - at.x).abs() <= px(1.) && (under.y - at.y).abs() <= px(1.));
+
+        // A drag moves it and is not a click.
+        let middle = window.center();
+        cx.simulate_mouse_down(middle, MouseButton::Left, none);
+        cx.simulate_mouse_move(middle + point(px(40.), px(-25.)), MouseButton::Left, none);
+        cx.simulate_mouse_up(middle + point(px(40.), px(-25.)), MouseButton::Left, none);
+        frames(cx);
+        let moved = cx.debug_bounds("image-picture").unwrap();
+        assert_eq!(moved.origin, actual.origin + point(px(40.), px(-25.)));
+        assert_eq!(level(&chat, cx), Some(1.));
+
+        // The keys step, fit and return to 100%.
+        cx.simulate_keystrokes("=");
+        assert_eq!(level(&chat, cx), Some(1.5));
+        cx.simulate_keystrokes("0");
+        assert_eq!(level(&chat, cx), None);
+        cx.simulate_keystrokes("1");
+        assert_eq!(level(&chat, cx), Some(1.));
+        cx.simulate_keystrokes("- -");
+        assert_eq!(level(&chat, cx), None);
+        frames(cx);
+        assert_eq!(cx.debug_bounds("image-picture").unwrap(), fitted);
+
+        // Esc gives back the focus and the transcript as they were.
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        assert_eq!(focused(cx), before);
+        assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full)));
+        assert_eq!(scrolled(cx), top);
+        assert_eq!(cx.debug_bounds("markdown-image"), Some(inline));
+
+        // So does a click on the backdrop beside the image.
+        cx.simulate_click(inline.center(), none);
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+        cx.simulate_click(point(px(4.), viewport.height / 2.), none);
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        assert_eq!(focused(cx), before);
+
+        // Whatever takes focus from it keeps the focus, but another
+        // application coming to the front leaves it open.
+        cx.update(|window, _| window.activate_window());
+        frames(cx);
+        cx.simulate_click(inline.center(), none);
+        frames(cx);
+        cx.deactivate_window();
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+        cx.update(|window, _| window.activate_window());
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+        cx.update(|window, cx| window.focus(&composer, cx));
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+        assert!(cx.update(|window, _| composer.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn an_image_inside_a_link_follows_it_and_zooms_from_its_button(cx: &mut gpui::TestAppContext) {
+        let source = "Before [![Shot](shot.png)](https://example.org/details)\n\nAfter";
+        let (_dir, chat, cx) = reply_with_image(source, cx);
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        cx.simulate_click(inline.center(), Modifiers::none());
+        frames(cx);
+        assert_eq!(
+            cx.opened_url().as_deref(),
+            Some("https://example.org/details")
+        );
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+
+        // The button shows with the pointer on the image.
+        cx.simulate_mouse_move(inline.center(), None, Modifiers::none());
+        frames(cx);
+        let button = cx.debug_bounds("markdown-image-zoom").unwrap();
+        assert!(inline.contains(&button.center()));
+        cx.simulate_click(button.center(), Modifiers::none());
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
+    }
 
     fn store_png(paths: &ChannelPaths, w: u32, h: u32, color: [u8; 3]) -> Attachment {
         let mut bytes = Vec::new();
@@ -360,8 +1152,8 @@ mod tests {
         assert!(chat.read_with(cx, |c, _| c.viewer.is_some()));
         assert!(!cx.update(|window, _| composer.is_focused(window)));
 
-        chat.update(cx, |c, cx| c.toggle_actual(cx));
-        assert!(chat.read_with(cx, |c, _| c.viewer.as_ref().unwrap().actual));
+        chat.update_in(cx, |c, window, cx| c.step_image(true, window, cx));
+        assert!(chat.read_with(cx, |c, _| c.viewer.as_ref().unwrap().zoom.level.is_some()));
 
         cx.simulate_keystrokes("escape");
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));

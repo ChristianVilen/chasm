@@ -74,6 +74,7 @@ icons! {
     Maximise => "maximise.svg",
     Memory => "memory.svg",
     Messages => "messages.svg",
+    Minus => "minus.svg",
     More => "more.svg",
     Paste => "paste.svg",
     Pencil => "pencil.svg",
