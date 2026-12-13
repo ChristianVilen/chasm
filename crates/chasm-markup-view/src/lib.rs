@@ -134,7 +134,9 @@ pub struct MarkupStyle {
 
 /// The link to the file `text` cites, if it cites one that exists.
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
-pub type ImagePreview = Rc<dyn Fn(&str, Option<usize>) -> Option<(AnyElement, Link)>>;
+pub type ImagePreview = Rc<dyn Fn(&str, Option<usize>) -> Option<(RenderPreview, Link)>>;
+/// Returns the preview only when its pixels are available for this frame.
+pub type RenderPreview = Box<dyn FnOnce(&mut Window, &mut App) -> Option<Div>>;
 
 /// A fallback for explicit destinations in the context of the rendered document.
 pub type ExplicitLink = Rc<dyn Fn(&str) -> Option<Link>>;
@@ -1062,25 +1064,28 @@ impl<'a> Renderer<'a> {
     fn text(&mut self, spans: &[Span]) -> AnyElement {
         let (segments, images) = self.segments(spans);
         let trailing = self.leaf();
-        let text = InlineText::new(segments)
-            .selectable(self.select())
-            .trailing(trailing)
-            .fade(self.fade())
-            .into_any_element();
+        let select = self.select();
+        let fade = self.fade();
         if images.is_empty() {
-            return text;
+            return InlineText::new(segments)
+                .selectable(select)
+                .trailing(trailing)
+                .fade(fade)
+                .into_any_element();
         }
-        div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .child(text)
-            .children(images)
-            .into_any_element()
+        ImageParagraph {
+            id: self.id(),
+            segments,
+            images,
+            select,
+            trailing,
+            fade,
+        }
+        .into_any_element()
     }
 
     /// How `spans` show.
-    fn segments(&self, spans: &[Span]) -> (Vec<Segment>, Vec<AnyElement>) {
+    fn segments(&self, spans: &[Span]) -> (Vec<Segment>, Vec<(usize, RenderPreview)>) {
         let style = self.style;
         let files = style.file_links.as_ref();
         let explicit = style.explicit_link.as_ref();
@@ -1090,7 +1095,7 @@ impl<'a> Renderer<'a> {
             let fallback = span.image.as_deref().and_then(|src| {
                 let (preview, link) =
                     style.image.as_ref()?(src, self.select.as_ref().map(|s| s.body))?;
-                images.push(preview);
+                images.push((segments.len(), preview));
                 (span.link.as_deref() == Some(src)).then_some(link)
             });
             let link = match span.link.as_deref() {
@@ -1298,6 +1303,74 @@ fn ordered_marker(number: u64, numbering: Numbering) -> String {
             out
         }
         _ => number.to_string(),
+    }
+}
+
+/// Resolve the image and its fallback together so remeasurement sees
+/// exactly the content that will be painted.
+#[derive(IntoElement)]
+struct ImageParagraph {
+    id: ElementId,
+    segments: Vec<Segment>,
+    images: Vec<(usize, RenderPreview)>,
+    select: Option<Select>,
+    trailing: Option<Trailing>,
+    fade: Option<Fade>,
+}
+
+impl RenderOnce for ImageParagraph {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut previews = Vec::new();
+        let mut images = self.images.into_iter().peekable();
+        let mut end = 0;
+        for (ix, alt) in self.segments.iter_mut().enumerate() {
+            let start = end;
+            end += alt.text.len();
+            let Some((_, render)) = images.next_if(|(at, _)| *at == ix) else {
+                continue;
+            };
+            let Some(preview) = render(window, cx) else {
+                continue;
+            };
+            alt.hidden = true;
+            let mut preview = preview.id(ix).aria_label(alt.text.clone());
+            if let Some(select) = &self.select {
+                preview = preview.child(select.clone().replacement(start..end));
+            }
+            if let Some(link) = alt.link.take() {
+                if let Link::Action(action) = &link {
+                    let action = action.clone();
+                    preview = preview.tooltip(move |window, cx| (action.tooltip)(window, cx));
+                }
+                let selection = self.select.as_ref().map(|s| s.state.clone());
+                preview = preview.role(gpui::Role::Link).cursor_pointer().on_click(
+                    move |_, window, cx| {
+                        if !selection.as_ref().is_some_and(|s| {
+                            let s = s.read(cx);
+                            s.moved() || s.range().is_some()
+                        }) {
+                            link.open(window, cx);
+                        }
+                    },
+                );
+            } else {
+                preview = preview.role(gpui::Role::Image);
+            }
+            previews.push(preview);
+        }
+        let replaced = self.segments.last().is_some_and(|s| s.hidden);
+        let text = InlineText::new(self.segments)
+            .blank_line(replaced.then_some(px(0.)))
+            .selectable(self.select)
+            .trailing(self.trailing)
+            .fade(self.fade);
+        div()
+            .id(self.id)
+            .flex()
+            .flex_col()
+            .w_full()
+            .child(text)
+            .children(previews)
     }
 }
 

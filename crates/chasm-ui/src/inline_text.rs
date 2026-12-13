@@ -86,6 +86,9 @@ pub type PaintBox = Rc<dyn Fn(Bounds<Pixels>, &mut Window, &mut App)>;
 #[derive(Clone, Default)]
 pub struct Segment {
     pub text: SharedString,
+    /// Keep the text and its byte offsets for selection and copy, but
+    /// leave its place on screen to a replacement such as an image.
+    pub hidden: bool,
     pub family: Option<SharedString>,
     /// OpenType features; `None` keeps the surrounding text's.
     pub features: Option<gpui::FontFeatures>,
@@ -108,6 +111,18 @@ pub enum Link {
     Url(SharedString),
     /// Something the app opens itself, named in a tooltip on hover.
     Action(Rc<LinkAction>),
+}
+
+impl Link {
+    pub fn open(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            Link::Url(url) => cx.open_url(url),
+            Link::Action(action) => {
+                cx.default_global::<LinkTip>().over = None;
+                (action.open)(window, cx);
+            }
+        }
+    }
 }
 
 /// A link the app opens, and what its tooltip says.
@@ -711,13 +726,7 @@ impl Element for InlineText {
                     && hitbox.is_hovered(window)
                     && !selecting
                 {
-                    match &link {
-                        Link::Url(url) => cx.open_url(url),
-                        Link::Action(action) => {
-                            cx.default_global::<LinkTip>().over = None;
-                            (action.open)(window, cx);
-                        }
-                    }
+                    link.open(window, cx);
                 }
             });
         }
@@ -887,6 +896,10 @@ fn shape(
     let mut offset = 0;
     let mut reach = px(0.);
     for (ix, segment) in segments.iter().enumerate() {
+        if segment.hidden {
+            offset += segment.text.len();
+            continue;
+        }
         let mut font = base_font.clone();
         if let Some(family) = &segment.family {
             font.family = family.clone();

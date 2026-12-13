@@ -1,5 +1,4 @@
-//! Bounded still previews for local Markdown images. The alt text remains
-//! the selectable link even while an image is loading or unavailable.
+//! Bounded still previews for local Markdown images.
 
 use std::{
     collections::VecDeque,
@@ -59,8 +58,7 @@ pub(in crate::chat) fn previews(
             path: path.clone(),
             chat: chat.clone(),
             ix: body? / 2,
-        }
-        .into_any_element();
+        };
         let target = gpui::SharedString::from(src.to_owned());
         // Revealing an unsupported file must never launch it.
         let link = Link::Action(Rc::new(LinkAction {
@@ -68,19 +66,18 @@ pub(in crate::chat) fn previews(
             open: Box::new(move |_, cx| cx.reveal_path(&path)),
             tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
         }));
-        Some((preview, link))
+        Some((Box::new(move |window, cx| preview.render(window, cx)), link))
     })
 }
 
-#[derive(IntoElement)]
 struct Preview {
     path: PathBuf,
     chat: gpui::WeakEntity<ChatView>,
     ix: usize,
 }
 
-impl RenderOnce for Preview {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+impl Preview {
+    fn render(self, window: &mut Window, cx: &mut App) -> Option<gpui::Div> {
         let version = self
             .chat
             .read_with(cx, |chat, _| {
@@ -108,19 +105,19 @@ impl RenderOnce for Preview {
             }
             State(None)
         });
-        let Some(image) = state.read(cx).0.clone() else {
-            return div();
-        };
+        let image = state.read(cx).0.clone()?;
         let size = image.size(0);
         let (w, h) = fit((size.width.0 as u32, size.height.0 as u32), (640, 420));
-        div()
-            .mt(style::space::S4)
-            .w(style::r(w as f32))
-            .max_w_full()
-            .aspect_ratio(w as f32 / h as f32)
-            .debug_selector(|| "markdown-image".to_owned())
-            .bg(style::image_canvas())
-            .child(img(image).size_full().object_fit(ObjectFit::Contain))
+        Some(
+            div()
+                .mt(style::space::S4)
+                .w(style::r(w as f32))
+                .max_w_full()
+                .aspect_ratio(w as f32 / h as f32)
+                .debug_selector(|| "markdown-image".to_owned())
+                .bg(style::image_canvas())
+                .child(img(image).size_full().object_fit(ObjectFit::Contain)),
+        )
     }
 }
 

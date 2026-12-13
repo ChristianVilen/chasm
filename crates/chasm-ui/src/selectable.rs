@@ -88,6 +88,55 @@ pub struct Select {
     pub registry: Option<TextRegistry>,
 }
 
+impl Select {
+    /// Overlay for an image that occupies a range in a selectable paragraph.
+    /// Its two halves hit the byte boundaries on either side of the alt text.
+    pub fn replacement(self, range: Range<usize>) -> impl IntoElement {
+        let key = self.key;
+        let Range { start, end } = range;
+        let state = self.state.clone();
+        canvas(
+            move |bounds, window, cx| {
+                let shown = bounds.intersect(&window.content_mask().bounds);
+                state.update(cx, |state, _| {
+                    state.painted.push(Painted {
+                        key,
+                        bounds,
+                        shown,
+                        hit: Rc::new(move |p| if p.x < bounds.center().x { start } else { end }),
+                    });
+                    if state
+                        .current_found_in(key)
+                        .is_some_and(|at| range.contains(&at))
+                    {
+                        state.placed_found(bounds);
+                    }
+                })
+            },
+            move |bounds, (), window, cx| {
+                let color = self.state.update(cx, |state, _| {
+                    if state.range_in(key, end).is_some_and(|r| r.end > start) {
+                        state.painted_selection(key, bounds);
+                        return Some(self.color);
+                    }
+                    state
+                        .found_in(key, end)
+                        .into_iter()
+                        .filter(|(r, _)| r.end > start)
+                        .max_by_key(|(r, _)| Some(r.start) == state.current_found_in(key))
+                        .map(|(_, color)| color)
+                });
+                if let Some(color) = color {
+                    window.paint_quad(gpui::fill(bounds, color));
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .size_full()
+    }
+}
+
 /// What scrolls the surface, so a drag past its edge can.
 #[derive(Clone)]
 pub enum Scroller {
