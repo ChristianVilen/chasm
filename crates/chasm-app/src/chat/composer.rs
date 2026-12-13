@@ -1760,7 +1760,7 @@ impl ChatView {
                 harness,
                 false,
                 self.model_pill(settable, false, cx),
-                self.mcp_indicator(cx),
+                self.mcp_indicator(window, cx),
                 [
                     self.mode_pill(settable, squeeze, cx),
                     self.effort_pill(settable, squeeze, cx),

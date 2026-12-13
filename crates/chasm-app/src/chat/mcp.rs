@@ -1,9 +1,11 @@
 //! Run-scoped MCP controls beside the composer.
-use super::{ChatView, Mode, heartbeats::button};
+use super::{ChatView, Mode, heartbeats::button, ui::spinner};
+use crate::icons::{Icon, icon};
 use crate::style::{self, Typed as _};
 use chasm_model::{Harness, RunSeq, RunState};
-use chasm_protocol::{BrowserAuth, FetchBody, FetchId, FetchReq, McpKey, McpStatus};
-use gpui::{AnyElement, Context, Task, anchored, deferred, div, prelude::*};
+use chasm_protocol::{BrowserAuth, FetchBody, FetchId, FetchReq, McpKey, McpServer, McpStatus};
+use chasm_ui::tip::Beside as _;
+use gpui::{AnyElement, Context, SharedString, Task, Window, anchored, deferred, div, prelude::*};
 use std::time::{Duration, Instant};
 
 #[derive(Default)]
@@ -13,6 +15,9 @@ pub(super) struct Panel {
     hovered: bool,
     pending: Option<FetchId>,
     signing_in: bool,
+    /// The user asked for the refresh in flight, so the popover shows it;
+    /// the polls behind an open popover stay quiet.
+    refreshing: bool,
     waiting: Option<(McpKey, Instant)>,
     callback_expected: bool,
     error: Option<&'static str>,
@@ -137,6 +142,7 @@ impl ChatView {
                 }
                 chat.mcp.pending = None;
                 chat.mcp.signing_in = false;
+                chat.mcp.refreshing = false;
                 chat.mcp.attempts += 1;
                 if let Some(key) = sign_in {
                     match body {
@@ -174,21 +180,21 @@ impl ChatView {
         cx.notify();
     }
 
-    pub(super) fn mcp_indicator(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn mcp_indicator(&self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
         self.mcp.run?;
         let rows = &self.live_ref(cx)?.mcp;
         if rows.is_empty() {
             return None;
         }
-        let attention = rows
-            .iter()
-            .any(|r| matches!(r.status, McpStatus::NeedsSignIn | McpStatus::Failed));
+        let attention = rows.iter().any(needs_attention);
+        let open = self.mcp.open;
         let mark = div()
             .id("mcp-indicator")
             .flex_none()
             .relative()
             .flex()
             .items_center()
+            .gap(style::space::S5)
             .rounded(style::radius::R4)
             .px(style::space::S4)
             .h(style::height::H22)
@@ -199,7 +205,16 @@ impl ChatView {
                 style::muted()
             })
             .cursor_pointer()
+            .when(open, |d| d.bg(style::hover()))
             .hover(|s| s.bg(style::hover()))
+            // The dot says a server needs the user where colour can't.
+            .children(attention.then(|| {
+                div()
+                    .flex_none()
+                    .size(style::space::S5)
+                    .rounded_full()
+                    .bg(style::wait())
+            }))
             .child("MCP")
             .on_hover(cx.listener(|this, hover, _, _| this.mcp.hovered = *hover))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -209,7 +224,7 @@ impl ChatView {
                 }
                 cx.notify();
             }));
-        if !self.mcp.open {
+        if !open {
             return Some(mark.into_any_element());
         }
         let mut items = Vec::new();
@@ -219,125 +234,242 @@ impl ChatView {
                 .waiting
                 .as_ref()
                 .is_some_and(|(key, _)| key == &row.key);
-            let (label, tone) = match row.status {
-                McpStatus::Connected => ("Connected", style::muted()),
-                McpStatus::Disabled => ("Disabled", style::faint()),
-                McpStatus::Connecting => ("Connecting…", style::muted()),
-                McpStatus::Failed => ("Failed", style::fail()),
-                McpStatus::NeedsSignIn if row.sign_in_failed => ("Sign-in failed", style::fail()),
-                McpStatus::NeedsSignIn if waiting => ("Waiting for sign-in…", style::wait()),
-                McpStatus::NeedsSignIn => ("Needs sign-in", style::wait()),
-                McpStatus::Unknown => ("Unknown", style::faint()),
-            };
-            let name = match &row.key.environment {
-                Some(env) => format!("{} · {env}", row.key.name),
-                None => row.key.name.clone(),
-            };
+            let look = look(row, waiting);
             let key = row.key.clone();
             let sign =
                 row.status == McpStatus::NeedsSignIn && row.can_sign_in && !self.mcp.signing_in;
-            let mut item = div()
-                .flex()
-                .flex_col()
-                .gap(style::space::S4)
-                .py(style::space::S6)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(style::space::S8)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .ty(style::ty::LABEL)
-                                .text_color(style::text())
-                                .child(name),
-                        )
-                        .child(div().flex_none().text_color(tone).child(label))
-                        .when(sign, |d| {
-                            d.child(
-                                button(("mcp-login", i), if waiting { "Retry" } else { "Sign in" })
-                                    .on_click(cx.listener(move |chat, _, _, cx| {
-                                        chat.mcp_request(Some(key.clone()), None, cx)
-                                    })),
+            let name = SharedString::from(row.key.name.clone());
+            let label = div()
+                .min_w_0()
+                .truncate()
+                .ty(style::ty::LABEL)
+                .text_color(if row.status == McpStatus::Disabled {
+                    style::muted()
+                } else {
+                    style::text()
+                })
+                .child(name.clone());
+            // A name this long is cut short in the row.
+            let label = if name.chars().count() > LONG_NAME {
+                label
+                    .id(("mcp-name", i))
+                    .tooltip_beside(move |_, cx| crate::tooltip::text(name.clone(), cx))
+                    .into_any_element()
+            } else {
+                label.into_any_element()
+            };
+            let mut item = div().flex().flex_col().px(style::space::S8).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .min_h(style::height::H28)
+                    .child(match look.glyph {
+                        Some(glyph) => icon(glyph, style::icon::I13)
+                            .text_color(look.tone)
+                            .into_any_element(),
+                        None => spinner(style::icon::I13, look.tone),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_baseline()
+                            .gap(style::space::S6)
+                            .child(label)
+                            .children(row.key.environment.clone().map(|env| {
+                                div()
+                                    .flex_none()
+                                    .max_w(style::r(64.))
+                                    .truncate()
+                                    .ty(style::ty::CAPTION)
+                                    .text_color(style::faint())
+                                    .child(env)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ty(style::ty::CAPTION)
+                            .text_color(look.text)
+                            .child(look.label),
+                    )
+                    .when(sign, |d| {
+                        d.child(
+                            button(
+                                ("mcp-login", i),
+                                if waiting || row.sign_in_failed {
+                                    "Retry"
+                                } else {
+                                    "Sign in"
+                                },
                             )
-                        }),
-                );
+                            .text_color(style::text())
+                            .on_click(cx.listener(
+                                move |chat, _, _, cx| chat.mcp_request(Some(key.clone()), None, cx),
+                            )),
+                        )
+                    }),
+            );
             if waiting && self.mcp.callback_expected && self.harness() == Harness::Claude {
                 let key = row.key.clone();
-                item = item.child(div().flex().child(
-                    button(("mcp-callback", i), "Paste callback URL").on_click(cx.listener(
-                        move |chat, _, _, cx| {
-                            let url = cx
-                                .read_from_clipboard()
-                                .and_then(|c| c.text())
-                                .and_then(|s| BrowserAuth::try_from(s.trim().to_owned()).ok())
-                                .filter(BrowserAuth::is_callback);
-                            if let Some(url) = url {
-                                chat.mcp_request(Some(key.clone()), Some(url), cx);
-                            } else {
-                                chat.mcp.error =
-                                    Some("Copy the full localhost callback URL first.");
-                                cx.notify();
-                            }
-                        },
-                    )),
-                ));
+                item = item.child(
+                    div()
+                        // Under the name, past the glyph.
+                        .pl(style::r(13. + 8.))
+                        .pb(style::space::S8)
+                        .flex()
+                        .flex_col()
+                        .gap(style::space::S6)
+                        .child(
+                            div()
+                                .whitespace_normal()
+                                .ty(style::ty::CAPTION)
+                                .text_color(style::faint())
+                                .child(
+                                    "If the browser lands on a localhost page that won’t load, \
+                                     copy that page’s URL.",
+                                ),
+                        )
+                        .child(div().flex().child(
+                            button(("mcp-callback", i), "Paste callback URL").on_click(
+                                cx.listener(move |chat, _, _, cx| {
+                                    let url = cx
+                                        .read_from_clipboard()
+                                        .and_then(|c| c.text())
+                                        .and_then(|s| {
+                                            BrowserAuth::try_from(s.trim().to_owned()).ok()
+                                        })
+                                        .filter(BrowserAuth::is_callback);
+                                    if let Some(url) = url {
+                                        chat.mcp_request(Some(key.clone()), Some(url), cx);
+                                    } else {
+                                        chat.mcp.error =
+                                            Some("Copy the full localhost callback URL first.");
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                        )),
+                );
             }
             items.push(item);
         }
-        let panel =
-            chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
-                .id("mcp-panel")
-                .w(style::r(360.))
-                .max_h(style::r(340.))
-                .p(style::space::S10)
-                .ty(style::ty::CAPTION)
-                .on_mouse_down_out(cx.listener(|chat, _, _, cx| {
-                    if !chat.mcp.hovered {
-                        chat.mcp.open = false;
-                        cx.notify();
-                    }
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .text_color(style::text2())
-                        .child(if self.mcp.signing_in {
-                            "Signing in…"
-                        } else {
-                            "MCP servers"
-                        })
-                        .child(button("mcp-refresh", "Refresh").on_click(
-                            cx.listener(|chat, _, _, cx| chat.mcp_request(None, None, cx)),
-                        )),
-                )
-                .child(chasm_ui::scroll_edges::shaded(
-                    div()
-                        .id("mcp-rows")
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_y_scroll()
-                        .children(items),
-                ))
-                .children(
-                    self.mcp
-                        .error
-                        .map(|s| div().text_color(style::fail()).child(s)),
-                );
+        let busy = self.mcp.pending.is_some() && (self.mcp.refreshing || self.mcp.signing_in);
+        let refresh = div()
+            .id("mcp-refresh")
+            .group("mcp-refresh")
+            .flex_none()
+            .size(style::height::H22)
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(style::radius::R5)
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()))
+            .tooltip_beside(|_, cx| crate::tooltip::text("Refresh", cx))
+            .on_click(cx.listener(|chat, _, _, cx| {
+                chat.mcp.refreshing = true;
+                chat.mcp_request(None, None, cx)
+            }))
+            .child(if busy {
+                spinner(style::icon::I12, style::muted())
+            } else {
+                icon(Icon::Refresh, style::icon::I12)
+                    .text_color(style::muted())
+                    .group_hover("mcp-refresh", |s| s.text_color(style::text()))
+                    .into_any_element()
+            });
+        let room = window.viewport_size().width - chasm_ui::menu::WINDOW_MARGIN * 2.;
+        let panel = chasm_ui::menu::panel(&chasm_ui::theme::Palette::dark())
+            .id("mcp-panel")
+            .w(style::r(WIDTH))
+            .max_w(room)
+            .max_h(chasm_ui::menu::room(window).min(style::design_px(style::r(340.))))
+            .on_mouse_down_out(cx.listener(|chat, _, _, cx| {
+                if !chat.mcp.hovered {
+                    chat.mcp.open = false;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(style::space::S8)
+                    .h(style::height::H28)
+                    .pl(style::space::S8)
+                    .pr(style::space::S2)
+                    .ty(style::ty::CAPTION)
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(style::text2())
+                            .child("MCP servers"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(style::faint())
+                            .child(if self.mcp.signing_in {
+                                SharedString::from("Signing in…")
+                            } else {
+                                summary(rows).into()
+                            }),
+                    )
+                    .child(refresh),
+            )
+            .child(chasm_ui::scroll_edges::shaded(
+                div()
+                    .id("mcp-rows")
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .children(items),
+            ))
+            .children(self.mcp.error.map(|s| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_start()
+                    .gap(style::space::S8)
+                    .mx(style::space::S8)
+                    .mt(style::space::S4)
+                    .pt(style::space::S7)
+                    .pb(style::space::S5)
+                    .border_t_1()
+                    .border_color(style::border())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(style::height::H16)
+                            .flex()
+                            .items_center()
+                            .child(icon(Icon::Warn, style::icon::I13).text_color(style::fail())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::fail())
+                            .child(s),
+                    )
+            }));
         Some(
             div()
                 .flex_none()
                 .relative()
                 .child(mark)
                 .child(
-                    div().absolute().top_0().right_0().child(
+                    div().absolute().top(-style::space::S4).right_0().child(
                         deferred(
                             anchored()
                                 .anchor(gpui::Anchor::BottomRight)
@@ -349,6 +481,91 @@ impl ChatView {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+/// The popover's width, in design pixels, where the window has room.
+const WIDTH: f32 = 340.;
+/// The most characters of a name sure to fit its row whatever follows it.
+const LONG_NAME: usize = 18;
+
+fn needs_attention(row: &McpServer) -> bool {
+    matches!(row.status, McpStatus::NeedsSignIn | McpStatus::Failed)
+}
+
+/// How a server's state shows in its row. Each state has its own shape
+/// and words, so none is told from another by colour alone.
+struct Look {
+    /// `None` is the spinner.
+    glyph: Option<Icon>,
+    tone: gpui::Rgba,
+    label: &'static str,
+    text: gpui::Rgba,
+}
+
+fn look(row: &McpServer, waiting: bool) -> Look {
+    let look = |glyph, tone, label, text| Look {
+        glyph,
+        tone,
+        label,
+        text,
+    };
+    match row.status {
+        McpStatus::Connected => look(
+            Some(Icon::StatusDone),
+            style::run(),
+            "Connected",
+            style::muted(),
+        ),
+        McpStatus::Disabled => look(
+            Some(Icon::StatusStopped),
+            style::faint(),
+            "Disabled",
+            style::faint(),
+        ),
+        McpStatus::Connecting => look(None, style::muted(), "Connecting…", style::muted()),
+        McpStatus::Failed => look(
+            Some(Icon::StatusFailed),
+            style::fail(),
+            "Failed",
+            style::fail(),
+        ),
+        McpStatus::NeedsSignIn if row.sign_in_failed => look(
+            Some(Icon::StatusFailed),
+            style::fail(),
+            "Sign-in failed",
+            style::fail(),
+        ),
+        McpStatus::NeedsSignIn if waiting => {
+            look(None, style::wait(), "Waiting for sign-in…", style::wait())
+        }
+        McpStatus::NeedsSignIn => look(
+            Some(Icon::Lock),
+            style::wait(),
+            "Needs sign-in",
+            style::wait(),
+        ),
+        McpStatus::Unknown => look(
+            Some(Icon::StatusAsk),
+            style::faint(),
+            "Unknown",
+            style::faint(),
+        ),
+    }
+}
+
+/// The header's count: what needs the user first, else how many servers
+/// are connected.
+fn summary(rows: &[McpServer]) -> String {
+    let attention = rows.iter().filter(|r| needs_attention(r)).count();
+    let connected = (rows.iter())
+        .filter(|r| r.status == McpStatus::Connected)
+        .count();
+    match attention {
+        0 if connected == rows.len() => format!("{connected} connected"),
+        0 => format!("{connected} of {} connected", rows.len()),
+        1 => "1 needs attention".into(),
+        n => format!("{n} need attention"),
     }
 }
 
@@ -409,6 +626,76 @@ mod tests {
             chat.mcp.open = true;
         });
         (chat, cx)
+    }
+    fn server(status: McpStatus, sign_in_failed: bool) -> McpServer {
+        McpServer {
+            key: McpKey {
+                name: "docs".into(),
+                environment: None,
+            },
+            status,
+            can_sign_in: true,
+            sign_in_failed,
+        }
+    }
+
+    #[test]
+    fn mcp_summary_puts_attention_first() {
+        use McpStatus::*;
+        let rows =
+            |all: &[McpStatus]| -> Vec<_> { all.iter().map(|s| server(*s, false)).collect() };
+        assert_eq!(summary(&rows(&[Connected, Connected])), "2 connected");
+        assert_eq!(
+            summary(&rows(&[Connected, Connecting, Disabled])),
+            "1 of 3 connected"
+        );
+        assert_eq!(summary(&rows(&[Connected, Failed])), "1 needs attention");
+        assert_eq!(
+            summary(&rows(&[NeedsSignIn, Failed, Connected])),
+            "2 need attention"
+        );
+    }
+
+    /// No two states share both a glyph and their words.
+    #[test]
+    fn mcp_states_differ_without_colour() {
+        use McpStatus::*;
+        let mut seen = std::collections::HashSet::new();
+        for (status, failed, waiting) in [
+            (Connected, false, false),
+            (Disabled, false, false),
+            (Connecting, false, false),
+            (Failed, false, false),
+            (NeedsSignIn, true, false),
+            (NeedsSignIn, false, true),
+            (NeedsSignIn, false, false),
+            (Unknown, false, false),
+        ] {
+            let look = look(&server(status, failed), waiting);
+            assert!(seen.insert(look.label), "{} repeats", look.label);
+        }
+    }
+
+    #[gpui::test]
+    fn mcp_refresh_shows_only_when_asked(cx: &mut gpui::TestAppContext) {
+        let (chat, cx) = mount(cx, false);
+        let (hub, id) = chat.update(cx, |chat, _| {
+            assert!(!chat.mcp.refreshing);
+            chat.mcp.refreshing = true;
+            (chat.hub.clone(), chat.mcp.pending.unwrap())
+        });
+        hub.update(cx, |hub, cx| {
+            hub.answer(
+                id,
+                Ok(FetchBody::Mcp {
+                    browser: None,
+                    callback_expected: false,
+                }),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        chat.update(cx, |chat, _| assert!(!chat.mcp.refreshing));
     }
     #[gpui::test]
     fn mcp_login_during_refresh(cx: &mut gpui::TestAppContext) {

@@ -69,6 +69,7 @@ icons! {
     Gauge => "gauge.svg",
     Image => "image.svg",
     Info => "info.svg",
+    Lock => "lock.svg",
     Loop => "loop.svg",
     Maximise => "maximise.svg",
     Memory => "memory.svg",
