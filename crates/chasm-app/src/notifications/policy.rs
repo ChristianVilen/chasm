@@ -11,6 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
+use chasm_config::{NotificationSound, NotificationSounds};
 use chasm_model::SessionId;
 use chasm_protocol::{AttentionRank, AttentionReason, Key, Row, SessionSummary};
 
@@ -27,6 +28,16 @@ pub struct Banner {
     /// The session's project's name, if the `Index` has it.
     pub title: Option<String>,
     pub body: &'static str,
+    pub rank: AttentionRank,
+}
+
+impl Banner {
+    pub fn sound(&self, sounds: &NotificationSounds) -> Option<NotificationSound> {
+        match self.rank {
+            AttentionRank::NeedsYou => sounds.needs_you,
+            AttentionRank::FinishedUnread => sounds.finished,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -115,6 +126,7 @@ impl Policy {
                     cause_id: cause.cause_id.clone(),
                     title: project_name(row, rows),
                     body: body(&cause.reason),
+                    rank: cause.rank,
                 })
             })
             .collect()
@@ -264,9 +276,50 @@ mod tests {
                 cause_id: "a".into(),
                 title: Some("Chasm".into()),
                 body: "An agent is waiting for approval",
+                rank: AttentionRank::NeedsYou,
             }]
         );
         assert_eq!(policy.next_due(), None);
+    }
+
+    #[test]
+    fn sounds_follow_only_the_effective_unsuppressed_cause() {
+        let sounds = chasm_config::parse(
+            "notifications: { sound: { needs_you: Glass, finished: Ping, shell: Pop } }",
+            "test",
+            std::path::Path::new("/"),
+        )
+        .config
+        .unwrap()
+        .notification_sounds;
+        let t = Instant::now();
+        let rows = rows([
+            row(id(1), Some(("ask", approval()))),
+            row(id(2), Some(("done", AttentionReason::TurnCompleted {}))),
+            row(id(3), Some(("visible", approval()))),
+        ]);
+        let mut policy = Policy::default();
+        let edges = [
+            raised(id(1), "masked"),
+            raised(id(1), "ask"),
+            raised(id(2), "done"),
+            raised(id(3), "visible"),
+        ];
+        for edge in &edges {
+            policy.edge(edge, t);
+        }
+        let banners = policy.due(t + COALESCE, &rows, |id_| id_ == id(3));
+        assert_eq!(
+            banners
+                .iter()
+                .map(|b| b.sound(&sounds).map(NotificationSound::name))
+                .collect::<Vec<_>>(),
+            [Some("Glass"), Some("Ping")]
+        );
+        for edge in &edges {
+            policy.edge(edge, t);
+        }
+        assert!(policy.due(t + COALESCE, &rows, HIDDEN).is_empty());
     }
 
     #[test]

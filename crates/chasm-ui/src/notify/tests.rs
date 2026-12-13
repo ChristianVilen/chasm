@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use gpui::{AppContext as _, SystemNotificationResponse, TestAppContext};
+use gpui::{AppContext as _, TestAppContext};
 
 use super::*;
 
@@ -12,12 +12,28 @@ type Pending<T> = Arc<Mutex<Vec<Box<dyn FnOnce(T) + Send>>>>;
 #[derive(Default)]
 struct Fake {
     bundled: bool,
+    clicks: RefCell<Option<async_channel::Sender<String>>>,
+    delivered: RefCell<std::collections::HashMap<String, Option<String>>>,
     requests: Pending<Result<bool, String>>,
     reads: Pending<Status>,
     badge: RefCell<Option<String>>,
 }
 
 impl Native for Fake {
+    fn listen(&self, clicks: async_channel::Sender<String>) {
+        *self.clicks.borrow_mut() = Some(clicks);
+    }
+
+    fn post(&self, id: &str, _: &str, _: &str, sound: Option<&str>) {
+        self.delivered
+            .borrow_mut()
+            .insert(id.to_owned(), sound.map(str::to_owned));
+    }
+
+    fn dismiss(&self, id: &str) {
+        self.delivered.borrow_mut().remove(id);
+    }
+
     fn bundled(&self) -> bool {
         self.bundled
     }
@@ -59,22 +75,34 @@ fn setup(cx: &mut TestAppContext, bundled: bool) -> Rc<Fake> {
         ..Fake::default()
     });
     cx.update(|cx| {
-        // The test platform records posts only for an identified app.
-        cx.set_app_identity("fi.zendit.chasm.test", "chasm test");
         install(fake.clone(), cx);
     });
     fake
+}
+
+fn post_ping(cx: &mut TestAppContext) -> PostOutcome {
+    cx.update(|cx| {
+        post(
+            cx,
+            &tag("s1"),
+            "chasm",
+            "Waiting",
+            Some("Ping".parse().unwrap()),
+        )
+    })
 }
 
 fn tag(session: &str) -> Tag {
     Tag::new("dev-test", session).unwrap()
 }
 
-fn click(cx: &mut TestAppContext, identifier: &str) {
-    cx.simulate_system_notification_response(SystemNotificationResponse {
-        tag: identifier.to_owned().into(),
-        action_id: None,
-    });
+fn click(fake: &Fake, cx: &mut TestAppContext, identifier: &str) {
+    fake.clicks
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .try_send(identifier.to_owned())
+        .unwrap();
     cx.run_until_parked();
 }
 
@@ -105,31 +133,67 @@ async fn posts_only_after_opt_in_completes_with_authorization(cx: &mut TestAppCo
     // The startup read finds an earlier grant; still not opted in.
     assert_eq!(complete(&fake.reads, GRANTED), 1);
     cx.run_until_parked();
-    let post = |cx: &mut TestAppContext| cx.update(|cx| post(cx, &tag("s1"), "chasm", "Waiting"));
-    assert_eq!(post(cx), PostOutcome::NotOptedIn);
 
-    // Even with the earlier grant cached, a pending request never posts,
-    // so GPUI's narrower request can't run first.
+    assert_eq!(post_ping(cx), PostOutcome::NotOptedIn);
+
+    // Even with the earlier grant cached, a pending request never posts.
     let opted = cx.update(opt_in);
-    assert_eq!(post(cx), PostOutcome::NotAuthorized);
+    assert_eq!(post_ping(cx), PostOutcome::NotAuthorized);
+    assert!(fake.delivered.borrow().is_empty());
     assert_eq!(complete(&fake.requests, Ok(true)), 1);
     cx.run_until_parked();
     assert_eq!(complete(&fake.reads, GRANTED), 1);
     cx.run_until_parked();
     assert_eq!(opted.await, Ok(GRANTED));
 
-    assert_eq!(post(cx), PostOutcome::Posted);
-    assert_eq!(post(cx), PostOutcome::Posted);
-    let delivered = cx.delivered_system_notifications();
-    assert_eq!(delivered.len(), 1, "an equal tag replaces");
-    assert_eq!(delivered[0].tag, "chasm:v1:dev-test:s1");
-    assert!(delivered[0].actions.is_empty());
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
+    complete(&fake.reads, GRANTED);
+    cx.run_until_parked();
+    assert_eq!(fake.delivered.borrow().len(), 1, "an equal tag replaces");
+    assert_eq!(
+        fake.delivered.borrow()["chasm:v1:dev-test:s1"].as_deref(),
+        Some("Ping")
+    );
 
+    // A silent replacement must win even if an earlier read finishes late.
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
+    cx.update(|cx| post(cx, &tag("s1"), "chasm", "Done", None));
+    complete(&fake.reads, GRANTED);
+    cx.run_until_parked();
+    assert_eq!(fake.delivered.borrow()["chasm:v1:dev-test:s1"], None);
+
+    // Alerts changed in the background without an activation refresh.
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
+    complete(
+        &fake.reads,
+        Status::Authorized {
+            alerts: false,
+            badges: true,
+        },
+    );
+    cx.run_until_parked();
+    assert_eq!(fake.delivered.borrow()["chasm:v1:dev-test:s1"], None);
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
+    complete(&fake.reads, GRANTED);
+    cx.run_until_parked();
+    assert_eq!(
+        fake.delivered.borrow()["chasm:v1:dev-test:s1"].as_deref(),
+        Some("Ping")
+    );
+
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
     cx.update(|cx| dismiss(cx, &tag("s1")));
-    assert!(cx.delivered_system_notifications().is_empty());
+    complete(&fake.reads, GRANTED);
+    cx.run_until_parked();
+    assert!(fake.delivered.borrow().is_empty());
 
+    assert_eq!(post_ping(cx), PostOutcome::Posted);
     cx.update(opt_out);
-    assert_eq!(post(cx), PostOutcome::NotOptedIn);
+    complete(&fake.reads, GRANTED);
+    cx.run_until_parked();
+    assert!(fake.delivered.borrow().is_empty());
+    assert_eq!(post_ping(cx), PostOutcome::NotOptedIn);
 }
 
 #[gpui::test]
@@ -142,10 +206,10 @@ async fn denial_and_request_errors_do_not_post(cx: &mut TestAppContext) {
     complete(&fake.reads, Status::Denied);
     cx.run_until_parked();
     assert_eq!(opted.await, Ok(Status::Denied));
-    let outcome = cx.update(|cx| post(cx, &tag("s1"), "chasm", "Waiting"));
+    let outcome = post_ping(cx);
     assert_eq!(outcome, PostOutcome::NotAuthorized);
 
-    assert!(cx.shown_system_notifications().is_empty());
+    assert!(fake.delivered.borrow().is_empty());
 }
 
 #[gpui::test]
@@ -156,9 +220,9 @@ async fn a_failed_request_leaves_posting_off_despite_a_grant(cx: &mut TestAppCon
     complete(&fake.requests, Err("boom".into()));
     cx.run_until_parked();
     assert_eq!(opted.await, Err("boom".into()));
-    let outcome = cx.update(|cx| post(cx, &tag("s1"), "chasm", "Waiting"));
+    let outcome = post_ping(cx);
     assert_eq!(outcome, PostOutcome::NotOptedIn);
-    assert!(cx.shown_system_notifications().is_empty());
+    assert!(fake.delivered.borrow().is_empty());
 }
 
 #[gpui::test]
@@ -204,11 +268,11 @@ async fn unbundled_never_reaches_the_center_but_badges(cx: &mut TestAppContext) 
     assert_eq!(opted.await, Ok(Status::Unavailable));
     assert!(fake.requests.lock().unwrap().is_empty());
     assert!(fake.reads.lock().unwrap().is_empty());
-    let outcome = cx.update(|cx| post(cx, &tag("s1"), "chasm", "Waiting"));
+    let outcome = post_ping(cx);
     assert_eq!(outcome, PostOutcome::Unavailable);
 
     // No response handler was registered, so a click can't arrive.
-    click(cx, &tag("s1").encode());
+    assert!(fake.clicks.borrow().is_none());
     assert_eq!(
         cx.update(|cx| cx.global::<Notifications>().pending_clicks.len()),
         0
@@ -222,13 +286,9 @@ async fn unbundled_never_reaches_the_center_but_badges(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn clicks_before_a_handler_wait_and_foreign_ones_drop(cx: &mut TestAppContext) {
-    setup(cx, true);
-    click(cx, &tag("early").encode());
-    click(cx, "something-else");
-    cx.simulate_system_notification_response(SystemNotificationResponse {
-        tag: tag("button").encode().into(),
-        action_id: Some("open".into()),
-    });
+    let fake = setup(cx, true);
+    click(&fake, cx, &tag("early").encode());
+    click(&fake, cx, "something-else");
 
     let seen = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
@@ -239,15 +299,15 @@ async fn clicks_before_a_handler_wait_and_foreign_ones_drop(cx: &mut TestAppCont
     });
     assert_eq!(*seen.borrow(), ["early"]);
 
-    click(cx, &tag("late").encode());
+    click(&fake, cx, &tag("late").encode());
     assert_eq!(*seen.borrow(), ["early", "late"]);
 }
 
 #[gpui::test]
 async fn a_view_can_register_from_its_constructor(cx: &mut TestAppContext) {
     struct Probe(Vec<String>);
-    setup(cx, true);
-    click(cx, &tag("cold").encode());
+    let fake = setup(cx, true);
+    click(&fake, cx, &tag("cold").encode());
     let probe = cx.new(|cx: &mut gpui::Context<Probe>| {
         let this = cx.entity().downgrade();
         on_click(cx, move |tag, cx| {
@@ -262,9 +322,9 @@ async fn a_view_can_register_from_its_constructor(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn pending_clicks_keep_the_newest(cx: &mut TestAppContext) {
-    setup(cx, true);
+    let fake = setup(cx, true);
     for n in 0..PENDING_CLICKS + 2 {
-        click(cx, &tag(&n.to_string()).encode());
+        click(&fake, cx, &tag(&n.to_string()).encode());
     }
     let seen = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {

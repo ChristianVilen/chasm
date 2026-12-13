@@ -152,6 +152,8 @@ pub struct AppConfig {
         skip_serializing_if = "chasm_config::OutsideProcesses::is_default"
     )]
     pub outside_processes: chasm_config::OutsideProcesses,
+    /// `notifications.sound`, per kind of banner.
+    pub notification_sounds: chasm_config::NotificationSounds,
     /// `agents.default_mode`: the mode new sessions of each harness start
     /// in, where the file names one.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

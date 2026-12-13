@@ -3,9 +3,14 @@
 
 use super::{Native, Status};
 
-pub(super) struct System;
+#[derive(Default)]
+pub(super) struct System {}
 
 impl Native for System {
+    fn listen(&self, _: async_channel::Sender<String>) {}
+    fn post(&self, _: &str, _: &str, _: &str, _: Option<&str>) {}
+    fn dismiss(&self, _: &str) {}
+
     fn bundled(&self) -> bool {
         false
     }

@@ -37,6 +37,12 @@ objc2-user-notifications = { version = "0.3.2", default-features = false, featur
     "std",
     "block2",
     "UNNotificationSettings",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationSound",
+    "UNNotificationTrigger",
     "UNUserNotificationCenter",
 ] }
 raw-window-handle = "0.6"
@@ -45,4 +51,5 @@ raw-window-handle = "0.6"
 gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile = "3"
 gpui_platform = { workspace = true, features = ["font-kit"] }

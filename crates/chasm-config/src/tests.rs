@@ -30,6 +30,48 @@ fn no_text_is_every_default() {
 }
 
 #[test]
+fn notification_sounds_merge_and_validate_per_kind() {
+    assert_eq!(
+        config("").notification_sounds,
+        NotificationSounds::default()
+    );
+    let parsed = parse(
+        "notifications:\n  sound: { needs_you: Glass, finished: Ping, shell: none }\n\
+         channels:\n  dev-x:\n    notifications:\n      sound: { needs_you: none, finished: Invalid, shell: Pop }",
+    );
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(
+        parsed.diagnostics[0].key.as_deref(),
+        Some("channels.dev-x.notifications.sound.finished")
+    );
+    let sounds = show(parsed.config.as_ref().unwrap(), &parsed);
+    let rows: Vec<_> = sounds
+        .iter()
+        .filter(|s| s.key.starts_with("notifications.sound."))
+        .map(|s| (s.value.as_str(), s.source))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("none", Source::Channel),
+            ("Ping", Source::File),
+            ("Pop", Source::Channel)
+        ]
+    );
+
+    for bad in ["../Glass", "Glass.aiff", "''", "[Ping]", "false"] {
+        let parsed = parse(&format!(
+            "notifications:\n  sound: {{ needs_you: {bad}, shell: Tink }}"
+        ));
+        assert_eq!(parsed.diagnostics.len(), 1, "{bad}");
+        assert_eq!(parsed.diagnostics[0].severity, Severity::Error);
+        let sounds = parsed.config.unwrap().notification_sounds;
+        assert_eq!(sounds.needs_you, None);
+        assert_eq!(sounds.shell.map(NotificationSound::name), Some("Tink"));
+    }
+}
+
+#[test]
 fn every_key_is_read() {
     let c = config(
         "editor: zed --new-window\n\

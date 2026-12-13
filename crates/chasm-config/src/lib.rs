@@ -89,6 +89,7 @@ pub struct Config {
     pub worktree: Worktree,
     pub ui: Ui,
     pub sidebar: Sidebar,
+    pub notification_sounds: NotificationSounds,
     pub agents: Agents,
     pub power: Power,
     pub history: History,
@@ -317,6 +318,80 @@ impl UsageMeters {
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// `notifications.sound`: macOS banner sounds, silent unless named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationSounds {
+    pub needs_you: Option<NotificationSound>,
+    pub finished: Option<NotificationSound>,
+    pub shell: Option<NotificationSound>,
+}
+
+/// A supported macOS sound name without its extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct NotificationSound(&'static str);
+
+impl NotificationSound {
+    pub const NAMES: &[&str] = &[
+        "Basso",
+        "Blow",
+        "Bottle",
+        "Frog",
+        "Funk",
+        "Glass",
+        "Hero",
+        "Morse",
+        "Ping",
+        "Pop",
+        "Purr",
+        "Sosumi",
+        "Submarine",
+        "Tink",
+    ];
+
+    pub fn name(self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::str::FromStr for NotificationSound {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        Self::NAMES
+            .iter()
+            .copied()
+            .find(|&name| name == text)
+            .map(Self)
+            .ok_or_else(|| {
+                format!(
+                    "unknown macOS sound {text:?}, expected one of {}",
+                    Self::NAMES.join(", ")
+                )
+            })
+    }
+}
+
+impl<'de> Deserialize<'de> for NotificationSound {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer)?
+            .parse()
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+fn show_sound(sound: Option<NotificationSound>) -> String {
+    sound.map_or("none", NotificationSound::name).to_owned()
+}
+
+fn notification_sound(node: &Node) -> Result<Option<NotificationSound>, String> {
+    let text = scalar(node, "a macOS sound name or none")?;
+    if text.trim() == "none" {
+        Ok(None)
+    } else {
+        text.trim().parse().map(Some)
     }
 }
 
@@ -588,6 +663,7 @@ impl Default for Config {
                 usage_meters: UsageMeters::default(),
             },
             sidebar: Sidebar::default(),
+            notification_sounds: NotificationSounds::default(),
             agents: Agents::default(),
             power: Power::default(),
             history: History::default(),
@@ -1180,6 +1256,33 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.sidebar.outside_processes.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "notifications.sound.needs_you",
+        set: |c, n, _| {
+            c.notification_sounds.needs_you = notification_sound(n)?;
+            Ok(())
+        },
+        get: |c| Some(show_sound(c.notification_sounds.needs_you)),
+        default: "",
+    },
+    Key {
+        path: "notifications.sound.finished",
+        set: |c, n, _| {
+            c.notification_sounds.finished = notification_sound(n)?;
+            Ok(())
+        },
+        get: |c| Some(show_sound(c.notification_sounds.finished)),
+        default: "",
+    },
+    Key {
+        path: "notifications.sound.shell",
+        set: |c, n, _| {
+            c.notification_sounds.shell = notification_sound(n)?;
+            Ok(())
+        },
+        get: |c| Some(show_sound(c.notification_sounds.shell)),
         default: "",
     },
     Key {

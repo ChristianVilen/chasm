@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use chasm_client::View;
+use chasm_config::NotificationSounds;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::{Key, Row, Topic};
@@ -231,6 +232,10 @@ impl Notifier {
         self.arm(cx);
     }
 
+    fn sounds<'a>(&self, cx: &'a App) -> Option<&'a NotificationSounds> {
+        workspace_sounds(self.hub.read(cx).view(&self.workspace)?)
+    }
+
     /// Posts a program's notification from `terminal` at once, unless the
     /// window shows that terminal to the user. One without a title takes
     /// its terminal's.
@@ -258,7 +263,8 @@ impl Notifier {
                 .unwrap_or_else(|| "Shell".to_owned()),
             title => title.to_owned(),
         };
-        let outcome = notify::post(cx, &tag, title, body.to_owned());
+        let sound = self.sounds(cx).and_then(|sounds| sounds.shell);
+        let outcome = notify::post(cx, &tag, &title, body, sound);
         eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
         if outcome == PostOutcome::NotAuthorized {
             notify::refresh(cx).detach();
@@ -301,8 +307,9 @@ impl Notifier {
             let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
                 continue;
             };
-            let title = banner.title.unwrap_or_else(|| "Chasm".to_owned());
-            let outcome = notify::post(cx, &tag, title, banner.body);
+            let title = banner.title.as_deref().unwrap_or("Chasm");
+            let sound = self.sounds(cx).and_then(|sounds| banner.sound(sounds));
+            let outcome = notify::post(cx, &tag, title, banner.body, sound);
             eprintln!(
                 "chasm-app: banner for {} ({}): {outcome:?}",
                 banner.session, banner.cause_id
@@ -511,6 +518,35 @@ impl Notifier {
                 .ok();
         }
     }
+}
+
+fn workspace_sounds(view: (&View, bool)) -> Option<&NotificationSounds> {
+    let (View::Workspace(view), _) = view else {
+        return None;
+    };
+    Some(&view.config.as_ref()?.notification_sounds)
+}
+
+#[test]
+fn last_workspace_sounds_survive_a_reconnect() {
+    let snapshot: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../chasm-protocol/fixtures/server/snapshot-workspace-config.json"
+    ))
+    .unwrap();
+    let config =
+        serde_json::from_value(snapshot["Snapshot"]["body"]["Workspace"]["config"].clone())
+            .unwrap();
+    let view = View::Workspace(chasm_client::WorkspaceView {
+        config: Some(config),
+        ..Default::default()
+    });
+    assert_eq!(
+        workspace_sounds((&view, false))
+            .unwrap()
+            .needs_you
+            .map(chasm_config::NotificationSound::name),
+        Some("Glass")
+    );
 }
 
 /// The `Index` rows while chasmd's view of them is current.
