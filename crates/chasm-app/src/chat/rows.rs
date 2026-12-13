@@ -324,7 +324,7 @@ impl ChatView {
                 let mut select = self.select_at(ix, 1);
                 select.key.0 += 1;
                 for q in questions {
-                    body = body.child(self.async_question(q, &select, cx));
+                    body = body.child(self.async_question(q, &select, window, cx));
                     select.key.1 += 1 + q.options.len();
                 }
                 body.into_any_element()

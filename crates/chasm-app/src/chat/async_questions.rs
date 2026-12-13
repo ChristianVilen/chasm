@@ -8,10 +8,11 @@ use chasm_editor::{EditorEvent, EditorStyle};
 use chasm_model::async_questions::{replies, reply};
 use chasm_model::{AsyncQuestion, ItemBody, ScopeId};
 use chasm_protocol::SendMode;
+use chasm_ui::inline_text::{InlineText, Segment};
 use chasm_ui::selectable::Select;
 use gpui::{
-    App, Context, Div, Focusable as _, FontWeight, KeyBinding, SharedString, Window, actions, div,
-    prelude::*, px,
+    App, Context, Div, Focusable as _, FontWeight, KeyBinding, Rgba, SharedString, Window, actions,
+    div, prelude::*, px,
 };
 
 use super::dock::key_hint;
@@ -277,6 +278,7 @@ impl ChatView {
         &self,
         q: &AsyncQuestion,
         select: &Select,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let text = |s: &str, at: usize| {
@@ -284,6 +286,11 @@ impl ChatView {
                 key: (select.key.0, select.key.1 + at),
                 ..select.clone()
             }))
+        };
+        let title = |body: Option<Rgba>| {
+            title_text(&q.title, body)
+                .selectable(Some(select.clone()))
+                .blank_line(Some(style::r(10.).to_pixels(window.rem_size())))
         };
         let state = (self.async_states.get(&q.id))
             .cloned()
@@ -340,7 +347,7 @@ impl ChatView {
                             ui::card_title()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(style::muted())
-                                .child(text(&q.title, 0)),
+                                .child(title(None)),
                         )
                         .child(
                             div()
@@ -384,7 +391,9 @@ impl ChatView {
                             )
                     }),
                 )),
-            AsyncState::Open | AsyncState::Sending(_) => self.live_question(q, &state, &text, cx),
+            AsyncState::Open | AsyncState::Sending(_) => {
+                self.live_question(q, &state, title(Some(style::text2())), &text, cx)
+            }
         }
     }
 
@@ -393,7 +402,8 @@ impl ChatView {
         &self,
         q: &AsyncQuestion,
         state: &AsyncState,
-        text: &dyn Fn(&str, usize) -> chasm_ui::inline_text::InlineText,
+        title: InlineText,
+        text: &dyn Fn(&str, usize) -> InlineText,
         cx: &mut Context<Self>,
     ) -> Div {
         let sending = match state {
@@ -468,10 +478,7 @@ impl ChatView {
         list = list.child(self.own_row(&q, sending, picked, enabled, tail(), cx));
         let n = (q.options.len() + 1).min(9);
         ui::card(ask)
-            .child(
-                ui::card_head(Icon::StatusAsk, ask)
-                    .child(ui::card_title().child(text(&q.title, 0))),
-            )
+            .child(ui::card_head(Icon::StatusAsk, ask).child(ui::card_title().child(title)))
             .child(list)
             .child(
                 ui::card_foot(false)
@@ -595,6 +602,48 @@ impl ChatView {
     }
 }
 
+/// A question's title as one paragraph: its first paragraph is the heading
+/// and a last one ending in `?` the question, both in the card title's
+/// weight; the paragraphs between explain, at regular weight and in `body`
+/// if given. The text joins back to `title` unchanged.
+fn title_text(title: &str, body: Option<Rgba>) -> InlineText {
+    let segments: Vec<Segment> = title_parts(title)
+        .into_iter()
+        .map(|(range, lead)| Segment {
+            text: SharedString::from(title[range].to_owned()),
+            weight: (!lead).then_some(FontWeight::NORMAL),
+            color: body.filter(|_| !lead).map(Into::into),
+            ..Segment::default()
+        })
+        .collect();
+    InlineText::new_joined(segments, SharedString::from(title.to_owned()))
+}
+
+/// `title`'s paragraphs as byte ranges that cover it, each with whether
+/// it leads: the first, and a last one that asks.
+fn title_parts(title: &str) -> Vec<(std::ops::Range<usize>, bool)> {
+    // Where each paragraph starts: a line after a blank one.
+    let mut starts = vec![0];
+    let mut blank = false;
+    let mut at = 0;
+    for line in title.split_inclusive('\n') {
+        let empty = line.trim().is_empty();
+        if blank && !empty {
+            starts.push(at);
+        }
+        blank = empty && at > 0;
+        at += line.len();
+    }
+    let n = starts.len();
+    let ask = n > 1 && title[starts[n - 1]..].trim_end().ends_with('?');
+    (0..n)
+        .map(|i| {
+            let end = starts.get(i + 1).copied().unwrap_or(title.len());
+            (starts[i]..end, i == 0 || (ask && i == n - 1))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +656,33 @@ mod tests {
         Entity, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
         TestAppContext, VisualTestContext, point,
     };
+
+    #[test]
+    fn a_title_leads_with_its_heading_and_question() {
+        fn parts(t: &str) -> Vec<(&str, bool)> {
+            title_parts(t)
+                .into_iter()
+                .map(|(r, lead)| (&t[r], lead))
+                .collect()
+        }
+        assert_eq!(parts("Which colour?"), [("Which colour?", true)]);
+        assert_eq!(
+            parts("1. Colour\n\nThe header is grey.\n \nIt clashes.\n\nWhich one?\n"),
+            [
+                ("1. Colour\n\n", true),
+                ("The header is grey.\n \n", false),
+                ("It clashes.\n\n", false),
+                ("Which one?\n", true),
+            ]
+        );
+        assert_eq!(
+            parts("Colour\nstill the heading\n\nNo question here."),
+            [
+                ("Colour\nstill the heading\n\n", true),
+                ("No question here.", false)
+            ]
+        );
+    }
 
     fn question(id: &str) -> AsyncQuestion {
         AsyncQuestion {
