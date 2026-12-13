@@ -747,16 +747,11 @@ impl Shell {
         cx.notify();
     }
 
-    /// Shows the changes panel and gives it the keys, or hides it if it
-    /// has them.
+    /// Shows the changes panel and gives it the keys, or hides it wherever
+    /// the keys are.
     pub(super) fn toggle_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(changes) = &mut self.changes
-            && changes.open
-        {
-            if changes.view.focus_handle(cx).contains_focused(window, cx) {
-                return self.close_changes(cx);
-            }
-            return window.focus(&changes.view.focus_handle(cx), cx);
+        if self.changes.as_ref().is_some_and(|c| c.open) {
+            return self.close_changes(cx);
         }
         let changes = self.changes.get_or_insert_with(|| {
             let view = cx.new(|cx| ChangesView::new(Actions::global(cx), cx));
@@ -1505,6 +1500,44 @@ mod tests {
             shell.popup = None;
             shell.changes = None;
         });
+    }
+
+    /// One press hides the shown panel wherever the keys are, and one
+    /// shows the hidden panel.
+    #[gpui::test]
+    fn toggle_changes_hides_the_shown_panel_from_any_focus(cx: &mut TestAppContext) {
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        cx.update(|_, cx| crate::shell::init(cx));
+        let toggle = chasm_editor::by_platform!("cmd-b", "ctrl-shift-b");
+        let shown = |cx: &mut VisualTestContext| {
+            shell.read_with(cx, |s, _| s.changes.as_ref().is_some_and(|c| c.open))
+        };
+        let panel_focused = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                let view = shell.read(cx).changes.as_ref().unwrap().view.clone();
+                view.focus_handle(cx).contains_focused(window, cx)
+            })
+        };
+        let elsewhere = shell.read_with(cx, |s, _| s.focus.clone());
+
+        cx.simulate_keystrokes(toggle);
+        assert!(shown(cx));
+        assert!(panel_focused(cx));
+        // Keys in the panel.
+        cx.simulate_keystrokes(toggle);
+        assert!(!shown(cx));
+
+        cx.simulate_keystrokes(toggle);
+        assert!(shown(cx));
+        // Keys outside the panel, as after a click in the composer.
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        cx.run_until_parked();
+        assert!(!panel_focused(cx));
+        cx.simulate_keystrokes(toggle);
+        assert!(!shown(cx));
+        cx.simulate_keystrokes(toggle);
+        assert!(shown(cx));
+        assert!(panel_focused(cx));
     }
 
     /// A numbered sidebar line is selected over History as a click on it
