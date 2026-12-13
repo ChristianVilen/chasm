@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use chasm_model::TaskStatus;
 use serde_json::json;
 
 use super::*;

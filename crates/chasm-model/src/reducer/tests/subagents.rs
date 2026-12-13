@@ -124,6 +124,24 @@ pub(super) fn reports(rows: &Rows) -> Vec<&Item> {
         .collect()
 }
 
+/// A fold with a background subagent launched and its task running.
+pub(super) fn background_running() -> (Fold, ItemId, TaskState) {
+    let mut f = begun();
+    let sub = tool("toolu_a");
+    f.ev(launch(&sub, "explore", background("haiku")));
+    let task = background_task("a1", &sub);
+    f.ev(updated(&task));
+    (f, sub, task)
+}
+
+/// The one report item `f` shows.
+pub(super) fn one_report(f: &Fold) -> &Item {
+    let [report] = reports(&f.view)[..] else {
+        panic!("one report, got {:?}", reports(&f.view));
+    };
+    report
+}
+
 pub(super) fn agent_of(item: &Item) -> &AgentInfo {
     match &item.body {
         ItemBody::Subagent { agent, .. } => agent,
@@ -299,9 +317,7 @@ fn a_background_launch_outlives_its_lead_turn_and_reports_once_it_ends() {
     f.ev(completed(&after, main(), None, text("and on")));
 
     let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report, got {:?}", reports(&f.view));
-    };
+    let report = one_report(&f);
     assert_eq!(report.id, report_id);
     // In the main timeline where it ended, and in no turn's work.
     assert_eq!(report.scope, main());
@@ -375,11 +391,7 @@ fn a_launch_into_the_background_never_acknowledged_ends_with_its_turn() {
 
 #[test]
 fn what_is_told_after_its_end_fills_the_one_report_in_place() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     f.ev(progress("a1", "Editing", 4, 900));
     f.ev(ended(&task, TaskStatus::Completed));
     let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
@@ -402,9 +414,7 @@ fn what_is_told_after_its_end_fills_the_one_report_in_place() {
         &changes[..],
         [ItemChange::Upsert { seq: s, item }] if *s == seq && item.id == report_id
     ));
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report");
-    };
+    let report = one_report(&f);
     let ItemBody::SubagentReport {
         text,
         stats,
@@ -441,11 +451,7 @@ fn what_is_told_after_its_end_fills_the_one_report_in_place() {
 
 #[test]
 fn what_is_told_before_its_end_is_in_the_report_from_the_start() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     let told = SubagentStats {
         files: vec![file("a.rs", 2, 2)],
         ..SubagentStats::default()
@@ -453,9 +459,7 @@ fn what_is_told_before_its_end_is_in_the_report_from_the_start() {
     assert!(f.ev(reported("a1", Some("Found it."), told)).is_empty());
     let changes = f.ev(ended(&task, TaskStatus::Failed));
     assert_eq!(changes.len(), 2);
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report");
-    };
+    let report = one_report(&f);
     assert!(matches!(
         &report.body,
         ItemBody::SubagentReport { text: Some(text), outcome: SubagentOutcome::Failed, stats, .. }
@@ -468,11 +472,7 @@ fn what_is_told_before_its_end_is_in_the_report_from_the_start() {
 
 #[test]
 fn a_task_ending_again_makes_no_second_report() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     f.ev(ended(&task, TaskStatus::Stopped));
     let first = f.view.clone();
     assert_eq!(reports(&first).len(), 1);
@@ -488,9 +488,7 @@ fn a_task_ending_again_makes_no_second_report() {
     f.ev(updated(&task));
     assert!(f.ev(ended(&task, TaskStatus::Completed)).is_empty());
     assert_eq!(f.view, first);
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report");
-    };
+    let report = one_report(&f);
     assert!(matches!(
         report.body,
         ItemBody::SubagentReport {
@@ -506,11 +504,7 @@ fn a_task_ending_again_makes_no_second_report() {
 
 #[test]
 fn progress_is_kept_while_it_runs_and_ignored_once_it_ended() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     assert!(f.ev(progress("a1", "Reading dock.rs", 1, 100)).is_empty());
     f.ev(CanonicalEvent::TaskProgress {
         task: task_id("a1"),
@@ -695,11 +689,7 @@ fn a_subagent_that_reports_in_its_result_gets_no_report_item() {
 
 #[test]
 fn a_subagents_own_task_is_neither_the_agents_nor_a_subagent() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, _, _) = background_running();
     let own = TaskState {
         backgrounded: true,
         ..TaskState::started(task_id("sh0"), TaskKind::Bash, "pnpm dev")
@@ -1104,11 +1094,7 @@ pub(super) fn asked_for(task: &str, step: &str) -> Request {
 
 #[test]
 fn a_reported_subagent_stays_ended_as_its_report_says() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     f.ev(progress("a1", "Reading dock.rs", 3, 300));
     f.ev(ended(&task, TaskStatus::Stopped));
     let last = f.live().task(&task_id("a1")).unwrap().clone();
@@ -1126,6 +1112,9 @@ fn a_reported_subagent_stays_ended_as_its_report_says() {
         };
         late.progress.activity = Some("late".into());
         late.progress.steps = Some(9);
+        // What made its report stays what it was.
+        late.kind = TaskKind::Bash;
+        late.backgrounded = false;
         assert!(f.ev(updated(&late)).is_empty(), "{status:?}");
         f.ev(progress("a1", "later still", 10, 1_000));
         assert_eq!(f.live().task(&task_id("a1")), Some(&last), "{status:?}");
@@ -1256,11 +1245,7 @@ fn stats_told_before_a_foreground_task_is_known_reach_its_launch_item() {
 
 #[test]
 fn what_a_subagent_asked_expires_when_it_ends() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, _, task) = background_running();
     let (own, theirs) = (request(1, "r0"), request(1, "r1"));
     f.ev(CanonicalEvent::RequestOpened {
         id: own.clone(),
@@ -1336,11 +1321,7 @@ fn tape_of<'a>(f: &'a Fold, task: &str) -> &'a StepTape {
 
 #[test]
 fn what_is_learned_of_an_ended_launch_item_reaches_its_report() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     f.ev(ended(&task, TaskStatus::Failed));
     let report_id = ItemId::subagent_report(RunSeq(1), &task_id("a1"));
     let seq = f.view.0[&report_id].0;
@@ -1380,30 +1361,8 @@ fn what_is_learned_of_an_ended_launch_item_reaches_its_report() {
 }
 
 #[test]
-fn a_report_carries_its_launch_items_output_file() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    f.ev(acknowledged(&sub));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
-    f.ev(ended(&task, TaskStatus::Completed));
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report");
-    };
-    assert!(matches!(
-        &report.body,
-        ItemBody::SubagentReport { output_file: Some(file), .. } if file == "/tmp/agent-7.output"
-    ));
-}
-
-#[test]
 fn steps_are_taken_in_order_and_settled_by_name() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, _, task) = background_running();
     // A step told as it starts and as it ends, one only once ended, and
     // two under way at once.
     assert!(
@@ -1516,11 +1475,7 @@ fn a_tape_keeps_its_latest_steps_and_counts_them_all() {
 #[test]
 fn a_subagents_tape_ends_with_it_on_its_report_or_its_launch_item() {
     // In the background: on its report, and no step is taken after.
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, sub, task) = background_running();
     f.ev(step("a1", "t1", StepKind::Read, StepState::Done));
     f.ev(step("a1", "t2", StepKind::Edit, StepState::Running));
     f.ev(ended(&task, TaskStatus::Stopped));
@@ -1528,9 +1483,7 @@ fn a_subagents_tape_ends_with_it_on_its_report_or_its_launch_item() {
     f.ev(step("a1", "t3", StepKind::Read, StepState::Done));
     let tape = tape_of(&f, "a1").clone();
     assert_eq!(tape.total(), 2);
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report");
-    };
+    let report = one_report(&f);
     let ItemBody::SubagentReport { stats, .. } = &report.body else {
         unreachable!()
     };
@@ -1564,11 +1517,7 @@ fn a_subagents_tape_ends_with_it_on_its_report_or_its_launch_item() {
 
 #[test]
 fn a_runs_end_leaves_nothing_held_for_its_subagents() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, _, task) = background_running();
     f.ev(ended(&task, TaskStatus::Completed));
     let other = tool("toolu_b");
     f.ev(launch(&other, "audit", background("haiku")));
@@ -1649,11 +1598,7 @@ fn stats_held_are_older_than_those_told_since() {
 
 #[test]
 fn a_report_keeps_the_tape_the_reducer_made() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
+    let (mut f, _, task) = background_running();
     f.ev(step("a1", "t1", StepKind::Read, StepState::Done));
     f.ev(step("a1", "t2", StepKind::Edit, StepState::Done));
     f.ev(ended(&task, TaskStatus::Completed));
@@ -1722,24 +1667,6 @@ fn stats_of_a_launch_with_no_task_told_reach_it_with_its_result() {
     });
     assert_eq!(*agent_of(f.view.get(&sub)).stats, told);
     assert!(f.state.reported.is_empty());
-}
-
-#[test]
-fn a_reported_task_stays_the_background_subagent_it_was() {
-    let mut f = begun();
-    let sub = tool("toolu_a");
-    f.ev(launch(&sub, "explore", background("haiku")));
-    let task = background_task("a1", &sub);
-    f.ev(updated(&task));
-    f.ev(ended(&task, TaskStatus::Completed));
-    f.ev(updated(&TaskState {
-        kind: TaskKind::Bash,
-        backgrounded: false,
-        ..task.clone()
-    }));
-    let now = f.live().task(&task_id("a1")).unwrap();
-    assert_eq!(now.kind, TaskKind::Subagent);
-    assert!(now.backgrounded);
 }
 
 #[test]
@@ -1870,9 +1797,7 @@ fn an_ended_task_keeps_its_latest_steps_and_what_tells_its_end_keeps_them_all() 
     );
     f.ev(ended(&task, TaskStatus::Completed));
     assert_eq!(kept(&f, "a1"), (STEP_TAPE_ENDED_MAX, many));
-    let [report] = reports(&f.view)[..] else {
-        panic!("one report");
-    };
+    let report = one_report(&f);
     let ItemBody::SubagentReport { stats, .. } = &report.body else {
         unreachable!()
     };

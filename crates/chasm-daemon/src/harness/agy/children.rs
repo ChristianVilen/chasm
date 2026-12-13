@@ -32,7 +32,7 @@ use chasm_history::agy::{
 };
 use chasm_model::{
     ChildMessage, ChildStatus, ChildStep, ChildWork, LiveState, RunState, TaskId, TaskKind,
-    TaskState, TaskStatus, ToolOutcome,
+    TaskState, ToolOutcome,
 };
 use serde_json::Value;
 
@@ -193,18 +193,14 @@ pub(super) fn apply(work: &[ChildWork], roles: &BTreeMap<String, String>, live: 
             continue;
         }
         live.tasks.push(TaskState {
-            id: TaskId(format!("agy-child:{}", w.call)),
-            kind: TaskKind::Subagent,
-            description: roles.get(&w.call).cloned().unwrap_or_default(),
-            status: TaskStatus::Running,
-            item: None,
             started_ms: w.started_ms,
             backgrounded: true,
-            parent: None,
             model: w.model.clone(),
-            agent_type: None,
-            progress: Default::default(),
-            tape: Default::default(),
+            ..TaskState::started(
+                TaskId(format!("agy-child:{}", w.call)),
+                TaskKind::Subagent,
+                roles.get(&w.call).cloned().unwrap_or_default(),
+            )
         });
     }
 }

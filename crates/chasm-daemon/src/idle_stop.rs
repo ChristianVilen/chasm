@@ -260,7 +260,9 @@ fn stop_idle(
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{RateLimitEpisode, TaskId, TaskKind, TaskState, TurnEnd, TurnId, TurnOutcome};
+    use chasm_model::{
+        RateLimitEpisode, TaskId, TaskKind, TaskState, TurnEnd, TurnId, TurnOutcome,
+    };
 
     use super::*;
 
@@ -294,18 +296,8 @@ mod tests {
 
         let mut live = idle(run);
         let task = |status| TaskState {
-            started_ms: None,
-            backgrounded: false,
-            id: TaskId("t".into()),
-            kind: TaskKind::Bash,
-            description: String::new(),
             status,
-            item: None,
-            parent: None,
-            model: None,
-            agent_type: None,
-            progress: Default::default(),
-            tape: Default::default(),
+            ..TaskState::started(TaskId("t".into()), TaskKind::Bash, "")
         };
         live.tasks = vec![task(TaskStatus::Completed), task(TaskStatus::Running)];
         assert_eq!(veto(&live, run, 0, false), Some("a background task runs"));
