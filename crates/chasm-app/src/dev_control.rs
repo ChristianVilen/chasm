@@ -154,6 +154,18 @@ pub fn open_url(url: &str, cx: &App) {
     }
 }
 
+/// Paths [`reveal`] was asked to show.
+static REVEALED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes that `path` would be revealed, for `revealed` to tell.
+pub fn reveal(path: &std::path::Path) {
+    eprintln!("chasm-app: reveal {}", path.display());
+    REVEALED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(path.display().to_string());
+}
+
 pub fn enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
@@ -303,6 +315,10 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             Ok(cx.update(|cx| chasm_ui::notify::badge_label(cx).unwrap_or_default()))
         }
         (Some("opened"), []) => Ok(OPENED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .join(" ")),
+        (Some("revealed"), []) => Ok(REVEALED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .join(" ")),

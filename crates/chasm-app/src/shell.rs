@@ -108,8 +108,20 @@ actions!(
     [Quit, RestartApp, TextLarger, TextSmaller, TextReset]
 );
 
+#[cfg(test)]
+thread_local! {
+    /// Paths [`reveal`] was asked to show on this test's thread.
+    pub(crate) static REVEALED: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
-    if cx.is_test() || crate::dev_control::enabled() {
+    if crate::dev_control::enabled() {
+        return crate::dev_control::reveal(path);
+    }
+    if cx.is_test() {
+        #[cfg(test)]
+        REVEALED.with_borrow_mut(|revealed| revealed.push(path.to_owned()));
         return;
     }
     #[cfg(target_os = "macos")]

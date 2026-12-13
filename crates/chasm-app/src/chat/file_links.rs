@@ -6,6 +6,8 @@
 //! read off the main thread and kept, so checking a citation is a lookup.
 //! Explicit HTML and Markdown links can also open unindexed documents, and
 //! explicit links to PNG and JPEG files open them in the chat's image viewer.
+//! An explicit link to any other existing local file, optionally with a
+//! line, opens plain text in the system's default app and reveals the rest.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -55,39 +57,54 @@ fn local_document_link(
     workspace: Option<&(PathBuf, String)>,
     chat: Option<&WeakEntity<ChatView>>,
 ) -> Option<Link> {
+    if let Some((path, fallback)) = locate(target, workspace)
+        && let Some(ext) = path.extension()
+    {
+        if ["png", "jpg", "jpeg"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+        {
+            return Some(image_link(
+                target.to_owned().into(),
+                path,
+                fallback,
+                chat?.clone(),
+            ));
+        }
+        if is_html(&path) || ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+        {
+            return Some(document_link(target.to_owned().into(), path, fallback));
+        }
+    }
+    let cite = file_links::parse(target, false)?;
+    let (path, fallback) = locate(&cite.path, workspace)?;
+    let path = std::iter::once(path).chain(fallback).find(|p| p.exists())?;
+    Some(file_link(target.to_owned().into(), path, cite.line))
+}
+
+/// Where the file a link's `target` names would be: an absolute path, or
+/// a relative one under the session directory of `workspace`, then under
+/// its root.
+fn locate(
+    target: &str,
+    workspace: Option<&(PathBuf, String)>,
+) -> Option<(PathBuf, Option<PathBuf>)> {
     if target.starts_with("//") {
         return None;
     }
-    let (path, fallback) = if Path::new(target).is_absolute() {
-        (PathBuf::from(target), None)
-    } else {
-        let (root, inside) = workspace?;
-        if !root.is_absolute() {
-            return None;
-        }
-        let path = file_links::relative_link_path(target)?;
-        // As for citations, try the session directory before the worktree root.
-        (
-            root.join(inside).join(&path),
-            (!inside.is_empty()).then(|| root.join(path)),
-        )
-    };
-    let ext = path.extension()?;
-    if ["png", "jpg", "jpeg"]
-        .iter()
-        .any(|e| ext.eq_ignore_ascii_case(e))
-    {
-        return Some(image_link(
-            target.to_owned().into(),
-            path,
-            fallback,
-            chat?.clone(),
-        ));
+    if Path::new(target).is_absolute() {
+        return Some((PathBuf::from(target), None));
     }
-    if !is_html(&path) && !ext.eq_ignore_ascii_case("md") && !ext.eq_ignore_ascii_case("markdown") {
+    let (root, inside) = workspace?;
+    if !root.is_absolute() {
         return None;
     }
-    Some(document_link(target.to_owned().into(), path, fallback))
+    let path = file_links::relative_link_path(target)?;
+    // As for citations, try the session directory before the worktree root.
+    Some((
+        root.join(inside).join(&path),
+        (!inside.is_empty()).then(|| root.join(path)),
+    ))
 }
 
 fn is_html(path: &Path) -> bool {
@@ -148,6 +165,48 @@ fn image_link(
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
     }))
+}
+
+/// Extensions of plain text files the system's default app may open: data
+/// and logs, never source a default app might run.
+const TEXT_EXTENSIONS: [&str; 20] = [
+    "txt", "text", "log", "out", "err", "json", "jsonl", "ndjson", "csv", "tsv", "xml", "yaml",
+    "yml", "toml", "ini", "cfg", "conf", "diff", "patch", "rst",
+];
+
+/// Opens any other local file at `path`: a plain text file in the
+/// system's default app, anything else revealed. It never launches an
+/// executable or an app bundle. The tooltip shows the path and `line`,
+/// which no default app can be asked to go to.
+fn file_link(target: SharedString, path: PathBuf, line: Option<u32>) -> Link {
+    let shown: SharedString = match line {
+        Some(line) => format!("{}:{line}", path.display()).into(),
+        None => path.display().to_string().into(),
+    };
+    Link::Action(Rc::new(LinkAction {
+        target,
+        open: Box::new(move |_, cx| match opens_as_text(&path) {
+            Some(true) => {
+                if let Ok(url) = url::Url::from_file_path(&path) {
+                    crate::dev_control::open_url(url.as_str(), cx);
+                }
+            }
+            Some(false) => crate::shell::reveal(&path, cx),
+            None => {}
+        }),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(shown.clone(), cx)),
+    }))
+}
+
+/// Whether the file at `path` is plain text a default app may open, if it
+/// exists: a regular file with a text extension that isn't executable.
+fn opens_as_text(path: &Path) -> Option<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path).ok()?;
+    let text = path
+        .extension()
+        .is_some_and(|ext| TEXT_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)));
+    Some(text && meta.is_file() && meta.permissions().mode() & 0o111 == 0)
 }
 
 impl ChatView {
@@ -383,6 +442,44 @@ mod tests {
 
         click_first("[Card](./masked.png)", markup, cx);
         assert!(viewed(cx));
+    }
+
+    #[gpui::test]
+    fn explicit_links_open_text_files_and_reveal_the_rest(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("run.log");
+        std::fs::write(&log, "build\n".repeat(20)).unwrap();
+        let script = dir.path().join("build.log");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bundle = dir.path().join("Tool.app");
+        std::fs::create_dir(&bundle).unwrap();
+        let style = || Rc::new(style::chat_markup(true, 1.));
+        let link = local_document_links(None, None);
+        assert!(link(&format!("{}/missing.log:11", dir.path().display())).is_none());
+
+        for (path, target) in [
+            (&script, format!("{}:3", script.display())),
+            (&bundle, bundle.display().to_string()),
+        ] {
+            click_first(&format!("[Build](<{target}>)"), style(), cx);
+            assert_eq!(cx.opened_url(), None, "{target}");
+            assert_eq!(
+                crate::shell::REVEALED.take(),
+                std::slice::from_ref(path),
+                "{target}"
+            );
+        }
+
+        click_first(&format!("[Build log](<{}:11>)", log.display()), style(), cx);
+        assert_eq!(cx.opened_url(), Some(format!("file://{}", log.display())));
+        assert!(crate::shell::REVEALED.take().is_empty());
+
+        let link = local_document_links(Some((dir.path().into(), String::new())), None);
+        assert!(link("run.log:11:4").is_some());
+        assert!(link("missing.log").is_none());
+        assert!(link("../run.log").is_none());
     }
 
     #[test]
