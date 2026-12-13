@@ -667,25 +667,25 @@ fn busy(shared: &Shared, running: &HashMap<ActionId, Waiters>, path: &Path) -> b
 /// Whether a rebase, merge or unlock works on, in or above the worktree
 /// at `dir`.
 fn held_over(ops: &Running, dir: &Path) -> bool {
-    held_over_by(ops, dir, |_| true)
-}
-
-fn held_over_by(ops: &Running, dir: &Path, counts: impl Fn(&CheckoutRole) -> bool) -> bool {
     let held = ops.held.lock().unwrap();
-    held.values().flatten().any(|held| {
-        counts(&held.role) && (held.path.starts_with(dir) || dir.starts_with(&held.path))
-    })
+    held.values()
+        .flatten()
+        .any(|held| held.path.starts_with(dir) || dir.starts_with(&held.path))
 }
 
 /// Whether a rebase, merge or unlock rewrites the branch of the worktree
-/// on, in or above `dir`, where a session's turn would start. A merge's
-/// target checkout doesn't count: a turn running there doesn't stop the
-/// merge either, and its files change only as the merge fast-forwards it.
+/// that `dir`, where a session's turn would start, is in. These are the
+/// sessions whose running turns the operation refuses (`agents_busy`): a
+/// session in a directory that holds the worktree, such as home, doesn't
+/// count. A merge's target checkout doesn't count either: a turn running
+/// there doesn't stop the merge, and its files change only as the merge
+/// fast-forwards it.
 pub(crate) fn landing_in(shared: &Shared, dir: &Path) -> bool {
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
-    held_over_by(&shared.worktree_ops, &dir, |role| {
-        matches!(role, CheckoutRole::Source)
-    })
+    let held = shared.worktree_ops.held.lock().unwrap();
+    held.values()
+        .flatten()
+        .any(|held| matches!(held.role, CheckoutRole::Source) && dir.starts_with(&held.path))
 }
 
 /// Queues `result` as `conn`'s `Ack` and waits until it is queued.

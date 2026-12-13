@@ -1423,7 +1423,11 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
     };
     let cause = row.effective.as_ref().filter(|_| row.needs_attention());
     let finished = cause.is_some_and(|c| matches!(c.reason, AttentionReason::TurnCompleted {}));
-    if let Some(cause) = cause.filter(|_| !(finished && !row.subagents.is_empty())) {
+    // A finished turn gives way to what follows it: subagents at work, or
+    // a prompt chasmd holds.
+    let follows =
+        !row.subagents.is_empty() || (row.status == SessionStatus::Idle {} && row.queued > 0);
+    if let Some(cause) = cause.filter(|_| !(finished && follows)) {
         return match cause.reason {
             AttentionReason::Approval { .. } => (Icon::StatusApproval, style::wait()),
             AttentionReason::Secret {}
@@ -1459,6 +1463,9 @@ pub fn agent_glyph(row: Option<&AgentRow>) -> (Icon, Rgba) {
             None => (Icon::StatusStopped, style::faint()),
         },
         SessionStatus::New {} => (Icon::StatusIdle, style::faint()),
+        // chasmd holds the prompt, as while a merge rewrites its checkout;
+        // the chat shows it sent.
+        SessionStatus::Idle {} if row.queued > 0 => (Icon::StatusRunning, style::soft()),
         SessionStatus::Idle {} if row.background.is_some() => {
             (Icon::StatusBackground, style::muted())
         }
@@ -1737,6 +1744,7 @@ pub fn status_label(
     }
     let lifecycle = || match &row.status {
         SessionStatus::New {} => ("Idle".into(), style::soft()),
+        SessionStatus::Idle {} if row.queued > 0 => ("Prompt queued".into(), style::soft()),
         SessionStatus::Idle {} => match &row.background {
             Some(cmd) => (format!("Idle · {cmd} running"), style::soft()),
             None => ("Idle".into(), style::soft()),
@@ -2213,6 +2221,22 @@ mod tests {
             process_tip(&idle, 0, hour, None).unwrap(),
             "The agent's process is running · Chasm keeps it running while pnpm dev runs"
         );
+        // A prompt chasmd holds, as while a merge rewrites the checkout,
+        // shows as waiting rather than idle.
+        idle.queued = 1;
+        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusRunning);
+        assert_eq!(status_label(Some(&idle), true, None).text, "Prompt queued");
+        // Over the unseen turn before it too.
+        idle.effective = Some(EffectiveAttention {
+            rank: AttentionRank::NeedsYou,
+            reason: AttentionReason::TurnCompleted {},
+            cause_id: "done".into(),
+            cause_ms: 0,
+        });
+        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusRunning);
+        assert_eq!(status_label(Some(&idle), true, None).text, "Prompt queued");
+        idle.queued = 0;
+        assert_eq!(agent_glyph(Some(&idle)).0, Icon::StatusDone);
         let mut archived = row(SessionStatus::Idle {});
         archived.disposition = Some(chasm_protocol::Disposition::Archived { since_ms: 0 });
         assert_eq!(status_label(Some(&archived), true, None).text, "Archived");
