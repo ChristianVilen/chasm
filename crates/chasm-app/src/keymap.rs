@@ -793,13 +793,7 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             Reach::NotTerminal
         };
         for ctx in contexts(reach) {
-            if let Cmd::Script(i) = cmd {
-                if let Ok(stroke) = Keystroke::parse_with_os(key, OperatingSystem::Mac) {
-                    bind(cx, key, crate::prefix::ScriptKey(*i, stroke.key), &ctx);
-                }
-            } else {
-                bind(cx, key, Run(*cmd), &ctx);
-            }
+            bind(cx, key, Run(*cmd), &ctx);
         }
     }
 

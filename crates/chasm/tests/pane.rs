@@ -132,7 +132,7 @@ job=$!
 echo "$$ $job" >before
 CHASM_RUN_ID=invalid chasm pane replace --here --new-agent 2>invalid && exit 1
 chasm pane replace --here --new-agent --harness codex 2>missing && exit 1
-chasm pane replace --here --new-agent --json >reply 2>error || exit 1
+chasm pane replace --here --new-agent --json </dev/null >reply 2>error || exit 1
 kill -0 "$job" && echo "$$ $job" >after
 wait
 "#,
@@ -177,6 +177,7 @@ wait
         "{}",
         file("missing")
     );
+    assert!(!file("missing").contains("HarnessUnavailable"));
     assert!(!file("invalid").is_empty());
     let reply: Value = serde_json::from_str(&file("reply")).unwrap();
     assert_eq!(panes.len(), 3);

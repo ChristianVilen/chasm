@@ -786,7 +786,16 @@ fn script_shortcuts_and_palette_capture_the_same_placed_chat(cx: &mut TestAppCon
             panic!("{item:?}")
         };
         assert_eq!(**call, shell.capture_script(0, cx).unwrap());
+        shell.switching = Some((chasm_client::new_action_id(), "other".into()));
+        assert!(shell.capture_script(0, cx).is_err());
+        crate::keymap::apply(&shell.keymap, cx);
         call.clone()
+    });
+    cx.simulate_keystrokes("cmd-d");
+    shell.update(cx, |shell, _| {
+        assert!(shell.prefix.held.as_ref().is_some_and(|h| h.is("d")));
+        shell.switching = None;
+        shell.prefix.held = None;
     });
     layout
         .open_window(

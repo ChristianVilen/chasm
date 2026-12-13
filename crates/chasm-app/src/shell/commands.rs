@@ -520,6 +520,9 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() {
             return Err(CHASMD_AWAY);
         }
+        if self.switch_pending() || (self.all.multi() && self.profile.is_none()) {
+            return Err("Waiting for the active profile.");
+        }
         let place = self
             .place
             .as_ref()

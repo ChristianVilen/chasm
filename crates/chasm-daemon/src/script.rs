@@ -7,7 +7,6 @@ use std::process::{Command, Stdio};
 use std::sync::{
     RwLock,
     atomic::{AtomicBool, Ordering},
-    mpsc,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,30 +32,19 @@ impl Running {
         if self.closing.load(Ordering::Acquire) {
             return Err("chasmd is stopping".into());
         }
+        let (mut pipe, writer) = std::io::pipe().map_err(|e| e.to_string())?;
+        rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).map_err(|e| e.to_string())?;
         command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(writer)
             .process_group(0);
         chasm_core::spawn::reset_signal_mask(command);
         let mut child = chasm_core::spawn::spawn(command).map_err(|e| e.to_string())?;
-        let mut pipe = child.stderr.take().expect("piped");
-        let (send, tail) = mpsc::channel();
-        let reader = thread::Builder::new().spawn(move || {
-            let mut kept = Vec::new();
-            let mut buf = [0; 4096];
-            while let Ok(n @ 1..) = pipe.read(&mut buf) {
-                kept.extend_from_slice(&buf[..n]);
-                let discard = kept.len().saturating_sub(8192);
-                kept.drain(..discard);
-            }
-            let _ = send.send(kept);
-        });
+        command.stderr(Stdio::null());
+        let mut bytes = Vec::new();
         let until = Instant::now() + limit;
         let result = loop {
-            if reader.is_err() {
-                break Err("cannot read script errors".to_owned());
-            }
             if self.closing.load(Ordering::Acquire) {
                 break Err("chasmd is stopping".into());
             }
@@ -65,7 +53,11 @@ impl Running {
             }
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) => thread::sleep(Duration::from_millis(15)),
+                Ok(None) => {
+                    if !drain(&mut pipe, &mut bytes) {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                }
                 Err(e) => break Err(e.to_string()),
             }
         };
@@ -86,15 +78,31 @@ impl Running {
                 why
             }
         };
-        let bytes = tail
-            .recv_timeout(Duration::from_millis(150))
-            .unwrap_or_default();
+        drain(&mut pipe, &mut bytes);
         let excerpt: String = String::from_utf8_lossy(&bytes)
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
             .collect();
         Err(format!("{reason} {}", excerpt.trim()).trim_end().to_owned())
     }
+}
+
+// A descendant may keep stderr open after the script exits. Read available
+// bytes without waiting for EOF, yielding periodically to check the deadline.
+fn drain(pipe: &mut std::io::PipeReader, kept: &mut Vec<u8>) -> bool {
+    let mut buf = [0; 8192];
+    for _ in 0..64 {
+        match pipe.read(&mut buf) {
+            Ok(0) => return false,
+            Ok(n) => {
+                kept.extend_from_slice(&buf[..n]);
+                kept.drain(..kept.len().saturating_sub(8192));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 fn context(
@@ -187,6 +195,16 @@ pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn script_errors_survive_a_child_inheriting_stderr() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 1 & echo failed-to-start >&2; exit 9"]);
+        let error = Running::default()
+            .execute(&mut cmd, Duration::from_secs(3))
+            .unwrap_err();
+        assert!(error.ends_with("failed-to-start"), "{error}");
+    }
+
     #[test]
     fn drains_noisy_stderr_and_stops_a_stubborn_process_group() {
         let running = Running::default();

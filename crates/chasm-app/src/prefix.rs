@@ -243,11 +243,6 @@ pub enum Cmd {
 #[action(namespace = prefix, no_json)]
 pub struct Run(pub Cmd);
 
-/// A direct shortcut retains its key so auto-repeat cannot start more scripts.
-#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
-#[action(namespace = prefix, no_json)]
-pub struct ScriptKey(pub usize, pub String);
-
 /// The key context of the armed prefix's element.
 pub const KEY_CONTEXT: &str = "Prefix";
 

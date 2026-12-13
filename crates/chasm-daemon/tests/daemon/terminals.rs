@@ -3000,6 +3000,58 @@ fn pane_replacement_checks_the_session_and_replays_the_same_chat() {
 }
 
 #[test]
+fn pane_reports_the_preferred_harness_when_none_are_ready() {
+    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
+    let fx = Fixture::with_chasmd_vars(
+        "",
+        &[
+            ("CHASM_CLAUDE_BIN", "/missing/claude"),
+            ("CHASM_CODEX_BIN", "/missing/codex"),
+            ("CHASM_PI_BIN", "/missing/pi"),
+            ("CHASM_AGY_BIN", "/missing/agy"),
+        ],
+    );
+    fx.live
+        .env
+        .db()
+        .execute(
+            "UPDATE projects SET last_harness='codex' WHERE project_id=?1",
+            [&fx.project.0],
+        )
+        .unwrap();
+    let result = fx.app().act(Action::Layout(LayoutAction::Place {
+        target: LayoutTarget {
+            worktree: fx.worktree_ref(),
+            base_rev: None,
+        },
+        resource: PlaceResource::Agent {
+            cwd: None,
+            harness: chasm_model::Harness::Claude,
+            ask_approvals: false,
+        },
+        at: Placement::Pane {
+            beside: None,
+            name: None,
+            focus: None,
+            auto_harness: true,
+        },
+    }));
+    assert!(
+        matches!(
+            result,
+            ActResult::Rejected {
+                reason: Rejection::HarnessUnavailable {
+                    harness: chasm_model::Harness::Codex,
+                    ..
+                }
+            }
+        ),
+        "{result:?}"
+    );
+    assert_eq!(count(&fx, "sessions"), 0);
+}
+
+#[test]
 fn pane_reads_refuse_a_missing_run_record() {
     let fx = Fixture::new();
     let worktree = fx.worktree_ref();
@@ -3094,5 +3146,30 @@ fn pane_receipts_survive_a_lost_reply_and_reject_stale_focus() {
     fx.live.start();
     assert_eq!(fx.app().act_as(lost, place), result);
     assert_eq!(fx.child_pid(terminal, "1"), pid);
-    assert_eq!(read(&fx).layout.windows.len(), 1);
+    let stored = read(&fx);
+    assert_eq!(stored.layout.windows.len(), 1);
+    assert_eq!(
+        stored.layout.windows[0].root.pane_name(pane),
+        Some("scratch")
+    );
+
+    let alias = fx.worktree.with_file_name("alias");
+    std::os::unix::fs::symlink(&fx.worktree, &alias).unwrap();
+    let mut worktree = fx.worktree_ref();
+    worktree.path = alias.to_str().unwrap().into();
+    let renamed = fx.app().act(Action::Layout(LayoutAction::Pane {
+        target: LayoutTarget {
+            worktree,
+            base_rev: Some(stored.layout.rev),
+        },
+        pane,
+        edit: PaneEdit::Rename {
+            name: Some("renamed".into()),
+        },
+    }));
+    assert!(matches!(renamed, ActResult::Done { .. }), "{renamed:?}");
+    assert_eq!(
+        read(&fx).layout.windows[0].root.pane_name(pane),
+        Some("renamed")
+    );
 }

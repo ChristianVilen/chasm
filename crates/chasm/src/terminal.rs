@@ -577,6 +577,17 @@ pub fn reason_text(reason: &Rejection) -> String {
     match reason {
         Rejection::Internal { message } => message.clone(),
         Rejection::NotFound {} => "not found".to_owned(),
+        Rejection::HarnessUnavailable { harness, reason } => {
+            format!("{harness} unavailable: {reason}")
+        }
+        Rejection::ProfileRequired { path } => format!("choose a profile for {path} first"),
+        Rejection::LayoutConflict { .. } => {
+            "layout changed, check the current panes and retry".into()
+        }
+        Rejection::AlreadyPlaced {} => "already displayed in a pane".into(),
+        Rejection::NotPlaceable {} => "cannot place this resource in the target worktree".into(),
+        Rejection::LayoutLimit {} => "workspace layout limit reached".into(),
+        Rejection::Archived {} => "session is archived".into(),
         other => format!("{other:?}"),
     }
 }

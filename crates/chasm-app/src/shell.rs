@@ -595,6 +595,19 @@ impl Shell {
                 cx.stop_propagation();
             }
         });
+        // The layout can turn a bound key into another character (Shift+1
+        // into !). Match repeats against the keystroke that ran the action.
+        cx.observe_keystrokes(|this, event, window, _| {
+            if !this.keys_taken()
+                && let Some(Run(prefix::Cmd::Script(_))) = event
+                    .action
+                    .as_deref()
+                    .and_then(|action| action.as_any().downcast_ref::<Run>())
+            {
+                this.prefix.held = Some(Held::new(&event.keystroke.key, window.modifiers()));
+            }
+        })
+        .detach();
         let prefix_focus = cx.focus_handle();
         // Focus went elsewhere: a click, or the window's own doing.
         cx.on_blur(&prefix_focus, window, |this, _, cx| {
@@ -3757,12 +3770,6 @@ impl Shell {
             .key_context("Shell")
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &ArmPrefix, window, cx| this.arm_prefix(window, cx)))
-            .on_action(
-                cx.listener(|this, key: &crate::prefix::ScriptKey, window, cx| {
-                    this.prefix.held = Some(crate::prefix::Held::new(&key.1, window.modifiers()));
-                    this.run(crate::prefix::Cmd::Script(key.0), window, cx);
-                }),
-            )
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| this.run(*cmd, window, cx)))
             .on_action(cx.listener(|this, _: &TextLarger, w, cx| this.step_size(Some(true), w, cx)))
             .on_action(

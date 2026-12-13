@@ -442,8 +442,17 @@ pub fn run(paths: &ChannelPaths, args: Pane) -> Result<ExitCode> {
 }
 
 fn replace(paths: &ChannelPaths, harness: Option<Harness>, json: bool) -> Result<ExitCode> {
-    // SAFETY: these queries take no pointers. A missing controlling terminal returns -1.
-    let (sid, foreground) = unsafe { (libc::getsid(0), libc::tcgetpgrp(0) == libc::getpgrp()) };
+    use std::os::fd::AsRawFd;
+    // Scripts can redirect stdin while retaining their controlling terminal.
+    let tty =
+        std::fs::File::open("/dev/tty").context("replace requires a foreground chasm shell")?;
+    // SAFETY: tty stays open for the duration of the query.
+    let (sid, foreground) = unsafe {
+        (
+            libc::getsid(0),
+            libc::tcgetpgrp(tty.as_raw_fd()) == libc::getpgrp(),
+        )
+    };
     ensure!(
         foreground && sid > 0,
         "replace requires a foreground chasm shell"

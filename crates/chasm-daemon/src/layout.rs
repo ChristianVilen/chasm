@@ -674,6 +674,33 @@ pub(crate) fn prepare(
         None => None,
     };
     Ok(Some(if let Some((harness, ask)) = agent {
+        let automatic = matches!(
+            at,
+            Placement::Pane {
+                auto_harness: true,
+                ..
+            } | Placement::Replace {
+                auto_harness: true,
+                ..
+            }
+        );
+        let harness = if automatic {
+            let last = shared
+                .db()
+                .query_row(
+                    "SELECT last_harness FROM projects WHERE project_id = ?1",
+                    [&target.worktree.project.0],
+                    |r| crate::publish::global::last_harness(r, 0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let Some(last) = last else {
+                return Ok(Some(Err(Rejection::NotFound {})));
+            };
+            last.unwrap_or(chasm_protocol::pane::FALLBACKS[0])
+        } else {
+            harness
+        };
         // An agent in Home runs in the profile whose Home it is.
         let profile = match crate::folder::is_home(Path::new(&dir)) {
             true => crate::profile::of_project(shared, &target.worktree.project)
@@ -685,25 +712,8 @@ pub(crate) fn prepare(
             Ok(profile) => profile,
             Err(rejection) => return Ok(Some(Err(rejection))),
         };
-        let harness = if matches!(
-            at,
-            Placement::Pane {
-                auto_harness: true,
-                ..
-            } | Placement::Replace {
-                auto_harness: true,
-                ..
-            }
-        ) {
-            let last = shared
-                .db()
-                .query_row(
-                    "SELECT last_harness FROM projects WHERE project_id = ?1",
-                    [&target.worktree.project.0],
-                    |r| crate::publish::global::last_harness(r, 0),
-                )
-                .map_err(|e| e.to_string())?;
-            chasm_protocol::pane::ready_harness(last, |h| {
+        let harness = if automatic {
+            chasm_protocol::pane::ready_harness(Some(harness), |h| {
                 crate::harness::startable(h, &profile).is_ok()
             })
             .unwrap_or(harness)
@@ -779,10 +789,14 @@ pub(crate) fn decide(
             pane,
             edit: change,
         } => {
-            if key(&target.worktree).as_ref() != Some(&target.worktree) {
+            let Some(worktree) = key(&target.worktree) else {
                 return Ok(rejected(Rejection::NotFound {}));
-            }
-            edit(tx, target, |l| panes::modify(tx, config, l, *pane, change))
+            };
+            let target = LayoutTarget {
+                worktree,
+                base_rev: target.base_rev,
+            };
+            edit(tx, &target, |l| panes::modify(tx, config, l, *pane, change))
         }
         LayoutAction::SelectWorktree { worktree, base_rev } => {
             let Some(worktree) = key(worktree) else {
