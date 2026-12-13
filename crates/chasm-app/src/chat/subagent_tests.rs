@@ -11,7 +11,7 @@ use crate::subagents::fixtures::{self, State, one, task_id, three};
 use crate::sync::SyncHub;
 
 /// A mounted chat of session 1 showing `scene`.
-fn shown<'a>(
+pub(super) fn shown<'a>(
     cx: &'a mut TestAppContext,
     scene: &fixtures::Scene,
 ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
@@ -24,8 +24,21 @@ fn shown<'a>(
     (chat, cx)
 }
 
+/// The same chat showing `scene` instead, as update `seq` (from 1), with
+/// a fresh subscription so its snapshot replaces the last.
+pub(super) fn show_scene(scene: &fixtures::Scene, seq: u64, cx: &mut VisualTestContext) {
+    serve_live(cx, vec![(1, scene.snapshot())], seq);
+    serve_scope(
+        cx,
+        1,
+        ScopeId::Main {},
+        300 + seq as u32,
+        scene.rows.clone(),
+    );
+}
+
 /// How many leases hold subagent `task`'s scope.
-fn holders(cx: &mut VisualTestContext, task: &TaskId) -> usize {
+pub(super) fn holders(cx: &mut VisualTestContext, task: &TaskId) -> usize {
     let topic = super::timeline(session(1), ScopeId::Agent { task: task.clone() });
     cx.update(|_, cx| SyncHub::global(cx).read(cx).holders(&topic))
 }
@@ -40,7 +53,7 @@ fn opened(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<TaskId>
     chat.read_with(cx, |chat, _| chat.subagent_open().cloned())
 }
 
-fn acted(cx: &mut VisualTestContext) -> Vec<Action> {
+pub(super) fn acted(cx: &mut VisualTestContext) -> Vec<Action> {
     cx.update(|_, cx| {
         SyncHub::global(cx)
             .read(cx)
@@ -181,15 +194,7 @@ fn the_dock_and_the_pane_draw_every_state(cx: &mut TestAppContext) {
     let (chat, cx) = shown(cx, &one(State::Starting));
     for (seq, state) in (1..).zip(State::ALL) {
         let scene = one(state);
-        serve_live(cx, vec![(1, scene.snapshot())], seq);
-        // A fresh subscription, so its snapshot replaces the last.
-        serve_scope(
-            cx,
-            1,
-            ScopeId::Main {},
-            300 + seq as u32,
-            scene.rows.clone(),
-        );
+        show_scene(&scene, seq, cx);
         open(&chat, &task_id("a"), cx);
         let agents = chat.read_with(cx, |chat, cx| chat.session_subagents(cx));
         assert_eq!(agents.len(), 1, "{state:?}");

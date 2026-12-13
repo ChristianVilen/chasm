@@ -349,44 +349,30 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Harness, Request, ScopeId, SubagentPhase};
+    use chasm_model::{Harness, Request, SubagentPhase};
     use chasm_protocol::Action;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::super::ChatView;
     use super::super::find::tests::frames;
-    use super::super::tests::{
-        facts, live, mount, serve_live, serve_scope, serve_timeline, session,
-    };
+    use super::super::subagent_tests::{self, acted};
+    use super::super::tests::{facts, session};
     use super::{dock_counts, doing};
     use crate::subagents::fixtures::{self, Scene, State, launch_id, one, task_id, three};
-    use crate::sync::SyncHub;
 
     /// A mounted chat of session 1 showing `scene`, drawn.
     fn shown<'a>(
         cx: &'a mut TestAppContext,
         scene: &Scene,
     ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-        let (host, cx) = mount(cx);
-        let chat = cx.update(|_, cx| host.read(cx).left.clone());
-        serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
-        serve_timeline(cx, 1, scene.rows.clone());
-        serve_timeline(cx, 2, Vec::new());
+        let (chat, cx) = subagent_tests::shown(cx, scene);
         frames(cx);
         (chat, cx)
     }
 
     /// The same chat showing `scene` instead, as update `seq` (from 1).
     fn show(scene: &Scene, seq: u64, cx: &mut VisualTestContext) {
-        serve_live(cx, vec![(1, scene.snapshot())], seq);
-        // A fresh subscription, so its snapshot replaces the last.
-        serve_scope(
-            cx,
-            1,
-            ScopeId::Main {},
-            300 + seq as u32,
-            scene.rows.clone(),
-        );
+        subagent_tests::show_scene(scene, seq, cx);
         frames(cx);
     }
 
@@ -403,14 +389,6 @@ mod tests {
 
     fn stop(n: &str, cx: &mut VisualTestContext) -> Option<gpui::Bounds<gpui::Pixels>> {
         cx.debug_bounds(format!("agents-dock-stop-{}", task_id(n).0).leak())
-    }
-
-    fn acted(cx: &mut VisualTestContext) -> Vec<Action> {
-        cx.update(|_, cx| {
-            (SyncHub::global(cx).read(cx).acted().iter())
-                .map(|(_, a)| a.clone())
-                .collect()
-        })
     }
 
     fn counts(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<String> {

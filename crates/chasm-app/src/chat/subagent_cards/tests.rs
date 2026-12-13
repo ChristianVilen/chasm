@@ -1,8 +1,8 @@
-use chasm_model::{ItemBody, ScopeId, SubagentOutcome, SubagentPhase, SubagentStats};
+use chasm_model::{ItemBody, SubagentOutcome, SubagentPhase, SubagentStats};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use super::super::ChatView;
-use super::super::tests::{live, mount, serve_live, serve_scope, serve_timeline};
+use super::super::subagent_tests::{self, show_scene};
 use super::*;
 use crate::subagents::fixtures::{self, Scene, State, one, report, task_id};
 
@@ -208,11 +208,7 @@ fn shown<'a>(
     cx: &'a mut TestAppContext,
     scene: &Scene,
 ) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-    let (host, cx) = mount(cx);
-    let chat = cx.update(|_, cx| host.read(cx).left.clone());
-    serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
-    serve_timeline(cx, 1, scene.rows.clone());
-    serve_timeline(cx, 2, Vec::new());
+    let (chat, cx) = subagent_tests::shown(cx, scene);
     cx.run_until_parked();
     (chat, cx)
 }
@@ -228,15 +224,7 @@ fn every_state_draws_its_cards_and_the_handoff_opens_the_agent(cx: &mut TestAppC
     let (chat, cx) = shown(cx, &one(State::Starting));
     for (seq, state) in (1..).zip(State::ALL) {
         let scene = one(state);
-        serve_live(cx, vec![(1, scene.snapshot())], seq);
-        // A fresh subscription, so its snapshot replaces the last.
-        serve_scope(
-            cx,
-            1,
-            ScopeId::Main {},
-            300 + seq as u32,
-            scene.rows.clone(),
-        );
+        show_scene(&scene, seq, cx);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         assert!(cx.debug_bounds("subagent-handoff").is_some(), "{state:?}");

@@ -8,23 +8,10 @@ use serde_json::json;
 
 use super::super::ChatView;
 use super::super::model::RowKey;
+use super::super::subagent_tests::{holders, shown};
 use super::super::tests::{live, mount, serve_live, serve_scope, serve_timeline, session};
 use super::{end_note, state_text};
 use crate::subagents::fixtures::{self, NOW_MS, Scene, State, one, task_id, three};
-use crate::sync::SyncHub;
-
-/// A mounted chat of session 1 showing `scene`.
-fn shown<'a>(
-    cx: &'a mut TestAppContext,
-    scene: &Scene,
-) -> (Entity<ChatView>, &'a mut VisualTestContext) {
-    let (host, cx) = mount(cx);
-    let chat = cx.update(|_, cx| host.read(cx).left.clone());
-    serve_live(cx, vec![(1, scene.snapshot()), (2, live(1, ""))], 0);
-    serve_timeline(cx, 1, scene.rows.clone());
-    serve_timeline(cx, 2, Vec::new());
-    (chat, cx)
-}
 
 fn open(chat: &Entity<ChatView>, task: &TaskId, cx: &mut VisualTestContext) {
     let task = task.clone();
@@ -39,11 +26,6 @@ fn frames(cx: &mut VisualTestContext) {
         cx.update(|window, _| window.refresh());
     }
     cx.run_until_parked();
-}
-
-fn holders(cx: &mut VisualTestContext, task: &TaskId) -> usize {
-    let topic = super::super::timeline(session(1), ScopeId::Agent { task: task.clone() });
-    cx.update(|_, cx| SyncHub::global(cx).read(cx).holders(&topic))
 }
 
 /// The pane's rows, by key.
