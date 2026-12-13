@@ -13,6 +13,8 @@ mod history;
 mod history_hit;
 mod icons;
 mod keymap;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod markdown_demo;
@@ -69,7 +71,10 @@ fn agent_window_refused(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> boo
 
 fn main() -> Result<()> {
     chasm_core::crash::install("chasm-app", chasm_build::BUILD_ID);
-    if !dev_control::enabled() && agent_window_refused(|name| std::env::var_os(name)) {
+    // Only the shell supports hidden dev control. The markdown viewer
+    // always opens a desktop window.
+    let controlled = dev_control::enabled() && std::env::args_os().len() == 1;
+    if !controlled && agent_window_refused(|name| std::env::var_os(name)) {
         bail!(
             "refusing to show a window on the user's screen from a coding agent; \
              drive an offscreen app with `scripts/demo-app up --control`, and the user \
@@ -128,13 +133,17 @@ fn run_shell() -> Result<()> {
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // The content runs under a title bar that doesn't draw, and
-            // the top rows move the window themselves (`titlebar`).
+            #[cfg(target_os = "linux")]
+            app_id: Some(linux::APP_ID.into()),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some(title),
-                appears_transparent: true,
+                appears_transparent: cfg!(target_os = "macos"),
+                #[cfg(target_os = "macos")]
                 traffic_light_position: Some(titlebar::traffic_light_position()),
+                #[cfg(not(target_os = "macos"))]
+                traffic_light_position: None,
             }),
+            #[cfg(target_os = "macos")]
             app_owns_titlebar_drag: true,
             // Under control, the window never shows on the user's
             // screen and never takes the keyboard; dev control draws
@@ -168,6 +177,11 @@ fn run_shell() -> Result<()> {
             let (paths, window) = open_shell(cx)?;
             dev_control::start(&paths, window, cx)
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    if !controlled {
+        return linux::run(icons::Assets, move |cx| open_shell(cx).map(|_| ()));
     }
 
     let mut app = gpui_platform::application().with_assets(icons::Assets);

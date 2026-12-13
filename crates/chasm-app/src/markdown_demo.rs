@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use crate::titlebar;
 use anyhow::{Context as _, Result};
 use chasm_markup_view::MarkupStyle;
 use chasm_ui::theme;
@@ -14,18 +15,40 @@ use markup::Document;
 
 struct MarkdownDemo {
     doc: Document,
+    drag: titlebar::Drag,
 }
 
 impl Render for MarkdownDemo {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let style = MarkupStyle::github(theme::get(cx).dark);
-        div()
+        let body = div()
             .id("markdown-demo")
             .size_full()
             .overflow_y_scroll()
             .bg(style.background)
             .p_8()
-            .child(chasm_markup_view::render(&self.doc, &style, "body", None))
+            .child(chasm_markup_view::render(&self.doc, &style, "body", None));
+        let controls = titlebar::Controls::for_window(window);
+        let Some(buttons) = controls.render(|window, _| window.remove_window()) else {
+            return body.into_any_element();
+        };
+        let bar = div()
+            .relative()
+            .flex_none()
+            .h(px(titlebar::ROW_HEIGHT))
+            .bg(crate::style::bg())
+            .child(self.drag.area("markdown-title").size_full())
+            .child(buttons);
+        self.drag
+            .follow(div())
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(bar)
+            .child(body.flex_1().min_h_0())
+            .children(titlebar::resize_handles(window))
+            .into_any_element()
     }
 }
 
@@ -35,37 +58,50 @@ pub fn run(path: &Path) -> Result<()> {
     let doc = markup::github::parse(&text);
     let title: SharedString = format!("Chasm markdown demo: {}", path.display()).into();
 
-    gpui_platform::application()
-        .with_assets(chasm_ui::assets::Assets)
-        .run(move |cx: &mut App| {
-            theme::init(cx);
-            chasm_markup_view::init(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
+    let open = move |cx: &mut App| -> Result<()> {
+        theme::init(cx);
+        chasm_markup_view::init(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(900.), px(900.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::linux::APP_ID.into()),
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(title),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| {
+            cx.new(|cx| {
+                cx.observe_window_appearance(window, |_, window, cx| {
+                    theme::sync_window(window, cx);
+                })
+                .detach();
+                MarkdownDemo {
+                    doc,
+                    drag: titlebar::Drag::default(),
                 }
             })
-            .detach();
-            let bounds = Bounds::centered(None, size(px(900.), px(900.)), cx);
-            let options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(title),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            cx.open_window(options, |window, cx| {
-                cx.new(|cx| {
-                    cx.observe_window_appearance(window, |_, window, cx| {
-                        theme::sync_window(window, cx);
-                    })
-                    .detach();
-                    MarkdownDemo { doc }
-                })
-            })
-            .expect("open window");
-            cx.activate(true);
-        });
-    Ok(())
+        })?;
+        Ok(())
+    };
+    #[cfg(target_os = "linux")]
+    return crate::linux::run(crate::icons::Assets, open);
+    #[cfg(not(target_os = "linux"))]
+    {
+        gpui_platform::application()
+            .with_assets(chasm_ui::assets::Assets)
+            .run(move |cx| {
+                open(cx).expect("open window");
+                cx.activate(true);
+            });
+        Ok(())
+    }
 }

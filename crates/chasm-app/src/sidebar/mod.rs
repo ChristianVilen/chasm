@@ -330,8 +330,7 @@ fn drop_target(
 
 /// The window's top left, which the sidebar's first row holds.
 pub struct TopRow<'a> {
-    /// macOS hides the traffic lights, so the row needn't clear them.
-    pub fullscreen: bool,
+    pub controls: titlebar::Controls,
     /// Said faintly in the row, in debug builds.
     pub channel: Option<&'a str>,
     pub drag: &'a titlebar::Drag,
@@ -701,12 +700,8 @@ pub fn item(
 /// switcher, the focus toggle and the `+`. Its empty space moves the
 /// window.
 fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
-    let inset = if top.fullscreen {
-        titlebar::PLAIN_INSET
-    } else {
-        titlebar::LIGHTS_INSET
-    };
     div()
+        .relative()
         .flex_none()
         .h(px(titlebar::ROW_HEIGHT))
         .pr(style::r(9.))
@@ -718,7 +713,7 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .pl(px(inset))
+                .pl(top.controls.inset())
                 .pr(style::r(8.))
                 .flex()
                 .items_center()
@@ -740,6 +735,7 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
         )
         .child(focus_button(focused, on_event))
         .child(new_agent_button(top.can_act, on_event))
+        .children(top.controls.render(crate::actions::Actions::close_window))
 }
 
 /// The top row's target, which lists only the current project, or every

@@ -1,34 +1,186 @@
-//! The window has no title bar of its own: the content runs to the top
-//! edge, the native traffic lights sit in the sidebar's top row, and the
-//! empty space of the top rows moves and zooms the window as a title bar
-//! does.
+//! The empty space of the top rows moves and zooms the window. Linux
+//! requests server decorations (GPUI's default), but a Wayland compositor
+//! can leave the buttons and resize handles to the client.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Div, ElementId, MouseButton, MouseMoveEvent, Pixels, Point, Stateful, div, point,
+    ClickEvent, Div, ElementId, MouseButton, MouseMoveEvent, Pixels, Stateful, Window, div,
     prelude::*, px,
 };
 
-/// The sidebar's top row, which holds the traffic lights.
+/// The sidebar's top row, which holds any in-window controls.
 pub const ROW_HEIGHT: f32 = 44.;
+const BUTTON: Pixels = px(26.);
 
 /// Where the native close button's frame goes, from the window's top left:
 /// AppKit's 14pt frames, centred in the top row, with the close circle at
 /// the prototype's 13pt from the left edge.
-pub fn traffic_light_position() -> Point<Pixels> {
-    point(px(13.), px((ROW_HEIGHT - 14.) / 2.))
+#[cfg(target_os = "macos")]
+pub fn traffic_light_position() -> gpui::Point<Pixels> {
+    gpui::point(px(13.), px((ROW_HEIGHT - 14.) / 2.))
 }
 
-/// How far the top row's content starts from the left edge to clear the
-/// traffic lights: AppKit's three buttons from 13pt end at 73pt, then the
-/// prototype's 16pt between the lights and the profile.
-pub const LIGHTS_INSET: f32 = 89.;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Controls {
+    #[default]
+    None,
+    TrafficLights,
+    Client {
+        buttons: gpui::WindowControls,
+        maximized: bool,
+    },
+}
 
-/// The left padding of a top row with nothing to clear, as in full screen,
-/// where macOS hides the lights.
-pub const PLAIN_INSET: f32 = 13.;
+impl Controls {
+    pub fn for_window(window: &Window) -> Self {
+        if window.is_fullscreen() || window.is_simple_fullscreen() {
+            return Self::None;
+        }
+        if cfg!(target_os = "macos") {
+            return Self::TrafficLights;
+        }
+        if matches!(
+            window.window_decorations(),
+            gpui::Decorations::Client { .. }
+        ) {
+            return Self::Client {
+                buttons: window.window_controls(),
+                maximized: window.is_maximized(),
+            };
+        }
+        Self::None
+    }
+
+    pub fn inset(self) -> Pixels {
+        match self {
+            Self::None => px(13.),
+            // AppKit's three buttons end at 73pt, then 16pt to the profile.
+            Self::TrafficLights => px(89.),
+            Self::Client { buttons, .. } => {
+                px(16.)
+                    + BUTTON * (1 + u8::from(buttons.minimize) + u8::from(buttons.maximize)) as f32
+            }
+        }
+    }
+
+    pub fn render(self, close: fn(&mut Window, &mut gpui::App)) -> Option<Div> {
+        use crate::{
+            icons::{Icon, icon},
+            style, tooltip,
+        };
+        let Self::Client { buttons, maximized } = self else {
+            return None;
+        };
+        let button = |label: &'static str, glyph| {
+            div()
+                .id(label)
+                .debug_selector(move || label.to_owned())
+                .size(BUTTON)
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(style::radius::R6)
+                .hover(|s| s.bg(style::hover()))
+                .tooltip(move |_, cx| tooltip::text(label, cx))
+                .child(icon(glyph, style::icon::I14).text_color(style::text()))
+        };
+        Some(
+            div()
+                .absolute()
+                .occlude()
+                .left(px(8.))
+                .h_full()
+                .flex()
+                .items_center()
+                .child(button("Close", Icon::X).on_click(move |_, window, cx| close(window, cx)))
+                .when(buttons.minimize, |row| {
+                    row.child(
+                        button("Minimize", Icon::Minus)
+                            .on_click(|_, window, _| window.minimize_window()),
+                    )
+                })
+                .when(buttons.maximize, |row| {
+                    row.child(
+                        if maximized {
+                            button("Restore", Icon::Restore)
+                        } else {
+                            button("Maximize", Icon::Maximise)
+                        }
+                        .on_click(|_, window, _| window.zoom_window()),
+                    )
+                }),
+        )
+    }
+}
+
+pub fn resize_handles(window: &Window) -> Vec<Div> {
+    use gpui::{CursorStyle::*, Decorations, ResizeEdge::*};
+    let Decorations::Client { tiling } = window.window_decorations() else {
+        return vec![];
+    };
+    if window.is_fullscreen() || window.is_maximized() {
+        return vec![];
+    }
+    let grip = px(4.);
+    let handle = |edge, cursor| {
+        div()
+            .absolute()
+            .occlude()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                window.start_window_resize(edge)
+            })
+    };
+    let mut handles = Vec::new();
+    if !tiling.left {
+        handles.push(handle(Left, ResizeLeftRight).left_0().h_full().w(grip));
+    }
+    if !tiling.right {
+        handles.push(handle(Right, ResizeLeftRight).right_0().h_full().w(grip));
+    }
+    if !tiling.top {
+        handles.push(handle(Top, ResizeUpDown).top_0().w_full().h(grip));
+        if !tiling.left {
+            handles.push(
+                handle(TopLeft, ResizeUpLeftDownRight)
+                    .top_0()
+                    .left_0()
+                    .size(grip * 2.),
+            );
+        }
+        if !tiling.right {
+            handles.push(
+                handle(TopRight, ResizeUpRightDownLeft)
+                    .top_0()
+                    .right_0()
+                    .size(grip * 2.),
+            );
+        }
+    }
+    if !tiling.bottom {
+        handles.push(handle(Bottom, ResizeUpDown).bottom_0().w_full().h(grip));
+        if !tiling.left {
+            handles.push(
+                handle(BottomLeft, ResizeUpRightDownLeft)
+                    .bottom_0()
+                    .left_0()
+                    .size(grip * 2.),
+            );
+        }
+        if !tiling.right {
+            handles.push(
+                handle(BottomRight, ResizeUpLeftDownRight)
+                    .bottom_0()
+                    .right_0()
+                    .size(grip * 2.),
+            );
+        }
+    }
+    handles
+}
 
 /// A press on a drag area that hasn't moved yet. It lives with the window
 /// rather than an element, so a frame drawn between the press and the
@@ -52,6 +204,11 @@ impl Drag {
             })
             .on_click(|event: &ClickEvent, window, _| {
                 if event.click_count() == 2 {
+                    #[cfg(target_os = "linux")]
+                    if window.window_controls().maximize && !window.is_fullscreen() {
+                        window.zoom_window();
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     window.titlebar_double_click();
                 }
             })
@@ -67,5 +224,45 @@ impl Drag {
             }
         })
         .capture_any_mouse_up(move |_, _, _| released.set(false))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Row(Controls);
+
+    impl Render for Row {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .flex()
+                .h(px(ROW_HEIGHT))
+                .children(self.0.render(|window, _| window.remove_window()))
+        }
+    }
+
+    #[gpui::test]
+    fn client_buttons_fit_before_the_profile_and_follow_compositor_capabilities(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let controls = Controls::Client {
+            buttons: gpui::WindowControls {
+                minimize: false,
+                ..Default::default()
+            },
+            maximized: true,
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Row(controls));
+        cx.run_until_parked();
+        let close = cx.debug_bounds("Close").unwrap();
+        let restore = cx.debug_bounds("Restore").unwrap();
+        assert_eq!(close.right(), restore.left());
+        assert!(restore.right() < controls.inset());
+        assert!(cx.debug_bounds("Minimize").is_none());
+        assert!(cx.debug_bounds("Maximize").is_none());
+        assert_eq!(Controls::None.inset(), px(13.));
+        assert_eq!(Controls::TrafficLights.inset(), px(89.));
     }
 }

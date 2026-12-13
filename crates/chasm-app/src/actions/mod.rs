@@ -921,6 +921,12 @@ impl Actions {
         }
     }
 
+    pub fn close_window(window: &mut Window, cx: &mut App) {
+        if Self::window_should_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
     /// Asked before the window closes: saves the drafts first, closing the
     /// window once they are saved or [`CLOSE_WAIT`] passes. A draft chasmd
     /// may not have then, whether chasmd is away, the save is slow or a

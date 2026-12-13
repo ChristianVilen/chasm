@@ -55,9 +55,7 @@ pub(super) struct SidebarInputs {
     /// Whether an overlay covers the window, which takes the pointer's
     /// hover from the sidebar's rows.
     pub covered: bool,
-    /// Whether the window is fullscreen, which moves the top row into the
-    /// traffic lights' place.
-    pub fullscreen: bool,
+    pub controls: crate::titlebar::Controls,
     /// The text size, which changes every row's height.
     pub text_size: TextSize,
     /// The sidebar's width, in design px.
@@ -498,7 +496,7 @@ impl Shell {
             actions: self.actions_shown.sidebar.clone(),
             peek,
             covered: self.sidebar_covered(),
-            fullscreen: self.fullscreen,
+            controls: self.controls,
             text_size: self.text_size,
             width: self.sidebar_width,
             chips: self.chips.clone(),
@@ -648,7 +646,7 @@ impl Render for SidebarView {
             ))
             .child(list);
         let top = sidebar::TopRow {
-            fullscreen: inputs.fullscreen,
+            controls: inputs.controls,
             // A demo's (scripts/demo-app) stays out of its screenshots.
             channel: (cfg!(debug_assertions) && !shell.paths.channel.as_str().starts_with("demo-"))
                 .then_some(shell.paths.channel.as_str()),

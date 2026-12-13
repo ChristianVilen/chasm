@@ -7,7 +7,7 @@ use std::rc::Rc;
 use chasm_model::ActionId;
 use chasm_protocol::layout::LayoutAction;
 use chasm_protocol::{ActResult, Action, ProjectId, WorktreeRef};
-use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window, px};
+use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 
 use super::{Notice, Shell};
 use crate::actions::draft::describe;
@@ -16,7 +16,6 @@ use crate::sidebar::SidebarModel;
 use crate::sidebar::traversal;
 use crate::switcher::{self, ButtonState, Switcher, SwitcherEvent};
 use crate::sync::Acked;
-use crate::titlebar;
 use crate::workspace::{AgentIntent, Selection};
 
 /// The profile switcher, open over the window.
@@ -139,11 +138,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let restore = window.focused(cx);
-        let left = px(if self.fullscreen {
-            titlebar::PLAIN_INSET
-        } else {
-            titlebar::LIGHTS_INSET
-        });
+        let left = self.controls.inset();
         let entries = switcher::entries(&self.all);
         let path = asking.as_ref().map(|a| a.path.as_str());
         let view = cx.new(|cx| Switcher::new(entries, &active, path, left, window, cx));

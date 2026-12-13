@@ -483,8 +483,7 @@ pub struct Shell {
     /// Whether the chats and terminals in the pane, which is cached in
     /// some frames only, may replay their caches.
     pane_replay: replay::ReplayGuard,
-    /// Whether the window was fullscreen when last drawn.
-    fullscreen: bool,
+    controls: titlebar::Controls,
     /// The sidebar's width as last drawn, in design px.
     sidebar_width: f32,
     /// The top edge of the tabs' column, across its width, as last
@@ -765,7 +764,7 @@ impl Shell {
             peekable: Peekable::default(),
             pane_drawn: None,
             pane_replay: replay::ReplayGuard::default(),
-            fullscreen: false,
+            controls: titlebar::Controls::default(),
             sidebar_width: sidebar::WIDTH,
             main_edge: Rc::default(),
             sidebar_rev: 0,
@@ -3623,7 +3622,6 @@ struct PaneStamp {
     preview: bool,
     popup: Option<Option<(TerminalId, RunSeq)>>,
     notice: Option<Notice>,
-    fullscreen: bool,
     history: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
@@ -3652,7 +3650,6 @@ impl Shell {
             preview: self.preview.is_some(),
             popup: self.popup.as_ref().map(|p| p.shown),
             notice: self.notice.clone(),
-            fullscreen: self.fullscreen,
             history: self.history.as_ref().map(|h| h.view.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),
@@ -3697,7 +3694,7 @@ impl Shell {
         let selected = self.selected();
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
-        self.fullscreen = window.is_fullscreen() || window.is_simple_fullscreen();
+        self.controls = titlebar::Controls::for_window(window);
         self.sidebar_width = sidebar::width(
             window.rem_size() / chasm_ui::tokens::REM,
             f32::from(window.viewport_size().width),
@@ -3816,11 +3813,7 @@ impl Shell {
                         .update(cx, |pane, cx| pane.modifiers_changed(cx));
                 }
             }))
-            .on_action(|_: &Quit, window, cx| {
-                if Actions::window_should_close(window, cx) {
-                    window.remove_window();
-                }
-            })
+            .on_action(|_: &Quit, window, cx| Actions::close_window(window, cx))
             .relative()
             .size_full()
             .flex()
@@ -3874,6 +3867,7 @@ impl Shell {
                 }),
             )
             .children(self.prefix_card(window, cx))
+            .children(titlebar::resize_handles(window))
             .child(
                 div()
                     .absolute()
