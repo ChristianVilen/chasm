@@ -1,5 +1,6 @@
 //! Embeds docs/sidebar.yaml's pages from docs/src/content/docs, failing the
 //! build when the manifest and the pages disagree (see `manifest::read`).
+//! The `changelog` page is made from the repository's CHANGELOG.md.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,8 +13,11 @@ fn main() {
     let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
     let sidebar = docs.join("sidebar.yaml");
     let content = docs.join("src/content/docs");
+    let changelog = docs.join("../CHANGELOG.md");
     println!("cargo::rerun-if-changed={}", sidebar.display());
     println!("cargo::rerun-if-changed={}", content.display());
+    println!("cargo::rerun-if-changed={}", changelog.display());
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
 
     let manifest = read(&sidebar);
     let mut files = BTreeMap::new();
@@ -31,6 +35,13 @@ fn main() {
         sources.insert(slug.to_owned(), read(&path));
         files.insert(slug.to_owned(), path.canonicalize().unwrap());
     }
+    let (slug, page) = changelog_page(&read(&changelog));
+    let path = out_dir.join(format!("{slug}.md"));
+    std::fs::write(&path, &page).unwrap();
+    if sources.insert(slug.to_owned(), page).is_some() {
+        panic!("docs/src/content/docs/{slug}.md: that page is made from CHANGELOG.md");
+    }
+    files.insert(slug.to_owned(), path);
 
     let entries = manifest::read(&manifest, &sources).unwrap_or_else(|errors| {
         panic!(
@@ -50,8 +61,19 @@ fn main() {
         .unwrap();
     }
     out.push(']');
-    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     std::fs::write(out_dir.join("pages.rs"), out).unwrap();
+}
+
+/// The slug and source of the page of every release's notes: CHANGELOG.md
+/// under frontmatter, its `# Changelog` title the page's.
+fn changelog_page(changelog: &str) -> (&'static str, String) {
+    let body = changelog
+        .strip_prefix("# Changelog\n")
+        .expect("CHANGELOG.md doesn't start with `# Changelog`");
+    let page = format!(
+        "---\ntitle: Changelog\ndescription: What changed in each release of chasm.\n---\n{body}"
+    );
+    ("changelog", page)
 }
 
 fn read(path: &Path) -> String {

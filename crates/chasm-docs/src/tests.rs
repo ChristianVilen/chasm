@@ -249,3 +249,22 @@ fn search_shows_lines_as_pages_print_them() {
         "chasm docs worktrees#hooks-1  Hooks: Second hooks section.\n"
     );
 }
+
+#[test]
+fn the_changelog_page_is_the_repository_s_changelog() {
+    let page = PAGES.iter().find(|p| p.slug == "changelog").unwrap();
+    let changelog = include_str!("../../../CHANGELOG.md");
+    assert_eq!(
+        page.body(),
+        changelog
+            .strip_prefix("# Changelog\n")
+            .unwrap()
+            .trim_start_matches('\n')
+    );
+    assert!(
+        show("changelog#unreleased")
+            .unwrap()
+            .starts_with("## Unreleased\n")
+    );
+    assert!(index().contains("changelog"));
+}
