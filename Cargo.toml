@@ -8,6 +8,9 @@ exclude = ["vendor"]
 default-members = ["crates/chasm-build", "crates/chasm-core", "crates/chasm-shim-protocol", "crates/chasm-run", "crates/chasm-shim", "crates/chasm", "crates/chasm-claude-rpc", "crates/chasm-fake", "crates/chasm-daemon", "crates/chasm-catalog", "crates/chasm-model", "crates/chasm-protocol", "crates/chasm-markup", "crates/chasm-claude", "crates/chasm-client", "crates/chasm-history", "crates/chasm-acp", "crates/chasm-agy", "crates/chasm-pi", "crates/chasm-codex", "crates/chasm-worktree", "crates/chasm-config", "crates/chasm-docs"]
 
 [workspace.package]
+# The version of every crate and of chasm itself: source builds report it
+# with a hash of their sources (`chasm --version`), release builds alone.
+version = "0.2.0"
 edition = "2024"
 publish = false
 license = "MIT"

@@ -5,7 +5,8 @@
 //! binary at once; otherwise the package version and a hash of the
 //! workspace sources, so binaries built from the same sources agree and
 //! any change to them gives a new ID. It is independent of the shim
-//! protocol version. [`BUILD_SEQ`] orders builds.
+//! protocol version. [`BUILD_SEQ`] orders builds. [`RELEASE`] marks a
+//! published release, whose build ID is its version.
 
 #[cfg(test)]
 mod id;
@@ -16,6 +17,20 @@ pub const BUILD_ID: &str = env!("CHASM_BUILD_ID");
 /// environment, the release ordinal, when set; otherwise the Unix time of
 /// the build in seconds. A chasmd never lets an older build replace it.
 pub const BUILD_SEQ: u64 = parse_seq(env!("CHASM_BUILD_SEQ"));
+
+/// Whether this is a release build (`CHASM_RELEASE=1` at build time), whose
+/// [`BUILD_ID`] is its version, `X.Y.Z`, alone. Only release builds check
+/// for updates on their own.
+pub const RELEASE: bool = parse_seq(env!("CHASM_RELEASE")) == 1;
+
+/// The version part of [`BUILD_ID`]: all of a release build's, the part
+/// before `+` of a source build's (`0.2.0+<hash>`). The scripts that pin
+/// the build ID for checks leave something that isn't a version.
+pub fn version() -> &'static str {
+    BUILD_ID
+        .split_once('+')
+        .map_or(BUILD_ID, |(version, _)| version)
+}
 
 const fn parse_seq(s: &str) -> u64 {
     let bytes = s.as_bytes();

@@ -1,7 +1,9 @@
 //! Sets `CHASM_BUILD_ID` for the crate: the value of `CHASM_BUILD_ID` in the
 //! build's environment if set, else the package version and a hash of the
 //! workspace sources. Sets `CHASM_BUILD_SEQ` likewise: the environment's
-//! release ordinal, else the build's Unix time in seconds.
+//! release ordinal, else the build's Unix time in seconds. Sets
+//! `CHASM_RELEASE` to `1` for a release build (`CHASM_RELEASE=1` in the
+//! environment), which must name its version in `CHASM_BUILD_ID`.
 
 #[path = "src/id.rs"]
 mod id;
@@ -44,4 +46,26 @@ fn main() {
             .as_secs(),
     };
     println!("cargo:rustc-env=CHASM_BUILD_SEQ={build_seq}");
+    println!("cargo:rerun-if-env-changed=CHASM_RELEASE");
+    let release = match std::env::var("CHASM_RELEASE").as_deref() {
+        Ok("1") => true,
+        Ok("" | "0") | Err(_) => false,
+        Ok(other) => panic!("CHASM_RELEASE={other:?}: expected 1 or 0"),
+    };
+    if release {
+        // What the updater compares: a plain version, no source hash.
+        let core = build_id
+            .split_once('-')
+            .map_or(&*build_id, |(core, _)| core);
+        let plain = !build_id.contains('+')
+            && core.split('.').count() == 3
+            && core
+                .split('.')
+                .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        assert!(
+            plain,
+            "CHASM_RELEASE=1 needs CHASM_BUILD_ID set to the release's version, X.Y.Z, not {build_id:?}"
+        );
+    }
+    println!("cargo:rustc-env=CHASM_RELEASE={}", u8::from(release));
 }

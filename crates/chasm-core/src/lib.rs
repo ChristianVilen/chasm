@@ -14,10 +14,11 @@ pub mod new_project;
 pub mod skill;
 pub mod spawn;
 
-/// Common binary entry point. The Linux installer probes every executable
-/// before publication, without starting a daemon, shim or window.
+/// Common binary entry point. `BINARY --version` prints `BINARY BUILD_ID`
+/// and exits, without starting a daemon, shim or window: the Linux
+/// installer and the updater probe every staged executable with it before
+/// publishing it.
 pub fn startup(binary: &'static str, build_id: &'static str) {
-    #[cfg(target_os = "linux")]
     if std::env::args_os().skip(1).eq(["--version"]) {
         println!("{binary} {build_id}");
         std::process::exit(0);
