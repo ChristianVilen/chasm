@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, Poster};
@@ -19,6 +19,73 @@ pub fn is_video_path(path: &Path) -> bool {
             "mp4" | "mov" | "m4v" | "webm" | "mkv" | "avi" | "mpg" | "mpeg" | "3gp" | "qt"
         )
     })
+}
+
+/// The videos a pasted `text` names when it is nothing but paths to them,
+/// one per line: each line an absolute path, or one under `home` with a
+/// leading `~`, bare, quoted or with shell escapes, to an existing plain,
+/// non-executable file with a video extension. Any other text, a line
+/// naming something else included, names none.
+pub fn pasted_paths(text: &str, home: Option<&Path>) -> Option<Vec<PathBuf>> {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // Every line reads as a video's path before any file is looked at.
+    let spelled: Vec<Vec<PathBuf>> = lines
+        .iter()
+        .map(|line| {
+            let paths: Vec<PathBuf> = spellings(line)
+                .into_iter()
+                .filter_map(|s| crate::paths::expand_tilde(&s, home))
+                .filter(|p| p.is_absolute() && is_video_path(p))
+                .collect();
+            (!paths.is_empty()).then_some(paths)
+        })
+        .collect::<Option<_>>()?;
+    spelled
+        .into_iter()
+        .map(|paths| paths.into_iter().find(|p| is_plain_file(p)))
+        .collect()
+}
+
+/// The paths `line` may spell: the inside of a quoted line, or else the
+/// line with its shell escapes undone and the line as it is.
+fn spellings(line: &str) -> Vec<String> {
+    for quote in ['\'', '"'] {
+        if let Some(inner) = line.strip_prefix(quote).and_then(|l| l.strip_suffix(quote)) {
+            return match inner.contains(quote) {
+                true => Vec::new(),
+                false => vec![inner.to_owned()],
+            };
+        }
+    }
+    let mut unescaped = String::with_capacity(line.len());
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(next) => unescaped.push(next),
+                None => return vec![line.to_owned()],
+            },
+            c => unescaped.push(c),
+        }
+    }
+    match unescaped == line {
+        true => vec![unescaped],
+        false => vec![unescaped, line.to_owned()],
+    }
+}
+
+/// Whether `path` is an existing regular file, after links, that isn't
+/// marked executable.
+fn is_plain_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
 }
 
 /// Attaches the video at `path`, which must be an absolute path to a
@@ -215,14 +282,12 @@ pub fn poster_image(poster: &Poster) -> Attachment {
 /// reveals it if it is gone from a plain file or marked executable. It
 /// never runs it.
 pub fn open(path: &str, cx: &App) {
-    use std::os::unix::fs::PermissionsExt;
     let path = Path::new(path);
-    let Ok(meta) = std::fs::metadata(path) else {
+    if !path.exists() {
         return;
-    };
-    let plain = meta.is_file() && meta.permissions().mode() & 0o111 == 0;
+    }
     match url::Url::from_file_path(path) {
-        Ok(url) if plain && is_video_path(path) => {
+        Ok(url) if is_plain_file(path) && is_video_path(path) => {
             crate::dev_control::open_url(url.as_str(), cx);
         }
         _ => crate::shell::reveal(path, cx),
@@ -321,5 +386,57 @@ mod tests {
         assert!(import(&paths, &home.path().join("gone.mp4")).is_err());
         assert!(import(&paths, Path::new("relative.mp4")).is_err());
         assert!(import(&paths, home.path()).is_err());
+    }
+
+    #[test]
+    fn a_paste_of_only_video_paths_names_the_videos() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("Movies/Back to Bug");
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("Back to Bug 2026-12-14 09.40.17 edited.mp4");
+        let other = home.path().join("b.MOV");
+        let image = home.path().join("shot.png");
+        let script = home.path().join("run.mp4");
+        for f in [&clip, &other, &image, &script] {
+            std::fs::write(f, b"x").unwrap();
+        }
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home_path = Some(home.path());
+        let got = |text: &str| pasted_paths(text, home_path);
+        let shown = clip.to_str().unwrap();
+        let escaped = shown.replace(' ', "\\ ");
+
+        // Bare with spaces, quoted, escaped, under ~ and with whitespace.
+        assert_eq!(got(shown), Some(vec![clip.clone()]));
+        assert_eq!(got(&format!("'{shown}'")), Some(vec![clip.clone()]));
+        assert_eq!(got(&format!("\"{shown}\"")), Some(vec![clip.clone()]));
+        assert_eq!(got(&escaped), Some(vec![clip.clone()]));
+        assert_eq!(
+            got("~/Movies/Back\\ to\\ Bug/Back\\ to\\ Bug\\ 2026-12-14\\ 09.40.17\\ edited.mp4"),
+            Some(vec![clip.clone()])
+        );
+        assert_eq!(got(&format!("  {shown}\n")), Some(vec![clip.clone()]));
+        assert_eq!(pasted_paths("~/b.MOV", None), None);
+
+        // One per line, every line a video.
+        assert_eq!(
+            got(&format!("{escaped}\r\n\n~/b.MOV\n")),
+            Some(vec![clip.clone(), other.clone()])
+        );
+        let image_line = image.to_str().unwrap();
+        assert_eq!(got(&format!("{shown}\n{image_line}")), None);
+
+        // Anything else stays text.
+        assert_eq!(got(&format!("look at {shown}")), None);
+        assert_eq!(got(&format!("{shown} is broken")), None);
+        assert_eq!(got(&format!("'{shown}' '{shown}'")), None);
+        assert_eq!(got(&format!("'{shown}")), None);
+        assert_eq!(got(home.path().join("gone.mp4").to_str().unwrap()), None);
+        assert_eq!(got(image_line), None);
+        assert_eq!(got(script.to_str().unwrap()), None);
+        assert_eq!(got(home.path().to_str().unwrap()), None);
+        assert_eq!(got("Movies/b.mp4"), None);
+        assert_eq!(got("  \n"), None);
     }
 }

@@ -179,7 +179,7 @@ pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
 }
 
 /// What pasting `item` brings: its image, its files as a drop does, a
-/// large text as a chip, or `None` for text the editor pastes itself.
+/// text of only videos' paths as their chips, a large text as a chip, or `None` for text the editor pastes itself.
 pub fn pasted(item: &mut gpui::ClipboardItem) -> Option<Vec<Intake>> {
     use gpui::ClipboardEntry;
     let entries = item.entries();
@@ -208,6 +208,13 @@ pub fn pasted(item: &mut gpui::ClipboardItem) -> Option<Vec<Intake>> {
         return Some(vec![Intake::Files(images)]);
     }
     let text = item.text()?;
+    // A path the agent would get as text anyway: a chip shows the video.
+    // An image's stays text, as its chip would send its content instead.
+    if let Some(videos) = video::pasted_paths(&text, crate::paths::home_dir().as_deref()) {
+        return Some(vec![Intake::Files(
+            videos.into_iter().map(Pending::Video).collect(),
+        )]);
+    }
     (text.chars().count() > LARGE_PASTE).then(|| vec![Intake::Files(vec![Pending::Text(text)])])
 }
 
