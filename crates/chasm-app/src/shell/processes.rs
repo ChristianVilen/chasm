@@ -888,7 +888,10 @@ mod tests {
         let listed = parts(cx).expect("listed");
         if APP_PARTS {
             let b = listed.expect("measured");
-            assert_eq!(b.parts().iter().map(|p| p.2).sum::<u64>(), b.total);
+            assert_eq!(
+                b.parts().iter().map(|p| p.2).sum::<u64>() + b.freed,
+                b.total
+            );
             assert!(b.data > 0 && b.total > 0, "{b:?}");
         }
 

@@ -225,8 +225,14 @@ impl AppBreakdown {
         }
     }
 
-    /// The parts as the popover lists them: name, what it holds, bytes.
-    pub fn parts(&self) -> [(&'static str, &'static str, u64); 7] {
+    /// What the app holds and uses: all but what it freed.
+    pub fn in_use(&self) -> u64 {
+        self.total - self.freed
+    }
+
+    /// The parts in use as the popover lists them: name, what it holds,
+    /// bytes. With `freed` they add up to `total`.
+    pub fn parts(&self) -> [(&'static str, &'static str, u64); 6] {
         [
             (
                 "Window buffers",
@@ -245,18 +251,16 @@ impl AppBreakdown {
                 "transcripts, layout, caches",
                 self.data,
             ),
-            (
-                "Freed",
-                "kept for reuse until memory runs short",
-                self.freed,
-            ),
             ("Other", "code, stacks, system libraries", self.other),
         ]
     }
 
-    /// The parts' sizes as text, which changes only when one shown does.
+    /// The sizes shown as text, which changes only when one shown does.
     pub fn summary(&self) -> Vec<String> {
-        self.parts().iter().map(|p| bytes(p.2)).collect()
+        (self.parts().iter().map(|p| p.2))
+            .chain([self.freed, self.in_use()])
+            .map(bytes)
+            .collect()
     }
 }
 
@@ -803,7 +807,7 @@ mod tests {
     #[test]
     fn app_parts_add_up_to_the_footprint() {
         use chasm_run::sample::OwnMemory;
-        let sum = |b: &AppBreakdown| b.parts().iter().map(|p| p.2).sum::<u64>();
+        let sum = |b: &AppBreakdown| b.parts().iter().map(|p| p.2).sum::<u64>() + b.freed;
         let own = OwnMemory {
             footprint: 1000,
             surfaces: 300,
@@ -853,6 +857,32 @@ mod tests {
         }
         let b = AppBreakdown::of(OwnMemory { heap: 100, ..own }, 120, 30);
         assert_eq!((b.terminals, b.images, b.data), (100, 0, 0));
+    }
+
+    #[test]
+    fn freed_memory_is_apart_from_what_the_app_uses() {
+        const MB: u64 = 1 << 20;
+        let b = AppBreakdown {
+            total: 372 * MB,
+            windows: 170 * MB,
+            gpu: 21 * MB,
+            terminals: 17 * MB,
+            images: MB,
+            data: 32 * MB,
+            freed: 128 * MB,
+            other: 3 * MB,
+        };
+        assert_eq!(b.in_use(), 244 * MB);
+        assert!(b.parts().iter().all(|p| p.0 != "Freed"));
+        // The popover draws again when memory is freed or taken back,
+        // though no part in use changed.
+        let returned = AppBreakdown {
+            total: b.total - 100 * MB,
+            freed: b.freed - 100 * MB,
+            ..b
+        };
+        assert_eq!(returned.in_use(), b.in_use());
+        assert_ne!(returned.summary(), b.summary());
     }
 
     #[test]

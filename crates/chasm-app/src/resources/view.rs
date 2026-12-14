@@ -731,53 +731,117 @@ pub fn memory_summary(
         .child(note(includes(multi)))
 }
 
-/// The desktop app's parts under its row, each with a bar of its share.
+/// The colours of the desktop app's parts in use, as listed. Parts of a
+/// kind share a hue, the smaller a darker step of it: what is drawn, the
+/// terminals, what chats show, and a neutral for the rest. None is a
+/// status colour.
+fn part_colors() -> [Rgba; 6] {
+    let step = |c| style::mix(c, 0.68, style::well());
+    [
+        style::accent(),
+        step(style::accent()),
+        style::syntax::ty(),
+        step(style::merged()),
+        style::merged(),
+        style::faint(),
+    ]
+}
+
+/// The desktop app's parts under its row: one bar of its whole footprint,
+/// what it freed left as empty track beside what it uses, then each part
+/// in use.
 fn app_parts(b: Option<super::AppBreakdown>) -> Div {
     let list = div().flex().flex_col().pl(style::r(21.)).pb(style::r(4.));
     let Some(b) = b else {
         return list.child(note("Unavailable"));
     };
-    let whole = b.total.max(1);
-    list.children(b.parts().into_iter().map(|(label, detail, bytes)| {
-        row()
+    let figure = |bytes: u64, color: Rgba| {
+        size(
+            &super::memory_text(Some(bytes)),
+            style::ty::CAPTION.mono(),
+            color,
+        )
+    };
+    let caption = || {
+        div()
+            .flex()
+            .items_center()
+            .gap(style::r(6.))
             .min_h(style::r(20.))
-            .gap(style::r(10.))
             .ty(style::ty::CAPTION)
-            .child(name(label, false).flex_none().text_color(style::text()))
-            .child(name(detail, false).flex_1().text_color(style::faint()))
+            .text_color(style::muted())
+    };
+    let parts = b.parts().into_iter().zip(part_colors());
+    let mut segments: Vec<(u64, Fill)> = (parts.clone())
+        .map(|(p, color)| (p.2, color.into()))
+        .collect();
+    segments.push((b.freed, Fill::Empty));
+    list.child(
+        div()
+            .flex()
+            .justify_between()
+            .gap(style::r(12.))
             .child(
-                div()
-                    .flex_none()
-                    .w(style::r(64.))
-                    .h(style::r(4.))
-                    .rounded(style::radius::R3)
-                    .bg(style::wash())
+                caption()
+                    .debug_selector(|| "app-in-use".to_owned())
+                    .child("In use")
+                    .child(figure(b.in_use(), style::text())),
+            )
+            .children((b.freed > 0).then(|| {
+                caption()
+                    .debug_selector(|| "app-freed".to_owned())
+                    .child(swatch(Fill::Empty))
+                    .child("Freed, still counted")
+                    .child(figure(b.freed, style::muted()))
+            })),
+    )
+    .child(
+        div()
+            .pt(style::r(2.))
+            .pb(style::r(7.))
+            .child(bar(&segments, 8.).debug_selector(|| "app-bar".to_owned())),
+    )
+    .children(
+        parts
+            .enumerate()
+            .map(|(i, ((label, detail, bytes), color))| {
+                row()
+                    .min_h(style::r(20.))
+                    .gap(style::r(8.))
+                    .ty(style::ty::CAPTION)
+                    .child(swatch(color))
+                    .child(
+                        name(label, false)
+                            .flex_none()
+                            .w(style::r(PART_NAME_WIDTH))
+                            .text_color(style::text()),
+                    )
+                    .child(
+                        name(detail, false)
+                            .debug_selector(move || format!("app-part-holds-{i}"))
+                            .flex_1()
+                            .text_color(style::faint()),
+                    )
                     .child(
                         div()
-                            .h_full()
-                            .min_w(style::r(2.))
-                            .w(gpui::relative(bytes as f32 / whole as f32))
-                            .rounded(style::radius::R3)
-                            .bg(Part::App.color()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(style::r(52.))
-                    .flex()
-                    .justify_end()
-                    .child(size(
-                        &super::memory_text(Some(bytes)),
-                        style::ty::CAPTION.mono(),
-                        style::text(),
-                    )),
-            )
+                            .flex_none()
+                            .w(style::r(52.))
+                            .flex()
+                            .justify_end()
+                            .child(figure(bytes, style::text())),
+                    )
+            }),
+    )
+    .child(note(if b.freed > 0 {
+        "macOS takes freed memory back when it runs short. Sizes are approximate."
+    } else {
+        "Sizes are approximate."
     }))
-    .child(note(
-        "Approximate: some parts are estimates, and Other is the rest.",
-    ))
 }
+
+/// The room a part's name takes, so what the parts hold lines up beside
+/// the names.
+const PART_NAME_WIDTH: f32 = 112.;
 
 /// The status bar tooltip's width.
 const TIP_WIDTH: f32 = 348.;
@@ -828,36 +892,63 @@ impl Part {
     }
 }
 
-/// A bar of `parts` side by side, each as wide as its share of their sum,
-/// with the surface showing between them. A part at zero draws nothing.
-fn bar(parts: &[(u64, Rgba)], height: f32) -> Div {
+/// How a bar draws a part, and a legend its mark.
+#[derive(Clone, Copy)]
+enum Fill {
+    Solid(Rgba),
+    /// Counted in the whole but holding nothing: the track, outlined.
+    Empty,
+}
+
+impl From<Rgba> for Fill {
+    fn from(color: Rgba) -> Self {
+        Self::Solid(color)
+    }
+}
+
+impl Fill {
+    fn paint(self, d: Div) -> Div {
+        match self {
+            Self::Solid(color) => d.bg(color),
+            Self::Empty => d.bg(style::wash()).border_1().border_color(style::edge()),
+        }
+    }
+}
+
+/// A bar of `parts` side by side, each as wide as its share of their sum
+/// but never too thin to see, with the surface showing between them. A
+/// part at zero draws nothing.
+fn bar(parts: &[(u64, Fill)], height: f32) -> Div {
     let sum = parts.iter().map(|p| p.0).sum::<u64>().max(1) as f32;
-    let shown: Vec<_> = parts.iter().filter(|p| p.0 > 0).collect();
-    let last = shown.len().saturating_sub(1);
+    let shown: Vec<_> = parts.iter().enumerate().filter(|(_, p)| p.0 > 0).collect();
+    let (first, last) = (shown.first().map(|p| p.0), shown.last().map(|p| p.0));
     let end = style::r(height / 2.);
     div()
         .flex()
         .gap(style::r(2.))
         .h(style::r(height))
-        .children(shown.into_iter().enumerate().map(|(i, (n, color))| {
-            div()
-                .h_full()
-                .min_w(style::r(2.))
-                .w(gpui::relative(*n as f32 / sum))
-                .rounded(style::radius::R1)
-                .when(i == 0, |d| d.rounded_l(end))
-                .when(i == last, |d| d.rounded_r(end))
-                .bg(*color)
+        .children(shown.into_iter().map(|(i, (n, fill))| {
+            fill.paint(
+                div()
+                    .debug_selector(move || format!("bar-part-{i}"))
+                    .h_full()
+                    .min_w(style::r(2.))
+                    .w(gpui::relative(*n as f32 / sum))
+                    .rounded(style::radius::R1)
+                    .when(Some(i) == first, |d| d.rounded_l(end))
+                    .when(Some(i) == last, |d| d.rounded_r(end)),
+            )
         }))
 }
 
 /// The mark that names a bar's part in its legend.
-fn swatch(color: Rgba) -> Div {
-    div()
-        .flex_none()
-        .size(style::r(8.))
-        .rounded(style::radius::R3)
-        .bg(color)
+fn swatch(fill: impl Into<Fill>) -> Div {
+    fill.into().paint(
+        div()
+            .flex_none()
+            .size(style::r(8.))
+            .rounded(style::radius::R3),
+    )
 }
 
 /// A size in mono, its unit quieter than its number.
@@ -938,12 +1029,10 @@ impl StatusTip {
                         .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(
-                div()
-                    .pt(style::r(7.))
-                    .pb(style::r(8.))
-                    .child(bar(&parts.map(|(p, n)| (n.unwrap_or(0), p.color())), 8.)),
-            )
+            .child(div().pt(style::r(7.)).pb(style::r(8.)).child(bar(
+                &parts.map(|(p, n)| (n.unwrap_or(0), p.color().into())),
+                8.,
+            )))
             .children(parts.map(|(p, n)| {
                 row()
                     .min_h(style::r(20.))
@@ -1084,9 +1173,9 @@ impl StatusTip {
             let mine = chasm.unwrap_or(0).min(used);
             d = d.child(div().pt(style::r(5.)).pb(style::r(6.)).child(bar(
                 &[
-                    (mine, style::strong()),
-                    (used - mine, host.alarm.unwrap_or(style::muted())),
-                    (host.capacity - used, style::wash()),
+                    (mine, style::strong().into()),
+                    (used - mine, host.alarm.unwrap_or(style::muted()).into()),
+                    (host.capacity - used, style::wash().into()),
                 ],
                 4.,
             )));
@@ -1260,6 +1349,100 @@ mod tests {
         tests::{project, session, worktree},
     };
     use chasm_protocol::{ProjectKind, Row};
+
+    struct Parts(crate::resources::AppBreakdown);
+
+    impl Render for Parts {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            frame(POPOVER_WIDTH).child(app_parts(Some(self.0)))
+        }
+    }
+
+    #[gpui::test]
+    fn app_parts_fit_their_bar_whatever_their_sizes(cx: &mut gpui::TestAppContext) {
+        const KB: u64 = 1 << 10;
+        const MB: u64 = 1 << 20;
+        const BAR: [&str; 7] = [
+            "bar-part-0",
+            "bar-part-1",
+            "bar-part-2",
+            "bar-part-3",
+            "bar-part-4",
+            "bar-part-5",
+            "bar-part-6",
+        ];
+        const HOLDS: [&str; 6] = [
+            "app-part-holds-0",
+            "app-part-holds-1",
+            "app-part-holds-2",
+            "app-part-holds-3",
+            "app-part-holds-4",
+            "app-part-holds-5",
+        ];
+        // Windows, GPU, terminals, images, chats, other, then freed.
+        let cases = [
+            [170 * MB, 21 * MB, 17 * MB, MB, 32 * MB, 2 * MB, 128 * MB],
+            // Nothing freed.
+            [170 * MB, 21 * MB, 17 * MB, MB, 32 * MB, 2 * MB, 0],
+            // One part dwarfs the rest, some of them empty.
+            [4096 * MB, 3 * MB, 400 * KB, 0, 6 * MB, 900 * KB, MB],
+            [KB, KB, 0, 0, KB, KB, 2048 * MB],
+            [0, 0, 0, 0, 5 * MB, 0, 0],
+        ];
+        for sizes in cases {
+            let [windows, gpu, terminals, images, data, other, freed] = sizes;
+            let b = crate::resources::AppBreakdown {
+                total: sizes.iter().sum(),
+                windows,
+                gpu,
+                terminals,
+                images,
+                data,
+                freed,
+                other,
+            };
+            let (_, cx) = cx.add_window_view(|_, _| Parts(b));
+            cx.run_until_parked();
+            let bar = cx.debug_bounds("app-bar").unwrap();
+            let slack = gpui::px(0.5);
+
+            // Each part that holds anything is drawn wide enough to see,
+            // in order, inside the bar; the rest aren't drawn.
+            let mut edge = bar.left();
+            for (id, n) in BAR.into_iter().zip(sizes) {
+                let Some(part) = cx.debug_bounds(id) else {
+                    assert_eq!(n, 0, "{id} of {sizes:?}");
+                    continue;
+                };
+                assert!(n > 0, "{id} of {sizes:?}");
+                assert!(part.size.width >= gpui::px(2.) - slack, "{id} of {sizes:?}");
+                assert!(part.left() >= edge - slack, "{id} of {sizes:?}");
+                edge = part.right();
+            }
+            assert!(edge <= bar.right() + slack, "{sizes:?}");
+
+            // The figures stay over the bar's ends, clear of each other,
+            // and what was freed is named only when there is any.
+            let used = cx.debug_bounds("app-in-use").unwrap();
+            assert_eq!(used.left(), bar.left());
+            match cx.debug_bounds("app-freed") {
+                Some(label) => {
+                    assert!(freed > 0, "{sizes:?}");
+                    assert_eq!(label.right(), bar.right());
+                    assert!(used.right() < label.left(), "{sizes:?}");
+                }
+                None => assert_eq!(freed, 0, "{sizes:?}"),
+            }
+
+            // What the parts hold starts in one column, whatever their
+            // names and sizes.
+            let column = cx.debug_bounds(HOLDS[0]).unwrap().left();
+            assert!(column > bar.left());
+            for id in HOLDS {
+                assert_eq!(cx.debug_bounds(id).unwrap().left(), column, "{id}");
+            }
+        }
+    }
 
     fn model(kind: ProjectKind, statuses: &[SessionStatus]) -> SidebarModel {
         let mut p = project("p", "Notes", "/notes");
