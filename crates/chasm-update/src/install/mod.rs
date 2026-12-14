@@ -39,6 +39,36 @@ pub(crate) fn mark(dir: &Path) -> std::io::Result<()> {
     std::fs::write(dir.join(OWNER_MARKER), OWNER_TEXT)
 }
 
+/// Checks the release archive at `archive` for this platform as an
+/// install does before it changes anything: extracts it into a private
+/// directory, then verifies the tree it holds is `version`, built as
+/// `build_seq`. On macOS that includes the code signature against
+/// `trust`'s requirement. The release workflow runs it on the archives it
+/// publishes.
+pub fn verify_archive(
+    archive: &Path,
+    version: &semver::Version,
+    build_seq: u64,
+    trust: &crate::verify::Trust,
+) -> Result<()> {
+    let staging = tempfile::tempdir().map_err(Error::io("create a staging directory"))?;
+    let file = std::fs::File::open(archive).map_err(Error::at("open", archive))?;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    #[cfg(target_os = "macos")]
+    {
+        let staged =
+            crate::archive::extract_from(file, staging.path(), macos::ARCHIVE_ROOT, &cancel)?;
+        macos::verify_release(&staged, version, build_seq, trust)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (build_seq, trust);
+        let root =
+            crate::archive::extract_from(file, staging.path(), linux::ARCHIVE_ROOT, &cancel)?;
+        linux::verify_tree(&root, version)
+    }
+}
+
 /// An installation that can update itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {

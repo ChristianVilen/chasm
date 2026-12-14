@@ -405,6 +405,13 @@ cp "$debug/fake-claude" "$work/fake-claude"
 # --- The feed.
 
 step "publishing $version_b to a local feed"
+# As the release workflow checks the archives it publishes.
+verify=("$debug/chasm-release" verify-archive --version "$version_b" --build-seq "$seq_b")
+if ! $linux; then
+  verify+=(--codesign-requirement
+    "identifier \"fi.zendit.chasm\" and certificate leaf = H\"$(identity_hash)\"")
+fi
+"${verify[@]}" "$archive_b"
 key="$work/key"
 mkdir -p "$key"
 pubkey="$("$debug/chasm-release" keygen "$key" | grep -v '^untrusted comment' | tail -1)"

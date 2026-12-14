@@ -1,6 +1,7 @@
 //! `chasm-release`: writes and signs a release's `manifest.json`, which the
 //! updater verifies before trusting anything else in the release, and makes
-//! throwaway keys to test the updater with. See `dev/releasing.md`.
+//! throwaway keys to test the updater with, and checks release archives as
+//! the updater would. See `dev/releasing.md`.
 
 use std::fs;
 use std::io::Write as _;
@@ -17,6 +18,8 @@ const USAGE: &str = "\
 Usage:
   chasm-release manifest DIR --version X.Y.Z --build-seq N --key FILE [--test-key]
   chasm-release keygen DIR
+  chasm-release verify-archive ARCHIVE --version X.Y.Z --build-seq N
+                              [--codesign-requirement REQ]
 
 manifest  Describes the release in DIR: its chasm-X.Y.Z-<platform>.tar.gz
           archives and CHANGELOG.md, whose `## vX.Y.Z (YYYY-MM-DD)` heading
@@ -28,6 +31,13 @@ manifest  Describes the release in DIR: its chasm-X.Y.Z-<platform>.tar.gz
 keygen    Writes a new unencrypted minisign key pair to DIR/chasm-release.key
           and DIR/chasm-release.pub, and prints the public key, the value of
           CHASM_UPDATE_PUBKEY for a build with the update-test feature.
+verify-archive
+          Checks a release archive for this platform as the updater does
+          before installing it: extracts it with the updater's extractor,
+          then on macOS checks Chasm.app's Info.plist, its code signature
+          against the release requirement (or REQ) and each binary's
+          --version, and on Linux the tree's SHA256SUMS and each binary's
+          --version.
 ";
 
 fn main() -> ExitCode {
@@ -35,6 +45,7 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("manifest") => parse_manifest(&args[1..]).and_then(|a| write_manifest(&a)),
         Some("keygen") if args.len() == 2 => keygen(Path::new(&args[1])),
+        Some("verify-archive") => parse_verify(&args[1..]).and_then(|a| verify_archive(&a)),
         Some("-h" | "--help") => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -72,19 +83,8 @@ fn parse_manifest(args: &[String]) -> Result<ManifestArgs, String> {
                 .ok_or_else(|| format!("{arg} needs a value"))
         };
         match arg.as_str() {
-            "--version" => {
-                let v = value()?;
-                version = Some(Version::parse(&v).map_err(|e| format!("--version {v}: {e}"))?);
-            }
-            "--build-seq" => {
-                let v = value()?;
-                build_seq = Some(
-                    v.parse::<u64>()
-                        .ok()
-                        .filter(|&n| n > 0)
-                        .ok_or_else(|| format!("invalid --build-seq {v}"))?,
-                );
-            }
+            "--version" => version = Some(parse_version(&value()?)?),
+            "--build-seq" => build_seq = Some(parse_build_seq(&value()?)?),
             "--key" => key = Some(PathBuf::from(value()?)),
             "--test-key" => test_key = true,
             other if !other.starts_with('-') && dir.is_none() => dir = Some(PathBuf::from(other)),
@@ -99,6 +99,72 @@ fn parse_manifest(args: &[String]) -> Result<ManifestArgs, String> {
         key: key.ok_or_else(|| missing("--key"))?,
         test_key,
     })
+}
+
+struct VerifyArgs {
+    archive: PathBuf,
+    version: Version,
+    build_seq: u64,
+    trust: Trust,
+}
+
+fn parse_verify(args: &[String]) -> Result<VerifyArgs, String> {
+    let mut archive = None;
+    let mut version = None;
+    let mut build_seq = None;
+    let mut trust = Trust::release();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || {
+            args.next()
+                .cloned()
+                .ok_or_else(|| format!("{arg} needs a value"))
+        };
+        match arg.as_str() {
+            "--version" => version = Some(parse_version(&value()?)?),
+            "--build-seq" => build_seq = Some(parse_build_seq(&value()?)?),
+            "--codesign-requirement" => trust.codesign_requirement = value()?,
+            other if !other.starts_with('-') && archive.is_none() => {
+                archive = Some(PathBuf::from(other));
+            }
+            other => return Err(format!("unexpected argument {other}\n\n{USAGE}")),
+        }
+    }
+    let missing = |what: &str| format!("missing {what}\n\n{USAGE}");
+    Ok(VerifyArgs {
+        archive: archive.ok_or_else(|| missing("ARCHIVE"))?,
+        version: version.ok_or_else(|| missing("--version"))?,
+        build_seq: build_seq.ok_or_else(|| missing("--build-seq"))?,
+        trust,
+    })
+}
+
+fn verify_archive(args: &VerifyArgs) -> Result<(), String> {
+    chasm_update::install::verify_archive(
+        &args.archive,
+        &args.version,
+        args.build_seq,
+        &args.trust,
+    )
+    .map_err(|e| format!("{}: {e}", args.archive.display()))?;
+    println!(
+        "{}: chasm {} (build {}) verifies",
+        args.archive.display(),
+        args.version,
+        args.build_seq
+    );
+    Ok(())
+}
+
+fn parse_version(v: &str) -> Result<Version, String> {
+    Version::parse(v).map_err(|e| format!("--version {v}: {e}"))
+}
+
+fn parse_build_seq(v: &str) -> Result<u64, String> {
+    v.parse::<u64>()
+        .ok()
+        .filter(|&n| n > 0)
+        .ok_or_else(|| format!("invalid --build-seq {v}"))
 }
 
 const CHANGELOG: &str = "CHANGELOG.md";

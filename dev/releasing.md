@@ -201,6 +201,11 @@ the changelog's name, size and SHA-256. The tool checks the changelog's
 format and refuses a key other than the compiled-in release key unless
 given `--test-key`.
 
+`chasm-release verify-archive ARCHIVE --version X.Y.Z --build-seq N` checks
+an archive for the platform it runs on as the updater would before
+installing it. `--codesign-requirement REQ` replaces the release
+requirement, to check a bundle signed with a local identity.
+
 ## Trust model
 
 The manifest's minisign signature protects against tampering with release

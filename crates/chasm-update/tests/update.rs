@@ -986,9 +986,13 @@ mod linux {
         let first = tempfile::tempdir().unwrap();
         let archive_path = first.path().join("a.tar.gz");
         fs::write(&archive_path, archive("0.2.0", None)).unwrap();
-        let root =
-            chasm_update::archive::extract(&archive_path, first.path(), "chasm-linux", &no_cancel())
-                .unwrap();
+        let root = chasm_update::archive::extract(
+            &archive_path,
+            first.path(),
+            "chasm-linux",
+            &no_cancel(),
+        )
+        .unwrap();
         let h = home.path();
         let output = chasm_core::spawn::output(
             Command::new(root.join("install"))
@@ -1093,8 +1097,8 @@ mod linux {
         let stage = tempfile::tempdir().unwrap();
         let path = stage.path().join("a.tar.gz");
         fs::write(&path, archive("0.3.0", None)).unwrap();
-        let root =
-            chasm_update::archive::extract(&path, stage.path(), "chasm-linux", &no_cancel()).unwrap();
+        let root = chasm_update::archive::extract(&path, stage.path(), "chasm-linux", &no_cancel())
+            .unwrap();
         fs::remove_file(root.join("README.md")).unwrap();
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
@@ -1105,5 +1109,25 @@ mod linux {
         let error = install(&setup).unwrap_err();
         assert!(matches!(error, Error::Verification(_)), "{error}");
         assert_eq!(setup.version(), "chasm 0.2.0\n");
+    }
+
+    #[test]
+    fn verify_archive_checks_a_release_tree_as_an_install_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let verify = |bytes: Vec<u8>, version: &str| {
+            let path = dir.path().join("chasm.tar.gz");
+            fs::write(&path, bytes).unwrap();
+            chasm_update::install::verify_archive(
+                &path,
+                &semver::Version::parse(version).unwrap(),
+                1,
+                &Trust::release(),
+            )
+        };
+        verify(archive("0.3.0", None), "0.3.0").unwrap();
+        let error = verify(archive("0.3.0", None), "0.4.0").unwrap_err();
+        assert!(matches!(error, Error::Verification(_)), "{error}");
+        let error = verify(archive_with("0.3.0", Some("chasmd"), None), "0.3.0").unwrap_err();
+        assert!(matches!(error, Error::Verification(_)), "{error}");
     }
 }

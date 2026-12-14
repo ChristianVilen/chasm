@@ -5,9 +5,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
-# The maintainer's release tool: writes and signs a release's manifest.json
-# and makes throwaway signing keys for tests. It holds signing code the
-# shipped binaries don't need, so it isn't bundled (scripts/check-bundle).
+# The maintainer's release tool: writes and signs a release's manifest.json,
+# makes throwaway signing keys for tests and checks release archives as the
+# updater would. It holds signing code the shipped binaries don't need, so
+# it isn't bundled (scripts/check-bundle).
 [dependencies]
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-update = { path = "../chasm-update" }

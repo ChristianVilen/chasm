@@ -193,6 +193,17 @@ pub(crate) fn install(
 
 /// Fails unless the staged bundle is the release `manifest` describes.
 pub(crate) fn verify_staged(staged: &Path, manifest: &Manifest, trust: &Trust) -> Result<()> {
+    verify_release(staged, &manifest.version, manifest.build_seq, trust)
+}
+
+/// Fails unless the bundle at `staged` is the stable release `version`,
+/// built as `build_seq`, signed to satisfy `trust`'s requirement.
+pub(crate) fn verify_release(
+    staged: &Path,
+    version: &semver::Version,
+    build_seq: u64,
+    trust: &Trust,
+) -> Result<()> {
     let read = |key: &str| {
         plist(staged, key).map_err(|e| Error::Verification(format!("the update's {e}")))
     };
@@ -213,10 +224,10 @@ pub(crate) fn verify_staged(staged: &Path, manifest: &Manifest, trust: &Trust) -
             "the update is for channel {channel}"
         )));
     }
-    expect("CFBundleShortVersionString", &manifest.version.to_string())?;
-    expect("CFBundleVersion", &manifest.build_seq.to_string())?;
+    let version = version.to_string();
+    expect("CFBundleShortVersionString", &version)?;
+    expect("CFBundleVersion", &build_seq.to_string())?;
     verify::codesign(staged, &trust.codesign_requirement)?;
-    let version = manifest.version.to_string();
     for name in BINARIES {
         verify::probe_version(&staged.join("Contents/MacOS").join(name), name, &version)?;
     }

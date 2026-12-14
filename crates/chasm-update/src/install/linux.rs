@@ -147,11 +147,8 @@ pub(crate) fn install(
         .tempdir_in(state.path())
         .map_err(Error::at("create a staging directory in", state.path()))?;
     let root = archive::extract_from(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
-    check_sums(&root)?;
+    verify_tree(&root, &manifest.version)?;
     let version = manifest.version.to_string();
-    for name in BINARIES {
-        verify::probe_version(&root.join(name), name, &version)?;
-    }
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
@@ -191,9 +188,22 @@ pub(crate) fn install(
     })
 }
 
+/// Fails unless the extracted release tree at `root` is whole and is
+/// `version`: `SHA256SUMS` lists every file, and each program prints
+/// `version` for `--version`.
+pub(crate) fn verify_tree(root: &Path, version: &semver::Version) -> Result<()> {
+    check_sums(root)?;
+    let version = version.to_string();
+    for name in BINARIES {
+        verify::probe_version(&root.join(name), name, &version)?;
+    }
+    Ok(())
+}
+
 /// The version the tree's `chasm --version` prints.
 fn installed_version(tree: &Path) -> Option<semver::Version> {
-    let output = chasm_core::spawn::output(Command::new(tree.join("chasm")).arg("--version")).ok()?;
+    let output =
+        chasm_core::spawn::output(Command::new(tree.join("chasm")).arg("--version")).ok()?;
     let out = String::from_utf8(output.stdout).ok()?;
     parse_version(out.trim_end().strip_prefix("chasm ")?)
 }
