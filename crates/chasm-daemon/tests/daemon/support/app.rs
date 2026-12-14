@@ -105,6 +105,26 @@ impl App {
         self.act_as(chasm_client::new_action_id(), action)
     }
 
+    /// Acts and returns its result, calling `each` with the store after
+    /// every event applied before its `Ack`, as an app that draws between
+    /// any two of them would see it.
+    pub fn act_each(&mut self, action: Action, mut each: impl FnMut(&Self)) -> ActResult {
+        let id = chasm_client::new_action_id();
+        self.client.act_with_id(id, action);
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let event = self.events.recv_timeout(left).expect("an ack");
+            self.apply(event.clone());
+            each(self);
+            if let Event::Ack { action_id, result } = event
+                && action_id == id
+            {
+                return result;
+            }
+        }
+    }
+
     /// Fetches `what` and returns its answer, applying every event before
     /// it.
     pub fn fetch(

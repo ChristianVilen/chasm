@@ -2217,6 +2217,12 @@ fn act(shared: &Arc<Shared>, conn: &Arc<Conn>, action_id: ActionId, action: &Act
     // run, and both before the `Ack`. A replay reads the rows again too:
     // a pane or tab closed names no terminal, so every row is checked.
     if let Some(terminal) = terminal_changed(action, &result) {
+        // The layout showing a new terminal goes out before its row: the
+        // sidebar lists a shell no layout shows on a line of its own, so
+        // with the row first the app could draw that line for a frame.
+        if places_terminal(action, &result) {
+            shared.publish(GlobalMsg::Workspace);
+        }
         shared.publish(GlobalMsg::Terminal(terminal));
     }
     for effect in fx.terminals {
@@ -2601,6 +2607,29 @@ fn terminal_changed(action: &Action, result: &ActResult) -> Option<TerminalId> {
         ) => Some(*terminal),
         _ => None,
     }
+}
+
+/// Whether the action made a terminal in a pane of its own.
+fn places_terminal(action: &Action, result: &ActResult) -> bool {
+    matches!(
+        (action, result),
+        (
+            Action::CreateShell { .. },
+            ActResult::Done {
+                created: Some(Created::Terminal { .. }),
+                ..
+            }
+        ) | (
+            Action::Layout(_),
+            ActResult::Done {
+                created: Some(Created::Placed {
+                    resource: Placed::Terminal { .. },
+                    ..
+                }),
+                ..
+            }
+        )
+    )
 }
 
 /// Whether the action closed panes, and so the terminals they showed.

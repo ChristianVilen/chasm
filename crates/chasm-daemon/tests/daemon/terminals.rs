@@ -1399,6 +1399,68 @@ fn count(fx: &Fixture, table: &str) -> i64 {
         .unwrap()
 }
 
+/// A shell made in a pane is never in the `Index` without the layout
+/// showing it: the sidebar lists a shell no tab shows as a line of its
+/// own, so an app drawing between the two would list the new shell there
+/// for a frame.
+#[test]
+fn a_placed_shell_s_row_never_precedes_its_pane() {
+    use chasm_protocol::layout::{
+        Axis, Binding, LayoutAction as L, LayoutRev, LayoutTarget, PlaceResource, Placement, Side,
+    };
+    let fx = Fixture::new();
+    let (mut app, ws) = subscribe_workspace(&fx);
+    let ix = app.subscribe(Topic::Index {});
+    app.wait("the Index snapshot", |app| index(app, ix).is_some());
+    let owner = fx.worktree_ref();
+    // After every event: each shell row is in a pane.
+    let check = |app: &App| {
+        let layout = workspace(app, ws).and_then(|w| w.layouts.get(&owner).cloned());
+        for t in terminal_rows(app, ix) {
+            let binding = Binding::Terminal { terminal: t.id };
+            assert!(
+                layout.as_ref().is_some_and(|l| l.find(&binding).is_some()),
+                "shell {} is in the Index but in no pane",
+                t.id
+            );
+        }
+    };
+
+    let first = app.act_each(
+        Action::CreateShell {
+            worktree: owner.clone(),
+        },
+        check,
+    );
+    let t1 = terminal(&first);
+    let (window, pane) = workspace(&app, ws)
+        .and_then(|w| w.layouts.get(&owner).cloned())
+        .and_then(|l| l.find(&Binding::Terminal { terminal: t1 }))
+        .expect("the shell's tab");
+    let split = app.act_each(
+        Action::Layout(L::Place {
+            target: LayoutTarget {
+                worktree: owner.clone(),
+                base_rev: Some(LayoutRev(1)),
+            },
+            resource: PlaceResource::Shell { cwd: None },
+            at: Placement::Split {
+                window,
+                pane,
+                axis: Axis::LeftRight,
+                side: Side::After,
+            },
+        }),
+        check,
+    );
+    let (_, _, resource) = placed(match split {
+        ActResult::Done { created, .. } => Ok(created),
+        ActResult::Rejected { reason } => Err(reason),
+    });
+    let t2 = placed_terminal(&resource);
+    assert!(terminal_row(&app, ix, t2).is_some());
+}
+
 #[test]
 fn panes_create_and_close_their_resources() {
     use chasm_protocol::layout::{
