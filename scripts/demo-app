@@ -41,7 +41,7 @@ stays until down. Vision checks need macOS.
 
 Routed demos: on macOS, `up --remote` (or RROUTE=1) with --control or
 --headless and --state DIR runs the demo on the Linux worker that checks
-route to (see docs/routed-checks.md), which builds the binaries. DIR on
+route to (see dev/routed-checks.md), which builds the binaries. DIR on
 this Mac is only a handle: every command given --state DIR runs on the
 worker, `shot` writes its PNG here, `paste` and `drop` copy their files
 there, and `scan` scans the fixture there and SHOTS_DIR here. `up`

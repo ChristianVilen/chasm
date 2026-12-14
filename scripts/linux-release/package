@@ -18,7 +18,7 @@ while IFS= read -r file; do
 done <"$stage/files"
 install -m755 scripts/install-linux "$tree/install"
 install -m644 assets/icon/chasm.svg "$tree/"
-install -m644 docs/linux-install.md "$tree/README.md"
+install -m644 dev/linux-install.md "$tree/README.md"
 (cd "$tree" && sha256sum ./* >SHA256SUMS)
 
 archive="chasm-$CHASM_BUILD_ID-linux-x86_64.tar.gz"

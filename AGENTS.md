@@ -29,7 +29,7 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
   with the same `--state DIR`. Use a local demo on the Mac only for macOS-only
   features (the memory breakdown, Quick Look posters, AppKit), `shoot`, and
   pixel-level design the user will judge. See [routed
-  demos](docs/routed-checks.md#routed-demos).
+  demos](dev/routed-checks.md#routed-demos).
 
 # Safety
 

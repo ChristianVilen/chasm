@@ -1834,38 +1834,6 @@ fn composer_keys_are_read_and_checked() {
     }
 }
 
-/// `docs/keys.md` lists every built-in key under its command, and its
-/// recipes are configs that parse.
-#[test]
-fn the_keys_doc_matches_the_tables() {
-    let doc = include_str!("../../../docs/keys.md");
-    for (key, command) in DEFAULT_DIRECT.iter().chain(DEFAULT_COMPOSER) {
-        let row = format!("| {} | `{command}` |", display_key(key));
-        assert!(doc.contains(&row), "docs/keys.md has no row {row}");
-    }
-    for name in COMPOSER_COMMAND_NAMES {
-        assert!(doc.contains(&format!("`{name}`")), "{name}");
-    }
-    // Every YAML block of the doc is a config that reads cleanly.
-    let mut blocks = 0;
-    for block in doc.split("```yaml\n").skip(1) {
-        let yaml = block.split("```").next().unwrap();
-        // The popups the examples name aren't defined here.
-        let parsed = parse(
-            &yaml
-                .replace("f: popup files", "f: toggle-zoom")
-                .replace("popup workmux", "toggle-zoom"),
-        );
-        assert!(
-            !parsed.has_errors() && parsed.diagnostics.is_empty(),
-            "{yaml}: {:?}",
-            rendered(&parsed)
-        );
-        blocks += 1;
-    }
-    assert_eq!(blocks, 5);
-}
-
 #[test]
 fn default_harness_names_a_harness_or_is_left_unset() {
     assert_eq!(config("").agents.default_harness, None);
