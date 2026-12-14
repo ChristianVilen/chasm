@@ -212,9 +212,9 @@ click `new-shell-<worktree basename>` and wait for `terminal-ready`,
 the showcase prompt and the specific command in `terminal.py`.
 
 The `browser` scenario serves its page from the batch on `127.0.0.1` and
-needs a worker build with WebKitGTK 4.1 (2.40 or later) and GTK 3's
-`broadwayd`. Without them the app builds without the Linux page and the
-case stops at `browser-ready`. The page reports loads, sizes, clicks,
+needs a worker build with WebKitGTK 4.1 (2.40 or later to build, 2.52 or
+later to show pages) and GTK 3's `broadwayd`. Without them the app builds
+without the Linux page and the case stops at `browser-ready`. The page reports loads, sizes, clicks,
 keys and scrolls back to the scenario, and the scenario decodes the
 note's PNG and layout from the fake Claude's `received-*` log. A hidden
 window is never active, so after Annotate is cancelled the page doesn't

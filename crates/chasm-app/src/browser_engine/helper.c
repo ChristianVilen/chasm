@@ -13,6 +13,7 @@
 #include <math.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -792,12 +793,16 @@ static void die_with_parent(gpointer unused) {
 }
 
 // Starts broadwayd on display :0 of the private XDG_RUNTIME_DIR, its web
-// side on a socket file there, and waits until GDK can connect.
+// side on a socket file there, and waits until GDK can connect. It is the
+// one beside the GTK 3 this was built with, or else the one on PATH.
 static void start_broadway(void) {
     const char *dir = g_getenv("XDG_RUNTIME_DIR");
-    g_autofree char *program = g_find_program_in_path("broadwayd");
+    g_autofree char *program = g_file_test(CHASM_BROADWAYD, G_FILE_TEST_IS_EXECUTABLE)
+                                   ? g_strdup(CHASM_BROADWAYD)
+                                   : g_find_program_in_path("broadwayd");
     if (!program)
-        program = g_strdup(CHASM_BROADWAYD);
+        fatal("GTK 3's broadwayd is missing from " CHASM_BROADWAYD
+              " and PATH (libgtk-3-bin on Ubuntu)");
     g_autofree char *http = g_build_filename(dir, "http", NULL);
     char *argv[] = {program, "--unixsocket", http, ":0", NULL};
     g_autoptr(GError) error = NULL;
@@ -805,8 +810,10 @@ static void start_broadway(void) {
     if (!g_spawn_async(NULL, argv, NULL,
                        G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL |
                            G_SPAWN_STDERR_TO_DEV_NULL,
-                       die_with_parent, NULL, &broadway, &error))
-        fatal("cannot start broadwayd");
+                       die_with_parent, NULL, &broadway, &error)) {
+        g_autofree char *message = g_strdup_printf("cannot start %s: %s", program, error->message);
+        fatal(message);
+    }
     // GDK's client socket for display :0, in the abstract namespace.
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     int path = snprintf(addr.sun_path + 1, sizeof addr.sun_path - 1, "%s/broadway1.socket", dir);
@@ -822,11 +829,13 @@ static void start_broadway(void) {
             return;
         if (waitpid(broadway, NULL, WNOHANG) == broadway) {
             broadway = 0;
-            fatal("broadwayd exited");
+            g_autofree char *message = g_strdup_printf("%s exited as it started", program);
+            fatal(message);
         }
         g_usleep(10000);
     }
-    fatal("broadwayd did not start");
+    g_autofree char *message = g_strdup_printf("%s did not start", program);
+    fatal(message);
 }
 
 static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
@@ -894,10 +903,39 @@ static WebKitWebView *create_view(void) {
     return view;
 }
 
+// Sends what was written to stderr nowhere from now on. chasm-app reads
+// what came before, which is where the dynamic loader's complaints land.
+static void quiet_stderr(void) {
+    int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    if (null >= 0) {
+        dup2(null, STDERR_FILENO);
+        close(null);
+    }
+}
+
 int main(int argc, char **argv) {
+    // Linking WebKitGTK and GTK is all `--version` needs, which the
+    // installer checks along with the build.
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        printf("chasm-webkit %s\n", CHASM_BUILD_ID);
+        return 0;
+    }
     if (fcntl(FD, F_SETFD, FD_CLOEXEC) < 0)
         return 2;
     signal(SIGPIPE, SIG_IGN);
+    // A running chasm-app can outlive the installation it started from.
+    const char *build = g_getenv("CHASM_WEBKIT_BUILD");
+    if (!build || strcmp(build, CHASM_BUILD_ID))
+        fatal("the page helper is from another build of chasm; quit and reopen chasm");
+    g_unsetenv("CHASM_WEBKIT_BUILD");
+    // Before 2.52, WebKit's sandboxed web process opens a display of its
+    // own, and the sandbox keeps it from the private one.
+    if (webkit_get_major_version() * 1000 + webkit_get_minor_version() < 2052) {
+        g_autofree char *message =
+            g_strdup_printf("WebKitGTK %u.%u is too old; the page needs 2.52 or later",
+                            webkit_get_major_version(), webkit_get_minor_version());
+        fatal(message);
+    }
     start_broadway();
     gdk_set_allowed_backends("broadway");
     if (!gtk_init_check(&argc, &argv))
@@ -918,6 +956,7 @@ int main(int argc, char **argv) {
     g_unix_fd_add(FD, G_IO_IN | G_IO_HUP | G_IO_ERR, readable, NULL);
     g_unix_signal_add(SIGTERM, terminate, NULL);
     g_unix_signal_add(SIGINT, terminate, NULL);
+    quiet_stderr();
     send_text('R', NULL);
     gtk_main();
 

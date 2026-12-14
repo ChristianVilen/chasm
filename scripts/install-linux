@@ -16,7 +16,9 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-PROGRAMS = ("chasm", "chasm-app", "chasmd", "chasm-shim", "chasm-file-picker")
+# chasm-app runs the WebKitGTK page helper beside it, and no other.
+HELPER = "chasm-webkit"
+PROGRAMS = ("chasm", "chasm-app", "chasmd", "chasm-shim", "chasm-file-picker", HELPER)
 APP_ID = "fi.zendit.chasm"
 
 
@@ -96,8 +98,14 @@ def stage(sources, new, channel, links, entry):
         for name in PROGRAMS:
             if name == "chasm-file-picker":
                 continue
-            result = subprocess.check_output([new / name, "--version"], env=env,
-                                             text=True, timeout=10).strip()
+            try:
+                result = subprocess.check_output([new / name, "--version"], env=env,
+                                                 text=True, timeout=10).strip()
+            except subprocess.CalledProcessError as error:
+                hint = (" Install WebKitGTK 4.1 and GTK 3's broadwayd "
+                        "(libwebkit2gtk-4.1-0 and libgtk-3-bin on Ubuntu)."
+                        if name == HELPER else "")
+                raise ValueError(f"{name} --version failed ({error.returncode}).{hint}") from None
             binary, _, version = result.partition(" ")
             if binary != name or not version or (build and build != version):
                 raise ValueError(f"unexpected build for {name}: {result!r}")
@@ -187,6 +195,14 @@ def install(args):
                                             text=True).splitlines()
             sources = {Path(p).name: Path(p) for p in paths}
             sources["chasm.svg"] = root / "assets/icon/chasm.svg"
+            # The helper stays where build.rs made it; this build names it.
+            found = subprocess.run([sources["chasm-app"], "--print-webkit-helper"],
+                                   capture_output=True, text=True, timeout=10)
+            if found.returncode:
+                raise ValueError(f"no WebKit page helper for {sources['chasm-app']}: "
+                                 f"{found.stderr.strip()}; install WebKitGTK 4.1 and GTK 3's "
+                                 "development files and rebuild")
+            sources[HELPER] = Path(found.stdout.strip())
         else:
             sources = {name: source / name for name in (*PROGRAMS, "chasm.svg")}
         new = Path(tempfile.mkdtemp(dir=app.parent, prefix=".chasm-stage-"))

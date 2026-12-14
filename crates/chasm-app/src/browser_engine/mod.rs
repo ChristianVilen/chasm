@@ -9,9 +9,12 @@
 //! page draws at the scale `show` asks for, so a bitmap has that many
 //! pixels to the point. Its pixels are tightly packed premultiplied BGRA,
 //! which `capture::Frame::new` and GPUI's `RenderImage` take.
+mod check;
 mod protocol;
 #[cfg(test)]
 mod tests;
+
+pub(crate) use check::check;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -27,11 +30,57 @@ use chasm_protocol::BrowserUrl;
 use protocol::{Command as Cmd, Message};
 
 /// The status of a page on its way, as `helper.c` and `WebView.m` send it.
-#[cfg(test)]
 pub(crate) const LOADING: &str = "Loading…";
 
 /// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it.
 const HELPER: Option<&str> = option_env!("CHASM_WEBKIT_HELPER");
+
+/// The helper's name beside chasm-app in an installation.
+const HELPER_NAME: &str = "chasm-webkit";
+
+/// The most of the helper's startup errors a status shows.
+const STARTUP_ERROR_BYTES: usize = 4096;
+
+/// The helper `build.rs` compiled for this build of chasm-app, which an
+/// installation puts beside it as `chasm-webkit`.
+pub(crate) fn built_helper() -> io::Result<&'static Path> {
+    HELPER.map(Path::new).ok_or_else(|| {
+        io::Error::other("this build has no WebKitGTK 4.1 2.40 or later, which the page needs")
+    })
+}
+
+/// The helper to run: the one built with chasm-app while chasm-app runs from
+/// the Cargo profile directory that built it, and otherwise only the
+/// `chasm-webkit` beside chasm-app, as installed. A moved app never runs a
+/// helper from the build tree or from PATH.
+fn helper_path() -> io::Result<PathBuf> {
+    let built = built_helper()?;
+    let exe = chasm_core::executable()?;
+    resolve_helper(&exe, built)
+}
+
+fn resolve_helper(exe: &Path, built: &Path) -> io::Result<PathBuf> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| io::Error::other(format!("no directory holds {}", exe.display())))?;
+    // `built` is in OUT_DIR, `<profile>/build/<package>-<hash>/out`; tests
+    // run from `<profile>/deps`.
+    let profile = built.ancestors().nth(4).and_then(|p| p.canonicalize().ok());
+    if let Some(profile) = profile
+        && (dir == profile || dir == profile.join("deps"))
+    {
+        return Ok(built.to_owned());
+    }
+    let sibling = dir.join(HELPER_NAME);
+    // As installed: a file, not a link to one elsewhere.
+    match std::fs::symlink_metadata(&sibling) {
+        Ok(meta) if meta.is_file() => Ok(sibling),
+        _ => Err(io::Error::other(format!(
+            "{} is missing; reinstall Chasm",
+            sibling.display()
+        ))),
+    }
+}
 
 /// How long the helper gets to exit once told to, before it is killed.
 const EXIT_GRACE: Duration = Duration::from_secs(3);
@@ -333,10 +382,16 @@ impl Process {
         status: async_channel::Sender<Option<String>>,
         frames: async_channel::Sender<()>,
     ) -> io::Result<Self> {
-        let helper = HELPER.ok_or_else(|| {
-            io::Error::other("this build has no WebKitGTK 4.1 2.40 or later, which the page needs")
-        })?;
+        let helper = helper_path()?;
         let dir = Runtime::create()?;
+        // What the helper writes before it is ready, as the dynamic loader
+        // does when a library is missing. The reader keeps this handle, as
+        // the helper removes the directory when it exits.
+        let stderr = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(dir.0.join("stderr"))?;
         let (socket, theirs) = UnixStream::pair()?;
         let (mut writer, reader) = (socket.try_clone()?, socket.try_clone()?);
         let (commands, queue) = mpsc::channel::<Vec<u8>>();
@@ -351,7 +406,11 @@ impl Process {
                 }
                 let _ = writer.shutdown(std::net::Shutdown::Write);
             })?;
-        let child = helper_command(helper, &dir.0, theirs)?.spawn()?;
+        let child = helper_command(&helper, &dir.0, theirs, stderr.try_clone()?)?
+            .spawn()
+            .map_err(|e| {
+                io::Error::new(e.kind(), format!("cannot run {}: {e}", helper.display()))
+            })?;
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             stopped: AtomicBool::new(false),
@@ -367,6 +426,7 @@ impl Process {
             shared: shared.clone(),
             status,
             frames,
+            stderr,
         };
         std::thread::Builder::new()
             .name("browser-engine-reader".into())
@@ -398,7 +458,12 @@ impl Drop for Process {
     }
 }
 
-fn helper_command(helper: &str, dir: &Path, theirs: UnixStream) -> io::Result<Command> {
+fn helper_command(
+    helper: &Path,
+    dir: &Path,
+    theirs: UnixStream,
+    stderr: std::fs::File,
+) -> io::Result<Command> {
     use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let home = dir.join("home");
@@ -408,7 +473,8 @@ fn helper_command(helper: &str, dir: &Path, theirs: UnixStream) -> io::Result<Co
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(stderr)
+        .env("CHASM_WEBKIT_BUILD", chasm_build::BUILD_ID)
         .env("HOME", &home)
         .env("TMPDIR", dir)
         .env("XDG_RUNTIME_DIR", dir)
@@ -488,12 +554,15 @@ struct Reader {
     shared: Arc<Shared>,
     status: async_channel::Sender<Option<String>>,
     frames: async_channel::Sender<()>,
+    stderr: std::fs::File,
 }
 
 impl Reader {
-    fn run(self, mut socket: UnixStream, mut child: Child, dir: Runtime) {
+    fn run(mut self, mut socket: UnixStream, mut child: Child, dir: Runtime) {
+        let mut ready = false;
         let ended = loop {
             match protocol::read(&mut socket) {
+                Ok(Some(Message::Ready)) => ready = true,
                 Ok(Some(message)) => self.handle(message),
                 Ok(None) => break None,
                 Err(e) => break Some(e),
@@ -506,17 +575,24 @@ impl Reader {
             state.freezes.clear();
             state.frame = None;
         }
-        if !deliberate {
-            let message = match ended {
-                Some(e) if e.kind() == io::ErrorKind::Other => {
-                    format!("Cannot start the page: {e}.")
-                }
-                _ => "Page stopped. Reload to try again.".to_owned(),
-            };
+        // Cleaned up before the news, which can end a process that is
+        // only waiting for it, as `check` does.
+        let exit = reap(&mut child);
+        let message = match ended {
+            _ if deliberate => None,
+            Some(e) if e.kind() == io::ErrorKind::Other => {
+                Some(format!("Cannot start the page: {e}."))
+            }
+            _ if !ready => Some(format!(
+                "Cannot start the page: {}.",
+                startup_failure(&mut self.stderr, exit)
+            )),
+            _ => Some("Page stopped. Reload to try again.".to_owned()),
+        };
+        drop(dir);
+        if let Some(message) = message {
             let _ = self.status.force_send(Some(message));
         }
-        reap(&mut child);
-        drop(dir);
     }
 
     fn handle(&self, message: Message) {
@@ -543,18 +619,40 @@ impl Reader {
 }
 
 /// Waits for the helper to exit, killing it once `EXIT_GRACE` runs out.
-fn reap(child: &mut Child) {
+fn reap(child: &mut Child) -> Option<std::process::ExitStatus> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_)) | Err(_) => return,
+            Ok(Some(status)) => return Some(status),
+            Err(_) => return None,
             Ok(None) if start.elapsed() > EXIT_GRACE => {
                 let _ = child.kill();
-                let _ = child.wait();
-                return;
+                return child.wait().ok();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
         }
+    }
+}
+
+/// Why a helper ended before it was ready: the last line it wrote to
+/// stderr, which is the dynamic loader's for a missing library, or else how
+/// it exited. Only the end of a long stderr is read.
+fn startup_failure(stderr: &mut std::fs::File, exit: Option<std::process::ExitStatus>) -> String {
+    use std::io::{Seek, SeekFrom};
+    let mut text = Vec::new();
+    let _ = stderr.seek(SeekFrom::End(0)).and_then(|len| {
+        stderr.seek(SeekFrom::Start(
+            len.saturating_sub(STARTUP_ERROR_BYTES as u64),
+        ))?;
+        stderr.read_to_end(&mut text)
+    });
+    let text = String::from_utf8_lossy(&text);
+    if let Some(line) = text.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        return format!("the page helper stopped as it started: {line}");
+    }
+    match exit {
+        Some(status) => format!("the page helper stopped as it started ({status})"),
+        None => "the page helper stopped as it started".to_owned(),
     }
 }
 

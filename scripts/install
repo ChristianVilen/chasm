@@ -89,7 +89,8 @@ if [[ $(uname -s) == Linux ]]; then
     export CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$(git -C "$root" log -1 --format=%ct)}"
     # Keep GPUI features out of the daemon build.
     cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm -p chasm-daemon -p chasm-shim
-    cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm-app
+    # The installation needs the WebKit page helper built with the app.
+    CHASM_REQUIRE_WEBKIT=1 cargo build --manifest-path "$root/Cargo.toml" --release --locked -p chasm-app
   fi
   exec "$root/scripts/install-linux" --from-checkout "${args[@]}"
 fi

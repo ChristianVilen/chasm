@@ -5,7 +5,7 @@ umask 022
 export LC_ALL=C
 export CARGO_PROFILE_RELEASE_DEBUG=0
 cargo build --locked --release -p chasm -p chasm-daemon -p chasm-shim
-cargo build --locked --release -p chasm-app
+CHASM_REQUIRE_WEBKIT=1 cargo build --locked --release -p chasm-app
 cargo build --locked --release -p chasm-fake --bin fake-claude
 
 stage=$(mktemp -d)
@@ -16,6 +16,9 @@ scripts/bundle-files /target/release >"$stage/files"
 while IFS= read -r file; do
   install -m755 "$file" "$tree/"
 done <"$stage/files"
+# The page helper build.rs made for this chasm-app.
+helper=$(/target/release/chasm-app --print-webkit-helper)
+install -m755 "$helper" "$tree/chasm-webkit"
 install -m755 scripts/install-linux "$tree/install"
 install -m644 assets/icon/chasm.svg "$tree/"
 install -m644 dev/linux-install.md "$tree/README.md"

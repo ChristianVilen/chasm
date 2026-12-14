@@ -79,6 +79,10 @@ tempfile = "3"
 [build-dependencies]
 cc = "1"
 
+# The page helper reports the build ID the other binaries do.
+[target.'cfg(target_os = "linux")'.build-dependencies]
+chasm-build = { path = "../chasm-build" }
+
 [package.metadata.cargo-machete]
 # build.rs compiles the native page code with it.
 ignored = ["cc"]

@@ -16,7 +16,7 @@ root = Path(__file__).resolve().parents[1]
 script = root / "scripts/install-linux"
 installer = runpy.run_path(str(script))
 names = subprocess.check_output([root / "scripts/bundle-files", "--names"], text=True)
-assert set(names.splitlines()) == set(installer["PROGRAMS"])
+assert set(names.splitlines()) | {installer["HELPER"]} == set(installer["PROGRAMS"])
 if sys.platform != "linux":
     sys.exit(0)
 
@@ -36,17 +36,18 @@ with tempfile.TemporaryDirectory() as tmp:
     settings.write_text("keep")
     shutil.copy(script, tree / "install")
     shutil.copy(root / "assets/icon/chasm.svg", tree)
-    for name in names.splitlines():
+    for name in installer["PROGRAMS"]:
         (tree / name).write_text(f"#!/bin/sh\necho {name} build\n")
         (tree / name).chmod(0o755)
 
-    def run(*args, channel="canary", ok=True):
+    def run(*args, channel="canary", ok=True, why=None):
         result = subprocess.run(
             [tree / "install", "--channel", channel, "--dest", dest, "--bin-dir", bin_dir, *args],
             env=dict(HOME=tmp, PATH="/usr/bin:/bin", XDG_DATA_HOME=str(data)),
             capture_output=True, text=True,
         )
         assert (result.returncode == 0) == ok, result
+        assert why is None or why in result.stderr, result
         assert settings.read_text() == "keep"
         return result.stdout
 
@@ -78,6 +79,15 @@ with tempfile.TemporaryDirectory() as tmp:
     (tree / "chasm-shim").unlink()
     (tree / "chasm-shim").write_text("#!/bin/sh\necho chasm-shim build\n")
     (tree / "chasm-shim").chmod(0o755)
+    # As the dynamic loader fails when WebKitGTK is missing.
+    helper = tree / "chasm-webkit"
+    helper.write_text("#!/bin/sh\necho 'chasm-webkit: error while loading shared libraries' >&2\n"
+                      "exit 127\n")
+    run(ok=False, why="chasm-webkit --version failed (127). Install WebKitGTK 4.1 and GTK 3")
+    helper.write_text("#!/bin/sh\necho chasm-webkit other\n")
+    run(ok=False, why="unexpected build for chasm-webkit")
+    helper.write_text("#!/bin/sh\necho chasm-webkit build\n")
+    assert app.stat().st_ino == before
     for link in (command, icon, entry):
         target = os.readlink(link)
         link.unlink()

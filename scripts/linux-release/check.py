@@ -1,15 +1,20 @@
-"""Run only inside the disposable Jammy runtime. No host session or network."""
+"""Run only inside the disposable Jammy runtime, or with `browser` inside the
+disposable browser image. No host session or network."""
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 
+# Jammy's WebKitGTK 2.50 can't show pages with its sandbox on.
+RENDERS = sys.argv[1:] == ["browser"]
 
-def run(*args, **kwargs):
-    return subprocess.check_output(args, text=True, timeout=30, **kwargs).strip()
+
+def run(*args, timeout=30, **kwargs):
+    return subprocess.check_output(args, text=True, timeout=timeout, **kwargs).strip()
 
 
 def eventually(test):
@@ -35,6 +40,10 @@ def audit(binary):
         allowed.add("libm.so.6")
     if binary.name == "chasm-app":
         allowed.update({"libxcb.so.1", "libxkbcommon.so.0", "libxkbcommon-x11.so.0"})
+    if binary.name == "chasm-webkit":
+        allowed = {"libc.so.6", "libm.so.6", "libwebkit2gtk-4.1.so.0", "libgtk-3.so.0",
+                   "libgdk-3.so.0", "libcairo.so.2", "libjavascriptcoregtk-4.1.so.0",
+                   "libgobject-2.0.so.0", "libglib-2.0.so.0"}
     assert set(needed) <= allowed, set(needed) - allowed
     assert glibc <= (2, 35) and "GLIBC_PRIVATE" not in versions
     resolved = run("ldd", "-r", binary, stderr=subprocess.STDOUT)
@@ -51,26 +60,81 @@ icon = data / f"icons/hicolor/scalable/apps/fi.zendit.chasm.{channel}.svg"
 options = ["--channel", channel, "--dest", app.parent, "--bin-dir", cli.parent]
 
 
-def install(which):
+def install(which, desktop=True):
     dest = home / which
     dest.mkdir()
     run("tar", "-xzf", f"/{which}.tar.gz", "-C", dest)
     tree = dest / "chasm-linux"
     assert list(dest.iterdir()) == [tree] and not tree.is_symlink()
     expected = {"install", "chasm.svg", "README.md", "SHA256SUMS", "chasm-file-picker"}
-    binaries = {"chasm-app", "chasmd", "chasm-shim", "chasm"}
+    binaries = {"chasm-app", "chasmd", "chasm-shim", "chasm", "chasm-webkit"}
     assert {p.name for p in tree.iterdir()} == expected | binaries
     assert all(p.is_file() and not p.is_symlink() for p in tree.iterdir())
     run("sha256sum", "--check", "SHA256SUMS", cwd=tree)
     assert (tree / "README.md").stat().st_size
-    for name in sorted(binaries):
-        audit(tree / name)
+    if desktop:
+        for name in sorted(binaries):
+            audit(tree / name)
     print(run(tree / "install", *options))
-    run("desktop-file-validate", entry)
+    if desktop:
+        run("desktop-file-validate", entry)
     assert icon.samefile(app / "chasm.svg") and cli.samefile(app / "chasm")
     assert f'Exec="{app}/chasm-app"' in entry.read_text()
     assert f"channel={channel}" in run(cli, "ctl", "channel").splitlines()
+    browse()
     return run(cli, "--version").split()[1]
+
+
+def browse():
+    """Render and freeze a loopback page with the installed helper, away
+    from the build tree, then check a moved app runs only its sibling."""
+    built = Path(run(app / "chasm-app", "--print-webkit-helper"))
+    assert not built.exists() and not Path("/target").exists(), built
+    check(app)
+    moved = home / "moved"
+    decoy = home / "decoy"
+    for directory in (moved, decoy):
+        shutil.rmtree(directory, ignore_errors=True)
+        directory.mkdir()
+    shutil.copy(app / "chasm-app", moved)
+    sentinel = home / "decoy-ran"
+    (decoy / "chasm-webkit").write_text(f"#!/bin/sh\ntouch {sentinel}\n")
+    (decoy / "chasm-webkit").chmod(0o755)
+    env = dict(os.environ, PATH=f"{decoy}:{os.environ['PATH']}")
+
+    def failure():
+        result = subprocess.run([moved / "chasm-app", "--check-browser"], env=env, text=True,
+                                capture_output=True, timeout=60)
+        assert result.returncode != 0, result
+        return result.stderr
+
+    missing = failure()
+    assert f"Cannot start the page: {moved}/chasm-webkit is missing; reinstall chasm" in missing
+    # What the dynamic loader writes when a library is missing.
+    loader = ("chasm-webkit: error while loading shared libraries: libwebkit2gtk-4.1.so.0: "
+              "cannot open shared object file: No such file or directory")
+    (moved / "chasm-webkit").write_text(f"#!/bin/sh\necho '{loader}' >&2\nexit 127\n")
+    (moved / "chasm-webkit").chmod(0o755)
+    assert f"the page helper stopped as it started: {loader}" in failure()
+    shutil.copy(app / "chasm-webkit", moved)
+    check(moved, env)
+    assert not sentinel.exists()
+    shutil.rmtree(moved)
+    shutil.rmtree(decoy)
+    # Every helper removed its private directory.
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    eventually(lambda: not list(runtime.glob("chasm-webkit-*")))
+
+
+def check(directory, env=None):
+    result = subprocess.run([directory / "chasm-app", "--check-browser"], env=env, text=True,
+                            capture_output=True, timeout=60)
+    print(result.stdout + result.stderr)
+    assert f"helper {directory}/chasm-webkit" in result.stdout, result
+    if RENDERS:
+        assert result.returncode == 0 and "browser check passed" in result.stdout, result
+    else:
+        assert result.returncode and "the page needs 2.52 or later" in result.stderr, result
 
 
 def launch(build):
@@ -175,6 +239,13 @@ def upgrade():
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("release checks require Python assertions")
+    if RENDERS:
+        assert Path.home() == home
+        (home / "runtime").mkdir(mode=0o700)
+        os.environ.update(XDG_RUNTIME_DIR=str(home / "runtime"), XDG_DATA_HOME=str(data))
+        install("new", desktop=False)
+        print(run(home / "new/chasm-linux/install", *options, "--uninstall"))
+        raise SystemExit
     assert Path.home() == home and Path("/fake-claude").is_file()
     assert run("getconf", "GNU_LIBC_VERSION") == "glibc 2.35"
     assert not any(shutil.which(x) for x in ("cc", "gcc", "clang", "cargo", "rustc"))

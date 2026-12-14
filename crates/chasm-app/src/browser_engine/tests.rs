@@ -185,6 +185,82 @@ fn browser_engine_without_a_helper_reports_why() {
     );
 }
 
+#[test]
+fn browser_engine_runs_only_the_helper_beside_a_moved_app() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let profile = root.join("target/release");
+    let built = profile.join("build/chasm-app-0123/out/chasm-webkit");
+    std::fs::create_dir_all(built.parent().unwrap()).unwrap();
+    std::fs::create_dir(profile.join("deps")).unwrap();
+    std::fs::write(&built, "").unwrap();
+    std::os::unix::fs::symlink(root.join("target"), root.join("linked")).unwrap();
+    let linked = root.join("linked/release/build/chasm-app-0123/out/chasm-webkit");
+    for built in [&built, &linked] {
+        for exe in ["chasm-app", "deps/chasm_app-4567"] {
+            let found = resolve_helper(&profile.join(exe), built).unwrap();
+            assert_eq!(&found, built);
+        }
+    }
+
+    // Installed, or moved: the build's helper is no stand-in.
+    let app = root.join("lib/chasm");
+    std::fs::create_dir_all(app.join("chasm-webkit")).unwrap();
+    let missing = resolve_helper(&app.join("chasm-app"), &built).unwrap_err();
+    let want = format!(
+        "{} is missing; reinstall Chasm",
+        app.join("chasm-webkit").display()
+    );
+    assert_eq!(missing.to_string(), want);
+    std::fs::remove_dir(app.join("chasm-webkit")).unwrap();
+    assert!(resolve_helper(&app.join("chasm-app"), &built).is_err());
+    std::os::unix::fs::symlink(&built, app.join("chasm-webkit")).unwrap();
+    assert!(resolve_helper(&app.join("chasm-app"), &built).is_err());
+    std::fs::remove_file(app.join("chasm-webkit")).unwrap();
+    std::fs::write(app.join("chasm-webkit"), "").unwrap();
+    let found = resolve_helper(&app.join("chasm-app"), &built).unwrap();
+    assert_eq!(found, app.join("chasm-webkit"));
+}
+
+#[test]
+fn browser_engine_startup_failures_say_why() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(tmp.path().join("stderr"))
+        .unwrap();
+    let exited = std::process::Command::new("sh")
+        .args(["-c", "exit 127"])
+        .status()
+        .unwrap();
+    assert_eq!(
+        startup_failure(&mut file, Some(exited)),
+        "the page helper stopped as it started (exit status: 127)"
+    );
+    write!(
+        file,
+        "warning\n/x/chasm-webkit: error while loading shared libraries: \
+         libwebkit2gtk-4.1.so.0: cannot open shared object file\n\n"
+    )
+    .unwrap();
+    let why = "the page helper stopped as it started: /x/chasm-webkit: error while loading \
+         shared libraries: libwebkit2gtk-4.1.so.0: cannot open shared object file";
+    assert_eq!(startup_failure(&mut file, Some(exited)), why);
+    // The end of a long stderr says what went wrong last.
+    file.set_len(0).unwrap();
+    let noise = "warning: something unrelated\n".repeat(400);
+    writeln!(
+        file,
+        "{noise}/x/chasm-webkit: error while loading shared libraries: \
+         libwebkit2gtk-4.1.so.0: cannot open shared object file"
+    )
+    .unwrap();
+    assert_eq!(startup_failure(&mut file, Some(exited)), why);
+}
+
 /// The real engine, against pages served from this process.
 #[cfg(chasm_webkit)]
 mod real {

@@ -1,6 +1,3 @@
-use std::path::PathBuf;
-use std::process::Command;
-
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(chasm_webkit)");
     match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
@@ -14,13 +11,18 @@ fn main() {
                 .compile("browser");
             println!("cargo:rustc-link-lib=framework=WebKit");
         }
+        #[cfg(target_os = "linux")]
         Ok("linux") => linux_page_helper(),
         _ => {}
     }
 }
 
+#[cfg(target_os = "linux")]
 fn pkg_config(args: &[&str]) -> Option<String> {
-    let out = Command::new("pkg-config").args(args).output().ok()?;
+    let out = std::process::Command::new("pkg-config")
+        .args(args)
+        .output()
+        .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
@@ -29,28 +31,45 @@ fn pkg_config(args: &[&str]) -> Option<String> {
 /// Builds `browser_engine/helper.c` into its own executable, which links
 /// WebKitGTK so chasm-app doesn't, and sets `CHASM_WEBKIT_HELPER` to it.
 /// Without WebKitGTK 4.1's development files, version 2.40 or later, the app
-/// builds without it.
+/// builds without it, unless `CHASM_REQUIRE_WEBKIT=1`, as builds that are
+/// installed set, makes that an error.
+#[cfg(target_os = "linux")]
 fn linux_page_helper() {
     let source = "src/browser_engine/helper.c";
     println!("cargo:rerun-if-changed={source}");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
+    println!("cargo:rerun-if-env-changed=CHASM_REQUIRE_WEBKIT");
     let packages = ["webkit2gtk-4.1 >= 2.40", "gtk+-3.0"];
     let Some(flags) = pkg_config(&[&["--cflags", "--libs"][..], &packages].concat()) else {
-        println!(
-            "cargo:warning=building without the Linux browser page: \
-             pkg-config found no webkit2gtk-4.1 2.40 or later and gtk+-3.0"
-        );
+        let missing = "pkg-config found no webkit2gtk-4.1 2.40 or later and gtk+-3.0";
+        if std::env::var_os("CHASM_REQUIRE_WEBKIT").is_some_and(|v| v == "1") {
+            panic!(
+                "CHASM_REQUIRE_WEBKIT=1, but {missing}; install WebKitGTK 4.1 and GTK 3's \
+                 development files (libwebkit2gtk-4.1-dev and libgtk-3-dev on Ubuntu)"
+            );
+        }
+        println!("cargo:warning=building without the Linux browser page: {missing}");
         return;
     };
     let prefix = pkg_config(&["--variable=prefix", "gtk+-3.0"]).unwrap_or_else(|| "/usr".into());
-    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let build_id = chasm_build::BUILD_ID;
+    assert!(
+        build_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".+_-".contains(c)),
+        "build ID {build_id:?} doesn't fit in a C string unescaped"
+    );
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let helper = out.join("chasm-webkit");
     let compiler = cc::Build::new().cargo_metadata(false).get_compiler();
     let status = compiler
         .to_command()
         .args(["-std=gnu11", "-O2", "-Wall", "-Wno-deprecated-declarations"])
         .arg(format!("-DCHASM_BROADWAYD=\"{prefix}/bin/broadwayd\""))
+        .arg(format!("-DCHASM_BUILD_ID=\"{build_id}\""))
         .arg(source)
+        // Only the libraries it calls, whatever the linker's default.
+        .arg("-Wl,--as-needed")
         .args(flags.split_whitespace())
         .arg("-lm")
         .arg("-o")

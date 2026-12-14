@@ -46,6 +46,13 @@ fn installed_daemon_finds_new_companions_after_exchange() {
     )
     .unwrap();
     fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
+    let helper = source.join("chasm-webkit");
+    fs::write(
+        &helper,
+        "#!/bin/sh\necho \"chasm-webkit $(\"$(dirname \"$0\")/chasm\" --version | cut -d' ' -f2-)\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
     let tools = home.join("tools");
     fs::create_dir(&tools).unwrap();
     for tool in ["git", "dirname", "gio", "desktop-file-validate", "tee"] {

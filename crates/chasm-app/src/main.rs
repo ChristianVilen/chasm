@@ -72,6 +72,18 @@ fn agent_window_refused(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> boo
 
 fn main() -> Result<()> {
     chasm_core::startup("chasm-app", chasm_build::BUILD_ID);
+    // Windowless, for installing the page helper and checking it works.
+    #[cfg(target_os = "linux")]
+    {
+        let only = |flag: &str| std::env::args_os().skip(1).eq([flag]);
+        if only("--print-webkit-helper") {
+            println!("{}", browser_engine::built_helper()?.display());
+            return Ok(());
+        }
+        if only("--check-browser") {
+            return browser_engine::check();
+        }
+    }
     // Only the shell supports hidden dev control. The markdown viewer
     // always opens a desktop window.
     let controlled = dev_control::enabled() && std::env::args_os().len() == 1;
