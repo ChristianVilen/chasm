@@ -801,8 +801,8 @@ mod linux {
     const CHANNEL: &str = "upd-test";
 
     /// A Linux release archive of `version`: stub programs, the real
-    /// installer as `install`, and `SHA256SUMS`. `wrong` prints another
-    /// version.
+    /// installer as `install`, the license notices and `SHA256SUMS`. `wrong`
+    /// prints another version.
     fn archive(version: &str, wrong: Option<&str>) -> Vec<u8> {
         let stage = tempfile::tempdir().unwrap();
         let tree = stage.path().join("chasm-linux");
@@ -839,6 +839,10 @@ mod linux {
         )
         .unwrap();
         fs::write(tree.join("README.md"), "# chasm\n").unwrap();
+        // The license notices every distribution carries.
+        for name in ["LICENSE", "THIRD_PARTY_LICENSES"] {
+            fs::write(tree.join(name), "notice\n").unwrap();
+        }
         let mut names: Vec<_> = fs::read_dir(&tree)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
