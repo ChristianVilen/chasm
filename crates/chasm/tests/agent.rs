@@ -851,6 +851,70 @@ fn an_agent_started_inside_an_agent_names_it_as_its_parent() {
     assert!(text(&out).contains("run it in an agent"), "{}", text(&out));
 }
 
+/// An agent started with --detach, here or in a new worktree, is no child
+/// of the agent that started it and owes it no report; its first prompt
+/// still says who sent it. A plain `new` from the same agent reports.
+#[test]
+fn a_detached_agent_has_no_parent_and_reports_nothing() {
+    let chasm = Chasm::start("detach", 4);
+    chasm.ok(&["agent", "new", "--wait", "--timeout", "60s", "done boss"]);
+    let boss = ids(&chasm)[0].clone();
+    let from_boss = |args: &[&str]| {
+        let out = chasm
+            .command(args)
+            .env("CHASM_SESSION", &boss)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    };
+    let wait = ["--wait", "--timeout", "60s"];
+    from_boss(&[&["agent", "new", "--detach"], &wait[..], &["done alone"]].concat());
+    from_boss(
+        &[
+            &["agent", "new", "--detach", "--branch", "solo"],
+            &wait[..],
+            &["done solo"],
+        ]
+        .concat(),
+    );
+    for address in ["proj/2", "solo"] {
+        let read = chasm.ok(&["agent", "read", address]);
+        assert!(!read.contains("parent:"), "{read}");
+        assert!(
+            read.contains("[Message from agent proj/1, sent through chasm. It started this session"),
+            "{read}"
+        );
+        let json = chasm.ok(&["agent", "read", address, "--json"]);
+        assert!(json.contains("\"parent\":null"), "{json}");
+    }
+
+    // The worker's report is the only one the boss gets.
+    from_boss(&[&["agent", "new"], &wait[..], &["done worker"]].concat());
+    let reports = || {
+        chasm.ok(&["agent", "read", "proj/1", "--turns", "10"])
+            .matches("finished its turn, sent through chasm.]")
+            .count()
+    };
+    let began = std::time::Instant::now();
+    while reports() == 0 && began.elapsed().as_secs() < 30 {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert_eq!(reports(), 1);
+
+    let out = chasm
+        .command(&["agent", "list", "--children", "--json"])
+        .env("CHASM_SESSION", &boss)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let children: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["address"].to_string())
+        .collect();
+    assert_eq!(children, ["\"proj/3\""]);
+}
+
 #[test]
 fn a_merge_outside_an_agent_can_land_while_an_agent_works_in_the_base() {
     let chasm = Chasm::start("merge-outside", 2);

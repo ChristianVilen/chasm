@@ -10,6 +10,18 @@ pub fn agent_message_header(sender: &str) -> String {
     format!("{AGENT_MESSAGE}{sender}, sent through chasm.]\n\n")
 }
 
+/// The header of the first prompt of a session an agent started detached
+/// (`chasm agent new --detach`): it says who wrote it, and that the session
+/// is the user's to continue, its replies going to nobody else. Read as an
+/// [`agent_message_header`].
+pub fn detached_message_header(sender: &str) -> String {
+    format!(
+        "{AGENT_MESSAGE}{sender}, sent through chasm. It started this session \
+         for the user to continue with you: your replies go to the user, not \
+         back to {sender}.]\n\n"
+    )
+}
+
 /// `text` past an [`agent_message_header`], if it starts with one.
 pub fn without_agent_header(text: &str) -> &str {
     let trimmed = text.trim_start();
@@ -534,5 +546,8 @@ mod tests {
         assert_eq!(without_agent_header("plain [x]\ntext"), "plain [x]\ntext");
         assert_eq!(title(&text).as_deref(), Some("fix the parser"));
         assert_eq!(title(&agent_message_header(sender)), None);
+        let text = detached_message_header(sender) + "fix the parser";
+        assert_eq!(without_agent_header(&text), "fix the parser");
+        assert_eq!(title(&text).as_deref(), Some("fix the parser"));
     }
 }

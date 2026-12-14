@@ -73,9 +73,15 @@ chasm agent new --harness codex "Review the diff on this branch. Report only."
 `--branch` creates a worktree on a new branch (running the project's setup
 hooks) and starts the agent there; `--worktree` starts it in an existing
 one; neither starts it in your worktree. Without `--harness` or `--agent` it
-runs your own harness, model and effort; it prints the new agent's address and
-what it runs, and where that came from. Start agents only when the user asks
-for them. See `chasm skill coordinator` for dispatch examples. Include
+runs your harness, with that harness's default model and effort rather than
+yours. It prints the new agent's address and what it runs, and where that
+came from. Start agents only when the user asks for them.
+
+An agent you start is your worker: its turns are reported back to you and
+it lists under you. When the user asks for a separate session that they will
+continue themselves, such as "start a new session for the next ticket", add
+`--detach`. The new agent still sees that its first prompt came from you,
+but it isn't your child and reports nothing back to you. See `chasm skill coordinator` for dispatch examples. Include
 `chasm skill merge` and the cleanup choice in the initial implementation
 prompt unless the worker should stop earlier.
 

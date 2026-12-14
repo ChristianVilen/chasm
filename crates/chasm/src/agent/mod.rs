@@ -182,6 +182,12 @@ enum Command {
         /// default as for --model
         #[arg(long)]
         effort: Option<String>,
+        /// Start it as a session of its own, for the user to continue,
+        /// rather than as your worker: its turns aren't reported back to
+        /// you and it isn't your child. Changes nothing outside an agent
+        /// session (CHASM_SESSION)
+        #[arg(long)]
+        detach: bool,
         #[command(flatten)]
         wait: Wait,
         #[arg(long)]
@@ -555,6 +561,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             harness,
             model,
             effort,
+            detach,
             wait,
             json,
         } => {
@@ -571,7 +578,12 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             let chosen = start::resolve(flags, preset, caller, || {
                 crate::config::default_harness(paths)
             })?;
-            let start = Start { base, pr, chosen };
+            let start = Start {
+                base,
+                pr,
+                chosen,
+                detach,
+            };
             return new(
                 &mut ctx, &text, branch, worktree, project, start, &wait, json,
             );
@@ -761,11 +773,14 @@ fn send(
     wait: &Wait,
     json: bool,
 ) -> Result<ExitCode> {
-    send_as(ctx, agent, text, mode, wait, json, None)
+    send_as(ctx, agent, text, mode, wait, json, None, false)
 }
 
 /// [`send`], whose `--json` output also has `started`, the start `new`
-/// chose, as `start`.
+/// chose, as `start`. A `detached` prompt, the first of a session started
+/// with `--detach`, names its sender only in its text, so its turn is
+/// reported to nobody.
+#[allow(clippy::too_many_arguments)]
 fn send_as(
     ctx: &mut Ctx<'_>,
     agent: &Agent,
@@ -774,19 +789,16 @@ fn send_as(
     wait: &Wait,
     json: bool,
     started: Option<serde_json::Value>,
+    detached: bool,
 ) -> Result<ExitCode> {
     let json = match json {
         true => Some(started.unwrap_or(serde_json::Value::Null)),
         false => None,
     };
-    let from = me();
-    if from == Some(agent.id()) {
+    if me() == Some(agent.id()) {
         bail!("{} is you", agent.address);
     }
-    let text = match from {
-        Some(from) => chasm_model::agent_message_header(&ctx.agents.name(from)) + text,
-        None => text.to_owned(),
-    };
+    let (text, from) = sender_text(ctx, text, detached);
     let live = ctx.live(agent.id())?;
     let running = matches!(live.state.turn, TurnState::Running { .. });
     let ahead = live.queued.len();
@@ -822,6 +834,22 @@ fn send_as(
     }
     let (result, line) = sent(&agent.address, mode, running, ahead);
     report_sent(ctx, agent, id, (result, &line), watch, wait, json)
+}
+
+/// `text` with the header that names the agent sending it, if one does,
+/// and the session it is sent `from`: `None` for a `detached` prompt.
+fn sender_text(ctx: &Ctx<'_>, text: &str, detached: bool) -> (String, Option<SessionId>) {
+    match (me(), detached) {
+        (Some(me), false) => {
+            let header = chasm_model::agent_message_header(&ctx.agents.name(me));
+            (header + text, Some(me))
+        }
+        (Some(me), true) => {
+            let header = chasm_model::detached_message_header(&ctx.agents.name(me));
+            (header + text, None)
+        }
+        (None, _) => (text.to_owned(), None),
+    }
 }
 
 /// What `send` tells of a prompt sent to the agent at `address` in `mode`,
@@ -1141,6 +1169,9 @@ struct Start {
     /// A pull request to create the worktree for, instead of a branch.
     pr: Option<String>,
     chosen: start::Chosen,
+    /// Started as a session of its own (`--detach`): no parent, and its
+    /// first prompt's turn is reported to nobody.
+    detach: bool,
 }
 
 impl Start {
@@ -1200,7 +1231,7 @@ fn new(
     let (model, effort) = (start.model(), start.effort());
     let created = match ctx.chasmd.act(Action::NewSession {
         cwd: target.path.clone(),
-        parent: me(),
+        parent: me().filter(|_| !start.detach),
         harness,
         resume: None,
         fork: false,
@@ -1228,7 +1259,16 @@ fn new(
         println!("as {}", shown.describe());
     }
     let started = json.then(|| shown.json());
-    let code = send_as(ctx, &agent, text, SendMode::Queue, wait, json, started)?;
+    let code = send_as(
+        ctx,
+        &agent,
+        text,
+        SendMode::Queue,
+        wait,
+        json,
+        started,
+        start.detach,
+    )?;
     Ok(code)
 }
 
@@ -1255,13 +1295,12 @@ fn new_worktree(
 ) -> Result<ExitCode> {
     let (harness, model, effort) = (start.harness(), start.model(), start.effort());
     let Start {
-        base, pr, chosen, ..
+        base,
+        pr,
+        chosen,
+        detach,
     } = start;
-    let from = me();
-    let text = match from {
-        Some(from) => chasm_model::agent_message_header(&ctx.agents.name(from)) + text,
-        None => text.to_owned(),
-    };
+    let (text, from) = sender_text(ctx, text, detach);
     let id = chasm_client::new_action_id();
     let action = Action::CreateWorktree {
         project,
