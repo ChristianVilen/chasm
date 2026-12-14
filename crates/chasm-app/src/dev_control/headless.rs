@@ -16,12 +16,19 @@ fn context() -> HeadlessAppContext {
     )
 }
 
+/// Set by a signal or `quit` to leave the drive loop.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Leaves the drive loop, which `App::quit` doesn't on the test platform.
+pub(super) fn quit() {
+    STOP.store(true, Ordering::Relaxed);
+}
+
 pub(crate) fn run_headless(init: impl FnOnce(&mut App) -> Result<()>) -> Result<()> {
     let mut app = context();
     app.update(init).context("start headless demo")?;
     // Installed once for the life of this process. A second signal can
     // still terminate it if shutdown stalls.
-    static STOP: AtomicBool = AtomicBool::new(false);
     for signal in [libc::SIGTERM, libc::SIGINT] {
         signal_hook::flag::register_conditional_default(signal, &STOP)?;
         signal_hook::flag::register(signal, &STOP)?;
@@ -202,6 +209,16 @@ mod tests {
         drive(&mut app, &AtomicBool::new(false));
         assert!(app.update(|cx| cx.windows().is_empty()));
         assert!(result.try_recv().unwrap() >= Duration::from_millis(50));
+    }
+
+    #[test]
+    fn quitting_leaves_the_loop_with_a_window_open() {
+        let mut app = HeadlessAppContext::new(Arc::new(gpui::NoopTextSystem::new()));
+        app.open_window(size(px(100.), px(50.)), |_, cx| cx.new(|_| gpui::Empty))
+            .unwrap();
+        app.update(crate::dev_control::quit);
+        drive(&mut app, &STOP);
+        assert_eq!(app.update(|cx| cx.windows().len()), 1);
     }
 
     #[test]

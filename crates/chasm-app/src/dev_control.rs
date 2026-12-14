@@ -132,6 +132,8 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_micros(16_667);
 /// How long a client may take to send its request or read the answer.
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long `start` waits for another app on the socket to quit.
+const QUIT_GRACE: Duration = Duration::from_secs(5);
 
 /// With [`ENV`], lifts GPUI's frame rate cap for inactive windows when
 /// `1`, so a controlled window draws at the display's rate like the active
@@ -189,11 +191,25 @@ pub fn shown(window: &Window) -> bool {
     enabled() || window.is_visible()
 }
 
+/// Quits the app. Headless on Linux, where `App::quit` does nothing, a
+/// controlled app leaves its run loop instead.
+pub fn quit(cx: &mut App) {
+    #[cfg(all(target_os = "linux", feature = "demo-capture"))]
+    platform::quit();
+    cx.quit();
+}
+
 /// Serves the socket for `window` until the app quits.
 pub fn start(paths: &ChannelPaths, window: AnyWindowHandle, cx: &mut App) -> Result<()> {
     let path = paths.socket_path(SOCKET)?;
-    if UnixStream::connect(&path).is_ok() {
-        bail!("another app serves {}", path.display());
+    // An app that restarted itself starts while the one it replaces may
+    // still be quitting.
+    let deadline = Instant::now() + QUIT_GRACE;
+    while UnixStream::connect(&path).is_ok() {
+        if Instant::now() >= deadline {
+            bail!("another app serves {}", path.display());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
     // One left by a run that ended.
     let _ = std::fs::remove_file(&path);

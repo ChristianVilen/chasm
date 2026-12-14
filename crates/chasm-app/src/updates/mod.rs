@@ -887,7 +887,7 @@ impl Updates {
             let _ = this.update(cx, |this, cx| {
                 this.restarting = None;
                 match done {
-                    Ok(()) => cx.quit(),
+                    Ok(()) => crate::dev_control::quit(cx),
                     Err(failure) => {
                         if let Some(hub) = &hub {
                             hub.update(cx, |hub, _| hub.resume());

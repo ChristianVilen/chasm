@@ -498,7 +498,7 @@ fn offer_body(
             vec![
                 later_button("Close", cx),
                 button("update-quit", "Quit Chasm", Kind::Accent, None, true)
-                    .on_click(|_, _, cx| cx.quit())
+                    .on_click(|_, _, cx| crate::dev_control::quit(cx))
                     .into_any_element(),
             ],
         ),

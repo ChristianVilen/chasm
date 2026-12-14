@@ -3215,7 +3215,7 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             let started = started.await;
             this.update(cx, |this, cx| match started {
-                Ok(()) => cx.quit(),
+                Ok(()) => crate::dev_control::quit(cx),
                 Err(err) => {
                     this.restarting = false;
                     this.notice = Some(Notice::Failed(format!(
