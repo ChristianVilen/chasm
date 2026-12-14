@@ -1054,6 +1054,11 @@ impl ChatView {
         self.pane_last_message(&report, cx)
     }
 
+    /// The open agent has ended.
+    pub(super) fn agent_ended(&self) -> bool {
+        self.agent_pane.ended
+    }
+
     /// Whether the calls drawn now still open will never finish: the
     /// pane draws them, and its agent has ended.
     pub(super) fn calls_cut(&self) -> bool {

@@ -2455,7 +2455,7 @@ impl ChatView {
     /// An item's status glyph in one fixed slot, so what follows stays put:
     /// a spinner while it runs, then `outcome`, if any. A spinner this view
     /// sees appear fades in, and one it sees end fades into `outcome`.
-    fn glyph_slot(
+    pub(super) fn glyph_slot(
         &mut self,
         id: &chasm_model::ItemId,
         running: bool,
@@ -2744,10 +2744,10 @@ fn is_thought(row: &TimelineRow) -> bool {
 }
 
 /// What separates a call's status from its time.
-const DOT: &str = " · ";
+pub(super) const DOT: &str = " · ";
 
 /// `ms` in whole seconds, as `9s` or `3m 05s`; under half a second, `<1s`.
-fn whole_secs(ms: i64) -> String {
+pub(super) fn whole_secs(ms: i64) -> String {
     match (ms.max(0) + 500) / 1000 {
         0 => "<1s".to_owned(),
         secs => super::dock::duration(secs),
@@ -2755,7 +2755,11 @@ fn whole_secs(ms: i64) -> String {
 }
 
 /// `label` of the time since `since_ms`, gray, kept current each second.
-fn ticking(id: ElementId, since_ms: i64, label: impl Fn(i64) -> String + 'static) -> Div {
+pub(super) fn ticking(
+    id: ElementId,
+    since_ms: i64,
+    label: impl Fn(i64) -> String + 'static,
+) -> Div {
     div().child(
         div().flex_none().text_color(style::faint()).with_animation(
             id,
@@ -2895,7 +2899,7 @@ fn selectable_tool_name(tool: ToolKind, name: &str, select: Select) -> Div {
     tool_name_box().child(plain(tool_call_title(tool, name)).selectable(Some(select)))
 }
 
-fn tool_name_box() -> Div {
+pub(super) fn tool_name_box() -> Div {
     div()
         .flex_none()
         .font_weight(FontWeight::SEMIBOLD)
@@ -3411,7 +3415,7 @@ fn main_arg(input: &serde_json::Value) -> Option<String> {
 
 /// A command as a card shows it: without a `cd` into the session's own
 /// directory, which only repeats where it runs.
-fn shown_command(command: &str, dirs: &[String]) -> String {
+pub(super) fn shown_command(command: &str, dirs: &[String]) -> String {
     crate::paths::without_cd(command, dirs).trim().to_owned()
 }
 
@@ -3696,6 +3700,7 @@ impl ChatView {
                     move |this, cx| this.copy_output(id.clone(), full.clone(), &preview, cx),
                     cx,
                 );
+                let larger = self.larger_button(key, edit.id, &output_group, cx);
                 out.push(
                     div()
                         .relative()
@@ -3705,7 +3710,16 @@ impl ChatView {
                         .child(output)
                         // Inset as far as the header's text is from the card's edge, on
                         // both sides of the corner.
-                        .child(copy.absolute().top(style::space::S10).right(style::space::S10))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(style::space::S10)
+                                .right(style::space::S10)
+                                .flex()
+                                .gap(style::space::S4)
+                                .child(larger)
+                                .child(copy),
+                        )
                         .into_any_element(),
                 );
             }
@@ -3847,7 +3861,12 @@ impl ChatView {
 
     /// What a tool card's output well shows: the whole output once read,
     /// else its preview, or what a running call printed so far.
-    fn output_text(&self, edit: &Edit, live: Option<&str>, patch: Option<&Patch>) -> OutputText {
+    pub(super) fn output_text(
+        &self,
+        edit: &Edit,
+        live: Option<&str>,
+        patch: Option<&Patch>,
+    ) -> OutputText {
         let result = edit.result;
         let full = result.and_then(|r| r.full.as_ref());
         let whole = match full.and_then(|pos| self.outputs.get(edit.id, pos)) {
@@ -3893,9 +3912,24 @@ impl ChatView {
         copy: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let idle = self.copying(&of).is_none();
+        self.copy_control(id, "Copy", of, copy, cx)
+            .when(idle, |d| Hover::revealed(d, group))
+    }
+
+    /// A button `id`, labelled `label`, doing `copy`, which says how its
+    /// copy of `of` went.
+    pub(super) fn copy_control(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        of: CopyOf,
+        copy: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let copying = self.copying(&of);
         let (glyph, label, color) = match copying {
-            None => (Some(Icon::Copy), "Copy", style::muted()),
+            None => (Some(Icon::Copy), label, style::muted()),
             Some(Copying::Loading(_)) => (None, "Loading…", style::muted()),
             Some(Copying::Copied) => (Some(Icon::Check), "Copied", style::run()),
             Some(Copying::Failed) => (None, "Couldn't load the output", style::fail()),
@@ -3924,7 +3958,6 @@ impl ChatView {
             .text_color(color)
             .cursor_pointer()
             .hover(|s| s.bg(style::hover()).text_color(style::text()))
-            .when(copying.is_none(), |d| Hover::revealed(d, group))
             .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 // Not a click on the header, which opens or closes it.
@@ -3937,6 +3970,52 @@ impl ChatView {
                     .group_hover(id, |s| s.text_color(style::text()))
             }))
             .child(label)
+    }
+
+    /// The button beside an output well's Copy that opens the output of
+    /// call `item`, whose card is at `key`, in the view over the window;
+    /// shown while the pointer is on `group`.
+    fn larger_button(
+        &self,
+        key: &RowKey,
+        item: &chasm_model::ItemId,
+        group: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        const ID: &str = "open-output";
+        let (key, item) = (key.clone(), item.clone());
+        let button = div()
+            .id(ID)
+            .debug_selector(|| ID.to_owned())
+            .group(ID)
+            .role(gpui::Role::Button)
+            .aria_label("Open in a larger view")
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(style::r(REPLY_ACTIONS_H))
+            .rounded(style::radius::R5)
+            .bg(style::panel())
+            .cursor_pointer()
+            .hover(|s| s.bg(style::hover()))
+            // The pointer rests on it under the view it opened, where a
+            // tooltip waiting to show would show over that.
+            .when(!self.overlaid(), |b| {
+                b.tooltip_beside(|_, cx| crate::tooltip::text("Open in a larger view", cx))
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                // Not a click on the header, which opens or closes it.
+                cx.stop_propagation();
+                this.open_output(&key, item.clone(), window, cx);
+            }))
+            .child(
+                icon(Icon::Maximise, style::icon::I11)
+                    .text_color(style::muted())
+                    .group_hover(ID, |s| s.text_color(style::text())),
+            )
+            .children(crate::dev_control::maybe_target(|| ID));
+        Hover::revealed(button, group)
     }
 
     /// `well` at most [`WELL_MAX`] tall, scrolled by the wheel over it, at
@@ -3967,6 +4046,9 @@ impl ChatView {
         let capture_handle = handle.clone();
         let capture_key = (key.clone(), which);
         let bounce = self.bounce.clone();
+        // The latch goes by where the pointer is, whatever is drawn over
+        // the well: under the image or output view it takes no wheel.
+        let covered = self.overlaid();
         well.id(ElementId::Name(format!("well-{which:?}").into()))
             .max_h(style::r(WELL_MAX))
             // Hidden, not scrolled: the wheel is handled here, so it
@@ -3979,6 +4061,9 @@ impl ChatView {
                 gpui::canvas(
                     |_, _, _| (),
                     move |_, _, window, _| {
+                        if covered {
+                            return;
+                        }
                         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             if phase != gpui::DispatchPhase::Capture {
                                 return;

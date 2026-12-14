@@ -49,6 +49,7 @@ mod rewind_keys;
 mod rows;
 mod secret;
 pub(crate) use rows::{context_row, context_text, tool_arg};
+pub mod output_view;
 mod settings;
 mod setup;
 mod side_chat;
@@ -313,6 +314,8 @@ pub struct ChatView {
     find: Option<find::Find>,
     /// The sent or replied image shown at full size, while one is.
     viewer: Option<viewer::Viewer>,
+    /// The tool call's output shown in a view of its own, while one is.
+    output_view: Option<output_view::OutputView>,
     /// The minimap's prompts, and its preview or list of them.
     minimap: minimap::Minimap,
     /// The scroll to the current match last done, by its request's
@@ -690,6 +693,7 @@ impl ChatView {
             selection,
             find: None,
             viewer: None,
+            output_view: None,
             minimap: minimap::Minimap::default(),
             reveal: Rc::default(),
             reveal_well: Rc::default(),
@@ -788,13 +792,14 @@ impl ChatView {
         window.focus(&focus, cx);
     }
 
-    /// The transcript, an inline answer, its find bar or its image viewer
-    /// has focus.
+    /// The transcript, an inline answer, its find bar, its image viewer or
+    /// its output view has focus.
     pub fn transcript_focused(&self, window: &Window, cx: &App) -> bool {
         self.selection.focus_handle(cx).contains_focused(window, cx)
             || self.agent_pane_focused(window, cx)
             || self.find_focused(window, cx)
             || self.viewer_focused(window)
+            || self.output_focused(window, cx)
     }
 
     pub fn mode(&self) -> Mode {
@@ -2050,6 +2055,9 @@ impl Render for ChatView {
             self.list.remeasure();
             self.remeasure_pane();
         }
+        // Before the rows: a call that is gone closes its view, which the
+        // wells under it go by.
+        let output_view = self.render_output(window, cx);
         let end = style::r(32.);
         let transcript = ListBounce::new(
             "transcript-bounce",
@@ -2113,7 +2121,8 @@ impl Render for ChatView {
                 .children(quote_menu)
                 .children(self.render_minimap(window, cx))
                 .children(self.render_find(window, cx))
-                .children(self.render_viewer(window, cx)),
+                .children(self.render_viewer(window, cx))
+                .children(output_view),
         };
         // It fills the place its host gives it as a cached view.
         let pane = div()
@@ -2136,9 +2145,10 @@ impl Render for ChatView {
         let show_composer = !self.checkout_missing || self.answering.is_some();
         let pane = match self.mode {
             Mode::Active => pane
-                // The open image viewer's keys are its own: none reach the
-                // transcript, the dock's questions or the rewind under it.
-                .when(self.viewer.is_none(), |pane| {
+                // The open image viewer's keys are its own, as the output
+                // view's are: none reach the transcript, the dock's
+                // questions or the rewind under it.
+                .when(!self.overlaid(), |pane| {
                     pane.capture_key_down(cx.listener(Self::pick_key))
                         .capture_key_down(cx.listener(Self::quote_key))
                         .on_key_down(cx.listener(Self::transcript_key))
@@ -2259,6 +2269,7 @@ pub(crate) mod tests {
             composer::init(cx);
             find::init(cx);
             viewer::init(cx);
+            output_view::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
@@ -2469,6 +2480,7 @@ pub(crate) mod tests {
             composer::init(cx);
             find::init(cx);
             viewer::init(cx);
+            output_view::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);

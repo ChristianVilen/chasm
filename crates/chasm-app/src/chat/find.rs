@@ -398,8 +398,9 @@ impl ChatView {
         if self.blank_facts(cx).is_some() {
             return;
         }
-        // Not behind the image viewer.
+        // Not behind the image viewer or the output view.
         self.dismiss_viewer(window, cx);
+        self.dismiss_output(window, cx);
         if self.find.is_none() {
             let mut find = Find::new(cx);
             find.restore = window.focused(cx);
@@ -972,31 +973,13 @@ impl ChatView {
                 .text_color(style::faint())
                 .child("Searching loaded output only")
         });
-        let bar = div()
+        let bar = bar(focused)
             .id("chat-find")
             .key_context(FIND_CONTEXT)
             .on_action(cx.listener(Self::open_find))
             .on_action(cx.listener(Self::close_find))
             .on_action(cx.listener(Self::find_next))
             .on_action(cx.listener(Self::find_previous))
-            .occlude()
-            .h(style::height::H32)
-            .pl(style::space::S10)
-            .pr(style::space::S4)
-            .flex()
-            .items_center()
-            .gap(style::space::S2)
-            .bg(style::panel2())
-            .border_1()
-            .border_color(if focused {
-                style::accent()
-            } else {
-                style::edge()
-            })
-            .rounded(style::radius::R8)
-            .shadow_lg()
-            .text_color(style::faint())
-            .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
             .child(
                 div()
                     .w(style::r(190.))
@@ -1004,22 +987,7 @@ impl ChatView {
                     .overflow_hidden()
                     .child(find.editor.clone()),
             )
-            .child(
-                div()
-                    .min_w(style::r(52.))
-                    .mr(style::space::S4)
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_right()
-                    .ty(style::ty::CAPTION)
-                    .children(find.count().map(|(label, none)| {
-                        if none {
-                            div().text_color(style::fail()).child(label)
-                        } else {
-                            div().ty(style::ty::CAPTION.mono()).child(label)
-                        }
-                    })),
-            )
+            .child(count(find.count()))
             .child(
                 button("find-previous", Icon::ChevronDown, style::icon::I12, true)
                     .tooltip_beside(|_, cx| {
@@ -1063,8 +1031,56 @@ impl ChatView {
     }
 }
 
+/// A find bar (`.findbar`) with its glyph, to hold a query, a [`count`]
+/// and [`button`]s; its edge says whether the query has focus.
+pub(super) fn bar(focused: bool) -> gpui::Div {
+    div()
+        .occlude()
+        .h(style::height::H32)
+        .pl(style::space::S10)
+        .pr(style::space::S4)
+        .flex()
+        .items_center()
+        .gap(style::space::S2)
+        .bg(style::panel2())
+        .border_1()
+        .border_color(if focused {
+            style::accent()
+        } else {
+            style::edge()
+        })
+        .rounded(style::radius::R8)
+        .shadow_lg()
+        .text_color(style::faint())
+        .child(icon(Icon::Search, style::icon::I13).text_color(style::faint()))
+}
+
+/// A find bar's count of matches, `label`, which says that nothing
+/// matches if the flag with it is set.
+pub(super) fn count(label: Option<(String, bool)>) -> gpui::Div {
+    div()
+        .min_w(style::r(52.))
+        .mr(style::space::S4)
+        .flex_none()
+        .whitespace_nowrap()
+        .text_right()
+        .ty(style::ty::CAPTION)
+        .children(label.map(|(label, none)| {
+            if none {
+                div().text_color(style::fail()).child(label)
+            } else {
+                div().ty(style::ty::CAPTION.mono()).child(label)
+            }
+        }))
+}
+
 /// A square button of the bar showing `glyph`, turned over if `up`.
-fn button(id: &'static str, glyph: Icon, size: gpui::Rems, up: bool) -> gpui::Stateful<gpui::Div> {
+pub(super) fn button(
+    id: &'static str,
+    glyph: Icon,
+    size: gpui::Rems,
+    up: bool,
+) -> gpui::Stateful<gpui::Div> {
     let mut glyph = icon(glyph, size).text_color(style::muted());
     if up {
         glyph = glyph.with_transformation(gpui::Transformation::rotate(gpui::radians(

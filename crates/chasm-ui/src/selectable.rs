@@ -394,6 +394,14 @@ impl TextSelection {
         self.sources.retain(|body, _| !bodies.contains(body));
     }
 
+    /// Sets the paragraphs of `body` to `texts`, in order from key 0, for a
+    /// body drawn a few paragraphs at a time, as a list of lines: a
+    /// selection across paragraphs never drawn copies them too.
+    pub fn set_paragraphs(&mut self, body: usize, texts: impl IntoIterator<Item = SharedString>) {
+        self.texts.retain(|key, _| key.0 != body);
+        (self.texts).extend(texts.into_iter().enumerate().map(|(n, t)| ((body, n), t)));
+    }
+
     /// Sets the text body `body` was typed as, such as a prompt's markdown,
     /// which copying the whole body copies; `None` copies what it shows.
     /// A body with a source is selected and copied whole even where none
@@ -1018,6 +1026,29 @@ mod tests {
             s.selected_text()
         });
         assert_eq!(text, "ne\nbody 2\nbody 3\nfo");
+    }
+
+    /// A body given its lines copies all of them, though a list drew only
+    /// some, and loses the ones it had once given others.
+    #[gpui::test]
+    fn a_body_s_paragraphs_set_at_once_copy_undrawn(cx: &mut gpui::TestAppContext) {
+        let selection = cx.new(TextSelection::new);
+        let lines = |n: usize| (1..=n).map(|n| SharedString::from(format!("line {n}")));
+        let text = selection.update(cx, |s, cx| {
+            s.texts = [((1, 0), "other".into())].into();
+            s.set_paragraphs(0, lines(5));
+            s.select_all(cx);
+            s.selected_text()
+        });
+        assert_eq!(text, "line 1\nline 2\nline 3\nline 4\nline 5\nother");
+        let text = selection.update(cx, |s, cx| {
+            s.set_paragraphs(0, lines(2));
+            let pos = |key, offset| Pos { key, offset };
+            s.select(pos((0, 0), 5), pos((0, 1), 4), cx);
+            assert_eq!(s.paragraphs().count(), 3);
+            s.selected_text()
+        });
+        assert_eq!(text, "1\nline");
     }
 
     #[test]
