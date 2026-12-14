@@ -5,17 +5,31 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::sync::state::BrowserCalled;
-use futures_lite::future;
 use chasm_protocol::{BrowserCommand, BrowserReply};
+use futures_lite::future;
 use gpui::{AsyncWindowContext, WeakEntity};
 use serde_json::json;
 
 /// Reads and acts on the page in Chasm's own script world.
 const AGENT: &str = include_str!("agent.js");
-/// Runs an agent's expression in the page's world, where [`EXPRESSION`]
-/// stands.
+/// Runs an agent's code, as an async function standing where [`SLOT`]
+/// does, in the page's world.
 const EVAL: &str = include_str!("eval.js");
-const EXPRESSION: &str = "__CHASM_EXPRESSION__";
+const SLOT: &str = "__CHASM_EVAL__";
+/// Finds the first of `args.forms` that parses, without running any, in
+/// Chasm's world, where a failed parse doesn't reach the page's console.
+/// Answers -1 when the page won't let code be compiled from text.
+const PARSES: &str = r#"
+for (const [i, form] of args.forms.entries()) {
+    try {
+        new Function(`return (${form}\n)`);
+        return JSON.stringify({ ok: true, text: String(i) });
+    } catch (e) {
+        if (!(e instanceof SyntaxError)) return JSON.stringify({ ok: true, text: "-1" });
+        if (i === args.forms.length - 1) return JSON.stringify({ ok: false, error: `${e.name}: ${e.message}` });
+    }
+}
+"#;
 /// Reads what `console.js` kept, in the page's world.
 const CONSOLE: &str = r#"
 const read = window[Symbol.for("chasm.console")];
@@ -44,11 +58,12 @@ const NO_BROWSER: &str =
 const CLOSED: &str = "The browser closed.";
 
 type Answer = Result<String, String>;
+type Reply = Result<BrowserReply, String>;
 
 /// The most an answer holds, well inside what one message to chasmd may.
 const MAX_ANSWER: usize = 1 << 20;
 
-fn reply(call: u64, answer: Answer, cx: &mut App) {
+fn reply(call: u64, answer: Reply, cx: &mut App) {
     let bound = |mut text: String| {
         if text.len() > MAX_ANSWER {
             text.truncate(text.floor_char_boundary(MAX_ANSWER));
@@ -57,7 +72,10 @@ fn reply(call: u64, answer: Answer, cx: &mut App) {
         text
     };
     let result = answer
-        .map(|text| BrowserReply { text: bound(text) })
+        .map(|reply| BrowserReply {
+            text: bound(reply.text),
+            log: bound(reply.log),
+        })
         .map_err(bound);
     SyncHub::global(cx).update(cx, |hub, _| hub.browser_reply(call, result));
 }
@@ -128,7 +146,7 @@ async fn answer(
     this: &WeakEntity<Browser>,
     command: BrowserCommand,
     cx: &mut AsyncWindowContext,
-) -> Answer {
+) -> Reply {
     let deadline = Instant::now() + CALL_WAIT;
     if !matches!(command, BrowserCommand::Reload {}) {
         loaded(this, deadline, cx).await?;
@@ -150,9 +168,9 @@ async fn answer(
         let url = this
             .read_with(cx, |b, _| b.host.url())
             .map_err(|_| CLOSED)?;
-        return Ok(format!("Reloaded {}.", url.unwrap_or_default()));
+        return Ok(text(format!("Reloaded {}.", url.unwrap_or_default())));
     }
-    match command {
+    let answer = match command {
         BrowserCommand::Snapshot {} => {
             let args = json!({ "op": "snapshot" });
             script(this, &agent(this, args, cx)?, false, deadline, cx).await
@@ -174,21 +192,82 @@ async fn answer(
             let args = json!({ "op": "press", "target": target, "key": key });
             act(this, args, deadline, cx).await
         }
-        BrowserCommand::Eval { expression } => {
-            let expression = expression.trim().trim_end_matches(';');
-            if expression.is_empty() {
-                return Err("Give an expression to evaluate.".into());
-            }
-            let (before, after) = EVAL.split_once(EXPRESSION).expect("eval.js has its slot");
-            let body = format!("{before}{expression}{after}");
-            script(this, &body, true, deadline, cx).await
-        }
+        BrowserCommand::Eval { expression } => return eval(this, &expression, deadline, cx).await,
         BrowserCommand::Console { clear } => {
             let body = with(json!({ "clear": clear }), CONSOLE);
             script(this, &body, true, deadline, cx).await
         }
         BrowserCommand::Screenshot {} => screenshot(this, deadline, cx).await,
         BrowserCommand::Reload {} => unreachable!("answered above"),
+    };
+    answer.map(text)
+}
+
+fn text(text: String) -> BrowserReply {
+    BrowserReply {
+        text,
+        ..Default::default()
+    }
+}
+
+/// The ways `code` may be meant, as async functions, in the order they
+/// are tried: an expression; statements whose last line or statement is
+/// the value; statements that `return` it.
+fn eval_forms(code: &str) -> Vec<String> {
+    let mut forms = vec![format!("async () => (\n{code}\n)")];
+    if let Some(split) = code.rfind([';', '\n']) {
+        let (first, last) = (&code[..split], code[split + 1..].trim());
+        if !last.is_empty() {
+            forms.push(format!(
+                "async () => {{\n{first}\n;return (\n{last}\n);\n}}"
+            ));
+        }
+    }
+    forms.push(format!("async () => {{\n{code}\n}}"));
+    forms
+}
+
+/// Runs the agent's code in the first form of it that parses, so nothing
+/// runs twice, and answers with its value and what it logged.
+async fn eval(
+    this: &WeakEntity<Browser>,
+    code: &str,
+    deadline: Instant,
+    cx: &mut AsyncWindowContext,
+) -> Reply {
+    let code = code.trim().trim_end_matches(';').trim_end();
+    if code.is_empty() {
+        return Err("Give JavaScript to evaluate.".into());
+    }
+    let (before, after) = EVAL.split_once(SLOT).expect("eval.js has its slot");
+    let forms = eval_forms(code);
+    let check = with(json!({ "forms": forms }), PARSES);
+    let first = script(this, &check, false, deadline, cx).await?;
+    let first = first.parse::<usize>().unwrap_or(0);
+    let mut forms = forms.into_iter().skip(first).peekable();
+    let raw = loop {
+        let form = forms.next().expect("one form is left");
+        let ran = run(this, &format!("{before}{form}{after}"), true, deadline, cx).await;
+        match ran {
+            // eval.js catches whatever the code throws, so the host fails
+            // with a SyntaxError only when the script didn't parse, which
+            // the check above can't see when the page forbids compiling.
+            Err(trouble) if trouble.contains("SyntaxError") && forms.peek().is_some() => {}
+            ran => break ran?,
+        }
+    };
+    let envelope = envelope(this, &raw, cx)?;
+    let field = |name| envelope[name].as_str().unwrap_or_default().to_owned();
+    let log = field("log");
+    if envelope["ok"] == true {
+        Ok(BrowserReply {
+            text: field("text"),
+            log,
+        })
+    } else if log.is_empty() {
+        Err(field("error"))
+    } else {
+        Err(format!("{}\nThe console got:\n{log}", field("error")))
     }
 }
 
@@ -244,35 +323,57 @@ async fn script(
     deadline: Instant,
     cx: &mut AsyncWindowContext,
 ) -> Answer {
-    if body.contains('\0') {
-        return Err("The script holds a NUL character.".into());
-    }
-    let run = this
-        .read_with(cx, |b, _| b.host.run(body, page))
-        .map_err(|_| CLOSED)?;
-    let wait = SCRIPT_WAIT.min(deadline.saturating_duration_since(Instant::now()));
-    let timer = cx.background_executor().timer(wait);
-    let raw = future::or(run, async {
-        timer.await;
-        Err(format!(
-            "The page didn't answer within {} s.",
-            wait.as_secs()
-        ))
-    })
-    .await?;
-    // `{ok: true, text}` or `{ok: false, error}`.
-    let envelope: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|_| "The page's script answered with something unreadable.".to_owned())?;
-    if let Some(given) = envelope["given"].as_u64() {
-        this.update(cx, |b, _| b.refs_given = b.refs_given.max(given))
-            .map_err(|_| CLOSED)?;
-    }
+    let raw = run(this, body, page, deadline, cx).await?;
+    let envelope = envelope(this, &raw, cx)?;
     let field = |name| envelope[name].as_str().unwrap_or_default().to_owned();
     if envelope["ok"] == true {
         Ok(field("text"))
     } else {
         Err(field("error"))
     }
+}
+
+/// Runs `body` as an async function in the page's world or chasm's, for
+/// what it returned, or why the host couldn't run it.
+async fn run(
+    this: &WeakEntity<Browser>,
+    body: &str,
+    page: bool,
+    deadline: Instant,
+    cx: &mut AsyncWindowContext,
+) -> Answer {
+    if body.contains('\0') {
+        return Err("The script holds a NUL character.".into());
+    }
+    let running = this
+        .read_with(cx, |b, _| b.host.run(body, page))
+        .map_err(|_| CLOSED)?;
+    let wait = SCRIPT_WAIT.min(deadline.saturating_duration_since(Instant::now()));
+    let timer = cx.background_executor().timer(wait);
+    future::or(running, async {
+        timer.await;
+        Err(format!(
+            "The page didn't answer within {} s.",
+            wait.as_secs()
+        ))
+    })
+    .await
+}
+
+/// A script's answer, `{ok: true, text}` or `{ok: false, error}`, noting
+/// the refs it gave.
+fn envelope(
+    this: &WeakEntity<Browser>,
+    raw: &str,
+    cx: &mut AsyncWindowContext,
+) -> Result<serde_json::Value, String> {
+    let envelope: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|_| "The page's script answered with something unreadable.".to_owned())?;
+    if let Some(given) = envelope["given"].as_u64() {
+        this.update(cx, |b, _| b.refs_given = b.refs_given.max(given))
+            .map_err(|_| CLOSED)?;
+    }
+    Ok(envelope)
 }
 
 /// Acts on the page, then says where it went if the action navigated.
@@ -364,4 +465,26 @@ fn new_png(bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
         }
     }
     unreachable!("some name is free")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eval_code_is_tried_as_an_expression_then_as_statements() {
+        assert_eq!(
+            eval_forms("const a = 1;\nconst b = 2;\na + b"),
+            [
+                "async () => (\nconst a = 1;\nconst b = 2;\na + b\n)",
+                "async () => {\nconst a = 1;\nconst b = 2;\n;return (\na + b\n);\n}",
+                "async () => {\nconst a = 1;\nconst b = 2;\na + b\n}",
+            ]
+        );
+        assert_eq!(eval_forms("document.title").len(), 2);
+        assert_eq!(
+            eval_forms("if (x) {\n  y()\n}")[1],
+            "async () => {\nif (x) {\n  y()\n;return (\n}\n);\n}"
+        );
+    }
 }

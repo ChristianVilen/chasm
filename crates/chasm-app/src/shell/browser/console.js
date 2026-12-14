@@ -1,7 +1,8 @@
 // Keeps the page's recent console messages and uncaught errors for
 // `chasm browser console`. It runs in the page's own world as each document
 // starts, before the page's scripts, and passes every call on to the
-// console it wraps. `window[Symbol.for("chasm.console")](clear)` reads them.
+// console it wraps. `window[Symbol.for("chasm.console")](clear)` reads them,
+// with how many there were in all.
 (() => {
     const KEY = Symbol.for("chasm.console");
     if (window[KEY]) return;
@@ -9,6 +10,8 @@
     const MAX_TEXT = 4000;
     const entries = [];
     let dropped = 0;
+    // Every message kept since the document started, cleared or not.
+    let total = 0;
 
     const shown = (value, depth = 0, seen = new WeakSet()) => {
         if (typeof value === "string") return value;
@@ -44,6 +47,7 @@
 
     const push = (level, text) => {
         entries.push({ level, text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text });
+        total++;
         if (entries.length > MAX) {
             entries.shift();
             dropped++;
@@ -78,7 +82,7 @@
 
     Object.defineProperty(window, KEY, {
         value: (clear) => {
-            const read = { entries: entries.slice(), dropped };
+            const read = { entries: entries.slice(), dropped, total };
             if (clear) {
                 entries.length = 0;
                 dropped = 0;

@@ -87,7 +87,7 @@ The chat's agent can also check the page it opened, on the page you see:
 
 - `chasm browser snapshot` prints an outline of the page, with refs such as `e4` for the elements it can act on.
 - `chasm browser click`, `fill` and `press` act on a ref or a CSS selector. An amber outline briefly marks each element the agent acts on. The page receives these as script events (`isTrusted` is false), so native-only behavior such as file pickers doesn't happen.
-- `chasm browser eval` runs a JavaScript expression in the page and prints the result as JSON. `chasm browser console` prints the page's recent console messages and errors.
+- `chasm browser eval` runs JavaScript in the page and prints its value as JSON: an expression, or statements whose last line is the value or that `return` it. Console messages the code logs go to stderr. `chasm browser console` prints the page's recent console messages and errors.
 - `chasm browser reload` reloads the page. `chasm browser screenshot [PATH]` saves a PNG, and only works while the chat is on screen.
 
 These commands also work on a page you haven't viewed yet: it loads out of sight, at 800×600 until you view the chat. While you mark an area to annotate, the agent can only take snapshots and read the console. macOS and Linux behave the same.

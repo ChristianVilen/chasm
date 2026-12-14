@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::SessionId;
-use chasm_protocol::{BrowserCall, BrowserCommand, BrowserUrl, OpenBrowser, ctl};
+use chasm_protocol::{BrowserCall, BrowserCommand, BrowserReply, BrowserUrl, OpenBrowser, ctl};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -66,10 +66,13 @@ pub enum Command {
         #[command(flatten)]
         target: Target,
     },
-    /// Evaluate a JavaScript expression in the page and print the result
-    /// as JSON. Promises are awaited. Use - to read the code from stdin.
+    /// Run JavaScript in the page and print its value as JSON. Give an
+    /// expression, or statements whose last line is the value or that
+    /// `return` it; await works. What the code logs to the console goes
+    /// to stderr. Use - to read the code from stdin.
+    /// Example: chasm browser eval 'const r = await fetch("/api"); r.status'
     Eval {
-        expression: String,
+        code: String,
         #[command(flatten)]
         target: Target,
     },
@@ -151,27 +154,31 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<()> {
                 key,
             },
         ),
-        Command::Eval { expression, target } => {
-            let expression = if expression == "-" {
+        Command::Eval { code, target } => {
+            let expression = if code == "-" {
                 std::io::read_to_string(std::io::stdin()).context("cannot read stdin")?
             } else {
-                expression
+                code
             };
             (target, BrowserCommand::Eval { expression })
         }
         Command::Console { clear, target } => (target, BrowserCommand::Console { clear }),
         Command::Reload { target } => (target, BrowserCommand::Reload {}),
     };
-    println!("{}", call(paths, &target, command)?);
+    let reply = call(paths, &target, command)?;
+    if !reply.log.is_empty() {
+        eprintln!("{}", reply.log);
+    }
+    println!("{}", reply.text);
     Ok(())
 }
 
 /// The page's answer to `command` on `target`'s browser.
-fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Result<String> {
+fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Result<BrowserReply> {
     let session = target.session(paths)?;
     let call = BrowserCall { session, command };
     match crate::request(paths, ctl::Request::Browser(call))? {
-        ctl::Response::Browser(reply) => Ok(reply.text),
+        ctl::Response::Browser(reply) => Ok(reply),
         other => Err(crate::unexpected("browser call", other)),
     }
 }
@@ -179,7 +186,7 @@ fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Resul
 /// Captures the page into the app's new temporary PNG, moved to `path`
 /// if one was given, and prints where it is.
 fn screenshot(paths: &ChannelPaths, path: Option<PathBuf>, target: Target) -> Result<()> {
-    let taken = PathBuf::from(call(paths, &target, BrowserCommand::Screenshot {})?);
+    let taken = PathBuf::from(call(paths, &target, BrowserCommand::Screenshot {})?.text);
     let Some(path) = path else {
         println!("{}", taken.display());
         return Ok(());

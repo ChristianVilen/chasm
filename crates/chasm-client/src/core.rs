@@ -1089,7 +1089,12 @@ mod tests {
                 _ => panic!("{:?}", fx.events),
             }
         };
-        let reply = |text: &str| Ok(chasm_protocol::BrowserReply { text: text.into() });
+        let reply = |text: &str| {
+            Ok(chasm_protocol::BrowserReply {
+                text: text.into(),
+                ..Default::default()
+            })
+        };
         let sent = |fx: Effects| match &fx.send[..] {
             [] => None,
             [ClientMsg::BrowserReply { call, .. }] => Some(*call),

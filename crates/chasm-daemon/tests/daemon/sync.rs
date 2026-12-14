@@ -581,6 +581,7 @@ fn browser_calls_are_answered_by_the_app() {
     });
     let reply = chasm_protocol::BrowserReply {
         text: "\"Settings\"".into(),
+        log: "[log] read".into(),
     };
     app.send(&ClientMsg::BrowserReply {
         call: id,
@@ -883,8 +884,9 @@ fn the_index_follows_sessions_and_projects() {
         }
     };
     wait(&mut store, "the daemon row", &|rows| {
-        rows.values()
-            .any(|r| matches!(r, Row::Daemon(d) if d.phase == chasm_protocol::DaemonPhase::Ready {}))
+        rows.values().any(
+            |r| matches!(r, Row::Daemon(d) if d.phase == chasm_protocol::DaemonPhase::Ready {}),
+        )
     });
 
     let repo = live.env.home.path().join("repo");

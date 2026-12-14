@@ -170,14 +170,23 @@ pub enum BrowserCommand {
 
 /// What the page answered a [`BrowserCall`], as text for the agent. Its
 /// `Debug` leaves out the text, which may hold the page's private URL.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrowserReply {
     pub text: String,
+    /// What the page's console got while the call ran, kept apart from
+    /// `text` so the answer stays the agent's to parse.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub log: String,
 }
 
 impl std::fmt::Debug for BrowserReply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "BrowserReply {{ {} bytes }}", self.text.len())
+        write!(
+            f,
+            "BrowserReply {{ {} bytes, {} bytes logged }}",
+            self.text.len(),
+            self.log.len()
+        )
     }
 }
 

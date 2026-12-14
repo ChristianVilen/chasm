@@ -3,7 +3,8 @@
     "call": 7,
     "result": {
       "Ok": {
-        "text": "- button \"Save\" [ref=e1]"
+        "text": "{\n  \"saved\": true\n}",
+        "log": "[log] saving"
       }
     }
   }

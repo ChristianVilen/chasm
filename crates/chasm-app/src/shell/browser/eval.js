@@ -1,8 +1,8 @@
-// Evaluates an agent's expression in the page's own world, awaiting a
-// promise, and returns `{ok, text}` with the value as JSON, or `{ok,
-// error}`. The expression takes the place of the one line that names
-// it, and sees the page's globals; this script's own names start with
-// `__chasm`.
+// Runs an agent's code in the page's own world, awaiting a promise, and
+// returns `{ok, text, log}` with the value as JSON, or `{ok, error, log}`;
+// `log` holds what the page's console got meanwhile. The code, as an async
+// function, takes the place of the one line that names it, and sees the
+// page's globals; this script's own names start with `__chasm`.
 const __chasmDescribe = (el) => {
     const id = el.id ? `#${el.id}` : "";
     const classes = typeof el.className === "string" && el.className.trim() ? `.${el.className.trim().split(/\s+/).join(".")}` : "";
@@ -43,25 +43,42 @@ const __chasmShow = (value) => {
         return __chasmJson(value, true);
     }
 };
+const __chasmConsole = window[Symbol.for("chasm.console")];
+const __chasmBefore = __chasmConsole ? __chasmConsole(false).total : 0;
+// What the console got since the code started.
+const __chasmLog = () => {
+    if (!__chasmConsole) return "";
+    const { entries, total } = __chasmConsole(false);
+    const fresh = entries.slice(Math.max(0, entries.length - (total - __chasmBefore)));
+    return fresh.map((e) => `[${e.level}] ${e.text}`).join("\n");
+};
+const __chasmAnswer = (answer) => JSON.stringify({ ...answer, log: __chasmLog() });
 let __chasmValue;
 try {
-    __chasmValue = await (async () => (
-__CHASM_EXPRESSION__
-    ))();
+    __chasmValue = await (
+__CHASM_EVAL__
+    )();
 } catch (e) {
     let error;
     try {
-        error = e instanceof Error ? `${e.name}: ${e.message}` : `Thrown: ${__chasmShow(e)}`;
+        if (e instanceof Error) {
+            // The stack's first lines say where in the page it was thrown.
+            // WebKit writes `name@where`; frames from nowhere are chasm's own.
+            const stack = (e.stack || "").split("\n").filter((line) => !/@$|^$/.test(line)).slice(0, 8);
+            error = [`${e.name}: ${e.message}`, ...stack.map((line) => `    at ${line}`)].join("\n");
+        } else {
+            error = `Thrown: ${__chasmShow(e)}`;
+        }
     } catch {
         error = "Thrown: a value that can't be shown";
     }
-    return JSON.stringify({ ok: false, error });
+    return __chasmAnswer({ ok: false, error });
 }
 let __chasmText;
 try {
     __chasmText = __chasmShow(__chasmValue) ?? "undefined";
 } catch (e) {
-    return JSON.stringify({ ok: false, error: `The result can't be shown as JSON: ${e?.message ?? e}` });
+    return __chasmAnswer({ ok: false, error: `The result can't be shown as JSON: ${e?.message ?? e}` });
 }
 if (__chasmText.length > 100000) __chasmText = `${__chasmText.slice(0, 100000)}… (cut at 100000 characters)`;
-return JSON.stringify({ ok: true, text: __chasmText });
+return __chasmAnswer({ ok: true, text: __chasmText });

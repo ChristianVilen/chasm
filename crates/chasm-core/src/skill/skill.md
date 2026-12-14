@@ -234,7 +234,7 @@ chasm browser click e4                 # a ref from the latest snapshot
 chasm browser fill e2 "Ada"            # replace a field's text, or pick an option
 chasm browser press Enter --on e2      # a key or chord: Tab, Shift+Tab, Escape
 chasm browser click "#save"            # a CSS selector that matches one element
-chasm browser eval "document.title"    # a JS expression, printed as JSON
+chasm browser eval "document.title"    # JavaScript, its value printed as JSON
 chasm browser console                  # recent console messages and errors
 chasm browser reload
 chasm browser screenshot /tmp/page.png # needs the page on screen
@@ -247,8 +247,11 @@ chasm browser screenshot /tmp/page.png # needs the page on screen
   `isTrusted` is false. Native-only behavior, like file pickers or
   clipboard access, doesn't happen. A covered or disabled element is
   refused with the reason.
-- `eval` runs in the page's own scope and awaits promises. Wrap
-  statements in `(() => { ... })()`.
+- `eval` runs in the page's own scope, and `await` works. Give an
+  expression or statements; the value is the last line's, or what
+  `return` gives. A multi-line script can come from stdin with
+  `chasm browser eval - <<'JS'`. What the code logs goes to stderr, so
+  stdout holds only the JSON. A thrown error comes with its stack.
 - `console --clear` empties the list after reading it, so the next read
   shows only new messages.
 - An action that navigates reports the new address. To go to another
