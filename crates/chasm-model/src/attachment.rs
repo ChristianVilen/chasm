@@ -1,10 +1,13 @@
-//! Files a prompt carries beside its text: images and large pastes.
+//! Files a prompt carries beside its text: images, large pastes and
+//! videos.
 //!
-//! An attachment's bytes live in the channel's attachment store, a
-//! directory of files named by the SHA-256 of their content
+//! An image's or pasted text's bytes live in the channel's attachment
+//! store, a directory of files named by the SHA-256 of their content
 //! (`chasm_core::channel::ChannelPaths::attachment`), which the app and
 //! chasmd share. Prompts, drafts and transcript items hold only an
-//! [`Attachment`], which names its file by [`BlobId`].
+//! [`Attachment`], which names its file by [`BlobId`]. A video stays
+//! where it is: its attachment names it by path, and only a still of it
+//! for showing goes into the store.
 
 use std::fmt;
 
@@ -61,9 +64,9 @@ impl fmt::Display for BlobId {
     }
 }
 
-/// A file a prompt carries. The agent gets an image as an image and a
-/// pasted text as text, after the attachments before it and before the
-/// prompt's own text.
+/// A file a prompt carries. The agent gets an image as an image, a
+/// pasted text as text and a video as its path, after the attachments
+/// before it and before the prompt's own text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attachment {
     Image {
@@ -83,18 +86,45 @@ pub enum Attachment {
         bytes: u64,
         lines: u32,
     },
+    /// A video file, referenced where it is rather than copied: harnesses
+    /// take no video, so the agent gets its path and reads it itself.
+    Video {
+        /// Its absolute path.
+        path: String,
+        bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        /// A still from its start, to show.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        poster: Option<Poster>,
+    },
+}
+
+/// A PNG still of a video in the attachment store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Poster {
+    pub blob: BlobId,
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Attachment {
-    pub fn blob(&self) -> &BlobId {
+    /// The file in the store the agent gets, and its size: none for a
+    /// video, which it gets by path.
+    pub fn sent(&self) -> Option<(&BlobId, u64)> {
         match self {
-            Self::Image { blob, .. } | Self::Text { blob, .. } => blob,
+            Self::Image { blob, bytes, .. } | Self::Text { blob, bytes, .. } => {
+                Some((blob, *bytes))
+            }
+            Self::Video { .. } => None,
         }
     }
 
-    pub fn bytes(&self) -> u64 {
+    /// The file it names in the store, a video's still for a video.
+    pub fn blob(&self) -> Option<&BlobId> {
         match self {
-            Self::Image { bytes, .. } | Self::Text { bytes, .. } => *bytes,
+            Self::Image { blob, .. } | Self::Text { blob, .. } => Some(blob),
+            Self::Video { poster, .. } => poster.as_ref().map(|p| &p.blob),
         }
     }
 
@@ -108,8 +138,14 @@ impl Attachment {
             Self::Image { name: Some(n), .. } => n.clone(),
             Self::Image { .. } => "Image".to_owned(),
             Self::Text { lines, .. } => format!("Pasted text · {lines} lines"),
+            Self::Video { path, .. } => file_name(path).to_owned(),
         }
     }
+}
+
+/// The last component of `path`, or all of it.
+pub fn file_name(path: &str) -> &str {
+    path.rsplit('/').find(|s| !s.is_empty()).unwrap_or(path)
 }
 
 #[cfg(test)]

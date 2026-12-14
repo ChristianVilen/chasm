@@ -291,7 +291,8 @@ mod tests {
             .write_image_data(&[0x12, 0x34, 0xab, 0xcd])
             .unwrap();
         let image = bytes(&store, png, None).unwrap();
-        let stored = std::fs::read(attachments::path(&store, image.blob().as_str())).unwrap();
+        let stored =
+            std::fs::read(attachments::path(&store, image.blob().unwrap().as_str())).unwrap();
         let decoded = image::load_from_memory(&stored).unwrap();
         assert_eq!(decoded.dimensions(), (1, 2));
         assert_eq!(decoded.as_luma16().unwrap().as_raw(), &[0x1234, 0xabcd]);

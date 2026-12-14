@@ -5757,7 +5757,7 @@ pub(crate) mod tests {
 
         let file =
             attachments::import(&paths, attachments::Pending::Text("details".into())).unwrap();
-        let path = chasm_core::attachments::path(&paths, file.blob().as_str());
+        let path = chasm_core::attachments::path(&paths, file.blob().unwrap().as_str());
         chat.update(cx, |chat, cx| {
             let own = chat.own_mut(&ask_id(), 1);
             own.importing = 0;

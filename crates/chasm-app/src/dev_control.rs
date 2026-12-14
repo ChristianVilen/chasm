@@ -56,7 +56,8 @@
 //!   only what the input changes; they answer `sent=<count>
 //!   max_late_ms=<latest an event went out after its time>`.
 //! - `paste PATH|text:TEXT` pastes into the focused view as ⌘V would: the
-//!   image file at PATH (by its extension) or the file's text, or TEXT,
+//!   image file at PATH (by its extension), the video file at PATH as
+//!   Finder copies it, or the file's text, or TEXT,
 //!   read through the editor's clipboard override, so the user's clipboard
 //!   is left alone. `paste-as-text` pastes it as ⇧⌘V would.
 //! - `drop X Y PATH...` drops the files at (X, Y) as Finder would, without
@@ -820,6 +821,13 @@ async fn settled(
 /// The clipboard as copying `path` in an app leaves it: an image's
 /// bytes, or the file's text.
 fn clipboard_file(path: &std::path::Path) -> Result<gpui::ClipboardItem> {
+    if crate::chat::attachments::video::is_video_path(path) {
+        return Ok(gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![path.to_owned()].into(),
+            ))],
+        });
+    }
     let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
     let format = match path.extension().and_then(|e| e.to_str()) {
         Some("png") => Some(gpui::ImageFormat::Png),

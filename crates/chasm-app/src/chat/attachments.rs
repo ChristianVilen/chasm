@@ -1,7 +1,7 @@
 //! A prompt's attachments in the app: taking pasted and dropped images and
-//! large pastes into the channel's attachment store, the composer's chips
-//! for them, the sent images' thumbnails in the transcript, and a pasted
-//! text's contents under its chip.
+//! large pastes into the channel's attachment store and videos by path,
+//! the composer's chips for them, the sent images' and videos' thumbnails
+//! in the transcript, and a pasted text's contents under its chip.
 //!
 //! Images and pasted texts are read from the store off the main thread;
 //! the windows draw again as each arrives. Read images are kept up to
@@ -10,6 +10,7 @@
 pub(super) mod images;
 mod import_image;
 mod png_rows;
+pub(crate) mod video;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read as _;
@@ -127,7 +128,8 @@ pub fn paths(cx: &App) -> Option<ChannelPaths> {
 /// What a paste or drop brings into the composer.
 #[derive(Debug, PartialEq)]
 pub enum Intake {
-    /// Images and large pastes, to read and store off the main thread.
+    /// Images, videos and large pastes, to read and store off the main
+    /// thread.
     Files(Vec<Pending>),
     /// Text to put at the cursor.
     Text(String),
@@ -141,21 +143,29 @@ pub enum Pending {
         name: Option<String>,
     },
     ImageFile(PathBuf),
+    /// A video, attached by its path.
+    Video(PathBuf),
     Text(String),
 }
 
-/// What dropped `paths` bring: their images as attachments, and every
-/// other path as text, escaped as a terminal pastes a dropped file's.
+/// What dropped `paths` bring: their images and videos as attachments,
+/// and every other path as text, escaped as a terminal pastes a dropped
+/// file's.
 pub fn dropped(paths: &[PathBuf]) -> Vec<Intake> {
-    let (images, others): (Vec<_>, Vec<_>) = paths.iter().partition(|p| is_image_path(p));
+    let mut files = Vec::new();
+    let mut others = Vec::new();
+    for p in paths {
+        if is_image_path(p) {
+            files.push(Pending::ImageFile(p.clone()));
+        } else if video::is_video_path(p) && p.is_absolute() {
+            files.push(Pending::Video(p.clone()));
+        } else {
+            others.push(p);
+        }
+    }
     let mut out = Vec::new();
-    if !images.is_empty() {
-        out.push(Intake::Files(
-            images
-                .into_iter()
-                .map(|p| Pending::ImageFile(p.clone()))
-                .collect(),
-        ));
+    if !files.is_empty() {
+        out.push(Intake::Files(files));
     }
     if !others.is_empty() {
         let text = others
@@ -229,6 +239,7 @@ pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, Stri
     match pending {
         Pending::Image { bytes, name } => import_image::bytes(paths, bytes, name),
         Pending::ImageFile(path) => import_image::file(paths, &path),
+        Pending::Video(path) => video::import(paths, &path),
         Pending::Text(text) => {
             let id = chasm_core::attachments::store(paths, text.as_bytes())
                 .map_err(|e| format!("cannot store the paste: {e}"))?;
@@ -242,15 +253,22 @@ pub fn import(paths: &ChannelPaths, pending: Pending) -> Result<Attachment, Stri
 }
 
 /// `attachments` in a few words, for a row that shows only text: "2
-/// images · pasted text".
+/// images · video · pasted text".
 pub fn summary(attachments: &[Attachment]) -> Option<String> {
-    let images = attachments.iter().filter(|a| a.is_image()).count();
-    let texts = attachments.len() - images;
+    let count = |kind: fn(&Attachment) -> bool| attachments.iter().filter(|a| kind(a)).count();
+    let images = count(|a| matches!(a, Attachment::Image { .. }));
+    let videos = count(|a| matches!(a, Attachment::Video { .. }));
+    let texts = count(|a| matches!(a, Attachment::Text { .. }));
     let mut parts = Vec::new();
     match images {
         0 => {}
         1 => parts.push("1 image".to_owned()),
         n => parts.push(format!("{n} images")),
+    }
+    match videos {
+        0 => {}
+        1 => parts.push("video".to_owned()),
+        n => parts.push(format!("{n} videos")),
     }
     match texts {
         0 => {}
@@ -281,8 +299,9 @@ fn thousands(n: u32) -> String {
     out
 }
 
-/// An image attachment's picture, `w`×`h` design pixels with corners of
-/// `radius`, or a placeholder for one whose file is gone.
+/// An image attachment's picture, or a video's still, `w`×`h` design
+/// pixels with corners of `radius`, or a placeholder for one whose file is
+/// gone or a video without a still.
 fn picture(
     a: &Attachment,
     w: f32,
@@ -291,7 +310,17 @@ fn picture(
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
-    match images::thumbnail(a, window, cx) {
+    let (shown, glyph) = match a {
+        Attachment::Video { poster, .. } => (
+            poster.as_ref().and_then(|p| {
+                let still = video::poster_image(p);
+                images::thumbnail(&still, window, cx)
+            }),
+            Icon::Video,
+        ),
+        _ => (images::thumbnail(a, window, cx), Icon::Image),
+    };
+    match shown {
         // The box clips the picture: an image's own aspect ratio must not
         // size it, so it fills a box of the given size and is cropped to it.
         Some(source) => div()
@@ -316,9 +345,7 @@ fn picture(
             .justify_center()
             .rounded(radius)
             .bg(style::panel2())
-            .child(
-                icon(Icon::Image, style::r((w.min(h) * 0.6).min(16.))).text_color(style::faint()),
-            )
+            .child(icon(glyph, style::r((w.min(h) * 0.6).min(16.))).text_color(style::faint()))
             .into_any_element(),
     }
 }
@@ -640,8 +667,22 @@ pub fn chip(
             format!("{width}×{height} · {}", crate::fmt::bytes(*bytes)),
         ),
         Attachment::Text { bytes, lines, .. } => text_parts(*bytes, *lines),
+        Attachment::Video {
+            bytes, duration_ms, ..
+        } => (
+            div()
+                .flex_none()
+                .child(picture(a, 18., 18., style::radius::R3, window, cx))
+                .into_any_element(),
+            a.label(),
+            video::detail(*duration_ms, *bytes),
+        ),
     };
     let text = matches!(a, Attachment::Text { .. });
+    let video = match a {
+        Attachment::Video { path, .. } => Some(SharedString::from(path.clone())),
+        _ => None,
+    };
     div()
         .id(("attachment", id))
         .flex_none()
@@ -694,6 +735,13 @@ pub fn chip(
                         }),
                 )
         })
+        .when_some(video, |chip, path| {
+            let tip = path.clone();
+            chip.cursor_pointer()
+                .hover(|s| s.bg(style::panel2()))
+                .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                .on_click(move |_, _, cx| video::open(&path, cx))
+        })
         .child(
             div()
                 .id(("attachment-remove", id))
@@ -733,7 +781,8 @@ fn thumbnail_size(width: u32, height: u32) -> (f32, f32) {
 }
 
 /// The images of a sent prompt, as thumbnails above its text, which
-/// `on_view` shows at full size by its index, and a chip for each pasted
+/// `on_view` shows at full size by its index, its videos as stills or
+/// chips that open them in their app, and a chip for each pasted
 /// text, which `on_open` opens or closes by its index, open if `open` says
 /// so.
 pub fn thumbnails(
@@ -772,6 +821,7 @@ pub fn thumbnails(
                     .on_click(move |_, _, cx| on_open(i, cx))
                     .into_any_element()
             }
+            Attachment::Video { .. } => sent_video(i, a, window, cx),
         })
         .collect();
     Some(
@@ -783,6 +833,119 @@ pub fn thumbnails(
             .children(items)
             .into_any_element(),
     )
+}
+
+/// A sent video in the transcript: its still, with a play mark and its
+/// name and duration under it, or without a still a chip with its icon.
+/// A click opens it in its app.
+fn sent_video(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> AnyElement {
+    let Attachment::Video {
+        path,
+        bytes,
+        duration_ms,
+        poster,
+    } = a
+    else {
+        return div().into_any_element();
+    };
+    let detail = video::detail(*duration_ms, *bytes);
+    let tip = SharedString::from(path.clone());
+    let path = path.clone();
+    let base = div()
+        .id(("video", i))
+        .flex_none()
+        .cursor_pointer()
+        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        .on_click(move |_, _, cx| video::open(&path, cx));
+    let Some(poster) = poster else {
+        return base
+            .h(style::height::H26)
+            .max_w(style::r(260.))
+            .pl(style::r(9.))
+            .pr(style::r(9.))
+            .flex()
+            .items_center()
+            .gap(style::r(7.))
+            .border_1()
+            .border_color(style::border())
+            .rounded(style::radius::R6)
+            .bg(style::panel())
+            .ty(style::ty::CAPTION)
+            .text_color(style::text2())
+            .hover(|s| s.bg(style::panel2()))
+            .child(icon(Icon::Video, style::icon::I12).text_color(style::faint()))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(a.label())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(style::faint())
+                    .child(SharedString::from(detail)),
+            )
+            .into_any_element();
+    };
+    let (w, h) = thumbnail_size(poster.width, poster.height);
+    let play = div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .size(style::r(28.))
+                .rounded_full()
+                .bg(gpui::rgba(0x0000_0099))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(Icon::Play, style::icon::I12).text_color(gpui::white())),
+        );
+    let caption = div()
+        .absolute()
+        .bottom(style::r(4.))
+        .left(style::r(4.))
+        .right(style::r(4.))
+        .flex()
+        .gap(style::r(5.))
+        .ty(style::ty::CAPTION)
+        .child(
+            div()
+                .min_w_0()
+                .px(style::r(5.))
+                .rounded(style::radius::R4)
+                .bg(gpui::rgba(0x0000_0099))
+                .text_color(gpui::white())
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(SharedString::from(a.label())),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .px(style::r(5.))
+                .rounded(style::radius::R4)
+                .bg(gpui::rgba(0x0000_0099))
+                .text_color(gpui::white())
+                .child(SharedString::from(detail)),
+        );
+    base.relative()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .hover(|s| s.border_color(style::edge()))
+        .child(picture(a, w, h, style::radius::R7, window, cx))
+        .child(play)
+        .child(caption)
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -1038,6 +1201,40 @@ mod tests {
     }
 
     #[test]
+    fn drops_and_copied_files_attach_videos_by_path() {
+        let got = dropped(&[
+            PathBuf::from("/Movies/Back to Bug/clip 1.MP4"),
+            PathBuf::from("/tmp/a.png"),
+            PathBuf::from("/tmp/b.mov"),
+            PathBuf::from("relative.webm"),
+            PathBuf::from("/tmp/notes.txt"),
+        ]);
+        assert_eq!(
+            got,
+            [
+                Intake::Files(vec![
+                    Pending::Video("/Movies/Back to Bug/clip 1.MP4".into()),
+                    Pending::ImageFile("/tmp/a.png".into()),
+                    Pending::Video("/tmp/b.mov".into()),
+                ]),
+                Intake::Text("relative.webm /tmp/notes.txt ".into()),
+            ]
+        );
+        // Files copied in Finder paste as a drop does.
+        let mut copied = gpui::ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(gpui::ExternalPaths(
+                vec![PathBuf::from("/tmp/c.webm")].into(),
+            ))],
+        };
+        assert_eq!(
+            pasted(&mut copied),
+            Some(vec![Intake::Files(vec![Pending::Video(
+                "/tmp/c.webm".into()
+            )])])
+        );
+    }
+
+    #[test]
     fn only_a_large_paste_becomes_a_chip() {
         let mut small = gpui::ClipboardItem::new_string("hi".into());
         assert_eq!(pasted(&mut small), None);
@@ -1071,6 +1268,17 @@ mod tests {
             with_summary("look", &[image.clone(), image, text]),
             "look · 2 images · pasted text"
         );
+        let video = Attachment::Video {
+            path: "/m/a.mp4".into(),
+            bytes: 1,
+            duration_ms: None,
+            poster: None,
+        };
+        assert_eq!(
+            with_summary("why", &[video.clone(), video.clone()]),
+            "why · 2 videos"
+        );
+        assert_eq!(with_summary("", &[video]), "video");
         assert_eq!(thousands(1284), "1,284");
     }
 }

@@ -1528,7 +1528,10 @@ fn prepare(
     // one carries it.
     let mut catch_up = None;
     if let Some(owed) = owed {
-        let carried: u64 = attachments.iter().map(|a| a.bytes()).sum();
+        let carried: u64 = attachments
+            .iter()
+            .filter_map(|a| a.sent().map(|(_, bytes)| bytes))
+            .sum();
         let budget = carry_budget(carried as usize, &prompt.text);
         if let Some(text) = crate::carry::render(shared, session, owed, budget)? {
             content.insert(0, PromptContent::Text(text));

@@ -1053,14 +1053,13 @@ impl ChatView {
         let Some(ix) = list.iter().position(|a| a == attachment) else {
             return;
         };
-        let Some(text) = attachments::pasted_text(attachment.blob(), cx) else {
+        let Attachment::Text { blob, .. } = attachment else {
             return;
         };
-        if self
-            .draft_pasted
-            .as_ref()
-            .is_some_and(|p| &p.blob == attachment.blob())
-        {
+        let Some(text) = attachments::pasted_text(blob, cx) else {
+            return;
+        };
+        if self.draft_pasted.as_ref().is_some_and(|p| &p.blob == blob) {
             self.draft_pasted = None;
         }
         let mark = self.converted.len() as u64;
@@ -1143,22 +1142,24 @@ impl ChatView {
         let open = self
             .draft_pasted
             .as_ref()
-            .filter(|p| list.iter().any(|a| a.blob() == &p.blob));
+            .filter(|p| list.iter().any(|a| a.blob() == Some(&p.blob)));
         let mut chips: Vec<_> = list
             .iter()
             .enumerate()
             .map(|(ix, a)| {
                 let (opener, editor, chat) = (chat.clone(), chat.clone(), chat.clone());
-                let (blob, attachment) = (a.blob().clone(), a.clone());
+                let (blob, attachment) = (a.blob().cloned(), a.clone());
                 let edited = a.clone();
                 attachments::chip(
                     ix,
                     a,
-                    open.is_some_and(|p| &p.blob == a.blob()),
+                    open.is_some_and(|p| a.blob() == Some(&p.blob)),
                     move |cx| {
-                        opener
-                            .update(cx, |this, cx| this.toggle_draft_pasted(&blob, cx))
-                            .ok();
+                        if let Some(blob) = &blob {
+                            opener
+                                .update(cx, |this, cx| this.toggle_draft_pasted(blob, cx))
+                                .ok();
+                        }
                     },
                     move |window, cx| {
                         editor
@@ -1181,13 +1182,14 @@ impl ChatView {
             && (importing || matches!(list.last(), Some(Attachment::Text { .. })));
         let panel = open.map(|preview| {
             let blob = &preview.blob;
-            let on_edit = (list.iter().find(|a| a.blob() == blob).cloned()).map(|attachment| {
-                let chat = chat.clone();
-                Box::new(move |window: &mut Window, cx: &mut App| {
-                    chat.update(cx, |this, cx| this.edit_as_text(&attachment, window, cx))
-                        .ok();
-                }) as attachments::OnEdit
-            });
+            let on_edit =
+                (list.iter().find(|a| a.blob() == Some(blob)).cloned()).map(|attachment| {
+                    let chat = chat.clone();
+                    Box::new(move |window: &mut Window, cx: &mut App| {
+                        chat.update(cx, |this, cx| this.edit_as_text(&attachment, window, cx))
+                            .ok();
+                    }) as attachments::OnEdit
+                });
             let shown = preview.shown(cx);
             let select = chasm_ui::selectable::Select {
                 state: self.draft_pasted_selection.clone(),

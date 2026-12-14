@@ -1510,10 +1510,11 @@ impl ChatView {
     ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         for (i, a) in attachments.iter().enumerate() {
-            let Some(slot) = self.pasted.get_mut(&(key.clone(), i)) else {
+            let (Some(slot), Some(blob)) = (self.pasted.get_mut(&(key.clone(), i)), a.blob())
+            else {
                 continue;
             };
-            let shown = super::attachments::TextPreview::for_chip(slot, a.blob(), cx);
+            let shown = super::attachments::TextPreview::for_chip(slot, blob, cx);
             let body = self.select_body(ix, 1);
             let select = Select {
                 state: body.state,
@@ -1526,7 +1527,7 @@ impl ChatView {
             out.push(
                 super::attachments::pasted_panel(
                     format!("pasted-copy-{i}").into(),
-                    a.blob(),
+                    blob,
                     &shown,
                     text,
                     None,

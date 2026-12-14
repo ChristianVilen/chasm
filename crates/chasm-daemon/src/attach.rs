@@ -13,6 +13,8 @@ use chasm_shim_protocol::MAX_WRITE;
 
 /// The longest name an image attachment carries, in characters.
 const MAX_NAME: usize = 255;
+/// The longest path a video attachment carries, in bytes.
+const MAX_PATH: usize = 4096;
 
 /// `attachments` as their column holds them.
 pub fn to_json(attachments: &[Attachment]) -> String {
@@ -29,8 +31,8 @@ pub fn from_json(json: &str) -> Vec<Attachment> {
 }
 
 /// Why `attachments` can't be kept with a draft or prompt, if they
-/// can't: too many, an image of a type the agent doesn't take, or a name
-/// too long.
+/// can't: too many, an image of a type the agent doesn't take, a name
+/// too long, or a video's path relative, too long or over lines.
 pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
     if attachments.len() > MAX_ATTACHMENTS {
         return Err(format!(
@@ -38,16 +40,23 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
         ));
     }
     for a in attachments {
-        if let Attachment::Image {
-            media_type, name, ..
-        } = a
-        {
-            if !IMAGE_TYPES.contains(&media_type.as_str()) {
-                return Err(format!("{media_type} images can't be sent"));
+        match a {
+            Attachment::Image {
+                media_type, name, ..
+            } => {
+                if !IMAGE_TYPES.contains(&media_type.as_str()) {
+                    return Err(format!("{media_type} images can't be sent"));
+                }
+                if name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
+                    return Err(format!("an image's name is over {MAX_NAME} characters"));
+                }
             }
-            if name.as_ref().is_some_and(|n| n.chars().count() > MAX_NAME) {
-                return Err(format!("an image's name is over {MAX_NAME} characters"));
+            Attachment::Video { path, .. } => {
+                if !path.starts_with('/') || path.len() > MAX_PATH || path.contains(['\n', '\r']) {
+                    return Err("a video's path must be absolute and on one line".to_owned());
+                }
             }
+            Attachment::Text { .. } => {}
         }
     }
     Ok(())
@@ -56,7 +65,7 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
 /// Why `attachments` can't be sent, if they can't: as [`check_refs`]
 /// says, or together too large to write, or a file missing from the
 /// store, not a plain file, or of another size than its attachment says.
-/// It reads no file.
+/// It reads no file, and doesn't look for a video, which goes by path.
 pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), String> {
     check_refs(attachments)?;
     // As written: an image in base64, each with its source line.
@@ -67,6 +76,7 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
             line + match a {
                 Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
                 Attachment::Text { bytes, .. } => *bytes,
+                Attachment::Video { .. } => 0,
             }
         })
         .sum();
@@ -75,22 +85,20 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
             "the attachments are over the {MAX_WRITE}-byte limit"
         ));
     }
-    for a in attachments {
-        let path = attachments::path(paths, a.blob().as_str());
+    for (blob, bytes) in attachments.iter().filter_map(Attachment::sent) {
+        let path = attachments::path(paths, blob.as_str());
         match fs::symlink_metadata(&path) {
             Ok(meta) if !meta.file_type().is_file() => {
-                return Err(format!("attachment {} is not a file", a.blob()));
+                return Err(format!("attachment {blob} is not a file"));
             }
-            Ok(meta) if meta.len() == a.bytes() => {}
+            Ok(meta) if meta.len() == bytes => {}
             Ok(meta) => {
                 return Err(format!(
-                    "attachment {} has {} bytes, not {}",
-                    a.blob(),
+                    "attachment {blob} has {} bytes, not {bytes}",
                     meta.len(),
-                    a.bytes()
                 ));
             }
-            Err(e) => return Err(format!("attachment {}: {e}", a.blob())),
+            Err(e) => return Err(format!("attachment {blob}: {e}")),
         }
     }
     Ok(())
@@ -98,8 +106,9 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 
 /// What the agent gets for a prompt of `text` with `attachments`: each
 /// attachment in order, its [`source_line`] then an image as an image and
-/// a pasted text as text, then `text` unless it is empty. The line lets
-/// the agent pass the file on by path. An attachment whose file can't be
+/// a pasted text as text, or a video as its path alone, then `text`
+/// unless it is empty. The line lets the agent pass the file on by path.
+/// An attachment whose file can't be
 /// read, or no longer holds what it named, becomes a note saying so, so
 /// the prompt still goes. Each file read is [refreshed]: see
 /// [`attachments`] for how long that keeps it.
@@ -108,12 +117,15 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<PromptContent> {
     let mut content: Vec<PromptContent> = attachments
         .iter()
-        .flat_map(|a| match part(paths, a) {
-            Ok(part) => {
-                attachments::refresh(paths, a.blob().as_str());
+        .flat_map(|a| match (a, part(paths, a)) {
+            (Attachment::Video { path, .. }, _) => vec![PromptContent::Text(path.clone())],
+            (_, Ok(part)) => {
+                if let Some(blob) = a.blob() {
+                    attachments::refresh(paths, blob.as_str());
+                }
                 vec![PromptContent::Text(source_line(paths, a)), part]
             }
-            Err(note) => vec![PromptContent::Text(note)],
+            (_, Err(note)) => vec![PromptContent::Text(note)],
         })
         .collect();
     if !text.is_empty() || content.is_empty() {
@@ -125,13 +137,15 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
 
 /// The line naming the file of attachment `a` that goes with it to the
 /// agent, as Claude Code names an image it reads:
-/// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`.
+/// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`;
+/// a video's own path, which is all it sends.
 pub fn source_line(paths: &ChannelPaths, a: &Attachment) -> String {
-    let kind = match a {
-        Attachment::Image { .. } => "Image",
-        Attachment::Text { .. } => "Pasted text",
+    let (kind, blob) = match a {
+        Attachment::Image { blob, .. } => ("Image", blob),
+        Attachment::Text { blob, .. } => ("Pasted text", blob),
+        Attachment::Video { path, .. } => return path.clone(),
     };
-    let path = attachments::path(paths, a.blob().as_str());
+    let path = attachments::path(paths, blob.as_str());
     format!("[{kind}: source: {}]", path.display())
 }
 
@@ -145,17 +159,21 @@ pub fn pasted(paths: &ChannelPaths, a: &Attachment) -> Option<String> {
 }
 
 /// What attachment `a` sends, or the note sent instead when its file
-/// can't be read or no longer holds what it named.
+/// can't be read or no longer holds what it named. A video sends its
+/// path.
 fn part(paths: &ChannelPaths, a: &Attachment) -> Result<PromptContent, String> {
-    let bytes = match fs::read(attachments::path(paths, a.blob().as_str())) {
-        Ok(bytes) if attachments::id_of(&bytes) == a.blob().as_str() => bytes,
+    let Some((blob, _)) = a.sent() else {
+        return Ok(PromptContent::Text(source_line(paths, a)));
+    };
+    let bytes = match fs::read(attachments::path(paths, blob.as_str())) {
+        Ok(bytes) if attachments::id_of(&bytes) == blob.as_str() => bytes,
         Ok(_) => {
-            eprintln!("chasmd: attachment {} changed in the store", a.blob());
-            return Err(format!("[attachment {} is missing]", a.blob()));
+            eprintln!("chasmd: attachment {blob} changed in the store");
+            return Err(format!("[attachment {blob} is missing]"));
         }
         Err(e) => {
-            eprintln!("chasmd: cannot read attachment {}: {e}", a.blob());
-            return Err(format!("[attachment {} is missing]", a.blob()));
+            eprintln!("chasmd: cannot read attachment {blob}: {e}");
+            return Err(format!("[attachment {blob} is missing]"));
         }
     };
     Ok(match a {
@@ -163,7 +181,7 @@ fn part(paths: &ChannelPaths, a: &Attachment) -> Result<PromptContent, String> {
             media_type: media_type.clone(),
             data: base64::engine::general_purpose::STANDARD.encode(bytes),
         },
-        Attachment::Text { .. } => {
+        Attachment::Text { .. } | Attachment::Video { .. } => {
             PromptContent::Text(String::from_utf8_lossy(&bytes).into_owned())
         }
     })
@@ -245,6 +263,35 @@ mod tests {
             [PromptContent::Text("hi".into())]
         );
         assert_eq!(from_json(&to_json(&atts)), atts);
+    }
+
+    #[test]
+    fn a_video_goes_by_its_path_and_needs_no_file() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let video = |path: &str| Attachment::Video {
+            path: path.into(),
+            bytes: 9_000_000_000,
+            duration_ms: Some(1500),
+            poster: Some(chasm_model::Poster {
+                blob: "0".repeat(64).parse().unwrap(),
+                width: 16,
+                height: 9,
+            }),
+        };
+        let clip = video("/Movies/Back to Bug/a clip.mp4");
+        // Neither its size nor a missing still or file holds it back.
+        assert_eq!(check(&paths, std::slice::from_ref(&clip)), Ok(()));
+        assert_eq!(
+            content(&paths, "why does it flash?", std::slice::from_ref(&clip)),
+            [
+                PromptContent::Text("/Movies/Back to Bug/a clip.mp4".into()),
+                PromptContent::Text("why does it flash?".into()),
+            ]
+        );
+        assert_eq!(from_json(&to_json(std::slice::from_ref(&clip))), [clip]);
+        assert!(check_refs(&[video("clip.mp4")]).is_err());
+        assert!(check_refs(&[video("/a\nb.mp4")]).is_err());
     }
 
     #[test]

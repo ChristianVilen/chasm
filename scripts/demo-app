@@ -254,7 +254,8 @@ permission:
                With hold, the button stays down and the window draws
                the drag, for a shot of it; release lets it go at X, Y.
   paste        Paste FILE into the focused view as ⌘V would: an image by
-               its extension, or else its text. With --as-text, as ⇧⌘V
+               its extension, a video as Finder copies one, or else its
+               text. With --as-text, as ⇧⌘V
                would, which pastes a long text into the composer as text.
                The user's clipboard is left alone.
   drop         Drop the FILEs at X, Y as Finder would, without

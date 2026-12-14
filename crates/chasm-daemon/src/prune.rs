@@ -410,7 +410,10 @@ fn named_attachments(db: &Connection) -> rusqlite::Result<Option<HashSet<String>
         let Ok(list) = serde_json::from_str::<Vec<chasm_model::Attachment>>(&json) else {
             return Ok(None);
         };
-        named.extend(list.iter().map(|a| a.blob().as_str().to_owned()));
+        named.extend(
+            list.iter()
+                .filter_map(|a| Some(a.blob()?.as_str().to_owned())),
+        );
     }
     Ok(Some(named))
 }

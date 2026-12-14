@@ -264,7 +264,9 @@ impl Viewer {
     /// once read.
     fn bitmap(&self, across: f32, cx: &App) -> Option<Arc<RenderImage>> {
         let preview = match &self.picture {
-            Picture::Sent(image) => super::attachments::images::cached(image.blob(), cx),
+            Picture::Sent(image) => image
+                .blob()
+                .and_then(|b| super::attachments::images::cached(b, cx)),
             Picture::Local { preview, .. } => Some(preview.clone()),
         };
         let width = |image: &Arc<RenderImage>| image.size(0).width.0 as f32;

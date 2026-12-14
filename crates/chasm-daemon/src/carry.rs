@@ -227,6 +227,7 @@ fn attachment(a: &Attachment) -> String {
         Attachment::Image { name: Some(n), .. } => format!("image {n}"),
         Attachment::Image { .. } => "an image".to_owned(),
         Attachment::Text { lines, .. } => format!("pasted text, {lines} lines"),
+        Attachment::Video { path, .. } => format!("video {path}"),
     }
 }
 

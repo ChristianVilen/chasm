@@ -134,16 +134,21 @@ impl OwnAnswer {
     }
 
     /// The answer as the agent takes it, text alone: the typed text, then
-    /// each attachment as the path of its file in the store.
+    /// each attachment as the path of its file in the store, or a video's
+    /// own path.
     fn sent(&self, paths: Option<&chasm_core::channel::ChannelPaths>) -> Option<String> {
         if self.is_blank() {
             return None;
         }
-        let files = self.attachments.iter().map(|a| match paths {
-            Some(p) => chasm_core::attachments::path(p, a.blob().as_str())
-                .display()
-                .to_string(),
-            None => a.label(),
+        let files = self.attachments.iter().map(|a| match (a, paths) {
+            (chasm_model::Attachment::Video { path, .. }, _) => path.clone(),
+            (_, Some(p)) => match a.blob() {
+                Some(blob) => chasm_core::attachments::path(p, blob.as_str())
+                    .display()
+                    .to_string(),
+                None => a.label(),
+            },
+            (_, None) => a.label(),
         });
         let parts: Vec<String> = (!self.text.trim().is_empty())
             .then(|| self.text.trim().to_owned())

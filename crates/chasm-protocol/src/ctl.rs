@@ -287,7 +287,13 @@ pub fn item_text(seq: u64, item: &Item) -> String {
                 None => format!("{who}: {text}"),
             };
             for a in attachments {
-                let _ = write!(line, " [{}: {}]", a.label(), a.blob());
+                let _ = match a {
+                    chasm_model::Attachment::Video { path, .. } => write!(line, " [Video: {path}]"),
+                    _ => match a.blob() {
+                        Some(blob) => write!(line, " [{}: {blob}]", a.label()),
+                        None => write!(line, " [{}]", a.label()),
+                    },
+                };
             }
             line
         }

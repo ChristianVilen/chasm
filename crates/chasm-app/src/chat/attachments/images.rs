@@ -122,7 +122,7 @@ pub(super) fn thumbnail(a: &Attachment, window: &Window, cx: &mut App) -> Option
 }
 
 pub(super) fn for_bounds(a: &Attachment, bounds: Size, cx: &mut App) -> Option<Arc<RenderImage>> {
-    let blob = a.blob();
+    let blob = a.blob()?;
     let cache = cx.default_global::<Images>();
     cache.clock += 1;
     let existing = if let Some(cached) = cache.ready.get_mut(blob) {

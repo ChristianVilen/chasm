@@ -1,0 +1,33 @@
+{
+  "Act": {
+    "action_id": "01JEB6Q9X1Y2Z3A4B5C6D7E8FB",
+    "action": {
+      "Send": {
+        "session": "01JEB6Q8Z3M4N5P6Q7R8S9T0VW",
+        "text": "why does it flash?",
+        "attachments": [
+          {
+            "Video": {
+              "path": "/Users/me/Movies/screen recording.mp4",
+              "bytes": 18234112,
+              "duration_ms": 7400,
+              "poster": {
+                "blob": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+                "width": 480,
+                "height": 270
+              }
+            }
+          },
+          {
+            "Video": {
+              "path": "/tmp/clip.webm",
+              "bytes": 2048
+            }
+          }
+        ],
+        "mode": "Queue",
+        "consumes_draft_rev": 14
+      }
+    }
+  }
+}
