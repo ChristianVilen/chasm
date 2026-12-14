@@ -19,7 +19,7 @@ use objc2_user_notifications::{
     UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use super::{Native, Status};
+use super::{Content, Native, Status};
 
 #[derive(Default)]
 pub(super) struct System {
@@ -84,13 +84,14 @@ fn request(
     bundle: &NSBundle,
     sounds_dir: Option<&Path>,
     identifier: &str,
-    title: &str,
-    body: &str,
+    shown: &Content,
     sound: Option<&str>,
 ) -> Retained<UNNotificationRequest> {
     let content = UNMutableNotificationContent::new();
-    content.setTitle(&NSString::from_str(title));
-    content.setBody(&NSString::from_str(body));
+    content.setTitle(&NSString::from_str(&shown.title));
+    content.setSubtitle(&NSString::from_str(&shown.subtitle));
+    content.setBody(&NSString::from_str(&shown.body));
+    content.setThreadIdentifier(&NSString::from_str(&shown.thread));
     if let Some(name) = sound {
         // soundNamed can play the default alert for a missing file.
         // Custom filenames are relative to the user's Library/Sounds.
@@ -128,14 +129,13 @@ impl Native for System {
             .setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
     }
 
-    fn post(&self, identifier: &str, title: &str, body: &str, sound: Option<&str>) {
+    fn post(&self, identifier: &str, content: &Content, sound: Option<&str>) {
         let sounds_dir = std::env::home_dir().map(|home| home.join("Library/Sounds"));
         let request = request(
             &NSBundle::mainBundle(),
             sounds_dir.as_deref(),
             identifier,
-            title,
-            body,
+            content,
             sound,
         );
         let done = RcBlock::new(|error: *mut NSError| {
@@ -278,6 +278,12 @@ fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
         dir.path(),
     );
     let sounds = parsed.config.unwrap().notification_sounds;
+    let shown = Content {
+        title: "Fix the login redirect".into(),
+        subtitle: "chasm · fix-login".into(),
+        body: "Waiting".into(),
+        thread: "project:p1".into(),
+    };
     let custom = "my-chime.aiff";
     std::fs::copy("/System/Library/Sounds/Ping.aiff", dir.path().join(custom)).unwrap();
     for (sound, expected) in [
@@ -290,15 +296,16 @@ fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
             &bundle,
             Some(dir.path()),
             "chasm:v1:test:s1",
-            "chasm",
-            "Waiting",
+            &shown,
             sound.as_ref().map(chasm_config::NotificationSound::name),
         );
         assert_eq!(req.identifier().to_string(), "chasm:v1:test:s1");
         assert!(req.trigger().is_none());
         let content = req.content();
-        assert_eq!(content.title().to_string(), "chasm");
+        assert_eq!(content.title().to_string(), "Fix the login redirect");
+        assert_eq!(content.subtitle().to_string(), "chasm · fix-login");
         assert_eq!(content.body().to_string(), "Waiting");
+        assert_eq!(content.threadIdentifier().to_string(), "project:p1");
         assert_eq!(
             content.sound().unwrap(),
             UNNotificationSound::soundNamed(&NSString::from_str(expected))
@@ -309,14 +316,7 @@ fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
         );
     }
     for sound in [None, Some("Missing"), Some("missing.wav")] {
-        let req = request(
-            &bundle,
-            Some(dir.path()),
-            "chasm:v1:test:s1",
-            "chasm",
-            "Waiting",
-            sound,
-        );
+        let req = request(&bundle, Some(dir.path()), "chasm:v1:test:s1", &shown, sound);
         assert!(req.content().sound().is_none());
         assert_eq!(
             presentation(&req),

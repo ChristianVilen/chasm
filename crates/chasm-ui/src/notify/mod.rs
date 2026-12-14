@@ -66,6 +66,18 @@ impl Tag {
     }
 }
 
+/// What a notification says. Empty fields are left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Content {
+    pub title: String,
+    /// A line under the title.
+    pub subtitle: String,
+    pub body: String,
+    /// Notifications with equal threads group together where the system
+    /// groups them.
+    pub thread: String,
+}
+
 /// The operating system's notification permission for this app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -103,7 +115,7 @@ trait Native {
     fn supported(&self) -> bool;
     fn stop(&self) {}
     fn listen(&self, clicks: ClickSender);
-    fn post(&self, identifier: &str, title: &str, body: &str, sound: Option<&str>);
+    fn post(&self, identifier: &str, content: &Content, sound: Option<&str>);
     fn dismiss(&self, identifier: &str);
     /// Requests alert, sound and badge permission; `Ok` holds whether it
     /// was granted.
@@ -306,8 +318,7 @@ pub fn opt_out(cx: &mut App) {
 pub fn post(
     cx: &mut App,
     tag: &Tag,
-    title: &str,
-    body: &str,
+    content: &Content,
     sound: Option<chasm_config::NotificationSound>,
 ) -> PostOutcome {
     let state = cx.global_mut::<Notifications>();
@@ -317,26 +328,23 @@ pub fn post(
         (Some(Status::Authorized { .. }), OptIn::In) => {
             state.pending_posts.remove(tag);
             let Some(sound) = sound else {
-                state.native.post(&tag.encode(), title, body, None);
+                state.native.post(&tag.encode(), content, None);
                 return PostOutcome::Posted;
             };
             // Alert style can change independently of sound permission
             // while chasm is in the background. Avoid sound-only delivery.
             let settings = refresh(cx);
             let key = tag.clone();
-            let (title, body) = (title.to_owned(), body.to_owned());
+            let content = content.clone();
             let task = cx.spawn(async move |cx| {
                 let status = settings.await;
                 cx.update(|cx| {
                     let state = cx.global_mut::<Notifications>();
                     state.pending_posts.remove(&key);
                     if let (OptIn::In, Status::Authorized { alerts, .. }) = (state.opt_in, status) {
-                        state.native.post(
-                            &key.encode(),
-                            &title,
-                            &body,
-                            alerts.then_some(sound.name()),
-                        );
+                        state
+                            .native
+                            .post(&key.encode(), &content, alerts.then_some(sound.name()));
                     }
                 });
             });

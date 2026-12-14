@@ -11,6 +11,7 @@
 
 #[cfg(target_os = "linux")]
 mod activation;
+mod content;
 mod policy;
 
 use std::collections::HashMap;
@@ -21,13 +22,13 @@ use chasm_client::View;
 use chasm_config::NotificationSounds;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{SessionId, TerminalId};
-use chasm_protocol::{Key, Row, Topic};
-use chasm_ui::notify::{self, PostOutcome, Status, Tag};
+use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, Row, Topic};
+use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
 use gpui::{
     App, AppContext as _, Context, Entity, Global, Menu, MenuItem, PromptLevel, Task, WindowHandle,
     actions,
 };
-use policy::Policy;
+use policy::{Banner, Policy};
 
 use crate::shell::{Quit, Root};
 use crate::sync::{AttentionEdge, AttentionEdges, Lease, SyncHub};
@@ -307,7 +308,13 @@ impl Notifier {
             title => title.to_owned(),
         };
         let sound = self.sounds(cx).and_then(|sounds| sounds.shell.clone());
-        let outcome = notify::post(cx, &tag, &title, body, sound);
+        let shown = Content {
+            title,
+            body: body.to_owned(),
+            thread: format!("{TERMINAL_TAG}{terminal}"),
+            ..Content::default()
+        };
+        let outcome = notify::post(cx, &tag, &shown, sound);
         eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
         if outcome == PostOutcome::NotAuthorized {
             notify::refresh(cx).detach();
@@ -338,30 +345,72 @@ impl Notifier {
         let banners = self
             .policy
             .due(Instant::now(), rows, |id| visible.contains(&id));
+        // The banner says what the session's peek tells: the start of its
+        // reply, or the call an approval waits on.
+        let this = cx.entity().downgrade();
         for banner in banners {
-            let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
-                continue;
+            let what = FetchReq::Peek {
+                session: banner.session,
+                tail: 0,
+                preview: true,
             };
-            let (title, sound) = if cfg!(target_os = "linux") {
-                ("Chasm", None)
-            } else {
-                let sound = self
-                    .sounds(cx)
-                    .and_then(|sounds| banner.sound(sounds))
-                    .cloned();
-                (banner.title.as_deref().unwrap_or("Chasm"), sound)
-            };
-            let outcome = notify::post(cx, &tag, title, banner.body, sound);
-            eprintln!(
-                "chasm-app: banner for {} ({}): {outcome:?}",
-                banner.session, banner.cause_id
-            );
-            if outcome == PostOutcome::NotAuthorized {
-                // Allowed in System Settings since it was last read?
-                notify::refresh(cx).detach();
-            }
+            self.hub.update(cx, |hub, _| {
+                hub.fetch_then(what, this.clone(), move |this, _, body, cx| {
+                    let preview = match body {
+                        Ok(FetchBody::Peek { preview, .. }) => preview,
+                        _ => None,
+                    };
+                    this.post_banner(&banner, preview.as_ref(), cx);
+                })
+            });
         }
         self.arm(cx);
+    }
+
+    /// Posts `banner` with what `preview` tells, unless its cause went or
+    /// its agent came into view while the peek was fetched.
+    fn post_banner(
+        &mut self,
+        banner: &Banner,
+        preview: Option<&PeekPreview>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.enabled || !notify::opted_in(cx) {
+            return;
+        }
+        let visible = self.visible_agents(cx);
+        let Some(rows) = current_rows(&self.hub, &self.index, cx) else {
+            return;
+        };
+        let Some(Row::Session(row)) = rows.get(&Key::Session { id: banner.session }) else {
+            return;
+        };
+        if row.disposition.is_some()
+            || row.effective_attention.as_ref().map(|a| &a.cause_id) != Some(&banner.cause_id)
+            || visible.contains(&banner.session)
+        {
+            return;
+        }
+        let shown = content::content(row, rows, &banner.reason, preview);
+        let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
+            return;
+        };
+        let sound = if cfg!(target_os = "linux") {
+            None
+        } else {
+            self.sounds(cx)
+                .and_then(|sounds| banner.sound(sounds))
+                .cloned()
+        };
+        let outcome = notify::post(cx, &tag, &shown, sound);
+        eprintln!(
+            "chasm-app: banner for {} ({}): {outcome:?}",
+            banner.session, banner.cause_id
+        );
+        if outcome == PostOutcome::NotAuthorized {
+            // Allowed in System Settings since it was last read?
+            notify::refresh(cx).detach();
+        }
     }
 
     fn raise_window(shell: WindowHandle<Root>, token: Option<String>, cx: &mut App) {

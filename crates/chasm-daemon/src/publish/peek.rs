@@ -286,15 +286,23 @@ fn plain_line(line: &str, fenced: &mut bool) -> Option<String> {
 }
 
 /// One line on what blocks the session or why it failed: its oldest open
-/// request, a run that failed to start, the error its latest turn ended
-/// with, or a run that ended badly.
+/// request, with what an approval's call acts on, a run that failed to
+/// start, the error its latest turn ended with, or a run that ended badly.
 fn reason(live: &LiveState) -> Option<String> {
     let ended = match &live.run {
         RunState::Ended { outcome, .. } => Some(outcome),
         _ => None,
     };
     let reason = if let Some(request) = live.open_requests.first() {
-        request_line(&request.req)
+        match &request.req {
+            chasm_model::Request::Approval { input, .. } => {
+                match crate::carry::subject(input).as_str() {
+                    "" => request_line(&request.req),
+                    subject => format!("{}: {subject}", request_line(&request.req)),
+                }
+            }
+            req => request_line(req),
+        }
     } else if let Some(RunOutcome::SpawnFailed { message }) = ended {
         format!("failed to start: {message}")
     } else if let (TurnState::Idle {}, Some(error)) = (&live.turn, &live.last_turn_error) {
@@ -725,6 +733,14 @@ pub(in crate::publish) mod tests {
             ..errored.clone()
         };
         assert_eq!(reason(&blocked).as_deref(), Some("approve Bash"));
+        let mut command = blocked.clone();
+        if let chasm_model::Request::Approval { input, .. } = &mut command.open_requests[0].req {
+            *input = serde_json::json!({ "command": "git push\n  origin main" });
+        }
+        assert_eq!(
+            reason(&command).as_deref(),
+            Some("approve Bash: git push origin main")
+        );
         assert_eq!(
             reason(&failed).as_deref(),
             Some("failed to start: no claude")

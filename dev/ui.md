@@ -80,6 +80,17 @@ line position, and composer paste and drop from the installed desktop
 apps. Include mixed clipboard formats and large file lists. GPUI reads
 only the first 4 KiB of X11 drop data.
 
+## Agent banner content
+
+An agent's banner is titled with its session's title. The subtitle names
+the project and branch, and the profile when several are configured and
+it isn't the default. The body says what happened: the start of the final
+reply for a finished turn, `Approve Bash: <command>` for an approval, the
+question asked, or why the turn failed or the agent stopped. Text is cut
+to about two lines. Banners of one project share a notification thread,
+so macOS stacks them together. Clicking one opens its agent. The content
+is built in `crates/chasm-app/src/notifications/content.rs`.
+
 ## Linux notification banners
 
 Open the command palette and choose **Turn on notification banners…**.
@@ -88,10 +99,11 @@ Use **Turn off notification banners** in the same palette to stop them.
 
 While Chasm is running, an agent that needs you or finishes an unread turn
 can send a banner. An agent visible in the focused window stays quiet, as
-do snoozed and archived agents. The desktop receives fixed text such as
-“An agent has a question”. Project names, session IDs, prompts, tool output
-and shell notifications stay out of Linux banners. Chasm requests silent
-delivery and doesn't set a launcher badge.
+do snoozed and archived agents. A banner's summary is the session's
+title, and its text is the project and branch line followed by what
+happened (see Agent banner content). Shell notifications stay out of
+Linux banners. Chasm requests silent delivery and doesn't set a launcher
+badge.
 
 The desktop's freedesktop notification service controls delivery. If it's
 missing or refuses a banner, Chasm skips that alert and tries again on the

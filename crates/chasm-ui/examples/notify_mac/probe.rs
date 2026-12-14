@@ -3,7 +3,7 @@
 use std::io::Write as _;
 
 use chasm_core::channel::Channel;
-use chasm_ui::notify::{self, Tag};
+use chasm_ui::notify::{self, Content, Tag};
 use gpui::{
     App, Bounds, Context, Div, ElementId, Hsla, SharedString, Stateful, Window, WindowBounds,
     WindowOptions, div, prelude::*, px, rgb, size,
@@ -107,7 +107,13 @@ impl Probe {
             self.log(format!("no tag for channel {}", self.channel));
             return;
         };
-        let outcome = notify::post(cx, &tag, "chasm", "Waiting for approval", None);
+        let content = Content {
+            title: format!("Probe {session}"),
+            subtitle: "chasm · notify probe".into(),
+            body: "Approve Bash: echo probe".into(),
+            thread: "probe".into(),
+        };
+        let outcome = notify::post(cx, &tag, &content, None);
         self.log(format!("post {}: {outcome:?}", tag.encode()));
     }
 

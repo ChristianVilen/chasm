@@ -24,7 +24,7 @@ impl Native for Fake {
         *self.clicks.borrow_mut() = Some(clicks);
     }
 
-    fn post(&self, id: &str, _: &str, _: &str, sound: Option<&str>) {
+    fn post(&self, id: &str, _: &Content, sound: Option<&str>) {
         self.delivered
             .borrow_mut()
             .insert(id.to_owned(), sound.map(str::to_owned));
@@ -85,11 +85,18 @@ fn post_ping(cx: &mut TestAppContext) -> PostOutcome {
         post(
             cx,
             &tag("s1"),
-            "chasm",
-            "Waiting",
+            &content("Waiting"),
             Some("Ping".parse().unwrap()),
         )
     })
+}
+
+fn content(body: &str) -> Content {
+    Content {
+        title: "chasm".into(),
+        body: body.into(),
+        ..Content::default()
+    }
 }
 
 fn tag(session: &str) -> Tag {
@@ -158,7 +165,7 @@ async fn posts_only_after_opt_in_completes_with_authorization(cx: &mut TestAppCo
 
     // A silent replacement must win even if an earlier read finishes late.
     assert_eq!(post_ping(cx), PostOutcome::Posted);
-    cx.update(|cx| post(cx, &tag("s1"), "chasm", "Done", None));
+    cx.update(|cx| post(cx, &tag("s1"), &content("Done"), None));
     complete(&fake.reads, GRANTED);
     cx.run_until_parked();
     assert_eq!(fake.delivered.borrow()["chasm:v1:dev-test:s1"], None);

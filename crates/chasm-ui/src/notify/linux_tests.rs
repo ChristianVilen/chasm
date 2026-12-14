@@ -81,12 +81,12 @@ impl Fake {
     ) -> zbus::fdo::Result<u32> {
         assert_eq!(
             (app, icon, summary, timeout),
-            ("Chasm", DESKTOP_ENTRY, "Chasm", -1)
+            ("Chasm", DESKTOP_ENTRY, "Fix the login redirect", -1)
         );
-        if body == "An agent finished" {
+        if body == "chasm · fix-login\nFinished" {
             return Err(zbus::fdo::Error::AccessDenied("denied".into()));
         }
-        assert_eq!(body, "An agent has a question");
+        assert_eq!(body, "chasm · fix-login\nWhich branch?");
         assert_eq!(actions, ["default", "Open"]);
         assert_eq!(hints.len(), 2);
         assert_eq!(
@@ -106,13 +106,46 @@ impl Fake {
     }
 }
 
+fn content(body: &str) -> Content {
+    Content {
+        title: "Fix the login redirect".into(),
+        subtitle: "chasm · fix-login".into(),
+        body: body.into(),
+        thread: "project:p".into(),
+    }
+}
+
+#[test]
+fn texts_follow_the_servers_capabilities() {
+    let shown = content("Run `a && b` <now>");
+    assert_eq!(
+        texts(&shown, true, false),
+        (
+            "Fix the login redirect".to_owned(),
+            "chasm · fix-login\nRun `a && b` <now>".to_owned()
+        )
+    );
+    assert_eq!(
+        texts(&shown, true, true).1,
+        "chasm · fix-login\nRun `a &amp;&amp; b` &lt;now&gt;"
+    );
+    assert_eq!(
+        texts(&shown, false, false),
+        ("Fix the login redirect".to_owned(), String::new())
+    );
+    assert_eq!(
+        texts(&Content::default(), true, false),
+        ("Chasm".to_owned(), String::new())
+    );
+}
+
 #[test]
 fn opting_out_during_capabilities_cancels_the_post() {
     let (_bus, address) = private_bus();
     future::block_on(async {
         let (posts, received) = async_channel::unbounded();
         let (tx, rx) = async_channel::bounded(1);
-        tx.send(Command::Post("a".into(), "An agent has a question".into()))
+        tx.send(Command::Post("a".into(), content("Which branch?")))
             .await
             .unwrap();
         let _server = Builder::address(address.as_str())
@@ -145,7 +178,7 @@ fn failed_worker_does_not_stay_cached() {
     let (tx, rx) = async_channel::bounded(1);
     drop(rx);
     system.worker.replace(Some(tx));
-    system.post("a", "", "", None);
+    system.post("a", &Content::default(), None);
     assert!(system.worker.borrow().is_none());
 }
 
@@ -156,7 +189,7 @@ fn desktop_replaces_by_tag_and_routes_only_live_clicks() {
         async {
             let connect = async || Builder::address(address.as_str())?.build().await;
             let mut desktop = Desktop::new(connect().await.unwrap()).await.unwrap();
-            let post = |tag: &str| Command::Post(tag.into(), "An agent has a question".into());
+            let post = |tag: &str| Command::Post(tag.into(), content("Which branch?"));
             let a = "chasm:v1:a:one";
             let b = "chasm:v1:b:one";
             let (tx, rx) = async_channel::bounded(8);
@@ -184,7 +217,7 @@ fn desktop_replaces_by_tag_and_routes_only_live_clicks() {
                     tx.send(post(tag)).await.unwrap();
                     assert_eq!(received.recv().await.unwrap().0, replace);
                     if tag == a && replace == 0 {
-                        tx.send(Command::Post(b.into(), "An agent finished".into()))
+                        tx.send(Command::Post(b.into(), content("Finished")))
                             .await
                             .unwrap();
                     }

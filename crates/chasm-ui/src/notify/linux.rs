@@ -10,7 +10,7 @@ use async_channel::{Receiver, Sender};
 use futures_lite::{StreamExt, future};
 use zbus::{Connection, Message, Proxy, Result, proxy::SignalStream, zvariant::Value};
 
-use super::{ClickSender, Native, Status};
+use super::{ClickSender, Content, Native, Status};
 
 #[cfg(test)]
 #[path = "linux_tests.rs"]
@@ -28,7 +28,7 @@ pub(super) struct System {
 }
 
 enum Command {
-    Post(String, String),
+    Post(String, Content),
     Dismiss(String),
 }
 
@@ -41,7 +41,7 @@ impl Native for System {
         self.clicks.set(clicks).ok();
     }
 
-    fn post(&self, identifier: &str, _: &str, body: &str, _: Option<&str>) {
+    fn post(&self, identifier: &str, content: &Content, _: Option<&str>) {
         let mut worker = self.worker.borrow_mut();
         let tx = worker.get_or_insert_with(|| {
             let (tx, rx) = async_channel::bounded(64);
@@ -55,7 +55,7 @@ impl Native for System {
             tx
         });
         if tx
-            .try_send(Command::Post(identifier.into(), body.into()))
+            .try_send(Command::Post(identifier.into(), content.clone()))
             .is_err()
         {
             if tx.is_closed() {
@@ -146,7 +146,7 @@ impl Desktop {
             Command::Post(tag, _) | Command::Dismiss(tag) => tag,
         };
         let prior = self.shown.iter().find(|s| s.tag == *tag).map(|s| s.id);
-        let Command::Post(tag, body) = command else {
+        let Command::Post(tag, content) = command else {
             if let Some(id) = prior {
                 self.shown.retain(|s| s.id != id);
                 server.call_method("CloseNotification", &(id,)).await?;
@@ -164,11 +164,7 @@ impl Desktop {
             ("desktop-entry", Value::from(DESKTOP_ENTRY)),
             ("suppress-sound", Value::from(true)),
         ]);
-        let (summary, text) = if has("body") {
-            ("Chasm", body.as_str())
-        } else {
-            (body.as_str(), "")
-        };
+        let (summary, text) = texts(&content, has("body"), has("body-markup"));
         // Opt-out drops the sender, including while capabilities are pending.
         if rx.is_closed() {
             return Ok(());
@@ -180,8 +176,8 @@ impl Desktop {
                     "Chasm",
                     prior.unwrap_or_default(),
                     DESKTOP_ENTRY,
-                    summary,
-                    text,
+                    summary.as_str(),
+                    text.as_str(),
                     actions,
                     hints,
                     -1_i32,
@@ -242,6 +238,32 @@ impl Desktop {
                 .ok();
         }
     }
+}
+
+/// The summary and body text a server shows of `content`: the title as
+/// the summary, the subtitle as the body's first line. A server without
+/// bodies gets the title alone; one that reads markup gets it escaped.
+fn texts(content: &Content, body: bool, markup: bool) -> (String, String) {
+    let summary = match content.title.as_str() {
+        "" => "Chasm".to_owned(),
+        title => title.to_owned(),
+    };
+    if !body {
+        return (summary, String::new());
+    }
+    let text = [content.subtitle.as_str(), content.body.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !markup {
+        return (summary, text);
+    }
+    let escaped = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    (summary, escaped)
 }
 
 async fn run(

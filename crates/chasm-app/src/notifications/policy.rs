@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use chasm_config::{NotificationSound, NotificationSounds};
 use chasm_model::SessionId;
-use chasm_protocol::{AttentionRank, AttentionReason, Key, Row, SessionSummary};
+use chasm_protocol::{AttentionRank, AttentionReason, Key, Row};
 
 use crate::sync::AttentionEdge;
 
@@ -25,9 +25,7 @@ pub const COALESCE: Duration = Duration::from_millis(350);
 pub struct Banner {
     pub session: SessionId,
     pub cause_id: String,
-    /// The session's project's name, if the `Index` has it.
-    pub title: Option<String>,
-    pub body: &'static str,
+    pub reason: AttentionReason,
     pub rank: AttentionRank,
 }
 
@@ -124,37 +122,11 @@ impl Policy {
                 Some(Banner {
                     session,
                     cause_id: cause.cause_id.clone(),
-                    title: project_name(row, rows),
-                    body: body(&cause.reason),
+                    reason: cause.reason.clone(),
                     rank: cause.rank,
                 })
             })
             .collect()
-    }
-}
-
-fn project_name(row: &SessionSummary, rows: &HashMap<Key, Row>) -> Option<String> {
-    let id = row.project.clone()?;
-    match rows.get(&Key::Project { id }) {
-        Some(Row::Project(project)) => Some(project.name.clone()),
-        _ => None,
-    }
-}
-
-/// The banner's words for a cause. Fixed, so no prompt, command, tool or
-/// error text leaves the app.
-pub fn body(reason: &AttentionReason) -> &'static str {
-    match reason {
-        AttentionReason::Approval { .. } => "An agent is waiting for approval",
-        AttentionReason::Secret {} => "Secret requested",
-        AttentionReason::Question {} => "An agent has a question",
-        AttentionReason::UnsupportedRequest { .. } => "An agent needs you",
-        AttentionReason::RateLimited { .. } => "An agent hit a rate limit",
-        AttentionReason::TurnFailed { .. } => "An agent's turn failed",
-        AttentionReason::SignedOut {} => "agy is signed out",
-        AttentionReason::SpawnFailed { .. } => "An agent failed to start",
-        AttentionReason::RunLost { .. } => "An agent stopped unexpectedly",
-        AttentionReason::TurnCompleted {} => "An agent finished",
     }
 }
 
@@ -179,7 +151,8 @@ pub fn badge_count<'a>(
 #[cfg(test)]
 mod tests {
     use chasm_protocol::{
-        Disposition, EffectiveAttention, ProjectId, ProjectRow, SessionStatus, SnoozeUntil,
+        Disposition, EffectiveAttention, ProjectId, ProjectRow, SessionStatus, SessionSummary,
+        SnoozeUntil,
     };
 
     use super::*;
@@ -269,13 +242,13 @@ mod tests {
     const HIDDEN: fn(SessionId) -> bool = |_| false;
 
     #[test]
-    fn secret_attention_is_generic() {
+    fn a_secret_banner_carries_its_reason() {
         let start = Instant::now();
         let rows = rows([row(id(1), Some(("secret", AttentionReason::Secret {})))]);
         let mut policy = Policy::default();
         policy.edge(&raised(id(1), "secret"), start);
         let banners = policy.due(start + COALESCE, &rows, HIDDEN);
-        assert_eq!(banners[0].body, "Secret requested");
+        assert_eq!(banners[0].reason, AttentionReason::Secret {});
         assert_eq!(banners[0].rank, AttentionRank::NeedsYou);
     }
 
@@ -292,8 +265,7 @@ mod tests {
             [Banner {
                 session: id(1),
                 cause_id: "a".into(),
-                title: Some("Chasm".into()),
-                body: "An agent is waiting for approval",
+                reason: approval(),
                 rank: AttentionRank::NeedsYou,
             }]
         );
@@ -369,7 +341,7 @@ mod tests {
         let banners = policy.due(t0 + COALESCE * 2, &rows, HIDDEN);
         assert_eq!(banners.len(), 1);
         assert_eq!(banners[0].cause_id, "ask");
-        assert_eq!(banners[0].body, "An agent has a question");
+        assert_eq!(banners[0].reason, AttentionReason::Question {});
     }
 
     #[test]
