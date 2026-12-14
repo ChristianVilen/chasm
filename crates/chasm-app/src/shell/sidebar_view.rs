@@ -604,6 +604,7 @@ impl Render for SidebarView {
                     this.open_changes_at(worktree, scope, window, cx)
                 }
                 sidebar::SidebarEvent::ToggleProfileSwitcher => this.toggle_switcher(window, cx),
+                sidebar::SidebarEvent::HideSidebar => this.set_sidebar_hidden(true, window, cx),
                 event => this.sidebar_event(event, cx),
             });
         });
@@ -1274,13 +1275,21 @@ pub(super) mod tests {
         shell.update(cx, |shell, cx| view(shell, "q", "/v/0", cx));
         assert_eq!(names(cx), (true, vec!["zeta".into()]));
 
-        // Toggling focus lists every project again, and stores it.
+        // Toggling focus lists every project again, and stores it. A
+        // hidden sidebar shows again for it.
+        cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar));
+        cx.run_until_parked();
+        assert!(shell.read_with(cx, |shell, _| shell.sidebar_hidden));
         cx.dispatch_action(crate::prefix::Run(crate::prefix::Cmd::ToggleFocus));
         cx.run_until_parked();
-        let (focused, sent) = shell.read_with(cx, |shell, _| {
-            (shell.folds.focused, shell.ui_sent.is_some())
+        let (focused, sent, hidden) = shell.read_with(cx, |shell, _| {
+            (
+                shell.folds.focused,
+                shell.ui_sent.is_some(),
+                shell.sidebar_hidden,
+            )
         });
-        assert_eq!((focused, sent), (false, true));
+        assert_eq!((focused, sent, hidden), (false, true, false));
         assert_eq!(names(cx).1.len(), 2);
     }
 

@@ -62,6 +62,37 @@ pub fn width(zoom: f32, window_px: f32) -> f32 {
     (WIDTH * zoom).min(cap) / zoom
 }
 
+/// The key of the `display` blob that says the sidebar is hidden.
+const HIDDEN_KEY: &str = "sidebar_hidden";
+
+/// Whether a `display` blob keeps the sidebar hidden; it shows when the
+/// blob says nothing or can't be read.
+pub fn hidden_in(blob: Option<&str>) -> bool {
+    blob.and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+        .and_then(|v| v.get(HIDDEN_KEY)?.as_bool())
+        .unwrap_or(false)
+}
+
+/// `blob` saying whether the sidebar is hidden, nothing when it shows,
+/// and the rest kept; `None` if `blob` isn't a JSON object, which it would
+/// lose.
+pub fn patch_hidden(hidden: bool, blob: Option<&str>) -> Option<String> {
+    use serde_json::Value;
+    let mut root = match blob {
+        None => serde_json::Map::new(),
+        Some(b) => match serde_json::from_str::<Value>(b).ok()? {
+            Value::Object(root) => root,
+            _ => return None,
+        },
+    };
+    if hidden {
+        root.insert(HIDDEN_KEY.into(), true.into());
+    } else {
+        root.remove(HIDDEN_KEY);
+    }
+    Some(Value::Object(root).to_string())
+}
+
 /// What a click in the sidebar asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SidebarEvent {
@@ -100,6 +131,8 @@ pub enum SidebarEvent {
     ToggleFocus,
     /// The profile button: opens the switcher, or closes it.
     ToggleProfileSwitcher,
+    /// The top row's sidebar button: hides the sidebar.
+    HideSidebar,
     /// Turns focus mode off.
     ShowAllProjects,
     /// A new agent in a new tab, as ⌃F a c.
@@ -696,9 +729,9 @@ pub fn item(
     .into_any_element()
 }
 
-/// The row at the window's top: the traffic lights, room for the profile
-/// switcher, the focus toggle and the `+`. Its empty space moves the
-/// window.
+/// The row at the window's top: the traffic lights, the button that hides
+/// the sidebar, room for the profile switcher, the focus toggle and the
+/// `+`. Its empty space moves the window.
 fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
     div()
         .relative()
@@ -718,6 +751,12 @@ fn top_row(top: &TopRow, focused: bool, on_event: &OnEvent) -> Div {
                 .flex()
                 .items_center()
                 .gap(style::r(8.))
+                .child({
+                    let on_event = on_event.clone();
+                    titlebar::sidebar_button(false, move |window, cx| {
+                        on_event(SidebarEvent::HideSidebar, window, cx)
+                    })
+                })
                 .children(top.profile.map(|state| {
                     let on_event = on_event.clone();
                     crate::switcher::button(state, move |window, cx| {

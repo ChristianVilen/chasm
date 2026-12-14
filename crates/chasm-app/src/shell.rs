@@ -35,6 +35,7 @@ mod rename;
 mod replay;
 mod session_commands;
 mod side_chat;
+mod sidebar_toggle;
 mod sidebar_view;
 mod split;
 #[cfg(test)]
@@ -533,8 +534,11 @@ pub struct Shell {
     /// some frames only, may replay their caches.
     pane_replay: replay::ReplayGuard,
     controls: titlebar::Controls,
-    /// The sidebar's width as last drawn, in design px.
+    /// The sidebar's width as last drawn, in design px: 0 while hidden.
     sidebar_width: f32,
+    /// The sidebar is hidden, its width given to the main area; kept in
+    /// the `display` beside the sizes.
+    sidebar_hidden: bool,
     /// The top edge of the tabs' column, across its width, as last
     /// painted; `None` while the changes panel covers it.
     main_edge: Rc<std::cell::Cell<Option<gpui::Bounds<Pixels>>>>,
@@ -862,6 +866,7 @@ impl Shell {
             pane_replay: replay::ReplayGuard::default(),
             controls: titlebar::Controls::default(),
             sidebar_width: sidebar::WIDTH,
+            sidebar_hidden: false,
             main_edge: Rc::default(),
             sidebar_rev: 0,
             status_bar,
@@ -1265,6 +1270,7 @@ impl Shell {
                 text_size.offset = text_size::parse(view.display.as_deref());
                 terminal_size.offset = text_size::parse_terminal(view.display.as_deref());
                 self.pane_width = chat::PaneWidth::parse(view.display.as_deref());
+                self.sidebar_hidden = sidebar::hidden_in(view.display.as_deref());
                 self.display_dirty = false;
             }
         }
@@ -1866,6 +1872,7 @@ impl Shell {
             | SidebarEvent::Search
             | SidebarEvent::History
             | SidebarEvent::OpenChanges(..)
+            | SidebarEvent::HideSidebar
             | SidebarEvent::ToggleProfileSwitcher => {}
             SidebarEvent::Act(session, op) => self.focus_act(session, op, cx),
             // The render that opens a pending Remove sheet shows the one
@@ -2091,6 +2098,7 @@ impl Shell {
         let Some(blob) = text_size::patch(self.text_size.offset, current)
             .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
             .and_then(|blob| self.pane_width.patch(Some(&blob)))
+            .and_then(|blob| sidebar::patch_hidden(self.sidebar_hidden, Some(&blob)))
         else {
             return;
         };
@@ -3317,7 +3325,14 @@ impl Shell {
             && let Some(changes) = self.shown_changes()
         {
             self.main_edge.set(None);
-            return div().flex_1().min_w_0().h_full().child(changes.clone());
+            return div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .children(self.title_row(cx))
+                .child(div().flex_1().min_h_0().child(changes.clone()));
         }
         let main = self.main_area(window, cx);
         let Some(changes) = self.shown_changes() else {
@@ -3347,6 +3362,7 @@ impl Shell {
             .bg(style::bg());
         if let Some(open) = &self.history {
             return area
+                .children(self.title_row(cx))
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
@@ -3357,8 +3373,11 @@ impl Shell {
             .clone()
             .filter(|_| self.loose.is_none())
             .filter(|w| self.tab.is_some() || self.listed_in_sidebar(w, cx));
+        let area = match &worktree {
+            Some(w) => area.child(self.tab_strip(w, window, cx)),
+            None => area.children(self.title_row(cx)),
+        };
         let area = area
-            .children(worktree.as_ref().map(|w| self.tab_strip(w, window, cx)))
             .children(self.crash_banner(cx))
             .children(self.banner(cx))
             .child(edge(self.main_edge.clone()));
@@ -3437,6 +3456,8 @@ impl Shell {
                 renaming,
                 popup,
                 drag: self.drag.clone(),
+                lead: self.title_lead(cx),
+                title_bar: self.strip_is_title_bar(),
             },
             move |event, window, cx| {
                 let _ = this.update(cx, |this, cx| this.tab_event(event, window, cx));
@@ -3715,6 +3736,9 @@ struct PaneStamp {
     history: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
+    /// The window's controls the main area's top row holds, while the
+    /// sidebar is hidden.
+    lead: Option<titlebar::Controls>,
     /// The past sessions a worktree without tabs lists: whose, and how
     /// many.
     recent: Option<(ProjectId, usize)>,
@@ -3744,6 +3768,7 @@ impl Shell {
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),
             renaming: self.renaming.as_ref().map(|r| r.editor.entity_id()),
+            lead: self.sidebar_hidden.then_some(self.controls),
         }
     }
 
@@ -3786,14 +3811,19 @@ impl Shell {
         let state = self.hub.read(cx).state();
         let connection = state.connected().then(|| state.connection());
         self.controls = titlebar::Controls::for_window(window);
-        self.sidebar_width = sidebar::width(
-            window.rem_size() / chasm_ui::tokens::REM,
-            f32::from(window.viewport_size().width),
-        );
+        self.sidebar_width = if self.sidebar_hidden {
+            0.
+        } else {
+            sidebar::width(
+                window.rem_size() / chasm_ui::tokens::REM,
+                f32::from(window.viewport_size().width),
+            )
+        };
         let now = peek::Surroundings {
             selected,
             connection,
-            covered: self.covered(),
+            // A hidden sidebar shows no line to peek at.
+            covered: self.covered() || self.sidebar_hidden,
             active: self.window_active,
         };
         // Only lines the sidebar lists can report the pointer leaving.
@@ -3937,7 +3967,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(sidebar)
+                    .when(!self.sidebar_hidden, |row| row.child(sidebar))
                     .child(pane)
                     .children(toasts),
             )

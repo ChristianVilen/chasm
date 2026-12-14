@@ -145,6 +145,8 @@ pub enum Cmd {
     ToggleFocus,
     /// Shows the changes panel beside the tabs, or hides it.
     ToggleChanges,
+    /// Hides the sidebar, giving its width to the main area, or shows it.
+    ToggleSidebar,
     /// Opens the Processes popover for every worktree, or closes it.
     ShowProcesses,
     /// Lists the ports Chasm's processes listen on, to open or copy one.
@@ -383,6 +385,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             row(&["next-attention"], &["Space"], "next agent that needs you"),
             row(&["archive-session"], &["⌃A"], "archive session"),
             row(&["toggle-changes"], &["d"], "show changes"),
+            row(&["toggle-sidebar"], &["⌃S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⌃E"], "maximise changes"),
             row(&["open-in-editor"], &["e"], "open in editor"),
             row(&["switch-project"], &["⌃J"], "switch project…"),
@@ -500,6 +503,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             row(&["next-attention"], &["⇧⌘A"], "next agent that needs you"),
             row(&["archive-session"], &["⌃⌘A"], "archive session"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),
+            row(&["toggle-sidebar"], &["⌃⌘S"], "show / hide sidebar"),
             row(&["maximise-changes"], &["⇧⌘B"], "maximise changes"),
             row(&["open-in-editor"], &["⌘O"], "open in editor"),
             row(&["switch-project"], &["⇧⌘J"], "switch project…"),

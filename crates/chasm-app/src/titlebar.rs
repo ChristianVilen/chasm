@@ -116,6 +116,49 @@ impl Controls {
     }
 }
 
+/// The button that hides the sidebar, or shows it again: the first thing
+/// after the window's controls, at the same place whether the sidebar
+/// shows or not.
+pub fn sidebar_button(
+    hidden: bool,
+    on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
+) -> Stateful<Div> {
+    use crate::{
+        icons::{Icon, icon},
+        prefix::Cmd,
+        style,
+    };
+    use chasm_ui::tip::Beside as _;
+    let tip = if hidden {
+        "Show sidebar"
+    } else {
+        "Hide sidebar"
+    };
+    div()
+        .id("sidebar-toggle")
+        .debug_selector(|| "sidebar-toggle".to_owned())
+        .group("sidebar-toggle")
+        .relative()
+        .flex_none()
+        .size(style::r(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R6)
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .tooltip_beside(move |_, cx| crate::tooltip::command(tip, Cmd::ToggleSidebar, cx))
+        // A press here isn't the start of a move of the window.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+        .children(crate::dev_control::maybe_target(|| "sidebar-toggle"))
+        .child(
+            icon(Icon::Sidebar, style::icon::I14)
+                .text_color(style::faint())
+                .group_hover("sidebar-toggle", |s| s.text_color(style::text())),
+        )
+}
+
 pub fn resize_handles(window: &Window) -> Vec<Div> {
     use gpui::{CursorStyle::*, Decorations, ResizeEdge::*};
     let Decorations::Client { tiling } = window.window_decorations() else {

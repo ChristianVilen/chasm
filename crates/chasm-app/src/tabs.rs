@@ -58,6 +58,12 @@ pub struct Props {
     pub popup: Option<(String, bool)>,
     /// The strip's empty space moves the window.
     pub drag: titlebar::Drag,
+    /// What starts the strip while it is the window's top row, the
+    /// sidebar hidden: the window's controls and the sidebar's button.
+    pub lead: Option<AnyElement>,
+    /// The strip is as tall as the sidebar's top row, to centre the
+    /// traffic lights in it.
+    pub title_bar: bool,
 }
 
 type OnEvent = std::rc::Rc<dyn Fn(TabEvent, &mut Window, &mut App)>;
@@ -71,14 +77,16 @@ pub fn render(
         .id("tabs")
         .flex_none()
         .h(style::r(HEIGHT))
+        .when(props.title_bar, |d| d.min_h(px(titlebar::ROW_HEIGHT)))
         .flex()
         .items_stretch()
-        // The first tab starts at the sidebar's edge, so a selected one
-        // leaves no sliver of strip beside it.
+        // The first tab starts at the sidebar's edge, or after the lead,
+        // so a selected one leaves no sliver of strip beside it.
         .bg(style::panel())
         .border_b_1()
         .border_color(style::border())
         .overflow_hidden();
+    strip = strip.children(props.lead.take());
     let renaming = props.renaming.take();
     let mut renaming = renaming.map(|(id, editor)| (id, Some(editor)));
     // The tabs scroll sideways once they outgrow the strip; the buttons

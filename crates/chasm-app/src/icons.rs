@@ -94,6 +94,7 @@ icons! {
     Restore => "restore.svg",
     Search => "search.svg",
     Shield => "shield.svg",
+    Sidebar => "sidebar.svg",
     ShieldX => "shield-x.svg",
     SideBySide => "side-by-side.svg",
     Square => "square.svg",

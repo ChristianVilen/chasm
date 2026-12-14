@@ -38,6 +38,7 @@ impl Shell {
             | Cmd::TextLarger
             | Cmd::TextSmaller
             | Cmd::TextReset
+            | Cmd::ToggleSidebar
             | Cmd::ShowKeys => return None,
             Cmd::SwitchProfile => {
                 return (!self.all.multi()).then(|| "There is only one profile.".into());
@@ -391,6 +392,7 @@ impl Shell {
             changes_open: self.shown_changes().is_some(),
             changes_max: self.changes_maximised(),
             project_focus: self.focus_model(cx).focused,
+            sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),
             base: group.and_then(|w| w.base.clone()),
             unread: (self.selected())

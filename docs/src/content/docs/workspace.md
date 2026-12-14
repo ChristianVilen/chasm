@@ -35,6 +35,12 @@ Once a project has an agent or shell, it stays in the sidebar until you close it
 - Run `toggle-focus` (`⌥⌘F` on macOS, or prefix `⌃O`) to filter the sidebar to the current project only.
 - Reorder projects by dragging a project heading or running `move-project-up` / `move-project-down` (`⌥⇧⌘K` / `⌥⇧⌘J` on macOS, or repeating prefix `m u` / `m d`).
 
+### Hiding the sidebar
+
+Hide the sidebar to give its width to your tabs and a browser preview, and show it again, with `toggle-sidebar`: `⌃⌘S` or **View › Toggle Sidebar** on macOS, `Ctrl+Shift+X` on Linux, prefix `⌃S`, the command palette, or the sidebar button at the top left, beside the window controls. While the sidebar is hidden, the tab strip moves to the window's left edge and the button stays at its start to show the sidebar again. Chasm remembers whether the sidebar is hidden across restarts.
+
+With the sidebar hidden, switch profiles with `switch-profile` and start an agent with `new-agent-tab` or the palette. Sidebar navigation (`next-line`, `prev-line`, `line-1`–`line-9`, `next-attention`) and search (`search`) still work and show their result in the main area. `toggle-focus` and `move-project-up` / `move-project-down` show the sidebar again, since they change what it lists.
+
 ### Lead and worker grouping
 
 When a lead agent in a linked worktree starts worker agents in separate worktrees of the same project, the sidebar lists those worker branches directly under the lead's row, even if other sessions or terminals share the lead's card. Selecting a worker switches to its worktree. Grouping is one level deep; agents started from the main checkout and workers sharing a card with another session or shell keep their normal places.

@@ -162,6 +162,7 @@ The prefix shortcuts below are shared across macOS and Linux. Press the prefix k
 | `e` | `open-in-editor` | Open worktree or viewed file in your editor |
 | `d` | `toggle-changes` | Toggle the changes panel |
 | `ctrl-e` | `maximise-changes` | Maximise or restore the changes panel |
+| `ctrl-s` | `toggle-sidebar` | Hide or show the sidebar |
 | `ctrl-x` | `remove-worktree` | Remove worktree |
 | `ctrl-w` | `clean-up-worktrees` | Clean up worktrees |
 | `ctrl-m` | `merge-and-remove-worktree` | Merge and remove worktree |
@@ -237,6 +238,7 @@ On macOS, the default prefix key is `⌃F` (`ctrl-f`). Every built-in direct sho
 | `⌃⌘A` | `ctrl-cmd-a` | `archive-session` |
 | `⌘B` | `cmd-b` | `toggle-changes` |
 | `⇧⌘B` | `shift-cmd-b` | `maximise-changes` |
+| `⌃⌘S` | `ctrl-cmd-s` | `toggle-sidebar` |
 | `⇧⌘M` | `shift-cmd-m` | `annotate-page` |
 | `⌘O` | `cmd-o` | `open-in-editor` |
 | `⇧⌘J` | `shift-cmd-j` | `switch-project` |
@@ -303,6 +305,7 @@ Linux reserves these shortcuts even when a terminal has focus:
 | `Ctrl+Shift+N` | `ctrl-shift-n` | `new-shell-tab` |
 | `Ctrl+Shift+W` | `ctrl-shift-w` | `close-pane` |
 | `Ctrl+Shift+B` | `ctrl-shift-b` | `toggle-changes` |
+| `Ctrl+Shift+X` | `ctrl-shift-x` | `toggle-sidebar` |
 | `Ctrl+Shift+M` | `ctrl-shift-m` | `annotate-page` |
 | `Ctrl+Shift+A` | `ctrl-shift-a` | `next-attention` |
 | `Ctrl+Shift+P` | `ctrl-shift-p` | `command-palette` |
@@ -385,7 +388,7 @@ Every command below can be bound under `keys.prefix` or `keys.direct` and run fr
 
 - **Panes**: `split-right`, `split-down`, `split-agent-right`, `split-agent-down`, `focus-left`, `focus-down`, `focus-up`, `focus-right`, `next-pane`, `prev-pane`, `toggle-zoom`, `swap-left`, `swap-down`, `swap-up`, `swap-right`, `swap-prev`, `swap-next`, `rotate-panes` *(unbound)*, `resize-left`, `resize-down`, `resize-up`, `resize-right`, `close-pane`, `close-terminal` *(unbound)*
 - **Tabs and windows**: `new-shell-tab`, `new-shell-in`, `new-agent-tab`, `new-agent-in`, `next-tab`, `prev-tab`, `tab-1`–`tab-9`, `last-tab`, `choose-window`, `rename-tab`, `close-tab`, `reopen-side-chat` *(macOS only)*
-- **Navigation and sidebar**: `navigate-back`, `navigate-forward`, `next-line`, `prev-line`, `line-1`–`line-9` *(macOS only)*, `next-attention`, `switch-project`, `last-project`, `move-project-up`, `move-project-down`, `switch-profile`, `toggle-focus`, `close-project` *(unbound)*
+- **Navigation and sidebar**: `navigate-back`, `navigate-forward`, `next-line`, `prev-line`, `line-1`–`line-9` *(macOS only)*, `next-attention`, `switch-project`, `last-project`, `move-project-up`, `move-project-down`, `switch-profile`, `toggle-focus`, `toggle-sidebar`, `close-project` *(unbound)*
 - **Worktrees and editor**: `new-worktree`, `open-in-editor`, `reveal-in-finder` *(unbound)*, `toggle-changes`, `maximise-changes`, `annotate-page`, `set-up-git` *(unbound)*, `rebase-worktree` *(unbound)*, `merge-worktree` *(unbound)*, `merge-and-remove-worktree`, `remove-worktree`, `clean-up-worktrees`, `recently-removed` *(unbound)*, `copy-branch-name` *(unbound)*
 - **Sessions and agents**: `rename-session` *(unbound)*, `copy-debug-info` *(unbound)*, `archive-session`, `restore-session` *(unbound)*, `snooze-session` *(unbound)*, `wake-session` *(unbound)*, `toggle-read` *(unbound)*, `stop-agent` *(unbound)*, `stop-turn` *(unbound)*, `fork-session` *(unbound)*, `edit-last-prompt` *(unbound)*, `hand-over` *(unbound)*, `choose-agent` *(macOS only)*, `choose-model` *(macOS only)*, `choose-mode` *(macOS only)*, `choose-effort` *(macOS only)*, `focus-composer` *(unbound)*
 - **Popups, processes and app**: `toggle-popup`, `send-prefix`, `command-palette`, `search`, `show-history` *(Linux only)*, `show-keys`, `open-config` *(macOS only)*, `show-processes` *(unbound)*, `open-port` *(unbound)*, `stop-process` *(unbound)*, `find`, `find-next`, `find-prev`, `text-larger`, `text-smaller`, `text-reset`

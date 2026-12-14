@@ -132,6 +132,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::ShowHistory
         | Cmd::RevealInFileManager
         | Cmd::RecentlyRemoved
+        | Cmd::ToggleSidebar
         | Cmd::CloseProject => OverHistory::Runs,
         _ => OverHistory::Waits,
     }
@@ -212,6 +213,8 @@ impl Shell {
             Cmd::TextLarger => return self.step_size(Some(true), window, cx),
             Cmd::TextSmaller => return self.step_size(Some(false), window, cx),
             Cmd::TextReset => return self.step_size(None, window, cx),
+            // The window's layout, wherever the keys are.
+            Cmd::ToggleSidebar => return self.toggle_sidebar(window, cx),
             // With the keys, the changes panel steps through what it
             // showed before the window does through what it selected.
             Cmd::Navigate { forward }
@@ -246,8 +249,13 @@ impl Shell {
                     Err(why) => self.hint(why, cx),
                 };
             }
-            Cmd::ToggleFocus => return self.toggle_focus(cx),
+            // What they change shows in the sidebar.
+            Cmd::ToggleFocus => {
+                self.reveal_sidebar(window, cx);
+                return self.toggle_focus(cx);
+            }
             Cmd::StepProject { down } => {
+                self.reveal_sidebar(window, cx);
                 if let Some(project) = self.current_project() {
                     self.step_project(&project, down, cx);
                 }

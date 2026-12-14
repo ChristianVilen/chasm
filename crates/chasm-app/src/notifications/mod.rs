@@ -203,15 +203,25 @@ impl Notifier {
         } else {
             MenuItem::action("Turn On Notification Banners…", EnableBanners)
         };
-        cx.set_menus([Menu {
-            name: "Chasm".into(),
-            items: vec![
-                toggle,
-                MenuItem::separator(),
-                MenuItem::action("Quit", Quit),
-            ],
-            disabled: false,
-        }]);
+        cx.set_menus([
+            Menu {
+                name: "Chasm".into(),
+                items: vec![
+                    toggle,
+                    MenuItem::separator(),
+                    MenuItem::action("Quit", Quit),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![MenuItem::action(
+                    "Toggle Sidebar",
+                    crate::prefix::Run(crate::prefix::Cmd::ToggleSidebar),
+                )],
+                disabled: false,
+            },
+        ]);
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {

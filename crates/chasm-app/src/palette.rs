@@ -88,6 +88,7 @@ pub struct State {
     pub changes_open: bool,
     pub changes_max: bool,
     pub project_focus: bool,
+    pub sidebar_hidden: bool,
     /// The selection is a folder project's folder, which `open-in-editor`
     /// opens.
     pub folder: bool,
@@ -596,6 +597,13 @@ const SPECS: &[Spec] = &[
         "diff review files",
     ),
     toggle(
+        "toggle-sidebar",
+        "Hide sidebar",
+        "Show sidebar",
+        Group::View,
+        "projects sessions list panel collapse expand space wider",
+    ),
+    toggle(
         "maximise-changes",
         "Maximise changes",
         "Put changes beside the tabs",
@@ -765,6 +773,7 @@ pub fn items(
             "toggle-changes" => state.changes_open,
             "maximise-changes" => state.changes_max,
             "toggle-focus" => state.project_focus,
+            "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,
             "toggle-read" => state.unread,
             _ => false,

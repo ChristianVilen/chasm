@@ -1,0 +1,260 @@
+//! Hiding the sidebar to give the main area its width, and showing it
+//! again. While it is hidden, the main area's top row starts with what the
+//! sidebar's top row held at its left: the window's controls and the
+//! button that shows the sidebar, at the same place as the one that hid it.
+
+use super::*;
+
+impl Shell {
+    /// Hides the sidebar, or shows it again.
+    pub(super) fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_sidebar_hidden(!self.sidebar_hidden, window, cx);
+    }
+
+    /// Hides or shows the sidebar, to be stored. Hiding it leaves the keys
+    /// where they are in the main area; when they were nowhere there (a
+    /// click in the sidebar leaves them with the window), the selected
+    /// pane takes them.
+    pub(super) fn set_sidebar_hidden(
+        &mut self,
+        hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if hidden == self.sidebar_hidden {
+            return;
+        }
+        self.sidebar_hidden = hidden;
+        // A menu stays where it opened, which the sidebar's width moved.
+        if self.menu.take().is_some() {
+            self.focus_selected = true;
+        }
+        if hidden {
+            self.worktree_hover.update(cx, |h, cx| h.dismiss(false, cx));
+            if window.focused(cx).is_none_or(|f| f == self.focus) {
+                self.focus_selected = true;
+            }
+        }
+        self.display_dirty = true;
+        self.save_display_state(cx);
+        cx.notify();
+    }
+
+    /// The sidebar shows again for a command that changes what it lists,
+    /// whose change would otherwise not show.
+    pub(super) fn reveal_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_sidebar_hidden(false, window, cx);
+    }
+
+    /// What starts the main area's top row while the sidebar is hidden:
+    /// room for the window's controls, then the button that shows the
+    /// sidebar. Its empty space moves the window.
+    pub(super) fn title_lead(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.sidebar_hidden {
+            return None;
+        }
+        let this = cx.entity().downgrade();
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .h_full()
+                .flex()
+                .child(
+                    self.drag
+                        .area("title-lead")
+                        .h_full()
+                        .pl(self.controls.inset())
+                        .pr(style::r(4.))
+                        .flex()
+                        .items_center()
+                        .child(titlebar::sidebar_button(true, move |window, cx| {
+                            let _ = this
+                                .update(cx, |this, cx| this.set_sidebar_hidden(false, window, cx));
+                        })),
+                )
+                .children(self.controls.render(Actions::close_window))
+                .into_any_element(),
+        )
+    }
+
+    /// The top row of a main area without a tab strip, while the sidebar
+    /// is hidden: the lead, then room to move the window by.
+    pub(super) fn title_row(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let lead = self.title_lead(cx)?;
+        Some(
+            div()
+                .flex_none()
+                .h(px(titlebar::ROW_HEIGHT))
+                .flex()
+                .child(lead)
+                .child(self.drag.area("title-space").flex_1().h_full()),
+        )
+    }
+
+    /// The tab strip is the window's top row while the sidebar is hidden,
+    /// and as tall as the sidebar's for the traffic lights.
+    pub(super) fn strip_is_title_bar(&self) -> bool {
+        self.sidebar_hidden && self.controls == titlebar::Controls::TrafficLights
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::*;
+    use crate::shell::sidebar_view::tests::mount;
+
+    fn press(cx: &mut VisualTestContext, cmd: prefix::Cmd) {
+        cx.dispatch_action(Run(cmd));
+        cx.run_until_parked();
+    }
+
+    fn hidden(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        shell.read_with(cx, |shell, _| shell.sidebar_hidden)
+    }
+
+    #[gpui::test]
+    fn the_command_hides_the_sidebar_and_shows_it_again(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        cx.run_until_parked();
+        let shown = cx
+            .debug_bounds("sidebar-toggle")
+            .expect("the sidebar's button");
+        assert!(!hidden(&shell, cx));
+
+        press(cx, prefix::Cmd::ToggleSidebar);
+        assert!(hidden(&shell, cx));
+        assert_eq!(shell.read_with(cx, |s, _| s.sidebar_width), 0.);
+        // The button that shows it again is where the one that hid it was.
+        let lead = cx
+            .debug_bounds("sidebar-toggle")
+            .expect("the main area's button");
+        assert_eq!(lead.origin.x, shown.origin.x);
+
+        press(cx, prefix::Cmd::ToggleSidebar);
+        assert!(!hidden(&shell, cx));
+        assert!(shell.read_with(cx, |s, _| s.sidebar_width) > 0.);
+    }
+
+    #[gpui::test]
+    fn the_buttons_hide_and_show_the_sidebar(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        cx.run_until_parked();
+        let click = |cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds("sidebar-toggle").unwrap().center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+        };
+        click(cx);
+        assert!(hidden(&shell, cx));
+        click(cx);
+        assert!(!hidden(&shell, cx));
+    }
+
+    #[gpui::test]
+    fn hiding_from_the_sidebar_gives_the_keys_to_the_main_area(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        cx.run_until_parked();
+        // A click in the sidebar leaves the keys with the window.
+        let root = shell.read_with(cx, |s, _| s.focus.clone());
+        cx.update(|window, cx| window.focus(&root, cx));
+        let parked = shell.update_in(cx, |shell, window, cx| {
+            shell.set_sidebar_hidden(true, window, cx);
+            shell.focus_selected
+        });
+        assert!(parked, "the selected pane takes the keys");
+
+        // Keys already in the main area stay there.
+        let elsewhere = cx.update(|_, cx| cx.focus_handle());
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        let moved = shell.update_in(cx, |shell, window, cx| {
+            shell.set_sidebar_hidden(false, window, cx);
+            shell.focus_selected = false;
+            shell.set_sidebar_hidden(true, window, cx);
+            shell.focus_selected
+        });
+        assert!(!moved);
+    }
+
+    #[gpui::test]
+    fn the_hidden_sidebar_is_read_and_stored_with_the_sizes(cx: &mut TestAppContext) {
+        assert!(!sidebar::hidden_in(None));
+        assert!(!sidebar::hidden_in(Some("not json")));
+        let blob = sidebar::patch_hidden(true, Some(r#"{"text_size_offset":1}"#)).unwrap();
+        assert!(sidebar::hidden_in(Some(&blob)));
+        assert!(blob.contains("text_size_offset"));
+        let shown = sidebar::patch_hidden(false, Some(&blob)).unwrap();
+        assert_eq!(shown, r#"{"text_size_offset":1}"#);
+        assert_eq!(sidebar::patch_hidden(true, Some("[]")), None);
+
+        let (shell, cx) = mount(cx);
+        cx.run_until_parked();
+        press(cx, prefix::Cmd::ToggleSidebar);
+        assert!(hidden(&shell, cx));
+        assert!(
+            shell.read_with(cx, |s, _| s.display_dirty || s.display_sent.is_some()),
+            "the hidden sidebar is on its way to be stored"
+        );
+    }
+
+    /// Delivers a `Workspace` snapshot whose `display` is `display`, with
+    /// an `Index` of one project.
+    fn load(cx: &mut VisualTestContext, seq: u64, display: &str) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+
+        use crate::shell::sidebar_view::tests::{index_events, rows};
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        let body = TopicSnapshot::Workspace {
+            sidebar_projects: Vec::new(),
+            profile: None,
+            ui_state: None,
+            display: Some(display.to_owned()),
+            config: None,
+            rows: Vec::new(),
+        };
+        let sub = SubId(2);
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(
+                vec![
+                    Event::Resubscribed {
+                        handle: workspace,
+                        sub,
+                    },
+                    Event::Topic {
+                        handle: workspace,
+                        msg: ServerMsg::Snapshot { sub, seq, body },
+                    },
+                ],
+                cx,
+            );
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_window_opens_with_the_sidebar_as_it_was_kept(cx: &mut TestAppContext) {
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        load(cx, 0, r#"{"text_size_offset":1,"sidebar_hidden":true}"#);
+        assert!(hidden(&shell, cx));
+        assert!(
+            !shell.read_with(cx, |s, _| s.display_sent.is_some()),
+            "what was read isn't stored again"
+        );
+        // Only the main area's button shows, at the window's left.
+        let button = cx.debug_bounds("sidebar-toggle").unwrap();
+        let inset = shell.read_with(cx, |s, _| s.controls.inset());
+        assert_eq!(button.origin.x, inset);
+
+        // Showing it stores that, beside the sizes.
+        press(cx, prefix::Cmd::ToggleSidebar);
+        assert!(!hidden(&shell, cx));
+        assert!(shell.read_with(cx, |s, _| s.display_sent.is_some()));
+    }
+}

@@ -574,6 +574,7 @@ impl Cmd {
             "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
+            "toggle-sidebar" => ToggleSidebar,
             "show-processes" => ShowProcesses,
             "open-port" => OpenPort,
             "stop-process" => StopProcess,
