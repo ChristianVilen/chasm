@@ -317,8 +317,8 @@ pub(crate) fn resolve(shared: &Shared, worktree: &WorktreeRef) -> Result<Target,
         git_dir: git_dir.into(),
         root: root.into(),
     };
-    let listed =
-        chasm_catalog::list_worktrees(&crate::worktree::tools(shared)?, &project).map_err(|e| {
+    let listed = chasm_catalog::list_worktrees(&crate::worktree::tools(shared)?, &project)
+        .map_err(|e| {
             format!(
                 "cannot list the worktrees of {}: {e}",
                 project.root.display()
@@ -410,12 +410,7 @@ pub(crate) fn decide(
             let Some((project, path)) = worktree(w) else {
                 return Ok(rejected(Rejection::NotFound {}));
             };
-            if command.trim().is_empty()
-                || !valid_cwd(cwd)
-                || env.iter().any(|(k, v)| {
-                    !k.starts_with("CHASM_") || k.contains(['=', '\0']) || v.contains('\0')
-                })
-            {
+            if command.trim().is_empty() || !valid_cwd(cwd) || !valid_env(env) {
                 return Ok(rejected(Rejection::NotPlaceable {}));
             }
             let run = TerminalCommand {
@@ -793,6 +788,13 @@ fn reserve(
         ],
     )
     .map(drop)
+}
+
+/// Whether `env` may be added to a command's environment: names that
+/// start with `CHASM_`, and nothing holding a NUL.
+pub(crate) fn valid_env(env: &[(String, String)]) -> bool {
+    env.iter()
+        .all(|(k, v)| k.starts_with("CHASM_") && !k.contains(['=', '\0']) && !v.contains('\0'))
 }
 
 /// Whether `cwd`, as a shell reported it, can be a directory of this host

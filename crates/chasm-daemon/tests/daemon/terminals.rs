@@ -2113,6 +2113,7 @@ fn a_command_gets_direnv_s_environment_and_a_shell_does_not_run_direnv() {
                 command: "echo \"$GH_HOST\" > out".into(),
                 cwd: None,
                 remain_on_exit: true,
+                env: Vec::new(),
             },
             at: Placement::NewTab {
                 name: None,
@@ -2167,6 +2168,7 @@ fn a_command_terminal_runs_once_and_keeps_its_pane() {
             command: command.into(),
             cwd: Some(sub.to_str().unwrap().into()),
             remain_on_exit: true,
+            env: Vec::new(),
         },
         at: Placement::NewTab {
             name: Some("job".into()),
@@ -2269,6 +2271,7 @@ fn a_command_terminal_runs_once_and_keeps_its_pane() {
             command: "echo started; sleep 60 | cat; echo not reached".into(),
             cwd: None,
             remain_on_exit: true,
+            env: Vec::new(),
         },
         at: Placement::NewTab {
             name: None,
@@ -2657,6 +2660,7 @@ fn a_command_beside_an_agent_preserves_the_layout_on_exit_or_rejection() {
             command: "true".into(),
             cwd,
             remain_on_exit: false,
+            env: Vec::new(),
         },
         at: Placement::BesideAgent {
             session,
@@ -2753,6 +2757,7 @@ fn a_command_closes_unless_it_fails_as_it_starts_or_remains() {
                     command: command.into(),
                     cwd: None,
                     remain_on_exit,
+                    env: Vec::new(),
                 },
                 at: Placement::NewTab {
                     name: None,

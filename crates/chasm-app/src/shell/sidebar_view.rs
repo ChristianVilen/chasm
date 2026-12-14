@@ -914,7 +914,7 @@ pub(super) mod tests {
                 display: Some(display.to_owned()),
                 config: Some(Box::new(AppConfig {
                     path: "/c.yaml".into(),
-                    editor: None,
+                    editor: Default::default(),
                     text_size,
                     cursor_blink: false,
                     option_as_meta: false,

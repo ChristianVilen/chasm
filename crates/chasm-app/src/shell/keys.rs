@@ -10,8 +10,8 @@ use chasm_protocol::layout::{
 };
 use chasm_protocol::{Action, HistoryHit, SessionStatus, WorktreeRef};
 use gpui::{
-    AnyView, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString, Subscription,
-    Task, Window,
+    AnyView, App, AppContext, Context, FocusHandle, Focusable, Modifiers, SharedString,
+    Subscription, Task, Window,
 };
 
 use super::{PendingSheet, Shell};
@@ -20,7 +20,6 @@ use crate::actions::focus::FocusOp;
 use crate::changes::{ChangesEvent, ChangesView, Recipient};
 use crate::chooser::{self, Chooser, ChooserEvent, Opens, Target};
 use crate::history::{HistoryBrowser, HistoryEvent};
-use crate::open_in;
 use crate::palette::List;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, Continue, SearchEvent, SearchPalette};
@@ -230,8 +229,14 @@ impl Shell {
             Cmd::StopProcess => return self.open_palette(Some(List::Jobs), window, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),
             Cmd::OpenInEditor => {
-                if let Some(worktree) = self.selected_worktree() {
-                    self.open_worktree(&worktree, OpenIn::Editor, cx);
+                let worktree = self.selected_worktree();
+                let in_view = self.file_in_view(cx).is_some();
+                match worktree {
+                    _ if in_view && self.panel_has_keys(window, cx) => self.edit_in_view(cx),
+                    Some(worktree) => self.open_worktree(&worktree, OpenIn::Editor, cx),
+                    // The file in view is all there is to open.
+                    None if in_view => self.edit_in_view(cx),
+                    None => {}
                 }
                 return;
             }
@@ -760,6 +765,7 @@ impl Shell {
                 ChangesEvent::Maximise(max) => this.maximise_changes(Some(*max), window, cx),
                 ChangesEvent::SetUpGit(project) => this.set_up_git(project, cx),
                 ChangesEvent::FileMenu(asked) => this.open_file_menu(asked, cx),
+                ChangesEvent::Edit => this.edit_in_view(cx),
             });
             Changes {
                 view,
@@ -1127,7 +1133,25 @@ impl Shell {
                 self.hint(format!("{shown} doesn't exist"), cx)
             }
             OpenIn::FileManager => crate::shell::reveal(&path, cx),
-            OpenIn::Editor => self.edit(path, None, None, cx),
+            OpenIn::Editor => self.edit_file(path, None, None, cx),
+        }
+    }
+
+    /// The file the changes panel shows, if it is open.
+    pub(super) fn file_in_view(&self, cx: &App) -> Option<crate::changes::InView> {
+        self.shown_changes()?.read(cx).file_in_view()
+    }
+
+    /// Whether the changes panel has the keys.
+    pub(super) fn panel_has_keys(&self, window: &Window, cx: &App) -> bool {
+        (self.shown_changes()).is_some_and(|c| c.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// Opens the file the changes panel shows in the editor, at the line
+    /// in view.
+    pub(super) fn edit_in_view(&mut self, cx: &mut Context<Self>) {
+        if let Some((path, line, worktree)) = self.file_in_view(cx) {
+            self.edit_file(path, line, worktree.as_ref(), cx);
         }
     }
 
@@ -1139,8 +1163,7 @@ impl Shell {
                 let shown = crate::paths::tilde(&path.display().to_string());
                 self.hint(format!("{shown} doesn't exist"), cx);
             }
-            Ok(m) if m.is_dir() => crate::shell::reveal(path, cx),
-            Ok(_) => self.edit(path.to_owned(), None, None, cx),
+            Ok(_) => self.edit_file(path.to_owned(), None, None, cx),
         }
     }
 
@@ -1164,89 +1187,6 @@ impl Shell {
             }
             None => self.hint("chasmd hasn't sent the config file's place yet.", cx),
         }
-    }
-
-    /// Opens `path` in the editor, saying why if it can't: a terminal
-    /// editor opens in the requested worktree. A bare path uses its
-    /// worktree or falls back to the selected worktree.
-    fn edit(
-        &mut self,
-        path: std::path::PathBuf,
-        line: Option<u32>,
-        worktree: Option<&WorktreeRef>,
-        cx: &mut Context<Self>,
-    ) {
-        if cx.is_test() || crate::dev_control::enabled() {
-            return;
-        }
-        let config = self.app_config(cx);
-        let to_set = match config.as_ref() {
-            Some(c) => format!("Set editor in {} to the command to use.", c.path),
-            None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
-        };
-        let launch = match open_in::choose(config.and_then(|c| c.editor)) {
-            Err(why) => return self.hint(why, cx),
-            Ok(open_in::Opener::Terminal(launch)) => {
-                return self.edit_in_terminal(&launch, &path, line, worktree, cx);
-            }
-            Ok(open_in::Opener::App(launch)) => launch,
-        };
-        let (done, opened) = async_channel::bounded(1);
-        std::thread::spawn(move || done.send_blocking(open_in::launch(&launch, &path, line)));
-        cx.spawn(async move |this, cx| {
-            if let Ok(Err(why)) = opened.recv().await {
-                let _ = this.update(cx, |this, cx| this.hint(format!("{why}. {to_set}"), cx));
-            }
-        })
-        .detach();
-    }
-
-    /// Opens `path` with the terminal editor `launch` in a new tab, which
-    /// is a shell in the worktree once the editor quits.
-    fn edit_in_terminal(
-        &mut self,
-        launch: &open_in::Launch,
-        path: &std::path::Path,
-        line: Option<u32>,
-        worktree: Option<&WorktreeRef>,
-        cx: &mut Context<Self>,
-    ) {
-        let (worktree, cwd) = match worktree {
-            Some(w) => {
-                if self.model.worktree(w).is_none() {
-                    return self.hint("The requested worktree is no longer listed.", cx);
-                }
-                (w.clone(), None)
-            }
-            None => {
-                let at = path.to_str().and_then(|p| self.model.worktree_at(p));
-                let cwd = at.as_ref().map(|w| w.path.clone());
-                let Some(worktree) = at.or_else(|| self.selected_worktree()) else {
-                    return self.hint("No worktree to open a terminal editor in.", cx);
-                };
-                (worktree, cwd)
-            }
-        };
-        let name = launch
-            .program
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned());
-        self.layout(
-            LayoutAction::Place {
-                target: workspace::target(&worktree),
-                resource: PlaceResource::Command {
-                    command: open_in::terminal_command(launch, path, line),
-                    cwd,
-                    remain_on_exit: false,
-                },
-                at: Placement::NewTab {
-                    name,
-                    activate: true,
-                },
-            },
-            cx,
-        );
-        self.select_worktree(worktree, cx);
     }
 
     /// Puts `text` on the clipboard and says so.
@@ -1435,17 +1375,12 @@ mod tests {
                 path: "/selected".into(),
             };
             shell.worktree = Some(selected.clone());
+            shell.test_editor = Some(crate::open_in::Planned {
+                argv: vec!["/bin/vim".into()],
+                terminal: true,
+            });
             let edit = |shell: &mut Shell, path: &str, requested, cx: &mut Context<Shell>| {
-                shell.edit_in_terminal(
-                    &open_in::Launch {
-                        program: "vim".into(),
-                        args: Vec::new(),
-                    },
-                    std::path::Path::new(path),
-                    None,
-                    requested,
-                    cx,
-                );
+                shell.edit(path.into(), None, requested, cx);
                 shell
                     .ops
                     .ready(&chasm_client::WorkspaceView::default(), |_| {

@@ -516,6 +516,7 @@ fn place(
             command,
             cwd,
             remain_on_exit: c.remain_on_exit,
+            env: Vec::new(),
         }
     } else if c.new_agent {
         chat(cwd, c.harness)

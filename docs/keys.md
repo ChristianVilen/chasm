@@ -109,6 +109,54 @@ open it, even when the URL wraps across rows. Right-click for **Open Link**
 and **Copy Link**. If the running program takes mouse input, hold ⌘ while
 right-clicking to get the link menu.
 
+### Opening files in an editor
+
+⌘O (`open-in-editor`, also ⌃F e) opens the selected worktree in your
+editor. While the changes panel has the keys, it opens the file in view
+instead, at the line in view: the file viewer's marked line until you
+scroll away, or the first line on screen. The viewer's header has an
+**Edit** button that does the same. ⌘-click a file link or citation in a
+chat to open it in the editor at its line; a plain click shows it in the
+viewer. A changed file's right-click menu offers **Open in editor**.
+
+`editor` in the config file says what opens and where:
+
+```yaml
+editor:
+  command: nvim                  # opens worktrees, and files without `file`
+  file: nvim +{line} {path}      # opens a file at a line
+  in: split-right                # where it runs
+  keep: false                    # true keeps the pane after the editor exits
+```
+
+- `editor: zed` alone is the command. Chasm adds the directory or file as
+  the last argument, and a line in the form editors it knows take (Zed,
+  VS Code, Cursor, Sublime Text, Vim, Neovim, Helix, Emacs…).
+- `file` is a command with placeholders: `{path}` (absolute), `{line}`
+  (counted from 1, 1 when unknown), `{column}` (always 1, as Chasm opens
+  files at a line) and `{root}` (the worktree's root, or the file's
+  directory outside a worktree). Write
+  `{{` and `}}` for braces. Chasm splits it into words as a shell would,
+  then fills each placeholder inside its word, so a file name is always
+  part of one argument and never shell syntax. To use a shell, pass the
+  path as an argument: `file: sh -c 'nvim "$1"' sh {path}`.
+- `in` is one of `auto` (default: a terminal editor such as Vim, Neovim,
+  Helix or Emacs in a new tab, others as their own app), `split-right` or
+  `split-down` (beside the selected pane of the worktree), `tab`,
+  `popup` (sized by `size`, default `big`) or `app`. With `file` set,
+  `in` places files only, and a worktree opens as `auto` would. A
+  terminal editor runs at the root of the chat's worktree, else the
+  worktree holding the file, else the selected one, and takes the keys.
+- When a terminal editor exits, its pane closes, as other command panes
+  do. `keep: true`, or `terminal.remain_on_exit`, keeps a split's or a
+  tab's pane with ↵ to open a shell there. A popup closes once its
+  editor exits.
+- Links to directories, app bundles, executables and anything else that
+  isn't a plain file are revealed in Finder instead.
+
+Some other `file` commands: `code -g {path}:{line}:{column}` with
+`in: app`, `hx {path}:{line}` or `emacsclient -t +{line}:{column} {path}`.
+
 ### Changing keys
 
 Keys go in the config file under `keys`. A key is written as modifiers joined

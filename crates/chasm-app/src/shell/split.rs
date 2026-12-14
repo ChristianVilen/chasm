@@ -299,6 +299,10 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&chat, |this, _, edit: &chat::EditFile, cx| {
+            this.edit_file(edit.path.clone(), edit.line, edit.worktree.as_ref(), cx);
+        })
+        .detach();
         cx.subscribe(
             &chat,
             |this, _, asked: &crate::file_actions::FileMenuRequested, cx| {
@@ -350,6 +354,7 @@ impl Shell {
                             command: command.clone(),
                             cwd: Some(open.cwd.clone()),
                             remain_on_exit: false,
+                            env: Vec::new(),
                         },
                         None => PlaceResource::Shell {
                             cwd: Some(open.cwd.clone()),

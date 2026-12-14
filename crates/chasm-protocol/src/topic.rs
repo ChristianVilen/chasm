@@ -142,9 +142,9 @@ impl Default for Interaction {
 pub struct AppConfig {
     /// The file chasmd reads.
     pub path: String,
-    /// `editor`, the command opening a worktree; `None` to pick one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub editor: Option<String>,
+    /// `editor`, what opens a worktree or a file and where it runs.
+    #[serde(default, skip_serializing_if = "is_default_editor")]
+    pub editor: chasm_config::Editor,
     /// `ui.text_size`, the app's text size before ⌘= and ⌘- change it.
     pub text_size: u8,
     /// `terminal.cursor_blink`, whether a focused terminal's cursor blinks
@@ -323,4 +323,8 @@ fn yes() -> bool {
 
 fn is_yes(b: &bool) -> bool {
     *b
+}
+
+fn is_default_editor(editor: &chasm_config::Editor) -> bool {
+    *editor == chasm_config::Editor::default()
 }

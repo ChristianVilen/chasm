@@ -570,9 +570,9 @@ pub(crate) enum Fresh {
         Option<chasm_model::AgentMode>,
     ),
     /// A terminal, with the directory it starts in, the command it runs
-    /// in place of an interactive shell, if it has one, and whether its
-    /// pane remains once that exits.
-    Terminal(String, Option<TerminalCommand>, bool),
+    /// in place of an interactive shell, if it has one, whether its pane
+    /// remains once that exits, and what is added to its environment.
+    Terminal(String, Option<TerminalCommand>, bool, Vec<(String, String)>),
 }
 
 impl Fresh {
@@ -611,20 +611,24 @@ pub(crate) fn prepare(
     {
         return Ok(Some(Err(Rejection::NotPlaceable {})));
     }
-    let (cwd, agent, command, remain) = match resource {
+    let (cwd, agent, command, remain, env) = match resource {
         PlaceResource::Agent {
             cwd,
             harness,
             ask_approvals,
-        } => (cwd, Some((*harness, *ask_approvals)), None, false),
-        PlaceResource::Shell { cwd } => (cwd, None, None, false),
+        } => (cwd, Some((*harness, *ask_approvals)), None, false, &[][..]),
+        PlaceResource::Shell { cwd } => (cwd, None, None, false, &[][..]),
         PlaceResource::Command {
             command,
             cwd,
             remain_on_exit,
-        } => (cwd, None, Some(command), *remain_on_exit),
+            env,
+        } => (cwd, None, Some(command), *remain_on_exit, &env[..]),
         PlaceResource::Existing { .. } => return Ok(None),
     };
+    if !terminal::valid_env(env) {
+        return Ok(Some(Err(Rejection::NotPlaceable {})));
+    }
     let Some(Target::Worktree(root)) = resolved else {
         return Ok(None);
     };
@@ -727,7 +731,7 @@ pub(crate) fn prepare(
         crate::command::allocate(shared, &dir, &profile)
             .map(|(session, cwd, profile)| Fresh::Agent(session, cwd, profile, harness, ask, mode))
     } else {
-        Ok(Fresh::Terminal(dir, command, remain))
+        Ok(Fresh::Terminal(dir, command, remain, env.to_vec()))
     }))
 }
 
@@ -1007,8 +1011,8 @@ fn create(
                 crate::command::start_mode(tx, session, harness, ask_approvals, mode)?;
                 (Binding::Agent { session }, Placed::Agent { session })
             }
-            Ok(Fresh::Terminal(cwd, command, remain)) => {
-                let (terminal, run, effect) = terminal::create(
+            Ok(Fresh::Terminal(cwd, command, remain, env)) => {
+                let (terminal, run, mut effect) = terminal::create(
                     tx,
                     &worktree.project.0,
                     &worktree.path,
@@ -1019,6 +1023,9 @@ fn create(
                 )?;
                 if remain {
                     terminal::remain_on_exit(tx, terminal)?;
+                }
+                if let terminal::Effect::Launch { env: e, .. } = &mut effect {
+                    *e = env;
                 }
                 effects.push(effect);
                 (

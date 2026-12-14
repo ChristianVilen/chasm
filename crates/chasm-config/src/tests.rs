@@ -130,7 +130,7 @@ fn every_key_is_read() {
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
          ui:\n  text_size: 17\n  usage_meters: stacked\n",
     );
-    assert_eq!(c.editor.as_deref(), Some("zed --new-window"));
+    assert_eq!(c.editor.command.as_deref(), Some("zed --new-window"));
     assert_eq!(c.project_roots, Some(vec![PathBuf::from("/a")]));
     assert_eq!(c.retention.keep, Duration::from_secs(5400));
     assert_eq!(c.retention.prune_every, Duration::from_secs(45));
@@ -164,7 +164,7 @@ fn a_bad_value_keeps_the_default_and_the_rest_apply() {
     let c = parsed.config.as_ref().unwrap();
     assert_eq!(c.retention.keep, Config::default().retention.keep);
     assert_eq!(c.retention.prune_every, Duration::from_secs(60));
-    assert_eq!(c.editor.as_deref(), Some("zed"));
+    assert_eq!(c.editor.command.as_deref(), Some("zed"));
     assert_eq!(
         rendered(&parsed),
         ["config.yaml:3: retention.keep: expected a duration like 7d, 10m or 30s, not \"soon\""]
@@ -346,7 +346,7 @@ fn the_channel_entry_overrides_the_top_level() {
     let c = parsed.config.as_ref().unwrap();
     assert_eq!(c.retention.keep, Duration::from_secs(3600));
     assert_eq!(c.retention.prune_every, Duration::from_secs(300));
-    assert_eq!(c.editor.as_deref(), Some("zed"));
+    assert_eq!(c.editor.command.as_deref(), Some("zed"));
     assert_eq!(parsed.source("retention.keep"), Source::Channel);
     assert_eq!(parsed.source("retention.prune_every"), Source::File);
     assert_eq!(parsed.source("terminal.shell"), Source::Default);
@@ -401,7 +401,10 @@ fn paths_expand_home() {
 #[test]
 fn later_documents_warn() {
     let parsed = parse("editor: zed\n---\neditor: code\n");
-    assert_eq!(parsed.config.unwrap().editor.as_deref(), Some("zed"));
+    assert_eq!(
+        parsed.config.unwrap().editor.command.as_deref(),
+        Some("zed")
+    );
     assert_eq!(
         rendered(&parse("editor: zed\n---\neditor: code\n")),
         ["config.yaml: warning: only the first YAML document is read"]
@@ -514,6 +517,83 @@ fn agent_presets_are_checked_against_their_harness() {
     assert_eq!(presets["rev"].harness, Some(Harness::Codex));
     assert_eq!(presets["fast"].model.as_deref(), Some("opus"));
     assert_eq!(rendered(&parsed).len(), 3, "{:?}", rendered(&parsed));
+}
+
+#[test]
+fn editor_takes_a_file_template_and_where_it_runs() {
+    let parsed = parse(
+        "editor:\n  command: nvim\n  file: nvim +{line} {path}\n  in: split-right\n  keep: true\n  size: 90%\n",
+    );
+    assert!(parsed.diagnostics.is_empty(), "{:?}", rendered(&parsed));
+    let editor = parsed.config.unwrap().editor;
+    assert_eq!(editor.command.as_deref(), Some("nvim"));
+    assert_eq!(editor.file.unwrap().words, ["nvim", "+{line}", "{path}"]);
+    assert_eq!(editor.place, crate::Place::SplitRight);
+    assert!(editor.keep);
+    assert!(editor.size.is_some());
+
+    // A channel's editor replaces the whole of it.
+    let parsed = parse(
+        "editor: { file: 'nvim {path}', in: split-down }\nchannels: { dev-x: { editor: zed } }\n",
+    );
+    let editor = parsed.config.unwrap().editor;
+    assert_eq!(editor.command.as_deref(), Some("zed"));
+    assert_eq!(editor.file, None);
+    assert_eq!(editor.place, crate::Place::Auto);
+
+    for (text, message) in [
+        (
+            "editor: { in: left }",
+            "editor: in: expected one of auto, split-right, split-down, tab, popup, app, not \"left\"",
+        ),
+        (
+            "editor: { file: 'nvim +{line}' }",
+            "editor: file: the command needs {path} for the file",
+        ),
+        (
+            "editor: { file: 'nvim {file}' }",
+            "editor: file: unknown placeholder {file}",
+        ),
+        (
+            "editor: { keep: 1 }",
+            "editor: keep: expected true or false",
+        ),
+        ("editor: { wait: true }", "editor: wait: unknown key"),
+    ] {
+        let parsed = parse(text);
+        let got = rendered(&parsed);
+        assert!(
+            got.len() == 1 && got[0].contains(message),
+            "{text}: {got:?}"
+        );
+        // A wrong editor keeps the default.
+        assert_eq!(parsed.config.unwrap().editor, crate::Editor::default());
+    }
+}
+
+#[test]
+fn show_writes_the_editor_as_set() {
+    let row = |text: &str| {
+        let parsed = parse(text);
+        let shown = show(parsed.config.as_ref().unwrap(), &parsed);
+        shown.into_iter().find(|s| s.key == "editor").unwrap().value
+    };
+    assert_eq!(row("editor: zed -n\n"), "zed -n");
+    assert_eq!(
+        row("editor: { file: 'nvim +{line} {path}', in: split-right }\n"),
+        "{ file: \"nvim +{line} {path}\", in: split-right }"
+    );
+    assert!(row("").contains("$VISUAL or $EDITOR"), "{}", row(""));
+    // What it writes reads back as the same editor.
+    for text in [
+        "editor: { file: 'nvim +{line} {path}', in: split-down, keep: true }\n",
+        "editor: { command: 'code -n', file: \"e --x='a, b' \\\"#{path}\\\"\" }\n",
+        "editor: { command: hx, size: big }\n",
+    ] {
+        let editor = config(text).editor;
+        let again = config(&format!("editor: {}\n", row(text))).editor;
+        assert_eq!(again, editor, "{text}");
+    }
 }
 
 #[test]
@@ -1783,7 +1863,7 @@ fn the_keys_doc_matches_the_tables() {
         );
         blocks += 1;
     }
-    assert_eq!(blocks, 4);
+    assert_eq!(blocks, 5);
 }
 
 #[test]

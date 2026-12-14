@@ -48,6 +48,31 @@ pub struct ViewFile {
 
 impl gpui::EventEmitter<ViewFile> for ChatView {}
 
+/// The chat asks its host to open the local file at `path` in the editor
+/// at `line`: a link to it was clicked with [`EDIT_CLICK`].
+pub struct EditFile {
+    /// The chat's worktree, which a terminal editor opens in.
+    pub worktree: Option<WorktreeRef>,
+    pub path: PathBuf,
+    /// Counted from 1.
+    pub line: Option<u32>,
+}
+
+impl gpui::EventEmitter<EditFile> for ChatView {}
+
+/// The click on a file link that opens it in the editor.
+pub const EDIT_CLICK: &str = chasm_editor::by_platform!("⌘-click", "Ctrl-click");
+
+/// A file link's tooltip: where it goes, and how to edit it.
+fn edit_tip(shown: &SharedString) -> SharedString {
+    format!("{shown}\n{EDIT_CLICK} to open in the editor").into()
+}
+
+/// Whether the click opening a link asks for the editor.
+fn edit_click(window: &gpui::Window, cx: &gpui::App) -> bool {
+    window.modifiers().secondary(cx)
+}
+
 #[derive(PartialEq)]
 pub(super) struct LinkContext {
     workspace: (PathBuf, String),
@@ -86,7 +111,12 @@ fn local_document_link(
         }
         if is_html(&path) || ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
         {
-            return Some(document_link(target.to_owned().into(), path, fallback));
+            return Some(document_link(
+                target.to_owned().into(),
+                path,
+                fallback,
+                chat.cloned(),
+            ));
         }
     }
     let cite = file_links::parse(target, false)?;
@@ -130,19 +160,47 @@ fn is_html(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
 
-fn document_link(target: SharedString, path: PathBuf, fallback: Option<PathBuf>) -> Link {
+/// Opens a document in the system's default app, or with [`EDIT_CLICK`]
+/// in the editor of `chat`'s host.
+fn document_link(
+    target: SharedString,
+    path: PathBuf,
+    fallback: Option<PathBuf>,
+    chat: Option<WeakEntity<ChatView>>,
+) -> Link {
+    let tip = match chat {
+        Some(_) => edit_tip(&target),
+        None => target.clone(),
+    };
     Link::Action(Rc::new(LinkAction {
-        target: target.clone(),
-        open: Box::new(move |_, cx| {
-            if let Some(path) = std::iter::once(&path)
+        target,
+        open: Box::new(move |window, cx| {
+            let Some(path) = std::iter::once(&path)
                 .chain(&fallback)
                 .find(|p| p.is_file())
-                && let Ok(url) = url::Url::from_file_path(path)
-            {
-                crate::dev_control::open_url(url.as_str(), cx);
+            else {
+                return;
+            };
+            match &chat {
+                Some(chat) if edit_click(window, cx) => {
+                    let path = path.clone();
+                    chat.update(cx, |chat, cx| {
+                        cx.emit(EditFile {
+                            worktree: chat.worktree(),
+                            path,
+                            line: None,
+                        })
+                    })
+                    .ok();
+                }
+                _ => {
+                    if let Ok(url) = url::Url::from_file_path(path) {
+                        crate::dev_control::open_url(url.as_str(), cx);
+                    }
+                }
             }
         }),
-        tooltip: Box::new(move |_, cx| crate::tooltip::text(target.clone(), cx)),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
     }))
 }
 
@@ -207,20 +265,34 @@ fn file_link(
         Some(line) => format!("{}:{line}", path.display()).into(),
         None => path.display().to_string().into(),
     };
+    let tip = match chat {
+        Some(_) => edit_tip(&shown),
+        None => shown,
+    };
     Link::Action(Rc::new(LinkAction {
         target,
-        open: Box::new(move |_, cx| {
+        open: Box::new(move |window, cx| {
             let Some(viewable) = viewable(&path) else {
                 return;
             };
+            let edit = edit_click(window, cx);
             match &chat {
                 _ if !viewable => crate::shell::reveal(&path, cx),
+                Some(chat) if edit => {
+                    let path = path.clone();
+                    chat.update(cx, |chat, cx| {
+                        cx.emit(EditFile {
+                            worktree: chat.worktree(),
+                            path,
+                            line,
+                        })
+                    })
+                    .ok();
+                }
                 Some(chat) => {
                     let path = path.clone();
                     chat.update(cx, |chat, cx| {
-                        let worktree = (chat.facts.as_ref())
-                            .and_then(|f| f.worktree.as_ref())
-                            .map(|(w, _)| w.clone());
+                        let worktree = chat.worktree();
                         cx.emit(ViewFile {
                             worktree,
                             path,
@@ -233,7 +305,7 @@ fn file_link(
                 None => crate::shell::reveal(&path, cx),
             }
         }),
-        tooltip: Box::new(move |_, cx| crate::tooltip::text(shown.clone(), cx)),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
     }))
 }
 
@@ -265,6 +337,13 @@ pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
 }
 
 impl ChatView {
+    /// The worktree the chat's session is in.
+    fn worktree(&self) -> Option<WorktreeRef> {
+        (self.facts.as_ref())
+            .and_then(|f| f.worktree.as_ref())
+            .map(|(w, _)| w.clone())
+    }
+
     /// Makes the markup styles link the files cited, as the worktree's
     /// files are listed now, if that changed since they last did, or
     /// `restyle` asks for new styles anyway.
@@ -328,16 +407,26 @@ impl ChatView {
             let line = cite.line;
             if line.is_none() && is_html(Path::new(&path)) {
                 let absolute = Path::new(&worktree.path).join(&path);
-                return Some(document_link(path.into(), absolute, None));
+                return Some(document_link(path.into(), absolute, None, Some(me.clone())));
             }
             let shown: SharedString = match line {
                 Some(line) => format!("{path}:{line}").into(),
                 None => path.clone().into(),
             };
             let (me, worktree) = (me.clone(), worktree.clone());
+            let tip = edit_tip(&shown);
             Some(Link::Action(Rc::new(LinkAction {
-                target: shown.clone(),
-                open: Box::new(move |_, cx| {
+                target: shown,
+                open: Box::new(move |window, cx| {
+                    if edit_click(window, cx) {
+                        let edit = EditFile {
+                            path: Path::new(&worktree.path).join(&path),
+                            worktree: Some(worktree.clone()),
+                            line,
+                        };
+                        me.update(cx, |_, cx| cx.emit(edit)).ok();
+                        return;
+                    }
                     let open = OpenFile {
                         worktree: worktree.clone(),
                         path: path.clone(),
@@ -345,7 +434,7 @@ impl ChatView {
                     };
                     me.update(cx, |_, cx| cx.emit(open)).ok();
                 }),
-                tooltip: Box::new(move |_, cx| crate::tooltip::text(shown.clone(), cx)),
+                tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
             })))
         })
     }

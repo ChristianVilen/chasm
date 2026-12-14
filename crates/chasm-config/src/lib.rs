@@ -32,6 +32,7 @@
 //! written.
 
 mod edit;
+mod editor;
 mod fonts;
 mod hidden;
 mod keys;
@@ -55,6 +56,7 @@ use chasm_model::{AgentMode, Harness};
 use serde::{Deserialize, Serialize};
 
 pub use crate::edit::with_default_mode;
+pub use crate::editor::{Editor, Fill, Place, Template};
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
@@ -81,14 +83,15 @@ pub struct Script {
 /// The effective settings of one channel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// `editor`: the command that opens a worktree in an editor, the
-    /// worktree's directory appended as its last argument, e.g. `zed`,
-    /// `code --new-window` or `nvim`. A terminal editor (vim, nvim, hx,
+    /// `editor`: the command that opens a worktree, or a file at a line,
+    /// in an editor, and where it runs ([`Editor`]). Written as a command,
+    /// e.g. `zed`, `code --new-window` or `nvim`, the directory or file is
+    /// appended as its last argument. A terminal editor (vim, nvim, hx,
     /// emacs, nano, kak, micro…) opens in a new terminal tab of the
-    /// worktree, a shell once it quits. Default: the first of `$VISUAL`
-    /// and `$EDITOR` that is an editor chasm knows, else an installed GUI
-    /// editor found by command on Linux or by app bundle on macOS.
-    pub editor: Option<String>,
+    /// worktree. Default: the first of `$VISUAL` and `$EDITOR` that is an
+    /// editor chasm knows, else an installed GUI editor found by command on
+    /// Linux or by app bundle on macOS.
+    pub editor: Editor,
     /// `project_roots`: the directories whose git repositories, those
     /// directly inside them, the app offers to open, e.g. `[~/code,
     /// ~/work]`. Default `~/code`, as `None`.
@@ -687,7 +690,7 @@ impl Ui {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            editor: None,
+            editor: Editor::default(),
             project_roots: None,
             retention: Retention {
                 keep: Duration::from_secs(7 * 24 * 3600),
@@ -985,10 +988,10 @@ const KEYS: &[Key] = &[
     Key {
         path: "editor",
         set: |c, n, _| {
-            c.editor = Some(command(n)?);
+            c.editor = editor::parse(n)?;
             Ok(())
         },
-        get: |c| c.editor.clone(),
+        get: |c| editor::show(&c.editor),
         default: if cfg!(target_os = "linux") {
             "$VISUAL or $EDITOR, a terminal editor in a new tab, else an installed GUI editor on PATH"
         } else {

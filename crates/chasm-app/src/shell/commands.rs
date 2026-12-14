@@ -79,9 +79,7 @@ impl Shell {
             }
             Cmd::CopyBranchName => return self.selected_branch().err().and_then(why),
             Cmd::OpenInEditor => {
-                return self
-                    .selected_worktree()
-                    .is_none()
+                return (self.selected_worktree().is_none() && self.file_in_view(cx).is_none())
                     .then(|| "No worktree is selected to open.".into());
             }
             Cmd::OpenConfig => {

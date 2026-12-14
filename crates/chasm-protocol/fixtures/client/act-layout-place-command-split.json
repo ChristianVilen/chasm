@@ -14,7 +14,8 @@
           "resource": {
             "Command": {
               "command": "cargo watch -x 'test --lib'",
-              "cwd": "/Users/me/code/chasm__worktrees/with space"
+              "cwd": "/Users/me/code/chasm__worktrees/with space",
+              "env": [["CHASM_EDIT_0", "/opt/bin/nvim"], ["CHASM_EDIT_1", "it's $(a) file.rs"]]
             }
           },
           "at": {

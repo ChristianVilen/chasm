@@ -702,6 +702,7 @@ fn skew_ui_lock_and_actions() {
             command: "true".into(),
             cwd: None,
             remain_on_exit: false,
+            env: Vec::new(),
         },
         at: chasm_protocol::layout::Placement::NewTab {
             name: None,

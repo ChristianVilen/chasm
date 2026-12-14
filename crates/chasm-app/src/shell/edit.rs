@@ -1,0 +1,284 @@
+//! Opening a worktree, or a file at a line, in the editor the config's
+//! `editor` names, where its `in` says: a terminal split beside the
+//! selected pane, a new tab, a popup, or a process of its own.
+//!
+//! A terminal editor runs at the root of the worktree it opens in: the
+//! one asked for (a chat's, for a file it links to), else the one holding
+//! the file, else the selected one, so the editor's own file pickers,
+//! language servers and `:e` start from the project, wherever the file is.
+//! Its pane closes once it exits, as other command panes do, unless
+//! `editor.keep` keeps it.
+//!
+//! Only regular files that aren't executable open in the editor from a
+//! link or a view of them ([`Shell::edit_file`]): anything else, such as a
+//! directory, an app bundle or a script, is revealed in the file manager.
+
+use std::path::{Path, PathBuf};
+
+use chasm_config::Place;
+use chasm_protocol::WorktreeRef;
+use chasm_protocol::layout::{Axis, LayoutAction, PlaceResource, Placement, Side};
+use gpui::{Context, Window};
+
+use super::Shell;
+use super::command_popup::PopupCommand;
+use crate::open_in;
+use crate::workspace;
+
+/// An editor waiting for the window to open in a popup.
+pub(super) struct EditPopup {
+    worktree: WorktreeRef,
+    run: PopupCommand,
+}
+
+/// How a path a link or a view names opens.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Opens {
+    /// In the editor.
+    Edit,
+    /// Revealed in the file manager, never run or opened: a directory,
+    /// an app bundle, an executable or anything but a regular file.
+    Reveal,
+    Missing,
+}
+
+/// How `path` opens from a link or a view of it.
+pub(super) fn opens(path: &Path) -> Opens {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Opens::Missing;
+    };
+    let in_bundle = |path: &Path| {
+        path.ancestors().any(|p| {
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"))
+                && p.join("Contents").is_dir()
+        })
+    };
+    // A link into a bundle is the bundle's too.
+    let bundle = in_bundle(path) || std::fs::canonicalize(path).is_ok_and(|p| in_bundle(&p));
+    match meta.is_file() && meta.permissions().mode() & 0o111 == 0 && !bundle {
+        true => Opens::Edit,
+        false => Opens::Reveal,
+    }
+}
+
+impl Shell {
+    /// Opens the file at `path` in the editor at `line`, from a link or a
+    /// view of it; reveals it if it isn't a file the editor may open.
+    /// `worktree` is the one it was linked from.
+    pub(super) fn edit_file(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        worktree: Option<&WorktreeRef>,
+        cx: &mut Context<Self>,
+    ) {
+        match opens(&path) {
+            Opens::Edit => self.edit(path, line, worktree, cx),
+            Opens::Reveal => super::reveal(&path, cx),
+            Opens::Missing => {
+                let shown = crate::paths::tilde(&path.display().to_string());
+                self.hint(format!("{shown} doesn't exist"), cx);
+            }
+        }
+    }
+
+    /// Opens `path`, a worktree's directory or a file, in the editor at
+    /// `line`, saying why if it can't. `worktree` is the one asked for.
+    pub(super) fn edit(
+        &mut self,
+        path: PathBuf,
+        line: Option<u32>,
+        worktree: Option<&WorktreeRef>,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(test)]
+        self.edited.push((path.clone(), line));
+        let config = self.app_config(cx);
+        let to_set = match config.as_ref() {
+            Some(c) => format!("Set editor in {} to the command to use.", c.path),
+            None => "Set editor in Chasm's config.yaml to the command to use.".to_owned(),
+        };
+        let editor = config.map(|c| c.editor).unwrap_or_default();
+        let in_worktree = match worktree {
+            Some(w) if self.model.worktree(w).is_none() => {
+                return self.hint("The requested worktree is no longer listed.", cx);
+            }
+            Some(w) => Some(w.clone()),
+            None => self.worktree_holding(&path),
+        };
+        let dir = path.is_dir();
+        let root = match &in_worktree {
+            Some(w) => PathBuf::from(&w.path),
+            None if dir => path.clone(),
+            None => path.parent().map_or_else(|| path.clone(), Path::to_owned),
+        };
+        let target = open_in::Target {
+            path: &path,
+            line,
+            column: None,
+            root: &root,
+            dir,
+        };
+        #[cfg(test)]
+        let stand_in = self.test_editor.clone();
+        #[cfg(not(test))]
+        let stand_in: Option<open_in::Planned> = None;
+        let chosen = match stand_in {
+            Some(planned) => Ok(planned),
+            // Tests never look for the user's editor.
+            None if cx.is_test() => return,
+            None => open_in::choose(&editor, target),
+        };
+        let planned = match chosen {
+            Ok(planned) => planned,
+            Err(why) => return self.hint(why, cx),
+        };
+        if planned.terminal {
+            let Some(worktree) = in_worktree.or_else(|| self.selected_worktree()) else {
+                return self.hint("No worktree to open a terminal editor in.", cx);
+            };
+            return self.edit_in_terminal(&planned.argv, &editor, worktree, cx);
+        }
+        // A demo never starts the user's apps.
+        if crate::dev_control::enabled() {
+            return;
+        }
+        let argv = planned.argv;
+        let (done, opened) = async_channel::bounded(1);
+        std::thread::spawn(move || done.send_blocking(open_in::launch(&argv)));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(why)) = opened.recv().await {
+                let _ = this.update(cx, |this, cx| this.hint(format!("{why}. {to_set}"), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The deepest listed worktree holding `path`.
+    fn worktree_holding(&self, path: &Path) -> Option<WorktreeRef> {
+        (self.model.projects.iter())
+            .flat_map(|p| p.worktrees.iter().map(move |w| (p, w)))
+            .filter(|(_, w)| path.starts_with(&w.path))
+            .max_by_key(|(_, w)| w.path.len())
+            .map(|(p, w)| WorktreeRef {
+                project: p.id.clone(),
+                path: w.path.clone(),
+            })
+    }
+
+    /// Runs `argv` in a terminal of `worktree`, where `editor.in` says,
+    /// at its root, and selects it.
+    pub(super) fn edit_in_terminal(
+        &mut self,
+        argv: &[std::ffi::OsString],
+        editor: &chasm_config::Editor,
+        worktree: WorktreeRef,
+        cx: &mut Context<Self>,
+    ) {
+        let (command, env) = match open_in::terminal_command(argv) {
+            Ok(command) => command,
+            Err(why) => return self.hint(why, cx),
+        };
+        let name = argv
+            .first()
+            .and_then(|p| Path::new(p).file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let axis = match editor.place {
+            Place::SplitRight => Some(Axis::LeftRight),
+            Place::SplitDown => Some(Axis::TopBottom),
+            Place::Popup => {
+                self.edit_popup = Some(EditPopup {
+                    worktree,
+                    run: PopupCommand {
+                        name: name.unwrap_or_else(|| "editor".to_owned()),
+                        command,
+                        dir: None,
+                        env,
+                        size: (editor.size.clone()).unwrap_or_else(|| {
+                            chasm_config::SizeSpec::Preset(
+                                chasm_config::POPUP_SHELL_PRESET.to_owned(),
+                            )
+                        }),
+                        paste: chasm_config::Paste::Paste,
+                    },
+                });
+                return cx.notify();
+            }
+            Place::Auto | Place::Tab | Place::App => None,
+        };
+        // A maximised changes panel would cover it.
+        if let Some(changes) = self.changes.as_mut().filter(|c| c.max) {
+            changes.max = false;
+            let view = changes.view.clone();
+            view.update(cx, |view, cx| view.set_maximised(false, cx));
+        }
+        // A split is of the pane in view, in the worktree it opens in.
+        let beside = (self.loose.is_none() && self.worktree.as_ref() == Some(&worktree))
+            .then_some(self.tab.as_ref())
+            .flatten()
+            .map(|tab| (tab.window.id, tab.window.selected));
+        let at = match (axis, beside) {
+            (Some(axis), Some((window, pane))) => Placement::Split {
+                window,
+                pane,
+                axis,
+                side: Side::After,
+            },
+            _ => Placement::NewTab {
+                name,
+                activate: true,
+            },
+        };
+        self.layout(
+            LayoutAction::Place {
+                target: workspace::target(&worktree),
+                resource: PlaceResource::Command {
+                    command,
+                    cwd: None,
+                    remain_on_exit: editor.keep,
+                    env,
+                },
+                at,
+            },
+            cx,
+        );
+        self.select_worktree(worktree, cx);
+        self.focus_selected = true;
+    }
+
+    /// Opens the editor waiting for a popup, now that the window is at
+    /// hand.
+    pub(super) fn open_edit_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(EditPopup { worktree, run }) = self.edit_popup.take() {
+            self.open_command_popup(worktree, run, window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_files_open_in_the_editor() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes; $(id).txt");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(opens(&file), Opens::Edit);
+        let script = dir.path().join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(opens(&script), Opens::Reveal);
+        assert_eq!(opens(dir.path()), Opens::Reveal);
+        let bundle = dir.path().join("Tool.app/Contents");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("Info.plist"), "").unwrap();
+        assert_eq!(opens(&bundle.join("Info.plist")), Opens::Reveal);
+        let link = dir.path().join("plist.txt");
+        std::os::unix::fs::symlink(bundle.join("Info.plist"), &link).unwrap();
+        assert_eq!(opens(&link), Opens::Reveal);
+        assert_eq!(opens(&dir.path().join("gone")), Opens::Missing);
+    }
+}

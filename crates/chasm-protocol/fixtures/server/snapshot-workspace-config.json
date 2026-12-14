@@ -6,7 +6,11 @@
       "Workspace": {
         "config": {
           "path": "/Users/u/.config/chasm/config.yaml",
-          "editor": "zed",
+          "editor": {
+            "command": "zed",
+            "file": "nvim +{line} {path}",
+            "place": "split-right"
+          },
           "text_size": 14,
           "terminal_font": {
             "family": ["Iosevka", "Menlo"],

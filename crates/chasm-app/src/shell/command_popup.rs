@@ -65,6 +65,20 @@ pub(super) struct CommandRun {
     pub size: (u16, u16),
 }
 
+/// A command to run in a popup.
+pub(super) struct PopupCommand {
+    /// What the popup's header calls it.
+    pub name: String,
+    /// One `-c` argument to the user's shell.
+    pub command: String,
+    /// Where it runs; the worktree's root without one.
+    pub dir: Option<Dir>,
+    /// Added to its environment, by names that start with `CHASM_`.
+    pub env: Vec<(String, String)>,
+    pub size: chasm_config::SizeSpec,
+    pub paste: Paste,
+}
+
 /// A result waiting for its composer to take input again.
 pub(super) struct PendingInsert {
     chat: WeakEntity<ChatView>,
@@ -117,23 +131,54 @@ impl Shell {
         let Some(def) = self.interaction.popups.get(&call.name).cloned() else {
             return self.hint("No popup of that name is configured.", cx);
         };
-        if let Some(why) = self.popup_blocked(cx) {
-            return self.hint(why, cx);
-        }
         let Some(worktree) = self.selected_worktree() else {
             return;
-        };
-        let focused = window.focused(cx);
-        let (target, pane_dir, fg, harness) = self.popup_target(&worktree, focused.as_ref(), cx);
-        let dir = self.popup_dir(&def.dir, &worktree, &pane_dir);
-        let output = match create_output() {
-            Ok(path) => path,
-            Err(e) => return self.hint(format!("Can't make the popup's result file: {e}"), cx),
         };
         let command = if call.args.is_empty() {
             def.command.clone()
         } else {
             format!("{} {}", def.command, call.args)
+        };
+        let run = PopupCommand {
+            name: call.name,
+            command,
+            dir: Some(def.dir),
+            env: Vec::new(),
+            size: def.size,
+            paste: def.paste,
+        };
+        self.open_command_popup(worktree, run, window, cx);
+    }
+
+    /// Runs `run` in a popup over `worktree`, its result going to where
+    /// focus is now.
+    pub(super) fn open_command_popup(
+        &mut self,
+        worktree: chasm_protocol::WorktreeRef,
+        run: PopupCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(why) = self.popup_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        let PopupCommand {
+            name,
+            command,
+            dir,
+            env: extra,
+            size,
+            paste,
+        } = run;
+        let focused = window.focused(cx);
+        let (target, pane_dir, fg, harness) = self.popup_target(&worktree, focused.as_ref(), cx);
+        let dir = match dir {
+            Some(dir) => self.popup_dir(&dir, &worktree, &pane_dir),
+            None => worktree.path.clone(),
+        };
+        let output = match create_output() {
+            Ok(path) => path,
+            Err(e) => return self.hint(format!("Can't make the popup's result file: {e}"), cx),
         };
         let mut env = vec![
             ("CHASM_POPUP_OUTPUT".to_owned(), output.display().to_string()),
@@ -146,10 +191,9 @@ impl Shell {
         if let Some(harness) = harness {
             env.push(("CHASM_POPUP_HARNESS".to_owned(), harness));
         }
+        env.extend(extra);
         let window_cells = window_cells(window.viewport_size(), cell(window, cx));
-        let size = def
-            .size
-            .resolve(&self.interaction.popup_sizes, window_cells);
+        let size = size.resolve(&self.interaction.popup_sizes, window_cells);
         let action = Action::RunPopup {
             worktree: worktree.clone(),
             command,
@@ -171,10 +215,10 @@ impl Shell {
             focus_pane: true,
             after: None,
             command: Some(Box::new(CommandRun {
-                name: call.name,
+                name,
                 dir,
                 target,
-                paste: def.paste,
+                paste,
                 output,
                 action,
                 terminal: None,

@@ -16,13 +16,21 @@
 //!    `open -a`. A command without its app may be a stub that only says
 //!    the app is missing.
 //!
-//! A terminal editor ([`TERMINAL_EDITORS`]) opens in a new terminal tab of
-//! the worktree, which is a shell once the editor quits; any other runs as
-//! a process of its own.
+//! A file opens with the config's `editor.file`, a command whose
+//! placeholders are filled in ([`chasm_config::Template`]), when it has one,
+//! else with the editor, at the line in the form the editor takes
+//! ([`plan`]).
+//!
+//! `editor.in` says where it runs: in a terminal split, tab or popup, or
+//! as a process of its own. By default a terminal editor
+//! ([`TERMINAL_EDITORS`]) opens in a new terminal tab of the worktree; any
+//! other runs as a process of its own.
 //!
 //! Commands are split into words as a shell would, without running one, so
-//! the path is always a single argument.
+//! the path is always a single argument. A terminal gets the words in its
+//! environment, never in the text its shell parses ([`terminal_command`]).
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -227,26 +235,127 @@ impl Launch {
         }
         command
     }
-
-    /// The command opening `path` as one line for a shell, at `line` if
-    /// the editor takes one.
-    pub fn shell_line(&self, path: &Path, line: Option<u32>) -> String {
-        let command = self.command(path, line);
-        let words = std::iter::once(command.get_program())
-            .chain(command.get_args())
-            .map(|w| w.to_string_lossy())
-            .collect::<Vec<_>>();
-        shlex::try_join(words.iter().map(|w| w.as_ref())).unwrap_or_else(|_| words.join(" "))
-    }
 }
 
-/// The terminal command opening `path` in `launch`, which leaves an
-/// interactive shell once the editor quits.
-pub fn terminal_command(launch: &Launch, path: &Path, line: Option<u32>) -> String {
-    format!(
-        "{}; exec \"${{SHELL:-/bin/sh}}\" -l",
-        launch.shell_line(path, line)
-    )
+/// A command opening a file or directory, as its words, the program
+/// first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+    pub argv: Vec<OsString>,
+    /// It runs in a terminal, where the config's `editor.in` says.
+    pub terminal: bool,
+}
+
+/// What [`plan`] opens.
+#[derive(Clone, Copy, Debug)]
+pub struct Target<'a> {
+    pub path: &'a Path,
+    /// Counted from 1.
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    /// The worktree's root, or the file's directory outside any.
+    pub root: &'a Path,
+    /// It is a directory, which `editor.file` doesn't open.
+    pub dir: bool,
+}
+
+/// The command opening `target` with `config`'s editor, the error saying
+/// why there is none.
+pub fn plan(
+    config: &chasm_config::Editor,
+    env: &EditorEnv,
+    probe: &impl Probe,
+    target: Target,
+) -> Result<Planned, String> {
+    use chasm_config::Place;
+    let terminal = |known: bool| match config.place {
+        Place::Auto => known,
+        Place::App => false,
+        Place::SplitRight | Place::SplitDown | Place::Tab | Place::Popup => true,
+    };
+    if let Some(file) = config.file.as_ref().filter(|_| !target.dir) {
+        let mut argv = file.expand(chasm_config::Fill {
+            path: target.path.as_os_str(),
+            line: target.line.unwrap_or(1),
+            column: target.column.unwrap_or(1),
+            root: target.root.as_os_str(),
+        });
+        let program = argv[0].to_string_lossy().into_owned();
+        let found = probe
+            .executable(&program)
+            .ok_or_else(|| format!("The config's editor.file {program} wasn't found"))?;
+        // A terminal runs it from the worktree's root, not Chasm's directory.
+        argv[0] = std::path::absolute(&found)
+            .unwrap_or(found)
+            .into_os_string();
+        return Ok(Planned {
+            argv,
+            terminal: terminal(in_terminal(&program, &file.words[1..])),
+        });
+    }
+    // With a `file` command, `in` is where files open: a worktree opens
+    // as its editor's kind takes.
+    let terminal = |known: bool| match config.file {
+        Some(_) => known,
+        None => terminal(known),
+    };
+    let env = EditorEnv {
+        configured: config.command.clone(),
+        ..env.clone()
+    };
+    let (launch, known) = match resolve(&env, probe)? {
+        Opener::Terminal(launch) => (launch, true),
+        Opener::App(launch) => (launch, false),
+    };
+    let command = launch.command(target.path, target.line);
+    let argv = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(OsStr::to_owned)
+        .collect();
+    Ok(Planned {
+        argv,
+        terminal: terminal(known),
+    })
+}
+
+/// The prefix of the environment variables holding a terminal command's
+/// words.
+const WORD_VAR: &str = "CHASM_EDIT_";
+
+/// A terminal running `argv`, as the line its shell runs and what that
+/// line reads from the environment. The line names only the variables
+/// holding the words, quoted for `/bin/sh`, so whatever the user's shell
+/// is, no word is parsed as shell syntax. Words must be UTF-8.
+pub fn terminal_command(argv: &[OsString]) -> Result<(String, Vec<(String, String)>), String> {
+    let mut env = Vec::new();
+    let mut words = Vec::new();
+    for (i, word) in argv.iter().enumerate() {
+        let Some(text) = word.to_str() else {
+            return Err(format!(
+                "{} isn't UTF-8 text, which a terminal can't be given",
+                word.to_string_lossy()
+            ));
+        };
+        env.push((format!("{WORD_VAR}{i}"), text.to_owned()));
+        words.push(format!("\"${WORD_VAR}{i}\""));
+    }
+    if words.is_empty() {
+        return Err("The editor's command is empty".to_owned());
+    }
+    // The editor doesn't inherit the variables.
+    let names: Vec<_> = env.iter().map(|(name, _)| name.as_str()).collect();
+    let line = format!(
+        "/bin/sh -c 'set -- {}; unset {}; exec \"$@\"'",
+        words.join(" "),
+        names.join(" ")
+    );
+    Ok((line, env))
+}
+
+/// `argv` as one line for messages.
+pub fn shown(argv: &[OsString]) -> String {
+    let words: Vec<_> = argv.iter().map(|w| w.to_string_lossy()).collect();
+    shlex::try_join(words.iter().map(|w| w.as_ref())).unwrap_or_else(|_| words.join(" "))
 }
 
 /// Picks the editor; the error says why none was.
@@ -406,23 +515,26 @@ impl Probe for System {
 /// opened, and keeps running while its window is open.
 const LAUNCH_WAIT: Duration = Duration::from_secs(5);
 
-/// The editor [`resolve`] picks from `configured`, the config file's
-/// `editor`, and the app's environment.
-pub fn choose(configured: Option<String>) -> Result<Opener, String> {
-    resolve(&EditorEnv::from_process(configured), &System::new())
+/// The command [`plan`] opens `target` with, from the config's `editor`
+/// and the app's environment.
+pub fn choose(config: &chasm_config::Editor, target: Target) -> Result<Planned, String> {
+    plan(
+        config,
+        &EditorEnv::from_process(None),
+        &System::new(),
+        target,
+    )
 }
 
-/// Opens `path`, a directory or a file, with `launch`, at `line` if the
-/// editor takes one. Blocks for up to [`LAUNCH_WAIT`], so run it on a
-/// thread of its own; the error names the command that failed.
-pub fn launch(launch: &Launch, path: &Path, line: Option<u32>) -> Result<(), String> {
-    if !path.exists() {
-        return Err(format!("{} doesn't exist", path.display()));
-    }
-    let name = launch.shell_line(path, line);
+/// Runs `argv` as a process of its own. Blocks for up to [`LAUNCH_WAIT`],
+/// so run it on a thread of its own; the error names the command that
+/// failed.
+pub fn launch(argv: &[OsString]) -> Result<(), String> {
+    let name = shown(argv);
+    let (program, args) = argv.split_first().ok_or("The editor's command is empty")?;
     // Its output has no reader: an editor's window can outlive the app.
-    let mut child = launch
-        .command(path, line)
+    let mut child = Command::new(program)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -628,7 +740,12 @@ mod tests {
                 panic!()
             };
             assert_eq!(editor.program, root.join(name));
-            super::launch(&editor, &file, Some(7)).unwrap();
+            let command = editor.command(&file, Some(7));
+            let argv: Vec<_> = std::iter::once(command.get_program())
+                .chain(command.get_args())
+                .map(|w| w.to_owned())
+                .collect();
+            super::launch(&argv).unwrap();
             assert_eq!(
                 fs::read_to_string(root.join(format!("{name}.args"))).unwrap(),
                 args
@@ -665,16 +782,165 @@ mod tests {
         assert!(resolve(&EditorEnv::default(), &shim_only).is_err());
     }
 
+    fn editor(yaml_free: &[(&str, &str)]) -> chasm_config::Editor {
+        let mut editor = chasm_config::Editor::default();
+        for (key, value) in yaml_free {
+            match *key {
+                "command" => editor.command = Some(value.to_string()),
+                "file" => editor.file = Some(chasm_config::Template::parse(value).unwrap()),
+                "in" => {
+                    editor.place = chasm_config::Place::NAMES
+                        .iter()
+                        .find(|(n, _)| n == value)
+                        .unwrap()
+                        .1
+                }
+                _ => unreachable!(),
+            }
+        }
+        editor
+    }
+
+    fn file(path: &str, line: Option<u32>) -> Target<'_> {
+        Target {
+            path: Path::new(path),
+            line,
+            column: None,
+            root: Path::new("/w"),
+            dir: false,
+        }
+    }
+
+    fn words(planned: &Planned) -> Vec<&str> {
+        planned.argv.iter().map(|w| w.to_str().unwrap()).collect()
+    }
+
     #[test]
-    fn a_terminal_editor_opens_at_the_line_and_leaves_a_shell() {
-        let line = |program: &str, l| launch(program, &[]).shell_line(Path::new("/c/a b.yaml"), l);
-        assert_eq!(line("/bin/nvim", Some(7)), "/bin/nvim +7 '/c/a b.yaml'");
-        assert_eq!(line("/bin/hx", Some(7)), "/bin/hx '/c/a b.yaml:7'");
-        assert_eq!(line("/bin/nvim", None), "/bin/nvim '/c/a b.yaml'");
-        assert_eq!(
-            terminal_command(&launch("/bin/nvim", &["-p"]), Path::new("/w/repo"), None),
-            "/bin/nvim -p /w/repo; exec \"${SHELL:-/bin/sh}\" -l"
+    fn a_file_template_opens_the_file_at_its_line_where_in_says() {
+        let probe = fake(&[("nvim", "/opt/bin/nvim"), ("code", "/bin/code")]);
+        let e = EditorEnv::default();
+        let config = editor(&[("file", "nvim +{line} {path}"), ("in", "split-right")]);
+        let planned = plan(&config, &e, &probe, file("/w/a b.rs", Some(11))).unwrap();
+        assert_eq!(words(&planned), ["/opt/bin/nvim", "+11", "/w/a b.rs"]);
+        assert!(planned.terminal);
+        // Without a line, the first.
+        let planned = plan(&config, &e, &probe, file("/w/a.rs", None)).unwrap();
+        assert_eq!(words(&planned), ["/opt/bin/nvim", "+1", "/w/a.rs"]);
+        // A GUI editor runs as an app by default, a terminal one in a tab.
+        let config = editor(&[("file", "code -g {path}:{line}:{column}")]);
+        let planned = plan(&config, &e, &probe, file("/w/a.rs", Some(2))).unwrap();
+        assert_eq!(words(&planned), ["/bin/code", "-g", "/w/a.rs:2:1"]);
+        assert!(!planned.terminal);
+        let config = editor(&[("file", "nvim {path}")]);
+        assert!(
+            plan(&config, &e, &probe, file("/w/a", None))
+                .unwrap()
+                .terminal
         );
+        // A missing program says so.
+        let config = editor(&[("file", "hx {path}")]);
+        let error = plan(&config, &e, &probe, file("/w/a", None)).unwrap_err();
+        assert!(error.contains("hx wasn't found"), "{error}");
+    }
+
+    #[test]
+    fn without_a_template_the_editor_takes_the_line_its_way() {
+        let probe = fake(&[("nvim", "/opt/bin/nvim"), ("zed", "/bin/zed")]);
+        let e = EditorEnv::default();
+        let config = editor(&[("command", "nvim"), ("in", "split-down")]);
+        let planned = plan(&config, &e, &probe, file("/w/a.rs", Some(4))).unwrap();
+        assert_eq!(words(&planned), ["/opt/bin/nvim", "+4", "/w/a.rs"]);
+        assert!(planned.terminal);
+        // A directory never goes to the file's template, nor where it
+        // runs.
+        let config = editor(&[
+            ("command", "zed"),
+            ("file", "nvim {path}"),
+            ("in", "split-right"),
+        ]);
+        let dir = Target {
+            dir: true,
+            ..file("/w", None)
+        };
+        let planned = plan(&config, &e, &probe, dir).unwrap();
+        assert_eq!(words(&planned), ["/bin/zed", "/w"]);
+        assert!(!planned.terminal);
+        // `app` runs even a terminal editor as a process of its own.
+        let config = editor(&[("command", "nvim"), ("in", "app")]);
+        assert!(
+            !plan(&config, &e, &probe, file("/w/a", None))
+                .unwrap()
+                .terminal
+        );
+    }
+
+    /// Hostile file names, as a terminal's shell runs them: each reaches
+    /// the program as one argument, unchanged, and nothing else runs.
+    #[test]
+    fn a_terminal_gets_hostile_names_as_single_arguments() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("record");
+        std::fs::write(
+            &record,
+            "#!/bin/sh\n{ for a in \"$@\"; do printf '%s\\0' \"$a\"; done; printf 'env=%s' \"$CHASM_EDIT_0\"; } > \"$OUT\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pwned = dir.path().join("pwned");
+        let names = [
+            "a b.txt".to_owned(),
+            "it's \"quoted\".txt".to_owned(),
+            "x; touch PWNED".replace("PWNED", pwned.to_str().unwrap()),
+            "$(touch PWNED)`touch PWNED`".replace("PWNED", pwned.to_str().unwrap()),
+            "-rf".to_owned(),
+            "back\\slash\\'".to_owned(),
+            "new\nline $HOME".to_owned(),
+        ];
+        let shells: Vec<_> = ["/bin/sh", "/bin/zsh", "/bin/bash", "/opt/homebrew/bin/fish"]
+            .into_iter()
+            .filter(|s| Path::new(s).exists())
+            .collect();
+        let config = editor(&[("file", "record +{line} -- {path}")]);
+        let recorder: &'static str = record.to_str().unwrap().to_owned().leak();
+        let probe = fake(&[("record", recorder)]);
+        for name in &names {
+            let path = dir.path().join(name);
+            let planned = plan(
+                &config,
+                &EditorEnv::default(),
+                &probe,
+                file(path.to_str().unwrap(), Some(11)),
+            )
+            .unwrap();
+            let (line, env) = terminal_command(&planned.argv).unwrap();
+            assert!(!line.contains(name.as_str()), "{line}");
+            for shell in &shells {
+                let out = dir.path().join("out");
+                let status = Command::new(shell)
+                    .arg("-c")
+                    .arg(&line)
+                    .envs(env.iter().cloned())
+                    .env("OUT", &out)
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "{shell}: {name}");
+                let got = std::fs::read(&out).unwrap();
+                let got: Vec<_> = got
+                    .split(|b| *b == 0)
+                    .filter(|w| !w.is_empty())
+                    .map(|w| String::from_utf8(w.to_vec()).unwrap())
+                    .collect();
+                // The editor doesn't see the words' variables.
+                let words = ["+11", "--", path.to_str().unwrap(), "env="];
+                assert_eq!(got, words, "{shell}: {name}");
+                assert!(!pwned.exists(), "{shell} ran {name}");
+            }
+        }
+        // A name a terminal can't be given isn't.
+        use std::os::unix::ffi::OsStrExt;
+        let bad = [OsString::from("e"), OsStr::from_bytes(b"/t/\xff").into()];
+        assert!(terminal_command(&bad).is_err());
     }
 
     #[test]

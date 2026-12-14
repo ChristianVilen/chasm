@@ -1284,6 +1284,11 @@ pub enum PlaceResource {
         cwd: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remain_on_exit: bool,
+        /// Added to the command's environment, by names that start with
+        /// `CHASM_`: values the command reads, such as a file's path,
+        /// rather than words of it the shell parses.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env: Vec<(String, String)>,
     },
     /// An open session or shell of the target worktree that no pane shows
     /// yet. A popup shell stays outside the layout.

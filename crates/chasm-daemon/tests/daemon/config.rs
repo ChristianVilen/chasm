@@ -41,7 +41,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
     let first = wait_for(&mut app, handle, "the config", |c| {
-        c.editor.as_deref() == Some("zed")
+        c.editor.command.as_deref() == Some("zed")
     });
     assert!(first.diagnostics.is_empty(), "{first:?}");
     assert_eq!(first.path, live.env.config_path().display().to_string());
@@ -63,7 +63,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
         "editor: code\nretention: { keep: soon }\nagents: { hide_older_models: { codex: true } }\n",
     );
     let bad = wait_for(&mut app, handle, "the bad value", |c| {
-        c.editor.as_deref() == Some("code")
+        c.editor.command.as_deref() == Some("code")
     });
     assert_eq!(bad.diagnostics.len(), 1, "{bad:?}");
     assert!(bad.hide_older_codex_models);
@@ -76,12 +76,14 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     let broken = wait_for(&mut app, handle, "the syntax error", |c| {
         c.diagnostics.iter().any(|d| d.key.is_none())
     });
-    assert_eq!(broken.editor.as_deref(), Some("code"));
+    assert_eq!(broken.editor.command.as_deref(), Some("code"));
     assert_eq!(broken.diagnostics[0].severity, Severity::Error);
 
     // Fixed, with a typo: a warning.
     live.env.write_config("editr: vim\n");
-    let fixed = wait_for(&mut app, handle, "the fixed file", |c| c.editor.is_none());
+    let fixed = wait_for(&mut app, handle, "the fixed file", |c| {
+        c.editor.command.is_none()
+    });
     assert_eq!(fixed.diagnostics.len(), 1, "{fixed:?}");
     assert!(!fixed.hide_older_codex_models);
     assert_eq!(fixed.diagnostics[0].severity, Severity::Warning);
@@ -102,7 +104,7 @@ fn the_terminal_font_is_published_with_its_missing_families() {
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
     wait_for(&mut app, handle, "the config", |c| {
-        c.editor.as_deref() == Some("zed")
+        c.editor.command.as_deref() == Some("zed")
     });
     live.env.write_config(
         "terminal:\n  font_family: [No Such Chasm Font, menlo]\n  font_size: 15\n  line_height: 1.25\n",
@@ -130,7 +132,7 @@ fn a_broken_file_at_startup_leaves_the_defaults() {
     let config = wait_for(&mut app, handle, "the config", |c| {
         !c.diagnostics.is_empty()
     });
-    assert_eq!(config.editor, None);
+    assert_eq!(config.editor, chasm_config::Editor::default());
     assert_eq!(config.diagnostics[0].severity, Severity::Error);
 }
 
@@ -144,7 +146,9 @@ fn a_default_mode_is_written_and_new_sessions_start_in_it() {
     let live = Live::with_config(&["### respond"], &[], "# mine\neditor: zed  # the editor\n");
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
-    wait_for(&mut app, handle, "the config", |c| c.editor.is_some());
+    wait_for(&mut app, handle, "the config", |c| {
+        c.editor.command.is_some()
+    });
     let set = |mode| Action::SetDefaultMode {
         harness: Harness::Claude,
         mode,
@@ -207,7 +211,9 @@ fn a_default_mode_is_written_through_a_dangling_symlink() {
     let live = Live::with_config(&[], &[], "editor: zed\n");
     let mut app = App::new(&live);
     let handle = app.subscribe(Topic::Workspace {});
-    wait_for(&mut app, handle, "the config", |c| c.editor.is_some());
+    wait_for(&mut app, handle, "the config", |c| {
+        c.editor.command.is_some()
+    });
     let path = live.env.config_path();
     let dir = path.parent().unwrap().join("dotfiles");
     fs::create_dir(&dir).unwrap();

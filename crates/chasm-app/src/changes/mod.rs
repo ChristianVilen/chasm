@@ -130,6 +130,8 @@ pub enum ChangesEvent {
     SetUpGit(chasm_protocol::ProjectId),
     /// Open a changed file's menu.
     FileMenu(crate::file_actions::FileMenuRequested),
+    /// Open the file in view in the editor.
+    Edit,
 }
 
 /// The agent comments go to, whose turns the panel offers.
@@ -140,6 +142,10 @@ pub struct Recipient {
     /// Its agent is in a turn.
     pub working: bool,
 }
+
+/// A file in view: its path, the line to open it at, and the worktree
+/// the panel shows.
+pub type InView = (std::path::PathBuf, Option<u32>, Option<WorktreeRef>);
 
 /// The list of changed files.
 enum Listing {
@@ -1607,6 +1613,68 @@ impl ChangesView {
         if let Some(viewing) = &mut self.viewing {
             viewing.external = external;
         }
+    }
+
+    /// The file in view and the line to open it at, with the worktree it
+    /// is in: the file viewed, at its marked line until it scrolls away,
+    /// else its first line in view; or the diff's file at the top, at the
+    /// first line of the file now in view. A deleted file has no line.
+    pub fn file_in_view(&self) -> Option<InView> {
+        let first_new = |prepared: &Prepared, from: usize| {
+            (from..prepared.rows.len()).find_map(|row| review::line(prepared, row)?.new)
+        };
+        if let Some(viewing) = &self.viewing {
+            // A local file is in whichever worktree holds it, if any.
+            let (path, worktree) = match &viewing.local {
+                Some(local) => (local.clone(), None),
+                None => {
+                    let worktree = self.worktree.clone()?;
+                    let path = std::path::Path::new(&worktree.path).join(&viewing.path);
+                    (path, Some(worktree))
+                }
+            };
+            let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
+                return Some((path, viewing.line, worktree));
+            };
+            // The line it was opened at while that is in view, else the
+            // first line in view.
+            let list = &viewing.list;
+            let top = list.logical_scroll_top().item_ix;
+            let marked = viewing.line.and_then(|l| review::nearest_row(prepared, l));
+            let marked_in_view = marked.is_some_and(|row| {
+                row >= top
+                    && (list.bounds_for_item(row))
+                        .is_some_and(|b| b.top() < list.viewport_bounds().bottom())
+            });
+            let line = match marked {
+                // The line the mark is on: the last one, past the file's end.
+                Some(row) if marked_in_view => first_new(prepared, row).or(viewing.line),
+                _ => first_new(prepared, top),
+            };
+            return Some((path, line, worktree));
+        }
+        let worktree = self.worktree.as_ref()?;
+        let index = self.current()?;
+        let file = self.files().get(index)?;
+        let path = std::path::Path::new(&worktree.path).join(&file.path);
+        let Some(Patch::Ready { prepared, .. }) = self.patches.get(&file.path) else {
+            return Some((path, None, Some(worktree.clone())));
+        };
+        // The first new line from the top of the view, past comments and
+        // lines only the old side has.
+        let pairs = self.pairs.get(&file.path);
+        let top = self.list.logical_scroll_top().item_ix;
+        let rows = (self.items.iter().skip(top))
+            .take_while(|item| item.file() == index)
+            .filter_map(|item| match *item {
+                Item::Row(_, row) => Some(row),
+                Item::Pair(_, k) => pairs.and_then(|p| p.get(k)).and_then(|p| p.new),
+                _ => None,
+            });
+        let line = (rows.clone())
+            .find_map(|row| review::line(prepared, row)?.new)
+            .or_else(|| first_new(prepared, rows.last().unwrap_or(0)));
+        Some((path, line, Some(worktree.clone())))
     }
 
     /// Drops the local file shown, if one is.

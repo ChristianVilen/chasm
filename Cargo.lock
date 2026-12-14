@@ -2193,6 +2193,7 @@ dependencies = [
  "saphyr-parser",
  "serde",
  "serde_json",
+ "shlex",
  "tempfile",
  "toml 0.8.23",
 ]

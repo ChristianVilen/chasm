@@ -209,7 +209,7 @@ impl ChangesView {
                     .text_color(style::faint())
                     .when(viewing.unchanged, |el| el.child("Unchanged")),
             )
-            .children(viewing.local.clone().map(|local| {
+            .child({
                 let button = |id: &'static str, label: &'static str| {
                     div()
                         .id(id)
@@ -220,31 +220,38 @@ impl ChangesView {
                         .hover(|d| d.text_color(style::text()))
                         .child(label)
                 };
+                let local = viewing.local.clone();
                 let external = viewing.external;
                 div()
                     .flex_none()
                     .flex()
                     .gap(style::space::S7)
-                    .when(external, |d| {
-                        let local = local.clone();
-                        d.child(
-                            button("changes-view-open", "Open")
-                                .tooltip_beside(|_, cx| {
-                                    crate::tooltip::text("Open in the default app", cx)
-                                })
-                                .on_click(move |_, _, cx| {
-                                    crate::chat::open_externally(&local, cx);
-                                }),
-                        )
-                    })
                     .child(
+                        button("changes-view-edit", "Edit")
+                            .tooltip_beside(|_, cx| {
+                                crate::tooltip::command(
+                                    "Open in the editor at this line",
+                                    crate::prefix::Cmd::OpenInEditor,
+                                    cx,
+                                )
+                            })
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Edit))),
+                    )
+                    .children(local.clone().filter(|_| external).map(|local| {
+                        button("changes-view-open", "Open")
+                            .tooltip_beside(|_, cx| {
+                                crate::tooltip::text("Open in the default app", cx)
+                            })
+                            .on_click(move |_, _, cx| crate::chat::open_externally(&local, cx))
+                    }))
+                    .children(local.map(|local| {
                         button("changes-view-reveal", "Reveal")
                             .tooltip_beside(|_, cx| {
                                 crate::tooltip::text(crate::open_in::REVEAL, cx)
                             })
-                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx)),
-                    )
-            }))
+                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx))
+                    }))
+            })
             .child({
                 let local = viewing.local.is_some();
                 div()

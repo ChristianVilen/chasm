@@ -878,17 +878,6 @@ impl SidebarModel {
         })
     }
 
-    /// The listed worktree at `path`.
-    pub fn worktree_at(&self, path: &str) -> Option<WorktreeRef> {
-        self.projects.iter().find_map(|p| {
-            let w = p.worktrees.iter().find(|w| w.path == path)?;
-            Some(WorktreeRef {
-                project: p.id.clone(),
-                path: w.path.clone(),
-            })
-        })
-    }
-
     /// Where a new agent goes: the selected shell's worktree, the selected
     /// agent's worktree or its own directory outside one, else the first
     /// listed project's main worktree, else Home, which the empty state

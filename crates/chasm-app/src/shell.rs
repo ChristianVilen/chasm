@@ -15,6 +15,7 @@ mod crash_banner;
 mod debug_info;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod edit;
 #[cfg(target_os = "linux")]
 pub(crate) use desktop::open_url;
 mod former;
@@ -416,6 +417,14 @@ pub struct Shell {
     /// A sheet a menu asked for, opened at the next render, which has the
     /// window.
     pending_sheet: Option<PendingSheet>,
+    /// An editor waiting for the window to open in a popup.
+    edit_popup: Option<edit::EditPopup>,
+    /// What was asked to open in the editor, at which line.
+    #[cfg(test)]
+    edited: Vec<(std::path::PathBuf, Option<u32>)>,
+    /// The command the editor is, in place of one found on the system.
+    #[cfg(test)]
+    test_editor: Option<crate::open_in::Planned>,
     /// A session to rename once its pane's header renders, which holds
     /// the editor: focus given to an editor not yet drawn is lost.
     pending_rename: Option<SessionId>,
@@ -762,6 +771,11 @@ impl Shell {
             sheet: None,
             background_removals: HashMap::new(),
             pending_sheet: None,
+            edit_popup: None,
+            #[cfg(test)]
+            edited: Vec::new(),
+            #[cfg(test)]
+            test_editor: None,
             cleanup: None,
             pending_rename: None,
             submitted_titles: HashMap::new(),
@@ -3715,6 +3729,7 @@ impl Shell {
     /// window.
     fn frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.open_pending_sheet(window, cx);
+        self.open_edit_popup(window, cx);
         self.ask_place(window, cx);
         self.sync_showing(cx);
         #[cfg(test)]

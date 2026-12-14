@@ -528,6 +528,7 @@ fn place(
                 command: command.to_owned(),
                 cwd: resolved.cwd.clone(),
                 remain_on_exit,
+                env: Vec::new(),
             },
             at: at.clone(),
         });
