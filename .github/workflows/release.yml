@@ -130,8 +130,16 @@ jobs:
           while IFS= read -r name; do
             [[ ! -d "target/release/$name.dSYM" ]] || dsyms+=("$name.dSYM")
           done < <(scripts/bundle-files --names)
-          COPYFILE_DISABLE=1 /usr/bin/tar -czf "dist/chasm-$CHASM_BUILD_ID-macos-aarch64-dsym.tar.gz" \
-            -C target/release "${dsyms[@]}"
+          # target/release/NAME.dSYM links to deps/; -h packs what it
+          # points at.
+          dsym="dist/chasm-$CHASM_BUILD_ID-macos-aarch64-dsym.tar.gz"
+          COPYFILE_DISABLE=1 /usr/bin/tar -czhf "$dsym" -C target/release "${dsyms[@]}"
+          for name in "${dsyms[@]}"; do
+            if ! /usr/bin/tar -tzf "$dsym" | grep -q "^$name/Contents/Resources/DWARF/."; then
+              echo "::error::$dsym has no debug symbols for $name"
+              exit 1
+            fi
+          done
           ls -l dist
       - uses: actions/upload-artifact@v7
         with:
