@@ -79,7 +79,8 @@ pub(crate) fn extract_from(
         let relative = entry_path(&raw, root)?;
         let path = dest.join(&relative);
         if kind.is_dir() {
-            dirs.create(&path).map_err(Error::at("create", &path))?;
+            dirs.create(&path)
+                .map_err(|e| create_error(e, &raw, &path))?;
             continue;
         }
         if !(kind.is_file() || kind == tar::EntryType::Continuous) {
@@ -100,17 +101,15 @@ pub(crate) fn extract_from(
             .ok_or_else(|| invalid(format!("more than {MAX_BYTES} bytes")))?;
         let executable = entry.header().mode().map_err(invalid)? & 0o111 != 0;
         if let Some(parent) = path.parent() {
-            dirs.create(parent).map_err(Error::at("create", parent))?;
+            dirs.create(parent)
+                .map_err(|e| create_error(e, &raw, parent))?;
         }
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(if executable { 0o755 } else { 0o644 })
             .open(&path)
-            .map_err(|e| match e.kind() {
-                io::ErrorKind::AlreadyExists => invalid(format!("{} repeats", raw.display())),
-                _ => Error::at("create", &path)(e),
-            })?;
+            .map_err(|e| create_error(e, &raw, &path))?;
         let copied = io::copy(&mut (&mut entry).take(size), &mut file)
             .map_err(|e| invalid(format!("reading {}: {e}", raw.display())))?;
         if copied != size {
@@ -126,6 +125,18 @@ pub(crate) fn extract_from(
         return Err(invalid(format!("no {} directory", root.display())));
     }
     Ok(root)
+}
+
+/// Creating `path` for the entry `raw` failed: because of an earlier
+/// entry in the way, the archive's fault, or of the disk.
+fn create_error(error: io::Error, raw: &Path, path: &Path) -> Error {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory => invalid(format!(
+            "{} repeats or lies under an earlier file",
+            raw.display()
+        )),
+        _ => Error::at("create", path)(error),
+    }
 }
 
 /// `raw` relative to the extraction directory: plain components under
@@ -410,6 +421,20 @@ pub(crate) mod tests {
                 tar_gz(&[
                     Item::File("Chasm.app/a", b"x", 0o644),
                     Item::File("Chasm.app/a", b"y", 0o644),
+                ]),
+            ),
+            (
+                "file then directory",
+                tar_gz(&[
+                    Item::File("Chasm.app/a", b"x", 0o644),
+                    Item::Dir("Chasm.app/a/"),
+                ]),
+            ),
+            (
+                "file under a file",
+                tar_gz(&[
+                    Item::File("Chasm.app/a", b"x", 0o644),
+                    Item::File("Chasm.app/a/b", b"y", 0o644),
                 ]),
             ),
             ("empty", tar_gz(&[])),
