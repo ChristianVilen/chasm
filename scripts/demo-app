@@ -23,6 +23,7 @@ Usage:
   scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|revealed --state DIR
+  scripts/demo-app update --state DIR ARG...
   scripts/demo-app browser --state DIR URL SESSION [right|down|left|up]
   scripts/demo-app page --state DIR SESSION -- COMMAND [ARG...]
   scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
@@ -276,6 +277,12 @@ permission:
                application, space separated. A controlled app opens none.
   revealed     Print the paths the app was asked to reveal in the file
                manager, space separated. A controlled app reveals none.
+  update       Read or drive the app's updater, and print its state
+               after: `update state`; `check`, `open`, `whats-new` and
+               `restart` as the user would; `update fake ...` puts it in
+               a state the release feed or the installer would (run
+               `update fake` for the list). A CHANGELOG path is read by
+               the app, so on the worker for a routed demo.
   browser      Ask, as an agent's `chasm browser open` does, to show the
                local page URL beside chat SESSION, split on the given side.
   page         Run `chasm browser COMMAND ARG...` as the agent of chat
@@ -337,7 +344,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | revealed | browser | page | drag | release | paste | drop | shot | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | revealed | update | browser | page | drag | release | paste | drop | shot | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -1095,9 +1102,9 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
 fi
 
 case "$command" in
-  front | keys | move | click | scroll | wait-id | click-id | opened | revealed | drag | release | paste | drop | shot | back)
+  front | keys | move | click | scroll | wait-id | click-id | opened | revealed | update | drag | release | paste | drop | shot | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | opened:0 | revealed:0 | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
+      front:0 | back:0 | opened:0 | revealed:0 | update:[1-9]* | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
       wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -1156,6 +1163,7 @@ case "$command" in
         ;;
       opened) control opened ;;
       revealed) control revealed ;;
+      update) control "update ${args[*]}" ;;
       drag | release)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
         for a in "${args[@]}"; do

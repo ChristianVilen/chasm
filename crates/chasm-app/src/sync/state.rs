@@ -32,6 +32,9 @@ pub struct SyncState {
     browser_calls: Vec<BrowserCalled>,
     /// Counts the connections chasmd welcomed.
     connection: u64,
+    /// The build of the chasmd that last welcomed the app: its ID and
+    /// sequence.
+    daemon_build: Option<(String, u64)>,
 }
 
 /// An attention cause arising or going, as chasmd told it, after the
@@ -122,6 +125,7 @@ impl Default for SyncState {
             browsers: Vec::new(),
             browser_calls: Vec::new(),
             connection: 0,
+            daemon_build: None,
         }
     }
 }
@@ -177,6 +181,14 @@ impl SyncState {
         matches!(&self.conn, ConnState::Incompatible(reason) if superseded(reason))
     }
 
+    /// The build ID of a chasmd that welcomed the app although it is a
+    /// later build: one installed since the app started, as `chasm update`
+    /// does, whose app only a restart runs.
+    pub fn newer_installed(&self) -> Option<&str> {
+        let (id, seq) = self.daemon_build.as_ref()?;
+        (*seq > chasm_build::BUILD_SEQ).then_some(id.as_str())
+    }
+
     /// Forgets the last connect failure, as when the user retries.
     pub fn clear_error(&mut self) {
         self.error = None;
@@ -221,7 +233,13 @@ impl SyncState {
                 // Views turn stale or current with the connection.
                 self.dirty.extend(self.store.handles().map(|h| (h, None)));
             }
-            Event::Welcome { phase, .. } => {
+            Event::Welcome {
+                phase,
+                build_id,
+                build_seq,
+                ..
+            } => {
+                self.daemon_build = Some((build_id.clone(), *build_seq));
                 self.welcomed = true;
                 self.connection += 1;
                 self.error = None;
@@ -541,6 +559,27 @@ pub(crate) mod tests {
                 browsers: Vec::new(),
                 browser_calls: Vec::new(),
             }
+        );
+    }
+
+    #[test]
+    fn a_later_chasmd_that_welcomes_the_app_was_installed_since() {
+        let welcomed = |build_seq| {
+            let mut state = SyncState::default();
+            state.apply(Event::Welcome {
+                instance: "01JEB6Q8Z3M4N5P6Q7R8S9T0VW".parse().unwrap(),
+                build_id: "0.4.0".into(),
+                build_seq,
+                projection_epoch: 1,
+                phase: DaemonPhase::Ready {},
+            });
+            state
+        };
+        assert_eq!(SyncState::default().newer_installed(), None);
+        assert_eq!(welcomed(chasm_build::BUILD_SEQ).newer_installed(), None);
+        assert_eq!(
+            welcomed(chasm_build::BUILD_SEQ + 1).newer_installed(),
+            Some("0.4.0")
         );
     }
 

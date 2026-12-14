@@ -207,6 +207,9 @@ impl Notifier {
             Menu {
                 name: "Chasm".into(),
                 items: vec![
+                    MenuItem::action("Check for Updates…", crate::updates::CheckForUpdates),
+                    MenuItem::action("What's New", crate::updates::WhatsNew),
+                    MenuItem::separator(),
                     toggle,
                     MenuItem::separator(),
                     MenuItem::action("Quit", Quit),

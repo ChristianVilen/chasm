@@ -672,6 +672,18 @@ const SPECS: &[Spec] = &[
         "settings keys keybindings rebind yaml preferences",
     ),
     spec(
+        "check-for-updates",
+        "Check for updates",
+        Group::App,
+        "update upgrade release version new install",
+    ),
+    spec(
+        "whats-new",
+        "What's new",
+        Group::App,
+        "release notes changelog changes version update",
+    ),
+    spec(
         "show-keys",
         "Show keys",
         Group::App,

@@ -180,6 +180,11 @@ impl Actions {
         cx.global::<GlobalActions>().0.clone()
     }
 
+    /// The app global, where there is one.
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalActions>().map(|g| g.0.clone())
+    }
+
     fn can_act(&self, cx: &App) -> bool {
         self.hub.read(cx).state().can_act()
     }
@@ -935,6 +940,37 @@ impl Actions {
         ));
         cx.notify();
         false
+    }
+
+    /// Saves every draft now, as closing the window does, and resolves to
+    /// how many sessions still have edits chasmd may not have once they are
+    /// saved or [`CLOSE_WAIT`] passes: at once if chasmd isn't connected.
+    pub fn save_drafts(&mut self, cx: &mut Context<Self>) -> Task<usize> {
+        self.flush_all(cx);
+        if !self.connected(cx) {
+            return Task::ready(self.unsaved());
+        }
+        cx.spawn(async move |this, cx| {
+            let deadline = Instant::now() + CLOSE_WAIT;
+            loop {
+                // Settled with edits left: a conflict or a failed save
+                // waits on the user.
+                let settled = this
+                    .update(cx, |this, _| {
+                        (this.settled() && this.imports.is_empty()).then(|| this.unsaved())
+                    })
+                    .unwrap_or(Some(0));
+                if let Some(unsaved) = settled {
+                    return unsaved;
+                }
+                if Instant::now() >= deadline {
+                    return this.read_with(cx, |this, _| this.unsaved()).unwrap_or(0);
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(20))
+                    .await;
+            }
+        })
     }
 
     /// Where closing the window stands; whether it is done waiting. Once

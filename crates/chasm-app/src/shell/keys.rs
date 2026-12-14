@@ -107,6 +107,8 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::Popup(_)
         | Cmd::NewWorktree
         | Cmd::OpenConfig
+        | Cmd::CheckForUpdates
+        | Cmd::WhatsNew
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
         | Cmd::SwitchProject
@@ -270,6 +272,15 @@ impl Shell {
             Cmd::OpenPort => return self.open_palette(Some(List::Ports), window, cx),
             Cmd::StopProcess => return self.open_palette(Some(List::Jobs), window, cx),
             Cmd::OpenConfig => return self.open_config(None, cx),
+            Cmd::CheckForUpdates | Cmd::WhatsNew => {
+                if let Some(updates) = crate::updates::Updates::try_global(cx) {
+                    updates.update(cx, |u, cx| match cmd {
+                        Cmd::WhatsNew => u.whats_new(cx),
+                        _ => u.check_for_updates(cx),
+                    });
+                }
+                return;
+            }
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
                 let in_view = self.file_in_view(cx).is_some();

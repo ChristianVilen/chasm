@@ -159,6 +159,10 @@ pub enum Cmd {
     NewWorktree,
     /// Opens the config file in the user's editor.
     OpenConfig,
+    /// Looks for a newer release, or shows the one found.
+    CheckForUpdates,
+    /// Shows the notes of the releases this build brought.
+    WhatsNew,
     /// Lists every command with its keys, to run one.
     CommandPalette,
     /// Opens the profile switcher.

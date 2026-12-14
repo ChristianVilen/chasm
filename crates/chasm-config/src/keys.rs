@@ -296,6 +296,8 @@ pub const COMMAND_NAMES: &[&str] = &[
     "maximise-changes",
     "new-worktree",
     "open-config",
+    "check-for-updates",
+    "whats-new",
     "command-palette",
     "switch-profile",
     "switch-project",

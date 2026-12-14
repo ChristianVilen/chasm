@@ -118,6 +118,7 @@ icons! {
     Trash => "trash.svg",
     Undo => "undo.svg",
     Unzoom => "unzoom.svg",
+    Update => "update.svg",
     Video => "video.svg",
     Warn => "warn.svg",
     WindowOff => "window-off.svg",

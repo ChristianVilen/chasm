@@ -254,6 +254,8 @@ enum PendingSheet {
         name: String,
         ends: Vec<String>,
     },
+    /// The update sheet, or What's new.
+    Update(crate::updates::Mode),
 }
 
 /// A session menu open in the window.
@@ -738,6 +740,16 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe(&status_bar, |_, _, _: &status_bar::OpenUpdate, cx| {
+            if let Some(updates) = crate::updates::Updates::try_global(cx) {
+                updates.update(cx, |u, cx| u.open(cx));
+            }
+        })
+        .detach();
+        if let Some(updates) = crate::updates::Updates::try_global(cx) {
+            cx.observe(&updates, |this, _, cx| this.updates_changed(cx))
+                .detach();
+        }
         let mut shell = Self {
             hub,
             paths,
@@ -884,7 +896,33 @@ impl Shell {
         shell.workspace_changed(cx);
         shell.jobs_changed(cx);
         shell.sync_jobs_watch(cx);
+        shell.updates_changed(cx);
         shell
+    }
+
+    /// Takes what the updater asks of the window: a sheet, a toast, and
+    /// the status bar's item.
+    fn updates_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(updates) = crate::updates::Updates::try_global(cx) else {
+            return;
+        };
+        let (request, toast) = updates.update(cx, |u, _| (u.take_request(), u.take_toast()));
+        if let Some(mode) = request {
+            let open = self.sheet.as_ref().is_some_and(|(view, _)| {
+                view.clone()
+                    .downcast::<crate::updates::sheet::UpdateSheet>()
+                    .is_ok_and(|v| *v.read(cx).mode() == mode)
+            });
+            if !open {
+                self.pending_sheet = Some(PendingSheet::Update(mode));
+            }
+        }
+        if let Some(toast) = toast {
+            let action = toast.whats_new.then_some(ToastAction::WhatsNew);
+            self.toast(toast.text, action, cx);
+        }
+        self.refresh_status(cx);
+        cx.notify();
     }
 
     fn index_changed(&mut self, cx: &mut Context<Self>) {
@@ -1048,6 +1086,7 @@ impl Shell {
                 .map(|s| crate::resources::Latest::memory(cx).status(s.host.pressure)),
             processes_open: self.processes.is_some(),
             usage_meters: self.usage_meters,
+            update: crate::updates::Updates::try_global(cx).and_then(|u| u.read(cx).item()),
             now_ms,
         });
         let reset = status_bar::next_reset(usage, now_ms);
@@ -2636,6 +2675,19 @@ impl Shell {
                 let shown = cx.observe(&view, |_, _, cx| cx.notify());
                 (view.into(), shown)
             }
+            PendingSheet::Update(mode) => {
+                let Some(updates) = crate::updates::Updates::try_global(cx) else {
+                    return;
+                };
+                let view =
+                    cx.new(|cx| crate::updates::sheet::UpdateSheet::new(mode, updates, window, cx));
+                let sub = cx.subscribe(&view, |this, _, _: &crate::updates::sheet::Closed, cx| {
+                    this.sheet = None;
+                    this.focus_selected = true;
+                    cx.notify();
+                });
+                (view.into(), sub)
+            }
             PendingSheet::RecentlyRemoved(project) => {
                 let name = self
                     .model
@@ -3233,6 +3285,10 @@ impl Shell {
                     )))
                     .into_any_element(),
             );
+        }
+        // The app let chasmd go to restart into an update.
+        if crate::updates::Updates::try_global(cx).is_some_and(|u| u.read(cx).restarting()) {
+            return None;
         }
         let state = self.hub.read(cx).state();
         let failed = match &self.model.daemon {

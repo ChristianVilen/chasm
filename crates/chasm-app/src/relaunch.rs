@@ -51,13 +51,20 @@ pub fn spawn() -> Result<()> {
 }
 
 /// The variables a controlled app's new process needs to stay controlled
-/// on the same channel.
+/// on the same channel, with the same config and update feed.
 fn forwarded() -> impl Iterator<Item = (&'static str, OsString)> {
     [
         dev_control::ENV,
         dev_control::UNTHROTTLED,
         "CHASM_CHANNEL",
         "HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_RUNTIME_DIR",
+        "CHASM_NO_UPDATE_CHECK",
+        chasm_update::feed::FEED_ENV,
+        chasm_update::verify::PUBLIC_KEY_ENV,
+        chasm_update::verify::CODESIGN_REQUIREMENT_ENV,
     ]
     .into_iter()
     .filter_map(|name| Some((name, std::env::var_os(name)?)))

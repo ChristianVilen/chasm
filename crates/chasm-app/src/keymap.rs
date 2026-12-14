@@ -581,6 +581,8 @@ impl Cmd {
             "maximise-changes" => MaximiseChanges,
             "new-worktree" => NewWorktree,
             "open-config" => OpenConfig,
+            "check-for-updates" => CheckForUpdates,
+            "whats-new" => WhatsNew,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,
             "switch-project" => SwitchProject,
@@ -758,6 +760,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::cleanup::init(cx);
     crate::chat::rewind::init(cx);
     crate::close_project::init(cx);
+    crate::updates::sheet::init(cx);
     crate::changes::init(cx);
     crate::chooser::init(cx);
     crate::history::init(cx);

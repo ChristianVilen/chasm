@@ -69,6 +69,11 @@
 //!   and answers `width=<pixels> height=<pixels>`.
 //! - `mark TEXT` prints `chasm-app: mark TEXT` to stderr, to cut the frame
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
+//! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
+//!   `update state` answers `phase=… check=… offer=… seen=… held=…
+//!   newer=… current=… item=…`; `update check`, `open`, `whats-new` and
+//!   `restart` do what the user would; `update fake …` puts it in a state
+//!   the network or the installer would, and answers the state after.
 //! - `info` answers `window=<number> x=<left> y=<top> frame=<W>x<H>
 //!   width=<points> height=<points> scale=<backing scale> visible=<bool>
 //!   active=<bool>`: the frame, title bar included, in screen points from
@@ -613,6 +618,12 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             drawn(window, cx).await?;
             Ok(String::new())
         }
+        (Some("update"), args) => {
+            let state = cx.update(|cx| crate::updates::control::run(args, cx))?;
+            // What it changed is drawn.
+            drawn(window, cx).await?;
+            Ok(state)
+        }
         (Some("mark"), text) if !text.is_empty() => {
             eprintln!("chasm-app: mark {}", text.join(" "));
             Ok(String::new())
@@ -624,7 +635,7 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
              keys KEY..., badge, move X Y, click X Y [right|double|triple], wait-id ID, click-id ID, \
              scroll X Y DX DY COUNT INTERVAL_MS, type INTERVAL_MS KEY..., \
              moves INTERVAL_MS X Y [X Y]..., paste PATH|text:TEXT, paste-as-text PATH|text:TEXT, drop X Y PATH..., \
-             mark TEXT, info"
+             mark TEXT, update ARGS..., info"
         ),
     }
 }

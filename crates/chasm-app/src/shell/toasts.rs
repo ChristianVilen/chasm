@@ -21,6 +21,8 @@ pub(super) enum ToastAction {
     RecentlyRemoved(ProjectId),
     /// Opens the Remove worktree sheet.
     Remove(WorktreeRef),
+    /// Opens What's new, after an update.
+    WhatsNew,
 }
 
 impl ToastAction {
@@ -29,6 +31,7 @@ impl ToastAction {
             ToastAction::Restore { .. } => "Restore",
             ToastAction::RecentlyRemoved(_) => "Restore…",
             ToastAction::Remove(_) => "Remove worktree…",
+            ToastAction::WhatsNew => "What's new",
         }
     }
 }
@@ -101,6 +104,11 @@ impl Shell {
                     worktree,
                     merge: false,
                 })
+            }
+            Some(ToastAction::WhatsNew) => {
+                if let Some(updates) = crate::updates::Updates::try_global(cx) {
+                    updates.update(cx, |u, cx| u.whats_new(cx));
+                }
             }
             None => {}
         }

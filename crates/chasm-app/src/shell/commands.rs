@@ -39,6 +39,8 @@ impl Shell {
             | Cmd::TextSmaller
             | Cmd::TextReset
             | Cmd::ToggleSidebar
+            | Cmd::CheckForUpdates
+            | Cmd::WhatsNew
             | Cmd::ShowKeys => return None,
             Cmd::SwitchProfile => {
                 return (!self.all.multi()).then(|| "There is only one profile.".into());

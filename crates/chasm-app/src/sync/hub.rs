@@ -167,6 +167,11 @@ impl SyncHub {
         cx.global::<GlobalHub>().0.clone()
     }
 
+    /// The app global, where there is one.
+    pub fn try_global(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<GlobalHub>().map(|g| g.0.clone())
+    }
+
     /// A hub applying `events`; without them, it never hears from `client`.
     fn new(
         client: Client,
@@ -457,6 +462,18 @@ impl SyncHub {
         if let Some((sub, cursor)) = self.state.store_mut().begin_load_older(lease.handle) {
             self.client.load_older(lease.handle, sub, cursor);
         }
+    }
+
+    /// Drops the connection to chasmd and stops connecting, or starting
+    /// chasmd, until [`Self::resume`], so chasmd sees the app gone and lets
+    /// another take its place.
+    pub fn pause(&mut self) {
+        self.client.pause();
+    }
+
+    /// Connects again after [`Self::pause`].
+    pub fn resume(&mut self) {
+        self.client.resume();
     }
 
     /// Connects again now, clearing the cutoff after chasmd crashed

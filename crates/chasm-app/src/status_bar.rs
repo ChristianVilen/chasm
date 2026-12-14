@@ -38,12 +38,17 @@ pub struct BarState {
     pub resources: Option<crate::resources::StatusItem>,
     /// The Processes popover is open, so the item's tooltip doesn't show.
     pub processes_open: bool,
+    /// What the updater has to say.
+    pub update: Option<crate::updates::Item>,
 }
 
 /// A click on the resources item, at `x`: the Processes popover.
 pub struct OpenProcesses {
     pub x: gpui::Pixels,
 }
+
+/// A click on the update item: the update sheet.
+pub struct OpenUpdate;
 
 /// The connection to chasmd, as the bar names it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -190,16 +195,20 @@ pub struct Inputs<'a> {
     pub processes_open: bool,
     /// `ui.usage_meters`.
     pub usage_meters: UsageMeters,
+    pub update: Option<crate::updates::Item>,
     pub now_ms: i64,
 }
 
 pub fn derive(i: &Inputs) -> BarState {
     let pr = (i.model.zip(i.worktree)).and_then(|(model, w)| model.worktree_pr(w).cloned());
+    let conn = match (Conn::of(i.sync), i.model.and_then(|m| m.daemon.as_ref())) {
+        (Conn::Connected | Conn::Recovering, Some(DaemonPhase::Failed { .. })) => Conn::Failed,
+        (conn, _) => conn,
+    };
     BarState {
-        conn: match (Conn::of(i.sync), i.model.and_then(|m| m.daemon.as_ref())) {
-            (Conn::Connected | Conn::Recovering, Some(DaemonPhase::Failed { .. })) => Conn::Failed,
-            (conn, _) => conn,
-        },
+        // A newer chasmd that refused the app says the update is installed.
+        update: i.update.clone().filter(|_| conn != Conn::Superseded),
+        conn,
         channel: (i.channel != "stable" && !i.channel.starts_with("demo-"))
             .then(|| i.channel.to_owned()),
         live: i.model.map(|m| m.agents().count()),
@@ -269,6 +278,7 @@ pub struct StatusBar {
 }
 
 impl gpui::EventEmitter<OpenProcesses> for StatusBar {}
+impl gpui::EventEmitter<OpenUpdate> for StatusBar {}
 
 impl StatusBar {
     pub fn new() -> Self {
@@ -373,9 +383,18 @@ impl Render for StatusBar {
                     .child("No chasm skill"),
             );
         }
+        if s.update.is_some() || !s.meters.is_empty() {
+            bar = bar.child(div().flex_1());
+        }
+        if let Some(item) = &s.update {
+            bar = bar.child(update_item(item, cx));
+            if !s.meters.is_empty() {
+                bar = bar.child(sep());
+            }
+        }
         if !s.meters.is_empty() {
             let bars = s.usage_meters;
-            bar = bar.child(div().flex_1()).child(
+            bar = bar.child(
                 div()
                     .flex_none()
                     .flex()
@@ -437,6 +456,63 @@ fn resources_item(
         }))
         .child(icon(glyph, style::icon::I13).text_color(color))
         .child(SharedString::from(item.total.clone()))
+}
+
+/// The updater's item, at the right before the meters, so it comes and
+/// goes without moving the items at the left.
+fn update_item(item: &crate::updates::Item, cx: &mut Context<StatusBar>) -> impl IntoElement {
+    use crate::updates::{Glyph, Tone};
+    let (color, hover_bg, hover_fg) = match item.tone {
+        Tone::Accent => (
+            style::accent(),
+            style::mix(style::accent(), 0.14, style::panel()),
+            style::accent(),
+        ),
+        Tone::Seen => (style::muted(), style::hover(), style::text()),
+        Tone::Quiet => (style::faint(), style::hover(), style::text()),
+        Tone::Wait => (
+            style::wait(),
+            style::mix(style::wait(), 0.12, style::panel()),
+            style::wait(),
+        ),
+        Tone::Fail => (
+            style::fail(),
+            style::mix(style::fail(), 0.12, style::panel()),
+            style::fail(),
+        ),
+    };
+    let glyph = match item.glyph {
+        Glyph::Update => crate::updates::sheet::item_icon(color).into_any_element(),
+        Glyph::Spinner => {
+            crate::icons::status_icon(crate::icons::Icon::StatusRunning, style::icon::I10, color)
+        }
+        Glyph::Bar(share) => {
+            crate::updates::sheet::bar(34., share, style::muted()).into_any_element()
+        }
+    };
+    let tip = item.tip.clone();
+    div()
+        .id("update-item")
+        .relative()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(style::space::S6)
+        .px(style::space::S7)
+        .h(style::height::H18)
+        .rounded(style::radius::R4)
+        .text_color(color)
+        .when(item.opens, |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| cx.emit(OpenUpdate)))
+        })
+        .when_some(tip, |d, tip| {
+            d.tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+        })
+        .child(glyph)
+        .child(item.label.clone())
+        .children(crate::dev_control::maybe_target(|| "update-item"))
 }
 
 fn sep() -> Div {
@@ -844,6 +920,7 @@ pub(crate) mod tests {
                 resources: None,
                 processes_open: false,
                 usage_meters: Default::default(),
+                update: None,
                 now_ms: 0,
             })
         };
@@ -899,6 +976,7 @@ pub(crate) mod tests {
                 resources: None,
                 processes_open: false,
                 usage_meters: Default::default(),
+                update: None,
                 now_ms: 0,
             })
         };

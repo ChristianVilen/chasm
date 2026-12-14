@@ -42,6 +42,7 @@ mod text_size;
 mod titlebar;
 mod toast;
 mod tooltip;
+mod updates;
 mod visits;
 mod workspace;
 
@@ -141,6 +142,7 @@ fn run_shell() -> Result<()> {
         chat::attachments::init(paths.clone(), cx);
         sync::SyncHub::init(paths.clone(), cx);
         actions::Actions::init(cx);
+        updates::Updates::init(&paths.data_dir, cx);
         notifications::Notifier::init(&paths, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
