@@ -12,7 +12,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand};
 use chasm_core::channel::ChannelPaths;
-use chasm_model::Harness;
+use chasm_model::{Harness, envelope};
 use chasm_protocol::{
     Action, Created, FetchBody, FetchError, FetchReq, HistoryCursor, HistoryFilter, HistoryHit,
     HistoryMessage,
@@ -22,6 +22,7 @@ use serde_json::json;
 use crate::agent::address::{Agents, handle};
 use crate::agent::digest::{age, one_line};
 use crate::agent::{Ctx, rejection};
+use crate::fold::{self, Beat, Entry};
 use chasm_core::clock::now_ms;
 
 #[derive(Args)]
@@ -71,18 +72,33 @@ enum Command {
         json: bool,
     },
     /// Show a session's prompts and replies, a page of turns at a time:
-    /// the latest by default. Tool calls aren't shown
+    /// the latest by default. Tool calls aren't shown. Runs of heartbeat
+    /// wakes fold into one entry, and the earlier conversation chasm gave
+    /// an agent that started afresh into one line; turn numbers count
+    /// every turn either way
     Show {
         /// An agent address or a `<harness>:<id>` ref from `search`
         #[arg(value_name = "REF")]
         reference: String,
-        /// Turns per page
-        #[arg(long, default_value_t = 10)]
-        turns: usize,
+        /// Turns per page: 10 by default, every turn with --index
+        #[arg(long)]
+        turns: Option<usize>,
         /// Start at this turn, counting from 1, instead of showing the
         /// latest
         #[arg(long)]
         from: Option<usize>,
+        /// One line per turn: its number, age, the start of its prompt
+        /// and reply, and the reply's size
+        #[arg(long, conflicts_with = "json")]
+        index: bool,
+        /// Show each heartbeat wake as its own turn
+        #[arg(long)]
+        heartbeats: bool,
+        /// Show the earlier conversation in full
+        #[arg(long)]
+        full: bool,
+        /// Every turn in full, heartbeat wakes and earlier conversations
+        /// marked
         #[arg(long)]
         json: bool,
     },
@@ -121,8 +137,25 @@ pub fn run(paths: &ChannelPaths, cmd: HistoryCmd) -> Result<()> {
             reference,
             turns,
             from,
+            index,
+            heartbeats,
+            full,
             json,
-        } => show(&mut ctx, &reference, turns.max(1), from, json),
+        } => {
+            let view = match (json, index) {
+                (true, _) => View::Json,
+                (_, true) => View::Index,
+                _ => View::Text,
+            };
+            let show = Show {
+                per_page: turns,
+                from,
+                view,
+                heartbeats,
+                full,
+            };
+            show_session(&mut ctx, &reference, &show)
+        }
     }
 }
 
@@ -326,18 +359,68 @@ struct Turn<'a> {
     replies: Vec<&'a HistoryMessage>,
 }
 
-fn show(
-    ctx: &mut Ctx<'_>,
-    reference: &str,
-    per_page: usize,
+impl Turn<'_> {
+    fn at_ms(&self) -> Option<i64> {
+        self.prompt
+            .or(self.replies.first().copied())
+            .map(|m| m.at_ms)
+    }
+
+    fn reply(&self) -> String {
+        (self.replies.iter())
+            .map(|m| m.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+/// What chasm wrapped a prompt's text in.
+#[derive(Default)]
+struct Wrapping<'a> {
+    /// The earlier conversation it opens with, tags included.
+    earlier: Option<&'a str>,
+    /// The prompt after it.
+    typed: &'a str,
+    /// The heartbeat whose wake it is.
+    beat: Option<Beat>,
+}
+
+fn wrapping(text: &str) -> Wrapping<'_> {
+    let (earlier, typed) = match envelope::split_earlier(text) {
+        Some((block, rest)) => (Some(block), rest),
+        None => (None, text),
+    };
+    let beat = envelope::parse_heartbeat(typed).map(|w| Beat {
+        name: w.name,
+        key: w.key,
+        run: w.run,
+    });
+    Wrapping {
+        earlier,
+        typed,
+        beat,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Text,
+    Index,
+    Json,
+}
+
+struct Show {
+    per_page: Option<usize>,
     from: Option<usize>,
-    json: bool,
-) -> Result<()> {
-    let (harness, native_id) = native(ctx, reference)?;
-    let session = session(ctx, harness, &native_id)?;
-    let messages = messages(ctx, harness, &native_id)?;
+    view: View,
+    heartbeats: bool,
+    full: bool,
+}
+
+/// The turns of `messages`, oldest first. A prompt starts a turn.
+fn turns(messages: &[HistoryMessage]) -> Vec<Turn<'_>> {
     let mut turns: Vec<Turn<'_>> = Vec::new();
-    for m in &messages {
+    for m in messages {
         match (m.user, turns.last_mut()) {
             (false, Some(turn)) => turn.replies.push(m),
             (false, None) => turns.push(Turn {
@@ -350,26 +433,33 @@ fn show(
             }),
         }
     }
-    let total = turns.len();
-    let start = match from {
+    turns
+}
+
+/// The turns a page shows, `start..end` of `total`: `per_page` from
+/// `from`, else the latest; an index shows every turn unless told.
+fn page(total: usize, show: &Show) -> (usize, usize) {
+    let per_page = match (show.per_page, show.view) {
+        (Some(n), _) => n.max(1),
+        (None, View::Index) => total.max(1),
+        (None, _) => 10,
+    };
+    let start = match show.from {
         Some(k) => k.clamp(1, total.max(1)) - 1,
         None => total.saturating_sub(per_page),
     };
-    let end = (start + per_page).min(total);
+    (start, (start + per_page).min(total))
+}
+
+fn show_session(ctx: &mut Ctx<'_>, reference: &str, show: &Show) -> Result<()> {
+    let (harness, native_id) = native(ctx, reference)?;
+    let session = session(ctx, harness, &native_id)?;
+    let messages = messages(ctx, harness, &native_id)?;
+    let turns = turns(&messages);
+    let (start, end) = page(turns.len(), show);
     let now = now_ms();
-    if json {
-        let shown: Vec<_> = turns[start..end]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| {
-                json!({
-                    "n": start + i + 1,
-                    "at_ms": t.prompt.or(t.replies.first().copied()).map(|m| m.at_ms),
-                    "prompt": t.prompt.map(|m| &m.text),
-                    "reply": t.replies.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n\n"),
-                })
-            })
-            .collect();
+    if show.view == View::Json {
+        let shown: Vec<_> = (start..end).map(|i| turn_json(i + 1, &turns[i])).collect();
         println!(
             "{}",
             json!({
@@ -377,7 +467,7 @@ fn show(
                 "title": session.title,
                 "cwd": session.cwd,
                 "last_ms": session.last_ms,
-                "total_turns": total,
+                "total_turns": turns.len(),
                 "turns": shown,
             })
         );
@@ -404,33 +494,15 @@ fn show(
         ),
         age(now - session.last_ms)
     );
-    match total {
+    match turns.len() {
         0 => out.push_str(" · no messages\n"),
-        _ => {
+        total => {
             let _ = writeln!(out, " · turns {}-{end} of {total}", start + 1);
         }
     }
-    for (i, turn) in turns[start..end].iter().enumerate() {
-        let at = turn
-            .prompt
-            .or(turn.replies.first().copied())
-            .map(|m| m.at_ms);
-        let _ = write!(out, "\n--- turn {}", start + i + 1);
-        if let Some(at) = at {
-            let _ = write!(out, " · {} ago", age(now - at));
-        }
-        out.push_str(" ---\n");
-        if let Some(prompt) = turn.prompt {
-            out.push_str("prompt:\n");
-            indent(&mut out, &prompt.text);
-        }
-        if !turn.replies.is_empty() {
-            out.push_str("reply:\n");
-            for reply in &turn.replies {
-                indent(&mut out, &reply.text);
-            }
-        }
-    }
+    let latest = end == turns.len();
+    out.push_str(&page_text(&turns[start..end], start, latest, show, now));
+    let per_page = end - start;
     if start > 0 {
         let _ = writeln!(
             out,
@@ -438,11 +510,144 @@ fn show(
             start.saturating_sub(per_page) + 1
         );
     }
-    if end < total {
+    if end < turns.len() {
         let _ = writeln!(out, "\n(later turns: --from {})", end + 1);
     }
     print!("{out}");
     Ok(())
+}
+
+/// A turn as `--json` prints it: in full, with what chasm wrapped its
+/// prompt in marked.
+fn turn_json(n: usize, turn: &Turn<'_>) -> serde_json::Value {
+    let wrap = turn.prompt.map(|p| wrapping(&p.text)).unwrap_or_default();
+    let mut out = json!({
+        "n": n,
+        "at_ms": turn.at_ms(),
+        "prompt": turn.prompt.map(|m| &m.text),
+        "reply": turn.reply(),
+    });
+    if let Some(beat) = &wrap.beat {
+        out["heartbeat"] = json!({ "name": beat.name, "key": beat.key, "run": beat.run });
+    }
+    if wrap.earlier.is_some() {
+        out["earlier_conversation"] = true.into();
+    }
+    out
+}
+
+/// The text of `turns`, the first numbered `start + 1`: in full, or one
+/// line each for an index. When they end with the session's `latest`
+/// turn, a page shows that one in full even if a heartbeat woke it.
+fn page_text(turns: &[Turn<'_>], start: usize, latest: bool, show: &Show, now: i64) -> String {
+    let wraps: Vec<Wrapping<'_>> = (turns.iter())
+        .map(|t| t.prompt.map(|p| wrapping(&p.text)).unwrap_or_default())
+        .collect();
+    let mut beats: Vec<Option<Beat>> = wraps.iter().map(|w| w.beat.clone()).collect();
+    if latest
+        && show.view == View::Text
+        && let Some(last) = beats.last_mut()
+    {
+        *last = None;
+    }
+    let ago = |at: Option<i64>| at.map_or("?".to_owned(), |at| format!("{} ago", age(now - at)));
+    let mut out = String::new();
+    let mut folded = false;
+    if show.view == View::Index {
+        out.push('\n');
+    }
+    for entry in fold::entries(&beats, !show.heartbeats) {
+        match entry {
+            Entry::Beats(run) => {
+                folded |= run.len() > 1;
+                let last = &turns[run.end - 1];
+                let label = fold::label(
+                    beats[run.start].as_ref().expect("a run of wakes"),
+                    beats[run.end - 1].as_ref().expect("a run of wakes"),
+                );
+                let numbers = match run.len() {
+                    1 => format!("{}", start + run.start + 1),
+                    _ => format!("{}-{}", start + run.start + 1, start + run.end),
+                };
+                let reply = last.reply();
+                if show.view == View::Index {
+                    let _ = writeln!(
+                        out,
+                        "{numbers:>5}  {:>8}  {label} → {}",
+                        ago(last.at_ms()),
+                        summary(&reply)
+                    );
+                    continue;
+                }
+                let turns_word = if run.len() == 1 { "turn" } else { "turns" };
+                let _ = writeln!(
+                    out,
+                    "\n--- {turns_word} {numbers} · {label} · {} ---",
+                    ago(last.at_ms())
+                );
+                let _ = writeln!(out, "latest reply: {}", one_line(&reply, 160));
+            }
+            Entry::Turn(i) => {
+                let (turn, wrap, n) = (&turns[i], &wraps[i], start + i + 1);
+                if show.view == View::Index {
+                    let prompt = match (turn.prompt, wrap.earlier) {
+                        (None, _) => "(no prompt)".to_owned(),
+                        (Some(_), Some(_)) if wrap.typed.trim().is_empty() => {
+                            "[earlier conversation]".to_owned()
+                        }
+                        (Some(_), Some(_)) => {
+                            format!("[earlier conversation] \"{}\"", one_line(wrap.typed, 60))
+                        }
+                        (Some(_), None) => format!("\"{}\"", one_line(wrap.typed, 60)),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "{n:>5}  {:>8}  {prompt} → {}",
+                        ago(turn.at_ms()),
+                        summary(&turn.reply())
+                    );
+                    continue;
+                }
+                let _ = writeln!(out, "\n--- turn {n} · {} ---", ago(turn.at_ms()));
+                if let Some(prompt) = turn.prompt {
+                    out.push_str("prompt:\n");
+                    match wrap.earlier {
+                        Some(block) if !show.full => {
+                            let _ = writeln!(
+                                out,
+                                "  [earlier conversation chasm gave the agent: {}; --full shows it]",
+                                fold::chars(block.chars().count())
+                            );
+                            indent(&mut out, wrap.typed);
+                        }
+                        _ => indent(&mut out, &prompt.text),
+                    }
+                }
+                if !turn.replies.is_empty() {
+                    out.push_str("reply:\n");
+                    for reply in &turn.replies {
+                        indent(&mut out, &reply.text);
+                    }
+                }
+            }
+        }
+    }
+    if folded {
+        out.push_str("\n(runs of heartbeat wakes are folded: --heartbeats shows each)\n");
+    }
+    out
+}
+
+/// A reply as an index shows it: its start and size.
+fn summary(reply: &str) -> String {
+    match reply.trim().is_empty() {
+        true => "(no reply)".to_owned(),
+        false => format!(
+            "\"{}\" ({})",
+            one_line(reply, 80),
+            fold::chars(reply.chars().count())
+        ),
+    }
 }
 
 fn indent(out: &mut String, text: &str) {
@@ -520,6 +725,151 @@ mod tests {
                 pr: None,
             }),
         ]
+    }
+
+    fn message(id: i64, user: bool, text: &str) -> HistoryMessage {
+        HistoryMessage {
+            id,
+            user,
+            at_ms: 0,
+            text: text.into(),
+            tool: None,
+            notice: None,
+        }
+    }
+
+    /// A rewound session's first prompt carries the earlier conversation,
+    /// then three wakes of one heartbeat, a prompt, and a last wake.
+    fn session_messages() -> Vec<HistoryMessage> {
+        let wake = |run| {
+            envelope::heartbeat_text(
+                Some("ci"),
+                "ci",
+                &format!("run {run}, every 10m"),
+                "Check CI.",
+            )
+        };
+        let earlier = format!(
+            "{}\nUser: earlier words\n\n{}\n\nGo on.",
+            envelope::EARLIER_OPEN,
+            envelope::EARLIER_CLOSE
+        );
+        let texts = [
+            (true, earlier),
+            (false, "Going on.".to_owned()),
+            (true, wake(1)),
+            (false, "Still red.".to_owned()),
+            (true, wake(2)),
+            (false, "Still red.".to_owned()),
+            (true, wake(3)),
+            (false, "Green now.\nDetails.".to_owned()),
+            (true, "Ship it".to_owned()),
+            (false, "Shipped.".to_owned()),
+            (true, wake(4)),
+            (false, "Red again.".to_owned()),
+        ];
+        (texts.into_iter().enumerate())
+            .map(|(i, (user, text))| message(i as i64, user, &text))
+            .collect()
+    }
+
+    fn shown(view: View, per_page: Option<usize>, from: Option<usize>) -> Show {
+        Show {
+            per_page,
+            from,
+            view,
+            heartbeats: false,
+            full: false,
+        }
+    }
+
+    /// Wakes of one heartbeat fold into one entry and the earlier
+    /// conversation into one line, numbered as every turn counts.
+    #[test]
+    fn a_page_folds_heartbeat_wakes_and_the_earlier_conversation() {
+        let messages = session_messages();
+        let turns = turns(&messages);
+        assert_eq!(turns.len(), 6);
+        let show = shown(View::Text, None, None);
+        let (start, end) = page(turns.len(), &show);
+        let out = page_text(&turns[start..end], start, end == turns.len(), &show, 0);
+        assert_eq!(
+            out,
+            "\n--- turn 1 · 0s ago ---\nprompt:\n  \
+             [earlier conversation chasm gave the agent: 67 chars; --full shows it]\n  \
+             Go on.\nreply:\n  Going on.\n\
+             \n--- turns 2-4 · heartbeat \"ci\" runs 1-3 · 0s ago ---\n\
+             latest reply: Green now.…\n\
+             \n--- turn 5 · 0s ago ---\nprompt:\n  Ship it\nreply:\n  Shipped.\n\
+             \n--- turn 6 · 0s ago ---\nprompt:\n  Heartbeat \"ci\" (run 4, every 10m):\n  \
+             Check CI.\n  \
+             (Remove it with `chasm agent heartbeat rm ci` when it has served its purpose.)\n\
+             reply:\n  Red again.\n\
+             \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
+        );
+        let full = Show {
+            heartbeats: true,
+            full: true,
+            ..show
+        };
+        let out = page_text(&turns, 0, true, &full, 0);
+        assert!(out.contains("User: earlier words"), "{out}");
+        assert_eq!(out.matches("--- turn ").count(), 6, "{out}");
+        assert!(!out.contains("folded"), "{out}");
+    }
+
+    /// A page from turn 3 numbers its turns as the whole session does, and
+    /// folds only the wakes it holds.
+    #[test]
+    fn a_later_page_keeps_the_session_s_turn_numbers() {
+        let messages = session_messages();
+        let turns = turns(&messages);
+        let show = shown(View::Text, Some(2), Some(3));
+        let (start, end) = page(turns.len(), &show);
+        assert_eq!((start, end), (2, 4));
+        let out = page_text(&turns[start..end], start, end == turns.len(), &show, 0);
+        assert!(
+            out.starts_with("\n--- turns 3-4 · heartbeat \"ci\" runs 2-3 · 0s ago ---\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_index_is_one_line_per_turn_or_run_of_wakes() {
+        let messages = session_messages();
+        let turns = turns(&messages);
+        let show = shown(View::Index, None, None);
+        let (start, end) = page(turns.len(), &show);
+        assert_eq!((start, end), (0, 6), "an index shows every turn");
+        let out = page_text(&turns[start..end], start, end == turns.len(), &show, 0);
+        assert_eq!(
+            out,
+            "\n    1    0s ago  [earlier conversation] \"Go on.\" → \"Going on.\" (9 chars)\n  \
+             2-4    0s ago  heartbeat \"ci\" runs 1-3 → \"Green now.…\" (19 chars)\n    \
+             5    0s ago  \"Ship it\" → \"Shipped.\" (8 chars)\n    \
+             6    0s ago  heartbeat \"ci\" run 4 → \"Red again.\" (10 chars)\n\
+             \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
+        );
+    }
+
+    /// JSON keeps every prompt whole and marks the wakes and the earlier
+    /// conversation.
+    #[test]
+    fn json_marks_heartbeat_wakes_and_the_earlier_conversation() {
+        let messages = session_messages();
+        let turns = turns(&messages);
+        let first = turn_json(1, &turns[0]);
+        assert_eq!(first["earlier_conversation"], true);
+        assert!(first["prompt"].as_str().unwrap().contains("earlier words"));
+        assert!(first.get("heartbeat").is_none());
+        let wake = turn_json(3, &turns[2]);
+        assert_eq!(wake["n"], 3);
+        assert_eq!(
+            wake["heartbeat"],
+            json!({ "name": "ci", "key": "ci", "run": 2 })
+        );
+        assert!(wake["prompt"].as_str().unwrap().contains("Check CI."));
+        assert!(wake.get("earlier_conversation").is_none());
     }
 
     #[test]

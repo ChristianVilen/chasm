@@ -63,6 +63,7 @@
 pub mod async_questions;
 mod attachment;
 pub mod browser_note;
+pub mod envelope;
 mod event;
 mod harness;
 mod id;

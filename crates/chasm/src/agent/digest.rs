@@ -4,8 +4,8 @@
 use std::fmt::Write as _;
 
 use chasm_model::{
-    AlwaysOffer, Item, ItemBody, LiveState, OpenRequest, PromptSource, Request, RunState,
-    SubagentOutcome, ToolOutcome, TurnState,
+    AlwaysOffer, ChasmSource, Item, ItemBody, LiveState, OpenRequest, PromptSource, Request,
+    RunState, SubagentOutcome, ToolOutcome, TurnState,
 };
 use chasm_protocol::{
     AttentionRank, AttentionReason, Disposition, LiveSnapshot, SessionStatus, SessionSummary,
@@ -14,6 +14,7 @@ use chasm_protocol::{
 use serde_json::{Value, json};
 
 use super::address::{Agent, Agents};
+use crate::fold::{self, Beat, Entry};
 
 /// What an agent is doing, as far as a caller cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,16 +174,61 @@ pub fn turns(rows: &[TimelineRow]) -> Vec<Turn<'_>> {
     out
 }
 
-/// The digest `read` prints: a status line, open requests, then the last
-/// `n` turns' prompts and replies, with tool calls as one line each if
-/// `tools`.
+/// The heartbeat whose wake started a turn, if a recurring one did.
+fn beat(turn: &Turn<'_>) -> Option<Beat> {
+    match turn.prompt.map(|p| &p.body) {
+        Some(ItemBody::UserMessage {
+            source:
+                Some(PromptSource::Chasm {
+                    reason:
+                        ChasmSource::Heartbeat {
+                            id,
+                            name,
+                            once: false,
+                            run,
+                        },
+                }),
+            ..
+        }) => Some(Beat {
+            name: name.clone(),
+            key: name.clone().unwrap_or_else(|| id.clone()),
+            run: *run,
+        }),
+        _ => None,
+    }
+}
+
+/// What `read` shows of the turns.
+#[derive(Clone, Copy)]
+pub struct Shown {
+    /// How many of the latest entries: turns, or runs of heartbeat wakes.
+    pub turns: usize,
+    /// Tool calls, one line each.
+    pub tools: bool,
+    /// Each heartbeat wake as its own turn, rather than folding a run of
+    /// them into one entry.
+    pub heartbeats: bool,
+}
+
+impl Shown {
+    /// The latest turn, without tool calls.
+    pub const LATEST: Self = Self {
+        turns: 1,
+        tools: false,
+        heartbeats: false,
+    };
+}
+
+/// The digest `read` prints: a status line, open requests, then the
+/// prompts and replies of the latest turns `shown` says. A run of
+/// heartbeat wakes folds into one entry, but the latest turn is shown in
+/// full.
 pub fn text(
     agents: &Agents,
     agent: &Agent,
     live: Option<&LiveSnapshot>,
     rows: &[TimelineRow],
-    n: usize,
-    tools: bool,
+    shown: Shown,
     now_ms: i64,
 ) -> String {
     let mut out = String::new();
@@ -210,10 +256,48 @@ pub fn text(
             out.push_str(&request_text(i + 1, request));
         }
     }
-    let all = turns(rows);
-    let shown = &all[all.len().saturating_sub(n.max(1))..];
-    for turn in shown {
+    turns_text(&mut out, agents, &turns(rows), shown);
+    if let Some(live) = live
+        && let RunState::Ended { outcome, .. } = &live.state.run
+        && State::of(agent) == State::Failed
+    {
+        let _ = writeln!(out, "\nrun ended: {outcome:?}");
+    }
+    out
+}
+
+/// The latest of `all` turns `shown` says, as `read` prints them.
+fn turns_text(out: &mut String, agents: &Agents, all: &[Turn<'_>], shown: Shown) {
+    let mut beats: Vec<Option<Beat>> = all.iter().map(beat).collect();
+    if let Some(last) = beats.last_mut() {
+        *last = None;
+    }
+    let entries = fold::entries(&beats, !shown.heartbeats);
+    let mut folded = false;
+    for entry in &entries[entries.len().saturating_sub(shown.turns.max(1))..] {
         out.push('\n');
+        let turn = match entry {
+            Entry::Turn(i) => &all[*i],
+            Entry::Beats(run) => {
+                folded |= run.len() > 1;
+                let (first, last) = (&beats[run.start], &beats[run.end - 1]);
+                let label = fold::label(
+                    first.as_ref().expect("a run of wakes"),
+                    last.as_ref().expect("a run of wakes"),
+                );
+                let reply = (all[run.end - 1].items.iter())
+                    .find_map(|i| match &i.body {
+                        ItemBody::AssistantText { text, .. } if !text.trim().is_empty() => {
+                            Some(one_line(text, 160))
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "(none)".to_owned());
+                let _ = writeln!(out, "{label} (from chasm)");
+                let _ = writeln!(out, "latest reply: {reply}");
+                continue;
+            }
+        };
         match turn.prompt {
             Some(Item {
                 body: ItemBody::UserMessage { text, source, .. },
@@ -227,19 +311,15 @@ pub fn text(
                     Some(PromptSource::Chasm { .. }) => out.push_str("prompt (from chasm):\n"),
                     None => out.push_str("prompt:\n"),
                 }
-                indent(&mut out, text);
+                indent(out, text);
             }
             _ => out.push_str("(no prompt)\n"),
         }
-        turn_items(&mut out, &turn.items, tools);
+        turn_items(out, &turn.items, shown.tools);
     }
-    if let Some(live) = live
-        && let RunState::Ended { outcome, .. } = &live.state.run
-        && State::of(agent) == State::Failed
-    {
-        let _ = writeln!(out, "\nrun ended: {outcome:?}");
+    if folded {
+        out.push_str("\n(runs of heartbeat wakes are folded: --heartbeats shows each)\n");
     }
-    out
 }
 
 /// A turn's items after its prompt: its reply, the reports of subagents
@@ -430,6 +510,11 @@ pub fn json(
                     "text": text,
                     "from": source.as_ref().and_then(PromptSource::session),
                     "by_chasm": matches!(source, Some(PromptSource::Chasm { .. })),
+                    "heartbeat": beat(turn).map(|b| json!({
+                        "name": b.name,
+                        "key": b.key,
+                        "run": b.run,
+                    })),
                 })),
                 _ => None,
             });
@@ -568,6 +653,83 @@ mod tests {
                 output_file: None,
             },
         )
+    }
+
+    fn prompt(n: u32, text: &str, source: Option<PromptSource>) -> Item {
+        item(
+            n,
+            ItemBody::UserMessage {
+                text: text.into(),
+                action: None,
+                attachments: Vec::new(),
+                source,
+            },
+        )
+    }
+
+    fn wake(n: u32, run: u32) -> Item {
+        let reason = ChasmSource::Heartbeat {
+            id: "b1".into(),
+            name: Some("ci".into()),
+            once: false,
+            run,
+        };
+        prompt(n, "Heartbeat \"ci\"", Some(PromptSource::Chasm { reason }))
+    }
+
+    /// Consecutive wakes of a heartbeat read as one entry, which counts as
+    /// one of the turns asked for; the latest turn is never folded.
+    #[test]
+    fn a_run_of_heartbeat_wakes_folds_into_one_entry() {
+        let items = [
+            prompt(1, "Fix the build", None),
+            reply(2, "Fixed."),
+            wake(3, 1),
+            reply(4, "Still red."),
+            wake(5, 2),
+            reply(6, "CI is green.\nDetails follow."),
+            prompt(7, "Thanks", None),
+            reply(8, "Welcome."),
+            wake(9, 3),
+            reply(10, "Red again: the lint job fails."),
+        ];
+        let all: Vec<Turn<'_>> = items
+            .chunks(2)
+            .map(|t| Turn {
+                prompt: Some(&t[0]),
+                items: vec![&t[1]],
+            })
+            .collect();
+        let agents = Agents::of(&[]);
+        let shown = |turns, heartbeats| {
+            let mut out = String::new();
+            let shown = Shown {
+                turns,
+                tools: false,
+                heartbeats,
+            };
+            turns_text(&mut out, &agents, &all, shown);
+            out
+        };
+        assert_eq!(
+            shown(3, false),
+            "\nheartbeat \"ci\" runs 1-2 (from chasm)\n\
+             latest reply: CI is green.…\n\
+             \nprompt:\n  Thanks\nreply:\n  Welcome.\n\
+             \nprompt (from chasm):\n  Heartbeat \"ci\"\nreply:\n  Red again: the lint job fails.\n\
+             \n(runs of heartbeat wakes are folded: --heartbeats shows each)\n"
+        );
+        let each = shown(3, true);
+        assert!(
+            each.starts_with("\nprompt (from chasm):\n  Heartbeat \"ci\"\nreply:\n  CI is green."),
+            "{each}"
+        );
+        assert!(!each.contains("folded"), "{each}");
+        assert_eq!(
+            beat(&all[1]).map(|b| (b.key, b.run)),
+            Some(("ci".into(), 1))
+        );
+        assert_eq!(beat(&all[0]), None);
     }
 
     /// A subagent's report reads as what it said, under who said it; the

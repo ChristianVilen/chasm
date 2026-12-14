@@ -80,16 +80,21 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Print an agent's status, open requests, latest prompt and reply.
-    /// Marks nothing seen
+    /// Print an agent's status, open requests, latest prompt and reply,
+    /// without tool calls unless --tools. A run of heartbeat wakes before
+    /// the latest turn folds into one entry. Marks nothing seen
     Read {
         agent: String,
-        /// How many of the latest turns to show
+        /// How many of the latest turns to show; a folded run of heartbeat
+        /// wakes counts as one
         #[arg(long, default_value_t = 1)]
         turns: usize,
         /// Show tool calls, one line each
         #[arg(long)]
         tools: bool,
+        /// Show each heartbeat wake as its own turn
+        #[arg(long)]
+        heartbeats: bool,
         #[arg(long)]
         json: bool,
     },
@@ -384,22 +389,15 @@ impl<'a> Ctx<'a> {
     }
 
     /// Prints the agent's digest.
-    pub fn print_digest(
-        &mut self,
-        agent: &Agent,
-        turns: usize,
-        tools: bool,
-        json: bool,
-    ) -> Result<()> {
+    pub fn print_digest(&mut self, agent: &Agent, shown: digest::Shown, json: bool) -> Result<()> {
         if json {
-            println!("{}", self.digest_json(agent, turns)?);
+            println!("{}", self.digest_json(agent, shown.turns)?);
             return Ok(());
         }
         let live = self.live(agent.id()).ok();
-        let tail = (turns.max(1) * 300).min(2000) as u32;
+        let tail = (shown.turns.max(1) * 300).min(2000) as u32;
         let rows = self.rows(agent.id(), tail)?;
-        let now = now_ms();
-        let text = digest::text(&self.agents, agent, live.as_ref(), &rows, turns, tools, now);
+        let text = digest::text(&self.agents, agent, live.as_ref(), &rows, shown, now_ms());
         print!("{text}");
         Ok(())
     }
@@ -509,10 +507,16 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
             agent,
             turns,
             tools,
+            heartbeats,
             json,
         } => {
             let agent = ctx.resolve(&agent)?;
-            ctx.print_digest(&agent, turns, tools, json)?;
+            let shown = digest::Shown {
+                turns,
+                tools,
+                heartbeats,
+            };
+            ctx.print_digest(&agent, shown, json)?;
         }
         Command::Send {
             agent,
@@ -952,7 +956,7 @@ fn report_sent(
                 digest::State::of(&agent).as_str()
             );
         }
-        ctx.print_digest(&agent, 1, false, false)?;
+        ctx.print_digest(&agent, digest::Shown::LATEST, false)?;
         return Ok(outcome.exit_code());
     };
     let mut digest = ctx.digest_json(&agent, 1)?;

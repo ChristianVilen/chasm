@@ -21,6 +21,8 @@ chasm agent read feature-x        # status, open requests, last prompt and reply
 chasm agent read feature-x --turns 3 --tools
 ```
 
+`read` omits tool calls unless you pass `--tools`.
+
 An agent's address is its worktree's handle (`feature-x`), `feature-x/2`
 when that worktree has several agents, and `project:feature-x` where two
 projects share a handle. A session ID or its unique prefix works too.
@@ -189,7 +191,14 @@ chasm agent resume codex:019a…                  # continue a past session
 `search` covers every harness's sessions, also those Chasm didn't run. Each
 hit starts with its ref: an agent address, or `<harness>:<id>` for a
 session outside Chasm. `show` prints prompts and replies, without tool
-calls.
+calls. `show` and `agent read` fold runs of heartbeat wakes into one entry
+(`--heartbeats` expands them). `show` also folds the earlier conversation a
+rewound agent was given into one line (`--full` expands it).
+
+To summarise several agents, start small. Run `chasm agent read <agent>
+--turns 3` or `chasm history show <agent> --index` for each agent. The index
+prints one line per turn with the reply's size. Then fetch only the turns
+that matter with `--from N --turns 1`.
 
 ## Browser previews
 

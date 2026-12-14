@@ -569,6 +569,14 @@ fn a_claude_session_from_history_resumes_as_an_agent() {
     let shown = chasm.ok(&["history", "show", &reference]);
     assert!(shown.contains("--- turn 1"), "{shown}");
     assert!(shown.contains("The zebra parser is tidy now"), "{shown}");
+    let index = chasm.ok(&["history", "show", &reference, "--index"]);
+    assert!(
+        index.contains("    1  ")
+            && index.contains(
+                "\"refactor the zebra parser\" → \"The zebra parser is tidy now\" (28 chars)"
+            ),
+        "{index}"
+    );
 
     let resumed = chasm.ok(&["agent", "resume", &reference]);
     assert!(resumed.contains("resumed as proj"), "{resumed}");

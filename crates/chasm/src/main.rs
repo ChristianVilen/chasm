@@ -17,6 +17,7 @@ mod agent;
 mod browser;
 mod closed_stdout;
 mod config;
+mod fold;
 mod chasmd;
 mod history;
 mod launch_agent;

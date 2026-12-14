@@ -19,7 +19,10 @@
 //! With no rewind, a handed over session is owed the handover's, and a
 //! side chat the text made when it started ([`crate::side_chat`]).
 
-use chasm_model::{ActionId, Attachment, Harness, Item, ItemBody, ItemStatus, ScopeId, ToolOutcome};
+use chasm_model::envelope::{EARLIER_CLOSE as CLOSE, EARLIER_CLOSE_ESCAPED, EARLIER_OPEN as OPEN};
+use chasm_model::{
+    ActionId, Attachment, Harness, Item, ItemBody, ItemStatus, ScopeId, ToolOutcome,
+};
 use rusqlite::{Connection, params};
 
 /// The longest text a prompt carries, in bytes; older entries are left
@@ -43,9 +46,6 @@ const NOTE_BYTES: usize = 96;
 
 /// The least room for entries worth carrying; with less, nothing is.
 const MIN_ENTRIES_BYTES: usize = 256;
-
-const OPEN: &str = "<earlier-conversation>";
-const CLOSE: &str = "</earlier-conversation>";
 
 /// Why the agent starts afresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,7 +219,7 @@ fn entry(item: &Item, paste: Paste) -> Option<String> {
         }
         _ => return None,
     };
-    Some(out.replace(CLOSE, "<\\/earlier-conversation>"))
+    Some(out.replace(CLOSE, EARLIER_CLOSE_ESCAPED))
 }
 
 fn attachment(a: &Attachment) -> String {

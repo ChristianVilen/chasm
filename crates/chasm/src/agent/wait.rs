@@ -538,7 +538,7 @@ pub fn many(
             if *outcome == Outcome::Timeout {
                 println!("timed out waiting on {}", agent.address);
             }
-            ctx.print_digest(&agent, 1, false, false)?;
+            ctx.print_digest(&agent, super::digest::Shown::LATEST, false)?;
             printed = true;
         }
         // Timeout first, then failed, needs you, done.

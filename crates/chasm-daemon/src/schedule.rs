@@ -28,9 +28,9 @@ use std::sync::{Arc, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, TimeZone};
 use chasm_model::{ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnState};
 use chasm_protocol::{Heartbeat, HeartbeatCadence, HeartbeatEnd, WakeState};
+use chrono::{DateTime, Local, TimeZone};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::command::{Writable, writable};
@@ -776,16 +776,12 @@ fn wake_text(beat: &Heartbeat, run: u32, now: i64) -> String {
     if let Some(at) = beat.expires_ms {
         facts.push(format!("until {}", local(at, now)));
     }
-    let name = beat
-        .name
-        .as_deref()
-        .map_or(String::new(), |name| format!(" \"{name}\""));
-    let rm = beat.name.as_deref().unwrap_or(&beat.id);
-    format!(
-        "Heartbeat{name} ({}):\n{}\n(Remove it with `chasm agent heartbeat rm {rm}` when it has \
-         served its purpose.)",
-        facts.join(", "),
-        beat.prompt
+    let remove_key = beat.name.as_deref().unwrap_or(&beat.id);
+    chasm_model::envelope::heartbeat_text(
+        beat.name.as_deref(),
+        remove_key,
+        &facts.join(", "),
+        &beat.prompt,
     )
 }
 
@@ -1034,7 +1030,19 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("`chasm agent heartbeat rm ci`"), "{text}");
+        let wake = chasm_model::envelope::parse_heartbeat(&text).unwrap();
+        assert_eq!(
+            (wake.name.as_deref(), wake.key.as_str(), wake.run),
+            (Some("ci"), "ci", 4)
+        );
         b.name = None;
-        assert!(wake_text(&b, 1, 0).contains("heartbeat rm k3x9ab`"));
+        b.expires_ms = Some(3_600_000);
+        let text = wake_text(&b, 1, 0);
+        assert!(text.contains("heartbeat rm k3x9ab`"), "{text}");
+        let wake = chasm_model::envelope::parse_heartbeat(&text).unwrap();
+        assert_eq!(
+            (wake.name, wake.key.as_str(), wake.run),
+            (None, "k3x9ab", 1)
+        );
     }
 }

@@ -287,10 +287,14 @@ Chasm indexes past sessions across all four harnesses (`claude`, `codex`, `agy`,
 chasm history search "login redirect"                  # search titles, dirs and messages
 chasm history list --harness codex --days 7            # browse paginated history
 chasm history show claude:3f2a9c1e-… --turns 5 --from 1
+chasm history show feature-x --index                   # one line per turn
 chasm agent resume codex:019a…                         # continue an ended or external session
 ```
 
 - Every word in a query must match; the last word matches as a prefix. Search and `show` cover prompts and replies, not tool calls.
+- `show` folds each run of heartbeat wakes into one entry, which names the heartbeat and its runs and gives the first line of the latest reply. The earlier conversation that Chasm gives a rewound or handed-over agent shows as one line. Turn numbers still count every turn, so `--from N` finds the same turn either way. `--heartbeats` and `--full` show them in full. `--json` keeps everything and marks heartbeat turns with `heartbeat` and the earlier conversation with `earlier_conversation`.
+- `show --index` prints one line per turn: its number, age, the start of the prompt and reply, and the reply's size. Without `--turns` or `--from` it lists every turn.
+- `chasm agent read <agent> --turns N` folds heartbeat wakes the same way, and each folded run counts as one turn. The latest turn always shows in full. `read` omits tool calls unless you pass `--tools`.
 - Each hit is identified by its Chasm agent address if Chasm runs it, or `<harness>:<native-id>` otherwise. Pass either form to `chasm history show` or `chasm agent resume`.
 - `chasm history list` prints a `--after <cursor>` token when more pages are available.
 
