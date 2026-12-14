@@ -488,6 +488,8 @@ struct Shared {
     stopped: bool,
     /// [`Client::retry`] was called while waiting to connect.
     retry: bool,
+    /// [`Client::pause`]: no connection until [`Client::resume`].
+    paused: bool,
 }
 
 impl Inner {
@@ -579,6 +581,7 @@ impl Client {
                 stream: None,
                 stopped: false,
                 retry: false,
+                paused: false,
             }),
             wake: Condvar::new(),
             room: Condvar::new(),
@@ -703,6 +706,31 @@ impl Client {
         self.inner.wake.notify_all();
     }
 
+    /// Closes the connection and connects again only after
+    /// [`Self::resume`]: chasmd is neither reached nor started meanwhile,
+    /// and it sees the client gone, as the app restarting needs. What the
+    /// client asks while paused waits for the next connection.
+    pub fn pause(&self) {
+        let mut shared = self.inner.lock();
+        shared.paused = true;
+        if let Some(stream) = &shared.stream {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        drop(shared);
+        self.inner.wake.notify_all();
+    }
+
+    /// Connects again after [`Self::pause`], at once.
+    pub fn resume(&self) {
+        let mut shared = self.inner.lock();
+        if !std::mem::take(&mut shared.paused) {
+            return;
+        }
+        shared.retry = true;
+        drop(shared);
+        self.inner.wake.notify_all();
+    }
+
     fn call(&self, f: impl FnOnce(&mut ClientCore) -> Effects) {
         let mut shared = self.inner.lock();
         let fx = f(&mut shared.core);
@@ -790,7 +818,8 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
     let mut last_error: Option<String> = None;
     loop {
         let mut shared = inner.lock();
-        while !shared.stopped && !shared.retry && shared.core.is_incompatible() {
+        while !shared.stopped && (shared.paused || (!shared.retry && shared.core.is_incompatible()))
+        {
             shared = inner.wake.wait(shared).unwrap_or_else(|e| e.into_inner());
         }
         if std::mem::take(&mut shared.retry) {
@@ -851,7 +880,7 @@ fn run(inner: &Inner, mut connector: impl Connector, min: Duration, max: Duratio
             }
         }
         let deadline = Instant::now() + delay;
-        while !shared.stopped && !shared.retry {
+        while !shared.stopped && !shared.retry && !shared.paused {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -911,6 +940,11 @@ fn serve(inner: &Inner, stream: UnixStream) -> Option<Served> {
         let mut shared = inner.lock();
         if shared.stopped {
             return None;
+        }
+        // Paused while connecting: this connection never starts.
+        if shared.paused {
+            let _ = stream.shutdown(Shutdown::Both);
+            return Some(Served::NotWelcomed);
         }
         let queued = outgoing.queued.clone();
         let writer = thread::spawn(move || write_loop(write_half, &frames, &queued, WRITE_TIMEOUT));
@@ -1219,6 +1253,49 @@ mod tests {
             Some("down"),
             "the failure after the retry is reported"
         );
+        drop(client);
+    }
+
+    #[test]
+    fn a_paused_client_neither_connects_nor_retries_until_resumed() {
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let counted = attempts.clone();
+        let connector = move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            Err(io::Error::new(io::ErrorKind::ConnectionRefused, "down"))
+        };
+        let config = Config {
+            channel: "test".into(),
+            kind: chasm_protocol::ClientKind::App,
+            build_id: "b".into(),
+            build_seq: 1,
+        };
+        let (client, _events) = Client::with_backoff(
+            config,
+            connector,
+            Duration::from_millis(1),
+            Duration::from_millis(1),
+        );
+        let reaches = |n: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while attempts.load(Ordering::SeqCst) < n {
+                assert!(Instant::now() < deadline, "stuck before attempt {n}");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        reaches(2);
+        client.pause();
+        // An attempt under way when it paused may still end.
+        thread::sleep(Duration::from_millis(30));
+        let paused = attempts.load(Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(60));
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            paused,
+            "connected while paused"
+        );
+        client.resume();
+        reaches(paused + 2);
         drop(client);
     }
 
