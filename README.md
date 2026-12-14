@@ -17,16 +17,6 @@ Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux).
 - Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
 - Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
 
-## Performance
-
-Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions, and 20 terminals (`scripts/bench`, `scripts/term-gui-bench`, `scripts/term-bench`):
-
-- ~116 MiB idle and ~153 MiB active RSS.
-- ~380 ms startup to ready, and ~175 ms reconnect across a `chasmd` restart.
-- 3.6 ms mean terminal key-to-paint, and 1.58 ms p50 frames on 120 Hz fullscreen redraws (1.31 ms across 4 busy splits).
-- 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
-- 143.9 MiB shim RSS after 100k scrollback lines (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
-
 ## Install
 
 On an Apple silicon Mac or x86-64 Linux:
@@ -36,6 +26,16 @@ curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
 This installs the latest release, `Chasm.app` in `~/Applications` on macOS or `~/.local/lib/chasm` on Linux, and links the `chasm` CLI into `~/.local/bin`. Chasm updates itself from then on. See [Install](docs/src/content/docs/install.md) for the packages Linux needs and the manual steps.
+
+## Performance
+
+Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions, and 20 terminals (`scripts/bench`, `scripts/term-gui-bench`, `scripts/term-bench`):
+
+- ~116 MiB idle and ~153 MiB active RSS.
+- ~380 ms startup to ready, and ~175 ms reconnect across a `chasmd` restart.
+- 3.6 ms mean terminal key-to-paint, and 1.58 ms p50 frames on 120 Hz fullscreen redraws (1.31 ms across 4 busy splits).
+- 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
+- 143.9 MiB shim RSS after 100k scrollback lines (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
 
 ## Credits
 
