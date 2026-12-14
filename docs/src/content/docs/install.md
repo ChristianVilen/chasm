@@ -9,13 +9,12 @@ Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`) as well; 
 
 ## macOS
 
-The macOS release is `Chasm.app`, signed with Chasm's Developer ID and notarized by Apple. Install it into `~/Applications`, so it can update itself without administrator rights. Set `version` to the [latest release](https://github.com/raine/chasm/releases/latest)'s version:
+The macOS release is `Chasm.app`, signed with Chasm's Developer ID and notarized by Apple. Install it into `~/Applications`, so it can update itself without administrator rights. These commands download the [latest release](https://github.com/raine/chasm/releases/latest):
 
 ```sh
-version=0.2.0
-archive="chasm-$version-macos-aarch64.tar.gz"
-curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive"
-curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive.sha256"
+archive=chasm-macos-aarch64.tar.gz
+curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive"
+curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha256"
 shasum -a 256 -c "$archive.sha256" &&
   mkdir -p ~/Applications &&
   tar --xattrs -xzf "$archive" -C ~/Applications
@@ -49,10 +48,9 @@ The browser pane is optional. It needs WebKitGTK 2.52 or later (`libwebkit2gtk-4
 Download the archive, check it, and run its installer as your regular user:
 
 ```sh
-version=0.2.0
-archive="chasm-$version-linux-x86_64.tar.gz"
-curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive"
-curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive.sha256"
+archive=chasm-linux-x86_64.tar.gz
+curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive"
+curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha256"
 sha256sum -c "$archive.sha256" &&
   dest=$(mktemp -d) &&
   tar -xzf "$archive" -C "$dest" &&
@@ -72,7 +70,7 @@ chasm update            # show the release notes of every newer release, then in
 chasm update --yes      # install without asking
 chasm update --check    # only say whether a newer release exists (exit 0 if one does, 1 if not)
 chasm changelog         # the release notes of this Chasm and the releases before it
-chasm changelog --since 0.2.0
+chasm changelog --since 0.1.0
 ```
 
 `chasm update` checks the release's signature and checksums before installing, replaces the installation in one step, and restarts `chasmd` into the new build. If the app is open, restart it to use the new version.
