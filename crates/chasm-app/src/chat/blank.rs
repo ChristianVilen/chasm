@@ -3,7 +3,7 @@
 //! why, over its transcript.
 
 use chasm_model::{Harness, ItemBody, Notice, ScopeId};
-use chasm_protocol::{Action, Availability};
+use chasm_protocol::Action;
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use chasm_ui::tip::Beside as _;
 use gpui::{AnyElement, App, Context, Div, SharedString, anchored, deferred, div, prelude::*, px};
@@ -11,7 +11,7 @@ use gpui::{AnyElement, App, Context, Div, SharedString, anchored, deferred, div,
 use super::ChatView;
 use super::facts::{Facts, Place};
 use super::ui::{Cap, kbd, text_button};
-use crate::harness::{CHOICES, FALLBACKS, mark, next_choice, pick, setup_steps, unavailable};
+use crate::harness::{CHOICES, FALLBACKS, mark, next_choice, pick, unavailable};
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 use crate::style;
@@ -307,59 +307,28 @@ impl ChatView {
     }
 
     /// When no harness can run in the session's profile: each Chasm can
-    /// run, why it can't, and how to set it up, with Recheck, which asks
-    /// chasmd to look again.
+    /// run and why it can't, with Recheck, which asks chasmd to look
+    /// again.
     fn setup_note(&self, facts: &Facts, can_act: bool, cx: &Context<Self>) -> Option<Div> {
         if CHOICES.into_iter().any(|h| facts.availability(h).ready()) {
             return None;
         }
         let rows = FALLBACKS.into_iter().filter_map(|h| {
-            let availability = facts.availability(h);
-            let (reason, fix) = unavailable(h, &availability)?;
-            let [install, sign_in] = setup_steps(h);
-            let steps: Vec<(&str, &str)> = match availability {
-                Availability::Missing {} => vec![("Install", install), ("Sign in", sign_in)],
-                _ => Vec::new(),
-            };
-            let fix = (steps.is_empty() && !fix.is_empty()).then(|| format!(" {fix}."));
+            let (reason, _) = unavailable(h, &facts.availability(h))?;
             Some(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap(style::space::S2)
+                    .items_center()
+                    .gap(style::space::S6)
+                    .text_color(style::text2())
+                    .child(mark(h, style::icon::I13, style::text2(), 1.))
+                    .child(h.display_name())
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(style::space::S6)
-                            .text_color(style::text2())
-                            .child(mark(h, style::icon::I13, style::text2(), 1.))
-                            .child(h.display_name())
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .text_color(style::faint())
-                                    .child(format!("· {reason}{}", fix.unwrap_or_default())),
-                            ),
-                    )
-                    .children(steps.into_iter().map(move |(what, command)| {
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(style::space::S6)
-                            .pl(style::r(19.))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(style::r(46.))
-                                    .text_color(style::faint())
-                                    .child(what),
-                            )
-                            .child(copyable(
-                                SharedString::from(format!("setup-{}-{what}", h.as_str())),
-                                command,
-                            ))
-                    })),
+                            .min_w_0()
+                            .text_color(style::faint())
+                            .child(format!("· {reason}")),
+                    ),
             )
         });
         let rechecking = self.rechecking;
@@ -387,12 +356,10 @@ impl ChatView {
                                 .flex_none()
                                 .text_color(style::wait()),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child("No agent can run yet. Set one up, then recheck."),
-                        )
+                        .child(div().flex_1().min_w_0().child(
+                            "No agent can run yet. Install one of these coding agents and sign in \
+                                     to it, then recheck.",
+                        ))
                         .child(
                             text_button(
                                 "blank-recheck",
@@ -570,24 +537,6 @@ fn default_why(facts: &Facts, harness: Harness) -> Option<String> {
         (Some(last), None) if last == harness => "last used".to_owned(),
         _ => "the default".to_owned(),
     })
-}
-
-/// A command to run, which a click copies.
-fn copyable(id: SharedString, command: &'static str) -> impl IntoElement {
-    div()
-        .id(id)
-        .min_w_0()
-        .px(style::space::S4)
-        .rounded(style::radius::R4)
-        .ty(style::ty::CODE)
-        .text_color(style::text())
-        .cursor_pointer()
-        .hover(|s| s.bg(style::hover()))
-        .tooltip_beside(|_, cx| crate::tooltip::text("Copy", cx))
-        .on_click(move |_, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(command.to_owned()))
-        })
-        .child(command)
 }
 
 /// The session's own harness can't run, so it can't start, though

@@ -96,28 +96,6 @@ pub fn default_for(model: &SidebarModel, project: Option<&ProjectId>) -> Harness
     pick(rows, group.and_then(|p| p.last_harness)).0
 }
 
-/// How to install `harness`'s command, then sign in to it.
-pub fn setup_steps(harness: Harness) -> [&'static str; 2] {
-    match harness {
-        Harness::Claude => [
-            "curl -fsSL https://claude.ai/install.sh | bash",
-            "claude auth login",
-        ],
-        Harness::Codex => [
-            "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
-            "codex login",
-        ],
-        Harness::Pi => [
-            "npm install -g --ignore-scripts @earendil-works/pi-coding-agent",
-            "pi, then /login",
-        ],
-        Harness::Agy => [
-            "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-            "agy, then sign in with Google",
-        ],
-    }
-}
-
 /// The harness ⇧⇥ moves to from `current`: the next of [`CHOICES`], in
 /// order and wrapping round, that `ready` says can run, or the first that
 /// can when `current` isn't a choice; `None` when no other can.
