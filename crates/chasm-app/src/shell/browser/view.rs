@@ -15,14 +15,16 @@ const NARROW: f32 = 340.;
 /// The note's field sends with the key that submits a field: ⌘↵ on
 /// macOS and ⌃↵ elsewhere.
 const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
-/// What the pane is for, as it says before a page opens.
+/// What the pane is for, as it says before a page opens. Only the page's
+/// own address is held to this computer.
 #[cfg(target_os = "macos")]
-const INTRO: &str = "Pages served from this Mac open here, beside the chat. Annotate marks \
-                     an area and sends the agent your note with a picture of it and its layout.";
+const INTRO: &str = "Pages served from this Mac open here, beside the chat. A page can still \
+                     load images, scripts and data from other sites. Annotate marks an area and \
+                     sends the agent your note with a picture of it and its layout.";
 #[cfg(not(target_os = "macos"))]
-const INTRO: &str = "Pages served from this computer open here, beside the chat. Annotate \
-                     marks an area and sends the agent your note with a picture of it and its \
-                     layout.";
+const INTRO: &str = "Pages served from this computer open here, beside the chat. A page can \
+                     still load images, scripts and data from other sites. Annotate marks an \
+                     area and sends the agent your note with a picture of it and its layout.";
 
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
@@ -294,7 +296,7 @@ impl Browser {
     /// Freezes the page to mark an area of it, once the page has loaded,
     /// with the key that does the same while the pane has room for it.
     fn annotate_button(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let ready = self.status.is_none();
+        let ready = self.annotate_blocked().is_none();
         let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
         let key = crate::keymap::shortcut(crate::prefix::Cmd::AnnotatePage, cx).filter(|_| !narrow);
         div()
@@ -948,7 +950,9 @@ impl Render for Browser {
                     None => body = body.child(div().absolute().inset_0().bg(veil(0.2))),
                 }
             }
-            Mode::Live if self.status.is_none() => body = body.child(target("browser-ready")),
+            Mode::Live if self.annotate_blocked().is_none() => {
+                body = body.child(target("browser-ready"))
+            }
             _ => {}
         }
         let live = matches!(self.mode, Mode::Live | Mode::Capturing);

@@ -499,9 +499,10 @@ pub fn terminal_direct(key: &str) -> bool {
 }
 
 /// The keys that run a command without the prefix. Every key has ⌘, which a
-/// terminal never takes. They avoid the combinations macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H,
-/// ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the screenshot keys) and the ⌃⌥ ones window
-/// managers take. Commands left out are bound by the user or run from the
+/// terminal never takes, but [`ANNOTATE_PAGE`] off macOS, which acts only
+/// while a local page shows beside the chat. They avoid the combinations
+/// macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the
+/// screenshot keys) and the ⌃⌥ ones window managers take. Commands left out are bound by the user or run from the
 /// palette.
 #[cfg(not(target_os = "linux"))]
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
@@ -550,7 +551,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("cmd-p", "choose-window"),
     ("cmd-b", "toggle-changes"),
     ("shift-cmd-b", "maximise-changes"),
-    ("shift-cmd-m", "annotate-page"),
+    (ANNOTATE_PAGE, "annotate-page"),
     ("shift-cmd-a", "next-attention"),
     ("ctrl-cmd-a", "archive-session"),
     ("alt-cmd-p", "switch-profile"),
@@ -596,6 +597,15 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("alt-cmd-8", "line-8"),
     ("alt-cmd-9", "line-9"),
 ];
+
+/// `annotate-page`'s key. Linux desktops keep Super for themselves, and
+/// Super+M quits, maximizes or opens notifications on some, so there it
+/// follows the Linux convention for an app's own keys.
+pub const ANNOTATE_PAGE: &str = if cfg!(target_os = "macos") {
+    "shift-cmd-m"
+} else {
+    "ctrl-shift-m"
+};
 
 /// Keys a terminal or the composer takes for itself; a direct binding
 /// of one hides it.

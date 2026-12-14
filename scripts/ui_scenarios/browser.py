@@ -10,6 +10,7 @@ from contextlib import contextmanager
 import http.server
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import threading
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -80,6 +81,11 @@ addEventListener("load", () => {
         report("click");
     });
     input.addEventListener("focus", () => report("focus"));
+    // A click on the purple box keeps the page's scripts busy for a while.
+    document.querySelector("aside").addEventListener("click", () => {
+        const end = performance.now() + 1500;
+        while (performance.now() < end);
+    });
     input.addEventListener("input", () => {
         document.getElementById("ok").classList.toggle("typed", input.value === "hi");
         report("input", input.value);
@@ -96,6 +102,8 @@ addEventListener("keydown", e => report("key", e.key), true);
 ><div id="far"></div></body></html>
 """
 
+# annotate-page's key on Linux.
+ANNOTATE = "ctrl-shift-m"
 RED, GREEN, BLUE = (224, 0, 0), (0, 160, 0), (0, 0, 224)
 BUTTON, PRESSED = (32, 96, 255), (255, 128, 0)
 WAITING, TYPED = (128, 128, 128), (0, 192, 192)
@@ -193,13 +201,19 @@ def sized(b):
     return matches
 
 
-def shows(ui, b, *points):
+def shows(ui, b, *points, frozen=False):
     """Whether an image shows each (x, y, colour) of the page at bounds
     `b`, and its corner markers at the corners, so the frame is the
-    page's at that size."""
+    page's at that size. A frozen page shows under a light veil."""
     points = ((6, 6, RED), (b.width - 16, 6, GREEN), (b.width - 16, b.height - 6, BLUE),
               *points)
-    return lambda image: all(ui.near(image.at(b.x + x, b.y + y), c) for x, y, c in points)
+    seen = veiled if frozen else (lambda c: c)
+    return lambda image: all(ui.near(image.at(b.x + x, b.y + y), seen(c)) for x, y, c in points)
+
+
+def veiled(colour):
+    """`colour` under the frozen page's veil, a fifth of the app's well."""
+    return tuple(round(c * 0.8 + w * 0.2) for c, w in zip(colour, (15, 16, 19)))
 
 
 def helpers(ui, channel):
@@ -301,7 +315,7 @@ def run(ui):
             # Reports arrive in order, so a key the page took here shows
             # up before the ones typed into it later.
             noted = page.mark()
-            ui.demo("keys", "shift-cmd-m")
+            ui.demo("keys", ANNOTATE)
             ui.wait_id("browser-frozen")
             x, y, w, h = REGION
             ui.demo("drag", right.x + x + w, right.y + y + h, right.x + x, right.y + y)
@@ -344,7 +358,7 @@ def run(ui):
 
         with ui.step("annotate from the page and cancel"):
             mark = page.mark()
-            ui.demo("keys", "shift-cmd-m")
+            ui.demo("keys", ANNOTATE)
             ui.wait_id("browser-frozen")
             ui.demo("keys", "x", "escape")
             ui.wait_id("browser-ready")
@@ -357,6 +371,33 @@ def run(ui):
             ui.demo("keys", "o")
             page.wait("input", "hio", after=mark)
             ui.check(page.seen("key", mark) == ["o"], "the page saw keys meant for the app")
+
+        with ui.step("a resize during a capture takes it again"):
+            # The busy page holds the capture until after the window
+            # changes size, which a capture of the old size would miss.
+            # The page's size in the smaller window, which a frozen page,
+            # hidden, wouldn't report.
+            mark = page.mark()
+            ui.demo("front", "--size", "1200x760")
+            small = ui.wait_id("browser-page")
+            page.wait("size", sized(small), after=mark)
+            ui.check("frame=1360x860" in ui.demo("front", "--size", "1360x860"),
+                     "expected the window back at 1360x860")
+            ui.check(ui.wait_id("browser-page") == right, "the page didn't follow the window")
+            ui.demo("click", right.x + 100, right.y + 360)
+            time.sleep(0.3)
+            ui.demo("keys", ANNOTATE)
+            ui.demo("front", "--size", "1200x760")
+            ui.wait_id("browser-frozen")
+            # The frozen page keeps its size, from the pane's top left,
+            # in the window back at the size every shot is taken at.
+            ui.check("frame=1360x860" in ui.demo("front", "--size", "1360x860"),
+                     "expected the window back at 1360x860")
+            held = SimpleNamespace(x=right.x, y=right.y, width=small.width, height=small.height)
+            ui.shot("resized-capture", until=shows(ui, held, frozen=True))
+            ui.demo("keys", "escape")
+            ui.wait_id("browser-ready")
+            ui.check(ui.wait_id("browser-page") == right, "the page didn't follow the window")
 
         with ui.step("a second chat's page splits down and keeps nothing"):
             ui.demo("browser", url + "?other", other, "down")
@@ -376,6 +417,14 @@ def run(ui):
             page.wait("load", page="other")
             ui.check(page.seen("load", page="other") == ["none"], "the chats share page storage")
             ui.shot("split-down", until=shows(ui, down, (100, 60, BUTTON)))
+            mark = page.mark()
+            centre = (divider.x + divider.width / 2, divider.y + divider.height / 2)
+            ui.demo("drag", *centre, centre[0], centre[1] - 80)
+            raised = ui.wait_id("browser-page")
+            ui.check(abs(raised.height - down.height - 80) <= 2
+                     and abs(raised.y + raised.height - down.y - down.height) <= 1,
+                     "the divider didn't raise the page by its drag")
+            page.wait("size", sized(raised), after=mark, page="other")
             both = helpers(ui, seed["channel"])
             ui.check(len(both) == 2 and first.keys() <= both.keys(),
                      "expected processes for each chat's page")
@@ -390,7 +439,7 @@ def run(ui):
             ui.shot("returned", until=shows(ui, right, (100, 60, PRESSED), (236, 116, WAITING)))
             ui.check(not page.seen("get", mark), "the page loaded again")
 
-        with ui.step("the page can't leave loopback"):
+        with ui.step("the page can't navigate away from loopback"):
             mark = page.mark()
             ui.demo("click", right.x + 100, right.y + 415)
             page.wait("follow", "scheme", after=mark)
@@ -405,6 +454,13 @@ def run(ui):
             ui.check(not page.seen("get", mark, page="away") and not page.seen("load", mark),
                      "the page left loopback or reloaded")
             ui.check(not ui.demo("opened"), "a link opened outside the demo")
+
+        with ui.step("a refused navigation leaves the page to annotate"):
+            ui.demo("keys", ANNOTATE)
+            ui.wait_id("browser-frozen")
+            ui.demo("keys", "escape")
+            ui.wait_id("browser-ready")
+            ui.wait_id("browser-blocked")
 
         with ui.step("closing a page ends its processes"):
             ui.demo("click-id", "browser-close")

@@ -30,7 +30,7 @@ Set `keys.prefix_key: none` to turn off the prefix completely. Only direct keys 
 
 ### Annotating a browser page
 
-When a local page has loaded beside the chat, press `⇧⌘M` on macOS (`annotate-page`) to freeze it and mark a region. The shortcut works from the chat or the page. Press `Esc` to cancel.
+When a local page has loaded beside the chat, press `⇧⌘M` on macOS (`annotate-page`) to freeze it and mark a region. The shortcut works from the chat or the page. If the page has focus, the shortcut captures it before focus moves, so an open suggestion list stays in the picture. Press `Esc` to cancel. Without a loaded page, the key goes to the focused pane.
 
 ### Discovering keys in the app
 

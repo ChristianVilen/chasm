@@ -423,6 +423,9 @@ mod in_the_shell {
     use chasm_protocol::{ProjectId, Row, Topic};
     use gpui::{MouseMoveEvent, VisualTestContext};
 
+    /// `annotate-page`'s built-in key.
+    const ANNOTATE: &str = chasm_editor::by_platform!("cmd-shift-m", "ctrl-shift-m");
+
     /// A shell showing agent 0's chat in `/w/0`, the composer focused,
     /// and its browser open beside it, live on a page that has loaded.
     fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, Entity<Browser>, &mut VisualTestContext) {
@@ -479,6 +482,7 @@ mod in_the_shell {
             b.mode = Mode::Live;
             b.page = Some("localhost:5173".into());
             b.status = None;
+            b.loaded = true;
             cx.notify();
         });
         cx.run_until_parked();
@@ -502,7 +506,7 @@ mod in_the_shell {
         };
         // No page yet: the key does nothing, says nothing, and leaves the
         // keyboard in the chat.
-        cx.simulate_keystrokes("cmd-shift-m");
+        cx.simulate_keystrokes(ANNOTATE);
         assert_eq!(mode(cx), "address");
         assert_eq!(hint(&shell, cx), None);
         assert!(cx.update(|w, _| composer.is_focused(w)));
@@ -515,14 +519,14 @@ mod in_the_shell {
 
         load(&browser, cx);
         browser.update(cx, |b, _| b.status = Some(LOADING.into()));
-        cx.simulate_keystrokes("cmd-shift-m");
+        cx.simulate_keystrokes(ANNOTATE);
         assert_eq!(mode(cx), "live");
 
         // Something over the page: the key passes on, and nothing waits
         // for the page to show.
         load(&browser, cx);
         browser.read_with(cx, |b, _| b.covered.set(true));
-        cx.simulate_keystrokes("cmd-shift-m");
+        cx.simulate_keystrokes(ANNOTATE);
         browser.read_with(cx, |b, _| {
             assert!(matches!(b.mode, Mode::Live) && !b.annotate_when_shown.get());
         });
@@ -533,7 +537,7 @@ mod in_the_shell {
         // page that changed, and the keyboard goes back.
         load(&browser, cx);
         browser.read_with(cx, |b, _| b.covered.set(false));
-        cx.simulate_keystrokes("cmd-shift-m");
+        cx.simulate_keystrokes(ANNOTATE);
         browser.read_with(cx, |b, _| {
             assert!(matches!(b.mode, Mode::Live));
             assert!(
@@ -558,7 +562,7 @@ mod in_the_shell {
             };
             cx.notify();
         });
-        cx.simulate_keystrokes("cmd-shift-m");
+        cx.simulate_keystrokes(ANNOTATE);
         assert_eq!(mode(cx), "frozen");
         assert_eq!(
             hint(&shell, cx).as_deref(),
@@ -582,9 +586,46 @@ mod in_the_shell {
         shell.update_in(cx, |s, w, cx| s.open_browser(id(0), w, cx));
         cx.run_until_parked();
         focus_composer(&shell, cx);
-        cx.simulate_keystrokes("cmd-shift-m");
+        cx.simulate_keystrokes(ANNOTATE);
         assert_eq!(mode(cx), "live");
         assert!(cx.update(|w, _| composer.is_focused(w)));
+    }
+
+    /// A link or a frame the page was refused leaves the page as it was,
+    /// to annotate still; a page refused on its way, or that failed,
+    /// can't be.
+    #[gpui::test]
+    fn a_refused_navigation_leaves_a_loaded_page_to_annotate(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        let hear = |status: Option<&str>, cx: &mut VisualTestContext| {
+            let event = super::super::Event::Status(status.map(str::to_owned));
+            browser.update_in(cx, |b, w, cx| b.hear(event, w, cx));
+        };
+        let blocked =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.annotate_blocked(cx));
+        load(&browser, cx);
+        hear(Some(NOT_LOCAL), cx);
+        assert_eq!(blocked(cx), None);
+        cx.simulate_keystrokes(ANNOTATE);
+        browser.read_with(cx, |b, _| {
+            // It tried: the host here has no page to capture.
+            assert!(
+                b.error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("Capture failed"))
+            );
+            assert_eq!(b.status.as_deref(), Some(NOT_LOCAL));
+        });
+
+        hear(Some(LOADING), cx);
+        hear(Some(NOT_LOCAL), cx);
+        assert_eq!(blocked(cx), Some("The page didn't load; reload it first."));
+        hear(None, cx);
+        hear(Some("Cannot open this response."), cx);
+        hear(Some(NOT_LOCAL), cx);
+        assert_eq!(blocked(cx), Some("The page didn't load; reload it first."));
+        hear(None, cx);
+        assert_eq!(blocked(cx), None);
     }
 
     /// A capture that fails once the keyboard has gone elsewhere, as to
@@ -646,9 +687,35 @@ mod in_the_shell {
         cx.simulate_keystrokes("x");
         assert!(typed("x", cx));
 
-        // Annotate from the page; the capture fails (there is no helper
-        // here), and the keys go back to the page.
-        cx.simulate_keystrokes("cmd-shift-m");
+        // Annotate from the page: it keeps the keys, and what shows only
+        // while it has them, until captured, though no key reaches it.
+        browser.update_in(cx, |b, w, cx| {
+            b.annotate(w, cx);
+            assert!(matches!(b.mode, Mode::Capturing));
+            assert!(b.host.focus.is_focused(w) && b.host.has_focus());
+        });
+        cx.simulate_keystrokes("z");
+        assert!(!typed("z", cx));
+        // The capture fails, as there is no helper here, and the keys stay
+        // with the page.
+        cx.run_until_parked();
+        assert_eq!(keys(cx), (true, true));
+        // Esc puts a capture away and gives the page its keys back.
+        browser.update_in(cx, |b, w, cx| {
+            b.error = None;
+            b.annotate(w, cx);
+            assert!(matches!(b.mode, Mode::Capturing));
+        });
+        cx.simulate_keystrokes("escape");
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live) && b.error.is_none());
+        });
+        assert_eq!(keys(cx), (true, true));
+        assert!(!typed("escape", cx));
+
+        // Annotate from the page by its key; the capture fails, and the
+        // keys go back to the page.
+        cx.simulate_keystrokes(ANNOTATE);
         browser.read_with(cx, |b, _| {
             assert!(matches!(b.mode, Mode::Live));
             assert!(
@@ -714,6 +781,58 @@ mod in_the_shell {
                     .is_some_and(|e| e.starts_with("Capture failed"))
             );
         });
+    }
+
+    /// A page below the chat drags up and down, and back on a double click.
+    #[gpui::test]
+    fn the_divider_over_a_page_below_drags_up_and_down(cx: &mut TestAppContext) {
+        let (shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        browser.update(cx, |b, cx| b.request(None, Some(Direction::Down), cx));
+        cx.run_until_parked();
+        cx.update(|w, cx| w.simulate_next_frame(cx));
+        cx.run_until_parked();
+        let laid_out = |cx: &mut VisualTestContext| {
+            let l = shell.read_with(cx, |s, _| s.browser_divider.laid_out.get().unwrap());
+            (l.split, l.browser)
+        };
+        let (split, pane) = laid_out(cx);
+        assert_eq!(pane.bottom(), split.bottom());
+        assert!((pane.size.height / split.size.height - divider::SHARE).abs() < 0.01);
+        let grab = cx.debug_bounds("browser-divider").expect("a divider");
+        assert_eq!(grab.bottom(), pane.top() + px(1.));
+        assert!(grab.size.height > px(4.) && grab.size.width == pane.size.width);
+
+        let from = grab.center();
+        let to = from - point(px(0.), px(80.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        for step in 1..=4 {
+            cx.simulate_event(MouseMoveEvent {
+                position: from + (to - from).map(|c| c * (step as f32 / 4.)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::none(),
+            });
+        }
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+        let (split, pane) = laid_out(cx);
+        let grown = pane.size.height - split.size.height * divider::SHARE;
+        assert!((grown - px(80.)).abs() < px(1.5), "{grown:?}");
+
+        let grab = cx.debug_bounds("browser-divider").unwrap();
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent {
+                position: grab.center(),
+                button: MouseButton::Left,
+                modifiers: Modifiers::none(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_mouse_up(grab.center(), MouseButton::Left, Modifiers::none());
+        }
+        cx.run_until_parked();
+        let (split, pane) = laid_out(cx);
+        assert!((pane.size.height / split.size.height - divider::SHARE).abs() < 0.01);
     }
 
     #[gpui::test]

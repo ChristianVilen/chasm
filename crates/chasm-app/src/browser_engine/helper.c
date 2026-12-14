@@ -218,13 +218,27 @@ static void finish(Freeze *f, cairo_surface_t *image) {
     f->done = TRUE;
 }
 
-// The freeze still waiting on WebKit. A page whose scripts spin holds one
-// until it stops spinning, and later freezes fail meanwhile.
-static Freeze *freezing;
+// The freeze still waiting on WebKit, and the one asked for since, which
+// starts once WebKit answers it, as when Annotate is cancelled and tried
+// again, and once GTK has given the page the size it was last shown at. A
+// page whose scripts spin holds the first until it stops spinning, and the
+// next times out meanwhile. A newer request replaces a waiting one, which
+// fails.
+static Freeze *freezing, *queued;
+
+static void start_freeze(Freeze *f);
 
 static void freeze_free(Freeze *f) {
-    if (freezing == f)
+    if (queued == f)
+        queued = NULL;
+    if (freezing == f) {
         freezing = NULL;
+        if (queued) {
+            Freeze *next = queued;
+            queued = NULL;
+            start_freeze(next);
+        }
+    }
     if (f->timeout)
         g_source_remove(f->timeout);
     if (f->image)
@@ -238,6 +252,9 @@ static gboolean freeze_timeout(gpointer data) {
     Freeze *f = data;
     f->timeout = 0;
     finish(f, NULL);
+    // WebKit holds no callback of a freeze that never started.
+    if (f == queued)
+        freeze_free(f);
     return G_SOURCE_REMOVE;
 }
 
@@ -282,19 +299,61 @@ static void before_layout(GObject *source, GAsyncResult *result, gpointer data) 
                                  NULL, snapshotted, f);
 }
 
+// Whether the page can be captured now.
+static gboolean capturable(void) {
+    return visible && !webkit_web_view_is_loading(web) && !pending &&
+           local(webkit_web_view_get_uri(web));
+}
+
+// Whether GTK has laid the page out at the size it was last shown at,
+// which it does after the show, as a capture must.
+static gboolean laid_out(void) {
+    GtkAllocation at;
+    gtk_widget_get_allocation(GTK_WIDGET(web), &at);
+    return at.width == width && at.height == height;
+}
+
+static void start_freeze(Freeze *f) {
+    // What changed while it waited fails it, as it would have once started.
+    if (f->done || f->generation != generation || !capturable()) {
+        finish(f, NULL);
+        return freeze_free(f);
+    }
+    if (!laid_out()) {
+        queued = f;
+        return;
+    }
+    freezing = f;
+    webkit_web_view_evaluate_javascript(web, f->script, -1, "chasm", NULL, NULL, before_layout, f);
+}
+
 static void freeze(uint32_t id, const char *script, size_t len) {
     Freeze *f = g_new0(Freeze, 1);
     f->id = id;
     f->generation = generation;
-    if (freezing || !visible || webkit_web_view_is_loading(web) || pending ||
-        !local(webkit_web_view_get_uri(web))) {
+    if (!capturable()) {
         finish(f, NULL);
         return freeze_free(f);
     }
-    freezing = f;
     f->script = g_strndup(script, len);
     f->timeout = g_timeout_add(FREEZE_MS, freeze_timeout, f);
-    webkit_web_view_evaluate_javascript(web, f->script, -1, "chasm", NULL, NULL, before_layout, f);
+    if (queued) {
+        Freeze *replaced = queued;
+        finish(replaced, NULL);
+        freeze_free(replaced);
+    }
+    if (freezing)
+        queued = f;
+    else
+        start_freeze(f);
+}
+
+static void allocated(GtkWidget *widget, GdkRectangle *at, gpointer unused) {
+    if (!freezing && queued && laid_out()) {
+        Freeze *next = queued;
+        queued = NULL;
+        start_freeze(next);
+    }
 }
 
 // --- Input -----------------------------------------------------------------
@@ -779,6 +838,7 @@ static WebKitWebView *create_view(void) {
     g_object_unref(settings);
 
     g_signal_connect(view, "decide-policy", G_CALLBACK(decide), NULL);
+    g_signal_connect_after(view, "size-allocate", G_CALLBACK(allocated), NULL);
     g_signal_connect(view, "load-changed", G_CALLBACK(load_changed), NULL);
     g_signal_connect(view, "load-failed", G_CALLBACK(load_failed), NULL);
     g_signal_connect(view, "notify::uri", G_CALLBACK(uri_changed), NULL);

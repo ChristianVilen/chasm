@@ -32,6 +32,7 @@ pub(super) struct Host {
     /// Whether the page was told it has the keys.
     keys: Cell<bool>,
     /// The newest frame, drawn at its own size from the page's top left.
+    /// It stays while the page hides, to draw at once when it shows again.
     frame: RefCell<Option<Arc<RenderImage>>>,
     /// Buttons pressed on the page: their moves and release go to it
     /// wherever the pointer is, and no other press's do.
@@ -45,9 +46,10 @@ impl Host {
     /// A host whose page tells `Browser` what it does. Its helper starts
     /// with the first `load`.
     pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> Rc<Self> {
-        // The latest status is the one that counts, and a frame waits in
-        // the engine until taken, so a nudge holds no pixels.
-        let (status_tx, status) = async_channel::bounded(1);
+        // Every status counts: a page that loaded stays so through the
+        // refusals after it. A frame waits in the engine until taken, so a
+        // nudge holds no pixels.
+        let (status_tx, status) = async_channel::unbounded();
         let (frames_tx, frames) = async_channel::bounded(1);
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(message) = status.recv().await {
@@ -109,9 +111,9 @@ impl Host {
         self.set_keys(window.is_window_active() && self.focus.is_focused(window));
     }
 
-    /// Stops the page painting and lets go of what it held: its frame,
-    /// buttons, keys and the keyboard.
-    pub fn hide(&self, cx: &mut App) {
+    /// Stops the page painting and lets go of what it held: its buttons,
+    /// keys and the keyboard.
+    pub fn hide(&self, _: &mut App) {
         if self.shown.replace(false) {
             self.engine.hide();
         } else if self.keys.get() {
@@ -120,6 +122,10 @@ impl Host {
         self.keys.set(false);
         self.pressed.set(0);
         self.down.borrow_mut().clear();
+    }
+
+    /// Lets go of the last frame, as the browser closes.
+    pub fn drop_frame(&self, cx: &mut App) {
         if let Some(frame) = self.frame.borrow_mut().take() {
             // A window being updated rejoins the app's window list after dispatch.
             cx.defer(move |cx| cx.drop_image(frame, None));
@@ -130,6 +136,10 @@ impl Host {
         self.set_keys(false);
         self.down.borrow_mut().clear();
     }
+
+    /// A page that has the keys keeps them while held, but GPUI forwards
+    /// keys only to a live page, so there is nothing more to do.
+    pub fn hold_keys(&self, _hold: bool) {}
 
     /// Whether the page has the keys.
     pub fn has_focus(&self) -> bool {

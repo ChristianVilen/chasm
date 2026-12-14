@@ -197,8 +197,10 @@ html, body { margin: 0; background: rgb(255, 255, 255); }
 #tick { position: fixed; left: 0; bottom: 0; width: 4px; height: 4px; }
 #tall { position: absolute; left: 0; top: 200px; width: 100%; height: 3000px;
         background: rgb(255, 0, 0); }
+#ring { position: fixed; left: 420px; top: 20px; width: 40px; height: 40px; }
+#field:focus ~ #ring { background: rgb(255, 0, 255); }
 </style></head><body>
-<button id="hit"></button><input id="field"><div id="typed"></div>
+<button id="hit"></button><input id="field"><div id="typed"></div><div id="ring"></div>
 <a id="away" href="https://example.test/"></a>
 <div id="tall"></div><div id="edge"></div><div id="tick"></div>
 <script>
@@ -397,6 +399,7 @@ blank.onclick = () => location = "about:blank";
     const WHITE: [u8; 3] = [255, 255, 255];
     const CYAN: [u8; 3] = [0, 200, 200];
     const GRAY: [u8; 3] = [100, 100, 100];
+    const MAGENTA: [u8; 3] = [255, 0, 255];
 
     #[test]
     fn browser_engine_renders_interacts_resizes_and_freezes() {
@@ -432,6 +435,8 @@ blank.onclick = () => location = "about:blank";
         h.wait_frame("the page scrolled", |b| near(b, 300, 150, RED));
         let capture = h.freeze().expect("a frozen page");
         assert!(sized(&capture.bitmap, 640, 400));
+        // What shows only while the page has focus is in the picture.
+        assert!(near(&capture.bitmap, 440, 40, MAGENTA));
         let layout: serde_json::Value = serde_json::from_str(&capture.layout).unwrap();
         assert_eq!(
             (layout["width"].as_f64(), layout["height"].as_f64()),
@@ -476,6 +481,27 @@ blank.onclick = () => location = "about:blank";
         assert!(h.freeze().is_some(), "the page still answers");
         assert_eq!(h.engine.url().as_deref(), Some(url.as_str()));
 
+        // Annotate cancelled and tried again at once: the second freeze
+        // waits for the first instead of failing.
+        let answer = |rx: async_channel::Receiver<Option<Capture>>| {
+            futures_lite::future::block_on(rx.recv()).ok().flatten()
+        };
+        let (first, again) = (h.engine.freeze(), h.engine.freeze());
+        assert!(answer(first).is_some() && answer(again).is_some());
+
+        // A freeze asked for just after the pane changed size waits for
+        // the page at the new size.
+        h.engine.show(700, 450);
+        let capture = h.freeze().expect("a page frozen at its new size");
+        assert!(
+            sized(&capture.bitmap, 700, 450),
+            "froze at {}x{}",
+            capture.bitmap.width,
+            capture.bitmap.height
+        );
+        assert!(capture.layout.contains(r#""width":700,"height":450"#));
+        h.engine.show(900, 500);
+
         // A hidden page sends nothing and won't freeze.
         h.engine.hide();
         std::thread::sleep(Duration::from_millis(200));
@@ -511,7 +537,6 @@ blank.onclick = () => location = "about:blank";
 
     #[test]
     fn browser_engine_follows_the_pane() {
-        const MAGENTA: [u8; 3] = [255, 0, 255];
         let port = serve();
         let still = address(&format!("127.0.0.1:{port}/still")).unwrap();
         let store = address(&format!("127.0.0.1:{port}/store")).unwrap();

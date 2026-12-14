@@ -302,6 +302,9 @@ pub(super) struct Browser {
     mode: Mode,
     epoch: u64,
     status: Option<String>,
+    /// The page loaded, and since then only navigations it was refused
+    /// came, which leave it as it was.
+    loaded: bool,
     error: Option<String>,
     delivery: Delivery,
 }
@@ -377,6 +380,8 @@ impl Browser {
         .detach();
         cx.on_release(|b, cx| {
             b.host.hide(cx);
+            #[cfg(target_os = "linux")]
+            b.host.drop_frame(cx);
             b.discard(cx)
         })
         .detach();
@@ -400,6 +405,7 @@ impl Browser {
             mode: Mode::Address,
             epoch: 0,
             status: None,
+            loaded: false,
             error: None,
             delivery: Delivery::Idle,
         }
@@ -419,6 +425,11 @@ impl Browser {
                     && let Some(url) = self.host.url()
                 {
                     self.page = Some(shown_address(&url));
+                }
+                match message.as_deref() {
+                    None => self.loaded = true,
+                    Some(NOT_LOCAL) => {}
+                    Some(_) => self.loaded = false,
                 }
                 self.status = message;
                 cx.notify();
@@ -444,13 +455,15 @@ impl Browser {
     }
 
     /// Why Annotate can't start: it needs a page that has loaded, and no
-    /// area being marked.
+    /// area being marked. A navigation the page was refused leaves it as
+    /// it was, to be marked still.
     fn annotate_blocked(&self) -> Option<&'static str> {
         match (&self.mode, self.status.as_deref()) {
             (Mode::Address, _) => Some("No local page is open beside the chat."),
+            (Mode::Live, None) => None,
+            (Mode::Live, Some(NOT_LOCAL)) if self.loaded => None,
             (Mode::Live, Some(LOADING)) => Some("The page is still loading."),
             (Mode::Live, Some(_)) => Some("The page didn't load; reload it first."),
-            (Mode::Live, None) => None,
             (Mode::Capturing | Mode::Frozen { .. }, _) => {
                 Some("An area of the page is being marked already.")
             }
@@ -508,6 +521,7 @@ impl Browser {
     }
 
     fn discard(&mut self, cx: &mut App) {
+        self.host.hold_keys(false);
         if let Mode::Frozen { frame, crop, .. } = std::mem::replace(&mut self.mode, Mode::Live) {
             // A window being updated rejoins the app's window list after dispatch.
             cx.defer(move |cx| {
@@ -572,6 +586,7 @@ impl Browser {
             self.page = Some(shown);
             self.mode = Mode::Live;
             self.status = Some(LOADING.into());
+            self.loaded = false;
             self.error = None;
             self.host.load(Some(&address));
         } else {
@@ -604,10 +619,24 @@ impl Browser {
             _ => None,
         };
         // Esc must reach GPUI to cancel, and a key typed while capturing
-        // must not reach the page.
-        self.host.return_focus();
+        // must not reach the page. A page that has the keys keeps its
+        // focus until captured, with what shows only while it has it, as
+        // an open list of suggestions.
         self.mode = Mode::Capturing;
-        self.focus(window, cx);
+        if self.restore == Some(Restore::Page) {
+            // GPUI's keys are with the browser already, or the page's
+            // handle inside it.
+            self.host.hold_keys(true)
+        } else {
+            self.host.return_focus();
+            self.focus(window, cx);
+        }
+        self.capture(window, cx);
+    }
+
+    /// Takes the page's pixels and layout at the pane's size, to freeze
+    /// it with once they come, or again if the pane changed size first.
+    fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         let size = self.bounds.get().size;
         let capture = self.host.freeze();
@@ -617,10 +646,17 @@ impl Browser {
                 if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
                     return;
                 }
-                if let Some(frame) =
-                    frame.filter(|_| size == b.bounds.get().size && !b.covered.get())
-                {
+                let resized = size != b.bounds.get().size;
+                if resized && !b.covered.get() {
+                    return b.capture(window, cx);
+                }
+                b.host.hold_keys(false);
+                if let Some(frame) = frame.filter(|_| !b.covered.get()) {
                     b.host.hide(cx);
+                    // From the page's own handle, if it had the keys.
+                    if b.focus.contains_focused(window, cx) {
+                        b.focus(window, cx)
+                    }
                     b.error = None;
                     b.mode = Mode::Frozen {
                         frame,

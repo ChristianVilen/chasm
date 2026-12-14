@@ -25,6 +25,7 @@ unsafe extern "C" {
     fn chasm_browser_focus(web: *mut c_void);
     fn chasm_browser_has_focus(web: *mut c_void) -> bool;
     fn chasm_browser_focus_when_shown(web: *mut c_void);
+    fn chasm_browser_hold_keys(web: *mut c_void, hold: bool);
     fn chasm_browser_freeze(
         web: *mut c_void,
         script: *const c_char,
@@ -159,6 +160,15 @@ impl Host {
         };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_has_focus(web) }
+    }
+
+    /// While `hold`, a page that has the keys natively keeps them, and
+    /// its focus, but what is typed goes to GPUI. Giving the keys away or
+    /// hiding the page ends it.
+    pub fn hold_keys(&self, hold: bool) {
+        let Some(&web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_hold_keys(web, hold) }
     }
 
     /// Gives the page the keys natively once it shows next, unless it

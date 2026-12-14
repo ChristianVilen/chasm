@@ -28,6 +28,8 @@ typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
 @property(copy) void (^focused)(void);
 // Take the keys back once shown again, as they were before it hid.
 @property BOOL focusWhenShown;
+// Keep the keys, and the page's focus, but pass what is typed to GPUI.
+@property BOOL holdingKeys;
 @end
 
 @implementation ChasmBrowser
@@ -103,6 +105,27 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
     return became;
 }
 
+- (BOOL)resignFirstResponder {
+    BOOL resigned = [super resignFirstResponder];
+    if (resigned)
+        self.holdingKeys = NO;
+    return resigned;
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (self.holdingKeys)
+        [self.superview keyDown:event];
+    else
+        [super keyDown:event];
+}
+
+- (void)keyUp:(NSEvent *)event {
+    if (self.holdingKeys)
+        [self.superview keyUp:event];
+    else
+        [super keyUp:event];
+}
+
 // The page's native menu includes actions that open URLs in other apps.
 - (void)rightMouseDown:(NSEvent *)event {
 }
@@ -137,10 +160,18 @@ void chasm_browser_focus(ChasmBrowser *web) {
         [web.window makeFirstResponder:web.superview];
 }
 
-void chasm_browser_focus_when_shown(ChasmBrowser *web) { web.focusWhenShown = YES; }
+void chasm_browser_focus_when_shown(ChasmBrowser *web) {
+    web.holdingKeys = NO;
+    web.focusWhenShown = YES;
+}
+
+void chasm_browser_hold_keys(ChasmBrowser *web, bool hold) {
+    web.holdingKeys = hold && chasm_browser_has_focus(web);
+}
 
 void chasm_browser_hide(ChasmBrowser *web) {
     web.focusWhenShown = NO;
+    web.holdingKeys = NO;
     if (!web.hidden) {
         web.generation++;
         chasm_browser_focus(web);

@@ -195,7 +195,7 @@ images instead of comparing whole-frame hashes across runs.
 
 | Scenario | What to look for |
 | --- | --- |
-| `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, split a second chat's page down and get refused leaving loopback. Inspect the note popover, the crop in the chat and the warning line. |
+| `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, resize the window while a busy page is being captured, split a second chat's page down and drag it, then get refused navigating away from loopback and annotate the page anyway. Inspect the note popover, the crop in the chat and the warning line. |
 | `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
 | `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
 | `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |
@@ -220,8 +220,10 @@ note's PNG and layout from the fake Claude's `received-*` log. A hidden
 window is never active, so after Annotate is cancelled the page doesn't
 get the keys back until it is clicked. To reproduce a step by hand, start
 a showcase, then use `scripts/demo-app browser --state "$state" URL
-SESSION [right|down|left|up]` and `scroll --state "$state" X Y -- DX DY`.
-Wait for `browser-ready`, `browser-page`, `browser-divider`,
+SESSION [right|down|left|up]` and `scroll --state "$state" X Y -- DX DY`,
+and press Annotate with `keys --state "$state" ctrl-shift-m`, its Linux
+key. Wait for `browser-ready`, which shows while the live page can be
+annotated, `browser-page`, `browser-divider`,
 `browser-frozen`, `browser-note` and `browser-blocked`, which shows with
 the "Only local web pages" line. Stop it with `scripts/demo-app down`,
 which also ends the page's WebKit processes.

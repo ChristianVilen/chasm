@@ -250,8 +250,10 @@ impl Engine {
 
     /// The shown page's pixels and layout, or `None` when it is hidden,
     /// loading, not local or wouldn't hold still, or a script outlasts the
-    /// helper's five-second limit. While an earlier freeze still waits on
-    /// a busy page, this one fails at once.
+    /// helper's five-second limit. It is of the page at the size last
+    /// shown. One asked for while an earlier freeze still waits on the
+    /// page starts once that one is answered, and fails if a newer one is
+    /// asked for first.
     pub fn freeze(&self) -> async_channel::Receiver<Option<Capture>> {
         let (tx, rx) = async_channel::bounded(1);
         let process = self.process.borrow();
