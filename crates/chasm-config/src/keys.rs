@@ -475,6 +475,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-n", "new-shell-tab"),
     ("ctrl-shift-w", "close-pane"),
     ("ctrl-shift-b", "toggle-changes"),
+    (ANNOTATE_PAGE, "annotate-page"),
     ("ctrl-shift-a", "next-attention"),
     ("ctrl-shift-p", "command-palette"),
     ("ctrl-shift-s", "search"),
@@ -499,8 +500,7 @@ pub fn terminal_direct(key: &str) -> bool {
 }
 
 /// The keys that run a command without the prefix. Every key has ⌘, which a
-/// terminal never takes, but [`ANNOTATE_PAGE`] off macOS, which acts only
-/// while a local page shows beside the chat. They avoid the combinations
+/// terminal never takes. They avoid the combinations
 /// macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the
 /// screenshot keys) and the ⌃⌥ ones window managers take. Commands left out are bound by the user or run from the
 /// palette.

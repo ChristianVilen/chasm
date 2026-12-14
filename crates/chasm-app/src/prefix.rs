@@ -400,10 +400,6 @@ const GROUPS: &[(&str, &[Row])] = &[
     ),
 ];
 
-/// How `annotate-page`'s built-in key shows: ⇧⌘M on macOS and, where
-/// the desktop keeps Super's keys, ⌃⇧M.
-const ANNOTATE_LABEL: &[&str] = &[chasm_editor::by_platform!("⇧⌘M", "⌃⇧M")];
-
 /// The card of every key's groups for the keys that run without the
 /// prefix, which `show-keys` lists. `labels` are how the built-in keys
 /// show, compactly; they stand for every built-in key of the commands.
@@ -448,11 +444,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             .needs(Needs::Panes),
             row(&["toggle-zoom"], &["⌃⌘Z", "⇧⌘↩"], "zoom").needs(Needs::Panes),
             row(&["close-pane"], &["⌘W"], "close pane").needs(Needs::Closes),
-            row(
-                &["annotate-page"],
-                ANNOTATE_LABEL,
-                "annotate the local page",
-            ),
+            row(&["annotate-page"], &["⇧⌘M"], "annotate the local page"),
         ],
     ),
     (
