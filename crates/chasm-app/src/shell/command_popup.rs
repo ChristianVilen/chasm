@@ -181,6 +181,7 @@ impl Shell {
                 failed: None,
                 size,
             })),
+            start_grace: Some(self.popup_start_grace(cx)),
         });
         cx.notify();
     }
@@ -331,6 +332,7 @@ impl Shell {
                     }
                     if let Some(popup) = &mut self.popup {
                         popup.shown = Some((id, run));
+                        popup.start_grace = None;
                     }
                     None
                 }

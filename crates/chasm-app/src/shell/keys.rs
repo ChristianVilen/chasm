@@ -1494,6 +1494,7 @@ mod tests {
                 focus_pane: false,
                 after: None,
                 command: None,
+                start_grace: None,
             });
             assert_eq!(shell.visible_leaves(), [Selection::Terminal(id(2))]);
             // Left as it was found, so nothing draws a terminal it lacks.

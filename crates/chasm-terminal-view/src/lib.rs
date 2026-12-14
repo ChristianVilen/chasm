@@ -32,7 +32,8 @@ pub use find::{
 pub use geometry::{CellGeometry, FontMetrics};
 pub use keyboard::{KEY_CONTEXT, PASTE_KEY, Paste, bind_keys, key_events};
 pub use pane::{
-    CopyOnSelect, CursorBlink, OptionAsMeta, PaddingColor, TerminalPane, TerminalPaneEvent,
+    CopyOnSelect, CursorBlink, OptionAsMeta, PaddingColor, START_GRACE, TerminalPane,
+    TerminalPaneEvent,
 };
 pub use pointer::Copy;
 pub use theme::TerminalTheme;

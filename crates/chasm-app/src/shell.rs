@@ -214,6 +214,9 @@ struct Popup {
     after: Option<(TerminalId, RunSeq)>,
     /// What a configured popup runs; the popup shell has none.
     command: Option<Box<command_popup::CommandRun>>,
+    /// Runs until [`chasm_terminal_view::START_GRACE`] passes with nothing shown; while it
+    /// does, the card says nothing about starting.
+    start_grace: Option<Task<()>>,
 }
 
 /// An `EnsurePopup` waiting for its result.

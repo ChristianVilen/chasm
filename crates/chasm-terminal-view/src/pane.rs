@@ -53,6 +53,11 @@ const NOTICE_FOR: Duration = Duration::from_secs(4);
 /// How long a pane stays attached once its host hides it, so switching
 /// back and forth keeps the connection.
 pub const PARK_AFTER: Duration = Duration::from_secs(2);
+/// How long a starting terminal shows only its background before saying
+/// it is still connecting. Most programs draw their first screen well
+/// within it, so opening a terminal doesn't flash a label; a slow start
+/// still says so before it feels stuck.
+pub const START_GRACE: Duration = Duration::from_millis(400);
 
 /// Something the program did that isn't on its screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,6 +141,9 @@ pub struct TerminalPane {
     /// host says so itself.
     exit_notice: bool,
     _notice_timer: Option<Task<()>>,
+    /// Runs until [`START_GRACE`] passes with no screen; while it does,
+    /// "Connecting…" isn't drawn.
+    start_grace: Option<Task<()>>,
     _pump: Task<()>,
     /// Whether the host shows the pane.
     shown: bool,
@@ -197,7 +205,21 @@ impl TerminalPane {
         })
         .detach();
         // The view's font and theme change the cell size and the painting.
-        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.observe(&view, |pane: &mut Self, view, cx| {
+            if view.read(cx).screen().is_some() {
+                pane.start_grace = None;
+            }
+            cx.notify();
+        })
+        .detach();
+        let start_grace = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(START_GRACE).await;
+            this.update(cx, |pane, cx| {
+                pane.start_grace = None;
+                cx.notify();
+            })
+            .ok();
+        });
         cx.subscribe(&view, Self::view_request).detach();
         let pane = Self {
             paths,
@@ -218,6 +240,7 @@ impl TerminalPane {
             notice: None,
             exit_notice: true,
             _notice_timer: None,
+            start_grace: Some(start_grace),
             _pump: pump,
             shown: true,
             parked: false,
@@ -687,11 +710,22 @@ impl TerminalPane {
         }
     }
 
+    /// Whether it says "Connecting…" over a terminal with no screen yet:
+    /// not before [`START_GRACE`] passes.
+    fn connecting_label(&self, cx: &App) -> bool {
+        matches!(self.status, Status::Connecting)
+            && self.view.read(cx).screen().is_none()
+            && self.start_grace.is_none()
+    }
+
     /// What to draw over the screen, if anything.
     fn overlay(&self, cx: &App) -> Option<gpui::Div> {
         let has_screen = self.view.read(cx).screen().is_some();
         let text: SharedString = match &self.status {
             Status::Connecting if !has_screen => {
+                if !self.connecting_label(cx) {
+                    return None;
+                }
                 return Some(
                     div()
                         .absolute()
@@ -805,3 +839,6 @@ impl Render for TerminalPane {
             .children(self.render_find(cx))
     }
 }
+
+#[cfg(test)]
+mod tests;

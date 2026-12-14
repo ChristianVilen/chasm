@@ -8,6 +8,7 @@
 //! `global`, and the global one while it is `worktree`.
 
 use chasm_config::PopupScope;
+use chasm_terminal_view::START_GRACE;
 
 use super::*;
 
@@ -106,8 +107,24 @@ impl Shell {
             focus_pane: true,
             after,
             command: None,
+            start_grace: Some(self.popup_start_grace(cx)),
         });
         cx.notify();
+    }
+
+    /// Ends the popup's start grace after [`START_GRACE`], redrawing the
+    /// card once so a start still under way says so.
+    pub(super) fn popup_start_grace(&self, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(START_GRACE).await;
+            this.update(cx, |shell, cx| {
+                if let Some(popup) = &mut shell.popup {
+                    popup.start_grace = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
     }
 
     /// Hides the popup; its shell keeps running. Focus goes back to where
@@ -184,6 +201,7 @@ impl Shell {
                     }
                     if let Some(popup) = &mut self.popup {
                         popup.shown = Some((id, run));
+                        popup.start_grace = None;
                     }
                 }
                 Some((id, run, TerminalLifecycle::Blocked { .. }))
@@ -191,6 +209,7 @@ impl Shell {
                 {
                     if let Some(popup) = &mut self.popup {
                         popup.shown = Some((id, run));
+                        popup.start_grace = None;
                     }
                 }
                 // chasmd recovers it or replaces it.
@@ -340,7 +359,9 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(placeholder(starting)),
+                .when(popup.start_grace.is_none(), |body| {
+                    body.child(placeholder(starting))
+                }),
         };
         Some(
             div()
@@ -579,5 +600,103 @@ mod tests {
             shell.read_with(cx, |shell, _| shell.popup.as_ref().map(|p| p.of.clone())),
             Some(own)
         );
+    }
+
+    /// Whether the card says the shell is starting: only with nothing
+    /// shown once the start grace has passed.
+    fn says_starting(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+        shell.read_with(cx, |shell, _| {
+            let popup = shell.popup.as_ref().unwrap();
+            popup.shown.is_none() && popup.start_grace.is_none()
+        })
+    }
+
+    /// Opens the popup shell over `/repo`, waiting on chasmd.
+    fn open_popup(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext, ActionId) {
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let rows = vec![
+            Row::Daemon(DaemonRow {
+                profiles: vec![profile_row("work", "Work")],
+                phase: DaemonPhase::Ready {},
+                harnesses: vec![],
+                usage: vec![],
+                plugin_problem: None,
+            }),
+            of("work", project("p", "Repo", "/repo")),
+            worktree("p", "/repo", Some("main"), true),
+        ];
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, true, 0, rows), cx);
+        });
+        select(&shell, cx, wt("p", "/repo"), 1, PopupScope::Worktree);
+        toggle(&shell, cx);
+        let [(action, _)] = ensures(cx)[..] else {
+            panic!("{:?}", ensures(cx));
+        };
+        (shell, cx, action)
+    }
+
+    /// A popup still starting after the grace period says so; before it,
+    /// the card is blank.
+    #[gpui::test]
+    fn a_slow_popup_says_starting_only_after_the_grace_period(cx: &mut TestAppContext) {
+        let (shell, cx, _) = open_popup(cx);
+        assert!(!says_starting(&shell, cx));
+        cx.executor()
+            .advance_clock(START_GRACE - std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(!says_starting(&shell, cx));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(1));
+        cx.run_until_parked();
+        assert!(says_starting(&shell, cx));
+    }
+
+    /// A shell running within the grace period is shown without the card
+    /// ever saying it is starting.
+    #[gpui::test]
+    fn a_quick_popup_never_says_starting(cx: &mut TestAppContext) {
+        let (shell, cx, action) = open_popup(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let terminal: TerminalId = id(40);
+        let row = TerminalRow {
+            id: terminal,
+            worktree: wt("p", "/repo"),
+            kind: chasm_protocol::TerminalKind::Popup,
+            profile: Some("work".into()),
+            run: RunSeq(1),
+            lifecycle: TerminalLifecycle::Running {},
+            title: None,
+            cwd: None,
+            foreground: None,
+            created_ms: 1,
+            last_activity_ms: 1,
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        };
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, 1, vec![Row::Terminal(row)]), cx);
+        });
+        cx.run_until_parked();
+        ack(
+            cx,
+            action,
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                draft_rev: None,
+            },
+        );
+        let shown = shell.read_with(cx, |shell, _| {
+            let popup = shell.popup.as_ref().unwrap();
+            (popup.shown, popup.start_grace.is_some())
+        });
+        assert_eq!(shown, (Some((terminal, RunSeq(1))), false));
+        cx.executor().advance_clock(START_GRACE * 2);
+        cx.run_until_parked();
+        assert!(!says_starting(&shell, cx));
     }
 }
