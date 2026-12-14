@@ -105,6 +105,11 @@ install-lean *args:
 uninstall *args:
     scripts/install --uninstall "$@"
 
+# Commit and tag release X.Y.Z on main: set the version and date the
+# changelog; builds nothing and pushes nothing (see dev/releasing.md)
+release version:
+    scripts/release "$1"
+
 # Upgrade live sessions from the previous chasmd protocol's binaries to this
 # checkout's on a throwaway channel and check they survive and reattach
 upgrade-test *args:
