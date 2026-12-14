@@ -10,7 +10,7 @@
 //! [`PROTOCOL`] is independent of the build ID. A shim outlives the chasmd and
 //! UI builds that started it, so peers from different builds talk to each
 //! other routinely; a new build does not imply a new protocol version.
-//! `docs/compatibility.md` describes how upgrades rely on this.
+//! `dev/compatibility.md` describes how upgrades rely on this.
 //!
 //! Within a protocol version the messages evolve additively only:
 //!

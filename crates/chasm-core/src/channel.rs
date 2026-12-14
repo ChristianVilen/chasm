@@ -16,7 +16,7 @@
 //! stays on the channel the run started on.
 //!
 //! Linux uses XDG data and runtime directories. macOS uses Application
-//! Support and a short private directory under /tmp. See docs/compatibility.md.
+//! Support and a short private directory under /tmp. See dev/compatibility.md.
 
 #[cfg(target_os = "linux")]
 mod xdg;

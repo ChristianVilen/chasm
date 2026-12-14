@@ -6,7 +6,7 @@ migrations that preserve data. Two exceptions:
 
 - Shims outlive chasmd restarts, so the shim protocol and the `Hello`,
   `Refused` and `ShutdownForUpgrade` handshake follow
-  `docs/compatibility.md`.
+  `dev/compatibility.md`.
 - The user's `chasm.sqlite` on the `stable` channel must open with its data
   after a schema change.
 
@@ -20,7 +20,7 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
 - While working, use `just check-pkg <package>...`, `scripts/nextest` and
   `scripts/clippy`. A hook blocks plain `cargo test` and `cargo clippy`.
 - For temporary checkouts that need Linux checks, create a sibling of a
-  checkout that already routes and use `RROUTE=1`. See [routed checks](docs/routed-checks.md#temporary-checkouts).
+  checkout that already routes and use `RROUTE=1`. See [routed checks](dev/routed-checks.md#temporary-checkouts).
 - Checks may run on a Linux machine. A failure there is real: gate macOS-only
   code with `cfg(target_os = "macos")`, and press editor keys in tests through
   `chasm_editor::secondary!`.
@@ -39,7 +39,7 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
 
 # Pointers
 
-- UI work: read `docs/ui.md` first.
-- Upgrades, channels and the bundle: `docs/compatibility.md`.
+- UI work: read `dev/ui.md` first.
+- Upgrades, channels and the bundle: `dev/compatibility.md`.
 - Reference projects (`orca`, `paseo`, `t3code`) are in `~/code/refs/`; read,
   don't edit.

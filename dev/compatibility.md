@@ -60,7 +60,7 @@ chasmd. `chasm ctl status` shows each run's shim `build_id=`.
 Binaries on different channels never talk; `chasm_core::channel` says how a
 process picks its channel.
 
-On Linux, see [desktop installation](linux-install.md). The installed
+On Linux, see [desktop installation](../docs/linux-install.md). The installed
 tree names its channel in `.chasm-channel`. The app, CLI and daemon save
 their executable paths at startup because Linux follows a running
 executable into the old tree during replacement.

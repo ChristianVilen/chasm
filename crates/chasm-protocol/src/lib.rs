@@ -31,7 +31,7 @@
 //!
 //! [`PROTOCOL`] is exchanged in `Hello` and `Welcome` and is independent of
 //! the build. What the app, CLI and chasmd do when their versions differ is
-//! in `docs/compatibility.md`. Within a protocol version messages evolve
+//! in `dev/compatibility.md`. Within a protocol version messages evolve
 //! additively only:
 //!
 //! - Fields may only be added as optional or defaulted
