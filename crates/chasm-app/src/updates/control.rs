@@ -117,6 +117,7 @@ pub fn run(args: &[&str], cx: &mut App) -> Result<String> {
                     }
                     Err(Failure {
                         swapped: how == "fail-swapped",
+                        unverified: false,
                         message: "fake failure".into(),
                     })
                 }));

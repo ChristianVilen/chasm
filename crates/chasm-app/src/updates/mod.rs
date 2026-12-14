@@ -9,11 +9,12 @@
 //! the user asked for (Check for Updates…) says how it went.
 
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chasm_update::state::CHECK_INTERVAL;
+use chasm_update::state::{CHECK_INTERVAL, FIRST_BACKOFF};
 use chasm_update::{Download, Error, NotUpdatable, Offer, Progress, StateDir, Target, Updater};
 use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, actions};
 use semver::Version;
@@ -99,6 +100,9 @@ pub struct Toast {
 pub struct Failure {
     /// The new build is installed already.
     pub swapped: bool,
+    /// The download didn't verify: it is gone, and only downloading it
+    /// again helps.
+    pub unverified: bool,
     pub message: String,
 }
 
@@ -106,6 +110,9 @@ pub struct Failure {
 /// installed build and starts the new app. Runs off the main thread.
 pub type Perform =
     Arc<dyn Fn(Option<&Download>, Option<&Target>) -> Result<(), Failure> + Send + Sync>;
+
+/// Saves the drafts before a restart and returns how many didn't save.
+type SaveDrafts = Rc<dyn Fn(&mut App) -> Task<usize>>;
 
 /// What the controller works with: the running build and installation,
 /// and how it installs. Tests give their own.
@@ -155,21 +162,22 @@ fn perform(
     download: Option<&Download>,
     target: Option<&Target>,
 ) -> Result<(), Failure> {
+    let failure = |e: Error| Failure {
+        swapped: matches!(e, Error::AfterSwap(_)),
+        unverified: matches!(e, Error::Verification(_)),
+        message: e.to_string(),
+    };
     let mut swapped = download.is_none();
     if let (Some(updater), Some(download), Some(target)) = (updater, download, target) {
-        let installed =
-            (updater.install(download, target, &AtomicBool::new(false))).map_err(|e| Failure {
-                swapped: false,
-                message: e.to_string(),
-            })?;
+        let installed = updater
+            .install(download, target, &AtomicBool::new(false))
+            .map_err(failure)?;
         swapped = true;
-        installed.handover(true).map_err(|e| Failure {
-            swapped,
-            message: e.to_string(),
-        })?;
+        installed.handover(true).map_err(failure)?;
     }
     crate::relaunch::spawn().map_err(|e| Failure {
         swapped,
+        unverified: false,
         message: format!("{e:#}"),
     })
 }
@@ -257,7 +265,13 @@ pub struct Updates {
     toast: Option<Toast>,
     /// Failed background downloads in a row.
     download_failures: u32,
+    /// Failed checks in a row, for the wait before the next one whatever
+    /// the state file says.
+    check_failures: u32,
+    /// Cancels the download under way; each download has its own.
     cancel: Arc<AtomicBool>,
+    /// Stands in for saving the drafts before a restart, in tests.
+    save_drafts: Option<SaveDrafts>,
     timer: Option<Task<()>>,
     checking: Option<Task<()>>,
     downloading: Option<Task<()>>,
@@ -298,7 +312,7 @@ impl Updates {
     pub fn install(setup: Setup, cx: &mut App) -> Entity<Self> {
         let updates = cx.new(|cx| {
             let mut this = Self::new(setup, cx);
-            this.launched();
+            this.launched(cx);
             this
         });
         cx.set_global(GlobalUpdates(updates.clone()));
@@ -306,9 +320,11 @@ impl Updates {
     }
 
     fn new(setup: Setup, cx: &mut Context<Self>) -> Self {
-        // Only a release is replaced under the running app; a source
-        // build's chasmd is rebuilt as often as it.
-        let hub = SyncHub::try_global(cx).filter(|_| setup.release);
+        // Only an installation that updates itself is replaced under the
+        // running app; a source build's chasmd is rebuilt as often as it.
+        let hub = SyncHub::try_global(cx).filter(|_| setup.target.is_ok());
+        let newer_installed = (hub.as_ref())
+            .and_then(|hub| hub.read(cx).state().newer_installed().map(str::to_owned));
         let sub = hub.map(|hub| {
             cx.observe(&hub, |this: &mut Self, hub, cx| {
                 let newer = hub.read(cx).state().newer_installed().map(str::to_owned);
@@ -329,12 +345,14 @@ impl Updates {
             download: None,
             seen,
             held: None,
-            newer_installed: None,
+            newer_installed,
             updated_from: None,
             request: None,
             toast: None,
             download_failures: 0,
+            check_failures: 0,
             cancel: Arc::new(AtomicBool::new(false)),
+            save_drafts: None,
             timer: None,
             checking: None,
             downloading: None,
@@ -349,7 +367,7 @@ impl Updates {
 
     /// On launch: a release that first runs after an update says so; the
     /// first release to run says nothing.
-    fn launched(&mut self) {
+    fn launched(&mut self, cx: &mut Context<Self>) {
         if !self.setup.release {
             return;
         }
@@ -364,7 +382,12 @@ impl Updates {
         if last.as_ref().is_some_and(|last| *last >= current) {
             return;
         }
-        let _ = state.modify(|s| s.last_seen_version = Some(current.to_string()));
+        let state = state.clone();
+        let seen = current.to_string();
+        cx.background_spawn(async move {
+            let _ = state.modify(|s| s.last_seen_version = Some(seen));
+        })
+        .detach();
         if let Some(last) = last {
             self.updated_from = Some(last);
             self.toast = Some(Toast {
@@ -520,7 +543,9 @@ impl Updates {
                 format!("Update {version}"),
                 ready_tone,
                 Glyph::Update,
-                Some(format!("Chasm {version} is available. Click for what's new")),
+                Some(format!(
+                    "Chasm {version} is available. Click for what's new"
+                )),
                 true,
             ),
             Phase::DownloadFailed(_) => item(
@@ -604,8 +629,12 @@ impl Updates {
         if matches!(self.phase, Phase::Ready | Phase::Available)
             && let Some(version) = self.offer.as_ref().map(|o| o.version().clone())
         {
-            if let Some(state) = &self.setup.state {
-                let _ = state.modify(|s| s.seen_version = Some(version.to_string()));
+            if let Some(state) = self.setup.state.clone() {
+                let seen = version.to_string();
+                cx.background_spawn(async move {
+                    let _ = state.modify(|s| s.seen_version = Some(seen));
+                })
+                .detach();
             }
             self.seen = Some(version);
         }
@@ -629,16 +658,26 @@ impl Updates {
         cx.notify();
     }
 
+    /// Whether this build checks and downloads on its own now: a release
+    /// whose updates are on and that can verify what it finds.
+    fn automatic(&self) -> bool {
+        self.setup.release
+            && (self.setup.updater.as_ref()).is_some_and(|u| u.trust.public_key.is_some())
+            && (self.setup.checks_on)()
+    }
+
     /// Schedules the next automatic check: after `at_least`, and not
-    /// before the state says it is due.
+    /// before the state says it is due. A build without a release key
+    /// never checks on its own: no check could succeed.
     fn schedule(&mut self, at_least: Option<Duration>, cx: &mut Context<Self>) {
-        if !self.setup.release || self.setup.updater.is_none() {
+        let keyed = (self.setup.updater.as_ref()).is_some_and(|u| u.trust.public_key.is_some());
+        if !self.setup.release || !keyed {
             return;
         }
         let due_in = (self.setup.state.as_ref())
             .and_then(|s| s.load().next_check_ms)
             .map_or(Duration::ZERO, |next| {
-                Duration::from_millis(u64::try_from(next - now_ms()).unwrap_or(0))
+                Duration::from_millis(u64::try_from(next - chasm_update::now_ms()).unwrap_or(0))
             });
         let wait = at_least.map_or(due_in, |least| least.max(due_in));
         // A release the last check found, and maybe downloaded, is offered
@@ -651,7 +690,7 @@ impl Updates {
             cx.background_executor().timer(wait).await;
             let _ = this.update(cx, |this, cx| {
                 this.timer = None;
-                if (this.setup.checks_on)() && this.check == Check::Idle {
+                if this.automatic() && this.check == Check::Idle {
                     this.start_check(false, cx);
                 } else {
                     this.schedule(Some(CHECK_INTERVAL), cx);
@@ -684,8 +723,7 @@ impl Updates {
             return;
         };
         self.check = Check::Running { manual };
-        let cancel = self.cancel.clone();
-        let found = cx.background_spawn(async move { updater.check(&cancel) });
+        let found = cx.background_spawn(async move { updater.check(&AtomicBool::new(false)) });
         self.checking = Some(cx.spawn(async move |this, cx| {
             let found = found.await;
             let _ = this.update(cx, |this, cx| {
@@ -699,6 +737,21 @@ impl Updates {
     pub fn checked(&mut self, found: chasm_update::Result<Option<Offer>>, cx: &mut Context<Self>) {
         let manual = matches!(self.check, Check::Running { manual: true });
         self.check = Check::Idle;
+        // However the state file fares, the next check waits: the
+        // interval after a success, a growing backoff after failures.
+        let next = match &found {
+            Ok(_) => {
+                self.check_failures = 0;
+                CHECK_INTERVAL
+            }
+            Err(_) => {
+                let wait = FIRST_BACKOFF
+                    .saturating_mul(1 << self.check_failures.min(16))
+                    .min(CHECK_INTERVAL);
+                self.check_failures = self.check_failures.saturating_add(1);
+                wait
+            }
+        };
         match found {
             Ok(Some(offer)) => {
                 self.offered(offer, cx);
@@ -726,15 +779,31 @@ impl Updates {
             }
         }
         if self.timer.is_none() {
-            self.schedule(None, cx);
+            self.schedule(Some(next), cx);
         }
         cx.notify();
+    }
+
+    /// Whether Restart to update is under way or has put the new build in
+    /// place: nothing else changes the offer then.
+    fn restart_owns(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Restarting | Phase::RestartFailed { swapped: true, .. }
+        )
     }
 
     /// A release newer than this build was found: downloaded, where this
     /// installation updates itself.
     fn offered(&mut self, offer: Offer, cx: &mut Context<Self>) {
-        let same = self.offer.as_ref().map(Offer::version) == Some(offer.version());
+        if self.restart_owns() {
+            return;
+        }
+        // The same release: its version and its archive. A release rebuilt
+        // under the same version is another download.
+        let same = self.offer.as_ref().is_some_and(|o| {
+            o.version() == offer.version() && o.asset.sha256 == offer.asset.sha256
+        });
         self.offer = Some(offer);
         if same && self.phase != Phase::Idle {
             return;
@@ -752,6 +821,10 @@ impl Updates {
         let Some(offer) = self.offer.clone() else {
             return;
         };
+        // A download this one supersedes stops, and with it its hold on
+        // the update lock.
+        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel = Arc::new(AtomicBool::new(false));
         self.phase = Phase::Downloading(Progress {
             done: 0,
             total: offer.asset.size,
@@ -816,6 +889,13 @@ impl Updates {
             Err(Error::Verification(e)) => self.phase = Phase::VerifyFailed(e),
             Err(e) => {
                 self.phase = Phase::DownloadFailed(e.to_string());
+                // Only a build that checks on its own retries on its own;
+                // Retry in the sheet is there either way.
+                if !self.automatic() {
+                    self.downloading = None;
+                    cx.notify();
+                    return;
+                }
                 let wait = DOWNLOAD_RETRY
                     .saturating_mul(1 << self.download_failures.min(16))
                     .min(CHECK_INTERVAL);
@@ -823,7 +903,7 @@ impl Updates {
                 self.downloading = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(wait).await;
                     let _ = this.update(cx, |this, cx| {
-                        if matches!(this.phase, Phase::DownloadFailed(_)) {
+                        if matches!(this.phase, Phase::DownloadFailed(_)) && this.automatic() {
                             this.start_download(cx);
                         }
                     });
@@ -845,7 +925,7 @@ impl Updates {
 
     /// Restart to update: saves the drafts, then lets chasmd go, installs,
     /// hands chasmd over and starts the new app. Drafts that won't save
-    /// hold it, unless `discard`.
+    /// hold it, unless `discard`, which only Discard and restart passes.
     pub fn restart(&mut self, discard: bool, cx: &mut Context<Self>) {
         if !self.can_restart() {
             return;
@@ -854,14 +934,15 @@ impl Updates {
             Some(_) => None,
             None => self.download.clone(),
         };
-        let discard = discard || self.held.is_some();
         let before = self.phase.clone();
         self.phase = Phase::Restarting;
         self.held = None;
         cx.notify();
-        let saved = match (discard, Actions::try_global(cx)) {
-            (false, Some(actions)) => actions.update(cx, |a, cx| a.save_drafts(cx)),
-            _ => Task::ready(0),
+        let saved = match (discard, &self.save_drafts, Actions::try_global(cx)) {
+            (true, _, _) => Task::ready(0),
+            (false, Some(save), _) => save(cx),
+            (false, None, Some(actions)) => actions.update(cx, |a, cx| a.save_drafts(cx)),
+            (false, None, None) => Task::ready(0),
         };
         let perform = self.setup.perform.clone();
         let target = self.setup.target.clone().ok();
@@ -892,9 +973,16 @@ impl Updates {
                         if let Some(hub) = &hub {
                             hub.update(cx, |hub, _| hub.resume());
                         }
-                        this.phase = Phase::RestartFailed {
-                            swapped: failure.swapped,
-                            message: failure.message,
+                        this.phase = if failure.unverified {
+                            // The bad download is gone: Download again
+                            // fetches it afresh.
+                            this.download = None;
+                            Phase::VerifyFailed(failure.message)
+                        } else {
+                            Phase::RestartFailed {
+                                swapped: failure.swapped,
+                                message: failure.message,
+                            }
                         };
                         cx.notify();
                     }
@@ -910,12 +998,6 @@ pub fn share(p: Progress) -> f32 {
         return 0.;
     }
     (p.done as f64 / p.total as f64).clamp(0., 1.) as f32
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// A release date `YYYY-MM-DD` as "25 January 2027".
@@ -1056,6 +1138,13 @@ pub mod fake {
         /// Replaces how Restart to update installs.
         pub fn fake_perform(&mut self, perform: Perform) {
             self.setup.perform = perform;
+        }
+
+        /// Replaces how Restart to update saves the drafts: `save` returns
+        /// how many didn't save.
+        #[cfg(test)]
+        pub fn fake_save_drafts(&mut self, save: impl Fn(&mut App) -> Task<usize> + 'static) {
+            self.save_drafts = Some(Rc::new(save));
         }
 
         /// The state, as dev control reports it.

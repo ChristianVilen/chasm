@@ -48,6 +48,7 @@ fn setup(current: &str, target: Result<Target, NotUpdatable>) -> Setup {
         perform: Arc::new(|_, _| {
             Err(Failure {
                 swapped: false,
+                unverified: false,
                 message: "disk full".into(),
             })
         }),
@@ -226,7 +227,8 @@ fn later_mutes_a_ready_update_until_a_newer_one(cx: &mut TestAppContext) {
         item(&updates, cx),
         Some(("Update 0.4.0".into(), Tone::Seen, Glyph::Update)),
     );
-    // Remembered across launches.
+    // Remembered across launches, once the write in the background ends.
+    cx.run_until_parked();
     let again = install(with_state(), cx);
     again.update(cx, |u, cx| {
         u.fake_offer(offer("0.4.0", CHANGELOG), cx);
@@ -251,6 +253,7 @@ fn a_release_says_whats_new_after_an_update_but_not_on_its_first_run(cx: &mut Te
     };
     let first = install(release("0.3.0"), cx);
     assert_eq!(first.update(cx, |u, _| u.take_toast()), None);
+    cx.run_until_parked();
     assert_eq!(
         StateDir::new(dir.path())
             .load()
@@ -275,6 +278,7 @@ fn a_release_says_whats_new_after_an_update_but_not_on_its_first_run(cx: &mut Te
         })
     );
 
+    cx.run_until_parked();
     // Said once.
     let relaunched = install(release("0.4.0"), cx);
     assert_eq!(relaunched.update(cx, |u, _| u.take_toast()), None);
@@ -287,6 +291,7 @@ fn a_release_says_whats_new_after_an_update_but_not_on_its_first_run(cx: &mut Te
         cx,
     );
     assert_eq!(source.update(cx, |u, _| u.take_toast()), None);
+    cx.run_until_parked();
     assert_eq!(
         StateDir::new(dir.path())
             .load()
@@ -577,4 +582,202 @@ fn release_dates_read_in_full() {
     assert_eq!(long_date("2027-01-25"), "25 January 2027");
     assert_eq!(long_date("2026-12-08"), "8 December 2026");
     assert_eq!(long_date("someday"), "someday");
+}
+
+/// Counts the calls of a test installer, which succeeds.
+fn counting_perform() -> (Perform, Arc<std::sync::atomic::AtomicUsize>) {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let perform: Perform = Arc::new(move |_, _| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(Failure {
+            swapped: false,
+            unverified: false,
+            message: "stopped by the test".into(),
+        })
+    });
+    (perform, calls)
+}
+
+#[gpui::test]
+fn held_drafts_show_for_an_installed_build_too(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    let (perform, calls) = counting_perform();
+    updates.update(cx, |u, cx| {
+        u.fake_newer_installed(Some("0.4.0".into()), cx);
+        u.fake_held(Some(2), cx);
+        u.fake_perform(perform);
+    });
+    let (_, _, cx) = mount(Mode::Update, updates.clone(), cx);
+    assert!(cx.debug_bounds("update-say").is_some(), "no drafts strip");
+    assert!(
+        cx.debug_bounds("update-later").is_some(),
+        "no Back to drafts"
+    );
+    // Discard and restart is the explicit way past them.
+    let restart = cx
+        .debug_bounds("update-restart")
+        .expect("Discard and restart");
+    cx.simulate_click(restart.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+fn offer_of(version: &str, sha: char) -> Offer {
+    let mut offer = offer(version, CHANGELOG);
+    offer.asset.sha256 = sha.to_string().repeat(64);
+    offer
+}
+
+#[gpui::test]
+fn a_restart_owns_the_controller_until_it_fails_before_the_swap(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    for phase in [
+        Phase::Restarting,
+        Phase::RestartFailed {
+            swapped: true,
+            message: "relaunch failed".into(),
+        },
+    ] {
+        updates.update(cx, |u, cx| {
+            u.fake_offer(offer_of("0.4.0", '0'), cx);
+            u.fake_ready("/x.tar.gz".into(), cx);
+            u.fake_phase(phase.clone(), cx);
+            u.checked(Ok(Some(offer_of("0.5.0", '1'))), cx);
+        });
+        assert_eq!(updates.read_with(cx, |u, _| u.phase().clone()), phase);
+        assert_eq!(
+            updates.read_with(cx, |u, _| u.offer().map(|o| o.version().to_string())),
+            Some("0.4.0".into())
+        );
+    }
+}
+
+#[gpui::test]
+fn a_newer_offer_cancels_the_download_it_supersedes(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    updates.update(cx, |u, cx| u.checked(Ok(Some(offer_of("0.4.0", '0'))), cx));
+    let first = updates.read_with(cx, |u, _| u.cancel.clone());
+    updates.update(cx, |u, cx| u.checked(Ok(Some(offer_of("0.5.0", '1'))), cx));
+    assert!(first.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(!updates.read_with(cx, |u, _| {
+        u.cancel.load(std::sync::atomic::Ordering::SeqCst)
+    }));
+}
+
+#[gpui::test]
+fn a_rebuilt_release_of_the_same_version_is_downloaded_again(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    updates.update(cx, |u, cx| {
+        u.fake_offer(offer_of("0.4.0", '0'), cx);
+        u.fake_ready("/x.tar.gz".into(), cx);
+        u.checked(Ok(Some(offer_of("0.4.0", '1'))), cx);
+    });
+    assert!(matches!(
+        updates.read_with(cx, |u, _| u.phase().clone()),
+        Phase::Downloading(_)
+    ));
+}
+
+/// An updater of 0.2.1 over an empty feed, its state in `dir`.
+fn updater(dir: &Path, key: Option<&str>) -> Updater {
+    Updater {
+        feed: chasm_update::Feed::parse("file:///nonexistent-chasm-feed").unwrap(),
+        trust: chasm_update::Trust {
+            public_key: key.map(str::to_owned),
+            codesign_requirement: String::new(),
+        },
+        state: StateDir::new(dir),
+        current: chasm_update::Build::parse("0.2.1", 1).unwrap(),
+        platform: "test".into(),
+    }
+}
+
+#[gpui::test]
+fn a_build_without_a_release_key_checks_nothing_on_its_own(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let updates = install(
+        Setup {
+            release: true,
+            updater: Some(updater(dir.path(), None)),
+            state: Some(StateDir::new(dir.path())),
+            checks_on: Arc::new(|| true),
+            ..setup("0.2.1", stable())
+        },
+        cx,
+    );
+    updates.update(cx, |u, cx| u.schedule(None, cx));
+    assert!(updates.read_with(cx, |u, _| u.timer.is_none()));
+}
+
+#[gpui::test]
+fn a_failed_download_of_a_build_that_doesnt_check_isnt_retried(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    updates.update(cx, |u, cx| {
+        u.fake_offer(offer_of("0.4.0", '0'), cx);
+        u.downloaded(Err(Error::Network("connection reset".into())), cx);
+    });
+    assert!(updates.read_with(cx, |u, _| u.downloading.is_none()));
+    // Retry, the user's own, still downloads.
+    updates.update(cx, |u, cx| u.retry(cx));
+    assert!(matches!(
+        updates.read_with(cx, |u, _| u.phase().clone()),
+        Phase::Downloading(_)
+    ));
+}
+
+#[gpui::test]
+fn only_discard_and_restart_passes_held_drafts(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    let (perform, calls) = counting_perform();
+    let saves = Rc::new(Cell::new(0));
+    let counted = saves.clone();
+    updates.update(cx, |u, cx| {
+        u.fake_offer(offer("0.4.0", CHANGELOG), cx);
+        u.fake_ready("/x.tar.gz".into(), cx);
+        u.fake_perform(perform);
+        u.fake_save_drafts(move |_| {
+            counted.set(counted.get() + 1);
+            Task::ready(2)
+        });
+    });
+    for _ in 0..2 {
+        updates.update(cx, |u, cx| u.restart(false, cx));
+        cx.run_until_parked();
+        assert_eq!(updates.read_with(cx, |u, _| u.held()), Some(2));
+    }
+    assert_eq!(saves.get(), 2);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    updates.update(cx, |u, cx| u.restart(true, cx));
+    cx.run_until_parked();
+    assert_eq!(saves.get(), 2);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[gpui::test]
+fn a_download_that_fails_to_verify_at_install_is_downloaded_again(cx: &mut TestAppContext) {
+    let updates = install(setup("0.2.1", stable()), cx);
+    updates.update(cx, |u, cx| {
+        u.fake_offer(offer("0.4.0", CHANGELOG), cx);
+        u.fake_ready("/x.tar.gz".into(), cx);
+        u.fake_perform(Arc::new(|_, _| {
+            Err(Failure {
+                swapped: false,
+                unverified: true,
+                message: "the archive changed".into(),
+            })
+        }));
+        u.restart(false, cx);
+    });
+    cx.run_until_parked();
+    assert!(matches!(
+        updates.read_with(cx, |u, _| u.phase().clone()),
+        Phase::VerifyFailed(_)
+    ));
+    assert!(!updates.read_with(cx, |u, _| u.can_restart()));
+    updates.update(cx, |u, cx| u.retry(cx));
+    assert!(matches!(
+        updates.read_with(cx, |u, _| u.phase().clone()),
+        Phase::Downloading(_)
+    ));
 }

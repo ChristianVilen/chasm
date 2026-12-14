@@ -152,9 +152,14 @@ impl UpdateSheet {
         cx.emit(Closed);
     }
 
+    /// Restart, or Discard and restart while held drafts show: the
+    /// sheet shows them whenever drafts held the last restart.
     fn restart(&mut self, cx: &mut Context<Self>) {
         if self.mode == Mode::Update {
-            self.updates.update(cx, |u, cx| u.restart(false, cx));
+            self.updates.update(cx, |u, cx| {
+                let discard = u.held().is_some();
+                u.restart(discard, cx)
+            });
         }
     }
 
@@ -279,11 +284,24 @@ impl Render for UpdateSheet {
                         Some(message),
                     ));
                 }
-                body.push(foot(
-                    Some(hint_text(String::new())),
-                    None,
-                    restart_buttons(restarting, u.can_restart(), "Restart", restart_key, cx),
-                ));
+                let buttons = match u.held() {
+                    Some(held) => {
+                        body.push(held_say(held));
+                        let mut b = vec![later_button("Back to drafts", cx)];
+                        b.extend(restart_buttons(
+                            restarting,
+                            u.can_restart(),
+                            "Discard and restart",
+                            restart_key,
+                            cx,
+                        ));
+                        b
+                    }
+                    None => {
+                        restart_buttons(restarting, u.can_restart(), "Restart", restart_key, cx)
+                    }
+                };
+                body.push(foot(Some(hint_text(String::new())), None, buttons));
                 body
             }
             Shown::Offer => offer_body(u, &have, restart_key, &self.scroll, cx),
@@ -518,34 +536,17 @@ fn offer_body(
             ],
         ),
         Phase::Ready | Phase::Idle | Phase::Available => match u.held() {
-            Some(held) => {
-                let drafts = match held {
-                    1 => "A draft has".to_owned(),
-                    n => format!("{n} drafts have"),
-                };
-                (
-                    Some(say(
-                        style::wait(),
-                        &format!(
-                            "{drafts} edits that aren't saved yet. Copy what you need, then \
-                             restart to discard them."
-                        ),
-                        None,
-                    )),
-                    Some(hint_text(String::new())),
-                    {
-                        let mut b = vec![later_button("Back to drafts", cx)];
-                        b.extend(restart_buttons(
-                            restarting,
-                            u.can_restart(),
-                            "Discard and restart",
-                            restart_key,
-                            cx,
-                        ));
-                        b
-                    },
-                )
-            }
+            Some(held) => (Some(held_say(held)), Some(hint_text(String::new())), {
+                let mut b = vec![later_button("Back to drafts", cx)];
+                b.extend(restart_buttons(
+                    restarting,
+                    u.can_restart(),
+                    "Discard and restart",
+                    restart_key,
+                    cx,
+                ));
+                b
+            }),
             None => (
                 None,
                 Some(hint_text(
@@ -564,6 +565,22 @@ fn offer_body(
     body.extend(strip);
     body.push(foot(hint, None, buttons));
     body
+}
+
+/// Why the last restart stopped: drafts that didn't save.
+fn held_say(held: usize) -> AnyElement {
+    let drafts = match held {
+        1 => "A draft has".to_owned(),
+        n => format!("{n} drafts have"),
+    };
+    say(
+        style::wait(),
+        &format!(
+            "{drafts} edits that aren't saved yet. Copy what you need, then restart to \
+             discard them."
+        ),
+        None,
+    )
 }
 
 /// Later and the restart button, or while restarting only the restart
