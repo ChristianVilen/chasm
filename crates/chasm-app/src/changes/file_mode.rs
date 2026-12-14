@@ -29,12 +29,120 @@ use crate::prefix::Cmd;
 /// How often the file shown is checked for a change on disk.
 const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The width under which a diff's bar drops the file's folder and its
-/// buttons' labels.
+/// The width under which a bar with a switch or a diff drops the file's
+/// folder, its buttons' labels and the diff's split and wrap buttons.
 const TIGHT: f32 = 620.;
 
 /// The places kept for back and forward.
 const PLACES: usize = 50;
+
+/// The longest extension, dot included, the bar keeps whole while the
+/// rest of a file's name gives way to an ellipsis.
+const EXTENSION_MAX: usize = 10;
+
+/// A file's name split for the bar: the stem, which an ellipsis can
+/// shorten, and the extension, kept whole after it. A name without an
+/// extension, a dotfile's, or one whose extension is long is all stem.
+fn name_parts(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(at) if at > 0 && at + 1 < name.len() && name.len() - at <= EXTENSION_MAX => {
+            name.split_at(at)
+        }
+        _ => (name, ""),
+    }
+}
+
+/// One of the ways a file can show, as its bar's switch names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    Rendered,
+    Source,
+    File,
+    Diff,
+}
+
+impl View {
+    fn label(self) -> &'static str {
+        match self {
+            View::Rendered => "Rendered",
+            View::Source => "Source",
+            View::File => "File",
+            View::Diff => "Diff",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            View::Rendered => "The file rendered",
+            View::Source => "The file's source",
+            View::File => "The whole file",
+            View::Diff => "What the branch changed in it",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            View::Rendered => "changes-rendered-tab",
+            View::Source => "changes-source-tab",
+            View::File => "changes-file-tab",
+            View::Diff => "changes-diff-tab",
+        }
+    }
+}
+
+/// The views a file's switch offers: a Markdown file's rendered and
+/// source, or a changed file's whole; then a changed file's diff. None
+/// for an unchanged file that is not Markdown.
+fn views(markdown: bool, changed: bool) -> Vec<View> {
+    let mut views = match (markdown, changed) {
+        (true, _) => vec![View::Rendered, View::Source],
+        (false, true) => vec![View::File],
+        (false, false) => return Vec::new(),
+    };
+    if changed {
+        views.push(View::Diff);
+    }
+    views
+}
+
+/// What the file bar has room for beside its fixed buttons, in a panel
+/// `width` wide (zero before it is known) whose switch offers `views`,
+/// showing a diff or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BarFit {
+    /// The file's folder after its name, and the Edit button's label.
+    labels: bool,
+    /// The diff's added and removed counts in its switch.
+    counts: bool,
+    /// The diff's split and wrap buttons. Side by side needs a wider
+    /// panel than they leave out, and wrapping is also in the menu.
+    diff_controls: bool,
+    /// The Find and Edit buttons; otherwise they are in the menu.
+    tools: bool,
+    /// Every view side by side in the switch; otherwise one button that
+    /// names the view showing and steps to the next.
+    full_switch: bool,
+}
+
+fn bar_fit(width: Pixels, views: usize, diff: bool) -> BarFit {
+    let known = width > px(0.);
+    let under = |limit: f32| known && width < px(limit);
+    let narrow = under(NARROW);
+    BarFit {
+        labels: !(narrow || ((views > 0 || diff) && under(TIGHT))),
+        counts: !under(COUNTS),
+        diff_controls: !under(TIGHT),
+        tools: !narrow,
+        full_switch: !(narrow || (views > 2 && under(SWITCH))),
+    }
+}
+
+/// The width under which a file bar's switch drops the diff's counts.
+const COUNTS: f32 = 560.;
+
+/// The width under which a switch of three views collapses to one
+/// button; one of two collapses in a narrow panel.
+const SWITCH: f32 = 480.;
 
 /// Which of a file's two views shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +203,8 @@ pub(super) enum MenuPick {
     Wrap,
     OpenExternally,
     Reveal,
+    Find,
+    Edit,
 }
 
 /// A file's modification time and size: it changed when they did.
@@ -734,10 +844,12 @@ impl ChangesView {
             MenuPick::Wrap => self.wrap = Some(!self.wrap_on),
             MenuPick::OpenExternally => crate::chat::open_externally(&absolute, cx),
             MenuPick::Reveal => crate::shell::reveal(&absolute, cx),
+            MenuPick::Find => self.open_find(None, window, cx),
+            MenuPick::Edit => cx.emit(ChangesEvent::Edit),
         }
     }
 
-    pub(super) fn menu_items(&self) -> Vec<MenuItem<MenuPick>> {
+    pub(super) fn menu_items(&self, cx: &App) -> Vec<MenuItem<MenuPick>> {
         let item = |label: &'static str, pick: Option<MenuPick>| MenuItem {
             label: label.into(),
             checked: false,
@@ -756,6 +868,20 @@ impl ChangesView {
             return Vec::new();
         };
         let mut items = Vec::new();
+        // A narrow bar leaves Find and Edit to the menu.
+        if !bar_fit(self.width, 0, false).tools {
+            let keyed = |label, pick, cmd| MenuItem {
+                detail: crate::keymap::shortcut(cmd, cx).map(Into::into),
+                ..item(label, Some(pick))
+            };
+            items.push(keyed("Find in the file", MenuPick::Find, Cmd::Find));
+            items.push(keyed(
+                "Open in the editor at this line",
+                MenuPick::Edit,
+                Cmd::OpenInEditor,
+            ));
+            items.push(separator());
+        }
         if viewing.local.is_none() {
             items.push(item("Copy path", Some(MenuPick::CopyPath)));
             items.push(item("Copy absolute path", Some(MenuPick::CopyAbsolute)));
@@ -787,11 +913,13 @@ impl ChangesView {
         let Some(viewing) = &self.viewing else {
             return div().into_any_element();
         };
-        let narrow = self.narrow();
-        // A diff's switches, and a Markdown file's, leave the bar room for
-        // less beside them.
-        let switches = viewing.tab == Tab::Diff || viewing.rendered.is_some();
-        let tight = narrow || (switches && self.width < px(TIGHT));
+        let outside = viewing.local.is_some() && self.folder.is_none() && self.worktree.is_some();
+        let changed = match &viewing.git {
+            Git::Changed(file) if !outside => Some(file),
+            _ => None,
+        };
+        let views = views(viewing.rendered.is_some(), changed.is_some());
+        let fit = bar_fit(self.width, views.len(), viewing.tab == Tab::Diff);
         let button = |id: &'static str, glyph: Icon, on: bool, enabled: bool| {
             let color = match (on, enabled) {
                 (_, false) => style::alpha(style::muted(), 0.35),
@@ -849,9 +977,13 @@ impl ChangesView {
         };
         let base = basename(&viewing.path).to_owned();
         let dir = viewing.path[..viewing.path.len() - base.len()].to_owned();
+        let (stem, extension) = name_parts(&base);
         let marked = (viewing.line)
             .filter(|_| viewing.tab == Tab::File)
             .map(|line| format!(":{line}"));
+        // The name gives way before anything else in the bar: the folder
+        // first, then the stem, to an ellipsis, keeping the extension and
+        // the line marked.
         let name = div()
             .flex()
             .items_baseline()
@@ -862,23 +994,40 @@ impl ChangesView {
             .whitespace_nowrap()
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
                     .flex()
                     .ty(style::ty::LABEL.code())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(style::strong())
-                    .child(SharedString::from(base))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            // A cut stem's ellipsis against the extension.
+                            .text_right()
+                            .child(SharedString::from(stem.to_owned())),
+                    )
+                    .when(!extension.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .child(SharedString::from(extension.to_owned())),
+                        )
+                    })
                     .children(marked.map(|line| {
                         div()
+                            .flex_none()
                             .font_weight(gpui::FontWeight::NORMAL)
                             .text_color(style::accent())
                             .child(line)
                     })),
             )
-            .when(!tight && !dir.is_empty(), |d| {
+            .when(fit.labels && !dir.is_empty(), |d| {
                 d.child(
                     div()
                         .min_w_0()
+                        .flex_shrink(1000.)
                         .overflow_hidden()
                         .text_ellipsis()
                         .ty(style::ty::CAPTION.code())
@@ -901,9 +1050,28 @@ impl ChangesView {
                 .text_color(style::faint())
                 .child(label)
         };
-        let seg = |id: &'static str, label: &'static str, on: bool| {
+        let chip = match &viewing.git {
+            _ if outside => Some(chip("Outside the worktree").into_any_element()),
+            Git::Unchanged => Some(chip("Unchanged").into_any_element()),
+            Git::Unknown | Git::Changed(_) => None,
+        };
+        let showing = match (viewing.tab, viewing.rendered.is_some(), viewing.source) {
+            (Tab::Diff, _, _) => View::Diff,
+            (Tab::File, true, false) => View::Rendered,
+            (Tab::File, true, true) => View::Source,
+            (Tab::File, false, _) => View::File,
+        };
+        let pick = move |view: View, this: &mut Self, cx: &mut Context<Self>| match view {
+            View::Rendered => this.show_source(false, cx),
+            View::Source => this.show_source(true, cx),
+            View::File => this.show_tab(Tab::File, cx),
+            View::Diff => this.show_tab(Tab::Diff, cx),
+        };
+        let lines = changed.and_then(|file| file.lines).filter(|_| fit.counts);
+        let seg = |id: &'static str, view: View, on: bool| {
             div()
                 .id(id)
+                .flex_none()
                 .h(style::height::H20)
                 .px(style::space::S8)
                 .flex()
@@ -911,51 +1079,39 @@ impl ChangesView {
                 .gap(style::space::S6)
                 .rounded(style::radius::R5)
                 .ty(style::ty::CAPTION)
+                .whitespace_nowrap()
                 .text_color(if on { style::text() } else { style::muted() })
                 .when(on, |d| d.bg(style::sel()))
-                .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
-                .child(label)
+                .child(view.label())
+                .when(view == View::Diff, |d| d.children(lines.map(counts)))
         };
-        let outside = viewing.local.is_some() && self.folder.is_none() && self.worktree.is_some();
-        let chip = match &viewing.git {
-            _ if outside => Some(chip("Outside the worktree").into_any_element()),
-            Git::Unchanged => Some(chip("Unchanged").into_any_element()),
-            Git::Unknown | Git::Changed(_) => None,
+        let segs: Vec<AnyElement> = match fit.full_switch {
+            true => (views.iter().copied())
+                .map(|view| {
+                    let on = view == showing;
+                    seg(view.id(), view, on)
+                        .when(!on, |d| d.cursor_pointer().hover(|d| d.bg(style::hover())))
+                        .tooltip_beside(move |_, cx| crate::tooltip::text(view.tip(), cx))
+                        .on_click(cx.listener(move |this, _, _, cx| pick(view, this, cx)))
+                        .into_any_element()
+                })
+                .collect(),
+            // Too narrow for every view: the one showing, a click away
+            // from the next.
+            false => {
+                let at = views.iter().position(|&v| v == showing).unwrap_or(0);
+                let next = views[(at + 1) % views.len()];
+                let tip: SharedString = format!("Switch to {}", next.label()).into();
+                vec![
+                    seg("changes-view-toggle", showing, true)
+                        .cursor_pointer()
+                        .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+                        .on_click(cx.listener(move |this, _, _, cx| pick(next, this, cx)))
+                        .into_any_element(),
+                ]
+            }
         };
-        let changed = match &viewing.git {
-            Git::Changed(file) if !outside => Some(file),
-            _ => None,
-        };
-        let file_tab = viewing.tab == Tab::File;
-        // A Markdown file's two ways of showing whole take the file's
-        // place.
-        let wholes = match viewing.rendered.is_some() {
-            true => vec![
-                seg(
-                    "changes-rendered-tab",
-                    "Rendered",
-                    file_tab && !viewing.source,
-                )
-                .tooltip_beside(|_, cx| crate::tooltip::text("The file rendered", cx))
-                .on_click(cx.listener(|this, _, _, cx| this.show_source(false, cx))),
-                seg("changes-source-tab", "Source", file_tab && viewing.source)
-                    .tooltip_beside(|_, cx| crate::tooltip::text("The file's source", cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_source(true, cx))),
-            ],
-            false if changed.is_some() => vec![
-                seg("changes-file-tab", "File", file_tab)
-                    .tooltip_beside(|_, cx| crate::tooltip::text("The whole file", cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::File, cx))),
-            ],
-            false => Vec::new(),
-        };
-        let diff = changed.map(|file| {
-            seg("changes-diff-tab", "Diff", viewing.tab == Tab::Diff)
-                .children(file.lines.filter(|_| !narrow).map(counts))
-                .tooltip_beside(|_, cx| crate::tooltip::text("What the branch changed in it", cx))
-                .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::Diff, cx)))
-        });
-        let switch = (!wholes.is_empty()).then(|| {
+        let switch = (!segs.is_empty()).then(|| {
             div()
                 .flex_none()
                 .ml(style::space::S10)
@@ -966,12 +1122,11 @@ impl ChangesView {
                 .bg(style::bg())
                 .border_1()
                 .border_color(style::border())
-                .children(wholes)
-                .children(diff)
+                .children(segs)
                 .into_any_element()
         });
         let state = chip.into_iter().chain(switch);
-        let diff_controls = (viewing.tab == Tab::Diff).then(|| {
+        let diff_controls = (viewing.tab == Tab::Diff && fit.diff_controls).then(|| {
             let fits = self.split_fits(self.ch);
             let split = control(
                 "changes-file-split",
@@ -1031,7 +1186,7 @@ impl ChangesView {
             })
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ChangesEvent::Edit)))
             .child(icon(Icon::Pencil, style::icon::I12).text_color(style::muted()))
-            .when(!tight, |d| d.child("Edit"));
+            .when(fit.labels, |d| d.child("Edit"));
         let owner = (cx.entity_id(), "changes-file-menu");
         let menu = self.file_menu.then(|| {
             let this = cx.entity().downgrade();
@@ -1050,7 +1205,7 @@ impl ChangesView {
                         div().id("changes-file-menu").child(
                             menu_panel(
                                 &chasm_ui::theme::Palette::dark(),
-                                &self.menu_items(),
+                                &self.menu_items(cx),
                                 move |pick: MenuPick, window, cx| {
                                     this.update(cx, |this, cx| this.picked(pick, window, cx))
                                         .ok();
@@ -1124,8 +1279,7 @@ impl ChangesView {
             .children(state)
             .child(div().flex_1())
             .children(diff_controls.into_iter().flatten())
-            .child(find)
-            .child(edit)
+            .when(fit.tools, |d| d.child(find).child(edit))
             .child(more)
             .child(
                 div()
@@ -1241,3 +1395,65 @@ impl ChangesView {
 
 /// Reads a file's lines, off the main thread.
 type Reader = Arc<dyn Fn() -> Result<Text, &'static str> + Send + Sync>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_keeps_its_extension_apart_from_its_stem() {
+        assert_eq!(name_parts("guide.md"), ("guide", ".md"));
+        assert_eq!(name_parts("archive.tar.gz"), ("archive.tar", ".gz"));
+        assert_eq!(name_parts("Makefile"), ("Makefile", ""));
+        assert_eq!(name_parts(".gitignore"), (".gitignore", ""));
+        assert_eq!(name_parts("notes."), ("notes.", ""));
+        assert_eq!(name_parts("data.verylongext"), ("data.verylongext", ""));
+        assert_eq!(name_parts("page.markdown"), ("page", ".markdown"));
+    }
+
+    #[test]
+    fn a_switch_offers_the_views_the_file_has() {
+        assert_eq!(
+            views(true, true),
+            [View::Rendered, View::Source, View::Diff]
+        );
+        assert_eq!(views(true, false), [View::Rendered, View::Source]);
+        assert_eq!(views(false, true), [View::File, View::Diff]);
+        assert!(views(false, false).is_empty());
+    }
+
+    #[test]
+    fn a_wide_bar_shows_everything() {
+        let fit = bar_fit(px(800.), 3, true);
+        assert_eq!(
+            fit,
+            BarFit {
+                labels: true,
+                counts: true,
+                diff_controls: true,
+                tools: true,
+                full_switch: true,
+            }
+        );
+        // Before the panel's width is known.
+        assert_eq!(bar_fit(px(0.), 3, true), fit);
+    }
+
+    #[test]
+    fn a_bar_gives_way_as_the_panel_narrows() {
+        let fit = bar_fit(px(500.), 3, true);
+        assert!(!fit.labels && !fit.counts && !fit.diff_controls);
+        assert!(fit.full_switch && fit.tools);
+        // Three views need more room side by side than two.
+        assert!(!bar_fit(px(450.), 3, false).full_switch);
+        assert!(bar_fit(px(450.), 2, false).full_switch);
+        // A plain file with no switch keeps its folder longer.
+        assert!(bar_fit(px(500.), 0, false).labels);
+    }
+
+    #[test]
+    fn a_narrow_bar_keeps_one_toggle_and_moves_find_and_edit_to_the_menu() {
+        let fit = bar_fit(px(320.), 2, true);
+        assert!(!fit.full_switch && !fit.tools && !fit.diff_controls && !fit.labels);
+    }
+}

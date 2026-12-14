@@ -3284,7 +3284,7 @@ mod tests {
         let (view, cx) = file_panel(dir.path(), &[], cx);
         view.update(cx, |view, cx| view.view_local(page.clone(), None, cx));
         cx.run_until_parked();
-        let items = view.read_with(cx, |view, _| view.menu_items());
+        let items = view.read_with(cx, |view, cx| view.menu_items(cx));
         let item = (items.iter())
             .find(|item| item.label.as_ref() == "Open in browser")
             .expect("Open in browser");

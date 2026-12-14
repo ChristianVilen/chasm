@@ -192,6 +192,8 @@ The bar above the file shows:
 
 A `.md` or `.markdown` file opens rendered, as the chat renders a reply: headings, lists, tables, code blocks, alerts, task lists and images from the file's folder. The bar's **Rendered | Source** switch, which takes the place of **File** for a changed file, shows its lines instead. The file shows the way you left it until Chasm quits, and switching keeps the same part of it in view. **Edit** opens the editor at the block at the top.
 
+In a narrow panel the switch shrinks to one button naming the view that shows; click it for the next. **Find** and **Edit** move into the **⋯** menu.
+
 Links in a rendered file open from the file's folder. Another Markdown or text file opens in the panel, `#heading` scrolls to that heading, an HTML file opens in the browser, and a web address opens in your browser. Markdown links in a chat also open rendered in the panel. Find and go to line work on the rendered file too.
 
 ### Find and go to line
