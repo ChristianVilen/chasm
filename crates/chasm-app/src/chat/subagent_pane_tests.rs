@@ -125,6 +125,66 @@ fn a_live_agent_shows_its_scope_folded_and_follows_what_comes(cx: &mut TestAppCo
     assert!(!shows(cx, "agent-pane-note"));
 }
 
+/// A shell call of subagent `n`'s, finished or, without `output`, still
+/// running.
+fn ran(n: &str, k: u64, command: &str, output: Option<&str>) -> TimelineRow {
+    let result = output.map(|o| json!({"outcome": "Success", "preview": o}));
+    let mut row = scoped(
+        n,
+        k,
+        json!({"ToolCall": {
+            "tool": "Bash", "name": "Bash", "input": {"command": command},
+            "result": result,
+        }}),
+    );
+    if output.is_none() {
+        row.item.status = chasm_model::ItemStatus::Streaming;
+    }
+    row
+}
+
+#[gpui::test]
+fn a_working_agents_latest_call_shows_live_as_the_leads_does(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Working));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let scope = ScopeId::Agent { task: a.clone() };
+    let id = |k: u64| -> chasm_model::ItemId {
+        serde_json::from_value(json!(format!("agent:a:{k}"))).unwrap()
+    };
+    let rows = vec![
+        said("a", 1, "I'll look around."),
+        ran("a", 2, "ls", Some("src")),
+        ran("a", 3, "git log -1", Some("abc")),
+        ran("a", 4, "cargo test", None),
+    ];
+    serve_scope(cx, 1, scope.clone(), 400, rows);
+    frames(cx);
+    // The calls before the latest fold into a run row; the latest has a
+    // live row of its own, as in the lead's transcript.
+    let live = [
+        RowKey::Item(scope.clone(), id(1)),
+        RowKey::Run(scope.clone(), id(2)),
+        RowKey::Live(scope.clone(), id(2)),
+    ];
+    assert_eq!(pane_rows(&chat, cx), live);
+    let members = chat.read_with(cx, |chat, _| {
+        (chat.agent_pane.rows.iter())
+            .map(|r| r.members.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(members[1], [id(2), id(3)]);
+    assert_eq!(members[2], [id(4)]);
+
+    // Once the agent ends, its last call joins the run and the live row
+    // goes.
+    let finished = one(State::Finished);
+    serve_live(cx, vec![(1, finished.snapshot())], 1);
+    serve_scope(cx, 1, ScopeId::Main {}, 300, finished.rows.clone());
+    frames(cx);
+    assert_eq!(pane_rows(&chat, cx), live[..2]);
+}
+
 #[gpui::test]
 fn a_finished_agent_keeps_its_rows_and_shows_its_report_and_files(cx: &mut TestAppContext) {
     let (chat, cx) = shown(cx, &one(State::Working));

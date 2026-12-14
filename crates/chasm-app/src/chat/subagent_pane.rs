@@ -548,7 +548,7 @@ impl ChatView {
             self.agent_pane.list.remeasure();
         }
         let view = self.agent_scope(cx);
-        let mut rows = self.model.project_scope(&scope, view);
+        let mut rows = self.model.project_scope(&scope, view, live == Some(true));
         if let Some(id) = &reported {
             rows.retain(|r| !matches!(&r.key, model::RowKey::Item(_, item) if item == id));
         }

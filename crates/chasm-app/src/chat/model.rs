@@ -314,7 +314,8 @@ impl ChatModel {
     pub fn project(&mut self, main: Option<&TimelineView>, tail: &Tail) -> Vec<Row> {
         let mut out = Vec::new();
         self.streaming_calls.clear();
-        self.scope(&ScopeId::Main {}, 0, main, &mut out);
+        let working = self.running.is_some();
+        self.scope(&ScopeId::Main {}, 0, main, working, &mut out);
         self.reveal = None;
         for (id, ver) in &tail.prompts {
             if main.is_some_and(|v| v.get(id).is_some()) {
@@ -380,10 +381,16 @@ impl ChatModel {
     /// The rows of `scope` alone, as the transcript of its own view: at
     /// depth 0, folded as [`Self::project`] folds that scope, with no
     /// prompts or status row after it. `view` is the scope's view if it is
-    /// subscribed.
-    pub fn project_scope(&mut self, scope: &ScopeId, view: Option<&TimelineView>) -> Vec<Row> {
+    /// subscribed. While the scope's agent is `working`, its last run shows
+    /// its latest call on a live row, as the main transcript's does.
+    pub fn project_scope(
+        &mut self,
+        scope: &ScopeId,
+        view: Option<&TimelineView>,
+        working: bool,
+    ) -> Vec<Row> {
         let mut out = Vec::new();
-        self.scope(scope, 0, view, &mut out);
+        self.scope(scope, 0, view, working, &mut out);
         spaced(out)
     }
 
@@ -409,6 +416,7 @@ impl ChatModel {
         scope: &ScopeId,
         depth: u8,
         view: Option<&TimelineView>,
+        working: bool,
         out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(view) = view else {
@@ -579,10 +587,12 @@ impl ChatModel {
                 row.ver = h.finish();
             }
         }
-        // The transcript's last run is live while its turn runs.
-        let live = main
-            && self.running.is_some()
-            && run.last().is_some_and(|r| r.item.turn == self.running);
+        // The scope's last run is live while its agent works; in the main
+        // transcript, only while that run's turn is the one running.
+        let live = working
+            && run
+                .last()
+                .is_some_and(|r| !main || r.item.turn == self.running);
         self.flush_run(scope, depth, &mut run, live, out);
         if main {
             self.files(&turn, cut, out);
