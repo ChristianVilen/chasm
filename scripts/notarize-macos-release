@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Notarizes a signed release Chasm.app and staples the ticket; see usage below.
+set -euo pipefail
+
+# Only system tools may handle the App Store Connect API key.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/notarize-macos-release APP
+
+Submits APP, signed by scripts/sign-macos-release, to Apple's notary
+service as a zip, waits for the verdict (up to an hour), prints the
+service's log when it isn't Accepted, and staples the ticket to APP, so
+Gatekeeper accepts it offline. Then it checks the result with
+scripts/verify-macos-release --notarized.
+
+The App Store Connect API key comes from the environment and is deleted
+afterwards:
+
+  ASC_KEY_ID     the key's ID
+  ASC_ISSUER_ID  its issuer ID
+  ASC_KEY_P8     the private key, the contents of AuthKey_<ID>.p8
+USAGE
+}
+
+die() {
+  echo "notarize-macos-release: $*" >&2
+  exit 1
+}
+
+case "${1:-}" in
+  -h | --help) usage; exit 0 ;;
+esac
+[[ $# -eq 1 ]] || { usage >&2; exit 2; }
+app=$1
+[[ -d "$app" && ! -L "$app" && "$app" == *.app ]] || die "not an app bundle: $app"
+for name in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8; do
+  [[ -n "${!name:-}" ]] || die "$name is not set"
+done
+[[ "$ASC_KEY_ID" =~ ^[A-Z0-9]+$ ]] || die "ASC_KEY_ID must be alphanumeric"
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/chasm-notarization.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+key="$work/AuthKey_$ASC_KEY_ID.p8"
+(umask 077 && printf '%s\n' "$ASC_KEY_P8" >"$key")
+credentials=(--key "$key" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID")
+
+# ditto keeps the extended attributes chasm-file-picker's signature lives in.
+submission="$work/$(basename "$app" .app).zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$submission"
+
+# The exit status alone doesn't tell a rejection apart, so read the result.
+result="$work/result.json"
+xcrun notarytool submit "$submission" "${credentials[@]}" --wait --timeout 1h \
+  --output-format json >"$result" || true
+if ! id="$(plutil -extract id raw -o - "$result" 2>/dev/null)" ||
+  ! status="$(plutil -extract status raw -o - "$result" 2>/dev/null)"; then
+  cat "$result" >&2 || true
+  die "notarytool reported no submission result"
+fi
+echo "notarization $id: $status"
+if [[ "$status" != Accepted ]]; then
+  xcrun notarytool log "$id" "${credentials[@]}" >&2 || true
+  die "notarization was not accepted: $status"
+fi
+# The log also lists warnings on an accepted submission.
+xcrun notarytool log "$id" "${credentials[@]}" || true
+rm -f "$key"
+
+"$script_dir/stapler" staple "$app"
+"$script_dir/verify-macos-release" --notarized "$app"

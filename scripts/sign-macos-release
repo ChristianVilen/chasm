@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Signs a release Chasm.app with chasm's Developer ID; see usage below.
+set -euo pipefail
+
+# Only system tools may handle the signing key.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/sign-macos-release [--identity NAME] APP
+
+Signs APP, a Chasm.app from scripts/package, for release: every executable
+in Contents/MacOS, then the bundle, with the hardened runtime and a secure
+timestamp and without entitlements. The helpers get the identifiers
+fi.zendit.chasm.NAME, as scripts/assemble-bundle gives them. Then it checks
+the result with scripts/verify-macos-release.
+
+By default it signs with "Developer ID Application: Zendit Oy (YG824X87Y2)",
+imported into a temporary keychain from the environment and deleted
+afterwards:
+
+  APPLE_DEVELOPER_ID_CERT_BASE64    the identity's .p12, base64
+  APPLE_DEVELOPER_ID_CERT_PASSWORD  its password
+
+  --identity NAME  for testing the script: sign with NAME, an identity
+                   already on the keychain search list (such as "chasm local
+                   signing"), and verify with --any-identity. Such a bundle
+                   can't be notarized or installed by the updater.
+USAGE
+}
+
+die() {
+  echo "sign-macos-release: $*" >&2
+  exit 1
+}
+
+release_identity="Developer ID Application: Zendit Oy (YG824X87Y2)"
+bundle_id=fi.zendit.chasm
+local_identity=""
+app=""
+while (($#)); do
+  case "$1" in
+    --identity)
+      (($# >= 2)) && [[ -n "$2" ]] || { usage >&2; exit 2; }
+      local_identity=$2
+      shift
+      ;;
+    -h | --help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *)
+      [[ -z "$app" ]] || { usage >&2; exit 2; }
+      app=$1
+      ;;
+  esac
+  shift
+done
+[[ -n "$app" ]] || { usage >&2; exit 2; }
+[[ -d "$app" && ! -L "$app" && "$app" == *.app ]] || die "not an app bundle: $app"
+plist="$app/Contents/Info.plist"
+[[ "$(plutil -extract CFBundleIdentifier raw "$plist" 2>/dev/null)" == "$bundle_id" ]] ||
+  die "$app is not a bundle with id $bundle_id; release bundles are stable-channel ones"
+main="$(plutil -extract CFBundleExecutable raw "$plist")"
+[[ -f "$app/Contents/MacOS/$main" ]] || die "no main executable $main in $app"
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+keychain_args=()
+verify_args=()
+if [[ -n "$local_identity" ]]; then
+  # The identity's SHA-1, so codesign can't pick another with the same name.
+  hash="$(security find-identity -p codesigning |
+    awk -v name="\"$local_identity\"" '
+      /Valid identities only/ { exit }
+      $2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2; exit }')"
+  [[ -n "$hash" ]] || die "no code signing identity \"$local_identity\" on the keychain search list"
+  verify_args+=(--any-identity)
+else
+  [[ -n "${APPLE_DEVELOPER_ID_CERT_BASE64:-}" ]] ||
+    die "APPLE_DEVELOPER_ID_CERT_BASE64 is not set; release signing imports \"$release_identity\" from it (--identity NAME signs with a local identity, for testing)"
+  [[ -n "${APPLE_DEVELOPER_ID_CERT_PASSWORD:-}" ]] ||
+    die "APPLE_DEVELOPER_ID_CERT_PASSWORD is not set"
+
+  work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/chasm-signing.XXXXXX")"
+  keychain="$work/signing.keychain-db"
+  keychain_password="$(openssl rand -hex 32)"
+  original_keychains=()
+  restore_search_list=false
+  keychain_created=false
+  set_search_list() {
+    security list-keychains -d user -s "$@" ${original_keychains[@]+"${original_keychains[@]}"}
+  }
+  cleanup() {
+    local status=$? failed=false
+    if $restore_search_list; then set_search_list >/dev/null 2>&1 || failed=true; fi
+    if $keychain_created; then security delete-keychain "$keychain" >/dev/null 2>&1 || failed=true; fi
+    rm -rf "$work"
+    if $failed; then
+      echo "sign-macos-release: could not restore the keychain search list or delete $keychain" >&2
+      exit 1
+    fi
+    exit "$status"
+  }
+  trap cleanup EXIT
+
+  # codesign finds the identity's key through the search list. Only a
+  # disposable CI runner's search list is changed; a Mac's stays as it is.
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    while IFS= read -r line; do
+      line="${line#*\"}"
+      [[ -n "$line" ]] && original_keychains+=("${line%\"}")
+    done < <(security list-keychains -d user)
+  fi
+  (umask 077 && printf '%s' "$APPLE_DEVELOPER_ID_CERT_BASE64" | base64 --decode >"$work/identity.p12") ||
+    die "APPLE_DEVELOPER_ID_CERT_BASE64 is not base64"
+  security create-keychain -p "$keychain_password" "$keychain"
+  keychain_created=true
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+    restore_search_list=true
+    set_search_list "$keychain"
+  fi
+  security set-keychain-settings -lut 21600 "$keychain"
+  security unlock-keychain -p "$keychain_password" "$keychain"
+  security import "$work/identity.p12" -k "$keychain" -f pkcs12 \
+    -P "$APPLE_DEVELOPER_ID_CERT_PASSWORD" -T /usr/bin/codesign >/dev/null ||
+    die "security could not import the certificate; check APPLE_DEVELOPER_ID_CERT_PASSWORD"
+  rm -f "$work/identity.p12"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: \
+    -s -k "$keychain_password" "$keychain" >/dev/null
+
+  # Exactly one valid identity of that name in the imported keychain.
+  hashes="$(security find-identity -v -p codesigning "$keychain" |
+    awk -v name="\"$release_identity\"" '$2 ~ /^[0-9A-F]{40}$/ && index($0, " " name) { print $2 }')"
+  [[ "$hashes" =~ ^[0-9A-F]{40}$ ]] ||
+    die "the certificate holds no single valid \"$release_identity\" identity"
+  hash=$hashes
+  keychain_args=(--keychain "$keychain")
+fi
+
+sign() {
+  codesign --force --options runtime --timestamp ${keychain_args[@]+"${keychain_args[@]}"} \
+    --sign "$hash" "$@"
+}
+# The helpers before the bundle, whose signature requires theirs and seals
+# the main executable and Info.plist. chasm-file-picker, a script, keeps its
+# signature in extended attributes.
+for file in "$app/Contents/MacOS"/*; do
+  [[ "$(basename "$file")" == "$main" ]] && continue
+  [[ -f "$file" && ! -L "$file" && -x "$file" ]] || die "not an executable: $file"
+  sign --prefix "$bundle_id." "$file"
+done
+sign "$app"
+
+"$script_dir/verify-macos-release" ${verify_args[@]+"${verify_args[@]}"} "$app"

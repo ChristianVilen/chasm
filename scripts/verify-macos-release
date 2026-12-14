@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Checks a signed release Chasm.app; see usage below.
+set -euo pipefail
+
+# Only system tools evaluate release signatures.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/verify-macos-release [--notarized] [--any-identity] APP
+
+Checks that APP is a chasm release bundle as scripts/sign-macos-release
+leaves it:
+
+- its files are exactly those scripts/package puts there (Info.plist, the
+  executables scripts/bundle-files names, the icon) and the signature, all
+  directories and regular files;
+- Info.plist names fi.zendit.chasm on the stable channel, and its version is
+  what every binary's --version prints;
+- each binary is arm64 and doesn't honour the update-test feature's trust
+  overrides (CHASM_UPDATE_PUBKEY), which release builds never enable;
+- every executable is signed with the hardened runtime, a secure timestamp,
+  no entitlements and its own identifier (fi.zendit.chasm for the bundle,
+  fi.zendit.chasm.NAME for the others) by chasm's Developer ID (team
+  YG824X87Y2), and the bundle satisfies the requirement the updater checks
+  a staged update against (chasm_update::verify::RELEASE_CODESIGN_REQUIREMENT).
+
+  --notarized     also require a stapled notarization ticket and Gatekeeper's
+                  "Notarized Developer ID" assessment
+  --any-identity  skip the Developer ID, team and timestamp checks, for a
+                  bundle signed with a local identity to test the scripts
+USAGE
+}
+
+die() {
+  echo "verify-macos-release: $*" >&2
+  exit 1
+}
+
+notarized=false
+any_identity=false
+app=""
+while (($#)); do
+  case "$1" in
+    --notarized) notarized=true ;;
+    --any-identity) any_identity=true ;;
+    -h | --help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *)
+      [[ -z "$app" ]] || { usage >&2; exit 2; }
+      app=$1
+      ;;
+  esac
+  shift
+done
+[[ -n "$app" ]] || { usage >&2; exit 2; }
+[[ -d "$app" && ! -L "$app" && "$app" == *.app ]] || die "not an app bundle: $app"
+if $notarized && $any_identity; then
+  die "--notarized needs the Developer ID checks; drop --any-identity"
+fi
+
+bundle_id=fi.zendit.chasm
+team=YG824X87Y2
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+names=()
+while IFS= read -r name; do names+=("$name"); done < <("$script_dir/bundle-files" --names)
+
+# Exactly the files scripts/package assembles, the signature, and the
+# notarization ticket once stapled.
+expected="Contents
+Contents/Info.plist
+Contents/MacOS
+Contents/Resources
+Contents/Resources/chasm.icns
+Contents/_CodeSignature
+Contents/_CodeSignature/CodeResources"
+for name in "${names[@]}"; do expected+=$'\n'"Contents/MacOS/$name"; done
+$notarized && expected+=$'\n'"Contents/CodeResources"
+expected="$(LC_ALL=C sort <<<"$expected")"
+layout="$(cd "$app" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
+if $notarized; then
+  [[ "$layout" == "$expected" ]] || die "unexpected files in $app (want the stapled ticket Contents/CodeResources):
+$(diff <(echo "$expected") <(echo "$layout") || true)"
+else
+  # Unstapled or stapled.
+  stripped="$(grep -vx 'Contents/CodeResources' <<<"$layout")"
+  [[ "$stripped" == "$expected" ]] || die "unexpected files in $app:
+$(diff <(echo "$expected") <(echo "$stripped") || true)"
+fi
+other="$(cd "$app" && find . -mindepth 1 ! -type d ! -type f)"
+[[ -z "$other" ]] || die "not a directory or regular file, which the updater refuses: $other"
+
+plist="$app/Contents/Info.plist"
+key() { plutil -extract "$1" raw "$plist" 2>/dev/null; }
+[[ "$(key CFBundleIdentifier)" == "$bundle_id" ]] || die "CFBundleIdentifier isn't $bundle_id"
+[[ "$(key CFBundleExecutable)" == "${names[0]}" ]] || die "CFBundleExecutable isn't ${names[0]}"
+[[ "$(key ChasmChannel)" == stable ]] || die "ChasmChannel isn't stable"
+version="$(key CFBundleShortVersionString)"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "invalid CFBundleShortVersionString: $version"
+
+# The updater's requirement for a staged bundle.
+updater_requirement="anchor apple generic and identifier \"$bundle_id\" and certificate leaf[subject.OU] = \"$team\""
+# A Developer ID Application certificate, issued under Apple's Developer ID CA.
+developer_id="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists"
+developer_id+=" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
+developer_id+=" and certificate leaf[subject.OU] = \"$team\""
+
+# One executable's signature: hardened runtime, identifier, no entitlements,
+# and unless --any-identity the Developer ID and a secure timestamp.
+check_signature() {
+  local file=$1 identifier=$2 info
+  info="$(codesign -d --verbose=4 "$file" 2>&1)" || die "no readable signature: $file"
+  [[ "$(sed -n 's/^Identifier=//p' <<<"$info")" == "$identifier" ]] ||
+    die "$file is not signed as $identifier"
+  grep -Eq '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' <<<"$info" ||
+    die "$file is not signed with the hardened runtime"
+  if [[ -n "$(codesign -d --entitlements - "$file" 2>/dev/null)" ]]; then
+    die "$file has entitlements; release executables have none"
+  fi
+  if ! $any_identity; then
+    [[ "$(sed -n 's/^TeamIdentifier=//p' <<<"$info")" == "$team" ]] ||
+      die "$file is not signed by team $team"
+    grep -q '^Timestamp=' <<<"$info" || die "$file has no secure timestamp"
+    codesign --verify --strict -R="identifier \"$identifier\" and $developer_id" "$file" ||
+      die "$file is not signed with chasm's Developer ID"
+  fi
+}
+
+for name in "${names[@]}"; do
+  file="$app/Contents/MacOS/$name"
+  if [[ "$name" == "${names[0]}" ]]; then
+    identifier=$bundle_id
+  else
+    identifier="$bundle_id.$name"
+  fi
+  check_signature "$file" "$identifier"
+  # Scripts have neither an architecture nor --version.
+  if [[ "$(head -c 2 "$file")" == "#!" ]]; then
+    continue
+  fi
+  [[ "$(lipo -archs "$file")" == arm64 ]] || die "$file is not arm64 only"
+  if grep -aq CHASM_UPDATE_PUBKEY "$file"; then
+    die "$file reads CHASM_UPDATE_PUBKEY: built with the update-test feature"
+  fi
+  # As the updater probes a staged binary.
+  printed="$(env -i PATH=/usr/bin:/bin HOME="$HOME" CHASM_CHANNEL="verify-release-$$" \
+    "$file" --version </dev/null 2>/dev/null)" || die "$file --version failed"
+  [[ "$printed" == "$name $version" ]] || die "$file --version printed \"$printed\", not \"$name $version\""
+done
+
+codesign --verify --strict --deep --verbose=2 "$app" || die "the bundle's signature doesn't verify"
+if ! $any_identity; then
+  codesign --verify --strict --deep -R="$updater_requirement" "$app" ||
+    die "the bundle doesn't satisfy the updater's requirement: $updater_requirement"
+fi
+if $notarized; then
+  "$script_dir/stapler" validate "$app" || die "no valid stapled notarization ticket"
+  assessment="$(spctl --assess --type execute --verbose=4 "$app" 2>&1)" ||
+    die "Gatekeeper rejects $app: $assessment"
+  grep -qx 'source=Notarized Developer ID' <<<"$assessment" ||
+    die "Gatekeeper doesn't see a notarized Developer ID app: $assessment"
+fi
+codesign -d -r- --verbose=2 "$app" 2>&1
+echo "verified $app ($version)"
