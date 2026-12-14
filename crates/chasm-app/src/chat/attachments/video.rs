@@ -188,33 +188,49 @@ fn still(_: &Path) -> Option<Vec<u8>> {
     None
 }
 
-/// The duration in an MP4 or QuickTime file's `moov/mvhd` box. It reads
-/// only box headers on the way, seeking past the media.
+/// The duration of an MP4 or QuickTime file: its `moov/mvhd` box's, or
+/// for a fragmented file whose `mvhd` leaves it at 0, its
+/// `moov/mvex/mehd` box's. It reads only box headers on the way, seeking
+/// past the media. A duration of 0 or all ones is unknown.
 fn duration_ms(file: &mut (impl Read + Seek)) -> Option<u64> {
     let end = file.seek(SeekFrom::End(0)).ok()?;
     file.seek(SeekFrom::Start(0)).ok()?;
-    let moov = find_box(file, end, b"moov")?;
-    let mvhd_end = find_box(file, moov, b"mvhd")?;
-    let mut head = [0u8; 4];
-    file.read_exact(&mut head).ok()?;
-    let mut rest = [0u8; 28];
-    let take = if head[0] == 1 { 28 } else { 16 };
-    if file.stream_position().ok()? + take as u64 > mvhd_end {
+    let moov_end = find_box(file, end, b"moov")?;
+    let moov = file.stream_position().ok()?;
+    let mvhd = find_box(file, moov_end, b"mvhd")?;
+    // Version and flags, then creation and modification times of a width
+    // by version, the timescale and the duration.
+    let width = match uint(file, mvhd, 4)? >> 24 {
+        1 => 8,
+        _ => 4,
+    };
+    uint(file, mvhd, width)?;
+    uint(file, mvhd, width)?;
+    let scale = uint(file, mvhd, 4)?;
+    let mut duration = uint(file, mvhd, width)?;
+    if duration == 0 {
+        file.seek(SeekFrom::Start(moov)).ok()?;
+        let mvex = find_box(file, moov_end, b"mvex")?;
+        let mehd = find_box(file, mvex, b"mehd")?;
+        let width = match uint(file, mehd, 4)? >> 24 {
+            1 => 8,
+            _ => 4,
+        };
+        duration = uint(file, mehd, width)?;
+    }
+    let unknown = [0, u32::MAX as u64, u64::MAX].contains(&duration);
+    (scale > 0 && !unknown).then(|| (duration as u128 * 1000 / scale as u128) as u64)
+}
+
+/// Reads the big-endian number in the next `width` bytes, at most 8, of a
+/// box that ends at `end`.
+fn uint(file: &mut (impl Read + Seek), end: u64, width: usize) -> Option<u64> {
+    if file.stream_position().ok()? + width as u64 > end {
         return None;
     }
-    file.read_exact(&mut rest[..take]).ok()?;
-    let (scale, duration) = match head[0] {
-        1 => (
-            u32::from_be_bytes(rest[16..20].try_into().ok()?),
-            u64::from_be_bytes(rest[20..28].try_into().ok()?),
-        ),
-        _ => (
-            u32::from_be_bytes(rest[8..12].try_into().ok()?),
-            u32::from_be_bytes(rest[12..16].try_into().ok()?) as u64,
-        ),
-    };
-    (scale > 0 && duration != u64::MAX && duration != u32::MAX as u64)
-        .then(|| (duration as u128 * 1000 / scale as u128) as u64)
+    let mut bytes = [0u8; 8];
+    file.read_exact(&mut bytes[..width]).ok()?;
+    Some(bytes[..width].iter().fold(0, |n, &b| n << 8 | b as u64))
 }
 
 /// Seeks to the body of the first box of `kind` from here up to `end`,
@@ -248,8 +264,12 @@ fn find_box(file: &mut (impl Read + Seek), end: u64, kind: &[u8; 4]) -> Option<u
     }
 }
 
-/// `ms` as a clock: "0:07", "12:30", "1:02:03".
+/// `ms` as a clock: "0:07", "12:30", "1:02:03", or in tenths of a
+/// second under one, so a short clip never reads "0:00": "0.3s".
 pub fn clock(ms: u64) -> String {
+    if ms < 950 {
+        return format!("0.{}s", ((ms + 50) / 100).max(1));
+    }
     let s = (ms + 500) / 1000;
     match s / 3600 {
         0 => format!("{}:{:02}", s / 60, s % 60),
@@ -348,9 +368,82 @@ mod tests {
         assert_eq!(duration_ms(&mut Cursor::new(unknown)), None);
     }
 
+    /// A track with its header, edit list and media header, the way a
+    /// screen recorder's trimmed export carries one.
+    fn trak(scale: u32, duration: u32) -> Vec<u8> {
+        let mut tkhd = vec![0; 24];
+        tkhd[20..24].copy_from_slice(&duration.to_be_bytes());
+        tkhd.extend([0; 60]);
+        let mut elst = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        elst.extend(duration.to_be_bytes());
+        elst.extend([0, 0, 0, 0x14, 0, 1, 0, 0]);
+        let mut mdhd = vec![0; 12];
+        mdhd.extend(scale.to_be_bytes());
+        mdhd.extend(duration.to_be_bytes());
+        mdhd.extend([0; 4]);
+        boxed(
+            b"trak",
+            &[
+                boxed(b"tkhd", &tkhd),
+                boxed(b"edts", &boxed(b"elst", &elst)),
+                boxed(b"mdia", &boxed(b"mdhd", &mdhd)),
+            ]
+            .concat(),
+        )
+    }
+
+    #[test]
+    fn reads_a_trimmed_clip_shorter_than_a_second() {
+        // A quarter second at 600 a second, the movie after the media.
+        let clip = [
+            boxed(b"ftyp", b"mp42\0\0\0\x01isommp41mp42"),
+            boxed(b"mdat", &[7; 3000]),
+            boxed(b"moov", &[mvhd(0, 600, 150), trak(600, 150)].concat()),
+        ]
+        .concat();
+        let ms = duration_ms(&mut Cursor::new(clip));
+        assert_eq!(ms, Some(250));
+        assert_eq!(detail(ms, 3100), "0.3s");
+        // An encoded clip of the same shape, as ffprobe reads it: 0.25s.
+        let real = include_bytes!("../../../fixtures/quarter-second.mp4");
+        assert_eq!(duration_ms(&mut Cursor::new(real)), Some(250));
+    }
+
+    #[test]
+    fn a_fragmented_file_has_its_duration_in_its_movie_extends_header() {
+        let ftyp = boxed(b"ftyp", b"iso6");
+        let fragments = boxed(b"moof", &[0; 40]);
+        let fragmented = |mvex: &[u8]| {
+            let moov = boxed(
+                b"moov",
+                &[mvhd(0, 1000, 0), trak(1000, 0), mvex.to_vec()].concat(),
+            );
+            [ftyp.clone(), moov, fragments.clone()].concat()
+        };
+        let mehd0 = boxed(b"mehd", &[[0; 4], 12_500u32.to_be_bytes()].concat());
+        let mehd1 = boxed(
+            b"mehd",
+            &[[1, 0, 0, 0].as_slice(), &90_000u64.to_be_bytes()].concat(),
+        );
+        let trex = boxed(b"trex", &[0; 24]);
+        let got = |mvex: Vec<u8>| duration_ms(&mut Cursor::new(fragmented(&boxed(b"mvex", &mvex))));
+        assert_eq!(got([trex.clone(), mehd0.clone()].concat()), Some(12_500));
+        assert_eq!(got(mehd1), Some(90_000));
+        // No fragment duration, or one of 0, is unknown and never "0:00".
+        assert_eq!(got(trex.clone()), None);
+        assert_eq!(got(boxed(b"mehd", &[0; 8])), None);
+        assert_eq!(got(mehd0[..mehd0.len() - 2].to_vec()), None);
+        let no_mvex = [ftyp, boxed(b"moov", &mvhd(0, 1000, 0))].concat();
+        assert_eq!(duration_ms(&mut Cursor::new(no_mvex)), None);
+    }
+
     #[test]
     fn clocks() {
         assert_eq!(clock(7_400), "0:07");
+        assert_eq!(clock(250), "0.3s");
+        assert_eq!(clock(20), "0.1s");
+        assert_eq!(clock(949), "0.9s");
+        assert_eq!(clock(950), "0:01");
         assert_eq!(clock(750_000), "12:30");
         assert_eq!(clock(3_723_000), "1:02:03");
         assert_eq!(detail(None, 2048), crate::fmt::bytes(2048));
