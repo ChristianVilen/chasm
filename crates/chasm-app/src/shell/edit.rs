@@ -62,6 +62,15 @@ pub(super) fn opens(path: &Path) -> Opens {
     }
 }
 
+/// The command that opens the file at `path` in the system's own editor
+/// for text.
+fn system_text_editor(path: &Path) -> Vec<std::ffi::OsString> {
+    let opener: &[&str] = chasm_editor::by_platform!(&["open", "-t"], &["xdg-open"]);
+    (opener.iter().map(std::ffi::OsString::from))
+        .chain([path.as_os_str().to_owned()])
+        .collect()
+}
+
 impl Shell {
     /// Opens the file at `path` in the editor at `line`, from a link or a
     /// view of it; reveals it if it isn't a file the editor may open.
@@ -134,17 +143,28 @@ impl Shell {
             Ok(planned) => planned,
             Err(why) => return self.hint(why, cx),
         };
-        if planned.terminal {
-            let Some(worktree) = in_worktree.or_else(|| self.selected_worktree()) else {
-                return self.hint("No worktree to open a terminal editor in.", cx);
-            };
-            return self.edit_in_terminal(&planned.argv, &editor, worktree, cx);
-        }
+        let argv = match planned.terminal {
+            true => match in_worktree.or_else(|| self.selected_worktree()) {
+                Some(worktree) => {
+                    // A page would cover the terminal the editor opens in.
+                    self.close_page(cx);
+                    return self.edit_in_terminal(&planned.argv, &editor, worktree, cx);
+                }
+                // A terminal is a worktree's. With none, a file outside
+                // them, Chasm's config say, opens as the system opens text.
+                None if dir => {
+                    return self.hint("No worktree to open a terminal editor in.", cx);
+                }
+                // Tests never start the user's apps.
+                None if cx.is_test() => return,
+                None => system_text_editor(&path),
+            },
+            false => planned.argv,
+        };
         // A demo never starts the user's apps.
         if crate::dev_control::enabled() {
             return;
         }
-        let argv = planned.argv;
         let (done, opened) = async_channel::bounded(1);
         std::thread::spawn(move || done.send_blocking(open_in::launch(&argv)));
         cx.spawn(async move |this, cx| {

@@ -1465,6 +1465,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_terminal_editor_takes_the_settings_page_s_place(cx: &mut TestAppContext) {
+        let (shell, cx) = super::super::sidebar_view::tests::mount(cx);
+        shell.update_in(cx, |shell, window, cx| {
+            shell.worktree = Some(WorktreeRef {
+                project: chasm_protocol::ProjectId("selected".into()),
+                path: "/selected".into(),
+            });
+            shell.test_editor = Some(crate::open_in::Planned {
+                argv: vec!["/bin/vim".into()],
+                terminal: true,
+            });
+            shell.open_settings(window, cx);
+            assert!(shell.page_open());
+            // The config file is in no worktree: the selected one hosts it.
+            shell.edit("/home/u/.config/chasm/config.yaml".into(), Some(3), None, cx);
+            assert!(!shell.page_open());
+            // With no worktree there is no terminal, and the page stays.
+            shell.worktree = None;
+            shell.open_settings(window, cx);
+            shell.edit("/home/u/.config/chasm/config.yaml".into(), Some(3), None, cx);
+            assert!(shell.page_open() && shell.hint.is_none());
+        });
+    }
+
+    #[gpui::test]
     fn terminal_editor_opens_in_the_target_project_at_a_shared_path(cx: &mut TestAppContext) {
         use crate::sidebar::model::tests::{project, worktree};
 
