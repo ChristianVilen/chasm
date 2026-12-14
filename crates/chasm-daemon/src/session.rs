@@ -1358,7 +1358,7 @@ impl Actor {
             }
             Msg::CatalogChanged => {
                 self.refresh_catalog(self.publish.app_watches_live());
-                self.publish_state();
+                self.observe_and_publish();
             }
             Msg::ControlChanged => {
                 self.publish.control_changed();
@@ -1375,7 +1375,7 @@ impl Actor {
                 // The session's harness may have changed, or its list of
                 // commands gone stale.
                 self.refresh_catalog(self.publish.app_watches_live());
-                self.publish_state();
+                self.observe_and_publish();
                 // Behind the facts just sent.
                 let _ = self.engine.out.global.send(GlobalMsg::Ack(ack));
             }
@@ -1429,6 +1429,14 @@ impl Actor {
             }
             None => Cow::Borrowed(projector.live()),
         }
+    }
+
+    /// Publishes the live state with what the agent's files say now. A
+    /// session just loaded shows its agent's title from its first
+    /// publication, and isn't offered a generated title it doesn't need.
+    fn observe_and_publish(&mut self) {
+        self.observe();
+        self.publish_state();
     }
 
     /// Reads what changed in the agent's own files, once the session is

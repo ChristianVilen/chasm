@@ -975,6 +975,61 @@ fn search_history(app: &mut App, query: &str, at_least: usize) -> Vec<HistoryHit
     }
 }
 
+/// A session chasmd hasn't loaded since it started is listed with the
+/// title Claude gave it, as it is once opened, not with its first prompt.
+#[test]
+fn an_unloaded_session_is_listed_with_the_title_claude_gave_it() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        ">>> {}\n{}\n{}\n{}\n{}\n### exit 0\n",
+        user_line(u, "untangle the zebra parser"),
+        system_init(),
+        replay(u, "untangle the zebra parser"),
+        assistant("msg_1", "Untangled."),
+        result()
+    );
+    let mut live = Live::with_vars(&[&script], &[HISTORY_TICK]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    app.act(send(session, "untangle the zebra parser", SendMode::Queue));
+    wait_until("the run to end", || {
+        matches!(
+            live.live_state(&session_id).run,
+            chasm_model::RunState::Ended { .. }
+        )
+    });
+    let transcript = live
+        .fake
+        .path()
+        .join("projects/-p")
+        .join(format!("{SID}.jsonl"));
+    fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    fs::write(
+        &transcript,
+        format!(
+            r#"{{"type":"user","uuid":"e1","parentUuid":null,"sessionId":"{SID}","cwd":"/p","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"untangle the zebra parser"}}}}"#
+        ) + "\n"
+            + r#"{"type":"ai-title","aiTitle":"Zebra parser cleanup"}"#
+            + "\n",
+    )
+    .unwrap();
+    wait_until("the title in the history index", || {
+        live.indexed_title("claude", SID).as_deref() == Some("Zebra parser cleanup")
+    });
+
+    drop(app);
+    live.kill9();
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the session listed", |app| {
+        app.summary(index, session).is_some()
+    });
+    let summary = app.summary(index, session).unwrap();
+    assert_eq!(summary.title.as_deref(), Some("Zebra parser cleanup"));
+}
+
 /// A session made to continue a Claude session chasm didn't start resumes
 /// it in its first run, and search finds that Claude session as the chasm
 /// session from then on.

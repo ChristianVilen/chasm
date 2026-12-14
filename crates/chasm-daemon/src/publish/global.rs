@@ -54,6 +54,7 @@ use chasm_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension};
 
+use self::agent_titles::AgentTitles;
 use self::attention::Attention;
 use self::terminals::Terminals;
 use super::SessionFacts;
@@ -64,6 +65,7 @@ use crate::projector::Projector;
 use crate::source::parse_run;
 use crate::{Shared, cache, disposition, now_ms, seal};
 
+mod agent_titles;
 mod attention;
 pub(crate) mod terminals;
 
@@ -827,11 +829,9 @@ impl Actor {
                 ),
             ))
         })?;
-        // agy's titles, read once for every agy session.
-        let mut agy_titles: Option<HashMap<String, String>> = None;
-        // Claude's, as the history index last read them from its
-        // transcripts, once for every Claude session.
-        let mut claude_titles: Option<HashMap<String, String>> = None;
+        let config = self.setup.settings.config();
+        let mut agent_titles =
+            AgentTitles::new(self.setup.cache_path.with_file_name(INDEX_FILE), &config);
         for row in rows {
             let (
                 (id, cwd, run, created_ms, harness),
@@ -854,29 +854,8 @@ impl Actor {
                 }
                 None => (LiveState::default(), 0),
             };
-            if harness == Harness::Agy
-                && let Some(provider) = &live.provider_session
-            {
-                let titles = agy_titles.get_or_insert_with(|| {
-                    chasm_history::agy::root()
-                        .and_then(|root| chasm_history::agy::metadata(&root, None))
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|m| Some((m.native_id, m.title?)))
-                        .collect()
-                });
-                live.title = titles.get(provider).cloned();
-            }
-            if harness == Harness::Claude
-                && let Some(provider) = &live.provider_session
-            {
-                let titles = claude_titles.get_or_insert_with(|| {
-                    let index = self.setup.cache_path.with_file_name(INDEX_FILE);
-                    chasm_history::index::Searcher::open(&index)
-                        .and_then(|s| s.named_titles(Harness::Claude))
-                        .unwrap_or_default()
-                });
-                live.title = titles.get(provider).cloned();
+            if let Some(provider) = &live.provider_session {
+                live.title = agent_titles.get(harness, &profile, provider);
             }
             let facts = SessionFacts::from_live(&session, &live, created_ms.max(last_activity_ms));
             let control = match controls.as_mut().and_then(|c| c.remove(&id)) {

@@ -12,11 +12,11 @@ use chasm_model::{
     ActionId, Handshake, Harness, Item, ItemBody, Request, RunSeq, RunState, SessionId,
     TurnOutcome, TurnState,
 };
-use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode};
+use chasm_protocol::{ActResult, Action, Created, QuestionAnswer, Rejection, SendMode, Topic};
 use chasm_run::session_dir::{self, IN_LOG, InRecord};
 use serde_json::Value;
 use support::app::App;
-use support::live::{Live, now_ns};
+use support::live::{HISTORY_TICK, Live, now_ns};
 use support::wait_until;
 
 /// The Pi session the scenarios' handshakes name.
@@ -1078,4 +1078,78 @@ fn an_idle_pi_is_stopped_and_resumed_by_the_next_prompt() {
     send(&mut app, session, "What was the word?");
     wait_turn(&live, &session_id, RunSeq(2), 1);
     assert!(args(&live, 1).contains(&PI_SESSION.to_owned()));
+}
+
+/// A session chasmd hasn't loaded since it started is listed with the
+/// name Pi gave it, as it is once opened, not with its first prompt. An
+/// action loading it keeps that name and asks no model for another.
+#[test]
+fn an_unloaded_session_is_listed_with_the_name_pi_gave_it() {
+    let mut runs = scripts("simple-turn");
+    runs[0].push_str("{\"do\": \"exit\", \"code\": 0}\n");
+    let mut live = Live::pi_with_vars(&runs, &[HISTORY_TICK]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    send(&mut app, session, "Say hello.");
+    wait_until("the run to end", || {
+        matches!(live.live_state(&session_id).run, RunState::Ended { .. })
+    });
+    let file = live
+        .pi_agent_dir()
+        .join("sessions/--w--")
+        .join(format!("2026-12-07T00-00-00-000Z_{PI_SESSION}.jsonl"));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let lines = [
+        serde_json::json!({"type": "session", "id": PI_SESSION, "cwd": "/w"}),
+        serde_json::json!({"type": "message", "id": "u1", "parentId": null,
+            "timestamp": "2026-12-07T00:00:00.000Z",
+            "message": {"role": "user", "content": [{"type": "text", "text": "Say hello."}]}}),
+        serde_json::json!({"type": "session_info", "name": "Greeting the user"}),
+    ];
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    fs::write(&file, text).unwrap();
+    wait_until("the name in the history index", || {
+        live.indexed_title("pi", PI_SESSION).as_deref() == Some("Greeting the user")
+    });
+
+    drop(app);
+    live.kill9();
+    let bin = live.fake.path().join("title");
+    support::live::link_script(
+        &bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$0.calls\"\necho 'Generated'\n",
+    );
+    live.os_vars
+        .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
+    live.start();
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    app.wait("the session listed", |app| {
+        app.summary(index, session).is_some()
+    });
+    let summary = app.summary(index, session).unwrap();
+    assert_eq!(summary.title.as_deref(), Some("Greeting the user"));
+
+    // Loaded for the action, it reads Pi's name before it publishes.
+    done(app.act(Action::SetDraft {
+        attachments: Vec::new(),
+        session,
+        text: "next".into(),
+        base_rev: chasm_protocol::DraftRev(0),
+    }));
+    let summary = app.summary(index, session).unwrap();
+    assert_eq!(summary.title.as_deref(), Some("Greeting the user"));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let claimed: bool = live
+        .env
+        .db()
+        .query_row(
+            "SELECT title_claimed FROM sessions WHERE session_id = ?1",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!claimed, "a title was generated");
+    assert!(!live.fake.path().join("title.calls").exists());
 }

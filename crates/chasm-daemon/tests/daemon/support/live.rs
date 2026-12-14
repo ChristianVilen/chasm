@@ -120,7 +120,20 @@ impl Live {
     /// A chasmd whose Claude runs play `claude` (as [`Self::new`]) and whose
     /// Pi runs play `pi` (as [`Self::pi`]).
     pub fn claude_and_pi(claude: &[&str], scripts: &[String]) -> Self {
-        let mut live = Self::unstarted(claude, &[]);
+        Self::claude_and_pi_with_vars(claude, scripts, &[])
+    }
+
+    /// [`Live::pi`] with extra environment variables for chasmd.
+    pub fn pi_with_vars(scripts: &[String], vars: &[(&'static str, &'static str)]) -> Self {
+        Self::claude_and_pi_with_vars(&[], scripts, vars)
+    }
+
+    fn claude_and_pi_with_vars(
+        claude: &[&str],
+        scripts: &[String],
+        vars: &[(&'static str, &'static str)],
+    ) -> Self {
+        let mut live = Self::unstarted(claude, vars);
         let dir = live.pi_dir();
         live.pi = Some(live.fake_harness("pi", &dir, "FAKE_PI_DIR", fake_pi(), scripts));
         // chasmd reads Pi's settings and sessions where the test's own Pi
@@ -426,6 +439,21 @@ impl Live {
 
     pub fn dir(&self, session: &str, run: &str) -> PathBuf {
         run_dir(&self.env.paths, session, run)
+    }
+
+    /// The title the history index keeps of `harness`'s session
+    /// `native_id`, once it read one the harness gave it.
+    pub fn indexed_title(&self, harness: &str, native_id: &str) -> Option<String> {
+        let path = (self.env.paths.data_dir).join(chasm_history::index::INDEX_FILE);
+        let db =
+            rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .ok()?;
+        db.query_row(
+            "SELECT title FROM sessions WHERE harness = ?1 AND native_id = ?2 AND named = 1",
+            [harness, native_id],
+            |r| r.get(0),
+        )
+        .ok()
     }
 
     pub fn log(&self) -> String {

@@ -20,7 +20,7 @@
 //! doesn't allow; those requests are chasm's approval cards. Its other
 //! requests of a client are refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
@@ -625,11 +625,47 @@ impl HarnessDriver for Codex {
         profile: &crate::profile::Profile,
     ) -> Option<Box<dyn Observer>> {
         Some(Box::new(Names {
-            index: crate::slash::disk::codex_home(&profile.harness_env())
-                .join("session_index.jsonl"),
+            index: session_index(&profile.harness_env()),
             ..Names::default()
         }))
     }
+}
+
+/// Codex's index of thread names in the home `env` names.
+pub(crate) fn session_index(env: &BTreeMap<String, String>) -> PathBuf {
+    crate::slash::disk::codex_home(env).join("session_index.jsonl")
+}
+
+/// The name of every thread Codex's `session_index.jsonl` at `index`
+/// names, as [`Names`] reads one thread's: the last whole line for a
+/// thread wins, and one naming it nothing leaves it unnamed.
+pub(crate) fn thread_names(index: &Path) -> HashMap<String, String> {
+    let Ok(bytes) = std::fs::read(index) else {
+        return HashMap::new();
+    };
+    let whole = bytes
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(&[][..], |end| &bytes[..end]);
+    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    for line in whole.split(|&b| b == b'\n') {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(id) = value["id"].as_str() else {
+            continue;
+        };
+        let name = value["thread_name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        names.insert(id.to_owned(), name);
+    }
+    names
+        .into_iter()
+        .filter_map(|(id, name)| Some((id, name?)))
+        .collect()
 }
 
 /// How chasm keeps a rewind's fork point: before the turn it names. A
@@ -1382,6 +1418,28 @@ mod tests {
 
     fn line(id: &str, name: &str) -> String {
         format!("{}\n", json!({"id": id, "thread_name": name}))
+    }
+
+    /// Every thread's name is read as an observer of it reads it.
+    #[test]
+    fn thread_names_take_each_threads_last_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = dir.path().join("session_index.jsonl");
+        assert!(thread_names(&index).is_empty(), "no index");
+        let other = "01a24def-bd19-7ba1-b239-cfdfe316bbf8";
+        let cleared = "01a24def-bd19-7ba1-b239-cfdfe316bbf9";
+        let text = line(THREAD, "first")
+            + &line(other, "kept")
+            + "not json\n"
+            + &line(cleared, "named")
+            + &line(THREAD, " renamed ")
+            + &line(cleared, " ")
+            + r#"{"id":"01a24def-bd19-7ba1-b239-cfdfe316bbf8","thread_name":"unfinished"#;
+        std::fs::write(&index, &text).unwrap();
+        let names = thread_names(&index);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(names[THREAD], "renamed");
+        assert_eq!(names[other], "kept");
     }
 
     #[test]
