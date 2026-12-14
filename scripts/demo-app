@@ -1313,12 +1313,15 @@ stage() {
     mv -f "$dir/.$name.new" "$dir/$name"
   done
   # Like an installation, the staged app runs only the page helper beside
-  # it. A build without WebKitGTK has none.
-  if $linux && [[ -x "$dir/chasm-app" ]]; then
+  # it. A build without WebKitGTK has none, so none from an earlier build
+  # stays.
+  if $linux && ! $headless; then
     local helper
     if helper="$("$dir/chasm-app" --print-webkit-helper 2>/dev/null)"; then
       cp --reflink=auto "$helper" "$dir/.chasm-webkit.new"
       mv -f "$dir/.chasm-webkit.new" "$dir/chasm-webkit"
+    else
+      rm -f "$dir/chasm-webkit"
     fi
   fi
 }

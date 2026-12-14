@@ -36,16 +36,6 @@ fn installed_daemon_finds_new_companions_after_exchange() {
         let (_, path) = fixture.vars.iter().find(|(k, _)| *k == key).unwrap();
         fs::copy(path, source.join(name)).unwrap();
     }
-    // A windowless launcher probe using the same sibling and channel lookup.
-    let probe = source.join("chasm-app");
-    fs::write(
-        &probe,
-        "#!/bin/sh\ncli=\"$(dirname \"$0\")/chasm\"\n\
-         if [ \"$1\" = --version ]; then echo \"chasm-app $(\"$cli\" --version | cut -d' ' -f2-)\"; exit; fi\n\
-         exec \"$cli\" ctl start\n",
-    )
-    .unwrap();
-    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
     let helper = source.join("chasm-webkit");
     fs::write(
         &helper,
@@ -53,6 +43,24 @@ fn installed_daemon_finds_new_companions_after_exchange() {
     )
     .unwrap();
     fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    // The installer checks the helper against the digest the app was built with.
+    let digest = Command::new("sha256sum").arg(&helper).output().unwrap();
+    assert!(digest.status.success(), "{}", text(&digest));
+    let digest = String::from_utf8(digest.stdout).unwrap();
+    let digest = digest.split_whitespace().next().unwrap();
+    // A windowless launcher probe using the same sibling and channel lookup.
+    let probe = source.join("chasm-app");
+    fs::write(
+        &probe,
+        format!(
+            "#!/bin/sh\ncli=\"$(dirname \"$0\")/chasm\"\n\
+         if [ \"$1\" = --version ]; then echo \"chasm-app $(\"$cli\" --version | cut -d' ' -f2-)\"; exit; fi\n\
+         if [ \"$1\" = --print-webkit-helper-sha256 ]; then echo {digest}; exit; fi\n\
+         exec \"$cli\" ctl start\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&probe, fs::Permissions::from_mode(0o755)).unwrap();
     let tools = home.join("tools");
     fs::create_dir(&tools).unwrap();
     for tool in ["git", "dirname", "gio", "desktop-file-validate", "tee"] {

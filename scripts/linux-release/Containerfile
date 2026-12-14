@@ -9,11 +9,12 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 ENV PATH=/rust/bin:$PATH CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
 WORKDIR /src
 
-FROM base AS runtime
+# Everything chasm needs except the browser pane's WebKitGTK and broadwayd.
+FROM base AS core
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 ca-certificates gpg libfontconfig1 libfreetype6 libwayland-client0 \
     libwayland-cursor0 libx11-xcb1 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers \
-    libegl1 libgl1-mesa-dri fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-bin \
+    libegl1 libgl1-mesa-dri fonts-dejavu-core \
     binutils dbus-x11 desktop-file-utils x11-utils xvfb xauth \
     && useradd -m -s /bin/bash tester
 # Jammy's Git lacks worktree list --porcelain -z. Trust only the Git
@@ -26,9 +27,16 @@ RUN key=F911AB184317630C59970973E363C90F8F1B6217 && \
 USER tester
 WORKDIR /home/tester
 ENV HOME=/home/tester
+CMD ["python3", "-I", "-u", "/check.py", "core"]
+
+FROM core AS runtime
+USER root
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    libwebkit2gtk-4.1-0 libgtk-3-bin && rm -rf /var/lib/apt/lists/*
+USER tester
 CMD ["dbus-run-session", "--", "xvfb-run", "-a", "python3", "-I", "-u", "/check.py"]
 
-# Jammy's WebKitGTK is too old to show pages, so they are shown here.
+# The check requires this WebKitGTK to show pages, installed and moved.
 FROM docker.io/library/ubuntu:24.04@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486 AS browser
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 ca-certificates libfontconfig1 libfreetype6 libwayland-client0 \

@@ -79,10 +79,13 @@ tempfile = "3"
 [build-dependencies]
 cc = "1"
 
-# The page helper reports the build ID the other binaries do.
+# The page helper reports the build ID the other binaries do, and the app
+# knows the helper's digest.
 [target.'cfg(target_os = "linux")'.build-dependencies]
 chasm-build = { path = "../chasm-build" }
+sha2 = "0.10"
 
 [package.metadata.cargo-machete]
-# build.rs compiles the native page code with it.
-ignored = ["cc"]
+# build.rs compiles the native page code with cc and hashes the Linux page
+# helper with sha2.
+ignored = ["cc", "sha2"]

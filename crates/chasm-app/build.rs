@@ -35,6 +35,7 @@ fn pkg_config(args: &[&str]) -> Option<String> {
 /// installed set, makes that an error.
 #[cfg(target_os = "linux")]
 fn linux_page_helper() {
+    use sha2::Digest;
     let source = "src/browser_engine/helper.c";
     println!("cargo:rerun-if-changed={source}");
     println!("cargo:rerun-if-env-changed=PKG_CONFIG_PATH");
@@ -78,5 +79,10 @@ fn linux_page_helper() {
         .expect("run the C compiler");
     assert!(status.success(), "compiling {source} failed");
     println!("cargo:rustc-env=CHASM_WEBKIT_HELPER={}", helper.display());
+    // Ties the installed helper to this app even where it can't run.
+    let bytes = std::fs::read(&helper).expect("read the page helper");
+    let digest = sha2::Sha256::digest(&bytes);
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    println!("cargo:rustc-env=CHASM_WEBKIT_HELPER_SHA256={hex}");
     println!("cargo:rustc-cfg=chasm_webkit");
 }

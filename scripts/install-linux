@@ -5,10 +5,12 @@ import argparse
 import ctypes
 import errno
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -92,24 +94,51 @@ def stage(sources, new, channel, links, entry):
     # Probe the staged copies on the destination filesystem, including
     # their dynamic libraries. No display, session or real settings.
     with tempfile.TemporaryDirectory() as home:
-        env = dict(HOME=home, PATH="/usr/bin:/bin", CHASM_CHANNEL=f"install-check-{os.getpid()}")
+        env = dict(HOME=home, PATH="/usr/bin:/bin", LC_ALL="C",
+                   CHASM_CHANNEL=f"install-check-{os.getpid()}")
         subprocess.run(["bash", "-n", new / "chasm-file-picker"], env=env, check=True)
         build = None
         for name in PROGRAMS:
-            if name == "chasm-file-picker":
+            if name in ("chasm-file-picker", HELPER):
                 continue
             try:
                 result = subprocess.check_output([new / name, "--version"], env=env,
                                                  text=True, timeout=10).strip()
             except subprocess.CalledProcessError as error:
-                hint = (" Install WebKitGTK 4.1 and GTK 3's broadwayd "
-                        "(libwebkit2gtk-4.1-0 and libgtk-3-bin on Ubuntu)."
-                        if name == HELPER else "")
-                raise ValueError(f"{name} --version failed ({error.returncode}).{hint}") from None
+                raise ValueError(f"{name} --version failed ({error.returncode})") from None
             binary, _, version = result.partition(" ")
             if binary != name or not version or (build and build != version):
                 raise ValueError(f"unexpected build for {name}: {result!r}")
             build = version
+        return check_helper(new, build, env)
+
+
+def check_helper(new, build, env):
+    """Checks that the staged helper is the one built with chasm-app, then
+    whether it can start. Returns the WebKitGTK or GTK library it can't
+    load, without which chasm works but pages don't show."""
+    helper = new / HELPER
+    found = subprocess.run([new / "chasm-app", "--print-webkit-helper-sha256"], env=env,
+                           capture_output=True, text=True, timeout=10)
+    expected = found.stdout.strip()
+    if found.returncode or not re.fullmatch("[0-9a-f]{64}", expected) or \
+            hashlib.sha256(helper.read_bytes()).hexdigest() != expected:
+        raise ValueError(f"{HELPER} is not the page helper built with this chasm-app; "
+                         "use a complete distribution")
+    result = subprocess.run([helper, "--version"], env=env, capture_output=True, text=True,
+                            timeout=10)
+    if result.returncode == 0:
+        if result.stdout != f"{HELPER} {build}\n":
+            raise ValueError(f"unexpected build for {HELPER}: {result.stdout.strip()!r}")
+        return None
+    # The dynamic loader's complaint, before the helper's own code runs.
+    missing = re.fullmatch(re.escape(str(helper)) + ": error while loading shared libraries: "
+                           r"([^\s/:]+): cannot open shared object file: "
+                           r"No such file or directory\n", result.stderr)
+    if result.returncode == 127 and not result.stdout and missing:
+        return missing[1]
+    why = (result.stderr.strip().splitlines() or [""])[-1]
+    raise ValueError(f"{HELPER} --version failed ({result.returncode}): {why}")
 
 
 FILES = {*PROGRAMS, ".chasm-channel", ".chasm-links", "chasm.desktop", "chasm.svg"}
@@ -209,7 +238,7 @@ def install(args):
         created = []
         published = False
         try:
-            stage(sources, new, channel, manifest, desktop(app, channel, identity))
+            unloadable = stage(sources, new, channel, manifest, desktop(app, channel, identity))
             if existing:
                 check_owned(app, channel, manifest)
             else:
@@ -237,6 +266,13 @@ def install(args):
             except (OSError, ValueError) as error:
                 print(f"Kept previous tree at {old}: {error}", file=sys.stderr)
         print(f"Installed {app}. Quit and reopen chasm to use the new build.")
+        if unloadable:
+            print(f"Browser pages won't show: {HELPER} can't load {unloadable}. Install "
+                  "WebKitGTK 4.1 2.52 or later and GTK 3's broadwayd (libwebkit2gtk-4.1-0 "
+                  "and libgtk-3-bin on Ubuntu), then check with "
+                  f"{shlex.quote(str(app / 'chasm-app'))} --check-browser. "
+                  "No reinstall is needed.",
+                  file=sys.stderr)
         found = shutil.which(name)
         if not found or not command.samefile(found):
             print(f"Put {command.parent} first on PATH to run {name}.")

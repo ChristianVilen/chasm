@@ -43,6 +43,8 @@ case $1 in
       -v "$root/scripts/linux-release/check.py:/check.py:ro")
     podman run "${checks[@]}" --timeout=180 "${mounts[@]}" \
       -v "$fake:/fake-claude:ro" localhost/chasm-linux-release-runtime
+    image core
+    podman run "${checks[@]}" --timeout=120 "${mounts[@]:2}" localhost/chasm-linux-release-core
     image browser
     podman run "${checks[@]}" --timeout=120 "${mounts[@]:2}" localhost/chasm-linux-release-browser
     ;;

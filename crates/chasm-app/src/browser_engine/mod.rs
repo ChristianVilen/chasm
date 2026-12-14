@@ -35,6 +35,10 @@ pub(crate) const LOADING: &str = "Loading…";
 /// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it.
 const HELPER: Option<&str> = option_env!("CHASM_WEBKIT_HELPER");
 
+/// The SHA-256 of that helper, which the installer checks the helper it
+/// installs against.
+const HELPER_SHA256: Option<&str> = option_env!("CHASM_WEBKIT_HELPER_SHA256");
+
 /// The helper's name beside chasm-app in an installation.
 const HELPER_NAME: &str = "chasm-webkit";
 
@@ -47,6 +51,12 @@ pub(crate) fn built_helper() -> io::Result<&'static Path> {
     HELPER.map(Path::new).ok_or_else(|| {
         io::Error::other("this build has no WebKitGTK 4.1 2.40 or later, which the page needs")
     })
+}
+
+/// The SHA-256, in hex, of the helper [`built_helper`] names.
+pub(crate) fn built_helper_sha256() -> io::Result<&'static str> {
+    built_helper()?;
+    HELPER_SHA256.ok_or_else(|| io::Error::other("this build has no digest of its page helper"))
 }
 
 /// The helper to run: the one built with chasm-app while chasm-app runs from

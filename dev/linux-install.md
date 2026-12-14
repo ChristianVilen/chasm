@@ -14,21 +14,24 @@ Session D-Bus and a notification service enable desktop banners.
 
 All four programs use libc and libgcc_s. The daemon and app also use
 libm. The app links libxcb, libxkbcommon and libxkbcommon-x11, even on
-Wayland. The browser pane's page helper, `chasm-webkit`, links WebKitGTK
-4.1 and GTK 3, and runs GTK 3's `broadwayd` from `/usr/bin`. It shows
-pages with WebKitGTK 2.52 or later, as in Ubuntu 24.04. Ubuntu 22.04's
-2.50 installs and runs the rest of Chasm, but the pane reports that its
-WebKitGTK is too old. WebKit's sandbox runs pages under bubblewrap, which
-needs unprivileged user namespaces. For a Mesa desktop on Ubuntu, install
-the following packages after configuring a current Git source.
+Wayland. For a Mesa desktop on Ubuntu, install the following packages
+after configuring a current Git source.
 
 ```sh
 sudo apt install bash python3 git ca-certificates libgcc-s1 libfontconfig1 \
   libfreetype6 libwayland-client0 libwayland-cursor0 libx11-xcb1 \
   libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
-  fonts-dejavu-core libwebkit2gtk-4.1-0 libgtk-3-bin
+  fonts-dejavu-core
 git --version
 ```
+
+The browser pane is optional. Its page helper, `chasm-webkit`, links
+WebKitGTK 4.1 and GTK 3, and runs GTK 3's `broadwayd` from `/usr/bin`. It
+shows pages with WebKitGTK 2.52 or later, as in Ubuntu 24.04. With an older
+WebKitGTK, the pane reports that it is too old. WebKit's sandbox runs pages
+under bubblewrap, which needs unprivileged user namespaces. On Ubuntu,
+install `libwebkit2gtk-4.1-0` and `libgtk-3-bin` for the pane, before or
+after installing Chasm.
 
 Install the CLI for each agent provider you use. The optional file picker
 requires `fd` or `fdfind` and an `fzf` with `--freeze-right`. Its
@@ -59,6 +62,10 @@ It also needs WebKitGTK 4.1 and GTK 3's development files
 (`libwebkit2gtk-4.1-dev` and `libgtk-3-dev` on Ubuntu). Use
 `just install --no-build` to install existing binaries from
 `target/release` with the page helper built for that `chasm-app`.
+
+Without WebKitGTK or GTK 3, Chasm installs with its page helper and the
+installer names the library the helper can't load. Installing the browser
+packages later enables the pane without reinstalling Chasm.
 
 To check the browser pane without opening a window, run
 `~/.local/lib/chasm/chasm-app --check-browser`. It shows a page served on
@@ -149,12 +156,16 @@ test executable alongside it. Keep this fixture out of the distribution.
 The check uses a fresh compiler-free Jammy container with
 networking disabled. It checks ELF dependencies, installs both builds,
 restarts the daemon with a live agent and terminal, reopens the app under
-Xvfb, reads history and uninstalls. Each installation's
-`chasm-app --check-browser` must report Jammy's WebKitGTK as too old, and
-a moved app must run only the helper beside it. A second container,
-Ubuntu 24.04 with networking disabled, installs the newer archive and
-checks that it shows and freezes the page, installed and moved. Both
-unmask the container's `/proc` paths so WebKit's sandbox can mount its
+Xvfb, reads history and uninstalls. The older archive may predate the
+page helper. Each installation with a helper runs
+`chasm-app --check-browser`, which must show the page if the container's
+WebKitGTK is 2.52 or later and otherwise report it too old. A moved app
+must run only the helper beside it. A second Jammy container, without
+WebKitGTK and GTK 3, installs and upgrades to the newer archive, checks
+the installer's advice and refuses a damaged helper. A third container,
+Ubuntu 24.04, installs the newer archive and must show and freeze the
+page, installed and moved. Networking is disabled in all three, and the
+container's `/proc` paths are unmasked so WebKit's sandbox can mount its
 own. This is separate from the merge gate.
 It tests reopening from disk. For the in-app restart path, also run
 `scripts/nextest -p chasm-app restart_after_linux_tree_replacement` on Linux.
@@ -164,9 +175,11 @@ The archive contains one `chasm-linux/` directory with this guide as
 alongside `assets/icon/chasm.svg` as `chasm.svg`, the executable files
 listed by `scripts/bundle-files target/release` using their basenames
 and `chasm-webkit`, the helper that `chasm-app --print-webkit-helper` names.
-The installer checks that the four binaries and the helper run with
-`--version` and report the same build ID, and checks the picker's Bash
-syntax. chasm-app runs only the helper beside it, except when it runs from
+The installer checks that the four binaries run with `--version` and
+report the same build ID, and checks the picker's Bash syntax. It refuses
+a helper whose SHA-256 differs from the one `chasm-app` was built with. The
+helper must also report that build ID, unless it can't start because a
+shared library is missing. chasm-app runs only the helper beside it, except when it runs from
 the Cargo profile directory that built it.
 Run `scripts/test-linux-install` on Linux for ownership and rollback tests.
 `scripts/nextest -p chasm --test linux_install` exercises the desktop entry

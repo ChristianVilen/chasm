@@ -80,6 +80,10 @@ fn main() -> Result<()> {
             println!("{}", browser_engine::built_helper()?.display());
             return Ok(());
         }
+        if only("--print-webkit-helper-sha256") {
+            println!("{}", browser_engine::built_helper_sha256()?);
+            return Ok(());
+        }
         if only("--check-browser") {
             return browser_engine::check();
         }

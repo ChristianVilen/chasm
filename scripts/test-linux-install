@@ -3,6 +3,7 @@
 
 import ctypes
 import errno
+import hashlib
 import os
 from pathlib import Path
 import runpy
@@ -39,6 +40,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in installer["PROGRAMS"]:
         (tree / name).write_text(f"#!/bin/sh\necho {name} build\n")
         (tree / name).chmod(0o755)
+    helper = tree / "chasm-webkit"
+
+    def build_helper(script, digest=None):
+        """Writes the helper and an app built with it, which knows its digest."""
+        helper.write_text(script)
+        digest = digest or hashlib.sha256(helper.read_bytes()).hexdigest()
+        (tree / "chasm-app").write_text(
+            f'#!/bin/sh\n[ "$1" = --print-webkit-helper-sha256 ] && echo {digest} && exit\n'
+            "echo chasm-app build\n")
+
+    working = "#!/bin/sh\necho chasm-webkit build\n"
+    build_helper(working)
 
     def run(*args, channel="canary", ok=True, why=None):
         result = subprocess.run(
@@ -47,7 +60,7 @@ with tempfile.TemporaryDirectory() as tmp:
             capture_output=True, text=True,
         )
         assert (result.returncode == 0) == ok, result
-        assert why is None or why in result.stderr, result
+        assert why in result.stderr if why else not (ok and result.stderr), result
         assert settings.read_text() == "keep"
         return result.stdout
 
@@ -79,14 +92,35 @@ with tempfile.TemporaryDirectory() as tmp:
     (tree / "chasm-shim").unlink()
     (tree / "chasm-shim").write_text("#!/bin/sh\necho chasm-shim build\n")
     (tree / "chasm-shim").chmod(0o755)
-    # As the dynamic loader fails when WebKitGTK is missing.
-    helper = tree / "chasm-webkit"
-    helper.write_text("#!/bin/sh\necho 'chasm-webkit: error while loading shared libraries' >&2\n"
-                      "exit 127\n")
-    run(ok=False, why="chasm-webkit --version failed (127). Install WebKitGTK 4.1 and GTK 3")
-    helper.write_text("#!/bin/sh\necho chasm-webkit other\n")
+    # What the dynamic loader writes, in the C locale, when WebKitGTK is missing.
+    unloadable = ('#!/bin/sh\necho "$0: error while loading shared libraries: '
+                  'libwebkit2gtk-4.1.so.0: cannot open shared object file: '
+                  'No such file or directory" >&2\nexit 127\n')
+    # Another build's helper, or a damaged one, is refused before it runs.
+    ran = home / "helper-ran"
+    build_helper(working)
+    helper.write_text(f"#!/bin/sh\ntouch {ran}\n" + unloadable.partition("\n")[2])
+    run(ok=False, why="chasm-webkit is not the page helper built with this chasm-app")
+    assert not ran.exists()
+    build_helper(working, digest="not-a-digest")
+    run(ok=False, why="chasm-webkit is not the page helper built with this chasm-app")
+    build_helper("#!/bin/sh\necho chasm-webkit other\n")
     run(ok=False, why="unexpected build for chasm-webkit")
-    helper.write_text("#!/bin/sh\necho chasm-webkit build\n")
+    # Failures other than a missing library are the helper's own.
+    build_helper("#!/bin/sh\necho 'chasm-webkit: symbol lookup error: undefined symbol' >&2\n"
+                 "exit 127\n")
+    run(ok=False, why="chasm-webkit --version failed (127): chasm-webkit: symbol lookup error")
+    build_helper(unloadable.replace("libwebkit2gtk-4.1.so.0: ", ""))
+    run(ok=False, why="chasm-webkit --version failed (127)")
+    build_helper(unloadable.replace("exit 127", "exit 1"))
+    run(ok=False, why="chasm-webkit --version failed (1)")
+    build_helper(unloadable.replace(">&2", ">&2; echo chasm-webkit build"))
+    run(ok=False, why="chasm-webkit --version failed (127)")
+    build_helper(working, digest="0" * 64)
+    (tree / "chasm-app").write_text('#!/bin/sh\n[ "$1" = --version ] && echo chasm-app build '
+                                   '&& exit\necho "no page helper" >&2\nexit 1\n')
+    run(ok=False, why="chasm-webkit is not the page helper built with this chasm-app")
+    build_helper(working)
     assert app.stat().st_ino == before
     for link in (command, icon, entry):
         target = os.readlink(link)
@@ -109,6 +143,18 @@ with tempfile.TemporaryDirectory() as tmp:
     run()
     assert app.stat().st_ino != before
     assert subprocess.check_output([app / "chasm-file-picker"]) == b"upgraded\n"
+    # Without WebKitGTK, chasm installs and upgrades with its helper, and says
+    # how to get pages.
+    build_helper(unloadable)
+    before = app.stat().st_ino
+    why = ("Browser pages won't show: chasm-webkit can't load libwebkit2gtk-4.1.so.0. "
+           "Install WebKitGTK 4.1 2.52 or later")
+    run(why=why)
+    assert app.stat().st_ino != before
+    assert (app / "chasm-webkit").read_bytes() == helper.read_bytes()
+    run(channel="fresh", why=why)
+    run("--uninstall", channel="fresh")
+    build_helper(working)
     run("--uninstall")
     assert not any(os.path.lexists(p) for p in (app, command, entry, icon))
     assert (bin_dir / "chasm-other").is_file()

@@ -1,5 +1,7 @@
-"""Run only inside the disposable Jammy runtime, or with `browser` inside the
+"""Run only inside the disposable Jammy runtime, with `core` inside the
+disposable Jammy image without WebKitGTK, or with `browser` inside the
 disposable browser image. No host session or network."""
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -9,8 +11,8 @@ import subprocess
 import sys
 import time
 
-# Jammy's WebKitGTK 2.50 can't show pages with its sandbox on.
-RENDERS = sys.argv[1:] == ["browser"]
+MODE = sys.argv[1] if sys.argv[1:] in (["core"], ["browser"]) else None
+assert sys.argv[1:] in ([], [MODE]), sys.argv
 
 
 def run(*args, timeout=30, **kwargs):
@@ -60,7 +62,8 @@ icon = data / f"icons/hicolor/scalable/apps/fi.zendit.chasm.{channel}.svg"
 options = ["--channel", channel, "--dest", app.parent, "--bin-dir", cli.parent]
 
 
-def install(which, desktop=True):
+def extract(which):
+    """The checked distribution in archive `which`, and its binaries."""
     dest = home / which
     dest.mkdir()
     run("tar", "-xzf", f"/{which}.tar.gz", "-C", dest)
@@ -68,21 +71,49 @@ def install(which, desktop=True):
     assert list(dest.iterdir()) == [tree] and not tree.is_symlink()
     expected = {"install", "chasm.svg", "README.md", "SHA256SUMS", "chasm-file-picker"}
     binaries = {"chasm-app", "chasmd", "chasm-shim", "chasm", "chasm-webkit"}
-    assert {p.name for p in tree.iterdir()} == expected | binaries
+    names = {p.name for p in tree.iterdir()}
+    # Releases before the page helper can still be upgraded from.
+    if which == "old" and "chasm-webkit" not in names:
+        binaries.remove("chasm-webkit")
+    assert names == expected | binaries
     assert all(p.is_file() and not p.is_symlink() for p in tree.iterdir())
     run("sha256sum", "--check", "SHA256SUMS", cwd=tree)
     assert (tree / "README.md").stat().st_size
+    return tree, binaries
+
+
+def setup(tree, ok=True, warns=False):
+    """Runs the installer in `tree`, returning what it printed. Only a
+    helper that can't load warns."""
+    result = subprocess.run([tree / "install", *options], text=True, capture_output=True,
+                            timeout=60)
+    print(result.stdout + result.stderr)
+    assert (result.returncode == 0) == ok, result
+    assert ok or result.stderr, result
+    assert not ok or ("Browser pages won't show" in result.stderr) == warns, result
+    return result.stdout + result.stderr
+
+
+def install(which, desktop=True):
+    tree, binaries = extract(which)
     if desktop:
         for name in sorted(binaries):
             audit(tree / name)
-    print(run(tree / "install", *options))
+    print(setup(tree))
     if desktop:
         run("desktop-file-validate", entry)
     assert icon.samefile(app / "chasm.svg") and cli.samefile(app / "chasm")
     assert f'Exec="{app}/chasm-app"' in entry.read_text()
     assert f"channel={channel}" in run(cli, "ctl", "channel").splitlines()
-    browse()
+    if "chasm-webkit" in binaries:
+        browse()
     return run(cli, "--version").split()[1]
+
+
+def webkit():
+    """The installed WebKitGTK's version, as the helper reads it."""
+    library = ctypes.CDLL("libwebkit2gtk-4.1.so.0")
+    return library.webkit_get_major_version(), library.webkit_get_minor_version()
 
 
 def browse():
@@ -131,10 +162,13 @@ def check(directory, env=None):
                             capture_output=True, timeout=60)
     print(result.stdout + result.stderr)
     assert f"helper {directory}/chasm-webkit" in result.stdout, result
-    if RENDERS:
+    # Before 2.52, WebKitGTK can't show pages with its sandbox on.
+    version = webkit()
+    if version >= (2, 52):
         assert result.returncode == 0 and "browser check passed" in result.stdout, result
     else:
-        assert result.returncode and "the page needs 2.52 or later" in result.stderr, result
+        too_old = "WebKitGTK {}.{} is too old; the page needs 2.52 or later".format(*version)
+        assert result.returncode and too_old in result.stderr, result
 
 
 def launch(build):
@@ -236,13 +270,60 @@ def upgrade():
         assert (data / "chasm" / channel / db).stat().st_size
 
 
+def without_webkit():
+    """Without WebKitGTK, chasm installs and upgrades with its helper and says
+    what pages need. Another helper is refused all the same."""
+    try:
+        webkit()
+    except OSError:
+        pass
+    else:
+        raise AssertionError("WebKitGTK is installed")
+    tree, _ = extract("new")
+    printed = setup(tree, warns=True)
+    advice = re.search(r"Browser pages won't show: chasm-webkit can't load (\S+)\. Install "
+                       r".* then check with (\S+) --check-browser\. No reinstall", printed)
+    assert advice and advice[2] == f"{app}/chasm-app", printed
+    missing = advice[1]
+    assert missing.startswith(("libwebkit2gtk-4.1.", "libjavascriptcoregtk-4.1.", "libgtk-3.",
+                               "libgdk-3.")), missing
+    installed = app.stat().st_ino
+    # One more byte makes it another helper, though neither can start.
+    damaged = home / "damaged"
+    shutil.copytree(tree, damaged)
+    with open(damaged / "chasm-webkit", "ab") as helper:
+        helper.write(b"\0")
+    why = "chasm-webkit is not the page helper built with this chasm-app"
+    assert why in setup(damaged, ok=False)
+    assert app.stat().st_ino == installed
+    assert f"can't load {missing}." in setup(tree, warns=True)
+    assert app.stat().st_ino != installed
+    assert (app / "chasm-webkit").read_bytes() == (tree / "chasm-webkit").read_bytes()
+    assert f"channel={channel}" in run(cli, "ctl", "channel").splitlines()
+    run(cli, "ctl", "start")
+    assert "build_id=" in run(cli, "ctl", "status")
+    run(cli, "ctl", "stop")
+    result = subprocess.run([app / "chasm-app", "--check-browser"], text=True,
+                            capture_output=True, timeout=60)
+    print(result.stdout + result.stderr)
+    assert result.returncode and "the page helper stopped as it started: " in result.stderr
+    assert f"{missing}: cannot open shared object file" in result.stderr, result
+    print(run(tree / "install", *options, "--uninstall"))
+    assert not any(os.path.lexists(p) for p in (app, entry, icon, cli))
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("release checks require Python assertions")
-    if RENDERS:
+    if MODE:
         assert Path.home() == home
         (home / "runtime").mkdir(mode=0o700)
         os.environ.update(XDG_RUNTIME_DIR=str(home / "runtime"), XDG_DATA_HOME=str(data))
+        if MODE == "core":
+            without_webkit()
+            raise SystemExit
+        # The installed and moved app must show pages here.
+        assert webkit() >= (2, 52), webkit()
         install("new", desktop=False)
         print(run(home / "new/chasm-linux/install", *options, "--uninstall"))
         raise SystemExit
