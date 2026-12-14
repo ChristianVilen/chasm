@@ -287,9 +287,13 @@ pub(super) struct Viewer {
     zoom: Zoom,
     /// The image shown, or the one an arrow went to while it is read.
     aim: Shot,
-    /// Where `aim` is among the transcript's images, from 0, and how many
-    /// there are.
+    /// Where the image shown is among the transcript's images, from 0,
+    /// and how many there are. It follows `picture`, not `aim`, so the
+    /// toolbar's place, name and size change together.
     place: Option<(usize, usize)>,
+    /// Whether any of the transcript's images is a file, which the
+    /// toolbar keeps a slot for, so its controls stay put between images.
+    files: bool,
     /// Reads the image an arrow went to; the one before stays until it
     /// arrives.
     _step: Option<Task<()>>,
@@ -515,6 +519,7 @@ impl ChatView {
             zoom: Zoom::default(),
             aim,
             place: None,
+            files: false,
             _step: None,
             press: None,
             focus,
@@ -605,13 +610,15 @@ impl ChatView {
         shots
     }
 
-    /// Finds where the viewer's image is among the transcript's.
+    /// Finds where the shown image is among the transcript's.
     fn place_image(&mut self, cx: &App) {
         let images = self.transcript_images(cx);
         if let Some(viewer) = &mut self.viewer {
+            let shown = viewer.picture.shot();
             viewer.place = (images.iter())
-                .position(|shot| shot.same(&viewer.aim))
+                .position(|shot| shot.same(&shown))
                 .map(|at| (at, images.len()));
+            viewer.files = images.iter().any(|shot| matches!(shot, Shot::File(_)));
         }
     }
 
@@ -630,12 +637,12 @@ impl ChatView {
             false => at.wrapping_sub(1),
         };
         let Some(shot) = images.get(to).cloned() else {
-            viewer.place = Some((at, images.len()));
+            self.place_image(cx);
             cx.notify();
             return false;
         };
+        // The place moves when the image does, with its name and size.
         viewer.aim = shot.clone();
-        viewer.place = Some((to, images.len()));
         viewer._step = None;
         cx.notify();
         match shot {
@@ -691,6 +698,7 @@ impl ChatView {
         for image in owned_bitmaps(old, full) {
             cx.drop_image(image, Some(window));
         }
+        self.place_image(cx);
         cx.notify();
     }
 
@@ -924,6 +932,7 @@ impl ChatView {
         let button = |id: &'static str, label: &'static str| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_owned())
                 .role(gpui::Role::Button)
                 .aria_label(label)
                 .flex_none()
@@ -978,6 +987,7 @@ impl ChatView {
                 ),
         };
         // Where it is among the transcript's images, where there are more.
+        let pager_shown = viewer.place.is_some_and(|(_, count)| count > 1);
         let pager = viewer
             .place
             .filter(|(_, count)| *count > 1)
@@ -1001,13 +1011,28 @@ impl ChatView {
                         at == 0,
                     )
                     .into_any_element(),
+                    // As wide as the last place, in figures of one width,
+                    // so the arrows stay under the pointer.
                     div()
                         .flex_none()
+                        .relative()
                         .px(style::space::S2)
                         .ty(style::ty::CAPTION)
                         .text_color(style::muted())
                         .debug_selector(|| "image-place".to_owned())
-                        .child(SharedString::from(format!("{} / {count}", at + 1)))
+                        .child(
+                            div()
+                                .invisible()
+                                .child(SharedString::from(format!("{count} / {count}"))),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .justify_center()
+                                .child(SharedString::from(format!("{} / {count}", at + 1))),
+                        )
                         .into_any_element(),
                     end(
                         "image-next",
@@ -1029,10 +1054,15 @@ impl ChatView {
             .children(pager.into_iter().flatten())
             // The caption goes first where the window is too narrow for both.
             .when(viewport.width >= CAPTION_FROM, |d| {
+                // Of one width whatever the name, so nothing around it
+                // moves between images.
                 d.child(
                     div()
+                        .w(CAPTION_W)
                         .min_w_0()
                         .px(style::space::S6)
+                        .text_center()
+                        .debug_selector(|| "image-caption".to_owned())
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
@@ -1070,13 +1100,20 @@ impl ChatView {
                     })),
             )
             .child(reset)
-            .children(path.map(|path| {
+            .map(|d| match path {
                 // Revealing a file never launches it.
-                button("image-reveal", crate::open_in::REVEAL)
-                    .child(glyph(Icon::Folder))
-                    .tooltip_beside(|_, cx| crate::tooltip::text(crate::open_in::REVEAL, cx))
-                    .on_click(move |_, _, cx| crate::shell::reveal(&path, cx))
-            }));
+                Some(path) => d.child(
+                    button("image-reveal", crate::open_in::REVEAL)
+                        .child(glyph(Icon::Folder))
+                        .tooltip_beside(|_, cx| crate::tooltip::text(crate::open_in::REVEAL, cx))
+                        .on_click(move |_, _, cx| crate::shell::reveal(&path, cx)),
+                ),
+                // Its room, where going on to a file would bring it.
+                None if viewer.files && pager_shown => {
+                    d.child(div().flex_none().w(style::height::H24))
+                }
+                None => d,
+            });
         let close = surface().child(
             button("image-close", "Close")
                 .h(style::height::H28)
@@ -1176,6 +1213,9 @@ impl ChatView {
 
 /// The narrowest window that has room for the caption beside the controls.
 const CAPTION_FROM: Pixels = px(520.);
+
+/// The caption's width, where the window has room for it.
+const CAPTION_W: gpui::Rems = style::r(260.);
 
 #[cfg(test)]
 mod tests {
@@ -1767,6 +1807,70 @@ mod tests {
         cx.simulate_keystrokes("right left");
         frames(cx);
         assert_eq!(shown(&chat, cx), "shot.png");
+    }
+
+    /// Going from image to image, the place, name and size change together,
+    /// once the next image is read, and the arrows stay where they are
+    /// whatever the names and the place.
+    #[gpui::test]
+    fn the_toolbar_holds_still_between_images(cx: &mut TestAppContext) {
+        let names = [
+            "a.png",
+            "a-much-longer-screenshot-name.png",
+            "b.png",
+            "receipts.png",
+            "c.png",
+            "before-receipts-and-after-them-too.png",
+            "d.png",
+            "e.png",
+            "the-last-one.png",
+        ];
+        let source = std::iter::once("![Shot](shot.png)".to_owned())
+            .chain(names.iter().map(|name| format!("![{name}]({name})")))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let (dir, chat, cx) = reply_with_image(&source, cx);
+        for (n, name) in names.iter().enumerate() {
+            let (w, h) = (40 + 7 * n as u32, 30 + 3 * n as u32);
+            image::RgbImage::from_pixel(w, h, image::Rgb([90, 90, 90]))
+                .save(dir.path().join(name))
+                .unwrap();
+        }
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        cx.simulate_click(inline.center(), Modifiers::none());
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "shot.png");
+        assert_eq!(place(&chat, cx), Some((0, 10)));
+        assert!(cx.debug_bounds("image-caption").is_some());
+        let arrows = |cx: &mut VisualTestContext| {
+            (
+                cx.debug_bounds("image-previous").unwrap(),
+                cx.debug_bounds("image-next").unwrap(),
+                cx.debug_bounds("image-zoom-out").unwrap(),
+            )
+        };
+        let first = arrows(cx);
+
+        for (n, name) in names.iter().enumerate() {
+            // While the next file is read, the toolbar still tells of the
+            // image on screen.
+            chat.update_in(cx, |chat, window, cx| {
+                assert!(chat.go_to_image(true, window, cx));
+            });
+            let before = if n == 0 { "shot.png" } else { names[n - 1] };
+            assert_eq!(shown(&chat, cx), before);
+            assert_eq!(place(&chat, cx), Some((n, 10)));
+            frames(cx);
+            assert_eq!(shown(&chat, cx), *name);
+            assert_eq!(place(&chat, cx), Some((n + 1, 10)));
+            assert_eq!(arrows(cx), first, "the controls moved at {name}");
+        }
+        for _ in names {
+            cx.simulate_keystrokes("left");
+            frames(cx);
+            assert_eq!(arrows(cx), first);
+        }
+        assert_eq!(place(&chat, cx), Some((0, 10)));
     }
 
     /// Only an image that lets things through has the light canvas behind
