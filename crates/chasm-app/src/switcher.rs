@@ -455,13 +455,12 @@ pub fn button(
 ) -> Stateful<Div> {
     let tip = SharedString::from(state.tip());
     let open = state.open;
-    div()
-        .id("profile-button")
-        .group("profile-button")
-        .relative()
-        .flex_none()
+    // gpui paints a div's border after its children, so the badge is a
+    // sibling of the bordered box rather than its child: drawn last, its
+    // ring cuts the border's corner instead of the border crossing it.
+    let frame = div()
         .min_w_0()
-        .max_w(style::r(150.))
+        .max_w_full()
         .h(style::r(26.))
         .pl(style::r(9.))
         .pr(style::r(7.))
@@ -470,17 +469,13 @@ pub fn button(
         .gap(style::r(7.))
         .border_1()
         .rounded(style::radius::R6)
-        .cursor_pointer()
         .when(open, |d| d.bg(style::sel()).border_color(style::edge()))
         .when(!open, |d| {
             d.border_color(style::border())
-                .hover(|s| s.bg(style::hover()).border_color(style::edge()))
+                .group_hover("profile-button", |s| {
+                    s.bg(style::hover()).border_color(style::edge())
+                })
         })
-        .tooltip_beside(move |_, cx| {
-            crate::tooltip::command(tip.clone(), crate::prefix::Cmd::SwitchProfile, cx)
-        })
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
         .child(dot(color(&state.color), 7.))
         .child(
             div()
@@ -498,19 +493,38 @@ pub fn button(
                 .when(!open, |i| {
                     i.group_hover("profile-button", |s| s.text_color(style::muted()))
                 }),
-        )
+        );
+    div()
+        .id("profile-button")
+        .group("profile-button")
+        .relative()
+        .flex_none()
+        .min_w_0()
+        .max_w(style::r(150.))
+        .flex()
+        .cursor_pointer()
+        .tooltip_beside(move |_, cx| {
+            crate::tooltip::command(tip.clone(), crate::prefix::Cmd::SwitchProfile, cx)
+        })
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_: &ClickEvent, window, cx| on_click(window, cx))
+        .child(frame)
         .when(!state.away.is_empty(), |d| {
             d.child(
-                // An 8px dot in a 2px ring of the sidebar's colour.
+                // An 8px dot on a 12px disc of the sidebar's colour, so
+                // the disc's antialiased edge blends into the sidebar,
+                // its centre on the frame's border at the corner.
                 div()
                     .absolute()
-                    .top(style::r(-6.))
-                    .right(style::r(-6.))
+                    .top(style::r(-5.))
+                    .right(style::r(-5.))
                     .size(style::r(12.))
                     .rounded_full()
-                    .bg(style::wait())
-                    .border(style::r(2.))
-                    .border_color(style::panel()),
+                    .bg(style::panel())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(style::r(8.)).rounded_full().bg(style::wait())),
             )
         })
 }
