@@ -8,6 +8,12 @@
 //! and an end that says how it ended, with its report, the files it
 //! changed and its launch details. The list has its own selection and
 //! follows its tail while the agent works.
+//!
+//! Beside the conversation, the pane takes half the chat until its column
+//! reaches the cap. Dragging the line between them sets its width
+//! instead, [`PaneWidth`], which every chat shares and chasmd keeps under
+//! the `subagent_pane_width` key of the `display` blob beside the text
+//! size; a double-click on the line goes back to the half.
 
 #[cfg(test)]
 #[path = "subagent_pane_tests.rs"]
@@ -21,10 +27,12 @@ use std::rc::Rc;
 use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
 use chasm_ui::selectable::{Scroller, TextSelection};
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, ElementId, Entity, EntityId, Focusable as _,
-    FollowMode, ListAlignment, ListOffset, ListState, Pixels, ScrollHandle, SharedString, Stateful,
-    Window, canvas, div, list, prelude::*, px, relative,
+    AnimationExt as _, AnyElement, App, Context, CursorStyle, Div, DragMoveEvent, ElementId,
+    EmptyView, Entity, EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset,
+    ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollHandle, SharedString,
+    Stateful, Window, canvas, div, list, prelude::*, px, relative,
 };
+use serde_json::{Map, Value};
 
 use super::ChatView;
 use super::model::{self, Row};
@@ -44,6 +52,11 @@ pub(super) struct State {
     /// The width the header's tape had as last painted, which decides
     /// how many ticks it shows.
     tape_width: Rc<Cell<Option<Pixels>>>,
+    /// The pane's width while its line is dragged, kept as the
+    /// [`PaneWidth`] once let go.
+    dragged: Option<Pixels>,
+    /// Where the line was pressed, while the button is down.
+    line_press: Option<LinePress>,
     /// The brief, then one item per row of `rows`, then the end.
     list: ListState,
     selection: Entity<TextSelection>,
@@ -87,6 +100,8 @@ impl State {
         Self {
             width: Rc::default(),
             tape_width: Rc::default(),
+            dragged: None,
+            line_press: None,
             list,
             selection,
             rows: Vec::new(),
@@ -143,6 +158,91 @@ pub(super) fn pane_max_width(rem: Pixels) -> Pixels {
     style::column::MAX_WIDTH.to_pixels(rem) + gutters + style::border::HAIRLINE
 }
 
+/// The least either side of the line keeps once the pane's width is
+/// chosen: what each has at the half where the pane first goes beside
+/// the conversation.
+const MIN_SIDE: gpui::Rems = style::r(380.);
+/// How wide the strip that drags the line is: its 1 px line and 4 px to
+/// either side, as a split's divider.
+const GRAB: f32 = 9.;
+/// The key of the `display` blob the chosen width is kept under.
+const WIDTH_KEY: &str = "subagent_pane_width";
+
+/// The pane's width beside the conversation as last dragged, in pixels
+/// at the design's text size, so it scales with the text; `None` for the
+/// half the pane takes until then. One for every chat.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PaneWidth(pub Option<u32>);
+
+impl Global for PaneWidth {}
+
+impl PaneWidth {
+    /// The chosen width at `rem`.
+    fn pixels(self, rem: Pixels) -> Option<Pixels> {
+        self.0.map(|w| style::r(w as f32).to_pixels(rem))
+    }
+
+    /// `width` at `rem` as kept.
+    fn of(width: Pixels, rem: Pixels) -> Self {
+        let design = f32::from(width) / f32::from(rem) * f32::from(chasm_ui::tokens::REM);
+        Self(Some(design.round().max(0.) as u32))
+    }
+
+    /// The width kept in a `display` blob; none when it has none or isn't
+    /// readable.
+    pub fn parse(blob: Option<&str>) -> Self {
+        let width = blob
+            .and_then(|b| serde_json::from_str::<Value>(b).ok())
+            .and_then(|v| v.get(WIDTH_KEY)?.as_u64())
+            .and_then(|w| u32::try_from(w).ok());
+        Self(width)
+    }
+
+    /// `blob` with this width in it, none for the default, and the rest
+    /// kept; `None` if `blob` isn't a JSON object, which it would lose.
+    pub fn patch(self, blob: Option<&str>) -> Option<String> {
+        let mut root = match blob {
+            None => Map::new(),
+            Some(b) => match serde_json::from_str::<Value>(b).ok()? {
+                Value::Object(root) => root,
+                _ => return None,
+            },
+        };
+        match self.0 {
+            None => root.remove(WIDTH_KEY),
+            Some(w) => root.insert(WIDTH_KEY.into(), w.into()),
+        };
+        Some(Value::Object(root).to_string())
+    }
+}
+
+/// `width` kept within a chat `chat` wide at `rem`: at least the least a
+/// side keeps, at most what leaves the lead its least. A chat too narrow
+/// for both splits in halves.
+pub(super) fn clamp_width(width: Pixels, chat: Pixels, rem: Pixels) -> Pixels {
+    let least = MIN_SIDE.to_pixels(rem);
+    let most = chat - least;
+    if most < least {
+        return chat * SHARE;
+    }
+    width.clamp(least, most)
+}
+
+/// A drag of the line of the chat `0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LineDrag(EntityId);
+
+/// The line pressed at `x`, with the pane `width` wide in a chat `chat`
+/// wide. GPUI starts a drag in the move that crosses its threshold and
+/// reports moves only after it, so a drag let go in that first move is
+/// measured from here.
+#[derive(Clone, Copy, Debug)]
+struct LinePress {
+    x: Pixels,
+    width: Pixels,
+    chat: Pixels,
+}
+
 /// The ticks the wide tape shows before its width is known.
 const COMPACT_FALLBACK: usize = subagents::COMPACT_TICKS;
 /// The lines of the brief shown until it is opened.
@@ -181,20 +281,62 @@ impl ChatView {
             this.agent_pane.pressed = false;
         });
         if beside {
+            let chosen = (self.agent_pane.dragged)
+                .or_else(|| cx.try_global::<PaneWidth>().and_then(|w| w.pixels(rem)));
+            let chat = self.agent_pane.width.get();
+            let shown = chat.map(|chat| match chosen {
+                Some(w) => (clamp_width(w, chat, rem), chat),
+                None => ((chat * SHARE).min(pane_max_width(rem)), chat),
+            });
+            // A share of the chat, as the default is: a width in pixels
+            // would widen what lays the chat out to fit it.
+            let pane = match (chosen, shown) {
+                (Some(_), Some((w, chat))) => pane.w(relative(w / chat)),
+                _ => pane.w(relative(SHARE)).max_w(pane_max_width(rem)),
+            };
+            let dragging = self.agent_pane.dragged.is_some();
+            let line = self.subagent_pane_line(dragging, shown, cx);
             div()
                 .size_full()
                 .relative()
                 .capture_any_mouse_down(pressed)
                 .flex()
+                .on_drag_move(cx.listener(
+                    move |this, event: &DragMoveEvent<LineDrag>, window, cx| {
+                        if event.drag(cx).0 != view {
+                            return;
+                        }
+                        let rem = window.rem_size();
+                        let bounds = event.bounds;
+                        let width = bounds.right() - event.event.position.x;
+                        let width = clamp_width(width, bounds.size.width, rem);
+                        if this.agent_pane.dragged != Some(width) {
+                            this.agent_pane.dragged = Some(width);
+                            cx.notify();
+                        }
+                    },
+                ))
+                // The line is let go wherever the mouse is.
+                .capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                    this.let_go_of_line(event.position, window, cx)
+                }))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        this.let_go_of_line(event.position, window, cx)
+                    }),
+                )
                 .child(measure)
                 .child(div().flex_1().min_w_0().h_full().child(lead))
                 .child(
-                    pane.w(relative(SHARE))
-                        .max_w(pane_max_width(rem))
+                    pane.relative()
                         .flex_none()
                         .h_full()
+                        // Room for the line, which draws over it: a border
+                        // paints over its element's children.
                         .border_l_1()
-                        .border_color(style::border()),
+                        .border_color(gpui::transparent_black())
+                        .child(line),
                 )
                 .into_any_element()
         } else {
@@ -210,6 +352,89 @@ impl ChatView {
                 .child(pane.absolute().inset_0())
                 .into_any_element()
         }
+    }
+
+    /// The strip over the line between the conversation and the pane
+    /// that drags it, as a split's divider: it lightens under the
+    /// pointer, and a double-click puts the pane back at its half.
+    /// `shown` is the pane's width and the chat's, once measured.
+    fn subagent_pane_line(
+        &self,
+        dragging: bool,
+        shown: Option<(Pixels, Pixels)>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let view = cx.entity_id();
+        let group = SharedString::from("agent-pane-line");
+        div()
+            .id("agent-pane-line")
+            .debug_selector(|| "agent-pane-line".to_owned())
+            .group(group.clone())
+            .absolute()
+            .occlude()
+            .top_0()
+            .bottom_0()
+            // The border is the pane's first pixel; the strip centres on
+            // it.
+            .left(px(-1. - (GRAB - 1.) / 2.))
+            .w(px(GRAB))
+            .flex()
+            .justify_center()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .child(
+                div()
+                    .w(px(1.))
+                    .h_full()
+                    .bg(if dragging {
+                        style::stripe()
+                    } else {
+                        style::border()
+                    })
+                    .group_hover(group, |s| s.bg(style::stripe())),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.agent_pane.line_press = shown.map(|(width, chat)| LinePress {
+                        x: event.position.x,
+                        width,
+                        chat,
+                    });
+                    if event.click_count == 2 {
+                        this.agent_pane.dragged = None;
+                        if cx.try_global::<PaneWidth>().is_some_and(|w| w.0.is_some()) {
+                            cx.set_global(PaneWidth(None));
+                        }
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drag(LineDrag(view), |_, _, _, cx| cx.new(|_| EmptyView))
+    }
+
+    /// Keeps the width the line was dragged to, let go at `at`, for
+    /// every chat.
+    fn let_go_of_line(
+        &mut self,
+        at: gpui::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let press = self.agent_pane.line_press.take();
+        let width = match (self.agent_pane.dragged.take(), press) {
+            (Some(width), _) => width,
+            // Started in the move it was let go in.
+            (None, Some(p)) if cx.has_active_drag() => {
+                clamp_width(p.width + (p.x - at.x), p.chat, window.rem_size())
+            }
+            _ => return,
+        };
+        let kept = PaneWidth::of(width, window.rem_size());
+        if cx.try_global::<PaneWidth>() != Some(&kept) {
+            cx.set_global(kept);
+        }
+        cx.notify();
     }
 
     /// The pane of the open subagent: its tabs and header, its tape `fit`

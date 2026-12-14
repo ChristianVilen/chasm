@@ -612,3 +612,152 @@ fn the_pane_reads_at_the_transcripts_width(cx: &mut TestAppContext) {
         "{lead:?} vs {pane:?}"
     );
 }
+
+/// Drags the line between the conversation and the pane by `dx`.
+fn drag_line(cx: &mut VisualTestContext, dx: f32) {
+    let from = cx.debug_bounds("agent-pane-line").unwrap().center();
+    let to = gpui::point(from.x + px(dx), from.y);
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, left, none);
+    // GPUI starts the drag in the move past its threshold, then reports
+    // the moves after it.
+    cx.simulate_mouse_move(gpui::point(from.x + px(dx / 2.), from.y), left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    frames(cx);
+}
+
+fn pane_width(cx: &mut VisualTestContext) -> gpui::Pixels {
+    cx.debug_bounds("agent-pane").unwrap().size.width
+}
+
+fn kept(cx: &mut VisualTestContext) -> Option<super::PaneWidth> {
+    cx.update(|_, cx| cx.try_global::<super::PaneWidth>().copied())
+}
+
+#[gpui::test]
+fn dragging_the_line_sizes_the_pane_for_every_opening(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three());
+    cx.simulate_resize(gpui::size(px(2400.), px(1600.)));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let chat_width = chat.read_with(cx, |chat, _| chat.agent_pane.width.get().unwrap());
+    let half = chat_width / 2.;
+    assert_eq!(pane_width(cx), half, "the half until it's dragged");
+    assert_eq!(kept(cx), None);
+    // The line sits on the pane's border.
+    let line = cx.debug_bounds("agent-pane-line").unwrap();
+    let pane = cx.debug_bounds("agent-pane").unwrap();
+    assert_eq!(line.center().x.round(), (pane.left() + px(0.5)).round());
+
+    // Dragged left, the pane widens by as much and keeps it.
+    drag_line(cx, -200.);
+    assert_eq!(pane_width(cx), half + px(200.));
+    let rem = cx.update(|window, _| window.rem_size());
+    assert_eq!(
+        kept(cx).and_then(|w| w.pixels(rem)).map(|w| w.round()),
+        Some((half + px(200.)).round())
+    );
+    // Dragged right, it narrows.
+    drag_line(cx, 300.);
+    assert_eq!(pane_width(cx), half - px(100.));
+
+    // Closed and opened again, on another agent too, it keeps the width.
+    chat.update_in(cx, |chat, window, cx| chat.close_subagent(window, cx));
+    frames(cx);
+    assert!(cx.debug_bounds("agent-pane").is_none());
+    open(&chat, &a, cx);
+    assert_eq!(pane_width(cx), half - px(100.));
+    open(&chat, &task_id("b"), cx);
+    assert_eq!(pane_width(cx), half - px(100.));
+}
+
+#[gpui::test]
+fn a_dragged_pane_keeps_both_sides_their_least_and_passes_the_cap(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    cx.simulate_resize(gpui::size(px(2400.), px(1600.)));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let rem = cx.update(|window, _| window.rem_size());
+    let least = super::MIN_SIDE.to_pixels(rem);
+    let chat_width = chat.read_with(cx, |chat, _| chat.agent_pane.width.get().unwrap());
+
+    // As far right as it goes: the pane keeps its least.
+    drag_line(cx, 2000.);
+    assert_eq!(pane_width(cx), least);
+    // As far left: the lead keeps its least, and the pane passes the cap
+    // it had at its half.
+    drag_line(cx, -3000.);
+    assert_eq!(pane_width(cx), chat_width - least);
+    assert!(pane_width(cx) > super::pane_max_width(rem));
+
+    // A chat narrowed under the width chosen keeps the lead its least.
+    cx.simulate_resize(gpui::size(px(1700.), px(1600.)));
+    frames(cx);
+    let chat_width = chat.read_with(cx, |chat, _| chat.agent_pane.width.get().unwrap());
+    assert!(chat_width < px(1000.) && chat_width >= super::BESIDE_FROM);
+    assert_eq!(pane_width(cx).round(), (chat_width - least).round());
+    let lead = cx.debug_bounds("subagent-handoff").unwrap().size.width;
+    assert!(lead > px(0.));
+}
+
+#[gpui::test]
+fn a_double_click_on_the_line_puts_the_pane_back_at_its_half(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    cx.simulate_resize(gpui::size(px(2400.), px(1600.)));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let half = pane_width(cx);
+    drag_line(cx, -150.);
+    assert_eq!(pane_width(cx), half + px(150.));
+
+    let at = cx.debug_bounds("agent-pane-line").unwrap().center();
+    for click_count in 1..=2 {
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+        });
+    }
+    frames(cx);
+    assert_eq!(pane_width(cx), half);
+    assert_eq!(kept(cx), Some(super::PaneWidth(None)));
+    let _ = chat;
+}
+
+#[gpui::test]
+fn the_pane_over_a_narrow_chat_has_no_line(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    cx.update(|_, cx| cx.set_global(super::PaneWidth(Some(500))));
+    cx.simulate_resize(gpui::size(px(700.), px(1600.)));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    frames(cx);
+    let chat_width = chat.read_with(cx, |chat, _| chat.agent_pane.width.get().unwrap());
+    assert_eq!(pane_width(cx), chat_width, "over the conversation, whole");
+    assert!(cx.debug_bounds("agent-pane-line").is_none());
+}
+
+#[gpui::test]
+fn a_drag_let_go_in_its_first_move_still_sizes_the_pane(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    cx.simulate_resize(gpui::size(px(2400.), px(1600.)));
+    open(&chat, &task_id("a"), cx);
+    let half = pane_width(cx);
+    let from = cx.debug_bounds("agent-pane-line").unwrap().center();
+    let to = gpui::point(from.x - px(150.), from.y);
+    let (left, none) = (gpui::MouseButton::Left, gpui::Modifiers::none());
+    cx.simulate_mouse_down(from, left, none);
+    cx.simulate_mouse_move(to, left, none);
+    cx.simulate_mouse_up(to, left, none);
+    frames(cx);
+    assert_eq!(pane_width(cx).round(), (half + px(150.)).round());
+}

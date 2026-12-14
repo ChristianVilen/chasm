@@ -346,6 +346,7 @@ pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::OpenMentioned;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use side_chat::SideChatRequested;
+pub use subagent_pane::PaneWidth;
 
 /// The chat asks its host to open a terminal in `worktree` running
 /// `command` in `cwd`, or a shell without one.
@@ -531,6 +532,8 @@ impl ChatView {
         // Mentioned paths' chips show what the paths are once known.
         cx.observe_global::<file_mention::Kinds>(|_, cx| cx.notify())
             .detach();
+        // The agent pane's width is every chat's.
+        cx.observe_global::<PaneWidth>(|_, cx| cx.notify()).detach();
         let files = crate::files::FileIndex::global(cx);
         cx.observe(&files, |this, _, cx| {
             this.choices_changed(completion::Kind::File, cx)

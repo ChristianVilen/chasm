@@ -501,6 +501,9 @@ pub struct Shell {
     ui_dirty: bool,
     /// A size changed since last stored.
     display_dirty: bool,
+    /// The agent pane's width as last read or stored, which the chats'
+    /// global follows.
+    pane_width: chat::PaneWidth,
     /// The `display` the sizes were last read from; `None` before the
     /// first `Workspace`.
     display_seen: Option<Option<String>>,
@@ -591,6 +594,16 @@ impl Shell {
             this.save_ui_state(cx);
             this.refresh_status(cx);
             cx.notify()
+        })
+        .detach();
+        // A chat's agent pane dragged to another width is stored.
+        cx.observe_global::<chat::PaneWidth>(|this, cx| {
+            let width = *cx.global::<chat::PaneWidth>();
+            if width != this.pane_width {
+                this.pane_width = width;
+                this.display_dirty = true;
+                this.save_display_state(cx);
+            }
         })
         .detach();
         // The sidebar draws the frame again for the peek; the pane
@@ -816,6 +829,7 @@ impl Shell {
             clicked: None,
             ui_dirty: false,
             display_dirty: false,
+            pane_width: chat::PaneWidth::default(),
             display_seen: None,
             display_sent: None,
             ui_state_seen: None,
@@ -1234,6 +1248,7 @@ impl Shell {
             if first || (self.display_sent.is_none() && !self.display_dirty) {
                 text_size.offset = text_size::parse(view.display.as_deref());
                 terminal_size.offset = text_size::parse_terminal(view.display.as_deref());
+                self.pane_width = chat::PaneWidth::parse(view.display.as_deref());
                 self.display_dirty = false;
             }
         }
@@ -1318,6 +1333,9 @@ impl Shell {
         self.save_display_state(cx);
         chasm_ui::theme::set_zoom(self.text_size.scale(), cx);
         chasm_ui::theme::set_terminal_offset(f32::from(self.terminal_size.offset), cx);
+        if cx.try_global::<chat::PaneWidth>() != Some(&self.pane_width) {
+            cx.set_global(self.pane_width);
+        }
         if cx.try_global::<chasm_terminal_view::CursorBlink>() != Some(&blink) {
             cx.set_global(blink);
         }
@@ -2038,8 +2056,9 @@ impl Shell {
         self.ui_sent = Some(self.act_then(action, cx, Self::ui_state_saved));
     }
 
-    /// Stores the sizes if they changed, one `SetDisplayState` at a time,
-    /// into the `display` as last seen so the rest of it stays.
+    /// Stores the sizes and the agent pane's width if they changed, one
+    /// `SetDisplayState` at a time, into the `display` as last seen so the
+    /// rest of it stays.
     fn save_display_state(&mut self, cx: &mut Context<Self>) {
         if !self.display_dirty || self.display_sent.is_some() || !self.workspace_loaded {
             return;
@@ -2055,6 +2074,7 @@ impl Shell {
         self.display_dirty = false;
         let Some(blob) = text_size::patch(self.text_size.offset, current)
             .and_then(|blob| text_size::patch_terminal(self.terminal_size.offset, Some(&blob)))
+            .and_then(|blob| self.pane_width.patch(Some(&blob)))
         else {
             return;
         };
@@ -2074,7 +2094,7 @@ impl Shell {
         self.display_sent = None;
         if let ActResult::Rejected { reason } = &result {
             self.notice = Some(Notice::Failed(format!(
-                "Couldn't keep the text size: {}",
+                "Couldn't keep the sizes: {}",
                 describe(reason)
             )));
             cx.notify();

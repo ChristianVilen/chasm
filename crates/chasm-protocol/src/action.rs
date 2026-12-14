@@ -598,9 +598,10 @@ pub enum Action {
         plan: ProjectClosePlan,
     },
     /// Replaces the app's stored display preferences, the
-    /// [`Topic::Workspace`] `display` blob: the text and terminal sizes,
-    /// which are the person's, not a profile's. Rejected as `LayoutLimit`
-    /// past [`DISPLAY_STATE_LIMIT`] bytes.
+    /// [`Topic::Workspace`] `display` blob: the text and terminal sizes
+    /// and the chat's agent pane width, which are the person's, not a
+    /// profile's. Rejected as `LayoutLimit` past [`DISPLAY_STATE_LIMIT`]
+    /// bytes.
     ///
     /// [`Topic::Workspace`]: crate::Topic::Workspace
     SetDisplayState { display: String },

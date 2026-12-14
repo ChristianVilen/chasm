@@ -1064,6 +1064,66 @@ pub(super) mod tests {
     }
 
     #[gpui::test]
+    fn the_agent_panes_width_is_read_and_stored_with_the_sizes(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{ServerMsg, SubId, Topic, TopicSnapshot};
+
+        use crate::chat::PaneWidth;
+        cx.update(chasm_ui::theme::init);
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        let snapshot = |seq: u64, display: &str| {
+            let body = TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
+                profile: None,
+                ui_state: None,
+                display: Some(display.to_owned()),
+                config: None,
+                rows: Vec::new(),
+            };
+            let sub = SubId(2);
+            vec![
+                Event::Resubscribed {
+                    handle: workspace,
+                    sub,
+                },
+                Event::Topic {
+                    handle: workspace,
+                    msg: ServerMsg::Snapshot { sub, seq, body },
+                },
+            ]
+        };
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(
+                snapshot(0, r#"{"text_size_offset":1,"subagent_pane_width":640}"#),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        let global = |cx: &mut VisualTestContext| cx.update(|_, cx| *cx.global::<PaneWidth>());
+        assert_eq!(global(cx), PaneWidth(Some(640)));
+        let sent =
+            |cx: &mut VisualTestContext| shell.read_with(cx, |s, _| s.display_sent.is_some());
+        assert!(!sent(cx), "a width read isn't stored again");
+
+        // A chat's drag stores the new width beside the sizes.
+        cx.update(|_, cx| cx.set_global(PaneWidth(Some(900))));
+        cx.run_until_parked();
+        assert!(sent(cx));
+        let kept = shell.read_with(cx, |shell, _| (shell.pane_width, shell.text_size.offset));
+        assert_eq!(kept, (PaneWidth(Some(900)), 1));
+        // Kept beside the sizes, and gone again at the default.
+        let blob = PaneWidth(Some(900)).patch(Some(r#"{"text_size_offset":1}"#));
+        assert_eq!(PaneWidth::parse(blob.as_deref()), PaneWidth(Some(900)));
+        assert_eq!(crate::text_size::parse(blob.as_deref()), 1);
+        let reset = PaneWidth(None).patch(blob.as_deref());
+        assert_eq!(reset.as_deref(), Some(r#"{"text_size_offset":1}"#));
+    }
+
+    #[gpui::test]
     fn the_size_keys_move_the_focused_terminals_size_alone(cx: &mut TestAppContext) {
         use gpui::Focusable as _;
         cx.update(chasm_ui::theme::init);
