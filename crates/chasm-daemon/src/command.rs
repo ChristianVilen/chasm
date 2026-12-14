@@ -116,6 +116,9 @@ pub struct Control {
     pub heartbeats: Vec<chasm_protocol::Heartbeat>,
     /// The ended runs queued prompts ask to resume from.
     pub resuming: Vec<chasm_model::RunSeq>,
+    /// The session's current run (`sessions.current_run`): the run chasmd
+    /// last launched for it, which may not have shown any evidence yet.
+    pub current_run: Option<chasm_model::RunSeq>,
     /// What chasm calls the session besides its agent ([`Titles`]).
     pub titles: Titles,
 }
@@ -258,6 +261,7 @@ pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
         resume_blocked: resume_blocked(db, session)?,
         heartbeats: crate::schedule::recent(db, session)?,
         resuming: resuming(db, session)?,
+        current_run: current_run(db, session)?,
         titles: titles(db, session)?,
     })
 }
@@ -290,14 +294,23 @@ fn queued_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Option<Queu
 /// topics show. Read in a transaction, they are of one state.
 pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Control>> {
     let mut controls: HashMap<String, Control> = HashMap::new();
-    let mut stmt =
-        db.prepare("SELECT session_id, renamed, generated_title, title_claimed FROM sessions")?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, titles_at(r, 1)?)))? {
-        let (session, titles) = row?;
+    let mut stmt = db.prepare(
+        "SELECT session_id, renamed, generated_title, title_claimed, current_run FROM sessions",
+    )?;
+    for row in stmt.query_map([], |r| {
+        let current_run: Option<String> = r.get(4)?;
+        Ok((
+            r.get::<_, String>(0)?,
+            titles_at(r, 1)?,
+            current_run.as_deref().and_then(crate::source::parse_run),
+        ))
+    })? {
+        let (session, titles, current_run) = row?;
         controls.insert(
             session,
             Control {
                 titles,
+                current_run,
                 ..Control::default()
             },
         );
@@ -404,6 +417,17 @@ fn resuming(db: &Connection, session: &str) -> rusqlite::Result<Vec<chasm_model:
     stmt.query_map([session], |r| r.get::<_, String>(0))?
         .filter_map(|run| run.map(|run| crate::source::parse_run(&run)).transpose())
         .collect()
+}
+
+fn current_run(db: &Connection, session: &str) -> rusqlite::Result<Option<chasm_model::RunSeq>> {
+    let run: Option<Option<String>> = db
+        .query_row(
+            "SELECT current_run FROM sessions WHERE session_id = ?1",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(run.flatten().as_deref().and_then(crate::source::parse_run))
 }
 
 /// The detail of the session's last resume attempt from its current run,

@@ -6896,6 +6896,114 @@ fn an_idle_run_is_stopped_and_the_next_prompt_resumes_it() {
     );
 }
 
+/// A prompt that resumes an idle-stopped session shows it starting until
+/// the new run's first output, however long Claude takes to give any (as
+/// its SessionStart hooks on a long transcript make it), and never as
+/// stopped unexpectedly.
+#[test]
+fn a_prompt_resuming_an_idle_stop_shows_starting_until_claude_answers() {
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let transcript = format!("$FAKE_CLAUDE_DIR/projects/-tmp-project/{SID}.jsonl");
+    let mode = r#"{"type":"control_request","request_id":"mode","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}"#;
+    let mode_ok = r#"{"type":"control_response","response":{"subtype":"success","request_id":"mode","response":{"mode":"bypassPermissions"}}}"#;
+    let first = format!(
+        ">>> {mode}\n{mode_ok}\n>>> {}\n{}\n{}\n### append {transcript} {}\n{}\n{}\n### hang\n",
+        user_line(&u(1), "remember 7"),
+        system_init().replace(r#""cwd":"/tmp""#, r#""cwd":"/tmp/project""#),
+        replay(&u(1), "remember 7"),
+        format_args!(r#"{{"type":"user","sessionId":"{SID}","uuid":"{}"}}"#, u(1)),
+        assistant("msg_1", "noted"),
+        result(),
+    );
+    let second = format!(
+        "### args --resume {SID}\n>>> {mode}\n### await $FAKE_CLAUDE_DIR/go\n{mode_ok}\n>>> {}\n\
+         {}\n{}\n{}\n### hang\n",
+        user_line(&u(2), "what was it"),
+        replay(&u(2), "what was it"),
+        assistant("msg_2", "7"),
+        result()
+    );
+    let live = Live::with_config(
+        &[&first, &second],
+        &[],
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+    );
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let index = app.subscribe(Topic::Index {});
+    assert_eq!(
+        app.act(send(session, "remember 7", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the first turn to end", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some()
+    });
+    let ended = live.live_state(&session_id).last_turn_end.unwrap().at_ms;
+    match live.ctl(chasm_client::ctl::Request::IdleStop {
+        now_ms: Some(ended + 3_600_000),
+    }) {
+        chasm_client::ctl::Response::IdleStopped(stopped) => {
+            assert_eq!(stopped, [session_id.as_str()]);
+        }
+        other => panic!("{other:?}"),
+    }
+    app.wait("the row to show the idle stop", |app| {
+        app.summary(index, session).is_some_and(|s| {
+            matches!(
+                s.status,
+                chasm_protocol::SessionStatus::Ended {
+                    outcome: chasm_model::RunOutcome::IdleStopped {},
+                    ..
+                }
+            )
+        })
+    });
+
+    assert_eq!(
+        app.act(send(session, "what was it", SendMode::Queue)),
+        done(None)
+    );
+    let lost = |s: &chasm_protocol::SessionSummary| {
+        matches!(
+            s.effective_attention.as_ref().map(|a| &a.reason),
+            Some(chasm_protocol::AttentionReason::RunLost { .. })
+        ) || matches!(
+            s.status,
+            chasm_protocol::SessionStatus::Ended { lost: true, .. }
+        )
+    };
+    let starting = |s: &chasm_protocol::SessionSummary| {
+        matches!(
+            s.status,
+            chasm_protocol::SessionStatus::Ended { starting: true, .. }
+        )
+    };
+    let mode_asked = || {
+        accepted(&live, &session_id, "2")
+            .iter()
+            .any(|(_, p)| String::from_utf8_lossy(p).contains("set_permission_mode"))
+    };
+    wait_until("the new run to be asked for its mode", mode_asked);
+    // Claude holds its first output: the row stays starting throughout.
+    let until = std::time::Instant::now() + Duration::from_millis(1500);
+    app.wait("the row to stay starting while Claude is silent", |app| {
+        let s = app.summary(index, session).unwrap();
+        assert!(!lost(&s), "{:?} {:?}", s.status, s.effective_attention);
+        assert!(starting(&s), "{:?}", s.status);
+        std::time::Instant::now() >= until
+    });
+
+    fs::write(live.fake.path().join("go"), "").unwrap();
+    app.wait("the resumed turn to end", |app| {
+        let s = app.summary(index, session).unwrap();
+        assert!(!lost(&s), "{:?} {:?}", s.status, s.effective_attention);
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.run == RunSeq(2))
+    });
+}
+
 /// chasmd keeps the machine awake while a turn runs, and not once it ends
 /// or `power.keep_awake` is off.
 #[test]

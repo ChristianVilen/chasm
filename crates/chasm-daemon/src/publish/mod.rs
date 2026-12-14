@@ -231,20 +231,29 @@ impl SessionFacts {
         if user_stopped && let SessionStatus::Ended { stopped, .. } = &mut self.status {
             *stopped = true;
         }
+        // A run launched after the ended one is starting until its first
+        // evidence, however long the agent takes to show any.
         // Prompts queued for an ended run go out in a new one only once a
-        // resume from it is asked for and not blocked; any other waits on
-        // the user, as a run that cut a turn does.
+        // resume from it is asked for and not blocked, or it has started;
+        // any other waits on the user, as a run that cut a turn does.
         if let RunState::Ended {
             run,
             outcome,
             at_ms,
             ..
         } = &live.run
-            && !control.queued.is_empty()
             && let SessionStatus::Ended { starting, .. } = &mut self.status
         {
-            *starting = control.resuming.contains(run) && control.resume_blocked.is_none();
-            if !*starting && !user_stopped && !self.causes.iter().any(Cause::is_run_lost) {
+            let launched = control.current_run.is_some_and(|current| current > *run);
+            *starting = launched
+                || (!control.queued.is_empty()
+                    && control.resuming.contains(run)
+                    && control.resume_blocked.is_none());
+            if !*starting
+                && !control.queued.is_empty()
+                && !user_stopped
+                && !self.causes.iter().any(Cause::is_run_lost)
+            {
                 let interrupt = match outcome {
                     RunOutcome::Interrupted { reason } => Some(*reason),
                     _ => None,
@@ -2119,6 +2128,63 @@ mod tests {
             },
         );
         assert!(!lost(&users));
+    }
+
+    #[test]
+    fn a_run_launched_after_an_idle_stop_is_starting_until_its_first_evidence() {
+        let live = LiveState {
+            run: RunState::Ended {
+                run: RunSeq(3),
+                outcome: RunOutcome::IdleStopped {},
+                at_ms: 500,
+                cut_turn: None,
+                cut_tasks: false,
+            },
+            ..LiveState::default()
+        };
+        let queued = vec![chasm_protocol::QueuedPrompt {
+            action: "01JEB6Q8Z3M4N5P6Q7R8S9T0A1".parse().unwrap(),
+            text: "go on".into(),
+            attachments: Vec::new(),
+            mode: chasm_protocol::SendMode::Queue,
+            queued_ms: 400,
+        }];
+        let facts = |control: Control| {
+            SessionFacts::from_live(&session(), &live, 0).with_control(&session(), &live, &control)
+        };
+        let starting = |f: &SessionFacts| {
+            !f.causes.iter().any(Cause::is_run_lost)
+                && matches!(
+                    f.status,
+                    SessionStatus::Ended {
+                        starting: true,
+                        lost: false,
+                        ..
+                    }
+                )
+        };
+        // The prompt asks to resume from run 3.
+        assert!(starting(&facts(Control {
+            queued: queued.clone(),
+            resuming: vec![RunSeq(3)],
+            stopped: vec![RunSeq(3)],
+            current_run: Some(RunSeq(3)),
+            ..Control::default()
+        })));
+        // Run 4 is launched and the prompt's resume mark cleared, but the
+        // agent hasn't written anything yet.
+        assert!(starting(&facts(Control {
+            queued: queued.clone(),
+            stopped: vec![RunSeq(3)],
+            current_run: Some(RunSeq(4)),
+            ..Control::default()
+        })));
+        // The prompt is written to run 4 before its first output.
+        assert!(starting(&facts(Control {
+            stopped: vec![RunSeq(3)],
+            current_run: Some(RunSeq(4)),
+            ..Control::default()
+        })));
     }
 
     #[test]
