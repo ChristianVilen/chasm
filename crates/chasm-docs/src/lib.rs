@@ -360,54 +360,70 @@ fn rewrite_links(markdown: &str) -> String {
     out
 }
 
-/// Rewrites the links of a line outside its code spans.
+/// Rewrites the links of a line whose brackets lie outside its code spans.
+/// A link label may itself contain code spans.
 fn rewrite_line(line: &str, out: &mut String) {
-    let mut rest = line;
-    while let Some(open) = rest.find('`') {
-        let ticks = rest[open..].len() - rest[open..].trim_start_matches('`').len();
+    let spans = code_spans(line);
+    let in_code = |i: usize| spans.iter().any(|s| s.contains(&i));
+    let mut done = 0;
+    let mut from = 0;
+    while let Some(found) = line[from..].find("](/") {
+        let i = from + found;
+        let target_start = i + 2;
+        if in_code(i) {
+            from = i + 1;
+            continue;
+        }
+        let Some(len) = line[target_start..].find(')') else {
+            break;
+        };
+        let end = target_start + len + 1;
+        if in_code(end - 1) {
+            from = i + 1;
+            continue;
+        }
+        let target = &line[target_start..end - 1];
+        let open = line[done..i]
+            .rmatch_indices('[')
+            .map(|(o, _)| done + o)
+            .find(|&o| !in_code(o));
+        if let (Some(open), Some(command)) = (open, docs_command(target))
+            && !(open > 0 && line.as_bytes()[open - 1] == b'!')
+        {
+            out.push_str(&line[done..open]);
+            write!(out, "{} (`{command}`)", &line[open + 1..i]).unwrap();
+        } else {
+            out.push_str(&line[done..end]);
+        }
+        done = end;
+        from = end;
+    }
+    out.push_str(&line[done..]);
+}
+
+/// The byte ranges of a line's code spans, backticks included.
+fn code_spans(line: &str) -> Vec<std::ops::Range<usize>> {
+    let mut spans = Vec::new();
+    let mut from = 0;
+    while let Some(found) = line[from..].find('`') {
+        let open = from + found;
+        let ticks = line[open..].len() - line[open..].trim_start_matches('`').len();
         let after = open + ticks;
         // The span closes at the next run of exactly as many backticks.
-        let close = rest[after..]
-            .match_indices(&rest[open..after])
+        let close = line[after..]
+            .match_indices(&line[open..after])
             .find(|(i, _)| {
                 let i = after + i;
-                !rest[i + ticks..].starts_with('`') && !rest[..i].ends_with('`')
+                !line[i + ticks..].starts_with('`') && !line[..i].ends_with('`')
             });
         let Some((close, _)) = close else {
             break;
         };
         let end = after + close + ticks;
-        rewrite_links_in(&rest[..open], out);
-        out.push_str(&rest[open..end]);
-        rest = &rest[end..];
+        spans.push(open..end);
+        from = end;
     }
-    rewrite_links_in(rest, out);
-}
-
-fn rewrite_links_in(text: &str, out: &mut String) {
-    let mut rest = text;
-    while let Some(i) = rest.find("](/") {
-        let target_start = i + 2;
-        let Some(len) = rest[target_start..].find(')') else {
-            break;
-        };
-        let target = &rest[target_start..target_start + len];
-        let open = rest[..i].rfind('[');
-        match (open, docs_command(target)) {
-            (Some(open), Some(command)) => {
-                let image = open > 0 && rest.as_bytes()[open - 1] == b'!';
-                if image {
-                    out.push_str(&rest[..target_start + len + 1]);
-                } else {
-                    out.push_str(&rest[..open]);
-                    write!(out, "{} (`{command}`)", &rest[open + 1..i]).unwrap();
-                }
-            }
-            _ => out.push_str(&rest[..target_start + len + 1]),
-        }
-        rest = &rest[target_start + len + 1..];
-    }
-    out.push_str(rest);
+    spans
 }
 
 /// The `chasm docs` command for a site path: `/worktrees/`,

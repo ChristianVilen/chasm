@@ -80,7 +80,7 @@ Before starting the command, Chasm creates an empty, private (`0600`) temporary 
 
 ### Popup environment variables
 
-Chasm sets these variables for every custom popup, alongside your profile environment, `CHASM_CHANNEL`, `CHASM_WORKTREE`, `PATH` with the matching `chasm` directory first, and `direnv` if `agents.direnv` is enabled (see [Environment variables](/configuration/#environment-variables)):
+Chasm sets these variables for every custom popup, alongside your profile environment, `CHASM_CHANNEL`, `CHASM_PROFILE`, `CHASM_PANE_DIR`, `PATH` with the matching `chasm` directory first, and `direnv` if `agents.direnv` is enabled (see [Environment variables](/configuration/#environment-variables)):
 
 | Variable | Value |
 |---|---|

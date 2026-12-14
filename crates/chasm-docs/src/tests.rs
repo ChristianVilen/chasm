@@ -212,6 +212,15 @@ fn code_spans_titles_and_empty_anchors_in_links() {
 }
 
 #[test]
+fn links_with_code_in_their_label() {
+    assert_eq!(
+        rewrite_links("See [`chasm pane`](/popups/) and [run `x` now](/w/#h), not ``[`y`](/w/)``."),
+        "See `chasm pane` (`chasm docs popups`) and run `x` now (`chasm docs w#h`), not ``[`y`](/w/)``."
+    );
+    assert_eq!(rewrite_links("[a](/w/ `)`"), "[a](/w/ `)`");
+}
+
+#[test]
 fn html_tags_are_left_out_of_slugs() {
     assert_eq!(
         slugs(&["<kbd>Ctrl</kbd>+<kbd>C</kbd>", "a < b"]),

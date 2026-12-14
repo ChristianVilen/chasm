@@ -127,7 +127,7 @@ Click any image thumbnail in a chat—attached images, images in replies, or lin
 
 ### Approvals and inline questions
 
-- **Blocking approvals and question forms**: When a tool call needs approval or an agent asks a blocking question form, the chat shows an approval bar or switches the composer into answering mode (your in-progress follow-up draft is preserved and returns when the form closes). You can also respond from the CLI with `chasm agent approve [--always]`, `chasm agent deny [--reason <text>]` or `chasm agent answer <agent> <choices...>`.
+- **Blocking approvals and question forms**: When a tool call needs approval or an agent asks a blocking question form, the chat shows an approval bar or switches the composer into answering mode (your in-progress follow-up draft is preserved and returns when the form closes). You can also respond from the CLI with `chasm agent approve <agent> [--always]`, `chasm agent deny <agent> [--reason <text>]` or `chasm agent answer <agent> <choices...>`.
 - **Non-blocking inline questions**: An agent can attach inline question cards to a message without pausing its work. Unanswered inline questions put a `?` badge on the session in the sidebar even while the agent keeps running; opening the chat leaves `?` there until you answer each question (or press a number key for the newest open question when the composer is unfocused) or send a regular follow-up to move on.
 
 ### Requesting temporary secrets
@@ -206,7 +206,7 @@ Ask a quick question about a session's work without interrupting its running tur
 
 ### direnv integration
 
-`agents.direnv` (default `true`) loads directory environments into agents, `chasm terminal create --command` runs and popups when `direnv` is on `PATH`. `chasmd` runs `direnv export json` in the target directory with a 3-second timeout (interactive shell terminals use your own shell's direnv hook instead).
+`agents.direnv` (default `true`) loads directory environments into agents, `chasm terminal create --command` runs, popups and personal scripts when `direnv` is on `PATH`. `chasmd` runs `direnv export json` in the target directory with a 3-second timeout (interactive shell terminals use your own shell's direnv hook instead).
 
 - **Trust**: Blocked `.envrc` files are skipped; Chasm never allows them for you (run `direnv allow` yourself). Missing, failing or timed-out `direnv` calls are skipped so the run still starts.
 - **Precedence**: What Chasm controls always overrides `.envrc`—profile harness directories and `env`, credentials excluded by a configured profile, harness variables, `CHASM_*` and Chasm's own CLI directory first on `PATH`.

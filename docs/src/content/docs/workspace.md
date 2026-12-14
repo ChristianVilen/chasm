@@ -221,7 +221,7 @@ editor:
 - **`file`**: A command template split into words like a shell without invoking a shell. Each placeholder expands inside its own word so file paths are never parsed as shell syntax:
   - `{path}` (required): Absolute path to the file.
   - `{line}`: 1-based line number (`1` when unknown).
-  - `{column}`: 1-based column number (always `1`).
+  - `{column}`: 1-based column number (`1` when unknown).
   - `{root}`: The worktree root, or the file's directory when outside any worktree.
   - Write `{{` and `}}` for literal braces. To run through a shell, pass `{path}` as a positional argument: `file: sh -c 'nvim "$1"' sh {path}`.
 - **`in`**: Where the editor runs:

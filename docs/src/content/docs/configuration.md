@@ -171,7 +171,7 @@ These settings control Chasm's own worktree lifecycle and never override workmux
 
 | Key | Type / values | Default | Effect |
 | --- | --- | --- | --- |
-| `worktree.hook_timeout` | Duration | `10m` | Maximum time a single `post_create`, `pre_merge`, or `pre_remove` hook may run before its process group is stopped. |
+| `worktree.hook_timeout` | Duration | `10m` | Maximum time a single `post_create` or `pre_remove` hook may run before its process group is stopped. |
 | `worktree.cleanup.idle_after` | Duration | `14d` | Time without activity before `clean-up-worktrees` and `chasm worktree clean` classify a worktree as idle. |
 | `worktree.cleanup.disposable` | List of filenames (no `/`, `.`, or `..`; `[]` allowed) | `[target, node_modules, .venv, dist, build, .next, .DS_Store, __pycache__, .pytest_cache, .mypy_cache, .ruff_cache, .turbo, .cache]` | Git-ignored file and directory names that worktree removal may delete anywhere inside the worktree without asking. |
 | `worktree.remove_on_merge` | List of project names (no `/`, `.`, or `..`) | `[]` | Projects whose worktrees `chasmd` removes automatically once their pull request merges and nothing holds them. |
@@ -377,7 +377,7 @@ history:
 | Variable | Set on | Value |
 | --- | --- | --- |
 | `CHASM_CHANNEL` | Agents, terminals, popups, scripts | Active channel name, so nested `chasm` commands reach the same daemon. |
-| `CHASM_PROFILE` | Agents, terminals, popups, scripts, hooks | Active profile ID when `profiles` are configured (unset for the implicit profile). |
+| `CHASM_PROFILE` | Agents, terminals, popups, hooks | Active profile ID when `profiles` are configured (unset for the implicit profile). |
 | `CHASM_SESSION` | Agents | Current agent session ID. |
 | `CHASM_WORKTREE` | Agents (in a registered worktree), scripts | Absolute path to the worktree root. |
 | `CHASM_WINDOW` | Personal scripts | Active window ID. |
