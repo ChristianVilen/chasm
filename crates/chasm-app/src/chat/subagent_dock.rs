@@ -32,6 +32,19 @@ pub(super) fn dock_counts(live: &[Subagent]) -> Vec<(String, Rgba)> {
     .collect()
 }
 
+/// What `agent`'s row calls its task: its title, else its brief's first
+/// line, else nothing, as for a launch whose input is still being
+/// written, whose row then leads with its name.
+pub(super) fn row_title(agent: &Subagent) -> Option<String> {
+    let title = agent.title.trim();
+    if !title.is_empty() {
+        return Some(title.to_owned());
+    }
+    (agent.prompt.as_deref())
+        .and_then(|p| p.lines().map(str::trim).find(|l| !l.is_empty()))
+        .map(str::to_owned)
+}
+
 /// What `agent` is doing this second, as words and, where it waits on a
 /// command, that command's first line: "Waiting for you to allow",
 /// `cargo test`. `asks` is the open request attributed to it.
@@ -65,9 +78,10 @@ impl ChatView {
         agent: Subagent,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let link = super::rows::ellipsis(match agent.title.trim() {
-            "" if agent.openable => format!("Open {}", agent.name()),
-            _ => agent.title.clone(),
+        let link = super::rows::ellipsis(match row_title(&agent) {
+            Some(title) => title,
+            None if agent.openable => format!("Open {}", agent.name()),
+            None => String::new(),
         })
         .id(SharedString::from(format!("asker-{}", request.provider)))
         .debug_selector(|| "approval-asker".into())
@@ -220,6 +234,8 @@ impl ChatView {
             });
         let stoppable = stop.is_some();
         let (words, command) = doing(agent, asks);
+        let title = row_title(agent);
+        let titled = title.is_some();
         let waits = agent.phase == SubagentPhase::NeedsApproval;
         let opens = agent.task.clone().filter(|_| agent.openable);
         let open = opens.is_some() && self.subagent_open() == agent.task.as_ref();
@@ -282,21 +298,32 @@ impl ChatView {
             )
             // The title takes its width up to a third of the row, and what
             // the agent does takes the rest, so a row in a narrow chat
-            // still says what its agent is doing.
-            .child(
+            // still says what its agent is doing. Without a title the
+            // name leads the row in its place.
+            .children(title.map(|title| {
                 div()
+                    .debug_selector({
+                        let key = key.clone();
+                        move || format!("agents-dock-title-{key}")
+                    })
                     .min_w(style::r(72.))
                     .max_w(gpui::relative(1. / 3.))
                     .overflow_hidden()
                     .text_ellipsis()
                     .text_color(style::text())
-                    .child(SharedString::from(agent.title.clone())),
-            )
+                    .child(SharedString::from(title))
+            }))
             .child(
                 div()
+                    .debug_selector({
+                        let key = key.clone();
+                        move || format!("agents-dock-name-{key}")
+                    })
                     .flex_none()
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
+                    .when(titled, |d| {
+                        d.ty(style::ty::CAPTION).text_color(style::faint())
+                    })
+                    .when(!titled, |d| d.text_color(style::text()))
                     .child(SharedString::from(name.clone())),
             )
             .child(
@@ -349,7 +376,7 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use chasm_model::{Harness, Request, SubagentPhase};
+    use chasm_model::{Harness, ItemBody, Request, SubagentPhase};
     use chasm_protocol::Action;
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -357,7 +384,7 @@ mod tests {
     use super::super::find::tests::frames;
     use super::super::subagent_tests::{self, acted};
     use super::super::tests::{facts, session};
-    use super::{dock_counts, doing};
+    use super::{dock_counts, doing, row_title};
     use crate::subagents::fixtures::{self, Scene, State, launch_id, one, task_id, three};
 
     /// A mounted chat of session 1 showing `scene`, drawn.
@@ -546,6 +573,63 @@ mod tests {
         agent.steps = None;
         agent.task = None;
         assert_eq!(settled(&agent, true).phase, SubagentPhase::Working);
+    }
+
+    /// Agent `a` starting with its launch's input still unwritten: no
+    /// description, no brief.
+    fn unwritten() -> Scene {
+        let mut scene = one(State::Starting);
+        for row in &mut scene.rows {
+            if let ItemBody::Subagent {
+                description,
+                prompt,
+                ..
+            } = &mut row.item.body
+            {
+                description.clear();
+                prompt.clear();
+            }
+        }
+        scene
+    }
+
+    fn titled(cx: &mut VisualTestContext) -> bool {
+        (cx.debug_bounds(format!("agents-dock-title-{}", launch_id("a")).leak())).is_some()
+    }
+
+    #[test]
+    fn a_row_without_a_title_says_its_brief_or_nothing() {
+        let agents = |scene: &Scene| crate::subagents::subagents(Some(&scene.live), &scene.rows);
+        let starting = one(State::Starting);
+        assert_eq!(
+            row_title(&agents(&starting)[0]).as_deref(),
+            Some("Implement redesigned question cards")
+        );
+        let mut agent = agents(&unwritten())[0].clone();
+        assert_eq!(row_title(&agent), None);
+        agent.prompt = Some("\n  Find the flaky test.\nThen fix it.".into());
+        assert_eq!(row_title(&agent).as_deref(), Some("Find the flaky test."));
+        agent.title = "  ".into();
+        assert_eq!(row_title(&agent).as_deref(), Some("Find the flaky test."));
+    }
+
+    #[gpui::test]
+    fn a_nameless_row_leaves_no_gap_and_takes_its_title_once_told(cx: &mut TestAppContext) {
+        let (_, cx) = shown(cx, &unwritten());
+        assert!(row("a", cx));
+        assert!(!titled(cx));
+        // The name follows the glyph where the title would be.
+        let lead = |cx: &mut VisualTestContext| {
+            let key = launch_id("a");
+            let row = cx.debug_bounds(format!("agents-dock-row-{key}").leak());
+            let name = cx.debug_bounds(format!("agents-dock-name-{key}").leak());
+            name.unwrap().left() - row.unwrap().left()
+        };
+        assert!(lead(cx) < gpui::px(48.), "{:?}", lead(cx));
+        show(&one(State::Starting), 1, cx);
+        assert!(row("a", cx));
+        assert!(titled(cx));
+        assert!(lead(cx) > gpui::px(100.), "{:?}", lead(cx));
     }
 
     #[gpui::test]
