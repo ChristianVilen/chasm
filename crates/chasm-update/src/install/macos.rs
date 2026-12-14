@@ -1,0 +1,390 @@
+//! Replacing the running `Chasm.app` with a release's.
+//!
+//! The release is extracted beside the bundle, in a locked
+//! `.chasm-update-XXXXXX` directory on the same volume, and checked: its
+//! Info.plist names the stable bundle and the release's version and build,
+//! its code signature satisfies the release requirement, and each binary's
+//! `--version` prints the release version. Then one
+//! `renamex_np(RENAME_SWAP)` exchanges it with the installed bundle, so the
+//! path is never missing and running processes keep their files. The
+//! previous bundle moves to `.chasm-update-previous/`, deleted once the new
+//! build runs ([`crate::cleanup`]). The CLI link and the LaunchAgent name
+//! the bundle's path, so they follow the swap.
+
+use std::ffi::CString;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use chasm_core::channel::{BUNDLE_CHANNEL_KEY, plist_string};
+
+use super::{Installed, NotUpdatable, Target};
+use crate::archive;
+use crate::error::{Error, Result};
+use crate::manifest::Manifest;
+use crate::state::StateDir;
+use crate::verify::{self, Trust};
+
+/// The stable channel's bundle identifier, the only one a release has.
+pub const BUNDLE_ID: &str = "fi.zendit.chasm";
+/// The bundle directory in a release archive.
+pub const ARCHIVE_ROOT: &str = "Chasm.app";
+const STAGING_PREFIX: &str = ".chasm-update-";
+/// Where the bundle an update replaced waits to be deleted.
+pub const PREVIOUS_DIR: &str = ".chasm-update-previous";
+/// The binaries in `Contents/MacOS` whose `--version` must match.
+const BINARIES: [&str; 4] = ["chasm-app", "chasmd", "chasm-shim", "chasm"];
+/// A staging directory this old that nobody holds was left by a process
+/// that exited mid-install.
+const STAGING_GRACE: Duration = Duration::from_secs(60);
+
+/// The bundle `exe` runs from, if it may update itself.
+pub fn target(exe: &Path) -> Result<Target, NotUpdatable> {
+    let source = || NotUpdatable::SourceBuild {
+        exe: exe.to_owned(),
+    };
+    let real = fs::canonicalize(exe).map_err(|_| source())?;
+    let bundle = bundle_of(&real).ok_or_else(source)?;
+    check_bundle(&bundle)?;
+    Ok(Target::MacBundle { bundle })
+}
+
+/// The `.app` whose `Contents/MacOS` holds `exe`.
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let macos = exe.parent()?;
+    let contents = macos.parent()?;
+    let bundle = contents.parent()?;
+    (macos.file_name()? == "MacOS"
+        && contents.file_name()? == "Contents"
+        && bundle.extension()? == "app")
+        .then(|| bundle.to_owned())
+}
+
+fn plist(bundle: &Path, key: &str) -> Option<String> {
+    plist_string(&bundle.join("Contents/Info.plist"), key)
+        .ok()
+        .flatten()
+}
+
+/// Whether the bundle may take a release: chasm's stable bundle, from its
+/// own Info.plist (not the process's channel, which `CHASM_CHANNEL` may
+/// override), in a writable directory, not translocated.
+pub fn check_bundle(bundle: &Path) -> Result<(), NotUpdatable> {
+    let other = |reason: String| NotUpdatable::OtherBundle {
+        bundle: bundle.to_owned(),
+        reason,
+    };
+    let unknown = |reason: &str| NotUpdatable::UnknownLayout {
+        path: bundle.to_owned(),
+        reason: reason.to_owned(),
+    };
+    let meta = fs::symlink_metadata(bundle).map_err(|e| unknown(&e.to_string()))?;
+    if !meta.is_dir() {
+        return Err(unknown("not a bundle directory"));
+    }
+    match plist(bundle, "CFBundleIdentifier") {
+        Some(id) if id == BUNDLE_ID => {}
+        id => {
+            return Err(other(format!(
+                "its bundle id is {}, releases are {BUNDLE_ID}",
+                id.as_deref().unwrap_or("missing")
+            )));
+        }
+    }
+    if let Some(channel) = plist(bundle, BUNDLE_CHANNEL_KEY)
+        && channel != "stable"
+    {
+        return Err(other(format!(
+            "it is on channel {channel}, releases are stable"
+        )));
+    }
+    if bundle.to_string_lossy().contains("/AppTranslocation/") {
+        return Err(unknown(
+            "macOS runs it from a read-only copy; move it to Applications first",
+        ));
+    }
+    let parent = bundle
+        .parent()
+        .ok_or_else(|| unknown("no parent directory"))?;
+    let c_parent =
+        CString::new(parent.as_os_str().as_bytes()).map_err(|_| unknown("an invalid path"))?;
+    // SAFETY: a NUL-terminated path that outlives the call.
+    if unsafe { libc::access(c_parent.as_ptr(), libc::W_OK) } != 0 {
+        return Err(unknown(&format!("{} is not writable", parent.display())));
+    }
+    Ok(())
+}
+
+/// The installed bundle's build sequence (`CFBundleVersion`).
+pub fn installed_build_seq(bundle: &Path) -> Option<u64> {
+    plist(bundle, "CFBundleVersion")?.parse().ok()
+}
+
+/// Installs the verified `archive` of `manifest`'s release over `bundle`,
+/// unless the bundle already has that build or a newer one.
+pub(crate) fn install(
+    bundle: &Path,
+    archive: &Path,
+    manifest: &Manifest,
+    trust: &Trust,
+    state: &StateDir,
+    cancel: &AtomicBool,
+) -> Result<Installed> {
+    let target = Target::MacBundle {
+        bundle: bundle.to_owned(),
+    };
+    if installed_build_seq(bundle).is_some_and(|seq| seq >= manifest.build_seq) {
+        return Ok(Installed {
+            target,
+            already: true,
+        });
+    }
+    check_bundle(bundle).map_err(Error::NotUpdatable)?;
+    let parent = bundle.parent().expect("check_bundle checked the parent");
+    sweep_staging(parent);
+    let staging = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)
+        .map_err(Error::at("create a staging directory in", parent))?;
+    let _held = lock_dir(staging.path()).map_err(Error::at("lock", staging.path()))?;
+    let staged = archive::extract(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
+    verify_staged(&staged, manifest, trust)?;
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    rename_swap(&staged, bundle)
+        .map_err(|e| Error::Install(format!("cannot swap {} into place: {e}", bundle.display())))?;
+    // `staged` now holds the previous bundle. Failing to keep it only
+    // means deleting it with the staging directory now.
+    if let Some(previous) = keep_previous(&staged, bundle) {
+        let _ = state.modify(|s| s.pending_cleanup = Some(previous));
+    }
+    register(bundle);
+    Ok(Installed {
+        target,
+        already: false,
+    })
+}
+
+/// Fails unless the staged bundle is the release `manifest` describes.
+pub(crate) fn verify_staged(staged: &Path, manifest: &Manifest, trust: &Trust) -> Result<()> {
+    let expect = |key: &str, want: &str| -> Result<()> {
+        match plist(staged, key) {
+            Some(got) if got == want => Ok(()),
+            got => Err(Error::Verification(format!(
+                "the update's {key} is {}, expected {want}",
+                got.as_deref().unwrap_or("missing")
+            ))),
+        }
+    };
+    expect("CFBundleIdentifier", BUNDLE_ID)?;
+    if let Some(channel) = plist(staged, BUNDLE_CHANNEL_KEY)
+        && channel != "stable"
+    {
+        return Err(Error::Verification(format!(
+            "the update is for channel {channel}"
+        )));
+    }
+    expect("CFBundleShortVersionString", &manifest.version.to_string())?;
+    expect("CFBundleVersion", &manifest.build_seq.to_string())?;
+    verify::codesign(staged, &trust.codesign_requirement)?;
+    let version = manifest.version.to_string();
+    for name in BINARIES {
+        verify::probe_version(&staged.join("Contents/MacOS").join(name), name, &version)?;
+    }
+    Ok(())
+}
+
+/// Exchanges `a` and `b` in one rename.
+pub(crate) fn rename_swap(a: &Path, b: &Path) -> io::Result<()> {
+    let a = CString::new(a.as_os_str().as_bytes())?;
+    let b = CString::new(b.as_os_str().as_bytes())?;
+    // SAFETY: NUL-terminated paths that outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Moves the previous bundle at `old` to [`PREVIOUS_DIR`] beside
+/// `bundle`, replacing an older one there, and returns that directory.
+fn keep_previous(old: &Path, bundle: &Path) -> Option<PathBuf> {
+    let dir = bundle.parent()?.join(PREVIOUS_DIR);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).ok()?;
+    }
+    fs::create_dir(&dir).ok()?;
+    fs::rename(old, dir.join(bundle.file_name()?)).ok()?;
+    Some(dir)
+}
+
+/// Holds an advisory lock on directory `dir` for as long as the returned
+/// file is open.
+fn lock_dir(dir: &Path) -> io::Result<fs::File> {
+    let file = fs::File::open(dir)?;
+    file.try_lock().map_err(io::Error::from)?;
+    Ok(file)
+}
+
+/// Removes the staging directories beside the bundle that no process
+/// holds, left by one that exited mid-install. A directory younger than
+/// [`STAGING_GRACE`] may be about to be locked.
+fn sweep_staging(parent: &Path) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(STAGING_PREFIX) || name == PREVIOUS_DIR {
+            continue;
+        }
+        let path = entry.path();
+        let settled = fs::symlink_metadata(&path).is_ok_and(|meta| {
+            meta.is_dir()
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|m| m.elapsed().ok())
+                    .is_some_and(|age| age >= STAGING_GRACE)
+        });
+        if !settled {
+            continue;
+        }
+        if let Ok(_held) = lock_dir(&path) {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
+}
+
+/// Refreshes LaunchServices' cached Info.plist of an app in an
+/// Applications folder, as `just install` does; a bundle elsewhere, such
+/// as a test's, stays unregistered.
+fn register(bundle: &Path) {
+    if bundle
+        .parent()
+        .and_then(Path::file_name)
+        .is_none_or(|name| name != "Applications")
+    {
+        return;
+    }
+    let _ = chasm_core::spawn::output(
+        Command::new(
+            "/System/Library/Frameworks/CoreServices.framework/Frameworks/\
+             LaunchServices.framework/Support/lsregister",
+        )
+        .arg("-f")
+        .arg(bundle),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(dir: &Path, name: &str, id: &str, channel: Option<&str>) -> PathBuf {
+        let bundle = dir.join(name);
+        fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
+        let channel = channel
+            .map(|c| format!("<key>ChasmChannel</key><string>{c}</string>"))
+            .unwrap_or_default();
+        fs::write(
+            bundle.join("Contents/Info.plist"),
+            format!(
+                "<plist><dict><key>CFBundleIdentifier</key><string>{id}</string>\
+                 <key>CFBundleVersion</key><string>42</string>{channel}</dict></plist>"
+            ),
+        )
+        .unwrap();
+        fs::write(bundle.join("Contents/MacOS/chasm"), "").unwrap();
+        bundle
+    }
+
+    #[test]
+    fn only_the_stable_bundle_updates_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(dir.path()).unwrap();
+        let stable = bundle(&dir, "Chasm.app", BUNDLE_ID, None);
+        assert_eq!(
+            target(&stable.join("Contents/MacOS/chasm")),
+            Ok(Target::MacBundle {
+                bundle: stable.clone()
+            })
+        );
+        assert_eq!(installed_build_seq(&stable), Some(42));
+        let named = bundle(&dir, "named.app", BUNDLE_ID, Some("stable"));
+        assert!(target(&named.join("Contents/MacOS/chasm")).is_ok());
+        let preview = bundle(
+            &dir,
+            "Chasm (preview).app",
+            "fi.zendit.chasm.preview",
+            Some("preview"),
+        );
+        assert!(matches!(
+            target(&preview.join("Contents/MacOS/chasm")),
+            Err(NotUpdatable::OtherBundle { .. })
+        ));
+        let channel = bundle(&dir, "odd.app", BUNDLE_ID, Some("preview"));
+        assert!(matches!(
+            target(&channel.join("Contents/MacOS/chasm")),
+            Err(NotUpdatable::OtherBundle { .. })
+        ));
+        let loose = dir.join("chasm");
+        fs::write(&loose, "").unwrap();
+        assert!(matches!(
+            target(&loose),
+            Err(NotUpdatable::SourceBuild { .. })
+        ));
+        // A link to the bundle's CLI, as ~/.local/bin/chasm is.
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(stable.join("Contents/MacOS/chasm"), &link).unwrap();
+        assert_eq!(target(&link), Ok(Target::MacBundle { bundle: stable }));
+    }
+
+    #[test]
+    fn rename_swap_exchanges_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        let b = dir.path().join("b");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(a.join("x"), "a").unwrap();
+        fs::write(b.join("x"), "b").unwrap();
+        rename_swap(&a, &b).unwrap();
+        assert_eq!(fs::read_to_string(a.join("x")).unwrap(), "b");
+        assert_eq!(fs::read_to_string(b.join("x")).unwrap(), "a");
+    }
+
+    #[test]
+    fn only_abandoned_staging_is_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = dir.path().join(".chasm-update-held");
+        let fresh = dir.path().join(".chasm-update-fresh");
+        let other = dir.path().join("keep");
+        let previous = dir.path().join(PREVIOUS_DIR);
+        for d in [&held, &fresh, &other, &previous] {
+            fs::create_dir(d).unwrap();
+        }
+        let old = std::time::SystemTime::now() - 2 * STAGING_GRACE;
+        for d in [&held, &other, &previous] {
+            fs::File::open(d).unwrap().set_modified(old).unwrap();
+        }
+        let abandoned = dir.path().join(".chasm-update-abandoned");
+        fs::create_dir(&abandoned).unwrap();
+        fs::File::open(&abandoned)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let _lock = lock_dir(&held).unwrap();
+        sweep_staging(dir.path());
+        assert!(!abandoned.exists());
+        for d in [&held, &fresh, &other, &previous] {
+            assert!(d.exists(), "{}", d.display());
+        }
+    }
+}

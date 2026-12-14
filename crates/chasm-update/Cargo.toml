@@ -1,0 +1,33 @@
+[package]
+name = "chasm-update"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Finding, verifying and installing chasm releases, without GPUI: the app
+# and the CLI are frontends over the same blocking calls.
+[features]
+# Lets CHASM_UPDATE_PUBKEY and CHASM_UPDATE_CODESIGN_REQUIREMENT replace the
+# compiled-in trust roots, for end-to-end tests of local feeds. Never part
+# of a published release.
+update-test = []
+
+[dependencies]
+flate2 = "1"
+chasm-build = { path = "../chasm-build" }
+chasm-core = { path = "../chasm-core" }
+libc = "0.2"
+minisign-verify = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+thiserror = "2"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[dev-dependencies]
+minisign = { version = "0.11", default-features = false }

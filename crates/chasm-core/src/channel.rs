@@ -32,7 +32,7 @@ use std::path::{Component, Path, PathBuf};
 pub const CHANNEL_ENV: &str = "CHASM_CHANNEL";
 
 /// The `Info.plist` key naming a bundle's channel.
-const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
+pub const BUNDLE_CHANNEL_KEY: &str = "ChasmChannel";
 
 /// Size of `sockaddr_un.sun_path`, including the trailing NUL, so a
 /// socket path must be shorter than this many bytes.
@@ -160,7 +160,7 @@ fn resolve(
 
 /// `Contents/Info.plist` of the `.app` bundle whose `Contents/MacOS` holds
 /// `exe`, after resolving symlinks, if it exists.
-fn bundle_info_plist(exe: &Path) -> Option<PathBuf> {
+pub fn bundle_info_plist(exe: &Path) -> Option<PathBuf> {
     let exe = fs::canonicalize(exe).ok()?;
     let macos = exe.parent()?;
     let contents = macos.parent()?;
@@ -177,7 +177,7 @@ fn bundle_info_plist(exe: &Path) -> Option<PathBuf> {
 /// bundle scripts write is understood, with no entities in `V`; a binary
 /// plist, or `key` holding anything else, is an error rather than a silent
 /// fallback to the build's default channel.
-fn plist_string(path: &Path, key: &str) -> Result<Option<String>, ChannelError> {
+pub fn plist_string(path: &Path, key: &str) -> Result<Option<String>, ChannelError> {
     let error = |reason: &str| ChannelError::InfoPlist {
         path: path.to_owned(),
         reason: reason.to_owned(),
