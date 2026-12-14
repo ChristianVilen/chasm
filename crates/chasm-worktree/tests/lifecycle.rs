@@ -489,6 +489,8 @@ fn a_conflicted_worktree_is_inspected_without_a_token() {
     fs::write(sb.root.join("README"), "ours\n").unwrap();
     sb.git(&sb.root, &["commit", "-q", "-am", "ours"]);
     let merged = std::process::Command::new("git")
+        .env_clear()
+        .envs(sb.tools.env.iter().cloned())
         .current_dir(&wt)
         .args(["merge", "-q", "main"])
         .output()

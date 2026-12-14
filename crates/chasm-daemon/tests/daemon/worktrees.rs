@@ -1994,6 +1994,7 @@ fn a_conflicted_worktree_is_shown_but_not_removed() {
     let before = inspect(&mut app, fx.worktree("conflict"));
     let merge = Command::new("git")
         .current_dir(&wt)
+        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
         .args(["merge", "-q", "main"])
         .output()
         .unwrap();
