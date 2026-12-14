@@ -223,6 +223,7 @@ Each script receives these environment variables identifying the pane you invoke
 |---|---|
 | `CHASM_CHANNEL` | Active Chasm channel. |
 | `CHASM_WORKTREE` | Root path of the worktree. |
+| `CHASM_PROFILE` | Active profile ID when `profiles` are configured (unset for the implicit profile). |
 | `CHASM_WINDOW` | ID of the tab (window) you invoked the script from. |
 | `CHASM_PANE` | ID of the pane you invoked the script from. |
 | `CHASM_PANE_DIR` | Directory of the originating pane, falling back to the worktree root. |

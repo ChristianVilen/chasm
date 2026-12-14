@@ -1,5 +1,6 @@
 //! Personal shortcuts run on the control connection's worker. Scripts can
 //! call chasmd while it waits, including to reserve independent PTY runs.
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
@@ -163,7 +164,7 @@ pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
     launch::direnv_env(shared, &profile, &mut env, cwd, "a workspace script", |k| {
         k == "SHELL" || k.starts_with("CHASM_")
     });
-    env.retain(|k, _| !k.starts_with("CHASM_"));
+    strip_chasm_vars(&mut env, &profile);
     launch::managed_env(&shared.paths, &mut env, Some(root));
     if env
         .get("PATH")
@@ -199,9 +200,42 @@ pub(crate) fn run(shared: &Shared, call: &Launch) -> Result<(), String> {
     shared.scripts.execute(&mut cmd, Duration::from_secs(30))
 }
 
+/// Drops every `CHASM_*` variable chasmd or a `.envrc` put in `env`, keeping
+/// the profile's own [`profile::PROFILE_ENV`] as every child of a configured
+/// profile has it.
+fn strip_chasm_vars(env: &mut BTreeMap<String, String>, owner: &profile::Profile) {
+    env.retain(|k, _| !k.starts_with("CHASM_"));
+    if owner.is_configured() {
+        env.insert(profile::PROFILE_ENV.to_owned(), owner.id.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_keep_only_their_profile_of_the_chasm_vars() {
+        let work = profile::tests::profile("work", Path::new("/h"), false);
+        let work = profile::Profile::configured(work);
+        let inherited = || {
+            BTreeMap::from(
+                [
+                    ("CHASM_CHANNEL", "x"),
+                    ("CHASM_PROFILE", "envrc"),
+                    ("PATH", "/bin"),
+                ]
+                .map(|(k, v)| (k.to_owned(), v.to_owned())),
+            )
+        };
+        let mut env = inherited();
+        strip_chasm_vars(&mut env, &work);
+        let kept: Vec<_> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(kept, [("CHASM_PROFILE", "work"), ("PATH", "/bin")]);
+        let mut env = inherited();
+        strip_chasm_vars(&mut env, &profile::Profile::implicit());
+        assert_eq!(env.keys().collect::<Vec<_>>(), ["PATH"]);
+    }
     #[test]
     fn script_errors_survive_a_child_inheriting_stderr() {
         let mut cmd = Command::new("/bin/sh");

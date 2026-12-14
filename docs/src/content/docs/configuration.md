@@ -377,7 +377,7 @@ history:
 | Variable | Set on | Value |
 | --- | --- | --- |
 | `CHASM_CHANNEL` | Agents, terminals, popups, scripts | Active channel name, so nested `chasm` commands reach the same daemon. |
-| `CHASM_PROFILE` | Agents, terminals, popups, hooks | Active profile ID when `profiles` are configured (unset for the implicit profile). |
+| `CHASM_PROFILE` | Agents, terminals, popups, hooks, scripts | Active profile ID when `profiles` are configured (unset for the implicit profile). |
 | `CHASM_SESSION` | Agents | Current agent session ID. |
 | `CHASM_WORKTREE` | Agents (in a registered worktree), scripts | Absolute path to the worktree root. |
 | `CHASM_WINDOW` | Personal scripts | Active window ID. |
