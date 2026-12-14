@@ -4,10 +4,14 @@
 //! to several screen pixels per image pixel, and a drag or a scroll moves
 //! it. Esc, the close button or a click beside the image shuts it and
 //! gives focus back to where it was, the transcript where it was left.
+//!
+//! ← and → go to the transcript's previous and next image, stopping at
+//! its first and last, at the same zoom and the same offset from the
+//! middle, so that same-sized shots compare region for region.
 
 use std::{path::PathBuf, sync::Arc};
 
-use chasm_model::Attachment;
+use chasm_model::{Attachment, ItemBody};
 use chasm_ui::{fade::Hover, tip::Beside as _};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, CursorStyle, FocusHandle, KeyBinding,
@@ -18,6 +22,7 @@ use gpui::{
 
 use super::ChatView;
 use super::attachments::images::local::Decoded;
+use super::model::RowKey;
 use crate::icons::{Icon, icon};
 use crate::style;
 use crate::style::Typed as _;
@@ -43,6 +48,10 @@ actions!(
         PanImageUp,
         /// Moves the view of a magnified image down.
         PanImageDown,
+        /// Shows the transcript's image before the viewed one.
+        PreviousImage,
+        /// Shows the transcript's image after the viewed one.
+        NextImage,
     ]
 );
 
@@ -62,10 +71,14 @@ pub fn init(cx: &mut App) {
         KeyBinding::new(chasm_editor::secondary!("0"), FitImage, Some(CONTEXT)),
         KeyBinding::new("1", ActualImageSize, Some(CONTEXT)),
         KeyBinding::new(chasm_editor::secondary!("1"), ActualImageSize, Some(CONTEXT)),
-        KeyBinding::new("left", PanImageLeft, Some(CONTEXT)),
-        KeyBinding::new("right", PanImageRight, Some(CONTEXT)),
+        KeyBinding::new("left", PreviousImage, Some(CONTEXT)),
+        KeyBinding::new("right", NextImage, Some(CONTEXT)),
         KeyBinding::new("up", PanImageUp, Some(CONTEXT)),
         KeyBinding::new("down", PanImageDown, Some(CONTEXT)),
+        KeyBinding::new("shift-left", PanImageLeft, Some(CONTEXT)),
+        KeyBinding::new("shift-right", PanImageRight, Some(CONTEXT)),
+        KeyBinding::new("shift-up", PanImageUp, Some(CONTEXT)),
+        KeyBinding::new("shift-down", PanImageDown, Some(CONTEXT)),
     ]);
 }
 
@@ -203,6 +216,56 @@ enum Picture {
     },
 }
 
+impl Picture {
+    fn shot(&self) -> Shot {
+        match self {
+            Picture::Sent(image) => Shot::Sent(image.clone()),
+            Picture::Local { path, .. } => Shot::File(vec![path.clone()]),
+        }
+    }
+}
+
+/// An image of the transcript's that the viewer can show.
+#[derive(Clone, Debug, PartialEq)]
+enum Shot {
+    /// One the user sent.
+    Sent(Attachment),
+    /// A file a reply or a prompt shows or links to: the paths to try in
+    /// turn.
+    File(Vec<PathBuf>),
+}
+
+impl Shot {
+    /// Whether the two are the same image.
+    fn same(&self, other: &Shot) -> bool {
+        match (self, other) {
+            (Shot::Sent(a), Shot::Sent(b)) => a.blob() == b.blob(),
+            (Shot::File(a), Shot::File(b)) => a.iter().any(|path| b.contains(path)),
+            _ => false,
+        }
+    }
+}
+
+/// The paragraphs, headings and table cells of `blocks`, in order.
+fn spans<'a>(blocks: &'a [markup::Block], out: &mut Vec<&'a markup::Span>) {
+    use markup::Block;
+    for block in blocks {
+        match block {
+            Block::Paragraph(spans) | Block::Heading { spans, .. } => out.extend(spans),
+            Block::List(list) => {
+                (list.items.iter()).for_each(|item| self::spans(&item.blocks, out))
+            }
+            Block::Quote(blocks) | Block::Alert { blocks, .. } => self::spans(blocks, out),
+            Block::Table(table) => out.extend(
+                (table.header.iter())
+                    .chain(table.rows.iter().flatten())
+                    .flatten(),
+            ),
+            Block::Code { .. } | Block::Rule | Block::Html(_) => {}
+        }
+    }
+}
+
 /// A press of the left button on the viewer, until its release.
 struct Press {
     at: Point<Pixels>,
@@ -222,6 +285,14 @@ pub(super) struct Viewer {
     _held: Option<super::attachments::images::Held>,
     _load: Option<Task<()>>,
     zoom: Zoom,
+    /// The image shown, or the one an arrow went to while it is read.
+    aim: Shot,
+    /// Where `aim` is among the transcript's images, from 0, and how many
+    /// there are.
+    place: Option<(usize, usize)>,
+    /// Reads the image an arrow went to; the one before stays until it
+    /// arrives.
+    _step: Option<Task<()>>,
     press: Option<Press>,
     focus: FocusHandle,
     /// What had focus when it opened.
@@ -283,14 +354,66 @@ impl Viewer {
 
     /// The bitmaps only the viewer still draws, to drop from the GPU atlas.
     fn into_owned_bitmaps(self) -> impl Iterator<Item = Arc<RenderImage>> {
-        let preview = match self.picture {
-            // The transcript drops its bitmap when the row goes; one that
-            // outlived the row was uploaded again for the viewer alone.
-            Picture::Local { preview, .. } if Arc::strong_count(&preview) == 1 => Some(preview),
-            _ => None,
-        };
-        self.full.into_iter().chain(preview)
+        owned_bitmaps(self.picture, self.full)
     }
+}
+
+/// The bitmaps of `picture`, `full` the original read for it, that only
+/// the viewer draws.
+fn owned_bitmaps(
+    picture: Picture,
+    full: Option<Arc<RenderImage>>,
+) -> impl Iterator<Item = Arc<RenderImage>> {
+    let preview = match picture {
+        // The transcript drops its bitmap when the row goes; one that
+        // outlived the row was uploaded again for the viewer alone.
+        Picture::Local { preview, .. } if Arc::strong_count(&preview) == 1 => Some(preview),
+        _ => None,
+    };
+    full.into_iter().chain(preview)
+}
+
+/// The viewer's picture of the image file at `path`, which the transcript
+/// draws as `shown`, and the read of its own pixels where `shown` has fewer.
+fn local_picture(
+    path: PathBuf,
+    shown: Decoded,
+    cx: &App,
+) -> (Picture, Option<Task<Option<Arc<RenderImage>>>>) {
+    let Decoded {
+        image: preview,
+        natural,
+        translucent,
+    } = shown;
+    let drawn = preview.size(0);
+    // A file no larger than its preview is already at its own pixels.
+    let read = (natural.0 > drawn.width.0 as u32 || natural.1 > drawn.height.0 as u32).then(|| {
+        let read = super::attachments::images::local::original(path.clone(), cx);
+        cx.background_spawn(async move { read.await.map(|full| full.image) })
+    });
+    let picture = Picture::Local {
+        path,
+        preview,
+        natural,
+        translucent,
+    };
+    (picture, read)
+}
+
+/// Hands the viewer the original that `read` gets. The viewer owns the
+/// task: replacing its image or closing it cancels the delivery even if
+/// the background decoder has already started.
+fn deliver(read: Task<Option<Arc<RenderImage>>>, cx: &mut Context<ChatView>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        let full = read.await;
+        let _ = this.update(cx, |this, cx| {
+            if let Some(viewer) = &mut this.viewer {
+                viewer._held = full.as_deref().map(super::attachments::images::Held::new);
+                viewer.full = full;
+                cx.notify();
+            }
+        });
+    })
 }
 
 /// The room a fitted image leaves at the window's sides, and above and
@@ -351,24 +474,7 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Decoded {
-            image: preview,
-            natural,
-            translucent,
-        } = shown;
-        let drawn = preview.size(0);
-        // A file no larger than its preview is already at its own pixels.
-        let read =
-            (natural.0 > drawn.width.0 as u32 || natural.1 > drawn.height.0 as u32).then(|| {
-                let read = super::attachments::images::local::original(path.clone(), cx);
-                cx.background_spawn(async move { read.await.map(|full| full.image) })
-            });
-        let picture = Picture::Local {
-            path,
-            preview,
-            natural,
-            translucent,
-        };
+        let (picture, read) = local_picture(path, shown, cx);
         self.show_picture(picture, read, window, cx);
     }
 
@@ -383,20 +489,7 @@ impl ChatView {
         let restore = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        // The viewer owns its foreground task. Replacing or closing it cancels
-        // delivery even if the background decoder has already started.
-        let load = read.map(|read| {
-            cx.spawn(async move |this, cx| {
-                let full = read.await;
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(viewer) = &mut this.viewer {
-                        viewer._held = full.as_deref().map(super::attachments::images::Held::new);
-                        viewer.full = full;
-                        cx.notify();
-                    }
-                });
-            })
-        });
+        let load = read.map(|read| deliver(read, cx));
         // Whatever took focus is in front now, and keeps it.
         let blur = cx.on_focus_out(&focus, window, |this, _, window, cx| {
             // Another application coming to the front takes nothing here;
@@ -413,18 +506,191 @@ impl ChatView {
                 this.yield_viewer(window, cx);
             }
         });
+        let aim = picture.shot();
         self.viewer = Some(Viewer {
             picture,
             full: None,
             _held: None,
             _load: load,
             zoom: Zoom::default(),
+            aim,
+            place: None,
+            _step: None,
             press: None,
             focus,
             restore,
             _blur: blur,
             _back: back,
         });
+        self.place_image(cx);
+        cx.notify();
+    }
+
+    /// The images in the transcript, in order and each once: a prompt's
+    /// attached images, then those its text shows or links to, and those
+    /// a reply shows or links to.
+    fn transcript_images(&mut self, cx: &App) -> Vec<Shot> {
+        enum Source {
+            Sent(Attachment),
+            Prompt(String),
+            Reply(chasm_model::ItemId, String),
+        }
+        // Only Markdown with an image or a link can name an image file.
+        let named = |text: &str| text.contains("](");
+        let hub = self.hub.read(cx);
+        let mut sources = Vec::new();
+        for row in &self.rows {
+            let RowKey::Item(scope, id) = &row.key else {
+                continue;
+            };
+            let Some(item) = self.view(hub, scope).and_then(|view| view.get(id)) else {
+                continue;
+            };
+            match &item.item.body {
+                ItemBody::UserMessage {
+                    text,
+                    attachments,
+                    source,
+                    ..
+                } => {
+                    let images = attachments.iter().filter(|a| a.is_image());
+                    sources.extend(images.cloned().map(Source::Sent));
+                    let text = super::rows::bubble_text(text, source.as_ref());
+                    if named(text) {
+                        sources.push(Source::Prompt(text.to_owned()));
+                    }
+                }
+                ItemBody::AssistantText { text, .. } if named(text) => {
+                    sources.push(Source::Reply(id.clone(), text.clone()));
+                }
+                _ => {}
+            }
+        }
+        let mut shots: Vec<Shot> = Vec::new();
+        let mut add = |shot: Shot| {
+            if !shots.iter().any(|seen| seen.same(&shot)) {
+                shots.push(shot);
+            }
+        };
+        for source in sources {
+            let docs = match source {
+                Source::Sent(image) => {
+                    add(Shot::Sent(image));
+                    continue;
+                }
+                Source::Prompt(text) => vec![self.prompt_docs.get(&text)],
+                // As the transcript last drew it, or else as written.
+                Source::Reply(id, text) => match self.markdown.peek(&id) {
+                    Some(parsed) => [Some(parsed.settled), parsed.tail]
+                        .into_iter()
+                        .flatten()
+                        .collect(),
+                    None => vec![std::rc::Rc::new(markup::github::parse(&text))],
+                },
+            };
+            let mut found = Vec::new();
+            for doc in &docs {
+                spans(&doc.blocks, &mut found);
+            }
+            // A file that isn't there shows as its alt text.
+            for span in found {
+                for mut paths in self.span_images(span) {
+                    paths.retain(|path| path.is_file());
+                    if !paths.is_empty() {
+                        add(Shot::File(paths));
+                    }
+                }
+            }
+        }
+        shots
+    }
+
+    /// Finds where the viewer's image is among the transcript's.
+    fn place_image(&mut self, cx: &App) {
+        let images = self.transcript_images(cx);
+        if let Some(viewer) = &mut self.viewer {
+            viewer.place = (images.iter())
+                .position(|shot| shot.same(&viewer.aim))
+                .map(|at| (at, images.len()));
+        }
+    }
+
+    /// Goes to the transcript's image after the viewed one, or before it,
+    /// at the same zoom. Returns whether there was one to go to.
+    fn go_to_image(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let images = self.transcript_images(cx);
+        let Some(viewer) = &mut self.viewer else {
+            return false;
+        };
+        let Some(at) = images.iter().position(|shot| shot.same(&viewer.aim)) else {
+            return false;
+        };
+        let to = match forward {
+            true => at + 1,
+            false => at.wrapping_sub(1),
+        };
+        let Some(shot) = images.get(to).cloned() else {
+            viewer.place = Some((at, images.len()));
+            cx.notify();
+            return false;
+        };
+        viewer.aim = shot.clone();
+        viewer.place = Some((to, images.len()));
+        viewer._step = None;
+        cx.notify();
+        match shot {
+            Shot::Sent(image) => {
+                let read = super::attachments::images::load(&image, None, cx);
+                self.swap_picture(Picture::Sent(image), read, window, cx);
+            }
+            Shot::File(paths) => {
+                let read = super::attachments::images::local::first_original(paths, cx);
+                let step = cx.spawn_in(window, async move |this, cx| {
+                    let read = read.await;
+                    let _ = this.update_in(cx, |this, window, cx| match read {
+                        Some((path, shown)) => {
+                            let (picture, read) = local_picture(path, shown, cx);
+                            this.swap_picture(picture, read, window, cx);
+                        }
+                        // Past one that can't be read, or back to the one
+                        // shown at the end.
+                        None => {
+                            if !this.go_to_image(forward, window, cx)
+                                && let Some(viewer) = &mut this.viewer
+                            {
+                                viewer.aim = viewer.picture.shot();
+                                this.place_image(cx);
+                            }
+                        }
+                    });
+                });
+                viewer._step = Some(step);
+            }
+        }
+        true
+    }
+
+    /// Shows `picture` in the open viewer in place of its image, keeping
+    /// the zoom and the keys.
+    fn swap_picture(
+        &mut self,
+        picture: Picture,
+        read: Option<Task<Option<Arc<RenderImage>>>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let load = read.map(|read| deliver(read, cx));
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        let old = std::mem::replace(&mut viewer.picture, picture);
+        let full = viewer.full.take();
+        viewer._held = None;
+        viewer._load = load;
+        viewer.press = None;
+        for image in owned_bitmaps(old, full) {
+            cx.drop_image(image, Some(window));
+        }
         cx.notify();
     }
 
@@ -711,11 +977,56 @@ impl ChatView {
                     cx.listener(|this, _: &ClickEvent, window, cx| this.fit_image(window, cx)),
                 ),
         };
+        // Where it is among the transcript's images, where there are more.
+        let pager = viewer
+            .place
+            .filter(|(_, count)| *count > 1)
+            .map(|(at, count)| {
+                let end = |id, label, key, glyph, forward, edge: bool| {
+                    button(id, label)
+                        .child(glyph)
+                        .when(edge, |d| d.opacity(0.4))
+                        .tooltip_beside(move |_, cx| crate::tooltip::keyed(label, Some(key), cx))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.go_to_image(forward, window, cx);
+                        }))
+                };
+                [
+                    end(
+                        "image-previous",
+                        "Previous image",
+                        "←",
+                        glyph(Icon::ChevronLeft),
+                        false,
+                        at == 0,
+                    )
+                    .into_any_element(),
+                    div()
+                        .flex_none()
+                        .px(style::space::S2)
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .debug_selector(|| "image-place".to_owned())
+                        .child(SharedString::from(format!("{} / {count}", at + 1)))
+                        .into_any_element(),
+                    end(
+                        "image-next",
+                        "Next image",
+                        "→",
+                        glyph(Icon::ChevronRight),
+                        true,
+                        at + 1 == count,
+                    )
+                    .into_any_element(),
+                    rule().into_any_element(),
+                ]
+            });
         let tools = surface()
             .max_w(viewport.width - MARGIN_X.to_pixels(window.rem_size()))
             .h(style::height::H32)
             .px(style::space::S4)
             .gap(style::space::S2)
+            .children(pager.into_iter().flatten())
             // The caption goes first where the window is too narrow for both.
             .when(viewport.width >= CAPTION_FROM, |d| {
                 d.child(
@@ -811,6 +1122,12 @@ impl ChatView {
                 .on_action(cx.listener(|this, _: &PanImageDown, window, cx| {
                     this.pan_image(point(px(0.), -PAN_STEP), window, cx)
                 }))
+                .on_action(cx.listener(|this, _: &PreviousImage, window, cx| {
+                    this.go_to_image(false, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &NextImage, window, cx| {
+                    this.go_to_image(true, window, cx);
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::press_image))
                 .on_mouse_move(cx.listener(Self::drag_image))
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::release_image))
@@ -872,7 +1189,10 @@ mod tests {
 
     use super::super::ChatView;
     use super::super::attachments;
-    use super::super::find::{FindInChat, tests::frames};
+    use super::super::find::{
+        FindInChat,
+        tests::{frames, prompt},
+    };
     use super::super::tests::{facts, live, mount_split, reply, serve_live, serve_timeline};
     use super::{MAX_LEVEL, Stage, Zoom};
 
@@ -1277,6 +1597,176 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(!cx.update(|window, _| window.has_image_atlas_entry(&full_a)));
+    }
+
+    /// A transcript of several images: a reply showing `a.png`, an
+    /// unreadable `broken.png`, a missing file and a link to `b.png`, then
+    /// a prompt with an image attached, then a reply listing `c.png` and
+    /// `a.png` again. The composer has focus.
+    fn several_images(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        tempfile::TempDir,
+        Entity<ChatView>,
+        &mut VisualTestContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, color) in [
+            ("a", [200, 40, 40]),
+            ("b", [40, 200, 40]),
+            ("c", [40, 40, 200]),
+        ] {
+            image::RgbImage::from_pixel(4800, 3000, image::Rgb(color))
+                .save(dir.path().join(format!("{name}.png")))
+                .unwrap();
+        }
+        std::fs::write(dir.path().join("broken.png"), b"not a png").unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        let (home, paths) = init_store(cx);
+        let sent = store_png(&paths, 900, 700, [90, 90, 90]);
+        let chat = chats[0].clone();
+        chat.update(cx, |chat, cx| {
+            let cwd = dir.path().display().to_string();
+            chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+            chat.style_links(false, cx);
+        });
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        cx.update(|window, cx| window.focus(&composer, cx));
+        let complete = chasm_model::ItemStatus::Complete;
+        let first = "![A](a.png)\n\n![Broken](broken.png) ![Gone](gone.png)\n\nSee [b](b.png).";
+        let mut asked = prompt(2, "And this one?");
+        if let chasm_model::ItemBody::UserMessage { attachments, .. } = &mut asked.item.body {
+            attachments.push(sent);
+        }
+        let rows = vec![
+            reply(1, first, complete),
+            asked,
+            reply(3, "- ![C](c.png)\n- ![A](a.png)", complete),
+        ];
+        serve_timeline(cx, 1, rows);
+        frames(cx);
+        (dir, home, chat, cx)
+    }
+
+    /// The viewed image's file name, or `sent` for an attachment.
+    fn shown(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> String {
+        chat.read_with(cx, |c, _| {
+            match &c.viewer.as_ref().expect("viewer open").picture {
+                super::Picture::Sent(_) => "sent".to_owned(),
+                super::Picture::Local { path, .. } => {
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                }
+            }
+        })
+    }
+
+    fn place(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<(usize, usize)> {
+        chat.read_with(cx, |c, _| c.viewer.as_ref().expect("viewer open").place)
+    }
+
+    fn pan(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
+        chat.read_with(cx, |c, _| c.viewer.as_ref().expect("viewer open").zoom.pan)
+    }
+
+    #[gpui::test]
+    fn arrows_go_through_the_transcript_s_images_at_the_same_zoom(cx: &mut TestAppContext) {
+        let (_dir, _home, chat, cx) = several_images(cx);
+        let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
+        let top = |cx: &mut VisualTestContext| {
+            let top = chat.read_with(cx, |c, _| c.list.logical_scroll_top());
+            (top.item_ix, top.offset_in_item)
+        };
+        let scrolled = top(cx);
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        cx.simulate_click(inline.center(), Modifiers::none());
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "a.png");
+        // The unreadable file counts, as it is there; the missing one
+        // doesn't, and `a.png` counts once.
+        assert_eq!(place(&chat, cx), Some((0, 5)));
+        assert!(cx.debug_bounds("image-place").is_some());
+
+        // At 100%, moved off the middle, → keeps both.
+        cx.simulate_keystrokes("1 shift-left shift-up");
+        frames(cx);
+        assert_eq!(level(&chat, cx), Some(1.));
+        let moved = pan(&chat, cx);
+        assert!(moved.x > px(0.) && moved.y > px(0.));
+
+        // The unreadable file is passed over.
+        cx.simulate_keystrokes("right");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "b.png");
+        assert_eq!(place(&chat, cx), Some((2, 5)));
+        assert_eq!(level(&chat, cx), Some(1.));
+        assert_eq!(pan(&chat, cx), moved);
+        // Read at its own size, as the image the arrow went to.
+        let full = chat
+            .read_with(cx, |c, cx| {
+                c.viewer.as_ref().and_then(|v| v.bitmap(9600., cx))
+            })
+            .expect("the file at its own size");
+        assert_eq!(full.size(0), gpui::size(4800.into(), 3000.into()));
+        assert!(cx.update(|window, _| window.has_image_atlas_entry(&full)));
+        let b = std::sync::Arc::downgrade(&full);
+        drop(full);
+
+        cx.simulate_keystrokes("right");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "sent");
+        assert_eq!(place(&chat, cx), Some((3, 5)));
+        // Nothing keeps B's bitmap once the viewer goes past it.
+        assert!(b.upgrade().is_none());
+        cx.simulate_keystrokes("right");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "c.png");
+        assert_eq!(level(&chat, cx), Some(1.));
+        let at_c = cx.debug_bounds("image-picture").unwrap();
+
+        // → stops at the last; the image doesn't move.
+        cx.simulate_keystrokes("right");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "c.png");
+        assert_eq!(place(&chat, cx), Some((4, 5)));
+        assert_eq!(cx.debug_bounds("image-picture"), Some(at_c));
+
+        // Fitted stays fitted, back to the first, where ← stops.
+        cx.simulate_keystrokes("0 left left left left left");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "a.png");
+        assert_eq!(place(&chat, cx), Some((0, 5)));
+        assert_eq!(level(&chat, cx), None);
+
+        // ↑ and ↓ still move a magnified image.
+        cx.simulate_keystrokes("1");
+        let before = pan(&chat, cx);
+        cx.simulate_keystrokes("down");
+        assert!(pan(&chat, cx).y < before.y);
+
+        // None of it reached the transcript or the composer under it.
+        assert!(chat.read_with(cx, |c, cx| c.editor.read(cx).text().is_empty()));
+        assert!(!cx.update(|window, _| composer.is_focused(window)));
+        assert_eq!(top(cx), scrolled);
+        cx.simulate_keystrokes("escape");
+        frames(cx);
+        assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
+    }
+
+    /// An image alone in the transcript shows no place, and the arrows
+    /// leave it.
+    #[gpui::test]
+    fn a_lone_image_shows_no_place(cx: &mut TestAppContext) {
+        let (_dir, chat, cx) = reply_with_image("![Shot](shot.png)", cx);
+        let inline = cx.debug_bounds("markdown-image").unwrap();
+        cx.simulate_click(inline.center(), Modifiers::none());
+        frames(cx);
+        assert_eq!(place(&chat, cx), Some((0, 1)));
+        assert!(cx.debug_bounds("image-place").is_none());
+        cx.simulate_keystrokes("right left");
+        frames(cx);
+        assert_eq!(shown(&chat, cx), "shot.png");
     }
 
     /// Only an image that lets things through has the light canvas behind

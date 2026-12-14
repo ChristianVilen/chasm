@@ -109,6 +109,26 @@ open it, even when the URL wraps across rows. Right-click for **Open Link**
 and **Copy Link**. If the running program takes mouse input, hold ⌘ while
 right-clicking to get the link menu.
 
+### The image viewer
+
+Click an image in a chat to open it over the window. Its keys are fixed:
+
+| Key | Does |
+|---|---|
+| ← → | the chat's previous or next image |
+| ↑ ↓ | move a magnified image up or down |
+| ⇧← ⇧→ ⇧↑ ⇧↓ | move a magnified image |
+| + or =, − | zoom in, zoom out |
+| 1 | actual size |
+| 0 | fit to the window |
+| Esc | close |
+
+← and → go through every image in the chat in order: attached images,
+images shown in messages and PNG or JPEG files that messages link to. They
+stop at the first and last, keep the zoom and keep the offset from the middle,
+so two shots of the same size show the same region. The toolbar shows the
+position, such as **2 / 5**, with buttons for the previous and next image.
+
 ### Opening files in an editor
 
 ⌘O (`open-in-editor`, also ⌃F e) opens the selected worktree in your

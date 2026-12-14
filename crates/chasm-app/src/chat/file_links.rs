@@ -95,29 +95,26 @@ fn local_document_link(
     workspace: Option<&(PathBuf, String)>,
     chat: Option<&WeakEntity<ChatView>>,
 ) -> Option<Link> {
+    if let Some((path, fallback)) = image_target(target, workspace) {
+        return Some(image_link(
+            target.to_owned().into(),
+            path,
+            fallback,
+            chat?.clone(),
+        ));
+    }
     if let Some((path, fallback)) = locate(target, workspace)
         && let Some(ext) = path.extension()
+        && (is_html(&path)
+            || ext.eq_ignore_ascii_case("md")
+            || ext.eq_ignore_ascii_case("markdown"))
     {
-        if ["png", "jpg", "jpeg"]
-            .iter()
-            .any(|e| ext.eq_ignore_ascii_case(e))
-        {
-            return Some(image_link(
-                target.to_owned().into(),
-                path,
-                fallback,
-                chat?.clone(),
-            ));
-        }
-        if is_html(&path) || ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
-        {
-            return Some(document_link(
-                target.to_owned().into(),
-                path,
-                fallback,
-                chat.cloned(),
-            ));
-        }
+        return Some(document_link(
+            target.to_owned().into(),
+            path,
+            fallback,
+            chat.cloned(),
+        ));
     }
     let cite = file_links::parse(target, false)?;
     let (path, fallback) = locate(&cite.path, workspace)?;
@@ -128,6 +125,20 @@ fn local_document_link(
         cite.line,
         chat.cloned(),
     ))
+}
+
+/// Where the PNG or JPEG file a link's `target` names would be, which the
+/// chat's image viewer opens.
+fn image_target(
+    target: &str,
+    workspace: Option<&(PathBuf, String)>,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let (path, fallback) = locate(target, workspace)?;
+    let ext = path.extension()?;
+    ["png", "jpg", "jpeg"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
+        .then_some((path, fallback))
 }
 
 /// Where the file a link's `target` names would be: an absolute path, or
@@ -337,6 +348,21 @@ pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
 }
 
 impl ChatView {
+    /// The image files the viewer opens from `span`, each as the paths to
+    /// try in turn: the image it draws, then a PNG or JPEG its link names.
+    pub(super) fn span_images(&self, span: &markup::Span) -> Vec<Vec<PathBuf>> {
+        let key = self.links_for.as_ref();
+        let drawn = (span.image.as_deref()).and_then(|src| {
+            super::attachments::images::local::resolve(src, key.map(|k| k.cwd.as_path()))
+        });
+        let linked = (span.link.as_deref())
+            .filter(|link| span.image.as_deref() != Some(*link))
+            .and_then(|link| image_target(link, key.map(|k| &k.workspace)));
+        let drawn = drawn.map(|path| vec![path]);
+        let linked = linked.map(|(path, fallback)| std::iter::once(path).chain(fallback).collect());
+        drawn.into_iter().chain(linked).collect()
+    }
+
     /// The worktree the chat's session is in.
     fn worktree(&self) -> Option<WorktreeRef> {
         (self.facts.as_ref())

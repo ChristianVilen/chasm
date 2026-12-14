@@ -51,6 +51,7 @@ icons! {
     ChecksPassing => "checks-passing.svg",
     ChecksPending => "checks-pending.svg",
     ChevronDown => "chevron-down.svg",
+    ChevronLeft => "chevron-left.svg",
     ChevronRight => "chevron-right.svg",
     ChevronUp => "chevron-up.svg",
     Circle => "circle.svg",

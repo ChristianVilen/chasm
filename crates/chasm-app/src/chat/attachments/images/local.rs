@@ -27,7 +27,7 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_DECODED: u64 = 96 * 1024 * 1024;
 const BUDGET: usize = 48 * 1024 * 1024;
 
-fn resolve(src: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+pub(in crate::chat) fn resolve(src: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     if src.len() > 4096 || src.contains(['?', '#']) {
         return None;
     }
@@ -183,6 +183,17 @@ impl Preview {
 /// read under.
 pub(in crate::chat) fn original(path: PathBuf, cx: &App) -> Task<Option<Decoded>> {
     cx.background_spawn(async move { read(&path, None) })
+}
+
+/// The first of `paths` that is a file, read as [`original`] reads it.
+pub(in crate::chat) fn first_original(
+    paths: Vec<PathBuf>,
+    cx: &App,
+) -> Task<Option<(PathBuf, Decoded)>> {
+    cx.background_spawn(async move {
+        let path = paths.into_iter().find(|p| p.is_file())?;
+        read(&path, None).map(|image| (path, image))
+    })
 }
 
 /// An image file as read.
