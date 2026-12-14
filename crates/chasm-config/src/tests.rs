@@ -1364,6 +1364,13 @@ fn show_lists_the_terminal_font() {
 }
 
 #[test]
+fn updates_are_checked_for_unless_turned_off() {
+    assert!(Config::default().updates.check);
+    assert!(!config("updates: { check: false }\n").updates.check);
+    assert!(config("updates: { check: true }\n").updates.check);
+}
+
+#[test]
 fn titles_are_generated_with_haiku_unless_set_otherwise() {
     let c = Config::default();
     assert!(c.titles.generate);

@@ -106,6 +106,7 @@ pub struct Config {
     pub power: Power,
     pub history: History,
     pub titles: Titles,
+    pub updates: Updates,
     /// `keys`: key bindings over the built-in ones.
     pub keys: Keys,
     /// `popups`: named commands a key can run over the window.
@@ -626,6 +627,22 @@ impl Default for Titles {
     }
 }
 
+/// `updates`: how the app looks for new releases.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Updates {
+    /// `updates.check`: whether an installed release of the app looks for
+    /// a newer release on its own, 30 seconds after it starts and every
+    /// six hours, and downloads one it finds, to install when the user
+    /// restarts. Builds from source never do. Default `true`.
+    pub check: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
 /// `power`: what chasmd asks of the machine's power management.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Power {
@@ -726,6 +743,7 @@ impl Default for Config {
             power: Power::default(),
             history: History::default(),
             titles: Titles::default(),
+            updates: Updates::default(),
             keys: Keys::default(),
             popups: BTreeMap::new(),
             scripts: BTreeMap::new(),
@@ -1312,6 +1330,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.titles.generate.to_string()),
+        default: "",
+    },
+    Key {
+        path: "updates.check",
+        set: |c, n, _| {
+            c.updates.check = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.updates.check.to_string()),
         default: "",
     },
     Key {
