@@ -235,15 +235,16 @@ fn a_default_mode_is_written_through_a_dangling_symlink() {
         fs::read_to_string(&real).unwrap(),
         "agents:\n  default_mode:\n    claude: plan\n"
     );
+    let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&real), 0o600);
     // Written again, it keeps the permissions it was given.
-    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
     let set = Action::SetDefaultMode {
         harness: Harness::Claude,
         mode: AgentMode::Bypass,
     };
     assert!(matches!(app.act(set), ActResult::Done { .. }));
-    let meta = fs::metadata(&real).unwrap();
-    assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+    assert_eq!(mode(&real), 0o640);
     wait_for(&mut app, handle, "the mode", |c| {
         c.default_modes.get(&Harness::Claude) == Some(&AgentMode::Bypass)
     });

@@ -177,11 +177,13 @@ impl Settings {
             file_name(&target),
             std::process::id()
         ));
+        // A new file is its owner's alone: profiles' `env` can hold
+        // credentials.
         let create = || {
             fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .mode(perms.as_ref().map_or(0o644, |p| p.mode() & 0o7777))
+                .mode(perms.as_ref().map_or(0o600, |p| p.mode() & 0o7777))
                 .open(&temp)
         };
         // One left by a chasmd that had this pid and stopped mid-write.
