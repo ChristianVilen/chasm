@@ -883,6 +883,78 @@ fn choices_and_prompts_wait_for_the_turn_and_an_interrupt_stops_it() {
     assert_eq!(ended.len(), 1);
 }
 
+/// While Codex is slow to open its thread, a first prompt waits in chasmd.
+/// Stopping it then gives it back to the draft: no turn starts for it, and
+/// the next prompt is the first Codex gets.
+#[test]
+fn stopping_a_prompt_held_for_the_thread_gives_it_back_to_the_draft() {
+    let steer = scripts("steer").remove(0);
+    let lines: Vec<&str> = steer.lines().collect();
+    let open = lines
+        .iter()
+        .position(|l| l.contains(r#""method": "thread/start""#))
+        .unwrap();
+    let script = [
+        &lines[..=open],
+        &[r#"{"do": "wait", "file": "go"}"#],
+        &lines[open + 1..=open + 2],
+        &[r#"{"do": "wait", "file": "never"}"#],
+    ]
+    .concat()
+    .join("\n")
+        + "\n";
+    let live = Live::codex(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app, false);
+    let id = session.to_string();
+    let methods = || {
+        accepted(&live, &id, "1")
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect::<Vec<_>>()
+    };
+    let prompt = send(&mut app, session, "first");
+    wait_until("the thread asked for", || {
+        methods().iter().any(|m| m["method"] == "thread/start")
+    });
+    let stopped = app.act(Action::StopPrompt { session, prompt });
+    assert!(
+        matches!(
+            stopped,
+            ActResult::Done {
+                draft_rev: Some(_),
+                ..
+            }
+        ),
+        "{stopped:?}"
+    );
+    let draft: String = live
+        .env
+        .db()
+        .query_row(
+            "SELECT text FROM drafts WHERE session_id = ?1",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(draft, "first");
+
+    fs::write(live.codex_dir().join("go"), "").unwrap();
+    wait_until("the thread open", || {
+        live.live_state(&id).ready_session(RunSeq(1)).is_some()
+    });
+    send(&mut app, session, "second");
+    wait_until("the next prompt's turn", || {
+        methods().iter().any(|m| m["method"] == "turn/start")
+    });
+    let turns: Vec<Value> = methods()
+        .into_iter()
+        .filter(|m| m["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["params"]["input"][0]["text"], "second");
+}
+
 #[test]
 fn codex_stops_only_the_selected_background_terminal() {
     use chasm_model::TaskStatus;

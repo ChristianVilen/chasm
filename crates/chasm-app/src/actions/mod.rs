@@ -120,6 +120,11 @@ pub struct Actions {
     launches: HashMap<ActionId, worktree::Launch>,
     /// Sessions to archive once their emptied draft is saved.
     archive_when_saved: HashSet<SessionId>,
+    /// By the `StopPrompt` sent, the session and the prompt it stops.
+    stopping_prompts: HashMap<ActionId, (SessionId, ActionId)>,
+    /// Prompts on their way whose turn chasmd interrupts as soon as it
+    /// starts, by session.
+    stopped_prompts: HashSet<(SessionId, ActionId)>,
 }
 
 /// A session's pastes and drops being read into the attachment store,
@@ -161,6 +166,8 @@ impl Actions {
                 imports: HashMap::new(),
                 launches: HashMap::new(),
                 archive_when_saved: HashSet::new(),
+                stopping_prompts: HashMap::new(),
+                stopped_prompts: HashSet::new(),
             }
         });
         cx.set_global(GlobalActions(actions));
@@ -627,6 +634,22 @@ impl Actions {
         Some(id)
     }
 
+    /// Stops the turn the prompt `prompt` is on its way to start, before it
+    /// starts. A prompt chasmd hadn't written goes back into the draft, and
+    /// is no longer on its way.
+    pub fn stop_prompt(&mut self, session: SessionId, prompt: ActionId, cx: &mut Context<Self>) {
+        let action = Action::StopPrompt { session, prompt };
+        if let Some(id) = self.act(Busy::Interrupt(session), action, cx) {
+            self.stopping_prompts.insert(id, (session, prompt));
+        }
+    }
+
+    /// Whether chasmd stops the turn the prompt `prompt` is on its way to
+    /// start as soon as that turn starts.
+    pub fn prompt_stopped(&self, session: SessionId, prompt: ActionId) -> bool {
+        self.stopped_prompts.contains(&(session, prompt))
+    }
+
     /// Sends `text` to `session` as a prompt of its own, queued while a
     /// turn runs, leaving the composer's draft as it is. `None` if it
     /// can't be sent now, or one is on its way.
@@ -779,6 +802,18 @@ impl Actions {
         }
         if matches!(acked.result, ActResult::Done { .. }) {
             self.prompts.taken(acked.id);
+        }
+        if let Some((session, prompt)) = self.stopping_prompts.remove(&acked.id)
+            && let ActResult::Done { draft_rev, .. } = acked.result
+        {
+            if draft_rev.is_some() {
+                self.prompts.remove(session, prompt);
+            } else {
+                self.stopped_prompts.insert((session, prompt));
+            }
+            let prompts = &self.prompts;
+            self.stopped_prompts
+                .retain(|(s, p)| prompts.all(*s).any(|pending| pending.id == *p));
         }
         if let Some(what) = self.busy.remove(&acked.id)
             && let ActResult::Rejected { reason } = &acked.result

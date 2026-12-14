@@ -242,6 +242,18 @@ pub enum Action {
     },
     /// Interrupts `turn` if it is still the current turn.
     Interrupt { session: SessionId, turn: TurnId },
+    /// Stops the turn the `Send` action `prompt` is on its way to start,
+    /// before that turn starts. A prompt not yet written to the agent goes
+    /// back into the draft, above what it holds, and the result carries
+    /// the draft's new revision. The agent may already have a prompt that
+    /// was written, so chasmd interrupts its turn as soon as it starts.
+    /// Rejected as `AlreadyResolved` once its turn has started, which
+    /// `Interrupt` stops, or its write needs recovering, and as `NotFound`
+    /// for a prompt chasmd doesn't have.
+    StopPrompt {
+        session: SessionId,
+        prompt: ActionId,
+    },
     StopTask {
         session: SessionId,
         run: RunSeq,

@@ -547,13 +547,13 @@ pub(super) fn drop_stash(tx: &Connection, session: &str, id: ActionId) -> rusqli
 }
 
 /// Puts `text` and `attachments` into the session's draft, above what it
-/// holds, as a new revision.
+/// holds, as a new revision, which it returns.
 pub(crate) fn draft_prepend(
     tx: &Connection,
     session: &str,
     text: &str,
     attachments: &[Attachment],
-) -> rusqlite::Result<()> {
+) -> rusqlite::Result<DraftRev> {
     let current = draft(tx, session)?.unwrap_or(empty_draft());
     let text = match current.text.trim() {
         "" => text.to_owned(),
@@ -561,7 +561,9 @@ pub(crate) fn draft_prepend(
     };
     let mut all = attachments.to_vec();
     all.extend(current.attachments);
-    set_draft(tx, session, DraftRev(current.rev.0 + 1), &text, &all)
+    let rev = DraftRev(current.rev.0 + 1);
+    set_draft(tx, session, rev, &text, &all)?;
+    Ok(rev)
 }
 
 /// Takes `text` and `attachments`, which [`draft_prepend`] put into the

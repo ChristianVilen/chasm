@@ -5026,9 +5026,9 @@ pub(crate) mod tests {
         let (chat, cx) = asked(cx, live(1, ""));
         cx.simulate_input("first");
         cx.simulate_keystrokes("enter");
-        assert!(cx.debug_bounds("stop-disabled").is_some());
+        assert!(cx.debug_bounds("stop-live").is_some());
         cx.simulate_input("second");
-        assert!(cx.debug_bounds("stop-disabled").is_none());
+        assert!(cx.debug_bounds("stop-live").is_none());
         assert!(cx.debug_bounds("Queue").is_some());
         assert_eq!(text(&chat, cx), "second");
         let hub = cx.update(|_, cx| SyncHub::global(cx));
@@ -5057,7 +5057,7 @@ pub(crate) mod tests {
         cx.simulate_keystrokes("backspace");
         assert_eq!(text(&chat, cx), "");
         assert!(cx.debug_bounds("Write a follow-up").is_none());
-        assert!(cx.debug_bounds("stop-disabled").is_none());
+        assert!(cx.debug_bounds("stop-live").is_none());
     }
 
     /// Enter on an idle session shows the prompt in the transcript at once,
@@ -5080,17 +5080,16 @@ pub(crate) mod tests {
         });
         let at = sent_frame(&chat, id, cx);
         let bubble = cx.debug_bounds("prompt-bubble").unwrap();
-        let stop = cx.debug_bounds("stop-disabled").expect("waiting for turn");
+        let stop = cx
+            .debug_bounds("stop-live")
+            .expect("stoppable before its turn");
         let check_composer = |cx: &mut VisualTestContext, selector| {
             assert_eq!(cx.debug_bounds("prompt-bubble"), Some(bubble));
             assert_eq!(cx.debug_bounds("composer-action"), Some(slot));
             assert_eq!(cx.debug_bounds(selector), Some(stop));
             assert!(cx.debug_bounds("Write a follow-up").is_some());
         };
-        check_composer(cx, "stop-disabled");
-        cx.simulate_keystrokes("escape");
-        cx.simulate_click(stop.center(), Default::default());
-        assert!(!interrupting(cx));
+        check_composer(cx, "stop-live");
         assert_eq!(
             chat.read_with(cx, |c, _| c.status),
             Some(model::Status::Working {
@@ -5109,7 +5108,7 @@ pub(crate) mod tests {
         });
         serve_live(cx, vec![(1, l.clone())], 1);
         assert_eq!(sent_frame(&chat, id, cx), at, "queued");
-        check_composer(cx, "stop-disabled");
+        check_composer(cx, "stop-live");
 
         let hub = cx.update(|_, cx| SyncHub::global(cx));
         hub.update(cx, |hub, cx| {
@@ -5123,7 +5122,7 @@ pub(crate) mod tests {
             hub.apply_events(vec![ack], cx);
         });
         assert_eq!(sent_frame(&chat, id, cx), at, "acknowledged");
-        check_composer(cx, "stop-disabled");
+        check_composer(cx, "stop-live");
 
         l.queued.clear();
         l.outbox.push(OutboxRow {
@@ -5137,7 +5136,7 @@ pub(crate) mod tests {
         });
         serve_live(cx, vec![(1, l.clone())], 2);
         assert_eq!(sent_frame(&chat, id, cx), at, "being written");
-        check_composer(cx, "stop-disabled");
+        check_composer(cx, "stop-live");
 
         l.outbox.clear();
         let turn = chasm_model::TurnId {
@@ -5406,6 +5405,81 @@ pub(crate) mod tests {
                 .read(cx)
                 .is_busy(&crate::actions::Busy::Interrupt(session(1)))
         })
+    }
+
+    /// From its send, before its turn starts, Stop stops the prompt on its
+    /// way. One chasmd gives back to the draft is no longer on its way; one
+    /// it had written stays shown, stopping, until its turn, which chasmd
+    /// interrupts.
+    #[gpui::test]
+    fn stop_before_the_turn_starts_stops_the_prompt_on_its_way(cx: &mut TestAppContext) {
+        let (_chat, cx) = asked(cx, live(1, ""));
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let ack = |cx: &mut VisualTestContext, action_id, draft_rev| {
+            let result = chasm_protocol::ActResult::Done {
+                created: None,
+                draft_rev,
+            };
+            hub.update(cx, |hub, cx| {
+                hub.apply_events(vec![chasm_client::Event::Ack { action_id, result }], cx)
+            });
+            cx.run_until_parked();
+        };
+        let stops = |cx: &mut VisualTestContext| {
+            hub.read_with(cx, |hub, _| {
+                (hub.acted().iter())
+                    .filter_map(|(id, a)| match a {
+                        chasm_protocol::Action::StopPrompt { session, prompt } => {
+                            Some((*id, *session, *prompt))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        let send = |cx: &mut VisualTestContext, text: &str| {
+            cx.simulate_input(text);
+            cx.simulate_keystrokes("enter");
+            let prompt = hub.read_with(cx, |hub, _| {
+                (hub.acted().iter())
+                    .rfind(|(_, a)| matches!(a, chasm_protocol::Action::Send { .. }))
+                    .unwrap()
+                    .0
+            });
+            ack(cx, prompt, Some(chasm_protocol::DraftRev(2)));
+            prompt
+        };
+        let pending = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Actions::global(cx).read(cx).prompts.all(session(1)).count())
+        };
+
+        let held = send(cx, "hello");
+        let stop = cx.debug_bounds("stop-live").unwrap();
+        cx.simulate_click(stop.center(), Default::default());
+        assert!(interrupting(cx));
+        let [(withdrawn, session_id, stopped)] = stops(cx)[..] else {
+            panic!("one StopPrompt: {:?}", stops(cx));
+        };
+        assert_eq!((session_id, stopped), (session(1), held));
+        ack(cx, withdrawn, Some(chasm_protocol::DraftRev(3)));
+        assert!(!interrupting(cx));
+        assert_eq!(pending(cx), 0, "back in the draft");
+        assert!(cx.debug_bounds("prompt-bubble").is_none());
+        assert!(cx.debug_bounds("status-row").is_none());
+
+        let written = send(cx, "again");
+        cx.simulate_keystrokes("escape");
+        assert!(interrupting(cx));
+        let (stop_id, _, stopped) = stops(cx)[1];
+        assert_eq!(stopped, written);
+        ack(cx, stop_id, None);
+        assert!(!interrupting(cx));
+        assert_eq!(pending(cx), 1, "written, its turn is to come");
+        assert!(cx.debug_bounds("prompt-bubble").is_some());
+        assert!(
+            cx.debug_bounds("stop-live").is_none(),
+            "stopping until its turn starts"
+        );
     }
 
     #[gpui::test]

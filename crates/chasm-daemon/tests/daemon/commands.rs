@@ -4356,6 +4356,135 @@ fn an_interrupt_names_its_turns_prompt() {
     );
 }
 
+/// A first prompt waits while Claude is slow to take the mode it starts
+/// in, as it is while its SessionStart hooks run. Stopping it then gives
+/// it back to the draft: it never reaches Claude, and no turn starts.
+#[test]
+fn stopping_a_prompt_held_for_the_mode_gives_it_back_to_the_draft() {
+    let script = format!(
+        ">>> {}\n### await $FAKE_CLAUDE_DIR/go\n{}\n### no-input 1000\n\
+         ### append $FAKE_CLAUDE_DIR/quiet .\n### hang\n",
+        r#"{"type":"control_request","request_id":"mode","request":{"subtype":"set_permission_mode","mode":"bypassPermissions"}}"#,
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"mode","response":{"mode":"bypassPermissions"}}}"#,
+    );
+    let live = Live::with_config(
+        &[&script],
+        &[],
+        "agents:\n  default_mode:\n    claude: bypassPermissions\n",
+    );
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let prompt = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(prompt, send(session, "first", SendMode::Queue)),
+        done(None)
+    );
+    let mode_asked = || {
+        accepted(&live, &session_id, "1")
+            .iter()
+            .any(|(_, p)| String::from_utf8_lossy(p).contains("set_permission_mode"))
+    };
+    wait_until("the run to be asked for its mode", mode_asked);
+
+    let stop = Action::StopPrompt { session, prompt };
+    assert_eq!(app.act(stop.clone()), done(Some(1)));
+    assert_eq!(draft_text(&live, &session_id), "first");
+    let queued: i64 = live
+        .env
+        .db()
+        .query_row(
+            "SELECT count(*) FROM prompts WHERE session_id = ?1",
+            [&session_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(queued, 0);
+    assert_eq!(app.act(stop), rejected(Rejection::NotFound {}));
+
+    fs::write(live.fake.path().join("go"), "").unwrap();
+    wait_until("Claude to read nothing more", || {
+        live.fake.path().join("quiet").exists()
+    });
+    let state = live.live_state(&session_id);
+    assert_eq!(state.mode.as_deref(), Some("bypassPermissions"));
+    assert_eq!((state.turn, state.last_turn), (TurnState::Idle {}, None));
+    assert!(
+        accepted(&live, &session_id, "1")
+            .iter()
+            .all(|(_, p)| !String::from_utf8_lossy(p).contains(r#""type":"user""#)),
+        "{}",
+        live.log()
+    );
+}
+
+/// A prompt Claude has, but hasn't started a turn for: it holds its first
+/// response, as it does while its SessionStart hooks run. Stopping it then
+/// interrupts its turn as soon as Claude starts it, naming its message.
+#[test]
+fn stopping_a_written_prompt_interrupts_its_turn_once_it_starts() {
+    let u = "00000000-0000-4000-8000-000000000001";
+    let script = format!(
+        "### prompt {u}\n### await $FAKE_CLAUDE_DIR/go\n{}\n{}\n### hang\n",
+        system_init(),
+        replay(u, "first"),
+    );
+    let live = Live::new(&[&script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let prompt = chasm_client::new_action_id();
+    assert_eq!(
+        app.act_as(prompt, send(session, "first", SendMode::Queue)),
+        done(None)
+    );
+    let writes = || {
+        accepted(&live, &session_id, "1")
+            .into_iter()
+            .map(|(_, p)| serde_json::from_slice::<serde_json::Value>(&p).unwrap())
+            .collect::<Vec<_>>()
+    };
+    wait_until("the prompt written", || {
+        writes().iter().any(|w| w["type"] == "user")
+    });
+    assert_eq!(live.live_state(&session_id).turn, TurnState::Idle {});
+
+    let stop = Action::StopPrompt { session, prompt };
+    assert_eq!(app.act(stop.clone()), done(None));
+    assert_eq!(draft_text(&live, &session_id), "");
+    let interrupts = || {
+        writes()
+            .into_iter()
+            .filter(|w| w["request"]["subtype"] == "interrupt")
+            .collect::<Vec<_>>()
+    };
+    assert!(interrupts().is_empty(), "no turn to interrupt yet");
+
+    fs::write(live.fake.path().join("go"), "").unwrap();
+    wait_until("the interrupt", || !interrupts().is_empty());
+    assert_eq!(
+        interrupts()[0]["request"]["for_user_message_uuids"],
+        serde_json::json!([prompt.user_uuid()])
+    );
+    assert!(matches!(
+        live.live_state(&session_id).turn,
+        TurnState::Running { .. }
+    ));
+    // Its turn has started: Interrupt stops it from now on.
+    assert_eq!(app.act(stop), rejected(Rejection::AlreadyResolved {}));
+    let stopping: Option<String> = live
+        .env
+        .db()
+        .query_row(
+            "SELECT stop_action FROM prompts WHERE action_id = ?1",
+            [prompt.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stopping, None, "interrupted once");
+    assert_eq!(interrupts().len(), 1);
+}
+
 /// A run another controller took over can't take a write: an interrupt
 /// for it is rejected as that run's, and the connection's other actions go
 /// on without waiting for a daemon readiness that never changes.

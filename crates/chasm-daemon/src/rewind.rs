@@ -646,7 +646,7 @@ pub(crate) fn record(
             serde_json::to_string(&plan.discarded).expect("ids encode"),
         ],
     )?;
-    crate::command::draft_prepend(tx, session, &plan.text, &plan.attachments)
+    crate::command::draft_prepend(tx, session, &plan.text, &plan.attachments).map(drop)
 }
 
 /// A step of a rewind or an undo on a worktree's files, as

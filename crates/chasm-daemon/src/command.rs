@@ -84,6 +84,7 @@ mod project_close;
 mod schedule;
 mod session;
 
+pub(crate) use attention::interrupt_payload;
 use composer::*;
 pub(crate) use composer::{
     Prompt, SystemPrompt, draft_prepend, draft_unprepend, queue, queue_system_prompt,
@@ -490,6 +491,7 @@ fn target(action: &Action) -> ActionTarget {
         | Action::Deny { session, .. }
         | Action::Answer { session, .. }
         | Action::Interrupt { session, .. }
+        | Action::StopPrompt { session, .. }
         | Action::StopTask { session, .. }
         | Action::SetGoal { session, .. }
         | Action::MarkSeen { session, .. }
@@ -1991,6 +1993,7 @@ fn decide(
         | Action::Deny { .. }
         | Action::Answer { .. }
         | Action::Interrupt { .. }
+        | Action::StopPrompt { .. }
         | Action::StopTask { .. }
         | Action::SetGoal { .. }
         | Action::Snooze { .. }
@@ -2105,6 +2108,7 @@ fn route(action: &Action) -> Route<'_> {
         | Action::Deny { .. }
         | Action::Answer { .. }
         | Action::Interrupt { .. }
+        | Action::StopPrompt { .. }
         | Action::StopTask { .. }
         | Action::SetGoal { .. }
         | Action::SetDraft { .. }

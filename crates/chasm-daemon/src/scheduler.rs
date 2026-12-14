@@ -320,6 +320,7 @@ pub(crate) fn in_flight(
 /// Sends what the session's prompts are waiting for: run 1, a resumed run,
 /// or the next prompts.
 fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    stop_started(shared, session)?;
     prepare_run(shared, session)?;
     if restart_for_approvals(shared, session)? {
         return Ok(());
@@ -394,6 +395,105 @@ fn schedule(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
             },
         );
     }
+}
+
+/// Interrupts the turn of a prompt the user stopped before its turn
+/// started, once it has, as the `StopPrompt` action that stopped it. A stop
+/// whose turn came and went first, or whose run is no longer current, is
+/// dropped; one whose run can't be written to now waits.
+fn stop_started(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let stops: Vec<(String, String, String, String)> = {
+        let db = shared.db();
+        let mut stmt = db
+            .prepare_cached(
+                "SELECT action_id, stop_action, run, wait_turn FROM prompts \
+                 WHERE session_id = ?1 AND stop_action IS NOT NULL",
+            )
+            .map_err(sql)?;
+        stmt.query_map([session], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .and_then(Iterator::collect)
+        .map_err(sql)?
+    };
+    if stops.is_empty() {
+        return Ok(());
+    }
+    let live = shared.engine().live(session)?;
+    for (prompt, stop, run, wait_turn) in stops {
+        let seq = crate::source::parse_run(&run).ok_or_else(|| format!("bad run {run}"))?;
+        // A run shows in the evidence from its first line on.
+        let current = match live.run {
+            RunState::Running { run } => run == seq,
+            RunState::NotStarted {} => true,
+            RunState::Ended { run, .. } => run < seq,
+        };
+        // The turn it waits behind is still the latest: its own is to come.
+        if current && turn_key(live.last_turn) == wait_turn {
+            continue;
+        }
+        let mut db = shared.db();
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(sql)?;
+        let st = shared.state();
+        let mut interrupted = None;
+        if let TurnState::Running { turn, cause, .. } = &live.turn
+            && current
+            && turn.run == seq
+        {
+            let target = match writable(&tx, &st, session, seq).map_err(sql)? {
+                Writable::Yes(run_id) => Some(run_id),
+                Writable::NotNow => continue,
+                Writable::Gone => None,
+            };
+            let driver = crate::harness::session_harness(&tx, session)
+                .map(crate::harness::driver)
+                .map_err(sql)?;
+            if let Some(run_id) = target
+                && let intent = format!("interrupt:{session}:{run_id}:{}:{stop}", turn.n)
+                && let Some(payload) =
+                    crate::command::interrupt_payload(driver, &intent, *turn, cause, &live)
+            {
+                let action = stop.parse::<ActionId>().ok();
+                match outbox::enqueue_action(
+                    &tx,
+                    outbox::Intent {
+                        id: &intent,
+                        session,
+                        run: &run_id,
+                        kind: "control",
+                        payload: &payload,
+                        action,
+                    },
+                    now_ms(),
+                ) {
+                    Ok(_) | Err(EnqueueError::Conflict(_)) => {
+                        interrupted = Some((run_id, *turn));
+                    }
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+        }
+        tx.execute(
+            "UPDATE prompts SET stop_action = NULL WHERE session_id = ?1 AND action_id = ?2",
+            [session, &prompt],
+        )
+        .map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        drop(st);
+        drop(db);
+        if let Some((run_id, turn)) = interrupted {
+            eprintln!(
+                "chasmd: session {session}: interrupting turn {} of run {run_id}, stopped before it started",
+                turn.n
+            );
+            shared.engine().secrets.interrupt(session, turn)();
+            crate::live::kick(shared, &(session.to_owned(), run_id));
+        }
+    }
+    Ok(())
 }
 
 /// Prepares the next prompt for `run` as `turn` takes it and moves it to

@@ -71,41 +71,57 @@ pub(super) fn decide(
             };
             // One per action: interrupting again after one that went
             // nowhere writes again.
-            let driver = driver_of(tx, &session)?;
             let intent = format!("interrupt:{session}:{run}:{}:{action_id}", turn.n);
-            let ready = live.ready_session(turn.run);
-            let native = live.native_turn.as_deref();
-            let Some(stop) = driver.interrupt(&intent, cause, ready, native) else {
+            let driver = driver_of(tx, &session)?;
+            let Some(payload) = interrupt_payload(driver, &intent, *turn, cause, live) else {
                 return Ok(rejected(Rejection::RunUnavailable {}));
             };
-            // An agent that would keep waiting on its requests is told no
-            // first.
-            let mut payload = Vec::new();
-            if driver.interrupt_refuses_requests() {
-                for open in live.open_requests.iter().filter(|r| r.id.run == turn.run) {
-                    payload.extend(
-                        driver
-                            .reply(&open.id.provider, &open.req, crate::harness::Reply::Refuse)
-                            .unwrap_or_default(),
-                    );
-                }
-            }
-            // A goal would have the agent start its next turn on its own:
-            // stopping it pauses the goal too, for the user to resume.
-            if live
-                .goal
-                .as_ref()
-                .is_some_and(|g| g.status == GoalStatus::Active)
-            {
-                let pause = format!("{intent}:goal");
-                payload.extend(
-                    driver
-                        .goal(&pause, &GoalChange::Pause {}, false, ready)
-                        .unwrap_or_default(),
-                );
-            }
-            payload.extend(stop);
             write(tx, &intent, &session, &run, &payload, action_id, fx)?
+        }
+        Action::StopPrompt { session, prompt } => {
+            let session = session.to_string();
+            let row: Option<(String, Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT p.status, p.wait_turn, o.status FROM prompts p \
+                     LEFT JOIN outbox o ON o.intent_id = p.intent_id \
+                     WHERE p.session_id = ?1 AND p.action_id = ?2",
+                    [&session, &prompt.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((status, wait_turn, written)) = row else {
+                return Ok(rejected(Rejection::NotFound {}));
+            };
+            if status == "queued" {
+                // It never reaches the agent: the user has it back.
+                let Ok((text, attachments)) = super::composer::queued_text(tx, &session, *prompt)?
+                else {
+                    return Ok(rejected(Rejection::NotFound {}));
+                };
+                super::composer::unqueue(tx, &session, *prompt)?;
+                let rev = draft_prepend(tx, &session, &text, &attachments)?;
+                // The rest of the queue may go now.
+                fx.poke = true;
+                return Ok(ActResult::Done {
+                    created: None,
+                    draft_rev: Some(rev),
+                });
+            }
+            // Written, or on its way: until a turn starts after the one it
+            // waits behind, the turn it starts is still to come.
+            let waiting = matches!(live.turn, TurnState::Idle {})
+                && wait_turn.as_deref() == Some(turn_key(live.last_turn).as_str())
+                && matches!(written.as_deref(), Some("pending" | "written"));
+            if !waiting {
+                return Ok(rejected(Rejection::AlreadyResolved {}));
+            }
+            tx.execute(
+                "UPDATE prompts SET stop_action = ?1 WHERE session_id = ?2 AND action_id = ?3",
+                params![action_id.to_string(), session, prompt.to_string()],
+            )?;
+            // Its turn may have started meanwhile.
+            fx.poke = true;
+            done()
         }
         Action::SetGoal { session, change } => {
             let session = session.to_string();
@@ -305,6 +321,47 @@ pub(super) fn answer(
         Err(EnqueueError::Sqlite(e)) => Err(e),
         Err(e @ EnqueueError::TooLarge(_)) => Ok(internal(e)),
     }
+}
+
+/// The write named `intent` that stops `turn`, running with `cause`: the
+/// open requests of the turn's run refused first where the agent would
+/// keep waiting on them, and an active goal paused, as it would have the
+/// agent start its next turn on its own. `None` if the run can't take an
+/// interrupt.
+pub(crate) fn interrupt_payload(
+    driver: &dyn HarnessDriver,
+    intent: &str,
+    turn: TurnId,
+    cause: &chasm_model::TurnCause,
+    live: &LiveState,
+) -> Option<Vec<u8>> {
+    let ready = live.ready_session(turn.run);
+    let native = live.native_turn.as_deref();
+    let stop = driver.interrupt(intent, cause, ready, native)?;
+    let mut payload = Vec::new();
+    if driver.interrupt_refuses_requests() {
+        for open in live.open_requests.iter().filter(|r| r.id.run == turn.run) {
+            payload.extend(
+                driver
+                    .reply(&open.id.provider, &open.req, crate::harness::Reply::Refuse)
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    if live
+        .goal
+        .as_ref()
+        .is_some_and(|g| g.status == GoalStatus::Active)
+    {
+        let pause = format!("{intent}:goal");
+        payload.extend(
+            driver
+                .goal(&pause, &GoalChange::Pause {}, false, ready)
+                .unwrap_or_default(),
+        );
+    }
+    payload.extend(stop);
+    Some(payload)
 }
 
 /// Commits a control write of this action's to `run`.

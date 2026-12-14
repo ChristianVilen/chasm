@@ -1531,21 +1531,37 @@ impl ChatView {
             && (self.actions.read(cx).draft(self.session)).is_none_or(|d| d.is_blank())
     }
 
+    /// Stops the running turn, or before it starts, the turn the first
+    /// prompt on its way is to start.
     pub(super) fn interrupt(&mut self, cx: &mut Context<Self>) {
         if self.mode != Mode::Active {
             return;
         }
-        let Some(turn) = Turn::of(self.live_snapshot(cx).as_deref()).running else {
-            return;
-        };
         let session = self.session;
-        self.actions.update(cx, |a, cx| {
-            a.act(
-                Busy::Interrupt(session),
-                Action::Interrupt { session, turn },
-                cx,
-            )
-        });
+        if let Some(turn) = Turn::of(self.live_snapshot(cx).as_deref()).running {
+            self.actions.update(cx, |a, cx| {
+                a.act(
+                    Busy::Interrupt(session),
+                    Action::Interrupt { session, turn },
+                    cx,
+                )
+            });
+        } else if let Some(prompt) = self.starting_prompt() {
+            self.actions
+                .update(cx, |a, cx| a.stop_prompt(session, prompt, cx));
+        }
+    }
+
+    /// The prompt on its way to start a turn while none runs: the turn
+    /// shows as running from its send.
+    fn starting_prompt(&self) -> Option<chasm_model::ActionId> {
+        self.sent.first().map(|p| p.id)
+    }
+
+    /// Whether Stop has a turn to stop: one running, or one a prompt on
+    /// its way is to start.
+    fn stoppable(&self, turn: &Turn) -> bool {
+        turn.running.is_some() || self.starting_prompt().is_some()
     }
 
     // A prompt already in the transcript can precede its turn ID.
@@ -1574,7 +1590,8 @@ impl ChatView {
         // Held until what is being attached is.
         let sending = draft.is_some_and(|d| d.sending()) || actions.importing(self.session);
         let conflict = draft.is_some_and(|d| d.conflict().is_some());
-        let stopping = actions.is_busy(&Busy::Interrupt(self.session));
+        let stopping = actions.is_busy(&Busy::Interrupt(self.session))
+            || (self.starting_prompt()).is_some_and(|p| actions.prompt_stopped(self.session, p));
         let focused = self.editor.read(cx).focus_handle(cx).is_focused(window);
         let harness = self.harness();
         // A harness that cancels at once has no stopping phase to show.
@@ -1616,7 +1633,7 @@ impl ChatView {
             // hands over to the agent's chat or comes back.
             send_button("send", "Starting…", None, None, Press::Dimmed).into_any_element()
         } else if follow_up && empty {
-            let enabled = turn.running.is_some() && can_act && !stopping;
+            let enabled = self.stoppable(&turn) && can_act && !stopping;
             if stopping && lingers {
                 send_button("stop", "Stopping…", None, None, Press::Dimmed).into_any_element()
             } else {
@@ -1629,7 +1646,7 @@ impl ChatView {
                 } else {
                     "stop-disabled"
                 };
-                stop_button(key.clone(), &turn, Press::when(enabled))
+                stop_button(key.clone(), self.stoppable(&turn), Press::when(enabled))
                     .debug_selector(move || selector.to_owned())
                     .when(enabled, |b| {
                         b.on_click(cx.listener(|this, _, _, cx| this.interrupt(cx)))
@@ -1668,7 +1685,7 @@ impl ChatView {
                 Press::Dimmed
             };
             // The stop key still stops the turn with a draft.
-            let stop = (turn.running.is_some() && !self.asking(cx))
+            let stop = (self.stoppable(&turn) && !self.asking(cx))
                 .then(|| keymap::composer_shortcut("stop", cx))
                 .flatten();
             send_button("send", label, primary, enabled.then(style::accent), press)
@@ -1907,7 +1924,7 @@ impl ChatView {
                 if this.editor.update(cx, |e, cx| e.dismiss(window, cx)) {
                     return;
                 }
-                if Turn::of(this.live_ref(cx)).running.is_some() {
+                if this.stoppable(&Turn::of(this.live_ref(cx))) {
                     this.interrupt(cx);
                 } else {
                     cx.propagate();
@@ -1963,7 +1980,7 @@ impl ChatView {
         });
         let action = if follow_up {
             let key = keymap::composer_shortcut("stop", cx);
-            stop_button(key, &turn, Press::Idle)
+            stop_button(key, self.stoppable(&turn), Press::Idle)
         } else {
             let key = keymap::prompt_keys(cx).primary;
             send_button("send", "Send", key, None, Press::Idle)
@@ -2476,12 +2493,8 @@ fn action_slot(action: AnyElement, showing_stop: bool, cx: &App) -> Div {
         )
 }
 
-fn stop_button(key: Option<String>, turn: &Turn, press: Press) -> gpui::Stateful<Div> {
-    let press = if turn.running.is_some() {
-        press
-    } else {
-        Press::Pending
-    };
+fn stop_button(key: Option<String>, stoppable: bool, press: Press) -> gpui::Stateful<Div> {
+    let press = if stoppable { press } else { Press::Pending };
     send_button("stop", "Stop", key, None, press).child(stop_square())
 }
 
@@ -2538,7 +2551,8 @@ enum Press {
     Idle,
     /// Dimmed and without its key.
     Dimmed,
-    /// Disabled until the turn arrives. Reserve the shortcut's space.
+    /// Disabled while there is no turn to stop. Reserve the shortcut's
+    /// space.
     Pending,
 }
 
