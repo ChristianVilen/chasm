@@ -221,6 +221,82 @@ exec /usr/bin/grep "$@"
             case.shot("history")
         command.assert_not_called()
 
+    def test_target_bounds(self):
+        case = ui.UI(self.out, [])
+        with patch.object(ui, "command", return_value="x=1 y=2.5 width=30 height=40") as command:
+            self.assertEqual(case.wait_id("browser-page"), ui.Bounds(1, 2.5, 30, 40))
+        self.assertEqual(command.call_args.args[0][1:], ["wait-id", "--state", self.out,
+                                                         "browser-page"])
+        for reply in ("", "x=1 y=2 width=3", "x=1 y=2 width=3 height=tall",
+                      "x=1 y=2 width=3 height=4 extra", "x=1 x=2 y=2 width=3 height=4",
+                      "x=nan y=2 width=3 height=4", "x=1 y=2 width=0 height=4"):
+            with (patch.object(ui, "command", return_value=reply),
+                  self.assertRaisesRegex(ui.Failure, "malformed")):
+                case.wait_id("browser-page")
+
+    def test_demo_options(self):
+        case = ui.UI(self.out, [])
+        with patch.object(ui, "command", return_value="") as command:
+            case.demo("scroll", 10, 20, "--", 0, -900)
+            case.demo("browser", "http://127.0.0.1:1/", "id", "down")
+        self.assertEqual(command.call_args_list[0].args[0][-5:], ["10", "20", "--", "0", "-900"])
+        for action, args in (("scroll", ("--state", "/elsewhere")), ("keys", ("--",)),
+                             ("front", ("--",)), ("up", ())):
+            with (patch.object(ui, "command") as command,
+                  self.assertRaisesRegex(ui.Failure, "unsupported")):
+                case.demo(action, *args)
+            command.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("magick"), "needs ImageMagick")
+    def test_shot_until(self):
+        self.out.mkdir(parents=True)
+        case = ui.UI(self.out / "state", [])
+        path = self.out / "page.png"
+        colours = iter(["red", "red", "blue"])
+
+        def capture(args, *_, **__):
+            subprocess.run(["magick", "-size", "4x2", f"xc:{next(colours)}", "-fill", "lime",
+                            "-draw", "point 2,1", args[-1]], check=True)
+            return f"{args[-1]} 2720x1720"
+
+        def blue(image):
+            return ui.near(image.at(0, 0), (0, 0, 255))
+
+        with patch.object(ui, "command", side_effect=capture) as command:
+            image = case.shot("page", until=blue)
+        self.assertEqual(command.call_count, 3)
+        self.assertEqual((image.width, image.height, image.pixel(2, 1)), (4, 2, (0, 255, 0)))
+        self.assertEqual(case.shots["page.png"], ui.digest(path))
+        with self.assertRaisesRegex(ui.Failure, "outside"):
+            image.at(2, 0)
+        colours = iter(["red"] * 100)
+        with (patch.object(ui, "command", side_effect=capture),
+              self.assertRaisesRegex(ui.Failure, "never showed")):
+            case.shot("other", until=blue, timeout=0.3)
+        self.assertNotIn("other.png", case.shots)
+
+    def test_page_processes(self):
+        import demo_linux
+
+        name = "demo-0123456789abcdef01234567"
+        private = f"XDG_RUNTIME_DIR={demo_linux.RUNTIME / name}/chasm-webkit-41-0"
+        procs = self.out / "proc"
+
+        def role(exe, *env):
+            proc = procs / str(len(list(procs.glob("*"))) if procs.exists() else 0)
+            proc.mkdir(parents=True)
+            (proc / "exe").symlink_to(exe)
+            (proc / "environ").write_bytes(b"\0".join(v.encode() for v in env) + b"\0")
+            return demo_linux.browser_role(proc, name)
+
+        for exe in ("/usr/lib/webkit2gtk-4.1/WebKitWebProcess", "/usr/bin/bwrap",
+                    "/usr/bin/broadwayd", "/build/out/chasm-webkit"):
+            self.assertEqual(role(exe, "HOME=/x", private), "browser")
+        self.assertIsNone(role("/usr/bin/python3", private))
+        for env in (private + "/nested", private + "x", private.replace(name, name + "0"),
+                    private.replace("chasm-webkit-41-0", "chasm-webkit-other")):
+            self.assertIsNone(role("/usr/bin/bwrap", env))
+
     def test_disconnect_recovery(self):
         runs = self.out.parent
         old = self.publish()

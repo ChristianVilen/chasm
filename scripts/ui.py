@@ -1,10 +1,12 @@
 """One forced remote UI batch. Only the client can declare the run clean."""
 
 import argparse
+from collections import namedtuple
 from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -32,6 +34,40 @@ TERMINATION = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 
 class Failure(Exception):
     pass
+
+
+Bounds = namedtuple("Bounds", "x y width height")
+
+
+class Image:
+    """A capture's pixels, decoded by ImageMagick, addressed in points."""
+
+    def __init__(self, path, scale=2):
+        try:
+            out = subprocess.run(["magick", f"png:{path}", "-alpha", "off", "-depth", "8",
+                                  "-format", "%w %h\n", "-write", "info:-", "rgb:-"],
+                                 capture_output=True, timeout=20, check=False)
+        except subprocess.TimeoutExpired:
+            raise Failure("timed out decoding capture") from None
+        require(out.returncode == 0, "cannot decode capture")
+        size, _, self.data = out.stdout.partition(b"\n")
+        self.width, self.height = map(int, size.split())
+        require(len(self.data) == self.width * self.height * 3, "truncated capture")
+        self.scale = scale
+
+    def pixel(self, x, y):
+        """The colour at pixel (x, y)."""
+        require(0 <= x < self.width and 0 <= y < self.height, "pixel outside capture")
+        i = (int(y) * self.width + int(x)) * 3
+        return tuple(self.data[i:i + 3])
+
+    def at(self, x, y):
+        """The colour at point (x, y)."""
+        return self.pixel(x * self.scale, y * self.scale)
+
+
+def near(colour, expected, tolerance=24):
+    return all(abs(a - b) <= tolerance for a, b in zip(colour, expected))
 
 
 def require(ok, message):
@@ -99,11 +135,13 @@ class UI:
         require(condition, message)
 
     def demo(self, action, *args):
-        require(action in ("front", "scene", "undo-scene", "keys", "move", "click",
-                           "wait-id", "click-id", "opened", "drag", "release", "back"),
+        require(action in ("front", "scene", "undo-scene", "keys", "move", "click", "scroll",
+                           "wait-id", "click-id", "opened", "browser", "drag", "release",
+                           "back"),
                 "unsupported demo command")
-        require(not any(str(arg).startswith("--") and (arg != "--size" or action != "front")
-                        for arg in args),
+        # Deltas may be negative, so scroll's come after --.
+        allowed = {"front": ("--size",), "scroll": ("--",)}.get(action, ())
+        require(not any(str(arg).startswith("--") and arg not in allowed for arg in args),
                 "unsupported demo option")
         if action in ("wait-id", "click-id"):
             require(len(args) == 1 and re.fullmatch(r"[a-zA-Z0-9_-]+", args[0]),
@@ -113,18 +151,44 @@ class UI:
             return command([DEMO, action, "--state", self.state, *map(str, args)],
                            20, private=True)
 
-    def wait_id(self, target):
-        self.demo("wait-id", target)
+    near = staticmethod(near)
 
-    def shot(self, name):
+    def image(self, path, scale=1):
+        """The pixels of PNG `path`, at `scale` pixels per point."""
+        return Image(path, scale)
+
+    def wait_id(self, target):
+        """Waits for a painted target and returns its bounds in points."""
+        reply = self.demo("wait-id", target)
+        try:
+            fields = dict(f.split("=", 1) for f in reply.split())
+            bounds = Bounds(*(float(fields[k]) for k in Bounds._fields))
+        except (KeyError, ValueError):
+            bounds = None
+        require(bounds and len(fields) == len(reply.split()) == 4
+                and all(math.isfinite(v) for v in bounds) and bounds.width > 0
+                and bounds.height > 0, "malformed target bounds")
+        return bounds
+
+    def shot(self, name, until=None, timeout=5):
+        """Captures the window. With `until`, captures again until it
+        holds for the decoded image, which it returns."""
         require(NAME.fullmatch(name) and f"{name}.png" not in self.shots,
                 "invalid or repeated shot")
         with self.step(f"shot {name}"):
             path = self.state.parent / f"{name}.png"
-            result = command([DEMO, "shot", "--state", self.state, path], 20,
-                             private=True, tmpdir=self.state.parent)
-            require(result == f"{path} 2720x1720", "unexpected screenshot dimensions")
+            deadline = time.monotonic() + timeout
+            while True:
+                result = command([DEMO, "shot", "--state", self.state, path], 20,
+                                 private=True, tmpdir=self.state.parent)
+                require(result == f"{path} 2720x1720", "unexpected screenshot dimensions")
+                image = Image(path) if until else None
+                if not until or until(image):
+                    break
+                require(time.monotonic() < deadline, f"shot {name} never showed what it expects")
+                time.sleep(0.2)
             self.shots[path.name] = digest(path)
+            return image
 
 
 def teardown(state, *, partial):

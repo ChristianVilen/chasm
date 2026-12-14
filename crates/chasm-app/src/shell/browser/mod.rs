@@ -35,6 +35,8 @@ actions!(browser, [OpenAddress]);
 /// address's ring turns for it, where any other status is a line of
 /// trouble under the toolbar.
 const LOADING: &str = "Loading…";
+/// The status of a navigation the page was refused, from either host.
+const NOT_LOCAL: &str = "Only local web pages can open here.";
 
 /// What the page's host tells the browser.
 enum Event {

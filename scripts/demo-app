@@ -20,8 +20,10 @@ Usage:
   scripts/demo-app keys --state DIR KEY...
   scripts/demo-app move --state DIR X Y [cmd]
   scripts/demo-app click --state DIR X Y [right|double|triple] [cmd]
+  scripts/demo-app scroll --state DIR X Y [--] DX DY
   scripts/demo-app wait-id|click-id --state DIR ID
   scripts/demo-app opened|revealed --state DIR
+  scripts/demo-app browser --state DIR URL SESSION [right|down|left|up]
   scripts/demo-app drag --state DIR X Y X2 Y2 [hold]
   scripts/demo-app release --state DIR X Y
   scripts/demo-app paste --state DIR [--as-text] FILE
@@ -255,14 +257,20 @@ permission:
                debug window: history, history-close, image-close, search-query
                (focused), open-output (an open tool card's larger view),
                output-close,
-               or session-title-<session id>. Duplicate IDs, clipped targets
+               or session-title-<session id>, and print its bounds in
+               points (x= y= width= height=). Duplicate IDs, clipped targets
                and covered centers fail immediately.
   click-id     Wait as above, then click the center if the target stays
                in place after the pointer moves there.
+  scroll       Scroll by DX, DY points at X, Y, as a trackpad does; a
+               negative DY shows what is further down. Put -- before
+               negative deltas.
   opened       Print the URLs the app was asked to open in the user's own
                application, space separated. A controlled app opens none.
   revealed     Print the paths the app was asked to reveal in the file
                manager, space separated. A controlled app reveals none.
+  browser      Ask, as an agent's `chasm browser open` does, to show the
+               local page URL beside chat SESSION, split on the given side.
   drag         Move to X, Y, then press the left button, move to X2, Y2
                and release it there, with no frame between, as a quick
                flick does.
@@ -319,7 +327,7 @@ orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
-  trigger | down | reap | front | keys | move | click | wait-id | click-id | opened | revealed | drag | release | paste | drop | shot | back | \
+  trigger | down | reap | front | keys | move | click | scroll | wait-id | click-id | opened | revealed | browser | drag | release | paste | drop | shot | back | \
     shoot | scene | undo-scene | scan | scan-shots | pause | play | __inner)
     command=$1
     shift
@@ -842,15 +850,19 @@ isolation() {
   done
 }
 
-# Runs `chasm ctl $@` in the isolated demo of fixture $state.
-ictl() {
+# Runs `chasm $@` in the isolated demo of fixture $state.
+icli() {
   env -i "${iso[@]}" /usr/bin/python3 -I -c '
 import subprocess, sys
 try:
     sys.exit(subprocess.call(sys.argv[1:], timeout=15))
 except subprocess.TimeoutExpired:
-    sys.exit("demo-app: ctl timed out")
-' "$state/bin/chasm" ctl "$@"
+    sys.exit("demo-app: chasm timed out")
+' "$state/bin/chasm" "$@"
+}
+
+ictl() {
+  icli ctl "$@"
 }
 
 # Sends request $1 to the app's control socket and prints the fields of
@@ -1073,9 +1085,9 @@ if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
 fi
 
 case "$command" in
-  front | keys | move | click | wait-id | click-id | opened | revealed | drag | release | paste | drop | shot | back)
+  front | keys | move | click | scroll | wait-id | click-id | opened | revealed | drag | release | paste | drop | shot | back)
     case "$command:${#args[@]}" in
-      front:0 | back:0 | opened:0 | revealed:0 | keys:[1-9]* | shot:1 | move:[23] | click:[234] | drag:4 | drag:5 | release:2) ;;
+      front:0 | back:0 | opened:0 | revealed:0 | keys:[1-9]* | shot:1 | move:[23] | click:[234] | scroll:4 | drag:4 | drag:5 | release:2) ;;
       wait-id:1 | click-id:1 | paste:1 | drop:[3-9]* | drop:[1-9][0-9]*) ;;
       *) state="" ;;
     esac
@@ -1097,7 +1109,24 @@ case "$command" in
       keys) control "keys ${args[*]}" >/dev/null ;;
       wait-id | click-id)
         [[ ${args[0]} =~ ^[a-zA-Z0-9_-]+$ ]] || die "expected a target ID"
-        control "$command ${args[0]}" >/dev/null
+        if [[ $command == wait-id ]]; then
+          control "$command ${args[0]}"
+        else
+          control "$command ${args[0]}" >/dev/null
+        fi
+        ;;
+      scroll)
+        for a in "${args[@]}"; do
+          [[ $a =~ ^-?([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || {
+            usage >&2
+            exit 2
+          }
+        done
+        [[ ${args[0]} != -* && ${args[1]} != -* ]] || {
+          usage >&2
+          exit 2
+        }
+        control "scroll ${args[*]} 1 0" >/dev/null
         ;;
       move | click)
         point='^([0-9]+\.?[0-9]*|\.[0-9]+)$'
@@ -1176,6 +1205,21 @@ case "$command" in
         printf '%s %s\n' "${args[0]}" "${dims/ /x}"
         ;;
     esac
+    exit
+    ;;
+  browser)
+    [[ -n "$state" && ${#args[@]} -ge 2 && ${#args[@]} -le 3 &&
+      ${args[0]} != -* && ${args[1]} =~ ^[0-9A-Za-z]+$ &&
+      ${args[2]:-right} =~ ^(right|down|left|up)$ ]] || {
+      usage >&2
+      exit 2
+    }
+    load "$state"
+    state="$(cd "$state" && pwd -P)"
+    isolation "$state"
+    split=()
+    [[ -z ${args[2]:-} ]] || split=(--split "${args[2]}")
+    icli browser open "${args[0]}" --agent "${args[1]}" ${split[@]+"${split[@]}"}
     exit
     ;;
   trigger)
@@ -1884,6 +1928,12 @@ setup_done() {
 # interrupted.
 run_app() {
   if ! $headless; then
+    # A Linux page's helper keeps its sockets under XDG_RUNTIME_DIR, whose
+    # path must stay short. The channel's runtime directory is, and down
+    # clears it.
+    if $linux; then
+      export XDG_RUNTIME_DIR="$runtime_root/$CHASM_CHANNEL"
+    fi
     if $control; then
       CHASM_DEV_CONTROL=1 "$bin/chasm-app"
     else

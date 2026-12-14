@@ -38,8 +38,9 @@ including on remote check failures.
 
 Run `just ui` on macOS with Vision and Xcode's Swift available. This opt-in
 command forces one Linux route even if `RROUTE=0`. It never retries locally.
-The worker needs the demo tools (including zsh and ImageMagick), fonts and a
-working headless WGPU adapter. It builds once, then takes a per-user GPU lock
+The worker needs the demo tools (including zsh and ImageMagick), fonts, a
+working headless WGPU adapter and, for `browser`, WebKitGTK 4.1 with GTK 3's
+`broadwayd`. It builds once, then takes a per-user GPU lock
 for up to 180 seconds of waiting. Each scenario gets a fresh frozen, paused
 showcase with 150 seconds for startup, actions and fixture scanning. Cleanup
 has a separate 60-second command deadline.
@@ -97,7 +98,10 @@ def run(ui):
 
 `ui.demo(command, *args)` supplies the state, returns stripped stdout and
 fails on nonzero exit or timeout. Use hidden demo-app controls only.
-`ui.wait_id(target)` uses the three-second painted target check.
+`ui.wait_id(target)` uses the three-second painted target check and
+returns its `Bounds` in points. `ui.shot(name, until=check)` captures
+again until `check(image)` holds and returns the decoded image, whose
+`at(x, y)` reads a point's colour for `ui.near(colour, expected)`.
 `ui.check(condition, message)` fails the case on false. Keep step names and
 messages free of private data. Take at least one native 1360×860-point
 capture per case with `ui.shot(name)` using unique lowercase names without

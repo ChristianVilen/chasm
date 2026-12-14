@@ -31,7 +31,8 @@
 //!   twice as a double click, or three times as a triple click. Points are
 //!   inside the content. With `cmd`, ⌘ is held throughout.
 //! - In a hidden debug window, `wait-id ID` waits up to three seconds
-//!   for a unique, unclipped [target] whose center accepts mouse input.
+//!   for a unique, unclipped [target] whose center accepts mouse input,
+//!   and answers its bounds in points: `x= y= width= height=`.
 //!   `click-id ID` also moves to its center and clicks there if the ID
 //!   still has those bounds after hover.
 //! - `badge` answers the Dock badge's label, empty for none.
@@ -324,8 +325,14 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .join(" ")),
         (Some("wait-id"), [id]) => {
-            wait_for_target(id, window, cx).await?;
-            Ok(String::new())
+            let b = wait_for_target(id, window, cx).await?;
+            Ok(format!(
+                "x={} y={} width={} height={}",
+                f32::from(b.origin.x),
+                f32::from(b.origin.y),
+                f32::from(b.size.width),
+                f32::from(b.size.height)
+            ))
         }
         (Some(verb @ ("move" | "click" | "click-id")), rest) => {
             let (rest, modifiers) = match rest.split_last() {

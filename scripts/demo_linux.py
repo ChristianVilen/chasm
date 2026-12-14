@@ -30,6 +30,9 @@ ROUTED = re.compile(r"chasm-routed-[0-9a-f]{16}")
 SCENARIOS = ("showcase", "lab", "agents")
 ROLES = {"chasm-app": "app", "chasmd": "daemon", "chasm-shim": "shim",
          "fake-claude": "agent", "fake-agy": "agent", "fake-pi": "agent", "fake-codex": "agent"}
+# What a page's helper runs, some of it inside bubblewrap.
+PAGE_EXES = {"chasm-webkit", "broadwayd", "bwrap", "xdg-dbus-proxy", "WebKitNetworkProcess",
+             "WebKitWebProcess"}
 
 
 def require(condition, message):
@@ -87,6 +90,26 @@ def staged_role(proc, state, name):
         return ROLES[exe.name]
 
 
+def browser_role(proc, name):
+    # A page's helper clears the environment it gives to itself, broadwayd
+    # and WebKit's processes, except for its private directory, which the
+    # app makes in the channel's runtime directory.
+    try:
+        exe = Path(os.readlink(proc / "exe").removesuffix(" (deleted)")).name
+    except PermissionError:
+        return
+    if exe not in PAGE_EXES:
+        return
+    private = re.compile(rb"XDG_RUNTIME_DIR=%s/chasm-webkit-[0-9]+-[0-9]+"
+                         % re.escape(bytes(RUNTIME / name)))
+    try:
+        env = (proc / "environ").read_bytes().split(b"\0")
+    except PermissionError:
+        return
+    if any(private.fullmatch(v) for v in env):
+        return "browser"
+
+
 def role(pid, state, name, child=True):
     """Recheck the process and, for a terminal, its parent before signaling."""
     proc = Path("/proc") / str(pid)
@@ -95,7 +118,7 @@ def role(pid, state, name, child=True):
     status, parent, _ = proc_stat(pid)
     if status == b"Z":
         return
-    kind = staged_role(proc, state, name)
+    kind = staged_role(proc, state, name) or browser_role(proc, name)
     if not kind and child and role(parent, state, name, False) == "shim":
         env = (proc / "environ").read_bytes().split(b"\0")
         require(f"CHASM_CHANNEL={name}".encode() in env, f"foreign process {pid} in fixture")
@@ -115,7 +138,7 @@ def processes(state, name):
             status, parent, _ = proc_stat(pid)
             if status == b"Z":
                 continue
-            kind = staged_role(proc, state, name)
+            kind = staged_role(proc, state, name) or browser_role(proc, name)
             if kind:
                 if kind == "shim":
                     shims.add(pid)
@@ -190,7 +213,8 @@ class Cleanup:
             return bool(pending)
 
     def down(self, state, name, owner):
-        for kind in ("app", "daemon", "agent", "shim"):
+        # Pages end once the app is gone; a stuck one is stopped after it.
+        for kind in ("app", "browser", "daemon", "agent", "shim"):
             if self.stop(state, name, kind, signal.SIGTERM):
                 self.stop(state, name, kind, signal.SIGKILL)
         if self.dry:

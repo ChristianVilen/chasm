@@ -967,12 +967,16 @@ impl Render for Browser {
             .child(self.toolbar(window, cx))
             .children(status.map(|message| {
                 trouble(message)
+                    .relative()
                     .flex_none()
                     .px(style::space::S10)
                     .py(style::space::S6)
                     .bg(style::panel_low())
                     .border_b_1()
                     .border_color(style::border())
+                    .when(message == NOT_LOCAL, |line| {
+                        line.child(target("browser-blocked"))
+                    })
             }))
             .child(body)
     }

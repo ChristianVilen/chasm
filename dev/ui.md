@@ -171,7 +171,7 @@ Say that a routine action went as asked (removed, merged, rebased, copied) with 
 
 To drive the window offscreen, start it with `scripts/demo-app --control --state DIR` (debug builds only). See `scripts/demo-app --help` for input and capture commands. `scripts/demo-app up --control --scenario showcase --state DIR` (DIR outside `$HOME`) starts a realistic, seeded demo with a frozen clock, and `scripts/demo-app shoot` takes its scenes to PNGs, failing if any of the user's own strings show up in them.
 
-In a hidden debug window, `wait-id` waits up to three seconds for a named control to paint. `click-id` waits the same way, moves the pointer to the center and clicks only if the bounds stay the same after hover. Both commands reject duplicate IDs, clipped controls and covered centers immediately.
+In a hidden debug window, `wait-id` waits up to three seconds for a named control to paint and prints its bounds in points (`x= y= width= height=`). `click-id` waits the same way, moves the pointer to the center and clicks only if the bounds stay the same after hover. Both commands reject duplicate IDs, clipped controls and covered centers immediately.
 
 ```sh
 scripts/demo-app click-id --state "$state" history
@@ -195,6 +195,7 @@ images instead of comparing whole-frame hashes across runs.
 
 | Scenario | What to look for |
 | --- | --- |
+| `browser` | Open a loopback page beside a new fake Claude chat. Drag and reset the divider, resize the window, mark the card and send a note, then check that the draft survives. Click, type and scroll in the page, cancel Annotate, split a second chat's page down and get refused leaving loopback. Inspect the note popover, the crop in the chat and the warning line. |
 | `navigation` | Select invoice, open a loaded History preview, return to invoice, then search for passkey and open an untitled agent in that worktree. |
 | `review` | Deny a fake approval, expand the folded turn to see the receipt, then switch from source to test and wait for the selected patch to load. |
 | `showcase` | Inspect overview, approval, diff review, focus mode, palette and History after the same settling intervals as the screenshot workflow. |
@@ -209,6 +210,21 @@ zero-based indices. Inspect patch content in the shots. For a terminal,
 click `new-shell-<worktree basename>` and wait for `terminal-ready`,
 `terminal-input` and `terminal-output` in sequence. These targets depend on
 the showcase prompt and the specific command in `terminal.py`.
+
+The `browser` scenario serves its page from the batch on `127.0.0.1` and
+needs a worker build with WebKitGTK 4.1 (2.40 or later) and GTK 3's
+`broadwayd`. Without them the app builds without the Linux page and the
+case stops at `browser-ready`. The page reports loads, sizes, clicks,
+keys and scrolls back to the scenario, and the scenario decodes the
+note's PNG and layout from the fake Claude's `received-*` log. A hidden
+window is never active, so after Annotate is cancelled the page doesn't
+get the keys back until it is clicked. To reproduce a step by hand, start
+a showcase, then use `scripts/demo-app browser --state "$state" URL
+SESSION [right|down|left|up]` and `scroll --state "$state" X Y -- DX DY`.
+Wait for `browser-ready`, `browser-page`, `browser-divider`,
+`browser-frozen`, `browser-note` and `browser-blocked`, which shows with
+the "Only local web pages" line. Stop it with `scripts/demo-app down`,
+which also ends the page's WebKit processes.
 
 See [routed checks](routed-checks.md#offscreen-ui-batches) for repeats,
 private captures, cleanup and adding scenarios.
