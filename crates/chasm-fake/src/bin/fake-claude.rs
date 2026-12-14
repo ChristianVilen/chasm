@@ -8,9 +8,9 @@
 //! - `>>> {json}`: read one stdin line and require it to equal `json`,
 //!   ignoring a control request's `request_id` and a user message's `uuid`.
 //!   The script's ids are mapped to the received ones. A
-//!   `get_context_usage` or `initialize` request chasmd sends on its own is
-//!   skipped, here and wherever a step reads stdin, unless the step
-//!   expects one.
+//!   `get_context_usage`, `initialize`, `get_settings` or `mcp_status`
+//!   request chasmd sends on its own is skipped, here and wherever a step
+//!   reads stdin, unless the step expects one.
 //! - `{json}`: print it as written, with the script's uuids replaced by the
 //!   received ones and a control response's `request_id` rewritten through
 //!   the map.
@@ -77,9 +77,14 @@ mod respond;
 /// `get_context_usage` between turns, the `initialize` asking a run for
 /// its commands, or a `get_settings` asking for its effort.
 fn is_probe(line: &str) -> bool {
-    ["get_context_usage", "initialize", "get_settings"]
-        .iter()
-        .any(|s| line.contains(&format!(r#""subtype":"{s}""#)))
+    [
+        "get_context_usage",
+        "initialize",
+        "get_settings",
+        "mcp_status",
+    ]
+    .iter()
+    .any(|s| line.contains(&format!(r#""subtype":"{s}""#)))
 }
 
 fn main() {
