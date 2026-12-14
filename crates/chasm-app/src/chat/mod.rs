@@ -329,8 +329,9 @@ pub struct FocusRequested;
 
 impl EventEmitter<FocusRequested> for ChatView {}
 
-pub use file_links::OpenFile;
 pub(crate) use file_links::local_document_links;
+pub use file_links::{OpenFile, ViewFile};
+pub(crate) use file_links::{open_externally, opens_externally};
 pub use file_mention::OpenMentioned;
 pub use launch::{WorktreeChosen, WorktreeStarted};
 pub use side_chat::SideChatRequested;

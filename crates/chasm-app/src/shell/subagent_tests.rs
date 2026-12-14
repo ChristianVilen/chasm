@@ -13,7 +13,7 @@ use crate::sidebar::model::tests::{of, profile_row, project, session, worktree};
 use crate::subagents::OpenSubagent;
 
 /// Agents 0 and 1 in one worktree, agent 0 shown by itself.
-fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+pub(super) fn shown(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     shown_with(cx, Vec::new())
 }
 

@@ -39,6 +39,8 @@ mod split;
 mod subagent_tests;
 mod toasts;
 #[cfg(test)]
+mod view_file_tests;
+#[cfg(test)]
 mod worktree_tests;
 
 use std::collections::{HashMap, HashSet};

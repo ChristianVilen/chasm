@@ -7,7 +7,8 @@
 //! Explicit HTML and Markdown links can also open unindexed documents, and
 //! explicit links to PNG and JPEG files open them in the chat's image viewer.
 //! An explicit link to any other existing local file, optionally with a
-//! line, opens plain text in the system's default app and reveals the rest.
+//! line, opens it in the changes panel's file viewer, wherever it is
+//! ([`ViewFile`]); directories, bundles and executables are revealed.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,6 +35,18 @@ pub struct OpenFile {
 }
 
 impl gpui::EventEmitter<OpenFile> for ChatView {}
+
+/// The chat asks its host to show the local file at `path`, which may be
+/// outside the worktree, read-only at `line`.
+pub struct ViewFile {
+    /// The chat's worktree, which a file inside opens in as cited.
+    pub worktree: Option<WorktreeRef>,
+    pub path: PathBuf,
+    /// Counted from 1.
+    pub line: Option<u32>,
+}
+
+impl gpui::EventEmitter<ViewFile> for ChatView {}
 
 #[derive(PartialEq)]
 pub(super) struct LinkContext {
@@ -79,7 +92,12 @@ fn local_document_link(
     let cite = file_links::parse(target, false)?;
     let (path, fallback) = locate(&cite.path, workspace)?;
     let path = std::iter::once(path).chain(fallback).find(|p| p.exists())?;
-    Some(file_link(target.to_owned().into(), path, cite.line))
+    Some(file_link(
+        target.to_owned().into(),
+        path,
+        cite.line,
+        chat.cloned(),
+    ))
 }
 
 /// Where the file a link's `target` names would be: an absolute path, or
@@ -169,44 +187,81 @@ fn image_link(
 
 /// Extensions of plain text files the system's default app may open: data
 /// and logs, never source a default app might run.
-const TEXT_EXTENSIONS: [&str; 20] = [
+const TEXT_EXTENSIONS: [&str; 22] = [
     "txt", "text", "log", "out", "err", "json", "jsonl", "ndjson", "csv", "tsv", "xml", "yaml",
-    "yml", "toml", "ini", "cfg", "conf", "diff", "patch", "rst",
+    "yml", "toml", "ini", "cfg", "conf", "diff", "patch", "rst", "md", "markdown",
 ];
 
-/// Opens any other local file at `path`: a plain text file in the
-/// system's default app, anything else revealed. It never launches an
-/// executable or an app bundle. The tooltip shows the path and `line`,
-/// which no default app can be asked to go to.
-fn file_link(target: SharedString, path: PathBuf, line: Option<u32>) -> Link {
+/// Opens any other local file at `path`: a regular file that isn't
+/// executable in `chat`'s host's viewer at `line`, anything else revealed.
+/// Without a chat, plain text opens in the system's default app, which
+/// can't be asked to go to the line. It never launches an executable or
+/// an app bundle.
+fn file_link(
+    target: SharedString,
+    path: PathBuf,
+    line: Option<u32>,
+    chat: Option<WeakEntity<ChatView>>,
+) -> Link {
     let shown: SharedString = match line {
         Some(line) => format!("{}:{line}", path.display()).into(),
         None => path.display().to_string().into(),
     };
     Link::Action(Rc::new(LinkAction {
         target,
-        open: Box::new(move |_, cx| match opens_as_text(&path) {
-            Some(true) => {
-                if let Ok(url) = url::Url::from_file_path(&path) {
-                    crate::dev_control::open_url(url.as_str(), cx);
+        open: Box::new(move |_, cx| {
+            let Some(viewable) = viewable(&path) else {
+                return;
+            };
+            match &chat {
+                _ if !viewable => crate::shell::reveal(&path, cx),
+                Some(chat) => {
+                    let path = path.clone();
+                    chat.update(cx, |chat, cx| {
+                        let worktree = (chat.facts.as_ref())
+                            .and_then(|f| f.worktree.as_ref())
+                            .map(|(w, _)| w.clone());
+                        cx.emit(ViewFile {
+                            worktree,
+                            path,
+                            line,
+                        })
+                    })
+                    .ok();
                 }
+                None if opens_externally(&path) => open_externally(&path, cx),
+                None => crate::shell::reveal(&path, cx),
             }
-            Some(false) => crate::shell::reveal(&path, cx),
-            None => {}
         }),
         tooltip: Box::new(move |_, cx| crate::tooltip::text(shown.clone(), cx)),
     }))
 }
 
-/// Whether the file at `path` is plain text a default app may open, if it
-/// exists: a regular file with a text extension that isn't executable.
-fn opens_as_text(path: &Path) -> Option<bool> {
+/// Whether the file at `path` may be read for the viewer, if it exists:
+/// a regular file that isn't executable.
+fn viewable(path: &Path) -> Option<bool> {
     use std::os::unix::fs::PermissionsExt;
     let meta = std::fs::metadata(path).ok()?;
+    Some(meta.is_file() && meta.permissions().mode() & 0o111 == 0)
+}
+
+/// Whether the file at `path` is plain text the system's default app may
+/// open: a viewable file with a text extension.
+pub(crate) fn opens_externally(path: &Path) -> bool {
     let text = path
         .extension()
         .is_some_and(|ext| TEXT_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)));
-    Some(text && meta.is_file() && meta.permissions().mode() & 0o111 == 0)
+    text && viewable(path) == Some(true)
+}
+
+/// Opens the file at `path` in the system's default app, if it
+/// [`opens_externally`].
+pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
+    if opens_externally(path)
+        && let Ok(url) = url::Url::from_file_path(path)
+    {
+        crate::dev_control::open_url(url.as_str(), cx);
+    }
 }
 
 impl ChatView {
@@ -480,6 +535,71 @@ mod tests {
         assert!(link("run.log:11:4").is_some());
         assert!(link("missing.log").is_none());
         assert!(link("../run.log").is_none());
+    }
+
+    /// In a chat, a link to a file outside the worktree asks the chat's
+    /// host to view it at its line, launching nothing; executables,
+    /// bundles and directories are only revealed, and never run.
+    #[gpui::test]
+    fn explicit_links_in_a_chat_view_files_and_run_nothing(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("run.log");
+        std::fs::write(&log, "build\n".repeat(20)).unwrap();
+        let data = dir.path().join("dump.bin");
+        std::fs::write(&data, [0u8, 1, 2]).unwrap();
+        let ran = dir.path().join("ran");
+        let script = dir.path().join("build.log");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bundle = dir.path().join("Tool.app");
+        std::fs::create_dir(&bundle).unwrap();
+
+        let (chat, markup) = {
+            let (chats, cx) = mount_split(cx);
+            let chat = chats[0].clone();
+            let markup = chat.update(cx, |chat, cx| {
+                chat.facts = Some(facts(chasm_model::Harness::Codex, "/".into()));
+                chat.style_links(false, cx);
+                chat.markup.clone()
+            });
+            (chat, markup)
+        };
+        let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let viewed = viewed.clone();
+            cx.subscribe(&chat, move |_, view: &ViewFile, _| {
+                viewed.borrow_mut().push((view.path.clone(), view.line));
+            })
+            .detach();
+        });
+
+        click_first(
+            &format!("[Build log](<{}:11>)", log.display()),
+            markup.clone(),
+            cx,
+        );
+        click_first(&format!("[Dump]({})", data.display()), markup.clone(), cx);
+        assert_eq!(
+            viewed.take(),
+            [(log.clone(), Some(11)), (data.clone(), None)]
+        );
+        for (path, target) in [
+            (&script, format!("{}:3", script.display())),
+            (&bundle, bundle.display().to_string()),
+            (&dir.path().to_path_buf(), dir.path().display().to_string()),
+        ] {
+            click_first(&format!("[Build](<{target}>)"), markup.clone(), cx);
+            assert_eq!(
+                crate::shell::REVEALED.take(),
+                std::slice::from_ref(path),
+                "{target}"
+            );
+        }
+        cx.run_until_parked();
+        assert!(viewed.take().is_empty());
+        assert_eq!(cx.opened_url(), None);
+        assert!(!ran.exists());
     }
 
     #[test]

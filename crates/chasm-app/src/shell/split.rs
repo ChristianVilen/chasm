@@ -291,6 +291,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, view: &chat::ViewFile, window, cx| {
+                this.view_file(view, window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(
             &chat,
             |this, _, asked: &crate::file_actions::FileMenuRequested, cx| {

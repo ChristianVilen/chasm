@@ -209,26 +209,118 @@ impl ChangesView {
                     .text_color(style::faint())
                     .when(viewing.unchanged, |el| el.child("Unchanged")),
             )
-            .child(
+            .children(viewing.local.clone().map(|local| {
+                let button = |id: &'static str, label: &'static str| {
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .ty(style::ty::CAPTION)
+                        .text_color(style::muted())
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(style::text()))
+                        .child(label)
+                };
+                let external = viewing.external;
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(style::space::S7)
+                    .when(external, |d| {
+                        let local = local.clone();
+                        d.child(
+                            button("changes-view-open", "Open")
+                                .tooltip_beside(|_, cx| {
+                                    crate::tooltip::text("Open in the default app", cx)
+                                })
+                                .on_click(move |_, _, cx| {
+                                    crate::chat::open_externally(&local, cx);
+                                }),
+                        )
+                    })
+                    .child(
+                        button("changes-view-reveal", "Reveal")
+                            .tooltip_beside(|_, cx| {
+                                crate::tooltip::text(crate::open_in::REVEAL, cx)
+                            })
+                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx)),
+                    )
+            }))
+            .child({
+                let local = viewing.local.is_some();
                 div()
                     .id("changes-view-close")
                     .flex_none()
                     .text_color(style::faint())
                     .cursor_pointer()
                     .hover(|d| d.text_color(style::text()))
-                    .tooltip_beside(|_, cx| crate::tooltip::text("Back to the changes", cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .tooltip_beside(move |_, cx| {
+                        crate::tooltip::text(
+                            if local {
+                                "Close"
+                            } else {
+                                "Back to the changes"
+                            },
+                            cx,
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if local {
+                            return cx.emit(ChangesEvent::Close);
+                        }
                         this.viewing = None;
                         cx.notify();
                     }))
                     .child(
                         crate::icons::icon(crate::icons::Icon::X, style::icon::I11)
                             .text_color(style::faint()),
-                    ),
-            );
+                    )
+            });
+        let cut = viewing.cut.map(|size| {
+            div()
+                .flex_none()
+                .px(style::space::S12)
+                .py(style::space::S4)
+                .bg(style::panel2())
+                .border_b_1()
+                .border_color(style::border())
+                .ty(style::ty::CAPTION)
+                .text_color(style::muted())
+                .child(format!(
+                    "The file is {}: only its first {} are read and shown.",
+                    crate::fmt::bytes(size),
+                    crate::fmt::bytes(VIEW_BYTES),
+                ))
+        });
         let body = match &viewing.patch {
             None => message("Reading the file…"),
-            Some(Patch::Note(note)) => message(note),
+            Some(Patch::Note(note)) => match viewing.local.clone() {
+                None => message(note),
+                // It may open in another app: one picked, never launched.
+                Some(local) => div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(style::space::S8)
+                    .child(message(note))
+                    .child(
+                        div()
+                            .id("changes-view-reveal-note")
+                            .px(style::space::S8)
+                            .py(style::space::S4)
+                            .rounded(style::radius::R4)
+                            .border_1()
+                            .border_color(style::border())
+                            .ty(style::ty::LABEL)
+                            .text_color(style::text())
+                            .cursor_pointer()
+                            .hover(|d| d.bg(style::hover()))
+                            .child(crate::open_in::REVEAL)
+                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx)),
+                    )
+                    .into_any_element(),
+            },
             Some(Patch::Ready { widest, .. }) => {
                 let max_x = match self.wrap_on {
                     true => px(0.),
@@ -269,6 +361,7 @@ impl ChangesView {
             .flex()
             .flex_col()
             .child(header)
+            .children(cut)
             .child(body)
             .into_any_element()
     }

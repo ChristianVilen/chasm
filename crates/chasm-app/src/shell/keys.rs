@@ -798,7 +798,45 @@ impl Shell {
         view.update(cx, |view, cx| {
             view.open_file(open.path.clone(), open.line, cx)
         });
-        window.focus(&view.focus_handle(cx), cx);
+        self.focus_panel(&view, window, cx);
+    }
+
+    /// Shows the local file a chat links to in the changes panel's
+    /// viewer, over the changes until the panel closes, and gives the
+    /// panel the keys.
+    pub(super) fn view_file(
+        &mut self,
+        view: &crate::chat::ViewFile,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_history(cx);
+        if !self.changes.as_ref().is_some_and(|c| c.open) {
+            self.toggle_changes(window, cx);
+        }
+        if view.worktree.is_some() {
+            self.aim_changes_at(view.worktree.clone(), cx);
+        }
+        let Some(panel) = self.shown_changes().cloned() else {
+            return;
+        };
+        panel.update(cx, |panel, cx| {
+            panel.view_local(view.path.clone(), view.line, cx)
+        });
+        self.focus_panel(&panel, window, cx);
+    }
+
+    /// Gives the changes panel, showing what a link in the chat opened,
+    /// the keys. The click on the link doesn't hand them back to the
+    /// chat's composer.
+    fn focus_panel(
+        &mut self,
+        panel: &gpui::Entity<ChangesView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_selected = false;
+        window.focus(&panel.focus_handle(cx), cx);
     }
 
     /// Shows the changes panel on `worktree`'s `scope`, and gives it the
@@ -832,6 +870,7 @@ impl Shell {
             changes.open = false;
             changes.max = false;
             (changes.view).update(cx, |view, cx| {
+                view.close_local(cx);
                 view.set_watching(false, cx);
                 view.set_maximised(false, cx);
             });

@@ -15,7 +15,10 @@
 //!
 //! A file a chat cites opens here ([`ChangesView::open_file`]): its
 //! branch diff at the line cited if it changed, else the file itself,
-//! read-only, in place of the diff.
+//! read-only, in place of the diff. A local file a chat links to, which
+//! may be outside the worktree, shows alone in the panel the same way
+//! ([`ChangesView::view_local`]) until the panel closes; only its first
+//! [`VIEW_BYTES`] are read, and binary or non-UTF-8 files aren't shown.
 //!
 //! A click on a line opens a comment on it under the diff; Enter adds it,
 //! Esc drops it. Comments are kept per worktree until sent: "Send N
@@ -237,11 +240,20 @@ enum Goal {
 /// A file that didn't change, shown whole and read-only in place of the
 /// diff.
 struct Viewing {
+    /// As shown: relative to the worktree, or for a local file, its path
+    /// from the home directory.
     path: String,
+    /// A local file's path, which may be outside the worktree: the panel
+    /// shows only it, under its own header, until it closes.
+    local: Option<std::path::PathBuf>,
     /// The line it was opened at, marked.
     line: Option<u32>,
     /// Its lines, once read.
     patch: Option<Patch>,
+    /// The file's size, when larger than the [`VIEW_BYTES`] shown.
+    cut: Option<u64>,
+    /// A local file the system's default app may open.
+    external: bool,
     list: ListState,
     /// Over its code, a line's at the line's key.
     selection: Entity<TextSelection>,
@@ -252,7 +264,7 @@ struct Viewing {
     _read: Task<()>,
 }
 
-/// Files larger than this aren't shown whole.
+/// Bytes of a file shown at most: the rest isn't read.
 const VIEW_BYTES: u64 = 2 << 20;
 
 /// Lines being picked with the pointer, by row of a file's diff.
@@ -499,6 +511,7 @@ impl ChangesView {
     pub fn set_folder(&mut self, folder: Option<NoGit>, cx: &mut Context<Self>) {
         if folder != self.folder {
             self.folder = folder;
+            self.viewing = None;
             cx.notify();
         }
     }
@@ -807,11 +820,15 @@ impl ChangesView {
     /// Shows `scope`, as picked: the sidebar's stats open the scope they
     /// count.
     pub fn show_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
+        self.viewing = None;
         self.set_scope(scope, cx);
     }
 
     /// Switches between the uncommitted changes and the branch's.
     fn toggle_scope(&mut self, cx: &mut Context<Self>) {
+        if self.viewing_local() {
+            return;
+        }
         self.set_scope(self.next_scope(), cx);
     }
 
@@ -822,9 +839,11 @@ impl ChangesView {
         }
     }
 
+    /// Shows `scope`. A local file shown stays over it: the scope may
+    /// change as the list is read.
     fn set_scope(&mut self, scope: ChangeScope, cx: &mut Context<Self>) {
         self.scope_default = false;
-        self.viewing = None;
+        self.viewing.take_if(|v| v.local.is_none());
         if scope == self.scope {
             return self.refresh(cx);
         }
@@ -1429,7 +1448,12 @@ impl ChangesView {
     /// Shows the file at `path`, relative to the worktree, at `line`: its
     /// diff on the branch's changes if it changed, scrolled to the row of
     /// that line or the nearest one the diff has, else the file itself.
+    /// A folder project's file shows itself, a folder having no changes.
     pub fn open_file(&mut self, path: String, line: Option<u32>, cx: &mut Context<Self>) {
+        if let Some(folder) = &self.folder {
+            let path = std::path::Path::new(&folder.path).join(path);
+            return self.view_local(path, line, cx);
+        }
         self.go_to(path, Goal::Line(line), cx);
     }
 
@@ -1541,29 +1565,86 @@ impl ChangesView {
         let Some(worktree) = self.worktree.clone() else {
             return;
         };
-        self.scroll_x = px(0.);
         let read = {
             let path = path.clone();
             cx.background_spawn(
                 async move { read_whole(std::path::Path::new(&worktree.path), &path) },
             )
         };
-        let read = cx.spawn({
-            let path = path.clone();
-            async move |this, cx| {
-                let patch = match read.await {
-                    Ok(lines) => whole(&path, lines),
-                    Err(why) => Patch::Note(why.to_owned()),
-                };
-                this.update(cx, |this, cx| this.viewed(patch, cx)).ok();
-            }
-        });
         let unchanged = matches!(&self.listing, Listing::Ready(c) if c.omitted == 0);
+        self.show_read(path, None, line, unchanged, read, cx);
+    }
+
+    /// Shows the local file at `path`, which may be outside the worktree,
+    /// whole and read-only at `line`, alone in the panel until it closes.
+    /// A file in the worktree shows as a citation of it does.
+    pub fn view_local(
+        &mut self,
+        path: std::path::PathBuf,
+        line: Option<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder.is_none()
+            && let Some(worktree) = &self.worktree
+            && let (Ok(root), Ok(file)) = (
+                std::path::Path::new(&worktree.path).canonicalize(),
+                path.canonicalize(),
+            )
+            && let Ok(inside) = file.strip_prefix(&root)
+            && let Some(inside) = inside.to_str()
+            && !inside.is_empty()
+        {
+            return self.open_file(inside.to_owned(), line, cx);
+        }
+        self.going = None;
+        let shown = crate::paths::tilde(&path.to_string_lossy());
+        let external = crate::chat::opens_externally(&path);
+        let read = {
+            let path = path.clone();
+            cx.background_spawn(async move { read_text(&path) })
+        };
+        self.show_read(shown, Some(path), line, false, read, cx);
+        if let Some(viewing) = &mut self.viewing {
+            viewing.external = external;
+        }
+    }
+
+    /// Drops the local file shown, if one is.
+    pub fn close_local(&mut self, cx: &mut Context<Self>) {
+        if self.viewing.take_if(|v| v.local.is_some()).is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether the panel shows only a local file.
+    fn viewing_local(&self) -> bool {
+        self.viewing.as_ref().is_some_and(|v| v.local.is_some())
+    }
+
+    /// Shows the file `read` reads, as `path`, in place of the diff.
+    fn show_read(
+        &mut self,
+        path: String,
+        local: Option<std::path::PathBuf>,
+        line: Option<u32>,
+        unchanged: bool,
+        read: Task<Result<Text, &'static str>>,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll_x = px(0.);
+        let shown = path.clone();
+        let read = cx.spawn(async move |this, cx| {
+            let (patch, cut) = shown_whole(&shown, read.await);
+            this.update(cx, |this, cx| this.viewed(patch, cut, cx)).ok();
+        });
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         self.viewing = Some(Viewing {
             path,
+            local,
             line,
             patch: None,
+            cut: None,
+            external: false,
             selection: code_selection(&list, cx),
             list,
             unchanged,
@@ -1572,9 +1653,9 @@ impl ChangesView {
         cx.notify();
     }
 
-    /// The file being viewed was read as `patch`: shows its lines, a few
-    /// above the one it was opened at.
-    fn viewed(&mut self, patch: Patch, cx: &mut Context<Self>) {
+    /// The file being viewed was read as `patch`, cut short of `cut`
+    /// bytes: shows its lines, a few above the one it was opened at.
+    fn viewed(&mut self, patch: Patch, cut: Option<u64>, cx: &mut Context<Self>) {
         let Some(viewing) = self.viewing.as_mut() else {
             return;
         };
@@ -1588,6 +1669,7 @@ impl ChangesView {
             }
         }
         viewing.patch = Some(patch);
+        viewing.cut = cut;
         cx.notify();
     }
 
@@ -1684,33 +1766,78 @@ fn ready(prepared: Prepared) -> Patch {
 /// The lines of the file at `path` in the worktree at `root`; why not
 /// for one that can't be shown, or leads out of the worktree through a
 /// link.
-fn read_whole(root: &std::path::Path, path: &str) -> Result<Vec<String>, &'static str> {
-    let unreadable = "The file can't be read.";
+fn read_whole(root: &std::path::Path, path: &str) -> Result<Text, &'static str> {
     let (Ok(root), Ok(file)) = (root.canonicalize(), root.join(path).canonicalize()) else {
-        return Err(unreadable);
+        return Err(UNREADABLE);
     };
     if !file.starts_with(&root) {
         return Err("The file is outside the worktree.");
     }
-    let meta = std::fs::metadata(&file).map_err(|_| unreadable)?;
+    read_text(&file)
+}
+
+const UNREADABLE: &str = "The file can't be read.";
+
+/// A text file's lines, as far as they are shown.
+#[derive(Debug)]
+struct Text {
+    lines: Vec<String>,
+    /// The file's size, when larger than the [`VIEW_BYTES`] read.
+    cut: Option<u64>,
+}
+
+/// The lines of the text file at `path`, its first [`VIEW_BYTES`] if
+/// larger; why not for one that isn't a regular file of UTF-8 text. It
+/// only ever reads the file.
+fn read_text(path: &std::path::Path) -> Result<Text, &'static str> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if !std::fs::metadata(path).map_err(|_| UNREADABLE)?.is_file() {
+        return Err("It isn't a file.");
+    }
+    // Not blocking on a pipe put in the file's place since.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| UNREADABLE)?;
+    let meta = file.metadata().map_err(|_| UNREADABLE)?;
     if !meta.is_file() {
         return Err("It isn't a file.");
     }
-    if meta.len() > VIEW_BYTES {
-        return Err("The file is too large to show.");
+    let mut bytes = Vec::new();
+    file.take(VIEW_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| UNREADABLE)?;
+    let cut = (bytes.len() as u64 > VIEW_BYTES).then(|| meta.len().max(VIEW_BYTES + 1));
+    bytes.truncate(VIEW_BYTES as usize);
+    let binary = "A binary file: it isn't shown.";
+    if bytes.contains(&0) {
+        return Err(binary);
     }
-    let bytes = std::fs::read(&file).map_err(|_| unreadable)?;
-    if bytes.iter().take(8000).any(|b| *b == 0) {
-        return Err("A binary file: it isn't shown.");
-    }
-    let lines: Vec<String> = String::from_utf8_lossy(&bytes)
-        .lines()
-        .map(str::to_owned)
-        .collect();
+    let text = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        // The cut may split a character.
+        Err(e) if cut.is_some() && e.error_len().is_none() => {
+            std::str::from_utf8(&bytes[..e.valid_up_to()]).expect("valid")
+        }
+        Err(_) => {
+            return Err("The file isn't UTF-8 text: it isn't shown.");
+        }
+    };
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
     if lines.is_empty() {
         return Err("The file is empty.");
     }
-    Ok(lines)
+    Ok(Text { lines, cut })
+}
+
+/// The file at `path` as `read`, ready to show, and its size if cut.
+fn shown_whole(path: &str, read: Result<Text, &'static str>) -> (Patch, Option<u64>) {
+    match read {
+        Ok(text) => (whole(path, text.lines), text.cut),
+        Err(why) => (Patch::Note(why.to_owned()), None),
+    }
 }
 
 /// `lines` of the file at `path` as a diff that changed none of them.
@@ -1924,10 +2051,13 @@ impl Render for ChangesView {
             .flex()
             .flex_col()
             .bg(style::bg())
-            .child(self.header(cx))
             .map(|d| match self.folder.clone() {
-                Some(folder) => d.child(self.folder_note(&folder, cx)),
+                _ if self.viewing_local() => d.child(self.viewing_view(cx)),
+                Some(folder) => d
+                    .child(self.header(cx))
+                    .child(self.folder_note(&folder, cx)),
                 None => d
+                    .child(self.header(cx))
                     .children(self.controls(cx))
                     .child(self.file_tree(cx))
                     .child(self.diff_view(cx))
@@ -2905,6 +3035,130 @@ mod tests {
         assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
         listed(&view, cx);
         assert!(view.read_with(cx, |view, _| view.viewing.is_some()));
+    }
+
+    /// A local file outside the worktree shows alone in the panel at its
+    /// line, staying as the scope moves on and the list is read, until
+    /// the panel closes it; one inside the worktree shows as a citation.
+    #[gpui::test]
+    fn a_local_file_outside_the_worktree_shows_at_its_line(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let log = outside.path().join("run.log");
+        let text: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(&log, text).unwrap();
+        std::fs::write(dir.path().join("b.txt"), "b\n").unwrap();
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            crate::actions::Actions::init(cx);
+            init(cx);
+        });
+        let (view, cx) =
+            cx.add_window_view(|_, cx| ChangesView::new(crate::actions::Actions::global(cx), cx));
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: dir.path().to_str().unwrap().into(),
+        };
+        view.update(cx, |view, cx| {
+            view.set_target(Some(worktree), Some(recipient(false)), cx);
+            view.view_local(log.clone(), Some(11), cx);
+        });
+        cx.run_until_parked();
+        // Nothing is uncommitted: the panel moves on to the branch's.
+        listed_files(&view, &[], cx);
+        listed(&view, cx);
+        view.read_with(cx, |view, _| {
+            assert!(view.viewing_local());
+            let viewing = view.viewing.as_ref().unwrap();
+            assert_eq!(viewing.local.as_deref(), Some(log.as_path()));
+            let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
+                panic!("not read");
+            };
+            assert_eq!(viewing.list.logical_scroll_top().item_ix, 7);
+            let row = review::nearest_row(prepared, 11).unwrap();
+            assert_eq!(prepared.text(row), Some("line 11"));
+            assert_eq!(viewing.cut, None);
+        });
+        // The scope, hidden under it, doesn't change.
+        let scope = view.update(cx, |view, cx| {
+            view.toggle_scope(cx);
+            view.scope.clone()
+        });
+        assert_eq!(scope, ChangeScope::Branch {});
+        view.update(cx, |view, cx| view.close_local(cx));
+        assert!(view.read_with(cx, |view, _| view.viewing.is_none()));
+
+        // In the worktree, it opens as a citation of it would.
+        let inside = dir.path().join("b.txt");
+        view.update(cx, |view, cx| view.view_local(inside, Some(1), cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let viewing = view.viewing.as_ref().expect("viewing");
+            assert_eq!(
+                (viewing.path.as_str(), viewing.local.is_none()),
+                ("b.txt", true)
+            );
+        });
+
+        // A folder has no changes: a file cited in it shows itself.
+        view.update(cx, |view, cx| {
+            view.set_folder(
+                Some(NoGit {
+                    project: ProjectId("f".into()),
+                    name: "f".into(),
+                    path: outside.path().to_str().unwrap().into(),
+                    home: false,
+                }),
+                cx,
+            );
+            view.set_target(None, None, cx);
+            view.open_file("run.log".into(), Some(5), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let viewing = view.viewing.as_ref().expect("viewing");
+            assert_eq!(viewing.local.as_deref(), Some(log.as_path()));
+            assert!(viewing.external);
+            assert!(matches!(viewing.patch, Some(Patch::Ready { .. })));
+        });
+    }
+
+    #[test]
+    fn local_files_read_as_text_at_most_the_cap_and_never_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name);
+
+        let big = path("big.log");
+        let line = "é".repeat(39) + "\n";
+        let text = line.repeat((VIEW_BYTES as usize / line.len()) + 100);
+        std::fs::write(&big, &text).unwrap();
+        let read = read_text(&big).unwrap();
+        assert_eq!(read.cut, Some(text.len() as u64));
+        let shown: usize = read.lines.iter().map(|l| l.len() + 1).sum();
+        assert!(shown <= VIEW_BYTES as usize + 1 && shown > VIEW_BYTES as usize - line.len());
+
+        let exact = path("exact.log");
+        std::fs::write(&exact, "a".repeat(VIEW_BYTES as usize)).unwrap();
+        assert_eq!(read_text(&exact).unwrap().cut, None);
+
+        std::fs::write(path("nul.bin"), b"text\0more").unwrap();
+        assert!(read_text(&path("nul.bin")).unwrap_err().contains("binary"));
+        std::fs::write(path("latin1.txt"), b"caf\xe9\n").unwrap();
+        assert!(
+            read_text(&path("latin1.txt"))
+                .unwrap_err()
+                .contains("UTF-8")
+        );
+        std::fs::write(path("empty.txt"), b"").unwrap();
+        assert!(read_text(&path("empty.txt")).unwrap_err().contains("empty"));
+        assert!(read_text(dir.path()).unwrap_err().contains("isn't a file"));
+        assert!(read_text(&path("missing")).is_err());
+
+        // A pipe isn't read, so nothing waits on a writer.
+        let fifo = path("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        assert!(read_text(&fifo).unwrap_err().contains("isn't a file"));
     }
 
     /// Every fetch the panel asked, in order.
