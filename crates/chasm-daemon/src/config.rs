@@ -143,6 +143,7 @@ impl Settings {
             copy_on_select: current.config.terminal.copy_on_select,
             padding_color: current.config.terminal.padding_color,
             usage_meters: current.config.ui.usage_meters,
+            inactive_pane_opacity: current.config.ui.inactive_pane_opacity,
             terminal_font: current.config.terminal.font.clone(),
             interaction: Box::new(chasm_protocol::Interaction {
                 keys: current.config.keys.clone(),

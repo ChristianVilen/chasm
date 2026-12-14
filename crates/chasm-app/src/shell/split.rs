@@ -1078,11 +1078,8 @@ impl Shell {
                         // Other panes' screens recede while there are some.
                         .with_spring(
                             SharedString::from(format!("screen-{id}")),
-                            SpringAnimation::new(style::motion::fade_spring()).to(if dim {
-                                0.62_f32
-                            } else {
-                                1.
-                            }),
+                            SpringAnimation::new(style::motion::fade_spring())
+                                .to(style::InactivePaneOpacity::of(dim, cx)),
                             |screen, opacity| screen.opacity(opacity),
                         ),
                 )

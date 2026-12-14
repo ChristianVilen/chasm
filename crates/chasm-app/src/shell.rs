@@ -1283,6 +1283,11 @@ impl Shell {
                 .map(|c| c.padding_color)
                 .unwrap_or_default(),
         );
+        let inactive_pane_opacity = style::InactivePaneOpacity(
+            (view.config.as_ref()).map_or(Ui::DEFAULT_INACTIVE_PANE_OPACITY, |c| {
+                c.inactive_pane_opacity
+            }),
+        );
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
         self.usage_meters = (view.config.as_ref())
             .map(|c| c.usage_meters)
@@ -1418,6 +1423,16 @@ impl Shell {
             // Panes are cached views: repaint them in the new colours.
             for mounted in self.terminals.values() {
                 mounted.pane.update(cx, |_, cx| cx.notify());
+            }
+        }
+        if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
+            cx.set_global(inactive_pane_opacity);
+            // Chats are cached views: draw the unselected ones anew.
+            let chats = (self.slots.values())
+                .filter_map(|slot| slot.chat.clone())
+                .chain(self.loose_chat.clone());
+            for chat in chats.collect::<Vec<_>>() {
+                chat.update(cx, |_, cx| cx.notify());
             }
         }
         cx.set_global(idle_stop);

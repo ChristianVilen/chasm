@@ -138,7 +138,7 @@ impl Default for Interaction {
 
 /// What the app uses of chasmd's config file (`chasm_config`), as chasmd
 /// last read it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AppConfig {
     /// The file chasmd reads.
     pub path: String,
@@ -166,6 +166,13 @@ pub struct AppConfig {
     /// `ui.usage_meters`, how the status bar draws plan usage.
     #[serde(default, skip_serializing_if = "chasm_config::UsageMeters::is_default")]
     pub usage_meters: chasm_config::UsageMeters,
+    /// `ui.inactive_pane_opacity`, how opaque a split's unselected panes
+    /// are drawn.
+    #[serde(
+        default = "inactive_pane_opacity",
+        skip_serializing_if = "is_inactive_pane_opacity"
+    )]
+    pub inactive_pane_opacity: f32,
     /// `terminal.font_family`, `font_size` and `line_height`, the families
     /// those installed.
     pub terminal_font: chasm_config::TerminalFont,
@@ -319,6 +326,17 @@ pub struct ItemRev {
 pub struct PageCursor {
     pub epoch: u64,
     pub before: TimelinePos,
+}
+
+// Its opacity is a number chasmd checked, and JSON has no NaN.
+impl Eq for AppConfig {}
+
+fn inactive_pane_opacity() -> f32 {
+    chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY
+}
+
+fn is_inactive_pane_opacity(o: &f32) -> bool {
+    *o == inactive_pane_opacity()
 }
 
 fn yes() -> bool {

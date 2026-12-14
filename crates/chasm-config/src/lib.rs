@@ -328,7 +328,7 @@ impl Worktree {
 }
 
 /// `ui`: the app's look.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Ui {
     /// `ui.text_size`: the size in pixels of the app's body text, from
     /// [`Ui::MIN_TEXT_SIZE`] to [`Ui::MAX_TEXT_SIZE`]; the rest of its
@@ -340,7 +340,14 @@ pub struct Ui {
     /// `ui.usage_meters`: how the status bar draws each provider's plan
     /// usage. Default columns.
     pub usage_meters: UsageMeters,
+    /// `ui.inactive_pane_opacity`: how opaque the panes other than the
+    /// selected one are drawn while a tab is split, from 0 to 1; 1 leaves
+    /// them undimmed. Default [`Ui::DEFAULT_INACTIVE_PANE_OPACITY`].
+    pub inactive_pane_opacity: f32,
 }
+
+// The opacity is checked to be a finite number.
+impl Eq for Ui {}
 
 /// The values of `ui.usage_meters`. Either way a provider has one bar for
 /// each window it reports, the five-hour one before the weekly one.
@@ -725,6 +732,7 @@ impl Ui {
     pub const DEFAULT_TEXT_SIZE: u8 = 14;
     pub const MIN_TEXT_SIZE: u8 = 11;
     pub const MAX_TEXT_SIZE: u8 = 22;
+    pub const DEFAULT_INACTIVE_PANE_OPACITY: f32 = 0.62;
 }
 
 impl Default for Config {
@@ -757,6 +765,7 @@ impl Default for Config {
             ui: Ui {
                 text_size: Ui::DEFAULT_TEXT_SIZE,
                 usage_meters: UsageMeters::default(),
+                inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
             },
             sidebar: Sidebar::default(),
             notification_sounds: NotificationSounds::default(),
@@ -1303,6 +1312,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.usage_meters.as_str().to_owned()),
+        default: "",
+    },
+    Key {
+        path: "ui.inactive_pane_opacity",
+        set: |c, n, _| {
+            c.ui.inactive_pane_opacity = number(n, "an opacity", 0., 1.)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.inactive_pane_opacity.to_string()),
         default: "",
     },
     Key {

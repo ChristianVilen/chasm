@@ -842,6 +842,12 @@ impl ChatView {
         }
     }
 
+    /// How opaque the conversation is drawn: in a pane other than the
+    /// selected one it recedes, as other panes' terminals do.
+    fn opacity(&self, cx: &App) -> f32 {
+        crate::style::InactivePaneOpacity::of(self.mode == Mode::ReadOnly, cx)
+    }
+
     /// Changes what the chat lets the user do. The transcript stays as it
     /// is; a composer that stops being typed into has its draft saved now.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
@@ -2063,8 +2069,7 @@ impl Render for ChatView {
             .bg(fade_background);
         let (quote_canvas, quote_button) = self.render_quote(cx);
         let quote_menu = self.render_quote_menu(cx);
-        // An inactive chat recedes (`.apv .conv`).
-        let opacity = if self.mode == Mode::ReadOnly { 0.7 } else { 1. };
+        let opacity = self.opacity(cx);
         // A session that never ran says where it runs instead.
         let body = match self.blank_caption(cx) {
             Some(caption) => div().size_full().opacity(opacity).child(caption),
@@ -2275,6 +2280,25 @@ pub(crate) mod tests {
             assert!(focus.is_focused(window), "a new chat took focus");
             Host { focus, left, right }
         })
+    }
+
+    #[gpui::test]
+    fn an_unselected_panes_chat_recedes_to_the_configured_opacity(cx: &mut TestAppContext) {
+        let (host, cx) = mount(cx);
+        let (left, right) = cx.update(|_, cx| {
+            let host = host.read(cx);
+            (host.left.clone(), host.right.clone())
+        });
+        let opacity = |chat: &Entity<ChatView>, cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, cx| chat.opacity(cx))
+        };
+        assert_eq!(opacity(&left, cx), 1.);
+        assert_eq!(opacity(&right, cx), 0.62);
+        cx.update(|_, cx| cx.set_global(crate::style::InactivePaneOpacity(1.)));
+        assert_eq!(opacity(&right, cx), 1.);
+        cx.update(|_, cx| cx.set_global(crate::style::InactivePaneOpacity(0.3)));
+        assert_eq!(opacity(&right, cx), 0.3);
+        assert_eq!(opacity(&left, cx), 1.);
     }
 
     #[gpui::test]

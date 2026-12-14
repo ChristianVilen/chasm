@@ -923,6 +923,7 @@ pub(super) mod tests {
                     copy_on_select: true,
                     padding_color: Default::default(),
                     usage_meters: Default::default(),
+                    inactive_pane_opacity: chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY,
                     terminal_font: Default::default(),
                     interaction: Default::default(),
                     idle_stop_secs: None,
@@ -996,6 +997,74 @@ pub(super) mod tests {
         });
         assert_eq!((size.size(), size.offset), (11, -1));
         assert_eq!(hint.as_deref(), Some("Text size 79%, the smallest"));
+    }
+
+    #[gpui::test]
+    fn the_inactive_pane_opacity_follows_the_config(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{AppConfig, ServerMsg, SubId, Topic, TopicSnapshot};
+
+        use crate::style::InactivePaneOpacity;
+        cx.update(chasm_ui::theme::init);
+        let (_shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let workspace = hub.read_with(cx, |hub, _| hub.handle(&Topic::Workspace {}).unwrap());
+        let snapshot = |seq: u64, inactive_pane_opacity: f32| {
+            let body = TopicSnapshot::Workspace {
+                sidebar_projects: Vec::new(),
+                profile: None,
+                ui_state: None,
+                display: None,
+                config: Some(Box::new(AppConfig {
+                    path: "/c.yaml".into(),
+                    editor: Default::default(),
+                    text_size: 14,
+                    cursor_blink: false,
+                    option_as_meta: false,
+                    copy_on_select: true,
+                    padding_color: Default::default(),
+                    usage_meters: Default::default(),
+                    inactive_pane_opacity,
+                    terminal_font: Default::default(),
+                    interaction: Default::default(),
+                    idle_stop_secs: None,
+                    outside_processes: Default::default(),
+                    notification_sounds: Default::default(),
+                    default_modes: Default::default(),
+                    hide_older_codex_models: false,
+                    diagnostics: Vec::new(),
+                    settings: Vec::new(),
+                })),
+                rows: Vec::new(),
+            };
+            let sub = SubId(2);
+            vec![
+                Event::Resubscribed {
+                    handle: workspace,
+                    sub,
+                },
+                Event::Topic {
+                    handle: workspace,
+                    msg: ServerMsg::Snapshot { sub, seq, body },
+                },
+            ]
+        };
+        let unselected =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| InactivePaneOpacity::of(true, cx));
+        let selected =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| InactivePaneOpacity::of(false, cx));
+        assert_eq!(unselected(cx), 0.62);
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, rows(1, 0)), cx);
+            hub.apply_events(snapshot(0, 1.), cx);
+        });
+        cx.run_until_parked();
+        assert_eq!((unselected(cx), selected(cx)), (1., 1.));
+        // Another reading of the file takes effect without a restart.
+        hub.update(cx, |hub, cx| hub.apply_events(snapshot(1, 0.4), cx));
+        cx.run_until_parked();
+        assert_eq!((unselected(cx), selected(cx)), (0.4, 1.));
     }
 
     #[gpui::test]

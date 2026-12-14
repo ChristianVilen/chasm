@@ -152,3 +152,24 @@ pub(crate) fn modal_shadow() -> Vec<gpui::BoxShadow> {
         chasm_ui::shadow(gpui::black().opacity(0.6), 28., 70., 0.),
     ]
 }
+
+/// `ui.inactive_pane_opacity`: how opaque a split's panes other than the
+/// selected one are drawn, terminals and chats alike.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InactivePaneOpacity(pub f32);
+
+impl gpui::Global for InactivePaneOpacity {}
+
+impl InactivePaneOpacity {
+    /// The one in force: the config's, or its default before chasmd's
+    /// config arrives.
+    pub fn get(cx: &gpui::App) -> f32 {
+        cx.try_global::<Self>()
+            .map_or(chasm_config::Ui::DEFAULT_INACTIVE_PANE_OPACITY, |o| o.0)
+    }
+
+    /// The opacity of a pane: [`Self::get`] while `dim`, else 1.
+    pub fn of(dim: bool, cx: &gpui::App) -> f32 {
+        if dim { Self::get(cx) } else { 1. }
+    }
+}

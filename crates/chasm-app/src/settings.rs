@@ -193,6 +193,16 @@ const APPEARANCE: &[Row] = &[
         Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
     ),
     row(
+        "ui.inactive_pane_opacity",
+        "Unselected pane opacity",
+        "How opaque a split's panes other than the selected one are drawn, from 0 to 1. At 1 they aren't faded.",
+        Control::Step {
+            step: 0.1,
+            min: 0.,
+            max: 1.,
+        },
+    ),
+    row(
         "sidebar.outside_processes",
         "List processes Chasm didn't start",
         "A process found working in a worktree gets a line in its card.",
@@ -1593,6 +1603,10 @@ mod tests {
         assert_eq!(step_to(32., 1., 6., 32.), 32.);
         assert_eq!(number(step_to(1.04, -0.1, 1., 3.)), "1");
         assert_eq!(number(step_to(1.25, 0.1, 1., 3.)), "1.4");
+        // The default opacity steps onto the tenths.
+        assert_eq!(number(step_to(0.62, 0.1, 0., 1.)), "0.7");
+        assert_eq!(number(step_to(0.62, -0.1, 0., 1.)), "0.5");
+        assert_eq!(step_to(1., 0.1, 0., 1.), 1.);
     }
 
     #[test]
