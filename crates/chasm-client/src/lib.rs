@@ -39,7 +39,7 @@ pub mod terminal;
 
 pub use conn::{
     BACKOFF_MAX, BACKOFF_MIN, CRASH_LIMIT, CRASH_WINDOW, ChannelConnector, Client, Connector,
-    EVENT_CAPACITY, Events, Replace, Upgrade, replace_older_build, shutdown_older,
+    EVENT_CAPACITY, Events, Replace, Upgrade, greet, replace_older_build, shutdown_older,
     stopped_starting,
 };
 pub use core::{

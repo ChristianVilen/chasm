@@ -1136,20 +1136,26 @@ fn restart(paths: &ChannelPaths) -> Result<()> {
 /// Replaces a chasmd of an older build than this one, of this protocol or
 /// another, with this build's, as an update's new CLI does: asks it to exit
 /// (`ShutdownForUpgrade`), then starts this build's chasmd as [`start`] does
-/// and checks that it is this build. Shims keep running. With `start_none`,
-/// also starts chasmd if none runs.
+/// and waits until it serves ([`wait_serving`]). Shims keep running. With
+/// `start_none`, also starts chasmd if none runs.
 fn upgrade(paths: &ChannelPaths, start_none: bool) -> Result<()> {
     let ours = chasm_build::BUILD_ID;
     let old = match chasm_client::replace_older_build(paths, &config(paths).hello()) {
         Ok(Replace::Current {
             build_id,
             build_seq,
+            phase,
         }) => {
             if build_seq > chasm_build::BUILD_SEQ {
                 println!("chasmd runs {build_id}, newer than this build ({ours}); left running");
-            } else {
-                println!("chasmd already runs {build_id}");
+                return Ok(());
             }
+            // A chasmd of this build that welcomed us must serve; one that
+            // refused this build's protocol can't be this build.
+            if phase.is_some() {
+                wait_serving(paths)?;
+            }
+            println!("chasmd already runs {build_id}");
             return Ok(());
         }
         Ok(Replace::Asked { build_id }) => Some(build_id),
@@ -1167,20 +1173,52 @@ fn upgrade(paths: &ChannelPaths, start_none: bool) -> Result<()> {
         Err(e) => return Err(e).context("cannot reach chasmd"),
     };
     start_with(paths, false)?;
-    match probe(paths)? {
-        Probe::Running(status) if status.build_id.as_deref() == Some(ours) => {
-            match old {
-                Some(old) => println!("replaced chasmd {old} with {ours} (pid {})", status.pid),
-                None => println!("started chasmd {ours} (pid {})", status.pid),
-            }
-            Ok(())
+    wait_serving(paths)?;
+    let Probe::Running(status) = probe(paths)? else {
+        bail!("chasmd stopped after starting");
+    };
+    match old {
+        Some(old) => println!("replaced chasmd {old} with {ours} (pid {})", status.pid),
+        None => println!("started chasmd {ours} (pid {})", status.pid),
+    }
+    Ok(())
+}
+
+/// Waits until the channel's chasmd is this build, by its build sequence,
+/// and ready, for up to [`START_TIMEOUT`]. Fails at once for a chasmd of
+/// another build or one that failed.
+fn wait_serving(paths: &ChannelPaths) -> Result<()> {
+    use chasm_protocol::{DaemonPhase, ServerMsg};
+    let ours = chasm_build::BUILD_SEQ;
+    let hello = config(paths).hello();
+    let deadline = Instant::now() + START_TIMEOUT;
+    loop {
+        let waiting = match chasm_client::greet(paths, &hello) {
+            Ok(ServerMsg::Welcome {
+                build_id,
+                build_seq,
+                phase,
+                ..
+            }) => match phase {
+                _ if build_seq != ours => bail!(
+                    "the chasmd that runs is {build_id}, not this build ({}); \
+                     is the LaunchAgent another installation's? See `chasm ctl launch-agent`",
+                    chasm_build::BUILD_ID
+                ),
+                DaemonPhase::Ready {} => return Ok(()),
+                DaemonPhase::Failed { errors } => {
+                    bail!("chasmd {build_id} failed:\n  {}", errors.join("\n  "))
+                }
+                phase => format!("chasmd is {phase:?}"),
+            },
+            Ok(ServerMsg::Refused { reason }) => format!("chasmd refused: {}", ctl::Refused(reason)),
+            Ok(other) => format!("chasmd answered {other:?}"),
+            Err(e) => e.to_string(),
+        };
+        if Instant::now() >= deadline {
+            bail!("chasmd didn't become ready in {START_TIMEOUT:?}: {waiting}");
         }
-        Probe::Running(status) => bail!(
-            "the chasmd that started is {}, not this build ({ours}); \
-             is the LaunchAgent another installation's? See `chasm ctl launch-agent`",
-            status.build_id.as_deref().unwrap_or("of an unknown build")
-        ),
-        Probe::NotRunning | Probe::OtherProtocol(_) => bail!("chasmd stopped after starting"),
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -30,7 +30,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon;
 use chasm_model::ActionId;
 use chasm_protocol::{
-    Action, ClientMsg, FetchId, FetchReq, PageCursor, Refusal, ServerMsg, SubId, Topic, wire,
+    Action, ClientMsg, DaemonPhase, FetchId, FetchReq, PageCursor, Refusal, ServerMsg, SubId,
+    Topic, wire,
 };
 
 use crate::core::{ClientCore, Config, ConnState, Effects, Event, Incompatible, TopicHandle};
@@ -112,8 +113,14 @@ pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upg
 /// What [`replace_older_build`] came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Replace {
-    /// chasmd is this build or a newer one, and stays.
-    Current { build_id: String, build_seq: u64 },
+    /// chasmd is this build or a newer one, and stays. `phase` is where it
+    /// stands if it welcomed the `Hello`, `None` if it refused the
+    /// protocol.
+    Current {
+        build_id: String,
+        build_seq: u64,
+        phase: Option<DaemonPhase>,
+    },
     /// chasmd, of the older build `build_id`, accepted `ShutdownForUpgrade`;
     /// it exits once it has stopped.
     Asked { build_id: String },
@@ -134,11 +141,27 @@ pub fn replace_older_build(paths: &ChannelPaths, hello: &ClientMsg) -> io::Resul
         ServerMsg::Welcome {
             build_id,
             build_seq,
+            phase,
             ..
         } if build_seq >= ours => {
             return Ok(Replace::Current {
                 build_id,
                 build_seq,
+                phase: Some(phase),
+            });
+        }
+        ServerMsg::Refused {
+            reason:
+                Refusal::Protocol {
+                    build_id,
+                    build_seq,
+                    ..
+                },
+        } if build_seq >= ours => {
+            return Ok(Replace::Current {
+                build_id,
+                build_seq,
+                phase: None,
             });
         }
         ServerMsg::Welcome { build_id, .. }
@@ -152,6 +175,13 @@ pub fn replace_older_build(paths: &ChannelPaths, hello: &ClientMsg) -> io::Resul
         None => Replace::Asked { build_id },
         Some(reason) => Replace::Refused(reason),
     })
+}
+
+/// chasmd's answer to `hello`: a `Welcome` or a `Refused`. Asks nothing
+/// more, so chasmd only sees a client come and go.
+pub fn greet(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<ServerMsg> {
+    let (mut reader, _writer) = say_hello(paths, hello)?;
+    answer(&mut reader)
 }
 
 fn hello_build_seq(hello: &ClientMsg) -> io::Result<u64> {
