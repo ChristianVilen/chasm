@@ -195,6 +195,10 @@ pub struct AppConfig {
     /// The file's problems as of its last reading, for the app to show.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<chasm_config::Diagnostic>,
+    /// Every setting in force with where the file sets it, for the
+    /// settings page; those of the last reading that applied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<chasm_config::Setting>,
 }
 
 /// A change to a subscription's state.

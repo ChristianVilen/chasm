@@ -8,9 +8,8 @@
 //! last config read in force (the defaults, if it never could be), and its
 //! problems are published either way.
 //!
-//! chasmd writes one setting into the file, `agents.default_mode`, when
-//! the app asks ([`set_default_mode`]), keeping the rest of the file as
-//! it is, and reads it again at once.
+//! chasmd writes one setting into the file when the app asks ([`set`]),
+//! keeping the rest of the file as it is, and reads it again at once.
 //!
 //! The watcher looks at the file's metadata every [`POLL`], so a save by
 //! rename, a symlink pointed elsewhere and a file created later are all
@@ -23,8 +22,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use chasm_config::{Config, Diagnostic, Parsed};
-use chasm_model::{ActionId, AgentMode, Harness};
+use chasm_config::{Config, Diagnostic, Parsed, Setting};
+use chasm_model::ActionId;
 use chasm_protocol::{Action, AppConfig, Rejection};
 
 use crate::Shared;
@@ -55,6 +54,20 @@ pub struct Settings {
 struct Current {
     config: Arc<Config>,
     diagnostics: Vec<Diagnostic>,
+    /// The settings of `config` and where its reading found each.
+    settings: Vec<Setting>,
+}
+
+impl Current {
+    fn defaults() -> Self {
+        let parsed = Parsed::defaults();
+        let config = parsed.config.clone().unwrap_or_default();
+        Self {
+            settings: chasm_config::settings(&config, &parsed),
+            config: Arc::new(config),
+            diagnostics: Vec::new(),
+        }
+    }
 }
 
 /// No file: the defaults.
@@ -64,10 +77,7 @@ impl Default for Settings {
             path: None,
             home: PathBuf::new(),
             channel: String::new(),
-            current: Mutex::new(Current {
-                config: Arc::new(Config::default()),
-                diagnostics: Vec::new(),
-            }),
+            current: Mutex::new(Current::defaults()),
             hosts: Default::default(),
             io: Mutex::new(()),
         }
@@ -83,10 +93,7 @@ impl Settings {
             path: chasm_config::path_from_process(),
             home: home.unwrap_or_default(),
             channel: channel.to_owned(),
-            current: Mutex::new(Current {
-                config: Arc::new(Config::default()),
-                diagnostics: Vec::new(),
-            }),
+            current: Mutex::new(Current::defaults()),
             hosts: Default::default(),
             io: Mutex::new(()),
         };
@@ -135,21 +142,22 @@ impl Settings {
             default_modes: current.config.agents.default_mode.clone(),
             hide_older_codex_models: current.config.agents.hide_older_codex_models,
             diagnostics: current.diagnostics.clone(),
+            settings: current.settings.clone(),
         }
     }
 
-    /// Writes `mode` into the file as the one new sessions of `harness`
-    /// start in and reads the file again, returning whether the config in
-    /// force or the problems changed.
-    fn set_default_mode(&self, harness: Harness, mode: AgentMode) -> Result<bool, String> {
+    /// Writes `value` into the file as the setting `key`, or takes the
+    /// key out of it with `None`, and reads the file again, returning
+    /// whether the config in force, its sources or the problems changed.
+    fn set(&self, key: &str, value: Option<&str>) -> Result<bool, String> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        self.write_default_mode(harness, mode)?;
+        self.write(key, value)?;
         Ok(self.read())
     }
 
     /// Writes the edited file where a symlink at the path points, replacing
     /// it whole so a reader never sees half of it.
-    fn write_default_mode(&self, harness: Harness, mode: AgentMode) -> Result<(), String> {
+    fn write(&self, key: &str, value: Option<&str>) -> Result<(), String> {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let path = self
@@ -162,8 +170,7 @@ impl Settings {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(format!("cannot read {}: {e}", target.display())),
         };
-        let edited =
-            chasm_config::with_default_mode(&text, &self.channel, &self.home, harness, mode)?;
+        let edited = chasm_config::with_setting(&text, &self.channel, &self.home, key, value)?;
         if edited == text {
             return Ok(());
         }
@@ -221,11 +228,17 @@ impl Settings {
             eprintln!("chasmd: {}", diagnostic.render(file));
         }
         let mut current = self.current.lock().unwrap();
+        // A file that doesn't read keeps the settings of the last that did.
+        let settings = match &parsed.config {
+            Some(config) => chasm_config::settings(config, &parsed),
+            None => current.settings.clone(),
+        };
         let next = Current {
             config: parsed
                 .config
                 .map_or_else(|| current.config.clone(), Arc::new),
             diagnostics: parsed.diagnostics,
+            settings,
         };
         let config = next.config.clone();
         let changed = next != *current;
@@ -239,25 +252,35 @@ impl Settings {
     }
 }
 
-/// Makes `SetDefaultMode`'s mode the one new sessions of its harness
-/// start in, and publishes the file as read again.
-pub(crate) fn set_default_mode(
-    shared: &Arc<Shared>,
-    _: ActionId,
-    action: &Action,
-) -> Result<(), Rejection> {
-    let Action::SetDefaultMode { harness, mode } = *action else {
-        unreachable!("only SetDefaultMode comes here");
+/// Writes the setting `SetConfig` or `SetDefaultMode` names into the
+/// file, and publishes the file as read again, as a save by hand does.
+pub(crate) fn set(shared: &Arc<Shared>, _: ActionId, action: &Action) -> Result<(), Rejection> {
+    let (key, value) = match action {
+        Action::SetDefaultMode { harness, mode } => {
+            if !harness.modes().contains(mode) {
+                return Err(Rejection::Unsupported {});
+            }
+            let key = format!("agents.default_mode.{}", harness.as_str());
+            (key, Some(mode.as_str().to_owned()))
+        }
+        Action::SetConfig { key, value } => (key.clone(), value.clone()),
+        _ => unreachable!("only SetConfig and SetDefaultMode come here"),
     };
-    if !harness.modes().contains(&mode) {
-        return Err(Rejection::Unsupported {});
-    }
-    let changed = (shared.settings.set_default_mode(harness, mode))
+    let changed = (shared.settings.set(&key, value.as_deref()))
         .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
     if changed {
-        shared.publish(GlobalMsg::Workspace);
+        applied(shared);
     }
     Ok(())
+}
+
+/// Tells what follows the config that a reading changed it.
+fn applied(shared: &Arc<Shared>) {
+    shared.publish(GlobalMsg::Workspace);
+    // A project worktree.remove_on_merge newly names arms.
+    shared.publish(GlobalMsg::Rearm);
+    // A profile or root added may own what had none.
+    shared.profiles_changed();
 }
 
 /// Where `path` leads through symlinks, the last one's target even if it
@@ -338,11 +361,7 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                     return;
                 };
                 if shared.settings.reload() {
-                    shared.publish(GlobalMsg::Workspace);
-                    // A project worktree.remove_on_merge newly names arms.
-                    shared.publish(GlobalMsg::Rearm);
-                    // A profile or root added may own what had none.
-                    shared.profiles_changed();
+                    applied(&shared);
                 }
             }
         });

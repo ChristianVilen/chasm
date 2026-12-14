@@ -296,7 +296,11 @@ fn project_roots_are_absolute_directories() {
 #[test]
 fn a_null_value_is_no_value() {
     let parsed = parse("editor:\nretention: ~\n");
-    assert_eq!(parsed, Parsed::defaults());
+    let defaults = Parsed::defaults();
+    assert_eq!(
+        (parsed.config, parsed.sources, parsed.diagnostics),
+        (defaults.config, defaults.sources, defaults.diagnostics)
+    );
 }
 
 #[test]

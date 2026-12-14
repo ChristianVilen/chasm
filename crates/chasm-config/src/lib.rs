@@ -1,5 +1,5 @@
 //! chasm's settings: the file `config.yaml`, written by hand. chasm rewrites
-//! only `agents.default_mode`, by [`with_default_mode`].
+//! one fixed key's line at a time, by [`with_setting`].
 //!
 //! - **Where**: [`CONFIG_ENV`] if set, else `$XDG_CONFIG_HOME/chasm/config.yaml`
 //!   when that variable is an absolute path, else
@@ -8,8 +8,8 @@
 //! - **Who reads it**: chasmd, which watches it and applies a saved change to
 //!   what starts afterwards, and publishes what the app needs; and
 //!   `chasm config`. The app never reads it. chasmd writes one setting
-//!   into it when the app asks, `agents.default_mode`, keeping the rest
-//!   of the file as it is ([`with_default_mode`]).
+//!   into it when the app asks, keeping the rest of the file as it is
+//!   ([`with_setting`]).
 //! - **Merge**: a key's default, then its value at the top level, then its
 //!   value under `channels.<channel>`, the running channel's entry:
 //!
@@ -43,7 +43,7 @@ mod show;
 use crate::sections::Table;
 mod yaml;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -55,7 +55,7 @@ use std::time::Duration;
 use chasm_model::{AgentMode, Harness};
 use serde::{Deserialize, Serialize};
 
-pub use crate::edit::with_default_mode;
+pub use crate::edit::with_setting;
 pub use crate::editor::{Editor, Fill, Place, Template};
 pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
@@ -833,7 +833,7 @@ impl Diagnostic {
 }
 
 /// Where a key's effective value comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Source {
     Default,
     Ghostty,
@@ -857,6 +857,14 @@ pub struct Parsed {
     /// `keys.<table>.<canonical key>`, `popups.<name>`,
     /// `popup_sizes.<name>` and `agents.presets.<name>`.
     pub entries: BTreeMap<String, Source>,
+    /// The line of the entry that gives each fixed key its value, for
+    /// those the file or the channel's entry sets.
+    pub lines: BTreeMap<&'static str, u32>,
+    /// The line of each key at the file's top level.
+    pub sections: BTreeMap<String, u32>,
+    /// The fixed keys [`with_setting`] can't write as the file spells
+    /// them or their section, in a flow mapping or as a quoted scalar.
+    pub unwritable: BTreeSet<&'static str>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -867,6 +875,9 @@ impl Parsed {
             config: Some(Config::default()),
             sources: BTreeMap::new(),
             entries: BTreeMap::new(),
+            lines: BTreeMap::new(),
+            sections: BTreeMap::new(),
+            unwritable: BTreeSet::new(),
             diagnostics: Vec::new(),
         }
     }
@@ -876,6 +887,9 @@ impl Parsed {
             config: None,
             sources: BTreeMap::new(),
             entries: BTreeMap::new(),
+            lines: BTreeMap::new(),
+            sections: BTreeMap::new(),
+            unwritable: BTreeSet::new(),
             diagnostics: vec![diagnostic],
         }
     }
@@ -977,6 +991,8 @@ fn parse_inner(
         config: Config::default(),
         sources: BTreeMap::new(),
         entries: BTreeMap::new(),
+        lines: BTreeMap::new(),
+        sections: BTreeMap::new(),
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
         font_lines: None,
@@ -1003,10 +1019,24 @@ fn parse_inner(
     merge
         .diagnostics
         .sort_by_key(|d| (d.severity != Severity::Error, d.line));
+    let unwritable = KEYS
+        .iter()
+        .filter(|key| merge.sources.get(key.path) != Some(&Source::Channel))
+        .filter(|key| {
+            let path: Vec<&str> = key.path.split('.').collect();
+            edit::set_scalar(text, &path, "x").is_err()
+        })
+        .map(|key| key.path)
+        .collect();
+    let sources = merge.sources;
+    merge.lines.retain(|key, _| sources.contains_key(key));
     Parsed {
         config: Some(merge.config),
-        sources: merge.sources,
+        sources,
         entries: merge.entries,
+        lines: merge.lines,
+        sections: merge.sections,
+        unwritable,
         diagnostics: merge.diagnostics,
     }
 }
@@ -1505,6 +1535,79 @@ pub fn show(config: &Config, parsed: &Parsed) -> Vec<Shown> {
     rows
 }
 
+/// Why chasmd can't write a setting into the file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Lock {
+    /// The running channel's entry sets it, so the top-level key wouldn't
+    /// apply.
+    Channel,
+    /// The file writes it, or its section, in a form [`with_setting`]
+    /// doesn't edit.
+    Form,
+}
+
+/// A setting as the app's settings page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Setting {
+    pub key: String,
+    /// The value in force as the file would spell it, or what the default
+    /// is in words when `unset`.
+    pub value: String,
+    /// The key has no value of its own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unset: bool,
+    pub source: Source,
+    /// The line that sets a fixed key, where the file does; for an entry
+    /// of a section keyed by the user's own names, its top-level
+    /// section's line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// Why [`with_setting`] would refuse it; `None` for a fixed key it
+    /// can write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<Lock>,
+}
+
+/// Every setting in force in `config`, as [`show`] lists them, with where
+/// the file sets each and whether chasm can write it.
+pub fn settings(config: &Config, parsed: &Parsed) -> Vec<Setting> {
+    let mut rows: Vec<Setting> = KEYS
+        .iter()
+        .map(|key| {
+            let source = parsed.source(key.path);
+            let value = (key.get)(config);
+            let lock = match source {
+                Source::Channel => Some(Lock::Channel),
+                _ if parsed.unwritable.contains(key.path) => Some(Lock::Form),
+                _ => None,
+            };
+            Setting {
+                key: key.path.to_owned(),
+                unset: value.is_none(),
+                value: value.unwrap_or_else(|| key.default.to_owned()),
+                source,
+                line: (parsed.lines.get(key.path).copied())
+                    .filter(|_| matches!(source, Source::File | Source::Channel)),
+                lock,
+            }
+        })
+        .collect();
+    let mut named = Vec::new();
+    show::sections(config, parsed, &mut named);
+    rows.extend(named.into_iter().map(|row| {
+        let section = row.key.split('.').next().unwrap_or_default();
+        Setting {
+            line: parsed.sections.get(section).copied(),
+            key: row.key,
+            value: row.value,
+            unset: false,
+            source: row.source,
+            lock: None,
+        }
+    }));
+    rows
+}
+
 /// A key binding as the file wrote it.
 struct Written {
     line: u32,
@@ -1517,6 +1620,8 @@ struct Merge<'a> {
     config: Config,
     sources: BTreeMap<&'static str, Source>,
     entries: BTreeMap<String, Source>,
+    lines: BTreeMap<&'static str, u32>,
+    sections: BTreeMap<String, u32>,
     diagnostics: Vec<Diagnostic>,
     /// Where each key binding was written, by table and canonical key.
     binding_lines: BTreeMap<(Table, String), Written>,
@@ -1534,6 +1639,9 @@ impl Merge<'_> {
         for entry in entries {
             let path = format!("{prefix}{}", entry.key);
             let shown = format!("{label}{}", entry.key);
+            if prefix.is_empty() && source == Source::File {
+                self.sections.insert(entry.key.clone(), entry.line);
+            }
             if prefix.is_empty() && entry.key == CHANNELS {
                 if source == Source::File {
                     continue;
@@ -1556,6 +1664,7 @@ impl Merge<'_> {
                 match (key.set)(&mut self.config, &entry.value, self.home) {
                     Ok(()) => {
                         self.sources.insert(key.path, source);
+                        self.lines.insert(key.path, entry.line);
                         if key.path == TerminalFont::FAMILY_KEY {
                             self.note_font_family(&entry.value, &shown);
                         }

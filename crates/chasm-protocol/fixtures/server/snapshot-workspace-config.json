@@ -80,6 +80,44 @@
               "key": null,
               "message": "unknown key colour"
             }
+          ],
+          "settings": [
+            {
+              "key": "ui.text_size",
+              "value": "15",
+              "source": "File",
+              "line": 2
+            },
+            {
+              "key": "agents.default_harness",
+              "value": "claude",
+              "unset": true,
+              "source": "Default"
+            },
+            {
+              "key": "titles.model",
+              "value": "sonnet",
+              "source": "Channel",
+              "line": 9,
+              "lock": "Channel"
+            },
+            {
+              "key": "terminal.font_family",
+              "value": "Iosevka",
+              "source": "Ghostty"
+            },
+            {
+              "key": "terminal.font_size",
+              "value": "13",
+              "source": "Alacritty"
+            },
+            {
+              "key": "agents.idle_stop",
+              "value": "2h",
+              "source": "File",
+              "line": 4,
+              "lock": "Form"
+            }
           ]
         }
       }

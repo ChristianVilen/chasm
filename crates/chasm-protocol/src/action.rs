@@ -807,6 +807,17 @@ pub enum Action {
         harness: Harness,
         mode: chasm_model::AgentMode,
     },
+    /// Writes the fixed key `key` of the config file, a dotted path such
+    /// as `ui.text_size`, as `value`, or takes its line out of the file
+    /// with `None`, which leaves it to its default; the rest of the file
+    /// is kept as it is. Rejected as `CannotWriteConfig` for a key chasm
+    /// doesn't write, a value the key doesn't take, or a file that can't
+    /// take the edit.
+    SetConfig {
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+    },
     /// Looks again at whether each harness's agents can start, in every
     /// profile, as after installing or updating one, and publishes the
     /// daemon row with what it finds before the `Ack`.

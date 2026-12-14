@@ -385,6 +385,8 @@ fn fixtures_cover_every_variant() {
         ("CommandKind", variants::<model::CommandKind>()),
         ("CommandSource", variants::<model::CommandSource>()),
         ("Severity", variants::<chasm_config::Severity>()),
+        ("Source", variants::<chasm_config::Source>()),
+        ("Lock", variants::<chasm_config::Lock>()),
         ("KeyBinding", variants::<chasm_config::KeyBinding>()),
         ("Dim", variants::<chasm_config::Dim>()),
         ("Dir", variants::<chasm_config::Dir>()),

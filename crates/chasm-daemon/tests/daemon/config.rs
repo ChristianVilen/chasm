@@ -249,3 +249,69 @@ fn a_default_mode_is_written_through_a_dangling_symlink() {
         c.default_modes.get(&Harness::Claude) == Some(&AgentMode::Bypass)
     });
 }
+
+/// A setting written from the settings page changes its line, is
+/// published with where the file sets it, and is taken out again by a
+/// reset; a wrong value and a file that doesn't read are refused.
+#[test]
+fn a_setting_is_written_published_and_reset() {
+    use chasm_config::Source;
+    use chasm_protocol::{ActResult, Action, Rejection};
+    let live = Live::with_config(&[], &[], "# mine\nui:\n  text_size: 14 # size\n");
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Workspace {});
+    let first = wait_for(&mut app, handle, "the settings", |c| !c.settings.is_empty());
+    let row = |c: &AppConfig, key: &str| c.settings.iter().find(|s| s.key == key).cloned();
+    let size = row(&first, "ui.text_size").unwrap();
+    assert_eq!((size.source, size.line), (Source::File, Some(3)));
+    let set = |key: &str, value: Option<&str>| Action::SetConfig {
+        key: key.to_owned(),
+        value: value.map(str::to_owned),
+    };
+    let read = || fs::read_to_string(live.env.config_path()).unwrap();
+
+    assert!(matches!(
+        app.act(set("ui.text_size", Some("16"))),
+        ActResult::Done { .. }
+    ));
+    assert_eq!(read(), "# mine\nui:\n  text_size: 16 # size\n");
+    wait_for(&mut app, handle, "the size", |c| c.text_size == 16);
+
+    assert!(matches!(
+        app.act(set("agents.idle_stop", Some("off"))),
+        ActResult::Done { .. }
+    ));
+    let off = wait_for(&mut app, handle, "idle stop off", |c| {
+        c.idle_stop_secs.is_none()
+    });
+    let idle = row(&off, "agents.idle_stop").unwrap();
+    assert_eq!(
+        (idle.value.as_str(), idle.source, idle.line),
+        ("off", Source::File, Some(5))
+    );
+
+    assert!(matches!(
+        app.act(set("ui.text_size", None)),
+        ActResult::Done { .. }
+    ));
+    assert_eq!(read(), "# mine\nagents:\n  idle_stop: off\n");
+    let reset = wait_for(&mut app, handle, "the default size", |c| c.text_size == 14);
+    assert_eq!(row(&reset, "ui.text_size").unwrap().source, Source::Default);
+
+    let refused = |result| {
+        matches!(
+            result,
+            ActResult::Rejected {
+                reason: Rejection::CannotWriteConfig { .. }
+            }
+        )
+    };
+    assert!(refused(app.act(set("ui.text_size", Some("99")))));
+    assert!(refused(app.act(set("keys.prefix_key", Some("ctrl-a")))));
+    live.env.write_config("ui: [\n");
+    wait_for(&mut app, handle, "the broken file", |c| {
+        !c.diagnostics.is_empty()
+    });
+    assert!(refused(app.act(set("ui.text_size", Some("15")))));
+    assert_eq!(read(), "ui: [\n");
+}
