@@ -1,3 +1,4 @@
+// Modified for chasm; see VENDORED.md.
 //! Grid resize and reflow.
 
 use std::cmp::{Ordering, max, min};

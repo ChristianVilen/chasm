@@ -1,3 +1,4 @@
+// Modified for chasm; see VENDORED.md.
 //! Tests for the Grid.
 
 use super::*;

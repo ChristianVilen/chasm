@@ -1,3 +1,4 @@
+// Modified for chasm; see VENDORED.md.
 use std::borrow::Cow;
 use std::fmt::{self, Debug, Formatter};
 use std::process::ExitStatus;

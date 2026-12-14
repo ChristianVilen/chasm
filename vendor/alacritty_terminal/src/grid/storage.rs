@@ -1,3 +1,4 @@
+// Modified for chasm; see VENDORED.md.
 use std::cmp::max;
 use std::mem;
 use std::ops::{Index, IndexMut};

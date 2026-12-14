@@ -3,6 +3,8 @@
 // This module was originally part of the `alacritty_terminal` crate, which is
 // licensed under the Apache License, Version 2.0 and is part of the Alacritty
 // project (https://github.com/alacritty/alacritty).
+//
+// Modified for chasm; see VENDORED.md.
 
 //! ANSI Terminal Stream Parsing.
 

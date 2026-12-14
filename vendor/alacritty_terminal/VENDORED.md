@@ -66,6 +66,11 @@ workspace's `Cargo.lock` pins the dependencies.
 - `Cargo.toml` drops the `ref` test target, whose fixtures aren't copied,
   and adds a `cargo-machete` ignore for `rustix`, a dependency listed only to
   set its features.
+- `src/grid/tests.rs`: tests that resizing and reflow keep row capacity
+  bounded and reuse it when a drag reverses.
+
+Each modified file starts with a "Modified for chasm" comment, which the
+Apache-2.0 license requires; a file changed later gets one too.
 
 Files here are committed without the pre-commit hook (`--no-verify`) so
 they keep upstream formatting.

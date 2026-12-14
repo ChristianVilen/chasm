@@ -1,3 +1,4 @@
+// Modified for chasm; see VENDORED.md.
 //! Exports the `Term` type which is a high-level API for the Grid.
 
 use std::ops::{Index, IndexMut, Range};

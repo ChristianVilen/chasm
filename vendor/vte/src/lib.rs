@@ -1,3 +1,4 @@
+// Modified for chasm; see VENDORED.md.
 //! Parser for implementing virtual terminal emulators
 //!
 //! [`Parser`] is implemented according to [Paul Williams' ANSI parser state
