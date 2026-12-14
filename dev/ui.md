@@ -173,7 +173,7 @@ Say that a routine action went as asked (removed, merged, rebased, copied) with 
 
 ## The prototype
 
-`prototype/` holds the HTML prototype, the behaviour and look reference for the app. It has no build: `python3 -m http.server 8123 --directory prototype` serves it with live reload. Its README covers the source layout and deploy, and `prototype/docs/` the design doc and research. Checks skip it.
+`prototype/` holds the HTML prototype, the behaviour and look reference for the app. It has no build: `python3 -m http.server 8123 --directory prototype` serves it with live reload. Checks skip it.
 
 `scripts/proto-shot` renders the prototype in headless Chrome to a PNG, for side-by-side comparison with `scripts/demo-app shot`; see its `--help`.
 
