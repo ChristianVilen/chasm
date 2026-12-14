@@ -460,7 +460,8 @@ pub const MAX_REWIND_PATHS: usize = 200;
 pub struct PromptSummary {
     pub id: ItemId,
     pub pos: TimelinePos,
-    /// The start of its text, leading whitespace skipped: at most
+    /// The start of the text a chat shows of it (of a browser note, the
+    /// comment), leading whitespace skipped: at most
     /// [`PromptSummary::CHARS`] characters.
     pub text: String,
     pub at_ms: i64,

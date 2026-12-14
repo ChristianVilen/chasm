@@ -283,9 +283,11 @@ impl State {
             .map(|item| {
                 self.track_questions(&item);
                 if self.live.first_prompt.is_none()
-                    && let ItemBody::UserMessage { text, .. } = &item.body
+                    && let ItemBody::UserMessage {
+                        text, attachments, ..
+                    } = &item.body
                 {
-                    self.live.first_prompt = crate::prompt_title(text);
+                    self.live.first_prompt = crate::prompt_title_with(text, attachments);
                 }
                 let seq = ItemSeq(self.next_seq);
                 self.next_seq += 1;
@@ -334,7 +336,7 @@ impl State {
                     match &item.body {
                         ItemBody::UserMessage {
                             text, attachments, ..
-                        } => crate::prompt_title(text)
+                        } => crate::prompt_title_with(text, attachments)
                             .or_else(|| attachments.first().map(|a| a.label())),
                         _ => None,
                     }

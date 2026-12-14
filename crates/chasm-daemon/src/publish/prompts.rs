@@ -3,8 +3,10 @@
 //! for a chat to list those on pages it hasn't loaded.
 //!
 //! As the hover preview's search does ([`super::peek`]), SQLite reads the
-//! cached items and only prompt and message items are parsed, and of
-//! those only the start of a prompt and when each was made. A turn's
+//! cached items and only prompt and message items are parsed. Alongside
+//! attachments and rewind eligibility, SQLite returns the start of each
+//! prompt, plus the full message if it may be a browser note
+//! ([`super::peek::shown_prompt`]). A turn's
 //! length runs to its last reply or reasoning, as no other item is
 //! parsed.
 //!
@@ -14,7 +16,7 @@
 use std::collections::BTreeMap;
 
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{Item, ItemBody, ItemStatus, ScopeId};
+use chasm_model::{Item, ItemBody, ItemStatus, ScopeId, browser_note};
 use chasm_protocol::{PromptSummary, TimelinePos};
 use rusqlite::params;
 
@@ -42,7 +44,7 @@ impl Found {
             } => Found::Prompt(PromptSummary {
                 id: item.id.clone(),
                 pos: TimelinePos(seq.0),
-                text: start(text),
+                text: start(browser_note::shown_with(text, attachments)),
                 at_ms: item.at_ms,
                 reply_ms: None,
                 attachments: attachments.clone(),
@@ -90,7 +92,10 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                CASE WHEN bare GLOB 'user:*' \
                  THEN json_extract(item, '$.body.UserMessage.attachments') END, \
                bare GLOB 'user:*' AND json_extract(item, '$.status') = 'Complete' \
-                 AND json_extract(item, '$.body.UserMessage.action') IS NOT NULL \
+                 AND json_extract(item, '$.body.UserMessage.action') IS NOT NULL, \
+               CASE WHEN bare GLOB 'user:*' \
+                   AND instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
+                 THEN json_extract(item, '$.body.UserMessage') END \
              FROM (SELECT seq, item_id, bare, item, \
                  bare GLOB 'msg:*' OR bare GLOB 'text:*' OR bare GLOB 'reasoning:*' AS reply \
                FROM (SELECT seq, item_id, replace(item_id, 'fork:', '') AS bare, item \
@@ -106,7 +111,8 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                 cache::scope_key(&ScopeId::Main {}),
                 before.0 as i64,
                 // `start` trims what's left, as Rust's whitespace is more.
-                PromptSummary::CHARS as i64 * 2
+                PromptSummary::CHARS as i64 * 2,
+                browser_note::MARKER,
             ],
             |r| {
                 let seq = ItemSeq(r.get::<_, i64>(0)? as u64);
@@ -125,7 +131,11 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                                 },
                             )?,
                             pos: TimelinePos(seq.0),
-                            text: start(&text),
+                            text: match r.get::<_, Option<String>>(7)?.as_deref() {
+                                Some(note) => super::peek::shown_prompt(note, start)
+                                    .unwrap_or_else(|| start(&text)),
+                                None => start(&text),
+                            },
                             at_ms,
                             reply_ms: None,
                             attachments: match r.get::<_, Option<String>>(5)? {
@@ -194,7 +204,9 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
 mod tests {
     use chasm_model::ItemId;
 
-    use super::super::peek::tests::{SESSION, cache as fixture, prompt, said, tool};
+    use super::super::peek::tests::{
+        SESSION, cache as fixture, crop, old_note, prompt, said, sent, tool,
+    };
     use super::*;
 
     fn listed(
@@ -259,6 +271,27 @@ mod tests {
             ids,
             [ItemId::user("u0"), ItemId::user("u4"), ItemId::user("u6")]
         );
+    }
+
+    /// A browser note is listed by its comment, however long its layout,
+    /// cached or newer. A note whose crop carries its layout lists all its
+    /// text.
+    #[test]
+    fn a_browser_note_is_listed_by_its_comment() {
+        let ItemBody::UserMessage { text: quoted, .. } = old_note(0, "old note").body else {
+            unreachable!()
+        };
+        let quote = format!("why this?\n\n{quoted}");
+        let (_tmp, cache) = fixture(vec![
+            old_note(0, "tighten card"),
+            sent(1, &quote, vec![crop(1)]),
+            old_note(2, ""),
+        ]);
+        let newer = old_note(3, "newer note");
+        let got: Vec<String> = (listed(&cache, &[(ItemSeq(3), &newer)], 10).into_iter())
+            .map(|p| p.0)
+            .collect();
+        assert_eq!(got, ["tighten card", &start(&quote), "", "newer note"]);
     }
 
     /// Past the limit the latest prompts are listed, each with its reply.

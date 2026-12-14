@@ -330,9 +330,12 @@ impl ChatView {
                 return (SharedString::default(), None);
             };
             let text = match &prompt.body {
-                ItemBody::UserMessage { text, source, .. } => {
-                    one_line(without_header(text, source.as_ref()), PROMPT_CHARS)
-                }
+                ItemBody::UserMessage {
+                    text,
+                    source,
+                    attachments,
+                    ..
+                } => one_line(shown(text, source.as_ref(), attachments), PROMPT_CHARS),
                 _ => String::new(),
             };
             // From the prompt to the start of the turn's last item.
@@ -1007,10 +1010,16 @@ impl ChatView {
         let RowKey::Item(_, id) = &self.rows.get(row)?.key else {
             return None;
         };
-        let ItemBody::UserMessage { text, source, .. } = &view.get(id)?.item.body else {
+        let ItemBody::UserMessage {
+            text,
+            source,
+            attachments,
+            ..
+        } = &view.get(id)?.item.body
+        else {
             return None;
         };
-        let prompt = one_line(without_header(text, source.as_ref()), usize::MAX);
+        let prompt = one_line(shown(text, source.as_ref(), attachments), usize::MAX);
         let reply = self.rows[row + 1..end].iter().rev().find_map(|r| {
             let (RowKey::Item(ScopeId::Main {}, id) | RowKey::Part(ScopeId::Main {}, id, _)) =
                 &r.key
@@ -1050,11 +1059,21 @@ fn popup_shadow() -> Vec<gpui::BoxShadow> {
     vec![chasm_ui::shadow(gpui::black().opacity(0.5), 12., 32., 0.)]
 }
 
+/// What the chat shows of a prompt of `text` from `source`, sent with
+/// `attachments`: without an agent's header, and of a browser note the
+/// comment. chasmd lists earlier prompts as shown already.
+fn shown<'a>(
+    text: &'a str,
+    source: Option<&chasm_model::PromptSource>,
+    attachments: &[chasm_model::Attachment],
+) -> &'a str {
+    chasm_model::browser_note::shown_with(without_header(text, source), attachments)
+}
+
 /// A prompt's words on one line, cut after `chars` characters.
 fn one_line(text: &str, chars: usize) -> String {
     let reply = chasm_model::async_questions::display(text);
     let text = reply.as_deref().unwrap_or(text);
-    let text = chasm_model::browser_note::shown(text);
     let mut line = Line::new(chars);
     let _ = line.leaf(text.chars());
     line.text
@@ -1508,6 +1527,25 @@ mod tests {
         cx.simulate_keystrokes("escape");
         frames(cx);
         assert!(!open(&chat, cx), "Esc didn't close the list");
+    }
+
+    #[test]
+    fn a_prompt_line_shows_a_notes_comment_and_keeps_a_quoted_note() {
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let crop = |layout: Option<&str>| chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: Some("browser-note.png".into()),
+            layout: layout.map(str::to_owned),
+        };
+        let old = chasm_model::browser_note::wire("old note", &[crop(Some(layout))]).into_owned();
+        assert_eq!(shown(&old, None, &[crop(None)]), "old note");
+        // A comment that quotes an old note keeps all of it.
+        let quote = format!("why?\n\n{old}");
+        assert_eq!(shown(&quote, None, &[crop(Some(layout))]), quote);
     }
 
     #[test]

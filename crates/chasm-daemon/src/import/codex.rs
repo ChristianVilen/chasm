@@ -65,10 +65,10 @@ pub(super) fn from(mut reader: impl BufRead) -> Option<Vec<Item>> {
                 let at_ms = payload["completed_at_ms"].as_i64().or(at_ms);
                 let item = &payload["item"];
                 if item["type"] == "UserMessage" {
-                    let text = texts(&item["content"]);
-                    if text.is_empty() {
+                    if texts(&item["content"]).is_empty() {
                         continue;
                     }
+                    let text = typed(&item["content"]);
                     turns.push(vec![Message::Prompt {
                         id: item["id"].as_str().unwrap_or_default().to_owned(),
                         turn: payload["turn_id"].as_str().unwrap_or_default().to_owned(),
@@ -175,6 +175,20 @@ fn texts(content: &Value) -> String {
         .filter_map(|part| part["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+/// What a chat shows of a prompt's `content`: its texts, without those
+/// naming the files of attachments chasm sent, or `[image]` if they were
+/// all of it.
+fn typed(content: &Value) -> String {
+    let texts: Vec<&str> = (content.as_array().into_iter().flatten())
+        .filter_map(|part| part["text"].as_str())
+        .filter(|t| !chasm_model::is_source_line(t.trim()))
+        .collect();
+    match texts.join("\n\n") {
+        text if text.is_empty() => "[image]".to_owned(),
+        text => text,
+    }
 }
 
 /// Strings, or the `text` of objects, in a list.
@@ -328,6 +342,43 @@ mod tests {
 
     fn read(lines: &[String]) -> Option<Vec<Item>> {
         from(io::Cursor::new(lines.concat().into_bytes()))
+    }
+
+    /// A prompt chasm sent with attachments shows without the lines naming
+    /// their files.
+    #[test]
+    fn a_prompt_shows_without_its_attachments_files() {
+        let (source, note) = super::super::tests::sent_note();
+        let sent = |turn: &str, texts: &[&str]| {
+            let mut content: Vec<Value> = (texts.iter())
+                .map(|t| json!({"type": "text", "text": t, "text_elements": []}))
+                .collect();
+            content.insert(
+                1,
+                json!({"type": "image", "image_url": "data:image/png;base64,iVBORw=="}),
+            );
+            done(
+                turn,
+                json!({"type": "UserMessage", "id": format!("u-{turn}"), "content": content}),
+            )
+        };
+        let typed = format!("why\n\n{source}");
+        let paste = source.replace("[Image", "[Pasted text");
+        let items = read(&[
+            sent("t1", &[&source, &note]),
+            reply("t1", "ok"),
+            sent("t2", &[&source]),
+            reply("t2", "ok"),
+            prompt("t3", &typed),
+            reply("t3", "ok"),
+            sent("t4", &[&paste, "pasted", &source, "fix"]),
+            reply("t4", "ok"),
+        ])
+        .unwrap();
+        assert_eq!(
+            super::super::tests::prompts(&items),
+            [note.as_str(), "[image]", &typed, "pasted\n\nfix"]
+        );
     }
 
     fn texts_of(items: &[Item]) -> Vec<String> {

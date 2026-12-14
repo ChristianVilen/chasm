@@ -871,14 +871,17 @@ impl Adapter for Pi {
                     _ => return out.saw(at),
                 };
                 let content = m.content.unwrap_or_default();
+                let text = content.text(&["text"]);
                 let text = match role {
-                    Role::User => content.text_where(&["text"], |t| typed(t).then_some(t.into())),
-                    _ => content.text(&["text"]),
+                    // Pi gets a prompt's texts as one, the lines naming
+                    // its attachments' files first.
+                    Role::User => chasm_model::without_leading_source_lines(&text),
+                    _ => &text,
                 };
                 if text.trim().is_empty() {
                     out.saw(at);
                 } else {
-                    out.push(role, at, &text);
+                    out.push(role, at, text);
                 }
                 if role == Role::Assistant {
                     for (_, name, input) in content.calls() {
@@ -1006,15 +1009,15 @@ impl Adapter for Agy {
         let at = step.at_ms();
         let text = if step.is_user_input() {
             // The blocks of a prompt come as one text, the lines naming
-            // its attachments' files among them.
-            (step.user_request()).map(|t| (Role::User, chasm_model::without_source_lines(t)))
+            // its attachments' files first.
+            (step.user_request()).map(|t| (Role::User, chasm_model::without_leading_source_lines(t)))
         } else if step.is_model_call() {
-            step.content.as_deref().map(|t| (Role::Assistant, t.into()))
+            step.content.as_deref().map(|t| (Role::Assistant, t))
         } else {
             None
         };
         match text {
-            Some((role, text)) => out.push(role, at, &text),
+            Some((role, text)) => out.push(role, at, text),
             None => out.saw(at),
         }
         if !step.is_model_call() {

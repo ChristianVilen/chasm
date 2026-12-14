@@ -12,7 +12,8 @@ use std::iter::Peekable;
 
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{
-    InterruptReason, Item, ItemBody, LiveState, RunOutcome, RunState, ScopeId, TurnState,
+    Attachment, InterruptReason, Item, ItemBody, LiveState, RunOutcome, RunState, ScopeId,
+    TurnState, browser_note,
 };
 use chasm_protocol::{Excerpt, PeekPreview};
 use rusqlite::params;
@@ -72,7 +73,12 @@ impl Prefix {
 impl Found {
     fn of(item: &Item) -> Self {
         match &item.body {
-            ItemBody::UserMessage { text, .. } => Found::Prompt(Prefix::of(text, item.at_ms)),
+            ItemBody::UserMessage {
+                text, attachments, ..
+            } => Found::Prompt(Prefix::of(
+                browser_note::shown_with(text, attachments),
+                item.at_ms,
+            )),
             ItemBody::AssistantText { text, .. } => Found::Assistant(Prefix::of(text, item.at_ms)),
             _ => Found::Other,
         }
@@ -109,7 +115,10 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                    ' ' || char(9, 10, 13)), 1, ?4) END, \
                CASE WHEN item_id GLOB 'msg:*' \
                  THEN substr(ltrim(json_extract(item, '$.body.AssistantText.text'), \
-                   ' ' || char(9, 10, 13)), 1, ?4) END \
+                   ' ' || char(9, 10, 13)), 1, ?4) END, \
+               CASE WHEN item_id GLOB 'user:*' \
+                   AND instr(json_extract(item, '$.body.UserMessage.text'), ?5) > 0 \
+                 THEN json_extract(item, '$.body.UserMessage') END \
              FROM (SELECT seq, replace(item_id, 'fork:', '') AS item_id, item \
                FROM timeline_items INDEXED BY timeline_items_scope \
                WHERE session_id = ?1 AND scope = ?2 ORDER BY seq DESC LIMIT ?3)",
@@ -121,13 +130,18 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
                 items.session,
                 cache::scope_key(&ScopeId::Main {}),
                 SEARCH_ROWS as i64,
-                READ_CHARS as i64 + 1
+                READ_CHARS as i64 + 1,
+                browser_note::MARKER,
             ],
             |r| {
                 let at_ms = r.get::<_, Option<i64>>(1)?.unwrap_or_default();
                 let prefix = |text| Prefix { text, at_ms };
+                let note = r.get::<_, Option<String>>(4)?;
                 let found = match (r.get::<_, Option<String>>(2)?, r.get(3)?) {
-                    (Some(text), _) => Found::Prompt(prefix(text)),
+                    (Some(text), _) => {
+                        let shown = note.and_then(|n| shown_prompt(&n, |t| Prefix::of(t, at_ms)));
+                        Found::Prompt(shown.unwrap_or_else(|| prefix(text)))
+                    }
                     (None, Some(text)) => Found::Assistant(prefix(text)),
                     (None, None) => Found::Other,
                 };
@@ -152,6 +166,25 @@ pub fn preview(items: &Items, live: &LiveState) -> Result<PeekPreview, String> {
         }
     }
     Ok(preview)
+}
+
+/// `start` of the text a chat shows of the prompt whose cached
+/// `UserMessage` is `body`: of a browser note, its comment
+/// ([`browser_note::shown_with`]). Only a text holding
+/// [`browser_note::MARKER`] is read whole for it, as any other shows as it
+/// is.
+pub(super) fn shown_prompt<T>(body: &str, start: impl FnOnce(&str) -> T) -> Option<T> {
+    #[derive(serde::Deserialize)]
+    struct Body {
+        text: String,
+        #[serde(default)]
+        attachments: Vec<Attachment>,
+    }
+    let body: Body = serde_json::from_str(body).ok()?;
+    Some(start(browser_note::shown_with(
+        &body.text,
+        &body.attachments,
+    )))
 }
 
 /// The newest item not visited yet: from `newer` if it holds that seq,
@@ -358,6 +391,55 @@ pub(in crate::publish) mod tests {
         )
     }
 
+    /// A browser crop carrying a layout of `elements` long selectors,
+    /// longer than any preview reads.
+    pub(in crate::publish) fn crop(elements: usize) -> chasm_model::Attachment {
+        let element = format!(
+            r#"{{"selector":"main > {}","bounds":[1,2,3,4]}}"#,
+            "div ".repeat(40)
+        );
+        let layout = format!(
+            r#"{{"viewport":[800,600],"region":[0,0,10,10],"elements":[{}]}}"#,
+            vec![element; elements].join(",")
+        );
+        assert!(chasm_model::browser_note::is_layout(&layout));
+        chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: Some("browser-note.png".into()),
+            layout: Some(layout),
+        }
+    }
+
+    /// Prompt `n` of `text` with `attachments`.
+    pub(in crate::publish) fn sent(
+        n: u64,
+        text: &str,
+        attachments: Vec<chasm_model::Attachment>,
+    ) -> Item {
+        let mut item = prompt(n, text);
+        if let ItemBody::UserMessage { attachments: a, .. } = &mut item.body {
+            *a = attachments;
+        }
+        item
+    }
+
+    /// A browser note stored as its text was sent, with its layout after
+    /// the comment and its crop as a plain image, as a transcript holds
+    /// one that chasm couldn't match to the prompt it sent.
+    pub(in crate::publish) fn old_note(n: u64, comment: &str) -> Item {
+        let mut crop = crop(12);
+        let text = chasm_model::browser_note::wire(comment, std::slice::from_ref(&crop));
+        let text = text.into_owned();
+        if let chasm_model::Attachment::Image { layout, .. } = &mut crop {
+            *layout = None;
+        }
+        sent(n, &text, vec![crop])
+    }
+
     fn thought(n: u64, text: &str) -> Item {
         let body = ItemBody::Reasoning { text: text.into() };
         item(
@@ -512,6 +594,40 @@ pub(in crate::publish) mod tests {
         let got = peek(&cache, &newer);
         assert_eq!(text(&got.prompt), Some("newer version"));
         assert_eq!(text(&got.assistant), Some("committed reply"));
+    }
+
+    /// A browser note's preview shows its comment, never its layout,
+    /// however long the layout and wherever the note is read from. A note
+    /// whose crop carries its layout shows all its text, a quoted note too.
+    #[test]
+    fn a_browser_note_previews_its_comment() {
+        let ItemBody::UserMessage { text: quoted, .. } = old_note(0, "old note").body else {
+            unreachable!()
+        };
+        let quote = format!("why this?\n{quoted}");
+        let whole = Excerpt {
+            text: "tighten card".into(),
+            truncated: false,
+            at_ms: 0,
+        };
+        let quoting = excerpt(&Prefix::of(&quote, 0), false);
+        assert!(
+            quoting
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("why this?\nold note\nBrowser crop")
+        );
+        for (item, expected) in [
+            (old_note(0, "tighten card"), Some(whole)),
+            (old_note(0, ""), None),
+            (sent(0, &quote, vec![crop(1)]), quoting),
+        ] {
+            let (_tmp, empty) = cache(Vec::new());
+            assert_eq!(peek(&empty, &[(ItemSeq(0), &item)]).prompt, expected);
+            let (_tmp, cached) = cache(vec![item]);
+            assert_eq!(peek(&cached, &[]).prompt, expected);
+        }
     }
 
     #[test]

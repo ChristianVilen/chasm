@@ -233,7 +233,7 @@ impl Control {
 }
 
 pub fn control(db: &Connection, session: &str) -> rusqlite::Result<Control> {
-    let draft = draft(db, session)?;
+    let draft = draft(db, session)?.map(editable);
     let mut stmt = db.prepare_cached(
         "SELECT action_id, text, mode, queued_at, attachments FROM prompts \
          WHERE session_id = ?1 AND status = 'queued' ORDER BY seq",
@@ -319,7 +319,7 @@ pub fn index_controls(db: &Connection) -> rusqlite::Result<HashMap<String, Contr
     each(
         "SELECT session_id, rev, text, attachments FROM drafts",
         &mut |c, r| {
-            c.draft = Some(draft_at(r, 1)?);
+            c.draft = Some(editable(draft_at(r, 1)?));
             Ok(())
         },
     )?;
@@ -438,6 +438,17 @@ fn draft_at(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Draft> {
         text: row.get(at + 1)?,
         attachments: attach::from_json(&row.get::<_, String>(at + 2)?),
     })
+}
+
+/// `draft` as the composer takes it back ([`attach::editable`]); stored,
+/// it stays as it was until the composer saves it.
+fn editable(draft: Draft) -> Draft {
+    let (text, attachments) = attach::editable(draft.text, draft.attachments);
+    Draft {
+        text,
+        attachments,
+        ..draft
+    }
 }
 
 fn empty_draft() -> Draft {
@@ -2613,6 +2624,43 @@ fn wait(queued: &Receiver<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A draft saved with a browser note's layout in its text, as a rewind
+    /// of an old note drafted it, reaches the composer as the comment with
+    /// the layout on its crop, alone or in bulk; undoing the rewind still
+    /// finds the note as it drafted it, and takes it out.
+    #[test]
+    fn an_old_notes_draft_shows_as_its_comment_and_its_rewind_still_undoes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
+        let id = SessionId(ulid::Ulid::generate());
+        insert_session(&db, id, "default", "/", Harness::Claude, false, 0).unwrap();
+        let session = id.to_string();
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let crop = |layout: Option<&str>| Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: Some("browser-note.png".into()),
+            layout: layout.map(str::to_owned),
+        };
+        let old = chasm_model::browser_note::wire("tighten card", &[crop(Some(layout))]);
+        composer::set_draft(&db, &session, DraftRev(1), &old, &[crop(None)]).unwrap();
+        let shown = control(&db, &session).unwrap().draft();
+        assert_eq!(
+            (shown.text.as_str(), shown.attachments),
+            ("tighten card", vec![crop(Some(layout))])
+        );
+        let all = index_controls(&db).unwrap();
+        assert_eq!(all[&session].draft().text, "tighten card");
+        // Stored as it was.
+        assert_eq!(draft(&db, &session).unwrap().unwrap().text, old);
+        draft_unprepend(&db, &session, &old, &[crop(None)]).unwrap();
+        let left = draft(&db, &session).unwrap().unwrap();
+        assert_eq!((left.text.as_str(), left.attachments), ("", vec![]));
+    }
 
     /// Read in bulk, each session's control is what reading it alone gives.
     #[test]

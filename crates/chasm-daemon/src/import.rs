@@ -303,9 +303,44 @@ fn frame(entry: &Value) -> Option<Value> {
         }
         if is_prompt(entry) {
             object.insert("isReplay".to_owned(), json!(true));
+            let blocks = (frame.get_mut("message"))
+                .and_then(|m| m.get_mut("content"))
+                .and_then(Value::as_array_mut);
+            if let Some(blocks) = blocks {
+                drop_source_lines(blocks);
+            }
         }
     }
     Some(frame)
+}
+
+/// A Claude prompt's content `blocks` without the texts naming the files
+/// of attachments chasm sent. The mapper joins blocks by a line end, so a
+/// browser note's text with no comment gets a blank line before it, as a
+/// note's layouts have after the blocks before them.
+fn drop_source_lines(blocks: &mut Vec<Value>) {
+    fn text(b: &Value) -> Option<&str> {
+        b["text"].as_str().filter(|_| b["type"] == "text")
+    }
+    blocks.retain(|b| !text(b).is_some_and(|t| chasm_model::is_source_line(t.trim())));
+    for b in blocks.iter_mut().skip(1) {
+        if let Some(t) = text(b)
+            && chasm_model::browser_note::parse(t).is_some_and(|n| n.comment.is_empty())
+        {
+            b["text"] = json!(format!("\n{t}"));
+        }
+    }
+}
+
+/// What a chat shows of a prompt a transcript keeps as one text, the lines
+/// naming the files of attachments chasm sent with it first: the rest
+/// ([`chasm_model::without_leading_source_lines`]), or `[image]`, as a
+/// Claude prompt shows an image, if they were all of it.
+fn typed(text: &str) -> &str {
+    match chasm_model::without_leading_source_lines(text) {
+        rest if rest.trim().is_empty() && !text.trim().is_empty() => "[image]",
+        rest => rest,
+    }
 }
 
 /// Records `items` as the earlier conversation of `session`, in `tx`.
@@ -380,8 +415,68 @@ mod tests {
         ]
     }
 
+    /// The source line of an attachment chasm sent, and the text of a
+    /// browser note it sent with it.
+    pub(super) fn sent_note() -> (String, String) {
+        let source = format!(
+            "[Image: source: /data/chasm/attachments/{}]",
+            "ab".repeat(32)
+        );
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let crop = chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: Some("browser-note.png".into()),
+            layout: Some(layout.into()),
+        };
+        let note = chasm_model::browser_note::wire("tighten card", &[crop]).into_owned();
+        (source, note)
+    }
+
+    /// The texts of the prompts `items` show.
+    pub(super) fn prompts(items: &[Item]) -> Vec<&str> {
+        (items.iter())
+            .filter_map(|i| match &i.body {
+                ItemBody::UserMessage { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn bodies(items: &[Item]) -> Vec<&ItemBody> {
         items.iter().map(|i| &i.body).collect()
+    }
+
+    /// A prompt chasm sent with attachments shows without the lines naming
+    /// their files; a line like one the user typed stays.
+    #[test]
+    fn a_prompt_shows_without_its_attachments_files() {
+        let (source, note) = sent_note();
+        let image = json!({"type": "image", "source": {"type": "base64",
+            "media_type": "image/png", "data": "iVBORw=="}});
+        let mut sent = user("u1", None, "");
+        sent["message"]["content"] = json!([{"type": "text", "text": source}, image,
+            {"type": "text", "text": note}]);
+        let mut only = user("u2", Some("u1"), "");
+        only["message"]["content"] = json!([{"type": "text", "text": source}, image]);
+        let typed = format!("why\n{source}");
+        // A note with no comment.
+        let empty = note.replacen("tighten card\n\n", "", 1);
+        let mut bare = user("u4", Some("u3"), "");
+        bare["message"]["content"] = json!([{"type": "text", "text": source}, image,
+            {"type": "text", "text": empty}]);
+        let items =
+            claude_from(lines(&[sent, only, user("u3", Some("u2"), &typed), bare])).unwrap();
+        let shown: Vec<&str> = (prompts(&items).into_iter())
+            .map(chasm_model::browser_note::shown)
+            .collect();
+        assert_eq!(
+            shown,
+            ["[image]\ntighten card", "[image]", &typed, "[image]"]
+        );
     }
 
     /// A conversation shows as a live run's items do: the prompt, the

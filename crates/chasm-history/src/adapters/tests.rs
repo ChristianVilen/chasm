@@ -693,3 +693,96 @@ fn a_browser_note_keeps_only_its_comment_and_no_attachment_paths() {
         ]
     );
 }
+
+/// A note's text as chasm sends it, with its layout.
+fn note_text(comment: &str) -> String {
+    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[{"selector":"body > section","bounds":[40,160,240,140]}]}"#;
+    format!(
+        "{comment}\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{layout}"
+    )
+}
+
+#[test]
+fn pi_and_agy_keep_a_notes_comment_without_the_attachment_lines_before_it() {
+    let hex = "0f".repeat(32);
+    let other = "1e".repeat(32);
+    let image = format!("[Image: source: /tmp/run/attachments/{hex}]");
+    let second = format!("[Image: source: /tmp/run/attachments/{other}]");
+    // Pi gets a prompt's texts joined into one.
+    let pi_text = format!("{image}\n\n{second}\n\n{}", note_text("tighten card"));
+    let empty = format!("{image}\n\n{}", note_text(""));
+    // The user's own words, a line like chasm's among them, and one that
+    // starts and ends like chasm's around them.
+    let quoted = format!("why\n\n{image}\n\nis this here?");
+    let wrapped = format!("{image}\nwhat do these show?\n{second}");
+    let pi_line = |text: &str| {
+        serde_json::json!({"type": "message", "message": {"role": "user", "content": [
+            {"type": "text", "text": text},
+            {"type": "image", "data": "iVBORw==", "mimeType": "image/png"},
+        ]}})
+        .to_string()
+    };
+    let p = parse(
+        &Pi::at(PathBuf::new()),
+        &[
+            &pi_line(&pi_text),
+            &pi_line(&empty),
+            &pi_line(&quoted),
+            &pi_line(&wrapped),
+        ],
+    );
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "tighten card"),
+            (Role::User, quoted.as_str()),
+            (
+                Role::User,
+                format!("what do these show?\n{second}").as_str()
+            ),
+        ]
+    );
+    let agy_line = |text: &str| {
+        serde_json::json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "created_at": "2026-01-01T00:00:00Z",
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")})
+        .to_string()
+    };
+    let agy = Agy {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &agy,
+        &[&agy_line(&pi_text), &agy_line(&quoted), &agy_line(&wrapped)],
+    );
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "tighten card"),
+            (Role::User, quoted.as_str()),
+            (
+                Role::User,
+                format!("what do these show?\n{second}").as_str()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_block_that_only_starts_and_ends_like_a_source_line_is_the_users() {
+    let hex = "0f".repeat(32);
+    let other = "1e".repeat(32);
+    let wrapped = format!(
+        "[Image: source: /tmp/run/attachments/{hex}]\nwhat do these show?\n[Image: source: /tmp/run/attachments/{other}]"
+    );
+    let one_line = format!(
+        "[Image: source: /tmp/run/attachments/{hex}] vs [Image: source: /tmp/run/attachments/{other}]"
+    );
+    for text in [&wrapped, &one_line] {
+        let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+            {"type": "text", "text": text},
+        ]}});
+        let p = parse(&Claude::at(PathBuf::new()), &[&user.to_string()]);
+        assert_eq!(texts(&p), [(Role::User, text.as_str())]);
+    }
+}

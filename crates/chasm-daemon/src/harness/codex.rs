@@ -748,11 +748,20 @@ fn texts(content: &[PromptContent], env: &BTreeMap<String, String>) -> Vec<Strin
         .map(|(ix, text)| {
             // Codex's app server takes a custom prompt's name as text; its
             // terminal UI expands it. The prompt's own text comes after
-            // its attachments.
-            let expanded = (ix == last && text.starts_with("/prompts:"))
-                .then(|| crate::slash::disk::codex_home(env))
-                .and_then(|home| crate::slash::disk::expand_codex_prompt(&home, text));
-            expanded.unwrap_or_else(|| (*text).to_owned())
+            // its attachments. A browser note's comment is what names one,
+            // and its layouts follow the expansion.
+            if ix != last || !text.starts_with("/prompts:") {
+                return (*text).to_owned();
+            }
+            let (typed, layouts) = match chasm_model::browser_note::parse(text) {
+                Some(note) => text.split_at(note.comment.len()),
+                None => (*text, ""),
+            };
+            let home = crate::slash::disk::codex_home(env);
+            match crate::slash::disk::expand_codex_prompt(&home, typed) {
+                Some(expanded) => expanded + layouts,
+                None => (*text).to_owned(),
+            }
         })
         .collect()
 }
@@ -1228,6 +1237,58 @@ mod tests {
         assert_eq!(refused["id"], "q");
         assert_eq!(refused["error"]["code"], wire::METHOD_NOT_FOUND);
         assert_eq!(reply("{}", &approval, Reply::Refuse), None);
+    }
+
+    /// A custom prompt a browser note's comment names takes the comment's
+    /// arguments, and the note's layouts follow what it expands to.
+    #[test]
+    fn a_notes_custom_prompt_expands_from_its_comment_only() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("prompts")).unwrap();
+        std::fs::write(
+            home.path().join("prompts/fix.md"),
+            "Fix $1 now: $ARGUMENTS.\n",
+        )
+        .unwrap();
+        let env = BTreeMap::from([("CODEX_HOME".to_owned(), home.path().display().to_string())]);
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let crop = |comment: &str| {
+            let crop = chasm_model::Attachment::Image {
+                blob: "a".repeat(64).parse().unwrap(),
+                media_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                bytes: 1,
+                name: Some("browser-note.png".into()),
+                layout: Some(layout.into()),
+            };
+            chasm_model::browser_note::wire(comment, &[crop]).into_owned()
+        };
+        let note = crop("/prompts:fix the card");
+        let layouts = &note["/prompts:fix the card".len()..];
+        let content = [
+            PromptContent::Text("[Image: source: /x]".into()),
+            PromptContent::Text(note.clone()),
+        ];
+        assert_eq!(
+            texts(&content, &env),
+            [
+                "[Image: source: /x]".to_owned(),
+                format!("Fix the now: the card.{layouts}"),
+            ]
+        );
+        // Without a custom prompt, a note goes as it is.
+        let plain = crop("/prompts:missing x");
+        assert_eq!(texts(&[PromptContent::Text(plain.clone())], &env), [plain]);
+        // Nor does a note that only quotes a custom prompt.
+        let quoted = crop("see /prompts:fix x");
+        assert_eq!(
+            texts(&[PromptContent::Text(quoted.clone())], &env),
+            [quoted]
+        );
+        // Nor any text but the prompt's own.
+        let first = PromptContent::Text(note.clone());
+        assert_eq!(texts(&[first, content[1].clone()], &env)[0], note);
     }
 
     #[test]

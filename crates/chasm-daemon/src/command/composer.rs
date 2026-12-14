@@ -472,7 +472,8 @@ pub(super) fn set_draft(
     .map(drop)
 }
 
-/// The session's stashed drafts, newest first.
+/// The session's stashed drafts, newest first, as the composer takes them
+/// back ([`attach::editable`]).
 pub(super) fn stash(db: &Connection, session: &str) -> rusqlite::Result<Vec<StashedDraft>> {
     let mut stmt = db.prepare_cached(
         "SELECT stash_id, text, attachments, stashed_at FROM draft_stash \
@@ -487,12 +488,15 @@ pub(super) fn stash(db: &Connection, session: &str) -> rusqlite::Result<Vec<Stas
         ))
     })?
     .filter_map(|row| match row {
-        Ok((id, text, attachments, stashed_ms)) => Some(Ok(StashedDraft {
-            id: id.parse().ok()?,
-            text,
-            attachments: attach::from_json(&attachments),
-            stashed_ms,
-        })),
+        Ok((id, text, attachments, stashed_ms)) => {
+            let (text, attachments) = attach::editable(text, attach::from_json(&attachments));
+            Some(Ok(StashedDraft {
+                id: id.parse().ok()?,
+                text,
+                attachments,
+                stashed_ms,
+            }))
+        }
         Err(e) => Some(Err(e)),
     })
     .collect()
@@ -523,7 +527,7 @@ pub(super) fn push_stash(
 }
 
 /// The text and attachments of the session's stashed draft `id`, if it is
-/// there.
+/// there, as the composer takes them back ([`attach::editable`]).
 pub(super) fn stashed(
     tx: &Connection,
     session: &str,
@@ -532,7 +536,12 @@ pub(super) fn stashed(
     tx.query_row(
         "SELECT text, attachments FROM draft_stash WHERE session_id = ?1 AND stash_id = ?2",
         [session, &id.to_string()],
-        |r| Ok((r.get(0)?, attach::from_json(&r.get::<_, String>(1)?))),
+        |r| {
+            Ok(attach::editable(
+                r.get(0)?,
+                attach::from_json(&r.get::<_, String>(1)?),
+            ))
+        },
     )
     .optional()
 }

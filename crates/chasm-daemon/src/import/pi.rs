@@ -134,9 +134,8 @@ fn frames(messages: &[&Value]) -> Vec<(Wire, Option<i64>)> {
                 prompts += 1;
                 let id = format!("prompt-{prompts}");
                 out.push((
-                    Wire::In(
-                        json!({"id": id, "type": "prompt", "message": text(&message["content"])}),
-                    ),
+                    Wire::In(json!({"id": id, "type": "prompt",
+                            "message": super::typed(&text(&message["content"]))})),
                     at,
                 ));
                 out.push((
@@ -285,6 +284,25 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A prompt chasm sent with attachments, which Pi keeps as one text,
+    /// shows without the lines naming their files before it.
+    #[test]
+    fn a_prompt_shows_without_its_attachments_files() {
+        let (source, note) = super::super::tests::sent_note();
+        let typed = format!("why\n\n{source}");
+        let items = from(lines(&[
+            header(),
+            user("u1", None, &format!("{source}\n\n{source}\n\n{note}")),
+            user("u2", Some("u1"), &source),
+            user("u3", Some("u2"), &typed),
+        ]))
+        .unwrap();
+        assert_eq!(
+            super::super::tests::prompts(&items),
+            [note.as_str(), "[image]", &typed]
+        );
     }
 
     /// A session file shows as a live run does: the prompt, the thought,

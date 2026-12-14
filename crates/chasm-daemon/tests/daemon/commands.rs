@@ -6311,6 +6311,80 @@ fn a_browser_note_keeps_its_layout_on_its_crop() {
     );
 }
 
+/// A draft or stash saved with a browser note's layout in its text, as
+/// notes once were, comes back to the composer as the comment with the
+/// layout on its crop, and is stored as it was until the composer saves
+/// it again.
+#[test]
+fn an_old_notes_draft_and_stash_come_back_as_its_comment() {
+    let live = Live::new(&[]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let handle = app.subscribe(Topic::Live { session });
+    app.wait("the snapshot", |app| app.live(handle).is_some());
+    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[]}"#;
+    let crop = |layout: Option<&str>| Attachment::Image {
+        blob: "a".repeat(64).parse().unwrap(),
+        media_type: "image/png".into(),
+        width: 1,
+        height: 1,
+        bytes: 1,
+        name: Some("browser-note.png".into()),
+        layout: layout.map(str::to_owned),
+    };
+    let old = chasm_model::browser_note::wire("tighten card", &[crop(Some(layout))]).into_owned();
+    let stored = || {
+        let db = rusqlite::Connection::open(live.env.paths.data_dir.join("chasm.sqlite")).unwrap();
+        db.query_row(
+            "SELECT text FROM drafts WHERE session_id = ?1",
+            [session.to_string()],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    let set = |text: &str, attachments: Vec<Attachment>, rev: u64| Action::SetDraft {
+        session,
+        text: text.into(),
+        attachments,
+        base_rev: DraftRev(rev),
+    };
+    assert_eq!(app.act(set(&old, vec![crop(None)], 0)), done(Some(1)));
+    let draft = app.live(handle).unwrap().draft;
+    assert_eq!(
+        (draft.text.as_str(), draft.attachments),
+        ("tighten card", vec![crop(Some(layout))])
+    );
+    assert_eq!(stored(), old);
+
+    let stashed = chasm_client::new_action_id();
+    let stash = Action::StashDraft {
+        session,
+        text: old.clone(),
+        attachments: vec![crop(None)],
+        consumes_draft_rev: Some(DraftRev(1)),
+    };
+    assert_eq!(app.act_as(stashed, stash), done(Some(2)));
+    let listed = app.live(handle).unwrap().stash;
+    assert_eq!(
+        (listed[0].text.as_str(), &listed[0].attachments),
+        ("tighten card", &vec![crop(Some(layout))])
+    );
+    let restore = Action::RestoreStashed {
+        session,
+        stash: stashed,
+        base_rev: DraftRev(2),
+    };
+    assert_eq!(app.act(restore), done(Some(3)));
+    let draft = app.live(handle).unwrap().draft;
+    assert_eq!(
+        (draft.text.as_str(), draft.attachments),
+        ("tighten card", vec![crop(Some(layout))])
+    );
+    // Not a note's crop: the text stays as it was.
+    assert_eq!(app.act(set(&old, vec![], 3)), done(Some(4)));
+    assert_eq!(app.live(handle).unwrap().draft.text, old);
+}
+
 /// A turn held open until `turn-end` exists, then one turn per queued
 /// prompt.
 fn held_turn_script() -> String {

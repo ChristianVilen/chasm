@@ -53,7 +53,17 @@ pub const PROMPT_TITLE: usize = 80;
 /// first mentioned file's name.
 pub fn prompt_title(text: &str) -> Option<String> {
     // A browser note is titled by its comment, never its layout.
-    let text = crate::browser_note::shown(text);
+    shown_title(crate::browser_note::shown(text))
+}
+
+/// [`prompt_title`] of a prompt sent with `attachments`: all its text if
+/// its crops carry their layouts ([`crate::browser_note::shown_with`]).
+pub fn prompt_title_with(text: &str, attachments: &[crate::Attachment]) -> Option<String> {
+    shown_title(crate::browser_note::shown_with(text, attachments))
+}
+
+/// [`prompt_title`] of the text a chat shows of a prompt.
+fn shown_title(text: &str) -> Option<String> {
     let (typed, first_file) = without_file_mentions(text);
     title_of(&typed).or_else(|| first_file.map(|name| shorten(&name, PROMPT_TITLE)))
 }
@@ -388,6 +398,25 @@ mod tests {
 
     fn title(text: &str) -> Option<String> {
         prompt_title(text)
+    }
+
+    #[test]
+    fn a_notes_title_is_its_comment_and_keeps_a_quoted_note() {
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let crop = |layout: Option<&str>| crate::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: Some("browser-note.png".into()),
+            layout: layout.map(str::to_owned),
+        };
+        let old = crate::browser_note::wire("", &[crop(Some(layout))]).into_owned();
+        assert_eq!(prompt_title_with(&old, &[crop(None)]), None);
+        // A comment that is all an old note's text is still the title.
+        let quoted = prompt_title_with(&old, &[crop(Some(layout))]).unwrap();
+        assert!(quoted.starts_with("Browser crop (image 1)"), "{quoted}");
     }
 
     #[test]

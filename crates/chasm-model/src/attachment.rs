@@ -172,8 +172,9 @@ pub fn source_line(image: bool, path: &std::path::Path) -> String {
 }
 
 /// Whether `line` is a [`source_line`] of a file in an attachment store:
-/// an absolute path to a file named by a [`BlobId`] in a directory named
-/// `attachments`.
+/// one line naming an absolute path to a file named by a [`BlobId`] in a
+/// directory named `attachments`. A path with brackets or control
+/// characters is none, so text that only starts and ends like one is not.
 pub fn is_source_line(line: &str) -> bool {
     let Some(path) = ["[Image: source: ", "[Pasted text: source: "]
         .iter()
@@ -185,30 +186,39 @@ pub fn is_source_line(line: &str) -> bool {
         return false;
     };
     path.starts_with('/')
+        && !path.contains(|c: char| c.is_control() || c == '[' || c == ']')
         && (dir == "/attachments" || dir.ends_with("/attachments"))
         && file.parse::<BlobId>().is_ok()
 }
 
-/// `text`, a prompt's parts as one text, without the lines of its own that
-/// are [`source_line`]s, nor the blank line that parted each from what
-/// follows. Where a harness keeps a prompt's parts apart, telling one part
-/// that is a source line from the user's words is surer.
-pub fn without_source_lines(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.lines().any(is_source_line) {
-        return text.into();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut lines = text.split_inclusive('\n').peekable();
-    while let Some(line) = lines.next() {
-        if is_source_line(line.trim_end_matches(['\n', '\r'])) {
-            if lines.peek().is_some_and(|l| l.trim().is_empty()) {
-                lines.next();
-            }
-            continue;
+/// `text`, a prompt's parts as one text, after the [`source_line`]s it
+/// starts with and the blank lines around them: chasm sends a prompt's
+/// attachments before its text. A source line after other text is the
+/// user's. All of `text` if it starts with none.
+pub fn without_leading_source_lines(text: &str) -> &str {
+    let mut rest = text;
+    loop {
+        let start = without_blank_lines(rest);
+        let (line, after) = start.split_once('\n').unwrap_or((start, ""));
+        if !is_source_line(line.strip_suffix('\r').unwrap_or(line)) {
+            return if rest.len() == text.len() {
+                text
+            } else {
+                start
+            };
         }
-        out.push_str(line);
+        rest = after;
     }
-    out.into()
+}
+
+/// `text` from its first line that isn't blank.
+fn without_blank_lines(mut text: &str) -> &str {
+    while let Some((line, after)) = text.split_once('\n')
+        && line.trim().is_empty()
+    {
+        text = after;
+    }
+    text
 }
 
 #[cfg(test)]
@@ -263,8 +273,40 @@ mod tests {
         ] {
             assert!(!is_source_line(&line), "{line}");
         }
-        let text = format!("{image}\n\n{paste}\n\nlong\npaste\n\nfix it\n{image}");
-        assert_eq!(without_source_lines(&text), "long\npaste\n\nfix it\n");
-        assert_eq!(without_source_lines("plain"), "plain");
+        // Text that only starts and ends like one is not one.
+        for text in [
+            format!("{image}\nwhy?\n{image}"),
+            format!("{image}\r\n{image}"),
+            format!("{image} vs {image}"),
+        ] {
+            assert!(!is_source_line(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_loses_only_the_source_lines_it_starts_with() {
+        let hex = "0123456789abcdef".repeat(4);
+        let image = format!("[Image: source: /tmp/chasm/attachments/{hex}]");
+        let paste = format!("[Pasted text: source: /tmp/chasm/attachments/{hex}]");
+        let text = format!("{image}\n\n{image}\r\n{paste}\n\nlong\npaste\n\nfix it\n{image}");
+        assert_eq!(
+            without_leading_source_lines(&text),
+            format!("long\npaste\n\nfix it\n{image}")
+        );
+        assert_eq!(without_leading_source_lines(&format!("\n{image}\n")), "");
+        assert_eq!(without_leading_source_lines(&image), "");
+        // What follows keeps its indentation.
+        assert_eq!(
+            without_leading_source_lines(&format!("{image}\n\n    code\n  more")),
+            "    code\n  more"
+        );
+        for text in [
+            " plain ".to_owned(),
+            format!("why\n\n{image}"),
+            format!("  {image}\nindented"),
+            String::new(),
+        ] {
+            assert_eq!(without_leading_source_lines(&text), text);
+        }
     }
 }

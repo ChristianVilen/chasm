@@ -165,18 +165,19 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
 /// note's layout. A session whose first prompt has no text (only
 /// attachments, say) isn't claimed.
 fn claim(db: &rusqlite::Connection, session: &str) -> rusqlite::Result<Option<String>> {
-    let first: Option<String> = db
+    let first: Option<(String, String)> = db
         .query_row(
-            "SELECT text FROM prompts WHERE session_id = ?1 AND status = 'dispatched' \
-             ORDER BY queued_at, seq LIMIT 1",
+            "SELECT text, attachments FROM prompts WHERE session_id = ?1 \
+             AND status = 'dispatched' ORDER BY queued_at, seq LIMIT 1",
             [session],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     let Some(text) = first
-        .map(|t| {
+        .map(|(t, attachments)| {
             let text = chasm_model::without_agent_header(&t);
-            chasm_model::browser_note::shown(text).trim().to_owned()
+            let attachments = crate::attach::from_json(&attachments);
+            (chasm_model::browser_note::shown_with(text, &attachments).trim()).to_owned()
         })
         .filter(|t| !t.is_empty())
     else {
@@ -557,6 +558,35 @@ mod tests {
             |r| r.get(0),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_browser_notes_title_comes_from_its_comment() {
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let crop = |layout: Option<&str>| chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: Some("browser-note.png".into()),
+            layout: layout.map(str::to_owned),
+        };
+        let old = chasm_model::browser_note::wire("Tighten card", &[crop(Some(layout))]);
+        let quote = format!("Why did this send?\n\n{old}");
+        let (_dir, db) = db();
+        for (session, text, crop, title) in [
+            ("old", old.as_ref(), crop(None), "Tighten card"),
+            ("quote", &quote, crop(Some(layout)), &quote),
+        ] {
+            add(&db, session, text);
+            db.execute(
+                "UPDATE prompts SET attachments = ?2 WHERE session_id = ?1",
+                [session, &crate::attach::to_json(&[crop])],
+            )
+            .unwrap();
+            assert_eq!(claim(&db, session).unwrap().as_deref(), Some(title));
+        }
     }
 
     #[test]

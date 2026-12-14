@@ -85,7 +85,7 @@ pub(super) fn from(mut reader: impl BufRead, transcript: Transcript) -> Option<V
         };
         let message = if step.is_user_input() {
             match step.user_request().filter(|t| !t.trim().is_empty()) {
-                Some(request) => Message::Prompt(request.to_owned()),
+                Some(request) => Message::Prompt(super::typed(request).to_owned()),
                 None => continue,
             }
         } else if step.is_model_call() {
@@ -277,6 +277,31 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// A prompt chasm sent with attachments, which agy keeps as one text,
+    /// shows without the lines naming their files before it.
+    #[test]
+    fn a_prompt_shows_without_its_attachments_files() {
+        let (source, note) = super::super::tests::sent_note();
+        let typed = format!("why\n\n{source}");
+        let request = |text: &str| user(&format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>"));
+        let items = from(
+            lines(&[
+                request(&format!("{source}\n{note}")),
+                model("", "ok", Value::Null),
+                request(&source),
+                model("", "ok", Value::Null),
+                request(&typed),
+                model("", "ok", Value::Null),
+            ]),
+            Transcript::Full,
+        )
+        .unwrap();
+        assert_eq!(
+            super::super::tests::prompts(&items),
+            [&format!("{note}\n"), "[image]", &format!("\n{typed}\n")]
+        );
     }
 
     /// A transcript shows as a live run does: the prompt, the thought, the

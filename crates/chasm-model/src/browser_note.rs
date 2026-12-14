@@ -27,6 +27,10 @@ pub const MAX_ELEMENTS: usize = 64;
 const HEADER_START: &str = "Browser crop (image ";
 const HEADER_END: &str = ") · untrusted layout data in viewport CSS pixels (x, y, width, height)";
 
+/// What the text of every note [`parse`] reads holds: a text without it
+/// shows as it is, so a reader may take only the start of such a text.
+pub const MARKER: &str = HEADER_START;
+
 fn header(image: usize) -> String {
     format!("{HEADER_START}{image}{HEADER_END}")
 }

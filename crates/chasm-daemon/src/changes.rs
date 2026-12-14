@@ -714,6 +714,7 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
             ItemBody::UserMessage {
                 action: Some(action),
                 text,
+                attachments,
                 ..
             } => {
                 let recorded = starts.get(&action.to_string())?;
@@ -728,7 +729,7 @@ fn turns(shared: &Shared, session: SessionId) -> Result<Vec<Turn>, FetchError> {
                     },
                     summary: TurnSummary {
                         prompt: *action,
-                        title: chasm_model::prompt_title(text).unwrap_or_default(),
+                        title: chasm_model::prompt_title_with(text, attachments).unwrap_or_default(),
                         at_ms: item.at_ms,
                     },
                 })

@@ -1424,7 +1424,7 @@ impl ChatView {
                 let (resend_intent, discard_intent) =
                     (row.intent_id.clone(), row.intent_id.clone());
                 // The words of a browser note; a resend still sends all of it.
-                let shown = chasm_model::browser_note::shown(&text);
+                let shown = chasm_model::browser_note::shown_with(&text, &attachments);
                 bubble(attachments::with_summary(shown, &attachments))
                     .border_color(style::alpha(style::fail(), 0.5))
                     .child(
@@ -1570,7 +1570,10 @@ impl ChatView {
                                 .whitespace_nowrap()
                                 .text_color(style::text())
                                 .child(SharedString::from(attachments::with_summary(
-                                    &first_line(&q.text),
+                                    &first_line(chasm_model::browser_note::shown_with(
+                                        &q.text,
+                                        &q.attachments,
+                                    )),
                                     &q.attachments,
                                 ))),
                         )
