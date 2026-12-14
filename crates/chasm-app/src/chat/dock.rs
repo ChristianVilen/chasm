@@ -23,7 +23,7 @@ use super::approval::Review;
 use super::asked::{Asked, Detail};
 use super::model::RowKey;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
-use super::{ChatView, attachments};
+use super::{ChatView, Mode, attachments};
 use crate::actions::prompts::needs_recovery;
 use crate::actions::{Actions, Busy};
 use crate::icons::{Icon, icon};
@@ -248,8 +248,8 @@ impl ChatView {
             .collect();
         let tasks = self.running_tasks(state, can_act && !unsupported, actions, cx);
         let prompts = self.prompts(live, can_act, actions, cx);
-        let strip = self.task_strip(state, false, cx);
-        let goal = self.goal_strip(state, false, cx);
+        let strip = self.task_strip(state, cx);
+        let goal = self.goal_strip(state, cx);
         let agents = self.subagent_dock(cx);
         let rest = [agents, tasks, goal, strip, prompts];
         if cards.is_empty() && rest.iter().all(Option::is_none) {
@@ -446,6 +446,16 @@ impl ChatView {
                 ))
                 .into_any_element(),
         )
+    }
+
+    /// Whether digit keys answer the request `id`, so its card says so:
+    /// the first open question, while the chat has the keys. A read-only
+    /// chat's keys go to the pane that has focus, so it shows no hint.
+    fn keyed(&self, id: &RequestId, cx: &Context<Self>) -> bool {
+        self.mode != Mode::ReadOnly
+            && (self.live_ref(cx))
+                .and_then(|l| key_target(&l.state.open_requests))
+                .is_some_and(|k| k.id == *id)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -675,9 +685,7 @@ impl ChatView {
                 });
                 let options = (questions.get(pick_target(questions, picks, None)))
                     .map_or(0, |q| q.options.len().min(9));
-                let keyed = (self.live_ref(cx))
-                    .and_then(|l| key_target(&l.state.open_requests))
-                    .is_some_and(|k| k.id == open.id);
+                let keyed = self.keyed(&open.id, cx);
                 let keys = keyed && enabled && !unsupported && options > 0;
                 card.children(
                     questions.iter().enumerate().map(|(qi, q)| {
@@ -770,9 +778,7 @@ impl ChatView {
         let current = pick_target(questions, picks, form);
         let done = (0..n).filter(|&qi| answered(picks, form, qi)).count();
         let complete = done == n;
-        let keyed = (self.live_ref(cx))
-            .and_then(|l| key_target(&l.state.open_requests))
-            .is_some_and(|k| k.id == *request);
+        let keyed = self.keyed(request, cx);
         let heading = if n == 1 {
             questions[0].question.clone()
         } else {

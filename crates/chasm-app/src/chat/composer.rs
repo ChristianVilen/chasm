@@ -1959,8 +1959,6 @@ impl ChatView {
         let live = self.live_ref(cx);
         let turn = Turn::of(live);
         let follow_up = self.show_follow_up(&turn);
-        let strip = live.and_then(|l| self.task_strip(&l.state, true, cx));
-        let goal = live.and_then(|l| self.goal_strip(&l.state, true, cx));
         let waiting = live.map_or(0, |l| l.state.open_requests.len());
         let draft = self
             .actions
@@ -2015,8 +2013,6 @@ impl ChatView {
             .gap(style::space::S8)
             .opacity(0.55)
             .cursor_pointer()
-            .children(goal.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
-            .children(strip.map(|s| div().w_full().max_w(style::column::MAX_WIDTH).child(s)))
             .child(composer_box(
                 div()
                     .flex()

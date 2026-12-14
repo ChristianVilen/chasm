@@ -215,3 +215,62 @@ fn an_agent_its_report_says_ended_is_not_offered_a_stop(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(acted(cx), Vec::<Action>::new());
 }
+
+/// What runs in the session is its dock's whichever pane has focus:
+/// focus moving from the chat to another pane, as to a terminal split,
+/// keeps the agents card and the running command where they were, and
+/// the transcript's viewport and scroll with them.
+#[gpui::test]
+fn the_dock_stays_while_another_pane_has_focus(cx: &mut TestAppContext) {
+    use chasm_model::{RunSeq, RunState, TaskKind, TaskState};
+    use gpui::Focusable as _;
+    let mut scene = one(State::Working);
+    scene.live.run = RunState::Running { run: RunSeq(1) };
+    scene.live.tasks.push(TaskState {
+        backgrounded: true,
+        ..TaskState::started(task_id("sh0"), TaskKind::Bash, "cargo test")
+    });
+    let (chat, cx) = shown(cx, &scene);
+    let host = cx.update(|window, _| {
+        window
+            .root::<super::tests::Host>()
+            .flatten()
+            .expect("the host")
+    });
+    let chat_focus = chat.read_with(cx, |chat, cx| chat.editor.read(cx).focus_handle(cx));
+    cx.update(|window, cx| window.focus(&chat_focus, cx));
+    let frame = |cx: &mut VisualTestContext| {
+        chat.update(cx, |_, cx| cx.notify());
+        cx.update(|window, _| window.refresh());
+        super::find::tests::frames(cx);
+        let agents = cx.debug_bounds("agents-dock-header");
+        let tasks = cx.debug_bounds("running-tasks");
+        let list = chat.read_with(cx, |chat, _| {
+            (chat.list.viewport_bounds(), chat.list.logical_scroll_top())
+        });
+        (agents, tasks, list)
+    };
+    let focused = frame(cx);
+    assert!(focused.0.is_some(), "no agents card with the chat focused");
+    assert!(
+        focused.1.is_some(),
+        "no running command with the chat focused"
+    );
+
+    // The host makes the chat read-only as another pane takes the keys.
+    let elsewhere = host.read_with(cx, |host, _| host.focus.clone());
+    cx.update(|window, cx| window.focus(&elsewhere, cx));
+    chat.update(cx, |chat, cx| chat.set_mode(super::Mode::ReadOnly, cx));
+    assert!(!cx.update(|window, _| chat_focus.is_focused(window)));
+    let unfocused = frame(cx);
+    assert_eq!(unfocused.0, focused.0, "the agents card moved or went");
+    assert_eq!(unfocused.1, focused.1, "the running command moved or went");
+    assert_eq!(
+        unfocused.2.0, focused.2.0,
+        "the transcript's viewport changed"
+    );
+    assert_eq!(unfocused.2.1, focused.2.1, "the transcript scrolled");
+
+    chat.update(cx, |chat, cx| chat.set_mode(super::Mode::Active, cx));
+    assert_eq!(frame(cx).0, focused.0);
+}

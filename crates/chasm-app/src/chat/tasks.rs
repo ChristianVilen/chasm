@@ -55,19 +55,12 @@ fn task_list(state: &LiveState) -> Option<TaskList<'_>> {
 
 impl ChatView {
     /// The dock: the heading over the current step, or open, every step.
-    /// An `inert` dock, in another chat's preview, stays shut and takes
-    /// no click.
-    pub(super) fn task_strip(
-        &self,
-        state: &LiveState,
-        inert: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    pub(super) fn task_strip(&self, state: &LiveState, cx: &Context<Self>) -> Option<AnyElement> {
         let list = task_list(state)?;
         let n = list.todos.len();
         let done = list.done;
-        let open = self.tasks.open && !inert;
-        let turned = self.tasks.turned.filter(|_| !inert);
+        let open = self.tasks.open;
+        let turned = self.tasks.turned;
         let chevron = div().flex_none().flex().with_animation(
             ElementId::NamedInteger("task-chevron".into(), u64::from(open)),
             Animation::new(style::motion::CHEVRON).with_easing(ui::ease_out),
@@ -81,9 +74,7 @@ impl ChatView {
                 el.child(
                     icon(Icon::ChevronRight, style::icon::I12)
                         .text_color(style::faint())
-                        .when(!inert, |i| {
-                            i.group_hover("task-head", |s| s.text_color(style::muted()))
-                        })
+                        .group_hover("task-head", |s| s.text_color(style::muted()))
                         .with_transformation(Transformation::rotate(radians(angle))),
                 )
             },
@@ -97,6 +88,8 @@ impl ChatView {
                 style::muted()
             })
             .child(format!("{done}/{n}"));
+        let verb = if open { "Collapse" } else { "Expand" };
+        let label = SharedString::from(format!("{verb} tasks, {done} of {n} completed"));
         let header = div()
             .id("tasks")
             .group("task-head")
@@ -106,18 +99,14 @@ impl ChatView {
             .min_h(style::r(30.))
             .pl(style::space::S12)
             .pr(style::space::S6)
-            .when(!inert, |d| {
-                let verb = if open { "Collapse" } else { "Expand" };
-                let label = SharedString::from(format!("{verb} tasks, {done} of {n} completed"));
-                d.cursor_pointer()
-                    .tooltip_beside(move |_, cx| tip(label.clone(), cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let dock = &mut this.tasks;
-                        dock.open = !dock.open;
-                        dock.turned = (!cx.reduce_motion()).then(Instant::now);
-                        cx.notify();
-                    }))
-            })
+            .cursor_pointer()
+            .tooltip_beside(move |_, cx| tip(label.clone(), cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                let dock = &mut this.tasks;
+                dock.open = !dock.open;
+                dock.turned = (!cx.reduce_motion()).then(Instant::now);
+                cx.notify();
+            }))
             .child(
                 div()
                     .flex_1()
@@ -134,9 +123,7 @@ impl ChatView {
                     .px(style::r(5.))
                     .py(style::space::S2)
                     .rounded(style::radius::R5)
-                    .when(!inert, |d| {
-                        d.group_hover("task-head", |s| s.bg(style::hover()))
-                    })
+                    .group_hover("task-head", |s| s.bg(style::hover()))
                     .child(count)
                     .child(chevron),
             );

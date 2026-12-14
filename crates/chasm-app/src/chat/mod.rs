@@ -2195,9 +2195,14 @@ impl Render for ChatView {
                         .when(show_composer, |pane| pane.child(self.composer(window, cx))),
                 })
             }
-            (Mode::ReadOnly, _) => pane.child(edge).when(show_composer, |pane| {
-                pane.child(self.composer_preview(window, cx))
-            }),
+            // What runs in the session shows whichever pane has focus, so
+            // focus moving to another pane moves nothing in this one.
+            (Mode::ReadOnly, _) => pane
+                .children(self.dock(window, cx))
+                .child(edge)
+                .when(show_composer, |pane| {
+                    pane.child(self.composer_preview(window, cx))
+                }),
         };
         // The open subagent's pane beside the lead's conversation.
         let pane = self.with_subagent_pane(pane.into_any_element(), window, cx);
@@ -2270,7 +2275,7 @@ pub(crate) mod tests {
     /// Two chats side by side under a host holding focus, as a split
     /// would mount them.
     pub(super) struct Host {
-        focus: FocusHandle,
+        pub(super) focus: FocusHandle,
         pub(super) left: Entity<ChatView>,
         right: Entity<ChatView>,
     }

@@ -259,14 +259,8 @@ impl ChatView {
 
     /// The goal over the composer, while there is one not yet met: what
     /// it stands at, its objective and what it has spent, then Pause or
-    /// Resume and Clear. An `inert` strip, in another chat's preview,
-    /// takes no click.
-    pub(super) fn goal_strip(
-        &self,
-        state: &LiveState,
-        inert: bool,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    /// Resume and Clear.
+    pub(super) fn goal_strip(&self, state: &LiveState, cx: &Context<Self>) -> Option<AnyElement> {
         let goal = state
             .goal
             .as_ref()
@@ -274,7 +268,7 @@ impl ChatView {
         let working = matches!(state.turn, chasm_model::TurnState::Running { .. });
         let session = self.session;
         let actions = self.actions.read(cx);
-        let can_act = !inert && self.hub.read(cx).state().can_act();
+        let can_act = self.hub.read(cx).state().can_act();
         let busy = actions.is_busy(&Busy::Goal(session));
         let enabled = can_act && !busy && self.run_alive(cx);
         let objective = SharedString::from(goal.objective.clone());
@@ -304,9 +298,9 @@ impl ChatView {
             .gap_2()
             .pl(style::space::S10)
             .pr(style::space::S4)
-            .when(!inert, |d| {
+            .tooltip_beside({
                 let objective = objective.clone();
-                d.tooltip_beside(move |_, cx| tip(objective.clone(), cx))
+                move |_, cx| tip(objective.clone(), cx)
             })
             .child(icon(Icon::Target, style::icon::I12).text_color(tint))
             .child(
@@ -346,14 +340,14 @@ impl ChatView {
                 .overflow_hidden()
                 .ty(style::ty::LABEL)
                 .child(body)
-                .children((!inert).then(|| {
+                .child(
                     div()
                         .flex_none()
                         .flex()
                         .items_center()
                         .children(toggle)
-                        .child(clear)
-                }))
+                        .child(clear),
+                )
                 .into_any_element(),
         )
     }
