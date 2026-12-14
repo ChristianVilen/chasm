@@ -12,23 +12,39 @@ use chasm_protocol::{FetchBody, FetchReq, HistoryFilter, HistoryHit, HistoryScop
 use super::*;
 use crate::prefix::Cmd;
 use crate::sidebar::folds::DropAt;
+use crate::sidebar::model::ProjectGroup;
 use chasm_protocol::{Action, SidebarPlace};
 
 /// The past sessions a worktree without tabs lists.
 const RECENT: u32 = 6;
 
-/// A project's latest past sessions, for its worktrees without tabs.
+/// The latest past sessions a worktree without tabs offers to continue:
+/// a linked worktree's own, or for the main one, the whole project's.
 pub(super) struct Recent {
     project: ProjectId,
+    /// The linked worktree whose sessions these are; none for the
+    /// project's.
+    only: Option<String>,
     /// Newest first; none until chasmd lists them.
     hits: Vec<HistoryHit>,
 }
 
 impl Recent {
     /// What the pane draws of it.
-    pub fn stamp(&self) -> (ProjectId, usize) {
-        (self.project.clone(), self.hits.len())
+    pub fn stamp(&self) -> (ProjectId, Option<String>, usize) {
+        (self.project.clone(), self.only.clone(), self.hits.len())
     }
+
+    fn of(&self, project: &ProjectId, only: Option<&str>) -> bool {
+        self.project == *project && self.only.as_deref() == only
+    }
+}
+
+/// The linked worktree whose own sessions `worktree`'s view lists: none
+/// for the main worktree or a folder, which list the project's.
+fn own_sessions(group: &ProjectGroup, worktree: &WorktreeRef) -> Option<String> {
+    let w = group.worktrees.iter().find(|w| w.path == worktree.path)?;
+    (!w.main && !w.folder && !group.kind.is_folder()).then(|| w.path.clone())
 }
 
 /// The innermost of `roots` that `cwd` is in.
@@ -129,33 +145,39 @@ impl Shell {
         cx.notify();
     }
 
-    /// Asks chasmd for the latest past sessions of the project whose
-    /// worktree shows without tabs, once each time one does.
+    /// Asks chasmd for the latest past sessions a worktree shown without
+    /// tabs lists, once each time one does.
     pub(super) fn want_recent(&mut self, cx: &mut Context<Self>) {
-        let project = match (&self.worktree, &self.tab, self.loose) {
-            (Some(worktree), None, None) if self.history.is_none() => worktree.project.clone(),
+        let worktree = match (&self.worktree, &self.tab, self.loose) {
+            (Some(worktree), None, None) if self.history.is_none() => worktree.clone(),
             _ => {
                 self.recent = None;
                 return;
             }
         };
-        if self.recent.as_ref().is_some_and(|r| r.project == project) {
-            return;
-        }
+        let project = worktree.project.clone();
         // Not before chasmd has listed the project, or an empty answer
         // would be kept for it.
         let Some(group) = self.model.projects.iter().find(|p| p.id == project) else {
             return;
         };
-        let group = Some(group);
-        // Its worktrees' sessions; a folder project's folder holds only
-        // its own.
-        let roots: Vec<String> = (group.into_iter())
-            .flat_map(|p| p.worktrees.iter().map(|w| w.path.clone()))
-            .collect();
-        let exact = match group {
-            Some(p) if p.kind.is_folder() => roots.clone(),
-            _ => Vec::new(),
+        let only = own_sessions(group, &worktree);
+        if self
+            .recent
+            .as_ref()
+            .is_some_and(|r| r.of(&project, only.as_deref()))
+        {
+            return;
+        }
+        // A linked worktree's sessions, else every worktree's; a folder
+        // project's folder holds only its own.
+        let roots: Vec<String> = match &only {
+            Some(path) => vec![path.clone()],
+            None => group.worktrees.iter().map(|w| w.path.clone()).collect(),
+        };
+        let exact = match group.kind.is_folder() {
+            true => roots.clone(),
+            false => Vec::new(),
         };
         let what = FetchReq::BrowseHistory {
             query: String::new(),
@@ -172,12 +194,12 @@ impl Shell {
             limit: RECENT,
         };
         let this = cx.weak_entity();
-        let asked = project.clone();
+        let (asked, asked_only) = (project.clone(), only.clone());
         self.hub.update(cx, |hub, _| {
             hub.fetch_then(what, this, move |this: &mut Self, _, body, cx| {
                 if let (Some(recent), Ok(FetchBody::BrowseHistory { hits, .. })) =
                     (&mut this.recent, body)
-                    && recent.project == asked
+                    && recent.of(&asked, asked_only.as_deref())
                 {
                     recent.hits = hits;
                     cx.notify();
@@ -186,17 +208,24 @@ impl Shell {
         });
         self.recent = Some(Recent {
             project,
+            only,
             hits: Vec::new(),
         });
     }
 
-    /// The past sessions a worktree of `project` without tabs offers to
-    /// continue, each with the branch it ran in; nothing until chasmd
-    /// lists some.
-    pub(super) fn recent_sessions(&self, project: &ProjectId, cx: &Context<Self>) -> Option<Div> {
-        let recent =
-            (self.recent.as_ref()).filter(|r| r.project == *project && !r.hits.is_empty())?;
+    /// The past sessions `worktree`, shown without tabs, offers to
+    /// continue: a linked worktree's own, or the project's, each with the
+    /// branch it ran in. Nothing until chasmd lists some.
+    pub(super) fn recent_sessions(
+        &self,
+        worktree: &WorktreeRef,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let project = &worktree.project;
         let group = self.model.projects.iter().find(|p| p.id == *project)?;
+        let only = own_sessions(group, worktree);
+        let recent = (self.recent.as_ref())
+            .filter(|r| r.of(project, only.as_deref()) && !r.hits.is_empty())?;
         let now = sidebar::now_ms();
         let faint = |text: String| {
             div()
@@ -239,11 +268,13 @@ impl Shell {
                         .text_color(style::text2())
                         .child(SharedString::from(title)),
                 )
-                .child(
-                    faint(branch)
-                        .max_w(style::r(160.))
-                        .ty(style::ty::CAPTION.mono()),
-                )
+                .when(only.is_none(), |row| {
+                    row.child(
+                        faint(branch)
+                            .max_w(style::r(160.))
+                            .ty(style::ty::CAPTION.mono()),
+                    )
+                })
                 .child(faint(crate::harness::short_name(hit.harness).to_owned()).w(style::r(56.)))
                 .child(
                     faint(sidebar::ago(hit.last_ms, now))
@@ -263,18 +294,10 @@ impl Shell {
                 .pt(style::r(20.))
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .px(style::r(10.))
-                        .pb(style::r(4.))
-                        .ty(style::ty::CAPTION)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(style::faint())
-                        .child(SharedString::from(format!(
-                            "CONTINUE IN {}",
-                            group.name.to_uppercase()
-                        ))),
-                )
+                .child(super::worktree_log::heading(match &only {
+                    Some(_) => "CONTINUE HERE".to_owned(),
+                    None => format!("CONTINUE IN {}", group.name.to_uppercase()),
+                }))
                 .children(lines),
         )
     }

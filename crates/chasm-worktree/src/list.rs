@@ -79,7 +79,7 @@ pub fn list(tools: &Tools, project: &Project, worktrees: &[Worktree]) -> Vec<Ent
 }
 
 /// Commits `branch` has beyond `base`, and `base` beyond `branch`.
-fn counts(
+pub(crate) fn counts(
     tools: &Tools,
     root: &std::path::Path,
     base: &str,

@@ -2523,6 +2523,46 @@ fn a_worktree_is_measured_apart_from_its_linked_folders() {
     );
 }
 
+/// A worktree's log answers its branch against its base and its own
+/// commits; a path that isn't one of the project's is not found.
+#[test]
+fn a_worktrees_log_lists_its_own_commits_and_changes() {
+    let fx = Fixture::new(30_000);
+    let mut app = App::new(&fx.live);
+    created(&app.act(fx.create("logged", false)));
+    let (wt, worktree) = (fx.path("logged"), fx.worktree("logged"));
+    std::fs::write(wt.join("one"), "1").unwrap();
+    git(&wt, &["add", "one"]);
+    git(&wt, &["commit", "-q", "-m", "add one"]);
+    std::fs::write(wt.join("loose"), "x").unwrap();
+
+    let log = match app.fetch(FetchReq::WorktreeLog {
+        worktree: worktree.clone(),
+        limit: 8,
+    }) {
+        Ok(FetchBody::WorktreeLog { log }) => log,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(log.ahead, Some(1), "{log:?}");
+    assert_eq!(log.behind, Some(0), "{log:?}");
+    assert!(log.moved);
+    assert_eq!((log.changed, log.untracked), (Some(0), Some(1)));
+    let subjects: Vec<&str> = log.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(subjects, ["add one"]);
+
+    let elsewhere = WorktreeRef {
+        project: worktree.project.clone(),
+        path: "/nowhere".into(),
+    };
+    assert_eq!(
+        app.fetch(FetchReq::WorktreeLog {
+            worktree: elsewhere,
+            limit: 8
+        }),
+        Err(chasm_protocol::FetchError::NotFound {})
+    );
+}
+
 /// Waits in `pre_merge` for `release` beside the project.
 const GATED_MERGE: &str = r#"pre_merge:
   - |

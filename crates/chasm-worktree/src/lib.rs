@@ -18,6 +18,7 @@
 //! - [`remove`]: the checked removal.
 //! - [`land`]: a worktree's branch merged into its base branch.
 //! - [`list`]: the worktrees with their base and state.
+//! - [`log`]: a worktree's branch against its base, and its own commits.
 //! - [`merge`]: whether a worktree's commits are in a merged pull request
 //!   or a remote's base branch.
 //!
@@ -38,6 +39,7 @@ pub mod hooks;
 pub mod inspect;
 pub mod land;
 pub mod list;
+pub mod log;
 pub mod merge;
 pub mod naming;
 pub mod panes;

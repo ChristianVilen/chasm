@@ -2061,3 +2061,58 @@ fn a_submodule_with_changes_stops_the_removal_before_and_after_pre_remove() {
     }
     assert!(wt.join("lib/lib.txt").exists());
 }
+
+/// The log of the worktree at `path`, listing at most `limit` commits.
+fn log_of(sb: &Sandbox, path: &Path, limit: usize) -> chasm_worktree::log::Log {
+    let project = sb.project();
+    let worktrees = chasm_catalog::list_worktrees(&sb.tools, &project).unwrap();
+    let worktree = worktrees.iter().find(|w| w.path == path).unwrap();
+    chasm_worktree::log::log(&sb.tools, &project, worktree, limit)
+}
+
+#[test]
+fn a_worktrees_log_tells_its_own_commits_from_merged_and_fresh_ones() {
+    let sb = Sandbox::new("");
+    let fresh = sb.created("fresh");
+    let log = log_of(&sb, &fresh, 8);
+    assert_eq!(log.base.as_deref(), Some("main"));
+    assert_eq!((log.ahead, log.behind), (Some(0), Some(0)));
+    assert!(!log.moved, "a new branch has had no commits");
+    assert!(log.commits.is_empty());
+    assert_eq!(log.head.as_ref().unwrap().subject, "init");
+    assert_eq!((log.changed, log.untracked), (Some(0), Some(0)));
+
+    let path = sb.created("feat");
+    for n in ["a", "b", "c"] {
+        fs::write(path.join(n), n).unwrap();
+        sb.git(&path, &["add", n]);
+        sb.git(&path, &["commit", "-q", "-m", &format!("add {n}")]);
+    }
+    fs::write(sb.root.join("m"), "m").unwrap();
+    sb.git(&sb.root, &["add", "m"]);
+    sb.git(&sb.root, &["commit", "-q", "-m", "m"]);
+    fs::write(path.join("a"), "changed").unwrap();
+    fs::write(path.join("new"), "new").unwrap();
+
+    let log = log_of(&sb, &path, 2);
+    assert_eq!((log.ahead, log.behind), (Some(3), Some(1)));
+    assert!(log.moved);
+    let subjects: Vec<&str> = log.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(
+        subjects,
+        ["add c", "add b"],
+        "newest first, up to the limit"
+    );
+    assert_eq!(log.head.as_ref(), log.commits.first());
+    assert_eq!((log.changed, log.untracked), (Some(1), Some(1)));
+
+    sb.git(&path, &["checkout", "-q", "--", "a"]);
+    fs::remove_file(path.join("new")).unwrap();
+    sb.merge_into_base(&path).unwrap();
+    let log = log_of(&sb, &path, 8);
+    assert_eq!((log.ahead, log.behind), (Some(0), Some(0)));
+    assert!(log.moved, "its commits landed in its base");
+    assert!(log.commits.is_empty());
+    assert_eq!(log.head.as_ref().unwrap().subject, "add c");
+    assert_eq!((log.changed, log.untracked), (Some(0), Some(0)));
+}

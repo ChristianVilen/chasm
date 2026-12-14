@@ -356,6 +356,97 @@ mod tests {
         });
     }
 
+    /// The view of a worktree without tabs reads its log, and its Remove
+    /// button opens the removal sheet, which inspects the worktree first;
+    /// a merged branch with nothing uncommitted makes it the main action.
+    #[gpui::test]
+    fn quiet_worktree_shows_its_log_and_offers_removal(cx: &mut TestAppContext) {
+        use chasm_protocol::{FetchBody, FetchReq};
+        let (shell, cx) = mount_quiet(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let topic = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/topic".into(),
+        };
+        let at = cx.debug_bounds("worktree-/topic").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        let action_id = hub.read_with(cx, |hub, _| {
+            (hub.acted().iter().rev())
+                .find(|(_, a)| matches!(a, Action::Layout(LayoutAction::SelectWorktree { .. })))
+                .map(|(id, _)| *id)
+                .unwrap()
+        });
+        let selection = Row::WorkspaceSelection(WorkspaceSelection {
+            rev: LayoutRev(2),
+            worktree: Some(topic.clone()),
+        });
+        let mut events = crate::shell::tests::workspace_events(cx, 1, vec![selection]);
+        events.push(chasm_client::Event::Ack {
+            action_id,
+            result: ActResult::Done {
+                created: None,
+                draft_rev: None,
+            },
+        });
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+
+        let asked = hub.read_with(cx, |hub, _| {
+            (hub.asked().iter())
+                .find(|(_, what)| {
+                    matches!(what, FetchReq::WorktreeLog { worktree, .. } if *worktree == topic)
+                })
+                .map(|(id, _)| *id)
+        });
+        let asked = asked.expect("the worktree's log is asked for");
+        assert!(
+            cx.debug_bounds("empty-new-shell").is_some(),
+            "the view shows"
+        );
+        assert!(
+            cx.debug_bounds("worktree-status").is_some(),
+            "a placeholder shows"
+        );
+        assert!(cx.debug_bounds("empty-remove-worktree").is_some());
+        shell.read_with(cx, |shell, _| assert!(!shell.worktree_done(&topic)));
+
+        let head = chasm_protocol::LogCommit {
+            oid: "abcdef0123".into(),
+            subject: "landed".into(),
+            committed_ms: 0,
+        };
+        let log = chasm_protocol::WorktreeLog {
+            base: Some("main".into()),
+            ahead: Some(0),
+            behind: Some(3),
+            moved: true,
+            changed: Some(0),
+            untracked: Some(0),
+            commits: Vec::new(),
+            head: Some(head),
+        };
+        hub.update(cx, |hub, cx| {
+            hub.answer(asked, Ok(FetchBody::WorktreeLog { log }), cx)
+        });
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| assert!(shell.worktree_done(&topic)));
+        assert!(cx.debug_bounds("worktree-log").is_some());
+
+        let at = cx.debug_bounds("empty-remove-worktree").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::none());
+        cx.run_until_parked();
+        hub.read_with(cx, |hub, _| {
+            assert!(
+                (hub.asked().iter()).any(|(_, what)| matches!(
+                    what,
+                    FetchReq::InspectWorktree { worktree } if *worktree == topic
+                )),
+                "the removal sheet inspects the worktree"
+            )
+        });
+    }
+
     #[gpui::test]
     fn worktree_plus_starts_an_agent_in_the_quiet_worktree(cx: &mut TestAppContext) {
         launch_from_row(cx, Some("new-agent-/topic"), Opens::Agent);

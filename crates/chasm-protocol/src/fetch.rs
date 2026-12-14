@@ -116,6 +116,9 @@ pub enum FetchReq {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         fresh: bool,
     },
+    /// `worktree`'s branch against its base, and up to `limit` of the
+    /// commits only it has, for telling whether it is done with.
+    WorktreeLog { worktree: WorktreeRef, limit: u32 },
     /// The project's snapshots of removed worktrees, newest first. Expired
     /// ones are deleted first.
     RemovedWorktrees { project: ProjectId },
@@ -261,6 +264,9 @@ pub enum FetchBody {
     },
     WorktreeSize {
         size: WorktreeSize,
+    },
+    WorktreeLog {
+        log: WorktreeLog,
     },
     RemovedWorktrees {
         snapshots: Vec<RemovedWorktree>,
@@ -753,6 +759,43 @@ pub struct WorktreeSize {
     /// deletes the links and frees none of this.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linked: Vec<LinkedFolder>,
+}
+
+/// A worktree's branch against its base, as its log reads it. What git
+/// couldn't read is absent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorktreeLog {
+    /// The branch it merges into; none for the main worktree or a
+    /// detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Commits it has that its base lacks, and the base has that it lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ahead: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub behind: Option<u64>,
+    /// Its branch has pointed at more than one commit since it was made:
+    /// with nothing beyond its base, its commits landed there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+    /// Tracked files changed or in conflict, and untracked files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untracked: Option<u32>,
+    /// Its own commits, newest first, up to the limit asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commits: Vec<LogCommit>,
+    /// HEAD's commit; none without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<LogCommit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogCommit {
+    pub oid: String,
+    pub subject: String,
+    pub committed_ms: i64,
 }
 
 /// Where top-level symlinks of a checkout resolve outside it, measured

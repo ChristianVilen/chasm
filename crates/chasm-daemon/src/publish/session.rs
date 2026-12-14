@@ -1266,6 +1266,7 @@ impl SessionPub {
             | FetchReq::InspectWorktree { .. }
             | FetchReq::CleanupCandidates { .. }
             | FetchReq::WorktreeSize { .. }
+            | FetchReq::WorktreeLog { .. }
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
             | FetchReq::Branches { .. }

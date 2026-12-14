@@ -43,6 +43,7 @@ mod subagent_tests;
 mod toasts;
 #[cfg(test)]
 mod view_file_tests;
+mod worktree_log;
 #[cfg(test)]
 mod worktree_tests;
 
@@ -486,6 +487,8 @@ pub struct Shell {
     visiting: Option<ProjectId>,
     /// The past sessions a worktree without tabs offers to continue.
     recent: Option<projects::Recent>,
+    /// The log of the worktree shown without tabs.
+    worktree_log: Option<worktree_log::Shown>,
     /// Where the project being dragged in the sidebar would land.
     project_drop: Option<sidebar::folds::DropAt>,
     /// A confirmed close waiting for local draft saves.
@@ -843,6 +846,7 @@ impl Shell {
             navigation: navigation::Navigation::default(),
             visiting: None,
             recent: None,
+            worktree_log: None,
             project_drop: None,
             project_close: None,
             keeping: Vec::new(),
@@ -3534,22 +3538,26 @@ impl Shell {
             )
     }
 
-    /// A worktree without tabs offers to open one.
-    fn empty_worktree(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> Div {
+    /// A worktree without tabs offers to open one, says where its branch
+    /// stands and what it has of its own, and offers to remove it.
+    fn empty_worktree(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let can_act = self.hub.read(cx).state().can_act();
         let label = self.model.worktree(worktree).map_or_else(
             || crate::paths::tilde(&worktree.path),
             |(p, w)| format!("{} › {}", p.name, w.label),
         );
         let shell = worktree.clone();
-        div()
-            .flex_1()
+        let content = div()
+            .min_h_full()
+            .w_full()
+            .py(style::r(32.))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
             .gap_3()
             .child(placeholder(format!("{label} has no tabs.")))
+            .children(self.worktree_status(worktree))
             .child(
                 div()
                     .flex()
@@ -3561,9 +3569,24 @@ impl Shell {
                     }))
                     .child(button("empty-new-agent", "New Agent").when(can_act, |b| {
                         b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_agent(cx)))
-                    })),
+                    }))
+                    .children(self.remove_button(worktree, can_act, cx)),
             )
-            .children(self.recent_sessions(&worktree.project, cx))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .children(self.worktree_commits(worktree))
+                    .children(self.recent_sessions(worktree, cx)),
+            );
+        div()
+            .id("empty-worktree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(content)
     }
 }
 
@@ -3741,7 +3764,9 @@ struct PaneStamp {
     lead: Option<titlebar::Controls>,
     /// The past sessions a worktree without tabs lists: whose, and how
     /// many.
-    recent: Option<(ProjectId, usize)>,
+    recent: Option<(ProjectId, Option<String>, usize)>,
+    /// Whose log a worktree without tabs shows, and whether it is read.
+    worktree_log: Option<(WorktreeRef, bool)>,
 }
 
 impl Shell {
@@ -3766,6 +3791,7 @@ impl Shell {
             notice: self.notice.clone(),
             history: self.history.as_ref().map(|h| h.view.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
+            worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),
             renaming: self.renaming.as_ref().map(|r| r.editor.entity_id()),
             lead: self.sidebar_hidden.then_some(self.controls),
@@ -4055,6 +4081,7 @@ impl Render for Shell {
         #[cfg(test)]
         tests::PANES.with(|n| n.set(n.get() + 1));
         self.want_recent(cx);
+        self.want_worktree_log(cx);
         self.pane_drawn = Some(self.pane_stamp(window, cx));
         self.pane_replay.rendered();
         // The splits drawn now lay their dividers out again.

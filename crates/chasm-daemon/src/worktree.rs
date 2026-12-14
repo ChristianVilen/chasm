@@ -3403,12 +3403,14 @@ pub(crate) fn removed_snapshots(
     Ok(out)
 }
 
-/// Answers `InspectWorktree`, `RemovedWorktrees`, `PullRequests` and `Branches`. Runs
+/// Answers `InspectWorktree`, `WorktreeLog`, `RemovedWorktrees`, `PullRequests` and `Branches`. Runs
 /// git and `gh`, so on a thread of the caller's.
 pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
     let project_id = match what {
-        FetchReq::InspectWorktree { worktree } => &worktree.project,
+        FetchReq::InspectWorktree { worktree } | FetchReq::WorktreeLog { worktree, .. } => {
+            &worktree.project
+        }
         FetchReq::RemovedWorktrees { project }
         | FetchReq::PullRequests { project }
         | FetchReq::Branches { project } => project,
@@ -3453,6 +3455,33 @@ pub fn fetch(shared: &Shared, what: &FetchReq) -> Result<FetchBody, FetchError> 
                         pr: s.pr,
                     })
                     .collect(),
+            })
+        }
+        FetchReq::WorktreeLog { worktree, limit } => {
+            let listed = chasm_catalog::list_worktrees(&tools, &project)
+                .map_err(|e| internal(e.to_string()))?;
+            let path = Path::new(&worktree.path);
+            let canonical = std::fs::canonicalize(path).ok();
+            let found = (listed.iter())
+                .find(|w| w.path == path || Some(&w.path) == canonical.as_ref())
+                .ok_or(FetchError::NotFound {})?;
+            let log = chasm_worktree::log::log(&tools, &project, found, *limit as usize);
+            let commit = |c: chasm_worktree::log::Commit| chasm_protocol::LogCommit {
+                oid: c.oid,
+                subject: c.subject,
+                committed_ms: c.committed_ms,
+            };
+            Ok(FetchBody::WorktreeLog {
+                log: chasm_protocol::WorktreeLog {
+                    base: log.base,
+                    ahead: log.ahead,
+                    behind: log.behind,
+                    moved: log.moved,
+                    changed: log.changed.map(|n| n as u32),
+                    untracked: log.untracked.map(|n| n as u32),
+                    commits: log.commits.into_iter().map(commit).collect(),
+                    head: log.head.map(commit),
+                },
             })
         }
         FetchReq::Branches { .. } => Ok(FetchBody::Branches {

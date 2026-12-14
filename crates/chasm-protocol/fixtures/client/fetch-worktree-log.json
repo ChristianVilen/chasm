@@ -1,0 +1,14 @@
+{
+  "Fetch": {
+    "req": 14,
+    "what": {
+      "WorktreeLog": {
+        "worktree": {
+          "project": "p-chasm",
+          "path": "/Users/me/code/chasm__worktrees/feature"
+        },
+        "limit": 8
+      }
+    }
+  }
+}

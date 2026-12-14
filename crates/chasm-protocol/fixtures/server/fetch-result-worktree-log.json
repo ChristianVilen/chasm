@@ -1,0 +1,31 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "WorktreeLog": {
+          "log": {
+            "base": "main",
+            "ahead": 2,
+            "behind": 5,
+            "moved": true,
+            "changed": 1,
+            "untracked": 0,
+            "commits": [
+              {
+                "oid": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                "subject": "add the log view",
+                "committed_ms": 1796563845000
+              }
+            ],
+            "head": {
+              "oid": "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+              "subject": "add the log view",
+              "committed_ms": 1796563845000
+            }
+          }
+        }
+      }
+    }
+  }
+}
