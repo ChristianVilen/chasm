@@ -5,6 +5,9 @@ use super::*;
 impl ChangesView {
     /// The list drawn: the file's lines, or the diff's items.
     pub(super) fn shown_list(&self) -> &ListState {
+        if let Some(rendered) = self.rendered() {
+            return &rendered.list;
+        }
         self.whole().map_or(&self.list, |v| &v.list)
     }
 
@@ -13,7 +16,10 @@ impl ChangesView {
         if pages == 0 {
             return;
         }
-        let selection = self.whole().map_or(&self.selection, |v| &v.selection);
+        let selection = match self.rendered() {
+            Some(rendered) => &rendered.selection,
+            None => self.whole().map_or(&self.selection, |v| &v.selection),
+        };
         if !self.focus.is_focused(window) && !selection.focus_handle(cx).is_focused(window) {
             return;
         }
@@ -26,7 +32,8 @@ impl ChangesView {
             self.went_to = None;
         }
         let distance = height.max(px(0.)) * 0.9 * pages as f32;
-        if distance >= px(0.) && distance <= viewport.height {
+        // A rendered file's blocks are measured as they are drawn.
+        if self.rendered().is_some() || (distance >= px(0.) && distance <= viewport.height) {
             return list.scroll_by(distance);
         }
 

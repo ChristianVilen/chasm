@@ -188,6 +188,12 @@ The bar above the file shows:
 - **Git state**: **Unchanged**, **Outside the worktree**, or a **File | Diff** switch when the branch changed the file. **File** marks added and changed lines in the gutter, and marks where lines were removed. Click a marked line's gutter to switch to **Diff**, which shows the file's diff in the **Branch** scope, where you can add comments.
 - **Find**, **Edit** and a **⋯** menu with **Copy path**, **Copy absolute path**, **Go to line…**, **Wrap long lines** and reveal in Finder or your File Manager.
 
+### Markdown files
+
+A `.md` or `.markdown` file opens rendered, as the chat renders a reply: headings, lists, tables, code blocks, alerts, task lists and images from the file's folder. The bar's **Rendered | Source** switch, which takes the place of **File** for a changed file, shows its lines instead. The file shows the way you left it until Chasm quits, and switching keeps the same part of it in view. **Edit** opens the editor at the block at the top.
+
+Links in a rendered file open from the file's folder. Another Markdown or text file opens in the panel, `#heading` scrolls to that heading, an HTML file opens in the browser, and a web address opens in your browser. Markdown links in a chat also open rendered in the panel. Find and go to line work on the rendered file too.
+
 ### Find and go to line
 
 Press `find` (`⌘F` on macOS, `Ctrl+Shift+F` on Linux) while the panel has focus to search the file shown, or the diffs shown in the changes. The bar shows the match count, and marks down the right edge show where the matches are. `↵` and `⇧↵`, or `find-next` and `find-prev`, step through the matches. `Esc` closes the bar; press it again to close the panel.

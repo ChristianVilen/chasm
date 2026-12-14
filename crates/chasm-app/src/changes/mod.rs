@@ -33,6 +33,7 @@ mod diff_view;
 mod file_list;
 mod file_mode;
 pub mod find;
+mod rendered;
 pub mod review;
 mod toolbar;
 mod tray;
@@ -270,6 +271,12 @@ struct Viewing {
     cut: Option<u64>,
     /// What may open it outside chasm, as the menu names it.
     external: Option<&'static str>,
+    /// Its whole path.
+    absolute: std::path::PathBuf,
+    /// A Markdown file's rendered view.
+    rendered: Option<rendered::Rendered>,
+    /// A Markdown file shows its source rather than rendered.
+    source: bool,
     list: ListState,
     /// Over its code, a line's at the line's key.
     selection: Entity<TextSelection>,
@@ -433,6 +440,9 @@ pub struct ChangesView {
     find: Option<find::Bar>,
     /// The file bar's menu is open.
     file_menu: bool,
+    /// The Markdown files switched to their source, by whole path, which
+    /// show so again while the app runs.
+    sources: HashSet<std::path::PathBuf>,
     /// Ids the next comment takes.
     next_id: u64,
     /// The comments are listed above the tray's bar.
@@ -535,6 +545,7 @@ impl ChangesView {
             place: 0,
             find: None,
             file_menu: false,
+            sources: HashSet::new(),
             next_id: 0,
             tray_open: false,
             editor_focus: editor.read(cx).focus_handle(cx),
@@ -1616,6 +1627,9 @@ impl ChangesView {
                     (path, Some(worktree))
                 }
             };
+            if let Some(rendered) = self.rendered() {
+                return Some((path, rendered.top_line().or(viewing.line), worktree));
+            }
             let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
                 return Some((path, viewing.line, worktree));
             };
@@ -2056,7 +2070,10 @@ impl Render for ChangesView {
                 let tab = self.viewing.as_ref().map(|v| v.tab);
                 match (tab, self.folder.clone()) {
                     (Some(Tab::File), _) => {
-                        let file = self.file_view(cx);
+                        let file = match self.rendered().is_some() {
+                            true => self.rendered_view(cx),
+                            false => self.file_view(cx),
+                        };
                         d.child(self.file_bar(window, cx))
                             .child(self.searched(file, window, cx))
                     }
@@ -3337,6 +3354,116 @@ mod tests {
         cx.simulate_keystrokes("enter");
         assert!(view.read_with(cx, |view, _| view.find.is_none()));
         assert_eq!(shown(&view, cx), Some(("b.txt".into(), Some(44))));
+    }
+
+    /// A Markdown file shows rendered, others as their lines. Switched to
+    /// its source, it stays on the same part and shows so again when
+    /// opened again; find and go to line work on either.
+    #[gpui::test]
+    fn markdown_shows_rendered_until_switched_to_its_source(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut text = String::from("# Guide\n\nSee [the other](other.md).\n\n");
+        for n in 1..=40 {
+            text.push_str(&format!("## Part {n}\n\nThe needle of part {n}.\n\n"));
+        }
+        std::fs::write(dir.path().join("guide.md"), &text).unwrap();
+        std::fs::write(dir.path().join("other.md"), "# Other\n").unwrap();
+        numbered(&dir.path().join("b.txt"), 10);
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        let rendered = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.rendered().is_some())
+        };
+
+        view.update(cx, |view, cx| view.open_file("b.txt".into(), None, cx));
+        cx.run_until_parked();
+        assert!(!rendered(&view, cx));
+
+        view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+        cx.run_until_parked();
+        assert!(rendered(&view, cx));
+        view.read_with(cx, |view, _| {
+            let r = view.rendered().unwrap();
+            // The title, the paragraph, then a heading and a paragraph a
+            // part.
+            assert_eq!(r.list.item_count(), 82);
+            assert_eq!(r.line_of_item(2), Some(5));
+            assert_eq!(r.item_of_line(6), 2);
+        });
+
+        // Find searches the rendered text; a line's number goes to the
+        // block it is in.
+        find(&view, "needle", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("1/40"));
+        view.read_with(cx, |view, _| {
+            let hit = &view.find.as_ref().unwrap().hits[1];
+            assert_eq!((hit.row, hit.para, hit.range.clone()), (5, 1, 4..10));
+        });
+        find(&view, ":43", cx);
+        assert_eq!(count(&view, cx).as_deref(), Some("line 43 of 164"));
+        let top = |view: &Entity<ChangesView>, cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| view.shown_list().logical_scroll_top().item_ix)
+        };
+        // Line 43 is part 10's paragraph.
+        assert_eq!(top(&view, cx), 21);
+        cx.simulate_keystrokes("enter");
+
+        // The source shows the line the block at the top starts on, and
+        // the rendered view the block again.
+        view.update(cx, |view, cx| view.show_source(true, cx));
+        assert!(!rendered(&view, cx));
+        assert_eq!(top(&view, cx), 42);
+        let edit = view.read_with(cx, |view, _| view.file_in_view().unwrap().1);
+        assert_eq!(edit, Some(43));
+        view.update(cx, |view, cx| view.show_source(false, cx));
+        assert!(rendered(&view, cx));
+        assert_eq!(top(&view, cx), 21);
+        let edit = view.read_with(cx, |view, _| view.file_in_view().unwrap().1);
+        assert_eq!(edit, Some(43));
+
+        // The source holds for the file, opened again, but not another.
+        view.update(cx, |view, cx| view.show_source(true, cx));
+        view.update(cx, |view, cx| view.open_file("other.md".into(), None, cx));
+        cx.run_until_parked();
+        assert!(rendered(&view, cx));
+        view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+        cx.run_until_parked();
+        assert!(!rendered(&view, cx));
+        view.update(cx, |view, cx| view.show_source(false, cx));
+        view.update(cx, |view, cx| view.open_file("guide.md".into(), None, cx));
+        cx.run_until_parked();
+        assert!(rendered(&view, cx));
+    }
+
+    /// A rendered file read again as it changes stays at the line of the
+    /// source its top block starts on.
+    #[gpui::test]
+    fn rendered_markdown_is_read_again_in_place(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        let parts = |from: u32| -> String {
+            (from..=300)
+                .map(|n| format!("Paragraph {n}.\n\n"))
+                .collect()
+        };
+        std::fs::write(&file, parts(1)).unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("notes.md".into(), None, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.rendered().unwrap().scroll_to_line(61));
+        // Paragraph 31, on line 61, is the 31st block.
+        let at = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let r = view.rendered().unwrap();
+                (r.list.logical_scroll_top().item_ix, r.top_line())
+            })
+        };
+        assert_eq!(at(cx), (30, Some(61)));
+        // A block more before it: line 61 is still at the top.
+        std::fs::write(&file, format!("# New\n\n{}", parts(1))).unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(at(cx), (30, Some(61)));
     }
 
     /// In the changes, find searches the rows of the diffs shown, and

@@ -102,6 +102,21 @@ pub fn parse_file(markdown: &str) -> Document {
     Walk::new(markdown, " ").document()
 }
 
+/// [`parse_file`]'s top-level blocks, each with the line of the source it
+/// starts on, counted from 1.
+pub fn parse_file_lines(markdown: &str) -> Vec<(u32, Block)> {
+    let walk = Walk::new(markdown, " ");
+    let arena = Arena::new();
+    let root = parse_document(&arena, markdown, &options(false));
+    let mut out = Vec::new();
+    for node in root.children() {
+        let line = node.data().sourcepos.start.line.max(1) as u32;
+        let blocks = walk.block(node).map(|b| image_paragraphs(vec![b]));
+        out.extend(blocks.into_iter().flatten().map(|b| (line, b)));
+    }
+    out
+}
+
 fn options(prompt: bool) -> Options<'static> {
     let mut options = Options::default();
     options.extension.table = !prompt;

@@ -62,7 +62,10 @@ pub(super) struct Hit {
     /// The changed file whose diff it is in, by index; none in the file
     /// shown whole.
     pub file: Option<usize>,
+    /// The row, or the block of a file shown rendered.
     pub row: usize,
+    /// In a block, its paragraph, counted from 1.
+    pub para: usize,
     pub range: Range<usize>,
 }
 
@@ -246,13 +249,24 @@ impl ChangesView {
                 let Some(text) = prepared.text(row) else {
                     continue;
                 };
-                hits.extend(
-                    matches(text, query)
-                        .into_iter()
-                        .map(|range| Hit { file, row, range }),
-                );
+                hits.extend(matches(text, query).into_iter().map(|range| Hit {
+                    file,
+                    row,
+                    para: 0,
+                    range,
+                }));
             }
         };
+        if let Some(rendered) = self.rendered() {
+            return (rendered.search(query).into_iter())
+                .map(|(row, para, range)| Hit {
+                    file: None,
+                    row,
+                    para,
+                    range,
+                })
+                .collect();
+        }
         if let Some(viewing) = self.whole() {
             if let Some(Patch::Ready { prepared, .. }) = &viewing.patch {
                 rows(None, prepared);
@@ -285,7 +299,10 @@ impl ChangesView {
     /// in each column it shows in.
     fn hit_keys(&self, hit: &Hit) -> Vec<Key> {
         let Some(index) = hit.file else {
-            return vec![(hit.row << 2, 0)];
+            return match self.rendered() {
+                Some(_) => vec![(hit.row, hit.para)],
+                None => vec![(hit.row << 2, 0)],
+            };
         };
         let key = |bit: usize| ((index << 40) | (hit.row << 2) | bit, 0);
         let pairs = (self.files().get(index)).and_then(|f| self.pairs.get(&f.path));
@@ -344,7 +361,10 @@ impl ChangesView {
                 offset: hit.range.start,
             })
         });
-        let whole = self.whole().map(|v| v.selection.clone());
+        let whole = match self.rendered() {
+            Some(rendered) => Some(rendered.selection.clone()),
+            None => self.whole().map(|v| v.selection.clone()),
+        };
         let none = || (Vec::new().into(), None);
         let (in_file, in_diff) = match whole.is_some() {
             true => ((found.into(), pos), none()),
@@ -415,7 +435,7 @@ impl ChangesView {
                 });
             }
             // A match off to the side of long lines comes into view.
-            if !self.wrap_on {
+            if !self.wrap_on && self.rendered().is_none() {
                 let text = match hit.file {
                     None => self.whole().and_then(|v| v.patch.as_ref()),
                     Some(f) => (self.files().get(f)).and_then(|f| self.patches.get(&f.path)),

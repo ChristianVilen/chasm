@@ -5,8 +5,9 @@
 //! tracked files and untracked files that aren't ignored. The index is
 //! read off the main thread and kept, so checking a citation is a lookup.
 //! Explicit HTML and Markdown links can also open unindexed documents,
-//! written as relative or absolute paths or `file://` URLs, at their
-//! fragment; a `#L42` fragment or `:42` suffix cites the source instead.
+//! written as relative or absolute paths or `file://` URLs: HTML in the
+//! browser at its fragment, Markdown rendered in the file viewer. A `#L42`
+//! fragment or `:42` suffix cites the source instead.
 //! Explicit links to PNG and JPEG files open them in the chat's image viewer.
 //! An explicit link or image naming a local video shows the video's card
 //! under its paragraph, and plays it in the system's default app.
@@ -254,7 +255,8 @@ fn is_html(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
 
-/// Opens a document in the system's default app, at `fragment`, which for
+/// Opens a document: Markdown in the viewer of `chat`'s host, HTML or
+/// without a chat in the system's default app at `fragment`, which for
 /// HTML is the browser; or with [`EDIT_CLICK`] in the editor of `chat`'s
 /// host.
 fn document_link(
@@ -282,6 +284,18 @@ fn document_link(
                     let path = path.clone();
                     chat.update(cx, |chat, cx| {
                         cx.emit(EditFile {
+                            worktree: chat.worktree(),
+                            path,
+                            line: None,
+                        })
+                    })
+                    .ok();
+                }
+                // Markdown shows rendered in the viewer.
+                Some(chat) if !is_html(path) => {
+                    let path = path.clone();
+                    chat.update(cx, |chat, cx| {
+                        cx.emit(ViewFile {
                             worktree: chat.worktree(),
                             path,
                             line: None,
@@ -646,9 +660,17 @@ mod tests {
             ["sub/", ".gitignore", "README.md", "sub/prototype.HTML"]
         );
 
+        let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
         let (pending, indexed) = {
             let (chats, cx) = mount_split(cx);
             let chat = &chats[0];
+            cx.update(|_, cx| {
+                let viewed = viewed.clone();
+                cx.subscribe(chat, move |_, view: &ViewFile, _| {
+                    viewed.borrow_mut().push((view.path.clone(), view.line));
+                })
+                .detach();
+            });
             let pending = chat.update(cx, |chat, cx| {
                 let mut session = facts(chasm_model::Harness::Codex, cwd.display().to_string());
                 session.worktree = Some((
@@ -680,15 +702,20 @@ mod tests {
             cx.opened_url(),
             Some(format!("file://{}/prototype.HTML", cwd.display()))
         );
+        // Markdown shows rendered in the chat's viewer.
         click_first("[Implementation plan](plans/audit/plan.md)", pending, cx);
-        assert_eq!(
-            cx.opened_url(),
-            Some(format!("file://{}/plans/audit/plan.md", cwd.display()))
-        );
         click_first("[Original audit](notes/original.md)", indexed, cx);
+        cx.run_until_parked();
         assert_eq!(
             cx.opened_url(),
-            Some(format!("file://{}/notes/original.md", root.display()))
+            Some(format!("file://{}/prototype.HTML", cwd.display()))
+        );
+        assert_eq!(
+            viewed.take(),
+            [
+                (cwd.join("plans/audit/plan.md"), None),
+                (root.join("notes/original.md"), None)
+            ]
         );
     }
 

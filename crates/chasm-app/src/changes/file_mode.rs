@@ -184,7 +184,11 @@ impl ChangesView {
 
     /// Notes where the place shown is scrolled to, before leaving it.
     fn leave(&mut self) {
-        let top = (self.whole()).map(|v| v.list.logical_scroll_top().item_ix);
+        // The row of the source a rendered file's top block starts on.
+        let top = match self.rendered() {
+            Some(rendered) => rendered.top_line().map(|line| line as usize - 1),
+            None => (self.whole()).map(|v| v.list.logical_scroll_top().item_ix),
+        };
         let marked = self.viewing.as_ref().and_then(|v| v.line);
         if let Some(Place::File { top: at, line, .. }) = self.places.get_mut(self.place) {
             *at = top;
@@ -331,7 +335,10 @@ impl ChangesView {
     ) {
         let shown = path.clone();
         let external = crate::chat::opens_externally(&absolute);
+        let markdown = rendered::is_markdown(&absolute);
+        let task_absolute = absolute.clone();
         let task = cx.spawn(async move |this, cx| {
+            let absolute = task_absolute;
             let mut seen: Stamp = None;
             let mut first = true;
             loop {
@@ -340,13 +347,19 @@ impl ChangesView {
                         let (absolute, read) = (absolute.clone(), read.clone());
                         async move {
                             let now = stamp(&absolute);
-                            (now, (first || now != seen).then(|| read()))
+                            let text = (first || now != seen).then(|| read());
+                            let blocks = (text.as_ref())
+                                .and_then(|t| t.as_ref().ok())
+                                .filter(|_| markdown)
+                                .map(|t| rendered::parse(&t.lines));
+                            (now, text.map(|text| (text, blocks)))
                         }
                     })
                     .await;
-                if let Some(text) = text {
+                if let Some((text, blocks)) = text {
                     let (patch, cut) = shown_whole(&shown, text);
-                    let shown = this.update(cx, |this, cx| this.viewed(patch, cut, first, cx));
+                    let shown =
+                        this.update(cx, |this, cx| this.viewed(patch, cut, blocks, first, cx));
                     if shown.is_err() {
                         return;
                     }
@@ -358,6 +371,8 @@ impl ChangesView {
         });
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         let selection = code_selection(&list, cx);
+        let rendered = markdown.then(|| rendered::Rendered::new(&absolute, cx));
+        let source = self.sources.contains(&absolute);
         self.viewing = Some(Viewing {
             path,
             local,
@@ -366,6 +381,9 @@ impl ChangesView {
             patch: None,
             cut: None,
             external,
+            absolute,
+            rendered,
+            source,
             selection,
             list,
             land: None,
@@ -378,13 +396,36 @@ impl ChangesView {
         });
     }
 
-    /// The file shown was read as `patch`, cut short of `cut` bytes. Read
-    /// `first`, it shows where it was left, else its marked line a third
-    /// of the way down; read again, it stays where it is scrolled.
-    fn viewed(&mut self, patch: Patch, cut: Option<u64>, first: bool, cx: &mut Context<Self>) {
+    /// The file shown was read as `patch`, cut short of `cut` bytes, and
+    /// a Markdown file as `blocks`. Read `first`, it shows where it was
+    /// left, else its marked line a third of the way down, or rendered,
+    /// its block at the top; read again, it stays where it is scrolled.
+    fn viewed(
+        &mut self,
+        patch: Patch,
+        cut: Option<u64>,
+        blocks: Option<Vec<(u32, markup::Block)>>,
+        first: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(viewing) = self.viewing.as_mut() else {
             return;
         };
+        if let Some(rendered) = &mut viewing.rendered {
+            rendered.set_blocks(blocks.unwrap_or_default(), !first);
+            if first {
+                let line = match viewing.top {
+                    Some(row) => Some(row as u32 + 1),
+                    None => viewing.line,
+                };
+                if let Some(line) = line {
+                    rendered.scroll_to_line(line);
+                }
+            }
+            if !first {
+                rendered.selection.update(cx, |s, cx| s.clear(cx));
+            }
+        }
         if let Patch::Ready { prepared, .. } = &patch {
             let rows = prepared.rows.len();
             let last = rows.saturating_sub(1);
@@ -426,6 +467,10 @@ impl ChangesView {
     /// Brings the row the file landed on a third of the way down its
     /// view, once the view has a height.
     pub(super) fn land(&mut self, window: &Window) {
+        // A rendered file lands as it is read; its source, once shown.
+        if self.rendered().is_some() {
+            return;
+        }
         let Some(viewing) = self.viewing.as_mut() else {
             return;
         };
@@ -596,6 +641,11 @@ impl ChangesView {
             Tab::File => {
                 viewing.tab = Tab::File;
                 self.going = None;
+                if let (Some(line), Some(rendered)) = (line, &viewing.rendered)
+                    && !viewing.source
+                {
+                    rendered.scroll_to_line(line);
+                }
                 if let (Some(line), Some(Patch::Ready { prepared, .. })) = (line, &viewing.patch)
                     && let Some(row) = review::nearest_row(prepared, line)
                 {
@@ -618,12 +668,18 @@ impl ChangesView {
         line: u32,
         cx: &mut Context<Self>,
     ) -> Option<(u32, Option<u32>)> {
+        let rendered = self.rendered().is_some();
         if let Some(viewing) = self.viewing.as_mut().filter(|v| v.tab == Tab::File) {
             let Some(Patch::Ready { prepared, .. }) = &viewing.patch else {
                 return None;
             };
             let lines = prepared.rows.len() as u32;
             let line = line.clamp(1, lines.max(1));
+            if rendered && let Some(rendered) = &viewing.rendered {
+                rendered.scroll_to_line(line);
+                cx.notify();
+                return Some((line, Some(lines)));
+            }
             viewing.line = Some(line);
             viewing.land = review::nearest_row(prepared, line);
             cx.notify();
@@ -713,7 +769,7 @@ impl ChangesView {
         });
         items.push(MenuItem {
             checked: self.wrap_on,
-            enabled: !self.split_on || viewing.tab == Tab::File,
+            enabled: (!self.split_on || viewing.tab == Tab::File) && self.rendered().is_none(),
             ..item("Wrap long lines", Some(MenuPick::Wrap))
         });
         items.push(separator());
@@ -732,8 +788,10 @@ impl ChangesView {
             return div().into_any_element();
         };
         let narrow = self.narrow();
-        // A diff's switches leave the bar room for less beside them.
-        let tight = narrow || (viewing.tab == Tab::Diff && self.width < px(TIGHT));
+        // A diff's switches, and a Markdown file's, leave the bar room for
+        // less beside them.
+        let switches = viewing.tab == Tab::Diff || viewing.rendered.is_some();
+        let tight = narrow || (switches && self.width < px(TIGHT));
         let button = |id: &'static str, glyph: Icon, on: bool, enabled: bool| {
             let color = match (on, enabled) {
                 (_, false) => style::alpha(style::muted(), 0.35),
@@ -859,37 +917,60 @@ impl ChangesView {
                 .child(label)
         };
         let outside = viewing.local.is_some() && self.folder.is_none() && self.worktree.is_some();
-        let state = match &viewing.git {
+        let chip = match &viewing.git {
             _ if outside => Some(chip("Outside the worktree").into_any_element()),
-            Git::Unknown => None,
             Git::Unchanged => Some(chip("Unchanged").into_any_element()),
-            Git::Changed(file) => Some(
-                div()
-                    .flex_none()
-                    .ml(style::space::S10)
-                    .flex()
-                    .p(style::space::S2)
-                    .gap(style::space::S2)
-                    .rounded(style::radius::R7)
-                    .bg(style::bg())
-                    .border_1()
-                    .border_color(style::border())
-                    .child(
-                        seg("changes-file-tab", "File", viewing.tab == Tab::File)
-                            .tooltip_beside(|_, cx| crate::tooltip::text("The whole file", cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::File, cx))),
-                    )
-                    .child(
-                        seg("changes-diff-tab", "Diff", viewing.tab == Tab::Diff)
-                            .children(file.lines.filter(|_| !narrow).map(counts))
-                            .tooltip_beside(|_, cx| {
-                                crate::tooltip::text("What the branch changed in it", cx)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::Diff, cx))),
-                    )
-                    .into_any_element(),
-            ),
+            Git::Unknown | Git::Changed(_) => None,
         };
+        let changed = match &viewing.git {
+            Git::Changed(file) if !outside => Some(file),
+            _ => None,
+        };
+        let file_tab = viewing.tab == Tab::File;
+        // A Markdown file's two ways of showing whole take the file's
+        // place.
+        let wholes = match viewing.rendered.is_some() {
+            true => vec![
+                seg(
+                    "changes-rendered-tab",
+                    "Rendered",
+                    file_tab && !viewing.source,
+                )
+                .tooltip_beside(|_, cx| crate::tooltip::text("The file rendered", cx))
+                .on_click(cx.listener(|this, _, _, cx| this.show_source(false, cx))),
+                seg("changes-source-tab", "Source", file_tab && viewing.source)
+                    .tooltip_beside(|_, cx| crate::tooltip::text("The file's source", cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_source(true, cx))),
+            ],
+            false if changed.is_some() => vec![
+                seg("changes-file-tab", "File", file_tab)
+                    .tooltip_beside(|_, cx| crate::tooltip::text("The whole file", cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::File, cx))),
+            ],
+            false => Vec::new(),
+        };
+        let diff = changed.map(|file| {
+            seg("changes-diff-tab", "Diff", viewing.tab == Tab::Diff)
+                .children(file.lines.filter(|_| !narrow).map(counts))
+                .tooltip_beside(|_, cx| crate::tooltip::text("What the branch changed in it", cx))
+                .on_click(cx.listener(|this, _, _, cx| this.show_tab(Tab::Diff, cx)))
+        });
+        let switch = (!wholes.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .ml(style::space::S10)
+                .flex()
+                .p(style::space::S2)
+                .gap(style::space::S2)
+                .rounded(style::radius::R7)
+                .bg(style::bg())
+                .border_1()
+                .border_color(style::border())
+                .children(wholes)
+                .children(diff)
+                .into_any_element()
+        });
+        let state = chip.into_iter().chain(switch);
         let diff_controls = (viewing.tab == Tab::Diff).then(|| {
             let fits = self.split_fits(self.ch);
             let split = control(

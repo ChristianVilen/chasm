@@ -41,6 +41,17 @@ fn file_line_breaks() {
 }
 
 #[test]
+fn file_lines() {
+    let source = "# Title\n\nSome\ntext\n\n<!-- hidden -->\n\n- a\n- b\n\n![x](x.png) after\n";
+    let lines = github::parse_file_lines(source);
+    let starts: Vec<u32> = lines.iter().map(|(line, _)| *line).collect();
+    // The image's paragraph splits into two blocks on one line.
+    assert_eq!(starts, [1, 3, 8, 11, 11]);
+    let blocks: Vec<_> = lines.into_iter().map(|(_, b)| b).collect();
+    assert_eq!(blocks, github::parse_file(source).blocks);
+}
+
+#[test]
 fn links() {
     insta::assert_snapshot!(snapshot(
         "[**bold** label](https://a.example) and [ref][r] and <https://b.example>\n\n\
