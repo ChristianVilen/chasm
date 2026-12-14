@@ -216,7 +216,7 @@ pub fn check(markdown: &str) -> Result<(), String> {
                 if !version.build.is_empty() {
                     return Err(format!("`## {}` has build metadata", section.heading));
                 }
-                if !date.as_deref().is_some_and(is_date) {
+                if !date.as_deref().is_some_and(crate::manifest::is_date) {
                     return Err(format!("`## {}` has no (YYYY-MM-DD) date", section.heading));
                 }
                 if previous.is_some_and(|newer| version >= newer) {
@@ -252,18 +252,6 @@ pub fn check(markdown: &str) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn is_date(date: &str) -> bool {
-    let b = date.as_bytes();
-    b.len() == 10
-        && b.iter().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
-                *c == b'-'
-            } else {
-                c.is_ascii_digit()
-            }
-        })
 }
 
 #[cfg(test)]

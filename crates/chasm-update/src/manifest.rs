@@ -241,14 +241,29 @@ fn is_file_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
 }
 
-fn is_date(date: &str) -> bool {
+/// Whether `date` is a calendar date written `YYYY-MM-DD`.
+pub(crate) fn is_date(date: &str) -> bool {
     let b = date.as_bytes();
-    b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    let digits = |r: std::ops::Range<usize>| -> Option<u32> {
+        b[r].iter().try_fold(0, |n, &c| {
+            c.is_ascii_digit().then(|| n * 10 + u32::from(c - b'0'))
+        })
+    };
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    let (Some(year), Some(month), Some(day)) = (digits(0..4), digits(5..7), digits(8..10)) else {
+        return false;
+    };
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
 }
 
 #[cfg(test)]
@@ -291,8 +306,12 @@ mod tests {
     #[test]
     fn invalid_manifests_are_refused() {
         type Change = fn(&mut Manifest);
-        let cases: [(&str, Change); 9] = [
+        let cases: [(&str, Change); 13] = [
             ("schema", |m| m.schema = 2),
+            ("month", |m| m.date = "2026-13-20".into()),
+            ("day", |m| m.date = "2026-12-32".into()),
+            ("day zero", |m| m.date = "2026-12-00".into()),
+            ("29 February", |m| m.date = "2027-02-29".into()),
             ("build metadata", |m| {
                 m.version = Version::parse("0.3.0+x").unwrap()
             }),

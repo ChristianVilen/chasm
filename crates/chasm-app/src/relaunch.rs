@@ -2,7 +2,6 @@
 //! newer Chasm replaced on disk runs the new build.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
@@ -16,7 +15,7 @@ use crate::dev_control;
 /// runs again with this process's arguments and environment.
 pub fn spawn() -> Result<()> {
     let exe = chasm_core::executable().context("find this app's executable")?;
-    match bundle_of(&exe) {
+    match chasm_core::channel::bundle_of(&exe) {
         Some(bundle) => {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-n");
@@ -83,22 +82,10 @@ fn forwarded() -> impl Iterator<Item = (&'static str, OsString)> {
     .filter_map(|name| Some((name, std::env::var_os(name)?)))
 }
 
-/// The `.app` bundle whose `Contents/MacOS` holds `exe`.
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
-    let macos = exe.parent()?;
-    let contents = macos.parent()?;
-    let bundle = contents.parent()?;
-    (macos.file_name()? == "MacOS"
-        && contents.file_name()? == "Contents"
-        && bundle.extension()? == "app")
-        .then(|| bundle.to_owned())
-}
-
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn restart_after_linux_tree_replacement() {
         use std::fs;
@@ -124,7 +111,10 @@ mod tests {
             fs::create_dir(dir).unwrap();
             fs::write(&exe, "#!/bin/sh\necho restarted\n").unwrap();
             fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_eq!(chasm_core::daemon::chasmd_bin().unwrap(), dir.join("chasmd"));
+            assert_eq!(
+                chasm_core::daemon::chasmd_bin().unwrap(),
+                dir.join("chasmd")
+            );
             spawn().unwrap();
             return;
         }
@@ -148,18 +138,5 @@ mod tests {
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
-    }
-
-    #[test]
-    fn a_bundle_is_found_only_around_its_executable() {
-        assert_eq!(
-            bundle_of(Path::new("/Apps/Chasm (x).app/Contents/MacOS/chasm-app")),
-            Some(PathBuf::from("/Apps/Chasm (x).app"))
-        );
-        assert_eq!(bundle_of(Path::new("/repo/target/debug/chasm-app")), None);
-        assert_eq!(
-            bundle_of(Path::new("/x.app/Contents/Resources/chasm-app")),
-            None
-        );
     }
 }

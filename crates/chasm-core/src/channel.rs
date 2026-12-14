@@ -162,14 +162,20 @@ fn resolve(
 /// `exe`, after resolving symlinks, if it exists.
 pub fn bundle_info_plist(exe: &Path) -> Option<PathBuf> {
     let exe = fs::canonicalize(exe).ok()?;
+    let plist = bundle_of(&exe)?.join("Contents/Info.plist");
+    plist.is_file().then_some(plist)
+}
+
+/// The `.app` bundle whose `Contents/MacOS` holds `exe`, from the path
+/// alone.
+pub fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
     let bundle = contents.parent()?;
-    let is_bundle = macos.file_name()? == "MacOS"
+    (macos.file_name()? == "MacOS"
         && contents.file_name()? == "Contents"
-        && bundle.extension()? == "app";
-    let plist = contents.join("Info.plist");
-    (is_bundle && plist.is_file()).then_some(plist)
+        && bundle.extension()? == "app")
+        .then(|| bundle.to_owned())
 }
 
 /// The string under `key` in the XML property list at `path`, `None` if the
@@ -577,6 +583,19 @@ mod tests {
         let loose = tmp.path().join("loose");
         fs::write(&loose, "").unwrap();
         assert_eq!(bundle_info_plist(&loose), None);
+    }
+
+    #[test]
+    fn a_bundle_is_found_only_around_its_executable() {
+        assert_eq!(
+            bundle_of(Path::new("/Apps/Chasm (x).app/Contents/MacOS/chasm-app")),
+            Some(PathBuf::from("/Apps/Chasm (x).app"))
+        );
+        assert_eq!(bundle_of(Path::new("/repo/target/debug/chasm-app")), None);
+        assert_eq!(
+            bundle_of(Path::new("/x.app/Contents/Resources/chasm-app")),
+            None
+        );
     }
 
     #[test]
