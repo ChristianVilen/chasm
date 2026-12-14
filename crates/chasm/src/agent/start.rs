@@ -1,13 +1,15 @@
 //! The harness, model and effort `chasm agent new` starts an agent with,
-//! and where each comes from. Each is taken from the first of: its flag,
-//! the `--agent` preset, the agent session running the command, and for
-//! the harness `agents.default_harness`, else Claude. The calling
-//! session's model and effort go only with its harness: an agent of
-//! another harness starts on that harness's own defaults.
+//! and where each comes from. The harness is taken from the first of: its
+//! flag, the `--agent` preset, the agent session running the command,
+//! `agents.default_harness`, else Claude. The model and effort are taken
+//! from their flags, else the preset, else left to the harness's own
+//! settings, as for a new chat in the app: never from the calling
+//! session.
 
 use anyhow::Result;
 use chasm_config::AgentPreset;
 use chasm_model::Harness;
+use chasm_protocol::{Preset, StartDefaults};
 use serde_json::{Value, json};
 
 /// Where a choice came from.
@@ -23,6 +25,10 @@ pub enum Source {
     Config,
     /// Nothing chose it.
     Default,
+    /// Left to the harness, whose settings name it.
+    Settings(Harness),
+    /// Left to the harness, whose settings name none: its built-in one.
+    Builtin(Harness),
 }
 
 impl Source {
@@ -33,6 +39,8 @@ impl Source {
             Self::Caller => "caller",
             Self::Config => "config",
             Self::Default => "default",
+            Self::Settings(_) => "settings",
+            Self::Builtin(_) => "builtin",
         }
     }
 
@@ -44,6 +52,8 @@ impl Source {
             Self::Caller => "from the calling session".to_owned(),
             Self::Config => "from agents.default_harness".to_owned(),
             Self::Default => "by default".to_owned(),
+            Self::Settings(h) => format!("from {}'s settings", h.as_str()),
+            Self::Builtin(h) => format!("{}'s default", h.as_str()),
         }
     }
 }
@@ -53,15 +63,6 @@ impl Source {
 pub struct Choice<T> {
     pub value: T,
     pub source: Source,
-}
-
-/// What the agent session running the command is set to now: its
-/// harness, and the model and effort its next turn takes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Caller {
-    pub harness: Harness,
-    pub model: Option<String>,
-    pub effort: Option<String>,
 }
 
 /// What `new`'s flags chose.
@@ -81,12 +82,13 @@ pub struct Chosen {
     pub effort: Option<Choice<String>>,
 }
 
-/// Picks the start; `config_default` reads `agents.default_harness`, only
+/// Picks the start; `caller` is the harness of the agent session running
+/// the command, and `config_default` reads `agents.default_harness`, only
 /// when nothing before it chooses the harness.
 pub fn resolve(
     flags: Flags,
     preset: Option<(String, AgentPreset)>,
-    caller: Option<Caller>,
+    caller: Option<Harness>,
     config_default: impl FnOnce() -> Result<Option<Harness>>,
 ) -> Result<Chosen> {
     let (name, preset) = preset.unzip();
@@ -95,20 +97,17 @@ pub fn resolve(
     let pick = |flag: Option<String>, preset: Option<String>| {
         (flag.map(|v| (v, Source::Flag))).or(preset.map(|v| (v, from_preset())))
     };
-    let harness = match (flags.harness, preset.harness, &caller) {
+    let harness = match (flags.harness, preset.harness, caller) {
         (Some(h), ..) => (h, Source::Flag),
         (None, Some(h), _) => (h, from_preset()),
-        (None, None, Some(c)) => (c.harness, Source::Caller),
+        (None, None, Some(h)) => (h, Source::Caller),
         (None, None, None) => match config_default()? {
             Some(h) => (h, Source::Config),
             None => (Harness::Claude, Source::Default),
         },
     };
-    // The caller's model and effort suit its harness alone.
-    let caller = caller.filter(|c| c.harness == harness.0);
-    let inherit = |v: Option<String>| v.map(|v| (v, Source::Caller));
-    let model = pick(flags.model, preset.model).or_else(|| inherit(caller.clone()?.model));
-    let effort = pick(flags.effort, preset.effort).or_else(|| inherit(caller?.effort));
+    let model = pick(flags.model, preset.model);
+    let effort = pick(flags.effort, preset.effort);
     Ok(Chosen {
         harness: Choice::of(harness),
         model: model.map(Choice::of),
@@ -123,9 +122,36 @@ impl<T> Choice<T> {
 }
 
 impl Chosen {
+    /// With the model and effort left to the harness filled in from
+    /// `defaults`, chasmd's reading of what the new agent starts with,
+    /// where it knows them.
+    pub fn with_defaults(&self, defaults: Option<&StartDefaults>) -> Self {
+        let harness = self.harness.value;
+        let fill = |chosen: &Option<Choice<String>>, default: Option<&Preset>| {
+            chosen.clone().or_else(|| {
+                Some(match default? {
+                    Preset::Set { value } => Choice {
+                        value: value.clone(),
+                        source: Source::Settings(harness),
+                    },
+                    Preset::Fallback { value } => Choice {
+                        value: value.clone(),
+                        source: Source::Builtin(harness),
+                    },
+                })
+            })
+        };
+        Self {
+            harness: self.harness.clone(),
+            model: fill(&self.model, defaults.and_then(|d| d.model.as_ref())),
+            effort: fill(&self.effort, defaults.and_then(|d| d.effort.as_ref())),
+        }
+    }
+
     /// One line: the values, then where they came from, once if all came
-    /// from the same place, else after each, as in
-    /// `codex · gpt-6.2-astra · high (from the calling session)`.
+    /// from the same place, else after each run of values from one place,
+    /// as in `claude (from the calling session) · opus · medium (from
+    /// claude's settings)`.
     pub fn describe(&self) -> String {
         let fields: Vec<(&str, &Source, &str)> = [
             Some((
@@ -139,23 +165,25 @@ impl Chosen {
         .into_iter()
         .flatten()
         .collect();
-        let (_, first, _) = fields[0];
-        if fields.iter().all(|(_, s, _)| *s == first) {
-            let values: Vec<_> = fields.iter().map(|(v, ..)| *v).collect();
-            let flag = match fields.len() {
-                1 => "--harness",
+        let mut parts = Vec::new();
+        for run in fields.chunk_by(|(_, a, _), (_, b, _)| a == b) {
+            let values: Vec<_> = run.iter().map(|(v, ..)| *v).collect();
+            let (_, source, flag) = run[0];
+            let flag = match run.len() {
+                1 => flag,
                 _ => "flags",
             };
-            return format!("{} ({})", values.join(" · "), first.describe(flag));
+            parts.push(format!(
+                "{} ({})",
+                values.join(" · "),
+                source.describe(flag)
+            ));
         }
-        let parts: Vec<_> = (fields.iter())
-            .map(|(v, s, flag)| format!("{v} ({})", s.describe(flag)))
-            .collect();
         parts.join(" · ")
     }
 
     /// For `--json`: each field's value and source, `null` where the
-    /// harness's own is left.
+    /// harness's own is left and unknown.
     pub fn json(&self) -> Value {
         let field = |c: Option<(&str, &Source)>| match c {
             None => Value::Null,
@@ -192,14 +220,6 @@ impl Chosen {
 mod tests {
     use super::*;
 
-    fn codex_caller() -> Caller {
-        Caller {
-            harness: Harness::Codex,
-            model: Some("gpt-6.2-astra".into()),
-            effort: Some("high".into()),
-        }
-    }
-
     fn no_config() -> Result<Option<Harness>> {
         Ok(None)
     }
@@ -211,9 +231,23 @@ mod tests {
         })
     }
 
+    fn defaults(model: Option<Preset>, effort: Option<Preset>) -> StartDefaults {
+        StartDefaults {
+            model,
+            effort,
+            ..StartDefaults::default()
+        }
+    }
+
+    fn set(value: &str) -> Option<Preset> {
+        Some(Preset::Set {
+            value: value.into(),
+        })
+    }
+
     #[test]
-    fn a_codex_caller_s_harness_model_and_effort_are_inherited() {
-        let chosen = resolve(Flags::default(), None, Some(codex_caller()), || {
+    fn a_caller_lends_its_harness_but_not_its_model_or_effort() {
+        let chosen = resolve(Flags::default(), None, Some(Harness::Codex), || {
             panic!("the config isn't read")
         })
         .unwrap();
@@ -224,59 +258,79 @@ mod tests {
                     value: Harness::Codex,
                     source: Source::Caller
                 },
-                model: of("gpt-6.2-astra", Source::Caller),
-                effort: of("high", Source::Caller),
+                model: None,
+                effort: None,
             }
         );
-        assert_eq!(
-            chosen.describe(),
-            "codex · gpt-6.2-astra · high (from the calling session)"
-        );
+        assert_eq!(chosen.describe(), "codex (from the calling session)");
         let json = chosen.json();
-        assert_eq!(json["harness"]["value"], "codex");
-        assert_eq!(json["model"]["source"], "caller");
+        assert_eq!(json["harness"]["source"], "caller");
+        assert_eq!(json["model"], Value::Null);
+        assert_eq!(json["effort"], Value::Null);
+
+        // The harness's own, as chasmd reads them, show where they're
+        // known.
+        let fallback = Some(Preset::Fallback {
+            value: "medium".into(),
+        });
+        let shown = chosen.with_defaults(Some(&defaults(set("gpt-5.5"), fallback)));
+        assert_eq!(shown.model, of("gpt-5.5", Source::Settings(Harness::Codex)));
+        assert_eq!(shown.effort, of("medium", Source::Builtin(Harness::Codex)));
+        assert_eq!(
+            shown.describe(),
+            "codex (from the calling session) · gpt-5.5 (from codex's settings) \
+             · medium (codex's default)"
+        );
+        assert_eq!(shown.json()["model"]["source"], "settings");
+        assert_eq!(shown.json()["effort"]["source"], "builtin");
+        assert_eq!(chosen.with_defaults(None), chosen);
     }
 
     #[test]
-    fn a_harness_flag_unlike_the_caller_s_drops_its_model_and_effort() {
+    fn flags_win_and_the_rest_is_the_harness_s_own() {
         let flags = Flags {
             harness: Some(Harness::Claude),
-            ..Flags::default()
+            model: Some("opus".into()),
+            effort: Some("low".into()),
         };
-        let chosen = resolve(flags, None, Some(codex_caller()), no_config).unwrap();
-        assert_eq!(chosen.harness.value, Harness::Claude);
+        let chosen = resolve(flags, None, Some(Harness::Codex), no_config).unwrap();
         assert_eq!(chosen.harness.source, Source::Flag);
-        assert_eq!(chosen.model, None);
-        assert_eq!(chosen.effort, None);
-        assert_eq!(chosen.describe(), "claude (from --harness)");
-        assert_eq!(chosen.json()["model"], Value::Null);
+        assert_eq!(chosen.model, of("opus", Source::Flag));
+        assert_eq!(chosen.effort, of("low", Source::Flag));
+        assert_eq!(chosen.describe(), "claude · opus · low (from flags)");
+        // What flags chose is kept over the harness's own.
+        let shown = chosen.with_defaults(Some(&defaults(set("sonnet"), set("high"))));
+        assert_eq!(shown, chosen);
 
-        // The caller's own harness keeps them, beside a flag's model.
         let flags = Flags {
-            harness: Some(Harness::Codex),
-            model: Some("gpt-5.5".into()),
+            effort: Some("high".into()),
             ..Flags::default()
         };
-        let chosen = resolve(flags, None, Some(codex_caller()), no_config).unwrap();
-        assert_eq!(chosen.model, of("gpt-5.5", Source::Flag));
-        assert_eq!(chosen.effort, of("high", Source::Caller));
+        let chosen = resolve(flags, None, Some(Harness::Claude), no_config).unwrap();
+        assert_eq!(chosen.model, None);
+        let shown = chosen.with_defaults(Some(&defaults(set("opus"), set("medium"))));
         assert_eq!(
-            chosen.describe(),
-            "codex (from --harness) · gpt-5.5 (from --model) · high (from the calling session)"
+            shown.describe(),
+            "claude (from the calling session) · opus (from claude's settings) \
+             · high (from --effort)"
         );
     }
 
     #[test]
-    fn a_preset_wins_over_the_caller() {
+    fn a_preset_wins_over_the_caller_and_flags_over_the_preset() {
         let preset = AgentPreset {
             harness: Some(Harness::Claude),
             model: Some("opus".into()),
-            effort: None,
+            effort: Some("low".into()),
+        };
+        let flags = Flags {
+            effort: Some("high".into()),
+            ..Flags::default()
         };
         let chosen = resolve(
-            Flags::default(),
+            flags,
             Some(("quick".into(), preset)),
-            Some(codex_caller()),
+            Some(Harness::Codex),
             no_config,
         )
         .unwrap();
@@ -284,11 +338,14 @@ mod tests {
         assert_eq!(chosen.harness.value, Harness::Claude);
         assert_eq!(chosen.harness.source, quick());
         assert_eq!(chosen.model, of("opus", quick()));
-        assert_eq!(chosen.effort, None);
-        assert_eq!(chosen.describe(), "claude · opus (from preset quick)");
+        assert_eq!(chosen.effort, of("high", Source::Flag));
+        assert_eq!(
+            chosen.describe(),
+            "claude · opus (from preset quick) · high (from --effort)"
+        );
         assert_eq!(chosen.json()["model"]["preset"], "quick");
 
-        // A preset without a harness leaves the caller's, with its effort.
+        // A preset without a harness leaves the caller's, beside its effort.
         let preset = AgentPreset {
             effort: Some("low".into()),
             ..AgentPreset::default()
@@ -296,12 +353,12 @@ mod tests {
         let chosen = resolve(
             Flags::default(),
             Some(("lite".into(), preset)),
-            Some(codex_caller()),
+            Some(Harness::Codex),
             no_config,
         )
         .unwrap();
         assert_eq!(chosen.harness.source, Source::Caller);
-        assert_eq!(chosen.model, of("gpt-6.2-astra", Source::Caller));
+        assert_eq!(chosen.model, None);
         assert_eq!(chosen.effort, of("low", Source::Preset("lite".into())));
     }
 
@@ -320,7 +377,7 @@ mod tests {
 
     #[test]
     fn an_unavailable_harness_says_where_it_came_from() {
-        let chosen = resolve(Flags::default(), None, Some(codex_caller()), no_config).unwrap();
+        let chosen = resolve(Flags::default(), None, Some(Harness::Codex), no_config).unwrap();
         assert_eq!(
             chosen.unavailable("chasm can't run codex: off".into()),
             "chasm can't run codex: off\n\

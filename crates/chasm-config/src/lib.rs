@@ -550,8 +550,10 @@ pub struct Agents {
     /// `agents.default_harness`: the agent `chasm agent new` starts when
     /// nothing else chooses one: `claude`, `agy`, `pi` or `codex`. A new
     /// agent's harness comes from `--harness`, else its `--agent` preset,
-    /// else the agent session running the command (with that session's
-    /// model and effort), else this. Default `claude`.
+    /// else the agent session running the command, else this. Its model
+    /// and effort come from `--model` and `--effort`, else the preset,
+    /// else the harness's own settings, as for a new chat in the app;
+    /// never from the session running the command. Default `claude`.
     pub default_harness: Option<Harness>,
     /// `agents.presets.<name>`: a named way to start an agent, which
     /// `chasm agent new --agent <name>` applies. Each has the optional keys

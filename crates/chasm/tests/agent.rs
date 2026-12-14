@@ -1369,14 +1369,22 @@ fn a_command_fails_at_once_with_a_hint_when_chasmd_is_not_running() {
 }
 
 #[test]
-fn a_new_agent_takes_the_calling_session_s_start_unless_told_otherwise() {
-    let mut chasm = Chasm::prepare("inherit", 2);
+fn a_new_agent_takes_the_calling_session_s_harness_and_the_harness_s_own_model_and_effort() {
+    let mut chasm = Chasm::prepare("inherit", 3);
     // These cases exercise an unavailable Pi, even on a developer's PATH.
     chasm.vars
         .push(("CHASM_PI_BIN", chasm.home.path().join("missing-pi").into()));
     chasm.up();
     let config = chasm.home.path().join("config.yaml");
     std::fs::write(&config, "agents:\n  default_harness: pi\n").unwrap();
+    // What a new Claude chat starts with.
+    let claude = chasm.home.path().join(".claude");
+    std::fs::create_dir(&claude).unwrap();
+    std::fs::write(
+        claude.join("settings.json"),
+        r#"{"model": "sonnet", "modelSettings": {"sonnet": {"effortLevel": "medium"}}}"#,
+    )
+    .unwrap();
     let run = |args: &[&str], caller: Option<&str>| {
         let mut cmd = chasm.command(args);
         cmd.env("CHASM_CONFIG", &config);
@@ -1411,9 +1419,35 @@ fn a_new_agent_takes_the_calling_session_s_start_unless_told_otherwise() {
     );
     let parent = chasm.sessions().lines().next().unwrap().to_owned();
 
-    // Inside it, its harness, model and effort carry over.
+    // Inside it, its harness carries over, but its model and effort
+    // don't: the new agent starts on Claude's settings, as a new chat.
     let out = run(
-        &[&["agent", "new", "--json"][..], &wait, &["done second"]].concat(),
+        &[&["agent", "new"][..], &wait, &["done second"]].concat(),
+        Some(&parent),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        text(&out).contains(
+            "\nas claude (from the calling session) · sonnet · medium (from claude's settings)\n"
+        ),
+        "{}",
+        text(&out)
+    );
+    let id = chasm.sessions().lines().nth(1).unwrap().to_owned();
+    let info: serde_json::Value =
+        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &id, "--json"])).unwrap();
+    // It runs neither its caller's model nor its effort, whatever it
+    // has reported of its own so far.
+    assert_ne!(info["model"], "claude-opus-5-5", "{info}");
+    assert_ne!(info["effort"], "low", "{info}");
+
+    let out = run(
+        &[
+            &["agent", "new", "--json", "--effort", "high"][..],
+            &wait,
+            &["done third"],
+        ]
+        .concat(),
         Some(&parent),
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
@@ -1421,16 +1455,12 @@ fn a_new_agent_takes_the_calling_session_s_start_unless_told_otherwise() {
     let start = &json["start"];
     assert_eq!(start["harness"]["value"], "claude", "{json}");
     assert_eq!(start["harness"]["source"], "caller", "{json}");
-    assert_eq!(start["model"]["value"], "opus", "{json}");
-    assert_eq!(start["effort"]["value"], "low", "{json}");
-    let id = chasm.sessions().lines().nth(1).unwrap().to_owned();
-    let info: serde_json::Value =
-        serde_json::from_str(&chasm.ok(&["ctl", "session", "info", &id, "--json"])).unwrap();
-    assert_eq!(info["model"], "claude-opus-5-5", "{info}");
-    assert_eq!(info["effort"], "low", "{info}");
+    assert_eq!(start["model"]["value"], "sonnet", "{json}");
+    assert_eq!(start["model"]["source"], "settings", "{json}");
+    assert_eq!(start["effort"]["value"], "high", "{json}");
+    assert_eq!(start["effort"]["source"], "flag", "{json}");
 
-    // Another harness by flag takes neither: Pi would refuse Claude's
-    // model before chasmd is asked to run it.
+    // A harness flag is over the caller's.
     let out = run(
         &["agent", "new", "--harness", "pi", "done z"],
         Some(&parent),

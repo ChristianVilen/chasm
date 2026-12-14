@@ -174,8 +174,8 @@ enum Command {
         #[arg(long)]
         harness: Option<Harness>,
         /// The model its first turn runs on, one the harness lists. By
-        /// default the preset's, else the calling session's when it runs
-        /// the same harness, else the harness's own
+        /// default the preset's, else the harness's own, as its settings
+        /// name it: never the calling session's
         #[arg(long)]
         model: Option<String>,
         /// The effort its first turn takes, one the harness lists; by
@@ -406,28 +406,10 @@ impl<'a> Ctx<'a> {
         Ok(digest::json(agent, live.as_ref(), &rows, turns, now_ms()))
     }
 
-    /// The agent session running this command (CHASM_SESSION) as it is set
-    /// now: its harness, and the model and effort its next turn takes,
-    /// chosen or else as its agent last reported them. `None` outside an
-    /// agent session.
-    fn caller(&mut self) -> Option<start::Caller> {
-        let summary = self.agent(me()?).ok()?.summary;
-        let harness = summary.harness;
-        let state = self.live(summary.id).ok().map(|l| l.state);
-        let reported = |v: Option<&String>, ok: &dyn Fn(&str) -> bool| v.filter(|v| ok(v)).cloned();
-        let model = summary.model.or_else(|| {
-            let state = state.as_ref()?;
-            reported(state.model.as_ref(), &|m| harness.check_model(m).is_ok())
-        });
-        let effort = summary.effort.or_else(|| {
-            let state = state.as_ref()?;
-            reported(state.effort.as_ref(), &|e| harness.check_effort(e).is_ok())
-        });
-        Some(start::Caller {
-            harness,
-            model,
-            effort,
-        })
+    /// The harness of the agent session running this command
+    /// (CHASM_SESSION); `None` outside an agent session.
+    fn caller(&self) -> Option<Harness> {
+        Some(self.agent(me()?).ok()?.summary.harness)
     }
 
     /// The worktree the caller works in: CHASM_WORKTREE, else the one
@@ -1240,11 +1222,12 @@ fn new(
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
     // With --json the digest, or the sent result, is the only output.
+    let shown = start.chosen.with_defaults(agent.summary.defaults.as_ref());
     if !json {
         println!("started {}", agent.address);
-        println!("as {}", start.chosen.describe());
+        println!("as {}", shown.describe());
     }
-    let started = json.then(|| start.chosen.json());
+    let started = json.then(|| shown.json());
     let code = send_as(ctx, &agent, text, SendMode::Queue, wait, json, started)?;
     Ok(code)
 }
@@ -1330,11 +1313,12 @@ fn new_worktree(
     ctx.refresh()?;
     let agent = ctx.agent(session)?;
     // With --json the digest, or the sent result, is the only output.
+    let shown = chosen.with_defaults(agent.summary.defaults.as_ref());
     if !json {
         println!("started {}", agent.address);
-        println!("as {}", chosen.describe());
+        println!("as {}", shown.describe());
     }
-    let started = json.then(|| chosen.json());
+    let started = json.then(|| shown.json());
     // The prompt may have been delivered, and its turn run, before the
     // watch starts: it reads the timeline from the start.
     let watch = wait::Watch::follow_new(&mut ctx.chasmd, session, id);

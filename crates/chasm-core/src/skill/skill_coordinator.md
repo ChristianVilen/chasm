@@ -37,11 +37,11 @@ PROMPT
 - Quote the heredoc delimiter to preserve backticks and `$`. Use `--file`
   for an existing prompt, `--base` for another base or `--worktree` instead
   of `--branch` for an existing worktree.
-- Without `--harness` or `--agent` the worker inherits your harness, model
-  and effort. Switching harnesses uses that harness's defaults. Override
-  with `--model` and `--effort` in its own terms (e.g. Claude's `opus` or
-  Pi's `<provider>/<model>`). `agent new` returns the address on delivery
-  or explains why it couldn't start.
+- Without `--harness` or `--agent` the worker runs your harness. Its model
+  and effort are that harness's defaults from the user's settings, not
+  yours. Override with `--model` and `--effort` in the harness's own terms
+  (e.g. Claude's `opus` or Pi's `<provider>/<model>`). `agent new` returns
+  the address on delivery or explains why it couldn't start.
 
 ## Act on reports
 
