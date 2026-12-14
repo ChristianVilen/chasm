@@ -728,9 +728,11 @@ fn leftover_descendants_are_terminated_after_the_child_exits() {
     fs::write(fake.path().join("script-0"), "### hang\n").unwrap();
     let pids = tempfile::tempdir().unwrap();
     // A fake-claude in its own process group, as Claude's Bash tool starts
-    // commands, and a sleep in the child's group.
-    let script = r#"set -m; "$0" & echo $! > "$1/leftover"
-set +m; /bin/sleep 600 & echo $! > "$1/groupmate"
+    // commands, and a sleep in the child's group. perl makes the group:
+    // `set -m` needs a terminal in dash.
+    let script = r#"/usr/bin/perl -e 'setpgrp(0, 0) or die; exec @ARGV or die' "$0" &
+echo $! > "$1/leftover"
+/bin/sleep 600 & echo $! > "$1/groupmate"
 exec /bin/sleep 600"#;
     let mut s = Session::fake(
         fake.path(),
@@ -1194,7 +1196,10 @@ fn a_configuration_cut_off_by_the_exit_never_reaches_the_spool() {
         !out.contains("sk-") && !out.contains("mcp_servers"),
         "{out}"
     );
-    assert_eq!(out, r#"{"chasm_withheld":{"bytes":76,"error":"truncated"}}"#);
+    assert_eq!(
+        out,
+        r#"{"chasm_withheld":{"bytes":76,"error":"truncated"}}"#
+    );
 }
 
 #[test]
