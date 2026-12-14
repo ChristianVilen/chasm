@@ -1868,8 +1868,11 @@ struct PausedMerge {
 impl PausedMerge {
     fn new(live: &Live) -> Self {
         let base = live.env.home.path().join(format!("merge-{}", now_ns()));
+        fs::create_dir_all(base.join("repo")).unwrap();
+        // The paths git reports, which chasmd knows worktrees by: macOS's
+        // temporary directory is behind a symlink.
+        let base = fs::canonicalize(&base).unwrap();
         let (root, feature) = (base.join("repo"), base.join("feature"));
-        fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q", "-b", "main"]);
         fs::write(
             root.join(".workmux.yaml"),

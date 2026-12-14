@@ -1639,13 +1639,10 @@ fn a_new_agent_takes_the_calling_session_s_harness_and_the_harness_s_own_model_a
     assert_ne!(info["model"], "claude-opus-5-5", "{info}");
     assert_ne!(info["effort"], "low", "{info}");
 
+    // Without --wait: chasm's report on the second agent reaches the
+    // caller whenever it's ready, and would end a wait with exit 6.
     let out = run(
-        &[
-            &["agent", "new", "--json", "--effort", "high"][..],
-            &wait,
-            &["done third"],
-        ]
-        .concat(),
+        &["agent", "new", "--json", "--effort", "high", "done third"],
         Some(&parent),
     );
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));

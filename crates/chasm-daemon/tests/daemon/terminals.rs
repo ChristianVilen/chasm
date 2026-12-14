@@ -561,10 +561,14 @@ fn each_profile_has_its_own_global_popup() {
         fx.child_pid(id, "1");
         let row = terminal_row(&app, ix, id).unwrap();
         assert_eq!(row.profile.as_deref(), Some(profile));
+        // Compared in the shell, as the path can be wider than a row.
         let claude_dir = base.join(format!(".claude-{profile}"));
         let mut viewer = fx.viewer(id, "1");
-        viewer.type_line("echo \"dir=$CLAUDE_CONFIG_DIR\"");
-        assert_eq!(viewer.wait_row("dir="), claude_dir.to_str().unwrap());
+        viewer.type_line(&format!(
+            "[ \"$CLAUDE_CONFIG_DIR\" = '{}' ] && echo dir=ok || echo \"dir=${{CLAUDE_CONFIG_DIR##*/}}\"",
+            claude_dir.display()
+        ));
+        assert_eq!(viewer.wait_row("dir="), "ok", "{profile}");
     }
 }
 

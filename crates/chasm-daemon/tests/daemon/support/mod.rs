@@ -25,7 +25,9 @@ use chasm_run::procs::ChannelGuard;
 use chasm_run::run_dir;
 use chasm_run::sample;
 use chasm_run::session_dir::{self, CHILD, ChildInfo, EXIT, IN_LOG, INTENT, InRecord, Intent};
-use chasm_shim_protocol::{Event, Features, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg};
+use chasm_shim_protocol::{
+    Event, Features, PROTOCOL, Request, Role, ShimKind, read_msg, write_msg,
+};
 use rusqlite::Connection;
 
 pub mod app;
@@ -165,8 +167,10 @@ impl Env {
         daemon
     }
 
-    /// Starts an in-process daemon without recovering.
+    /// Starts an in-process daemon without recovering. A dropped daemon's
+    /// threads hold its lock until they end, so this waits for them first.
     pub fn daemon_unrecovered(&self) -> Daemon {
+        self.wait_lock_free();
         Daemon::start(self.paths.clone()).unwrap()
     }
 

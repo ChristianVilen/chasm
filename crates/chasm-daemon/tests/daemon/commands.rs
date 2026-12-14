@@ -6022,7 +6022,6 @@ fn resolution_of(live: &Live, session: &str, request: &RequestId) -> Option<Reso
 fn a_plan_approved_to_accept_edits_leaves_plan_mode_for_accept_edits() {
     let live = Live::new(&["### respond"]);
     let mut app = App::new(&live);
-    let index = app.subscribe(Topic::Index {});
     let session = new_session(&live, &mut app);
     let session_id = session.to_string();
     let request = proposed_plan(&live, &mut app, session);
@@ -6045,9 +6044,19 @@ fn a_plan_approved_to_accept_edits_leaves_plan_mode_for_accept_edits() {
         answer["response"]["response"]["updatedPermissions"],
         serde_json::json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]),
     );
-    app.wait("the mode kept", |app| {
-        app.summary(index, session)
-            .is_some_and(|s| s.mode == Some(chasm_model::AgentMode::AcceptEdits))
+    // The session's choice, which its later runs are given. The Index
+    // shows it only until this run has been given it too.
+    wait_until("the mode kept", || {
+        let mode: Option<String> = live
+            .env
+            .db()
+            .query_row(
+                "SELECT mode FROM sessions WHERE session_id = ?1",
+                [&session_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        mode.as_deref() == Some("acceptEdits")
     });
     wait_until("the approval recorded", || {
         matches!(
