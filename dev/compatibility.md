@@ -32,6 +32,8 @@ chasmd speaks one protocol and refuses a `Hello` whose range lacks it with
 | App | Older | Offers Restart Chasm (⌘R), reopening the app at its path as the new build. Never stops a newer chasmd. |
 | `chasm ctl start`, `stop`, `restart` | Same or newer | As the app: chasmd is asked to exit, and `start` starts this build's. |
 | `chasm ctl start`, `stop`, `restart` | Older | chasmd refuses with `OlderBuild` and keeps running. |
+| `chasm ctl upgrade` | Newer, any protocol | Sends `ShutdownForUpgrade` (on the welcomed connection when the protocol matches), then starts this build's chasmd. Run by `chasm update` from the new installation. |
+| `chasm ctl upgrade` | Same or older | Leaves chasmd running. |
 | Any other command | Any | Fails with the refusal. |
 
 chasmd accepts `ShutdownForUpgrade` only from a build sequence at least its

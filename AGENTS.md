@@ -55,5 +55,6 @@ A user-visible change adds one bullet under `## Unreleased` in
 
 - UI work: read `dev/ui.md` first.
 - Upgrades, channels and the bundle: `dev/compatibility.md`.
+- Releases, release keys and self-update: `dev/releasing.md`.
 - Reference projects (`orca`, `paseo`, `t3code`) are in `~/code/refs/`; read,
   don't edit.
