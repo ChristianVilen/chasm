@@ -198,6 +198,17 @@ impl Started {
     }
 }
 
+fn crash_loop_lead() -> String {
+    format!("chasmd exited {CRASH_LIMIT} times")
+}
+
+/// Whether a connection error is the one given once chasmd has exited
+/// [`CRASH_LIMIT`] times within [`CRASH_WINDOW`]: no chasmd is started
+/// again until the connection is retried.
+pub fn stopped_starting(error: &str) -> bool {
+    error.starts_with(&crash_loop_lead())
+}
+
 /// Bytes of chasmd's log a crash-loop error quotes.
 const LOG_TAIL: u64 = 2048;
 
@@ -238,7 +249,8 @@ impl ChannelConnector {
         if !started.may_start() {
             let log = self.paths.data_dir.join(daemon::LOG_FILE);
             let mut message = format!(
-                "chasmd exited {CRASH_LIMIT} times within {} s; see {}",
+                "{} within {} s; see {}",
+                crash_loop_lead(),
                 CRASH_WINDOW.as_secs(),
                 log.display()
             );
@@ -1029,6 +1041,25 @@ mod tests {
             started.exited(t0 + (CRASH_WINDOW / 2 + Duration::from_secs(1)) * i);
             assert!(started.may_start(), "exit {i}");
         }
+    }
+
+    /// The error a tripped connector gives says so, and no other does.
+    #[test]
+    fn a_tripped_connector_says_it_stopped_starting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let channel = chasm_core::channel::Channel::parse("trip").unwrap();
+        let paths = ChannelPaths::new(channel, tmp.path(), 0);
+        let mut connector = ChannelConnector::new(paths, true);
+        {
+            let mut started = connector.started.lock().unwrap();
+            let now = Instant::now();
+            for _ in 0..CRASH_LIMIT {
+                started.exited(now);
+            }
+        }
+        let error = connector.ensure_started().unwrap_err().to_string();
+        assert!(stopped_starting(&error), "{error}");
+        assert!(!stopped_starting("connection refused"));
     }
 
     #[test]

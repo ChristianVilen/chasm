@@ -39,7 +39,7 @@ pub mod terminal;
 
 pub use conn::{
     BACKOFF_MAX, BACKOFF_MIN, CRASH_LIMIT, CRASH_WINDOW, ChannelConnector, Client, Connector,
-    EVENT_CAPACITY, Events, Upgrade, shutdown_older,
+    EVENT_CAPACITY, Events, Upgrade, shutdown_older, stopped_starting,
 };
 pub use core::{
     ClientCore, Config, ConnState, Effects, Event, Incompatible, JobsWatch, RESYNC_HEALTHY,
