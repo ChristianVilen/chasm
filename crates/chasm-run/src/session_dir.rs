@@ -10,12 +10,15 @@
 //! | `out.idx` | shim | Framed [`IdxRecord`]s, one per complete stdout line |
 //! | `in.log` | shim | Framed [`InRecord`]s, one per state of each `Write` |
 //! | `exit.json` | shim | [`ExitInfo`], once the child has exited |
+//! | `last_frame.bin` | PTY shim | The screen the child left, as one framed full `Frame` without scrollback, written before `exit.json` |
 //! | `abandoned` | chasmd | Empty; written by recovery under the lock when a run never recorded a child. A shim refuses a directory that has it |
 //! | `shim.log` | shim | The shim's own diagnostics |
 //! | `pastes/` | terminal viewer | Private clipboard PNGs until the PTY child exits |
 //!
 //! A PTY session has only `shim.lock`, `intent.json`, `child.json`,
-//! `exit.json`, `shim.log` and optional `pastes/`: its output lives in the shim's terminal.
+//! `last_frame.bin`, `exit.json`, `shim.log` and optional `pastes/`: its
+//! output lives in the shim's terminal, and `last_frame.bin` keeps the
+//! screen for a viewer that attaches after the shim is gone.
 //!
 //! JSON files are replaced whole by write-then-rename. `out.idx` and `in.log`
 //! use the checksummed frames of [`chasm_shim_protocol::framing`] with a CBOR
@@ -41,6 +44,7 @@ pub const LOCK: &str = "shim.lock";
 pub const INTENT: &str = "intent.json";
 pub const CHILD: &str = "child.json";
 pub const EXIT: &str = "exit.json";
+pub const LAST_FRAME: &str = "last_frame.bin";
 pub const ABANDONED: &str = "abandoned";
 pub const OUT: &str = "out.bin";
 pub const ERR: &str = "err.bin";
@@ -308,6 +312,11 @@ pub fn write_json_ephemeral<T: Serialize>(dir: &Path, name: &str, value: &T) -> 
 /// [`write_json_atomic`] for bytes already encoded.
 pub fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     write_replacing(dir, name, bytes, true)
+}
+
+/// [`write_json_ephemeral`] for bytes already encoded.
+pub fn write_ephemeral(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    write_replacing(dir, name, bytes, false)
 }
 
 fn write_replacing(dir: &Path, name: &str, bytes: &[u8], durable: bool) -> io::Result<()> {

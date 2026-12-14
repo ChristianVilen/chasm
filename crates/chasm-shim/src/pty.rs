@@ -70,7 +70,9 @@ use crate::find;
 use crate::frames::{ClientFrames, Snapshot, get_rows};
 use crate::pty_writer::{Class, Rejected, WriteQueue};
 use crate::vt::{Core, HISTORY, MAX_HISTORY, Output, Theme};
-use chasm_run::session_dir::{self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, RUN_TOKEN_ENV};
+use chasm_run::session_dir::{
+    self, ChildInfo, EXIT, ExitInfo, INTENT, Intent, LAST_FRAME, RUN_TOKEN_ENV,
+};
 use chasm_shim_protocol::FindQuery;
 
 /// Shortest time between two frames to one client.
@@ -1320,9 +1322,10 @@ impl Shim {
         self.publish(Some(term), 0, out);
     }
 
-    /// After the reader finishes, writes `exit.json` and lets clients see
-    /// the last frame and `Exited`.
+    /// After the reader finishes, writes `last_frame.bin` and `exit.json`
+    /// and lets clients see the last frame and `Exited`.
     fn finish(&self, status: ExitStatus, ran: Duration) -> Result<(), String> {
+        self.save_last_frame();
         let (final_offset, typed) = {
             let st = self.state();
             (st.out_end, st.typed)
@@ -1354,6 +1357,27 @@ impl Shim {
             st = self.changed.wait_timeout(st, left).unwrap().0;
         }
         Ok(())
+    }
+
+    /// Keeps the screen the child left for a viewer that attaches only
+    /// after the shim is gone, as one for a command that failed at once
+    /// does. Without the shim no `GetRows` is answered, so it has no
+    /// scrollback.
+    fn save_last_frame(&self) {
+        let snap = self.snapshot();
+        let Some(mut frame) = ClientFrames::new(Features::EMPTY).frame(&snap, || 1) else {
+            return;
+        };
+        frame.history_len = 0;
+        let saved = chasm_shim_protocol::encode_msg(&frame)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                session_dir::write_ephemeral(&self.dir, LAST_FRAME, &bytes)
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = saved {
+            log!("cannot write {LAST_FRAME}: {e}");
+        }
     }
 }
 

@@ -18,7 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chasm_client::terminal::Status;
 use chasm_config::{Dir, Paste};
-use chasm_model::{ActionId, TerminalId};
+use chasm_model::{ActionId, RunSeq, TerminalId};
 use chasm_protocol::TerminalLifecycle;
 use chasm_protocol::{ActResult, Action, Created};
 use gpui::{ClipboardItem, Context, FocusHandle, Focusable as _, WeakEntity, Window};
@@ -370,17 +370,17 @@ impl Shell {
             }
             (None, Some(row)) => match &row.lifecycle {
                 TerminalLifecycle::Running {} => {
-                    let run = row.run;
-                    if !self.terminals.get(&id).is_some_and(|m| m.run == run) {
-                        self.mount(id, run, true, window, cx);
-                    }
-                    if let Some(popup) = &mut self.popup {
-                        popup.shown = Some((id, run));
-                        popup.start_grace = None;
-                    }
+                    self.show_command(id, row.run, window, cx);
                     None
                 }
-                TerminalLifecycle::Exited { status, signal } => Some((*status, *signal)),
+                // A command that failed before it was shown still shows
+                // the screen it left, which its viewer reads from the run.
+                TerminalLifecycle::Exited { status, signal } => {
+                    if ending(*status, *signal) == Ending::Failed {
+                        self.show_command(id, row.run, window, cx);
+                    }
+                    Some((*status, *signal))
+                }
                 TerminalLifecycle::Failed { message } | TerminalLifecycle::Blocked { message } => {
                     let notice = format!("The popup's command couldn't run: {message}");
                     self.hide_popup(cx);
@@ -416,6 +416,27 @@ impl Shell {
             } else {
                 window.focus(&pane, cx);
             }
+        }
+    }
+
+    /// Shows run `run` of the command's terminal `id` in the popup.
+    fn show_command(
+        &mut self,
+        id: TerminalId,
+        run: RunSeq,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.terminals.get(&id).is_some_and(|m| m.run == run) {
+            self.mount(id, run, true, window, cx);
+            // The popup's own footer says how the command ended.
+            if let Some(mounted) = self.terminals.get(&id) {
+                mounted.pane.update(cx, |pane, _| pane.hide_exit_notice());
+            }
+        }
+        if let Some(popup) = &mut self.popup {
+            popup.shown = Some((id, run));
+            popup.start_grace = None;
         }
     }
 

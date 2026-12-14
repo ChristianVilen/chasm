@@ -359,7 +359,8 @@ impl Shell {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(popup.start_grace.is_none(), |body| {
+                // A command that ended isn't starting.
+                .when(popup.start_grace.is_none() && failed.is_none(), |body| {
                     body.child(placeholder(starting))
                 }),
         };
@@ -600,6 +601,119 @@ mod tests {
             shell.read_with(cx, |shell, _| shell.popup.as_ref().map(|p| p.of.clone())),
             Some(own)
         );
+    }
+
+    /// What an open command popup has: the run it shows, mounted, and how
+    /// it says the command failed.
+    type CommandShown = (Option<(TerminalId, RunSeq)>, Option<String>);
+
+    /// Opens a command popup over `/repo` whose terminal, 41, the Index
+    /// first names as already exited with `status` or `signal`.
+    /// Returns what the popup then shows, or `None` when it closed.
+    fn command_exiting_at_once(
+        cx: &mut TestAppContext,
+        status: Option<i32>,
+        signal: Option<i32>,
+    ) -> Option<CommandShown> {
+        let (shell, cx) = mount(cx);
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let rows = vec![
+            Row::Daemon(DaemonRow {
+                profiles: vec![profile_row("work", "Work")],
+                phase: DaemonPhase::Ready {},
+                harnesses: vec![],
+                usage: vec![],
+                plugin_problem: None,
+            }),
+            of("work", project("p", "Repo", "/repo")),
+            worktree("p", "/repo", Some("main"), true),
+        ];
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, true, 0, rows), cx);
+        });
+        select(&shell, cx, wt("p", "/repo"), 1, PopupScope::Worktree);
+        shell.update_in(cx, |shell, window, cx| {
+            let run = command_popup::PopupCommand {
+                name: "missing".into(),
+                command: "nosuchcommand-xyz".into(),
+                dir: None,
+                env: Vec::new(),
+                size: chasm_config::SizeSpec::Preset("medium".into()),
+                paste: chasm_config::Paste::Paste,
+            };
+            shell.open_command_popup(wt("p", "/repo"), run, window, cx);
+        });
+        cx.run_until_parked();
+        let [(action, _)] = (acted(cx).into_iter())
+            .filter(|(_, a)| matches!(a, Action::RunPopup { .. }))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{:?}", acted(cx));
+        };
+        let terminal: TerminalId = id(41);
+        // The first the Index says of it is that it exited; chasmd sends
+        // its row before the `Ack`.
+        let row = TerminalRow {
+            id: terminal,
+            worktree: wt("p", "/repo"),
+            kind: chasm_protocol::TerminalKind::CommandPopup,
+            profile: Some("work".into()),
+            run: RunSeq(1),
+            lifecycle: TerminalLifecycle::Exited { status, signal },
+            title: None,
+            cwd: None,
+            foreground: None,
+            created_ms: 1,
+            last_activity_ms: 1,
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        };
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, 1, vec![Row::Terminal(row)]), cx);
+        });
+        cx.run_until_parked();
+        ack(
+            cx,
+            action,
+            ActResult::Done {
+                created: Some(Created::Terminal { terminal }),
+                draft_rev: None,
+            },
+        );
+        shell.read_with(cx, |shell, _| {
+            let popup = shell.popup.as_ref()?;
+            let failed = popup.command.as_ref().and_then(|c| c.failed.clone());
+            let mounted = popup
+                .shown
+                .filter(|(id, run)| shell.terminals.get(id).is_some_and(|m| m.run == *run));
+            Some((mounted, failed))
+        })
+    }
+
+    /// A command that failed before the popup showed it is shown anyway,
+    /// its view reading the screen it left, beside how it ended.
+    #[gpui::test]
+    fn a_command_failing_at_once_shows_its_screen(cx: &mut TestAppContext) {
+        assert_eq!(
+            command_exiting_at_once(cx, Some(127), None),
+            Some((
+                Some((id(41), RunSeq(1))),
+                Some("missing exited with status 127".into())
+            ))
+        );
+    }
+
+    #[gpui::test]
+    fn a_command_succeeding_at_once_closes(cx: &mut TestAppContext) {
+        assert_eq!(command_exiting_at_once(cx, Some(0), None), None);
+    }
+
+    #[gpui::test]
+    fn a_command_cancelled_at_once_closes(cx: &mut TestAppContext) {
+        assert_eq!(command_exiting_at_once(cx, Some(130), None), None);
     }
 
     /// Whether the card says the shell is starting: only with nothing

@@ -63,8 +63,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
 use chasm_run::session_dir::{self, ExitInfo};
 use chasm_shim_protocol::{
-    Effect, Event, Features, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, RowShift, Screen,
-    read_msg, write_gated,
+    Effect, Event, Features, Frame, Hyperlink, InputEvent, Refusal, Request, Rgb, Row, RowShift,
+    Screen, read_msg, write_gated,
 };
 pub use chasm_shim_protocol::{FindMatch, FindQuery, Found, MAX_FIND_QUERY};
 
@@ -115,6 +115,12 @@ pub trait ShimConnector: Send + 'static {
     fn exited(&self, _target: &Target) -> Option<(Option<i32>, Option<i32>)> {
         None
     }
+
+    /// The screen the target's child left, if its shim saved it, as a
+    /// full frame without scrollback.
+    fn last_frame(&self, _target: &Target) -> Option<Frame> {
+        None
+    }
 }
 
 impl<F: FnMut(&Target) -> io::Result<UnixStream> + Send + 'static> ShimConnector for F {
@@ -141,6 +147,13 @@ impl ShimConnector for ShimSocket {
         let dir = chasm_run::run_dir(&self.0, &target.session_id, &target.run_id);
         let exit: ExitInfo = session_dir::read_json(&dir, session_dir::EXIT).ok()??;
         Some((exit.status, exit.signal))
+    }
+
+    fn last_frame(&self, target: &Target) -> Option<Frame> {
+        let dir = chasm_run::run_dir(&self.0, &target.session_id, &target.run_id);
+        let file = std::fs::File::open(dir.join(session_dir::LAST_FRAME)).ok()?;
+        let frame: Frame = read_msg(&mut BufReader::new(file)).ok()??;
+        frame.full.then_some(frame)
     }
 }
 
@@ -603,9 +616,16 @@ impl Shared {
                 Err(e) => {
                     // A shim that recorded its child's exit and takes no
                     // viewer is gone, or about to be: nothing more comes
-                    // from it. One still draining is served its last frame.
+                    // from it but the screen it saved. One still draining
+                    // is served its last frame.
                     if let Some((status, signal)) = connector.exited(target) {
-                        self.update(|s| s.exited(status, signal));
+                        let last = connector.last_frame(target);
+                        self.update(|s| {
+                            if let Some(frame) = &last {
+                                s.last_frame(frame);
+                            }
+                            s.exited(status, signal)
+                        });
                         return;
                     }
                     e.to_string()

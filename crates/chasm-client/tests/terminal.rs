@@ -556,14 +556,15 @@ fn paused_frames_hold_the_screen_but_not_input_or_the_last_frame() {
     );
 }
 
-/// A viewer opened after the shim is gone reads how the child exited
-/// from its run directory, instead of failing to reach the shim.
+/// A viewer opened after the shim is gone reads how the child exited,
+/// and the screen it left, from its run directory, instead of failing to
+/// reach the shim.
 #[test]
 fn a_viewer_after_the_shim_is_gone_sees_the_exit() {
     let mut shell = Shell::start();
     let viewer = shell.open();
     ready(&viewer);
-    type_line(&viewer, "exit 37");
+    type_line(&viewer, "echo left-$((6 * 7)); exit 37");
     until(&viewer, "the exit", |v| {
         matches!(v.status(), Status::Exited { .. })
     });
@@ -581,5 +582,7 @@ fn a_viewer_after_the_shim_is_gone_sees_the_exit() {
             signal: None
         }
     );
+    let rows = late.with_screen(|s| s.map(|s| s.text()).unwrap_or_default());
+    assert!(rows.iter().any(|r| r == "left-42"), "{rows:#?}");
     assert!(started.elapsed() < chasm_client::terminal::OUTAGE_LIMIT);
 }

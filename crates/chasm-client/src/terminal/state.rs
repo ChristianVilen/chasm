@@ -368,6 +368,12 @@ impl State {
         self.set_status(Status::Exited { status, signal })
     }
 
+    /// Shows `frame`, the full frame a gone shim saved, in place of any
+    /// screen a connection left.
+    pub fn last_frame(&mut self, frame: &Frame) -> bool {
+        frame.full && self.frame(frame)
+    }
+
     pub fn fail(&mut self, failure: Failure) -> bool {
         self.end_connection(false);
         self.set_status(Status::Failed(failure))
