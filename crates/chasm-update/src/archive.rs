@@ -205,7 +205,10 @@ impl Extensions {
                 _ => {
                     if let Some(name) = key.strip_prefix(XATTR_PREFIX)
                         && name.starts_with(CODE_SIGNATURE_ATTRIBUTES)
-                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+                        // Developer ID signing adds CodeRequirements-1.
+                        && name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
                     {
                         extensions
                             .attributes
@@ -397,7 +400,10 @@ pub(crate) mod tests {
     #[test]
     fn rejects_entries_that_could_escape_or_aren_t_plain() {
         let cases: Vec<(&str, Vec<u8>)> = vec![
-            ("parent", tar_gz(&[Item::RawPath("Chasm.app/../evil", b"x")])),
+            (
+                "parent",
+                tar_gz(&[Item::RawPath("Chasm.app/../evil", b"x")]),
+            ),
             ("absolute", tar_gz(&[Item::RawPath("/tmp/evil", b"x")])),
             ("other root", tar_gz(&[Item::File("other/x", b"x", 0o644)])),
             (
@@ -406,7 +412,10 @@ pub(crate) mod tests {
             ),
             (
                 "symlink",
-                tar_gz(&[Item::Dir("Chasm.app/"), Item::Symlink("Chasm.app/l", "/etc")]),
+                tar_gz(&[
+                    Item::Dir("Chasm.app/"),
+                    Item::Symlink("Chasm.app/l", "/etc"),
+                ]),
             ),
             (
                 "hard link",
@@ -457,6 +466,7 @@ pub(crate) mod tests {
         let bytes = tar_gz(&[
             Item::Pax(&[
                 ("SCHILY.xattr.com.apple.cs.CodeSignature", signature),
+                ("SCHILY.xattr.com.apple.cs.CodeRequirements-1", b"req"),
                 ("LIBARCHIVE.xattr.com.apple.provenance", b"AQIA"),
                 ("path", long.as_bytes()),
             ]),
@@ -495,6 +505,10 @@ pub(crate) mod tests {
             assert_eq!(
                 attribute(&named, "com.apple.cs.CodeSignature").as_deref(),
                 Some(signature)
+            );
+            assert_eq!(
+                attribute(&named, "com.apple.cs.CodeRequirements-1").as_deref(),
+                Some(&b"req"[..])
             );
             // macOS gives new files a provenance of its own; the archive's
             // must not replace it.
