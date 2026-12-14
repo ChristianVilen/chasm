@@ -1124,6 +1124,7 @@ impl SessionPub {
             | FetchReq::RemovedWorktrees { .. }
             | FetchReq::PullRequests { .. }
             | FetchReq::Branches { .. }
+            | FetchReq::StartModels { .. }
             | FetchReq::Interaction { .. }
             | FetchReq::Mcp { .. }
             | FetchReq::RewindPreview { .. }

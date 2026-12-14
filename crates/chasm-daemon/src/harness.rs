@@ -527,6 +527,32 @@ pub(crate) fn startable(
     }
 }
 
+/// Answers [`FetchReq::StartModels`](chasm_protocol::FetchReq::StartModels):
+/// the models a new session of `harness` in `cwd` can start on, and the
+/// one its agent's settings name. None for a harness chasm knows the
+/// models of without its agent; `Internal` with why for one it can't
+/// start in `cwd`'s profile.
+pub(crate) fn start_models(
+    shared: &Shared,
+    harness: Harness,
+    cwd: &Path,
+) -> Result<chasm_protocol::FetchBody, chasm_protocol::FetchError> {
+    if !harness.caps().reported_models {
+        return Ok(chasm_protocol::FetchBody::StartModels {
+            models: Vec::new(),
+            default: None,
+        });
+    }
+    let internal = |message: String| chasm_protocol::FetchError::Internal { message };
+    let profile = crate::profile::for_new(shared, cwd).map_err(|e| internal(e.into()))?;
+    startable(harness, &profile).map_err(|e| internal(e.to_string()))?;
+    let default = defaults::of_session(&profile, harness, cwd, None, None)
+        .model
+        .map(|m| m.value().to_owned());
+    let models = shared.engine().start_models(harness, cwd, profile);
+    Ok(chasm_protocol::FetchBody::StartModels { models, default })
+}
+
 /// Whether chasmd can start `harness`'s agents in `profile`, for clients
 /// to say.
 pub(crate) fn availability(harness: Harness, profile: &Profile) -> Availability {

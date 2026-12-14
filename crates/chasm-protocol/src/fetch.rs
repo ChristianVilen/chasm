@@ -143,6 +143,13 @@ pub enum FetchReq {
     /// root is still there, and the git repositories directly under
     /// chasmd's project roots, by path.
     Repos {},
+    /// The models a new session of `harness` in `cwd` can start on, as
+    /// its agent lists them (the composer's picker's list), for checking
+    /// a model or effort before anything starts: the list last read for
+    /// that directory, or one read now if there is none. Answered at
+    /// once, with none, for a harness whose models chasm knows without its
+    /// agent; `Internal` with why when the harness can't start there.
+    StartModels { harness: Harness, cwd: String },
     /// What rewinding `session` to its prompt `to` would do, for the
     /// dialog that asks; see [`Action::Rewind`](crate::Action::Rewind).
     RewindPreview { session: SessionId, to: ItemId },
@@ -278,6 +285,15 @@ pub enum FetchBody {
         /// roots and the project roots.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         roots: Vec<RepoRoot>,
+    },
+    StartModels {
+        /// Empty when they can't be known: the agent can't be started,
+        /// or listed none.
+        models: Vec<chasm_model::ModelOption>,
+        /// The model the agent's settings start a session on, if they
+        /// name one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        default: Option<String>,
     },
     RewindPreview {
         preview: RewindPreview,

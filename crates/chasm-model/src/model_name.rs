@@ -110,6 +110,50 @@ impl Harness {
         ))
     }
 
+    /// Whether `model` and `effort` are what a session of this harness can
+    /// start on, by the models its agent lists ([`ModelOption`]s, as read
+    /// for the composer's picker): `model` one of them, and `effort` one
+    /// its model offers, that model being `model`, else `default` (what
+    /// the agent's settings start on), else the one the agent marks its
+    /// default. A model listing no efforts leaves the effort to
+    /// [`check_effort`](Self::check_effort). For a harness that lists its
+    /// models ([`reported_models`](crate::HarnessCaps::reported_models)),
+    /// on top of `check_model` and `check_effort`. An empty list, models
+    /// not known, passes anything.
+    pub fn check_listed(
+        self,
+        models: &[crate::ModelOption],
+        model: Option<&str>,
+        effort: Option<&str>,
+        default: Option<&str>,
+    ) -> Result<(), String> {
+        if models.is_empty() {
+            return Ok(());
+        }
+        let found = match model {
+            Some(model) => Some(crate::ModelOption::find(models, model).ok_or_else(|| {
+                format!(
+                    "unknown model {model:?} for {self}; one of {}",
+                    choices(models.iter().map(|m| m.id.as_str()))
+                )
+            })?),
+            None => default
+                .and_then(|d| crate::ModelOption::find(models, d))
+                .or_else(|| models.iter().find(|m| m.default)),
+        };
+        if let (Some(effort), Some(found)) = (effort, found)
+            && !found.efforts.is_empty()
+            && !found.efforts.iter().any(|e| e == effort)
+        {
+            return Err(format!(
+                "unknown effort {effort:?} for {self} on {}; one of {}",
+                found.id,
+                choices(found.efforts.iter().map(String::as_str))
+            ));
+        }
+        Ok(())
+    }
+
     /// The choice that is `model`, by its ID or by a model the agent
     /// resolves it to: Claude Code's aliases name a family, so
     /// `claude-opus-5-5`, `claude-opus-5-6` and `claude-opus-5-5[1m]` are
@@ -121,6 +165,20 @@ impl Harness {
             .iter()
             .find(|c| c.id == model || family.as_deref() == Some(c.id))
     }
+}
+
+/// The most choices an error lists.
+const MAX_CHOICES: usize = 40;
+
+/// `ids` comma apart, the first [`MAX_CHOICES`] of them, and how many
+/// more there are.
+fn choices<'a>(ids: impl ExactSizeIterator<Item = &'a str>) -> String {
+    let more = ids.len().saturating_sub(MAX_CHOICES);
+    let mut out = ids.take(MAX_CHOICES).collect::<Vec<_>>().join(", ");
+    if more > 0 {
+        out += &format!(", and {more} more");
+    }
+    out
 }
 
 /// `model` as people say it. A model choice's ID is its name; a Claude
@@ -416,6 +474,74 @@ mod tests {
         assert_eq!(id("claude-3-5-sonnet-20241022"), None);
         assert_eq!(id("gpt-5.2"), None);
         assert_eq!(Harness::Agy.model_choice("Gemini 4 Neon (High)"), None);
+    }
+
+    #[test]
+    fn a_start_choice_is_checked_against_the_listed_models() {
+        let option = |id: &str, efforts: &[&str], default| crate::ModelOption {
+            id: id.to_owned(),
+            name: id.to_uppercase(),
+            provider: None,
+            efforts: efforts.iter().map(|e| (*e).to_owned()).collect(),
+            default,
+            default_effort: None,
+            speeds: Vec::new(),
+        };
+        let codex = [
+            option("gpt-6.2-sol", &["low", "high"], true),
+            option("gpt-6.2-astra", &["low", "high", "xhigh"], false),
+        ];
+        let check =
+            |model, effort, default| Harness::Codex.check_listed(&codex, model, effort, default);
+        assert!(check(Some("gpt-6.2-sol"), Some("high"), None).is_ok());
+        // By the name the agent shows, too.
+        assert!(check(Some("GPT-6.2-ASTRA"), None, None).is_ok());
+        let err = check(Some("nope"), None, None).unwrap_err();
+        assert_eq!(
+            err,
+            "unknown model \"nope\" for codex; one of gpt-6.2-sol, gpt-6.2-astra"
+        );
+        let err = check(Some("gpt-6.2-sol"), Some("xhigh"), None).unwrap_err();
+        assert_eq!(
+            err,
+            "unknown effort \"xhigh\" for codex on gpt-6.2-sol; one of low, high"
+        );
+        // Without a model, the effort is the default model's.
+        assert!(check(None, Some("xhigh"), None).is_err());
+        assert!(check(None, Some("xhigh"), Some("gpt-6.2-astra")).is_ok());
+        // Pi's models are `<provider>/<ID>`, and may be named without it.
+        let pi = [option("openai/gpt-6.2-sol", &[], false)];
+        assert!(
+            Harness::Pi
+                .check_listed(&pi, Some("gpt-6.2-sol"), Some("high"), None)
+                .is_ok()
+        );
+        assert!(
+            Harness::Pi
+                .check_listed(&pi, Some("x/y"), None, None)
+                .is_err()
+        );
+        // agy's models carry their levels as efforts.
+        let agy = [option("gemini-4-neon", &["low", "high"], false)];
+        assert!(
+            Harness::Agy
+                .check_listed(&agy, Some("gemini-4-neon"), Some("medium"), None)
+                .is_err()
+        );
+        // Not knowing the models, anything goes.
+        assert!(
+            Harness::Codex
+                .check_listed(&[], Some("nope"), Some("x"), None)
+                .is_ok()
+        );
+        // A long list is cut.
+        let many: Vec<_> = (0..50)
+            .map(|n| option(&format!("m{n}"), &[], false))
+            .collect();
+        let err = Harness::Pi
+            .check_listed(&many, Some("x/y"), None, None)
+            .unwrap_err();
+        assert!(err.ends_with(", m39, and 10 more"), "{err}");
     }
 
     #[test]

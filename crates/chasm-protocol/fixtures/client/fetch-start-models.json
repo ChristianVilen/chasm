@@ -1,0 +1,11 @@
+{
+  "Fetch": {
+    "req": 14,
+    "what": {
+      "StartModels": {
+        "harness": "Codex",
+        "cwd": "/code/chasm"
+      }
+    }
+  }
+}

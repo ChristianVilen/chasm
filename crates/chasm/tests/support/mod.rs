@@ -93,18 +93,71 @@ impl Chasm {
             vars: vec![
                 (
                     "CHASMD_BIN",
-                    chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN")
-                        .into(),
+                    chasm_fake::locate::cargo_bin(
+                        "chasm-daemon",
+                        "chasmd",
+                        "CHASM_TEST_CHASMD_BIN",
+                    )
+                    .into(),
                 ),
                 (
                     "CHASM_SHIM_BIN",
-                    chasm_fake::locate::cargo_bin("chasm-shim", "chasm-shim", "CHASM_TEST_SHIM_BIN")
-                        .into(),
+                    chasm_fake::locate::cargo_bin(
+                        "chasm-shim",
+                        "chasm-shim",
+                        "CHASM_TEST_SHIM_BIN",
+                    )
+                    .into(),
                 ),
                 ("CHASM_CLAUDE_BIN", claude.into()),
             ],
             repo,
         }
+    }
+
+    /// Makes chasmd run fake-codex, fake-pi and fake-agy as those
+    /// harnesses, each keeping its records in a directory of its own under
+    /// `fake`, which is returned by harness name. Before [`Self::up`].
+    pub fn fake_harnesses(&mut self) -> Vec<(&'static str, PathBuf)> {
+        let fakes = [
+            (
+                "codex",
+                "FAKE_CODEX_DIR",
+                "CHASM_CODEX_BIN",
+                chasm_fake::codex::fake_codex(),
+            ),
+            (
+                "pi",
+                "FAKE_PI_DIR",
+                "CHASM_PI_BIN",
+                chasm_fake::pi::fake_pi(),
+            ),
+            (
+                "agy",
+                "FAKE_AGY_DIR",
+                "CHASM_AGY_BIN",
+                chasm_fake::agy::fake_agy(),
+            ),
+        ];
+        let mut dirs = Vec::new();
+        for (name, dir_var, bin_var, fake) in fakes {
+            let dir = self.fake.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            let wrapper = self.home.path().join(name);
+            std::fs::write(
+                &wrapper,
+                format!(
+                    "#!/bin/sh\n{dir_var}='{}' exec '{}' \"$@\"\n",
+                    dir.display(),
+                    fake.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+            self.vars.push((bin_var, wrapper.into()));
+            dirs.push((name, dir));
+        }
+        dirs
     }
 
     /// Starts chasmd and registers the project.

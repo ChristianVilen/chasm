@@ -1,10 +1,10 @@
 //! `chasm agent remove`.
 
 use anyhow::{Result, bail};
-use clap::Args;
 use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchReq, Rejection, WorktreeRef,
 };
+use clap::Args;
 
 use super::{Ctx, address, rejection, review};
 
@@ -145,7 +145,7 @@ pub(super) fn run(ctx: &mut Ctx<'_>, worktree: WorktreeRef, opts: RemoveOpts) ->
     }
 }
 
-fn fetch_error(e: &FetchError) -> String {
+pub(super) fn fetch_error(e: &FetchError) -> String {
     match e {
         FetchError::Internal { message } => message.clone(),
         other => format!("{other:?}"),

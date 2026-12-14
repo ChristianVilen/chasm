@@ -756,6 +756,132 @@ fn new_takes_a_model_and_effort_and_refuses_unknown_ones() {
     assert!(worktrees(&chasm, &[]).iter().all(|(a, _)| a != "v"));
 }
 
+/// A harness whose agent lists its models has a model or effort checked
+/// against that list, the composer's picker's, before anything starts.
+#[test]
+fn new_refuses_a_model_or_effort_the_harness_does_not_list() {
+    let mut chasm = Chasm::prepare("listed", 0);
+    let dirs = chasm.fake_harnesses();
+    chasm.up();
+    let config = chasm.home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "agents:\n  presets:\n    bad: { harness: codex, model: nope }\n",
+    )
+    .unwrap();
+    let codex_efforts = "for codex on gpt-6.2-sol; one of low, medium, high";
+    for (args, wants) in [
+        (
+            &["--harness", "codex", "--model", "nope"][..],
+            "unknown model \"nope\" for codex; one of gpt-6.2-sol, gpt-6-astra".to_owned(),
+        ),
+        // Without a model, the effort is the default model's.
+        (
+            &["--harness", "codex", "--effort", "xhigh"][..],
+            format!("unknown effort \"xhigh\" {codex_efforts}"),
+        ),
+        (
+            &[
+                "--harness",
+                "codex",
+                "--model",
+                "gpt-6.2-sol",
+                "--effort",
+                "xhigh",
+            ][..],
+            format!("unknown effort \"xhigh\" {codex_efforts}"),
+        ),
+        (
+            &["--harness", "codex", "--branch", "w", "--model", "nope"][..],
+            "unknown model \"nope\" for codex".to_owned(),
+        ),
+        (
+            &["--agent", "bad"][..],
+            "unknown model \"nope\" for codex".to_owned(),
+        ),
+        (
+            &["--harness", "pi", "--model", "openai/nope"][..],
+            "unknown model \"openai/nope\" for pi; one of openai/gpt-6.2-sol, local/tiny"
+                .to_owned(),
+        ),
+        (
+            &["--harness", "agy", "--model", "gemini-9"][..],
+            "unknown model \"gemini-9\" for agy; one of gemini-4-neon, gemini-pro-orchestrator"
+                .to_owned(),
+        ),
+        (
+            &[
+                "--harness",
+                "agy",
+                "--model",
+                "gemini-4-neon",
+                "--effort",
+                "medium",
+            ][..],
+            "unknown effort \"medium\" for agy on gemini-4-neon; one of low, high".to_owned(),
+        ),
+    ] {
+        let out = chasm
+            .command(&[&["agent", "new"][..], args, &["done x"]].concat())
+            .env("CHASM_CONFIG", &config)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{args:?}: {}", text(&out));
+        assert!(text(&out).contains(&wants), "{args:?}: {}", text(&out));
+    }
+    // No agent started: each harness ran only to list its models.
+    for (name, dir) in &dirs {
+        let ran: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|f| f.starts_with("record-"))
+            .collect();
+        assert!(ran.is_empty(), "{name} ran: {ran:?}");
+    }
+    assert_eq!(worktrees(&chasm, &[]), []);
+    let listed = Command::new("git")
+        .current_dir(&chasm.repo)
+        .args(["worktree", "list", "--porcelain"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    assert_eq!(listed.matches("worktree ").count(), 1, "{listed}");
+}
+
+/// Where the harness's agent can't list its models, the choice goes to
+/// it unchecked, and chasm says so.
+#[test]
+fn new_passes_a_model_on_unchecked_when_the_harness_lists_none() {
+    let mut chasm = Chasm::prepare("unlisted", 0);
+    chasm.fake_harnesses();
+    // agy, asked for its models, lists none.
+    let agy = chasm.home.path().join("agy");
+    let fake = std::fs::read_to_string(&agy).unwrap();
+    let fake = fake.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\n[ -n \"$CHASM_COMMAND_PROBE\" ] && exit 0\n",
+        1,
+    );
+    std::fs::write(&agy, fake).unwrap();
+    chasm.up();
+    let out = chasm.run(&[
+        "agent",
+        "new",
+        "--harness",
+        "agy",
+        "--model",
+        "gemini-9",
+        "done x",
+    ]);
+    assert!(
+        text(&out)
+            .contains("note: agy listed no models here, so \"gemini-9\" goes to agy unchecked"),
+        "{}",
+        text(&out)
+    );
+    assert!(text(&out).contains("started "), "{}", text(&out));
+}
+
 #[test]
 fn new_fails_at_once_with_the_reason_when_the_agent_cannot_launch() {
     let chasm = Chasm::start("nolaunch", 1);

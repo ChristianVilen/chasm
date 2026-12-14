@@ -1051,6 +1051,16 @@ fn handle(
         }
         ClientMsg::Fetch {
             req,
+            what: FetchReq::StartModels { harness, cwd },
+        } => {
+            // May start the agent to ask it: on a thread of its own.
+            let shared = shared.clone();
+            spawn_fetch("chasmd-start-models", conn, req, move || {
+                crate::harness::start_models(&shared, harness, std::path::Path::new(&cwd))
+            });
+        }
+        ClientMsg::Fetch {
+            req,
             what:
                 FetchReq::Interaction {
                     session,
@@ -1191,6 +1201,7 @@ fn handle(
                 | FetchReq::RemovedWorktrees { .. }
                 | FetchReq::PullRequests { .. }
                 | FetchReq::Branches { .. }
+                | FetchReq::StartModels { .. }
                 | FetchReq::Interaction { .. }
                 | FetchReq::Mcp { .. }
                 | FetchReq::RewindPreview { .. }

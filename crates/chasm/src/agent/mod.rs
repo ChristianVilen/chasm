@@ -1219,6 +1219,9 @@ fn new(
                     .ok_or_else(|| anyhow!("no project {name:?}"))?,
                 None => ctx.here()?.project,
             };
+            if let Some(root) = ctx.agents.roots.get(&project).cloned() {
+                check_listed(ctx, &start, &root)?;
+            }
             return new_worktree(ctx, project, name, text, start, wait, json);
         }
         (_, Some(worktree)) => ctx
@@ -1228,6 +1231,7 @@ fn new(
             .clone(),
         (_, None) => ctx.here()?,
     };
+    check_listed(ctx, &start, &target.path)?;
     let (model, effort) = (start.model(), start.effort());
     let created = match ctx.chasmd.act(Action::NewSession {
         cwd: target.path.clone(),
@@ -1270,6 +1274,50 @@ fn new(
         start.detach,
     )?;
     Ok(code)
+}
+
+/// Checks the chosen model and effort against the models the harness's
+/// agent lists in `cwd`, which chasmd reads for the composer's picker,
+/// before anything starts. Where they can't be known, the choice goes to
+/// the agent unchecked, with a note saying so.
+fn check_listed(ctx: &mut Ctx<'_>, start: &Start, cwd: &str) -> Result<()> {
+    let harness = start.harness();
+    let (model, effort) = (start.model(), start.effort());
+    if !harness.caps().reported_models || (model.is_none() && effort.is_none()) {
+        return Ok(());
+    }
+    let asked = FetchReq::StartModels {
+        harness,
+        cwd: cwd.to_owned(),
+    };
+    let unchecked = |why: &str| {
+        let chosen = [model.as_deref(), effort.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|c| format!("{c:?}"))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        eprintln!("note: {why}, so {chosen} goes to {harness} unchecked");
+    };
+    match ctx.chasmd.fetch(asked)? {
+        Ok(FetchBody::StartModels { models, .. }) if models.is_empty() => {
+            unchecked(&format!("{harness} listed no models here"));
+        }
+        Ok(FetchBody::StartModels { models, default }) => harness
+            .check_listed(
+                &models,
+                model.as_deref(),
+                effort.as_deref(),
+                default.as_deref(),
+            )
+            .map_err(anyhow::Error::msg)?,
+        Ok(other) => bail!(crate::unexpected("StartModels", other)),
+        Err(e) => unchecked(&format!(
+            "chasm can't list {harness}'s models: {}",
+            remove::fetch_error(&e)
+        )),
+    }
+    Ok(())
 }
 
 /// Why chasmd refused to start the agent, saying where its harness came

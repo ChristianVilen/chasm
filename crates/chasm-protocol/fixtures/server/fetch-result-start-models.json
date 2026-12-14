@@ -1,0 +1,23 @@
+{
+  "FetchResult": {
+    "req": 14,
+    "body": {
+      "Ok": {
+        "StartModels": {
+          "models": [
+            {
+              "id": "gpt-6.2-sol",
+              "name": "GPT-6.2-Sol",
+              "efforts": [
+                "low",
+                "high"
+              ],
+              "default": true
+            }
+          ],
+          "default": "gpt-6.2-sol"
+        }
+      }
+    }
+  }
+}

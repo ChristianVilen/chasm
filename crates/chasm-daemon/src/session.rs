@@ -537,6 +537,25 @@ impl Engine {
         }
     }
 
+    /// The models a new session of `harness` in `cwd` can start on, in
+    /// `profile` ([`crate::slash::Slash::models_now`]): read now if they
+    /// weren't, so on a thread that can wait.
+    pub(crate) fn start_models(
+        &self,
+        harness: Harness,
+        cwd: &Path,
+        profile: crate::profile::Profile,
+    ) -> Vec<chasm_model::ModelOption> {
+        (self.slash).models_now(
+            &self.this,
+            &self.paths,
+            &self.plugins,
+            harness,
+            cwd,
+            profile,
+        )
+    }
+
     /// The commands, models and start settings agents list.
     pub(crate) fn slash(&self) -> &crate::slash::Slash {
         &self.slash

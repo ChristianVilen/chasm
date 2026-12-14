@@ -307,6 +307,54 @@ impl Slash {
         }
     }
 
+    /// The models `harness` lists in `cwd` in `profile`: those last read,
+    /// else read now, on the caller's thread, waiting up to [`TIMEOUT`].
+    /// Empty when they can't be known.
+    pub(crate) fn models_now(
+        self: &Arc<Self>,
+        engine: &Weak<Engine>,
+        paths: &ChannelPaths,
+        plugins: &crate::plugin::Plugins,
+        harness: Harness,
+        cwd: &Path,
+        profile: Profile,
+    ) -> Vec<ModelOption> {
+        if profile.unavailable(harness).is_some() {
+            return Vec::new();
+        }
+        let key = (harness, cwd.to_owned(), profile);
+        let cached = self.cached_models(&key);
+        if !cached.is_empty() {
+            return cached;
+        }
+        self.work(Job {
+            key: key.clone(),
+            paths: paths.clone(),
+            plugins: plugins.clone(),
+            engine: engine.clone(),
+        });
+        self.cached_models(&key)
+    }
+
+    /// The models last read for `harness` in `cwd` in `profile`; none if
+    /// none were.
+    pub(crate) fn models(
+        &self,
+        harness: Harness,
+        cwd: &Path,
+        profile: &Profile,
+    ) -> Vec<ModelOption> {
+        self.cached_models(&(harness, cwd.to_owned(), profile.clone()))
+    }
+
+    fn cached_models(&self, key: &Key) -> Vec<ModelOption> {
+        let entries = self.entries.lock().unwrap();
+        entries
+            .get(key)
+            .map(|e| e.models.clone())
+            .unwrap_or_default()
+    }
+
     /// The cached model and starting effort for this directory and profile.
     /// The agent's answer takes precedence over the model's default effort.
     pub(crate) fn start_model(

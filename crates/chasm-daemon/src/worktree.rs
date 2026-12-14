@@ -870,6 +870,27 @@ fn plan(
             if let Some(effort) = effort {
                 harness.check_effort(effort).map_err(&fail)?;
             }
+            // By the models its agent listed in the project, if it did:
+            // `chasm agent new` asks for them first.
+            if (model.is_some() || effort.is_some()) && harness.caps().reported_models {
+                let listed = (shared.engine().slash()).models(*harness, &project.root, &profile);
+                let default = (model.is_none() && effort.is_some())
+                    .then(|| {
+                        crate::harness::defaults::of_session(
+                            &profile,
+                            *harness,
+                            &project.root,
+                            None,
+                            None,
+                        )
+                        .model
+                    })
+                    .flatten();
+                let default = default.as_ref().map(|d| d.value());
+                harness
+                    .check_listed(&listed, model.as_deref(), effort.as_deref(), default)
+                    .map_err(&fail)?;
+            }
             let prompt = prompt.clone().filter(|p| !p.trim().is_empty());
             let first = prompt.is_some() || !attachments.is_empty();
             if (model.is_some() || effort.is_some()) && !*agent && !first {

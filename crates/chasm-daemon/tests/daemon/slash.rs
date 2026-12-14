@@ -471,6 +471,9 @@ fn a_pi_session_lists_its_commands_and_skills() {
             (CommandKind::Skill, "skill:lint".into()),
         ]
     );
+    // And the models a session can start on, `<provider>/<ID>`.
+    let models: Vec<_> = snapshot.models().iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(models, ["openai/gpt-6.2-sol", "local/tiny"]);
     let probes = probes(&live.pi_dir());
     assert_eq!(probes.len(), 1);
     assert!(

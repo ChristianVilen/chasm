@@ -53,6 +53,8 @@ pub struct Agents {
     pub agents: Vec<Agent>,
     /// Each project's name.
     pub projects: HashMap<ProjectId, String>,
+    /// Each project's main worktree, or folder.
+    pub roots: HashMap<ProjectId, String>,
     /// Every registered worktree.
     worktrees: Vec<WorktreeRef>,
     folders: HashSet<ProjectId>,
@@ -96,6 +98,7 @@ pub fn handle(path: &str) -> Option<&str> {
 impl Agents {
     pub fn of(rows: &[Row]) -> Self {
         let mut projects = HashMap::new();
+        let mut roots = HashMap::new();
         let mut folders = HashSet::new();
         let mut worktrees = Vec::new();
         let mut sessions = Vec::new();
@@ -103,6 +106,7 @@ impl Agents {
             match row {
                 Row::Project(p) => {
                     projects.insert(p.id.clone(), p.name.clone());
+                    roots.insert(p.id.clone(), p.root.clone());
                     if p.kind.is_folder() {
                         folders.insert(p.id.clone());
                     }
@@ -160,6 +164,7 @@ impl Agents {
         Self {
             agents,
             projects,
+            roots,
             worktrees,
             folders,
         }

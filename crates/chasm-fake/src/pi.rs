@@ -131,6 +131,19 @@ fn probe() {
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
         let request: Value = serde_json::from_str(&line.unwrap()).unwrap_or_default();
+        if request["type"] == "get_available_models" {
+            let models = json!([
+                {"provider": "openai", "id": "gpt-6.2-sol", "name": "GPT-6.2 Sol",
+                 "reasoning": true},
+                {"provider": "local", "id": "tiny", "name": "Tiny", "reasoning": false},
+            ]);
+            let response = json!({"id": request["id"], "type": "response",
+                "command": "get_available_models", "success": true,
+                "data": {"models": models}});
+            writeln!(stdout, "{response}").unwrap();
+            stdout.flush().unwrap();
+            continue;
+        }
         if request["type"] != "get_commands" {
             continue;
         }

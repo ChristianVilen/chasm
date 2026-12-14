@@ -83,6 +83,7 @@ Preset rules and precedence:
 - Preset names use ASCII letters, digits, `-` and `_`. Every field (`harness`, `model`, `effort`) is optional; if `harness` is omitted, `model` and `effort` are validated against `claude`. A preset with an invalid field is skipped (run `chasm config check` to inspect errors).
 - **Harness precedence**: `--harness` > `--agent` preset's `harness` > the calling agent session's harness (`CHASM_SESSION`) > `agents.default_harness` > `claude`.
 - **Model and effort precedence**: `--model` / `--effort` > `--agent` preset > the harness's own default settings. Model and effort are never inherited from the calling session.
+- **Checking the choice**: `chasm agent new` refuses a model or effort the harness doesn't offer before it starts anything, and lists the valid ones. For Codex, Pi and agy the list is the one the composer's model picker shows, read from the agent. If the agent can't list its models, Chasm prints a note and passes the choice to the agent unchecked.
 
 ## Chat and composer
 
