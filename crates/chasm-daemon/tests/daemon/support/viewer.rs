@@ -110,10 +110,15 @@ impl Viewer {
     }
 
     /// Waits for a screen row starting with `prefix` and returns the rest.
+    /// The row may start with a `$ ` prompt: a shell that reads a line
+    /// typed before it showed its prompt, as dash does, prints the prompt
+    /// and then the line's output on one row.
     pub fn wait_row(&self, prefix: &str) -> String {
         self.wait_for(&format!("{prefix:?}"), |screen| {
-            (screen.text().into_iter())
-                .find_map(|row| row.strip_prefix(prefix).map(|r| r.trim_end().to_owned()))
+            (screen.text().into_iter()).find_map(|row| {
+                let row = row.strip_prefix("$ ").unwrap_or(&row);
+                row.strip_prefix(prefix).map(|r| r.trim_end().to_owned())
+            })
         })
     }
 
