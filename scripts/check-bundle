@@ -2,7 +2,8 @@
 # Fails if a binary the workspace builds, or a chasm-* helper script in
 # scripts/, is missing from scripts/bundle-files, and so from the bundle, or
 # if a license notice the bundle carries is missing or empty.
-# chasm-fake's binaries, the test fixtures, don't ship. Extra arguments go to
+# chasm-fake's binaries, the test fixtures, and chasm-release, the
+# maintainer's release tool, don't ship. Extra arguments go to
 # cargo (e.g. --locked).
 set -euo pipefail
 
@@ -14,7 +15,7 @@ built="$(
     python3 -c '
 import json, sys
 for package in json.load(sys.stdin)["packages"]:
-    if package["name"] == "chasm-fake":
+    if package["name"] in ("chasm-fake", "chasm-release"):
         continue
     for target in package["targets"]:
         if "bin" in target["kind"]:

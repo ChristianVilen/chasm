@@ -2422,6 +2422,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "chasm-release"
+version = "0.2.0"
+dependencies = [
+ "chasm-protocol",
+ "chasm-update",
+ "minisign",
+ "minisign-verify",
+ "semver",
+ "tempfile",
+]
+
+[[package]]
 name = "chasm-run"
 version = "0.2.0"
 dependencies = [
