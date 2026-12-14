@@ -415,6 +415,36 @@ fn resume_requires_the_session_id() {
     assert_eq!(status.code(), Some(99));
 }
 
+/// A step expecting one of chasmd's own requests reads that one and still
+/// skips requests of the other kinds.
+#[test]
+fn a_step_expecting_a_probe_skips_the_other_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("script-default"),
+        concat!(
+            r#">>> {"type":"control_request","request_id":"poll","request":{"subtype":"mcp_status"}}"#,
+            "\n",
+            r#"{"type":"control_response","response":{"request_id":"poll","subtype":"success","response":{}}}"#,
+            "\n### eof\n",
+        ),
+    )
+    .unwrap();
+    let mut fake = Fake::start(dir.path(), &[]);
+    for (id, subtype) in [
+        ("a", "initialize"),
+        ("b", "get_settings"),
+        ("c", "get_context_usage"),
+        ("d", "mcp_status"),
+    ] {
+        fake.send(&control_request(id, json!({"subtype": subtype})));
+    }
+    assert_eq!(fake.next()["response"]["request_id"], "d");
+    let (records, status) = fake.finish();
+    assert!(records.is_empty());
+    assert!(status.success());
+}
+
 /// The frames up to and including the next one matching `pred`.
 fn until(fake: &Fake, pred: impl Fn(&Value) -> bool) -> Vec<Value> {
     let mut frames = Vec::new();

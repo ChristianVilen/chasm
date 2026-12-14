@@ -10,7 +10,7 @@
 //!   The script's ids are mapped to the received ones. A
 //!   `get_context_usage`, `initialize`, `get_settings` or `mcp_status`
 //!   request chasmd sends on its own is skipped, here and wherever a step
-//!   reads stdin, unless the step expects one.
+//!   reads stdin, unless the step expects one of that subtype.
 //! - `{json}`: print it as written, with the script's uuids replaced by the
 //!   received ones and a control response's `request_id` rewritten through
 //!   the map.
@@ -75,7 +75,8 @@ mod respond;
 
 /// Whether a stdin line is a request chasmd sends on its own: a
 /// `get_context_usage` between turns, the `initialize` asking a run for
-/// its commands, or a `get_settings` asking for its effort.
+/// its commands, a `get_settings` asking for its effort, or an
+/// `mcp_status` asking for its MCP servers.
 fn is_probe(line: &str) -> bool {
     [
         "get_context_usage",
@@ -124,15 +125,15 @@ fn main() {
         !line.is_empty() && (!line.starts_with('#') || line.starts_with("### "))
     }) {
         if let Some(expected) = step.strip_prefix(">>> ") {
-            let probe = is_probe(expected);
             let mut expected: Value = serde_json::from_str(expected).unwrap();
+            let subtype = format!(r#""subtype":{}"#, expected["request"]["subtype"]);
             let mut line = String::new();
             loop {
                 line.clear();
                 if stdin.read_line(&mut line).unwrap() == 0 {
                     fail(&format!("stdin closed, expected {expected}"));
                 }
-                if probe || !is_probe(&line) {
+                if !is_probe(&line) || line.contains(&subtype) {
                     break;
                 }
             }
