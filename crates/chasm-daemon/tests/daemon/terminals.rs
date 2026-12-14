@@ -3187,7 +3187,7 @@ fn pane_replacement_checks_the_session_and_replays_the_same_chat() {
 }
 
 #[test]
-fn pane_reports_the_preferred_harness_when_none_are_ready() {
+fn a_pane_opens_for_the_preferred_harness_when_none_are_ready() {
     use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
     let fx = Fixture::with_chasmd_vars(
         "",
@@ -3221,6 +3221,67 @@ fn pane_reports_the_preferred_harness_when_none_are_ready() {
             name: None,
             focus: None,
             auto_harness: true,
+        },
+    }));
+    let Some(Created::Placed { resource, .. }) = (match &result {
+        ActResult::Done { created, .. } => created.clone(),
+        _ => None,
+    }) else {
+        panic!("{result:?}")
+    };
+    let chasm_protocol::layout::Placed::Agent { session } = resource else {
+        panic!("{resource:?}")
+    };
+    // The blank chat names the harness it would run, and shows how to
+    // set it up; only its first prompt is refused.
+    let harness: String = fx
+        .live
+        .env
+        .db()
+        .query_row(
+            "SELECT harness FROM sessions WHERE session_id=?1",
+            [session.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(harness, "codex");
+    let sent = fx.app().act(Action::Send {
+        session,
+        text: "hi".into(),
+        attachments: Vec::new(),
+        mode: chasm_protocol::SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    });
+    let ActResult::Rejected {
+        reason: Rejection::HarnessUnavailable { harness, reason },
+    } = sent
+    else {
+        panic!("{sent:?}")
+    };
+    assert_eq!(harness, chasm_model::Harness::Codex);
+    assert!(reason.starts_with("codex is not installed"), "{reason}");
+}
+
+/// A harness asked for that can't run is refused while another can: the
+/// blank chat's setup note is only for when none can.
+#[test]
+fn a_pane_for_a_missing_harness_is_refused_while_another_can_run() {
+    use chasm_protocol::layout::{LayoutAction, LayoutTarget, PlaceResource, Placement};
+    let fx = Fixture::with_chasmd_vars("", &[("CHASM_CODEX_BIN", "/missing/codex")]);
+    let result = fx.app().act(Action::Layout(LayoutAction::Place {
+        target: LayoutTarget {
+            worktree: fx.worktree_ref(),
+            base_rev: None,
+        },
+        resource: PlaceResource::Agent {
+            cwd: None,
+            harness: chasm_model::Harness::Codex,
+            ask_approvals: false,
+        },
+        at: Placement::NewTab {
+            name: None,
+            activate: true,
         },
     }));
     assert!(

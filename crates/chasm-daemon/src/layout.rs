@@ -716,15 +716,19 @@ pub(crate) fn prepare(
             Ok(profile) => profile,
             Err(rejection) => return Ok(Some(Err(rejection))),
         };
+        let ready = |h| crate::harness::startable(h, &profile).is_ok();
         let harness = if automatic {
-            chasm_protocol::pane::ready_harness(Some(harness), |h| {
-                crate::harness::startable(h, &profile).is_ok()
-            })
-            .unwrap_or(harness)
+            chasm_protocol::pane::ready_harness(Some(harness), ready).unwrap_or(harness)
         } else {
             harness
         };
-        if let Err(unavailable) = crate::harness::startable(harness, &profile) {
+        // With no harness able to run, the pane is still created: its blank
+        // chat says how to set one up, and sending its first prompt is what
+        // chasmd refuses. A harness that can't run while another can is
+        // refused here.
+        if let Err(unavailable) = crate::harness::startable(harness, &profile)
+            && chasm_protocol::pane::FALLBACKS.into_iter().any(ready)
+        {
             return Ok(Some(Err(unavailable.into())));
         }
         let mode = crate::command::default_mode(shared, harness);
