@@ -99,6 +99,27 @@ fi
 files=()
 while IFS= read -r file; do files+=("$file"); done < <("$root/scripts/bundle-files" "$release")
 
+version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
+
+# The two builds above read the checkout separately, so a checkout that
+# changes between them (a merge into it, say) yields binaries from
+# different sources that may speak different protocols. Each binary embeds
+# the hash of the sources it was built from; refuse a mix. A CHASM_BUILD_ID
+# from the environment replaces the hash, so there is nothing to compare.
+if [[ -z "${CHASM_BUILD_ID:-}" ]]; then
+  ids=""
+  for file in "${files[@]}"; do
+    [[ "$file" == "$release"/* ]] || continue
+    id_of="$(LC_ALL=C grep -aoE "${version//./\\.}\\+[0-9a-f]{16}" "$file" | sort -u)" || true
+    [[ -n "$id_of" && "$id_of" != *$'\n'* ]] || die "no single build ID in $file"
+    ids+="$(basename "$file") $id_of"$'\n'
+  done
+  if (($(cut -d' ' -f2 <<<"${ids%$'\n'}" | sort -u | wc -l) > 1)); then
+    die "the binaries were built from different sources (the checkout changed during the build); run again:
+${ids%$'\n'}"
+  fi
+fi
+
 assemble=()
 if $symbols; then
   for file in "${files[@]}"; do
@@ -109,7 +130,6 @@ else
   assemble+=(--no-symbols)
 fi
 
-version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/crates/chasm-app/Cargo.toml" | head -1)"
 "$root/scripts/assemble-bundle" --out "$out/$name.app" --id "$id" --name "$name" \
   --channel "$channel" --version "$version" --build "$CHASM_BUILD_SEQ" ${assemble[@]+"${assemble[@]}"} \
   "${files[@]}"
