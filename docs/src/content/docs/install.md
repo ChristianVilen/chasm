@@ -1,13 +1,71 @@
 ---
 title: Install
-description: Installation instructions, coming with the first official release.
+description: Install a Chasm release on macOS or Linux, and keep it up to date.
 ---
 
-TODO: installation instructions will be added with Chasm's first official release, starting with macOS.
+Chasm releases are published on [GitHub](https://github.com/raine/chasm/releases) for Apple silicon Macs and x86-64 Linux. Each release has an archive per platform, its SHA-256 checksum and the release notes.
+
+Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`) as well; Chasm runs them but doesn't ship them.
+
+## macOS
+
+The macOS release is `Chasm.app`, signed with Chasm's Developer ID and notarized by Apple. Install it into `~/Applications`, so it can update itself without administrator rights. Set `version` to the [latest release](https://github.com/raine/chasm/releases/latest)'s version:
+
+```sh
+version=0.2.0
+archive="chasm-$version-macos-aarch64.tar.gz"
+curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive"
+curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive.sha256"
+shasum -a 256 -c "$archive.sha256" &&
+  mkdir -p ~/Applications &&
+  tar --xattrs -xzf "$archive" -C ~/Applications
+```
+
+Extract with `--xattrs`: one of the bundle's helpers keeps its code signature in extended attributes, and without them macOS rejects the bundle's signature. If `~/Applications/Chasm.app` already exists, run `chasm update` instead of extracting over it.
+
+Link the CLI onto your PATH and open the app:
+
+```sh
+mkdir -p ~/.local/bin
+ln -s ~/Applications/Chasm.app/Contents/MacOS/chasm ~/.local/bin/chasm
+open ~/Applications/Chasm.app
+```
+
+The app starts `chasmd` when it needs it. To have `launchd` start `chasmd` at login and restart it after a crash, run `chasm ctl launch-agent install` from a shell whose `PATH` finds your agent CLIs (see [macOS LaunchAgent](/overview/#macos-launchagent)).
+
+## Linux
+
+The Linux release is a self-contained tree for x86-64 with glibc 2.35 or later (Ubuntu 22.04 and newer). It needs an X11 or Wayland desktop with a working Vulkan or EGL/OpenGL driver, Python 3.8 or later at `/usr/bin/python3`, and Git 2.36 or later. On Ubuntu, the libraries are:
+
+```sh
+sudo apt install bash python3 git ca-certificates libgcc-s1 libfontconfig1 \
+  libfreetype6 libwayland-client0 libwayland-cursor0 libx11-xcb1 \
+  libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers libegl1 libgl1-mesa-dri \
+  fonts-dejavu-core
+```
+
+The browser pane is optional. It needs WebKitGTK 2.52 or later (`libwebkit2gtk-4.1-0` and `libgtk-3-bin`, as in Ubuntu 24.04), and you can install them before or after Chasm.
+
+Download the archive, check it, and run its installer as your regular user:
+
+```sh
+version=0.2.0
+archive="chasm-$version-linux-x86_64.tar.gz"
+curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive"
+curl -fLO "https://github.com/raine/chasm/releases/download/v$version/$archive.sha256"
+sha256sum -c "$archive.sha256" &&
+  dest=$(mktemp -d) &&
+  tar -xzf "$archive" -C "$dest" &&
+  (cd "$dest/chasm-linux" && sha256sum -c SHA256SUMS && ./install)
+```
+
+The installer puts Chasm in `~/.local/lib/chasm`, links the CLI as `~/.local/bin/chasm` and adds **chasm** to the applications menu. Add `~/.local/bin` to your PATH if it isn't there. The archive's `README.md` covers the requirements, other install locations and channels, and removal in detail.
 
 ## Updating
 
-A release installation of Chasm (`Chasm.app` on macOS, a tree the Linux archive's `install` made) updates itself:
+An installed release updates itself. The app checks for a new release in the background, downloads and verifies it, and offers it in the status bar with its release notes. It installs when you restart to update. Agents and terminals keep running through the restart. To stop the app from checking on its own, set `updates.check: false` in `config.yaml`.
+
+From a shell:
 
 ```sh
 chasm update            # show the release notes of every newer release, then install the latest
@@ -17,6 +75,6 @@ chasm changelog         # the release notes of this Chasm and the releases befor
 chasm changelog --since 0.2.0
 ```
 
-`chasm update` checks the release's signature and checksums before installing, replaces the installation in one step, and restarts `chasmd` into the new build. Agents and terminals keep running. If the app is open, quit and reopen it to use the new version.
+`chasm update` checks the release's signature and checksums before installing, replaces the installation in one step, and restarts `chasmd` into the new build. If the app is open, restart it to use the new version.
 
-A Chasm built from source updates from its checkout instead: `git pull`, then `just install`.
+A Chasm built from source doesn't check for updates on its own: update the checkout with `git pull` and run `just install`.

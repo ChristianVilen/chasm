@@ -1,87 +1,215 @@
 # Releasing and self-update
 
-Chasm updates itself from GitHub releases (`crates/chasm-update`). This page
-covers what a release must contain for that to work, the keys that make it
-trustworthy, and how to test the updater against a local feed.
+Chasm updates itself from GitHub releases on `raine/chasm`
+(`crates/chasm-update`). Releases are built, signed and published by
+`.github/workflows/release.yml` when a `vX.Y.Z` tag is pushed; nothing is
+built locally. This page covers the one-time setup, cutting a release, what
+the workflow does, what a release contains, and how to test the updater
+against a local feed.
 
-## Before the first release
+## One-time setup
 
-**No release key is compiled in yet.** `chasm_update::verify::RELEASE_PUBLIC_KEY`
-is `None`, so every build refuses to check for updates ("this Chasm has no
-release signing key"). Before the first release:
+The workflow runs only once `raine/chasm` is public (free macOS runners), and
+needs a release key and six secrets.
 
-1. Generate the release key pair (`minisign -G`, or
-   `cargo run -p chasm-release -- keygen DIR`).
-2. Put the public key, the base64 line of the `.pub` file, in
-   `RELEASE_PUBLIC_KEY`.
-3. Store the secret key as a secret of the GitHub environment the release
-   workflow runs in. Never commit it.
+### The release key
 
-`verify::RELEASE_CODESIGN_REQUIREMENT` names Chasm's Developer ID team. Check
-that it matches the certificate that signs release bundles.
+Every release's `manifest.json` is signed with a minisign key whose public
+half is compiled into Chasm (`chasm_update::verify::RELEASE_PUBLIC_KEY`).
+While that is `None`, every build refuses to install updates ("this Chasm has
+no release signing key") and `chasm-release` refuses to sign a release
+without `--test-key`.
 
-### Trust model
+1. Generate the key pair in a private directory:
 
-The manifest's minisign signature protects against tampering with release
-assets after publishing and with the download path. It doesn't protect
-against someone who can run the release workflow, since the key lives in that
-workflow's environment. On macOS the staged bundle must also satisfy the
-code signing requirement, so a release key alone can't install an arbitrary
-bundle.
+   ```sh
+   dir="$(mktemp -d)"
+   cargo run -p chasm-release -- keygen "$dir"
+   ```
+
+   It prints the public key and writes `chasm-release.key` (the unencrypted
+   secret key) and `chasm-release.pub`.
+2. Set `RELEASE_PUBLIC_KEY` in `crates/chasm-update/src/verify.rs` to
+   `Some("<the printed public key>")` and commit it. Only builds made after
+   this commit can update themselves.
+3. Keep `chasm-release.key` in Bitwarden and add it as the
+   `CHASM_MANIFEST_KEY` secret (below). Then delete `$dir`. Never commit the
+   secret key.
+
+`verify::RELEASE_CODESIGN_REQUIREMENT` names Chasm's Developer ID team,
+YG824X87Y2, the team of the certificate below.
+
+### The release environment and its secrets
+
+The jobs that sign run in the GitHub environment `release`, which holds the
+secrets. Create it and allow deployments from `main` (for dry runs) and
+tags matching `v*`:
+
+```sh
+gh api -X PUT repos/raine/chasm/environments/release
+```
+
+Then add the secrets to the environment (`gh secret set NAME --env release
+--repo raine/chasm`, which reads the value from stdin):
+
+| Secret | Value |
+| --- | --- |
+| `APPLE_DEVELOPER_ID_CERT_BASE64` | The "Developer ID Application: Zendit Oy (YG824X87Y2)" certificate and its private key, exported from Keychain Access as a `.p12`, base64 (`base64 -i cert.p12`) |
+| `APPLE_DEVELOPER_ID_CERT_PASSWORD` | The `.p12` export password |
+| `ASC_KEY_ID` | The App Store Connect API key's ID |
+| `ASC_ISSUER_ID` | The API key's issuer ID |
+| `ASC_KEY_P8` | The API key, the contents of `AuthKey_<ID>.p8` |
+| `CHASM_MANIFEST_KEY` | The contents of `chasm-release.key` |
+
+The Apple values are the ones aven's release uses. The workflow's first job
+fails, naming the secret, when any of them is missing.
 
 ## Versions
 
 Every crate inherits the workspace version in the root `Cargo.toml`. A source
 build reports `X.Y.Z+<hash>`. A release build is made with `CHASM_RELEASE=1`
-and `CHASM_BUILD_ID=X.Y.Z` (`scripts/package` and the Linux release builder
+and `CHASM_BUILD_ID=X.Y.Z` (`scripts/package` and `scripts/release-linux`
 read both), and reports exactly `X.Y.Z`. `CHASM_BUILD_SEQ` orders builds, and
 an update needs both a higher version and a higher build sequence than the
-running build.
+running build. The workflow uses the release commit's time for every build.
 
 Release builds never enable the `update-test` feature: it lets environment
-variables replace the trust roots.
+variables replace the trust roots. The workflow fails if a shipped binary
+contains that feature's code.
 
-## A release
+## Cutting a release
 
-Before tagging, rename `## Unreleased` in `CHANGELOG.md` to
-`## vX.Y.Z (YYYY-MM-DD)` and start a new empty `## Unreleased` above it. The
-manifest takes the release date from that heading.
+On an up-to-date `main` whose `## Unreleased` section of `CHANGELOG.md` lists
+the release's changes:
 
-A release `vX.Y.Z` publishes these files as assets of the GitHub release with
-tag `vX.Y.Z`, marked latest:
+```sh
+just release X.Y.Z
+```
+
+This checks that the checkout is clean, that `X.Y.Z` is newer than the latest
+`vX.Y.Z` tag and that Unreleased has entries. It sets the workspace version,
+renames `## Unreleased` to `## vX.Y.Z (YYYY-MM-DD)` under a new empty
+Unreleased, commits "release vX.Y.Z" and tags `vX.Y.Z`. It builds and pushes
+nothing. Publishing is pushing the tag, the command it prints:
+
+```sh
+git push --atomic origin main vX.Y.Z
+```
+
+Follow the run with `gh run watch`. A failed run publishes nothing. If the
+cause was transient (notarization timing out, say), rerun the failed jobs
+with `gh run rerun RUN --failed`. Otherwise fix it on `main` and release
+the next patch version.
+
+### Dry runs and test tags
+
+`gh workflow run release.yml --ref main` runs the whole workflow, including
+signing and notarization, without publishing. It builds the workspace
+version and dates `## Unreleased` in its copy of the changelog. A tag with a
+`-` (`v0.3.0-rc.1`, whose `0.3.0` must be the workspace version) does the
+same. Download the assets of such a run with `gh run download RUN -n
+release-assets`. While no release key is compiled in, these runs sign the
+manifest with `--test-key`.
+
+## What the workflow does
+
+1. **preflight** (`release` environment) checks the secrets, that the tag
+   is `v` plus the workspace version, and for a publishing run that the
+   changelog has the dated `## vX.Y.Z (YYYY-MM-DD)` heading. It fixes
+   `CHASM_BUILD_SEQ` for the other jobs.
+2. **macos-build** (macos-15, arm64) runs `scripts/package --no-symbols`
+   as a release build, signed ad hoc, and packs the bundle and the binaries'
+   dSYMs. It has no secrets.
+3. **macos-sign** (`release` environment) compiles nothing. It signs with
+   `scripts/sign-macos-release`, notarizes and staples with
+   `scripts/notarize-macos-release`, and packs `Chasm.app` with bsdtar. Then
+   it checks that the archive holds only `Chasm.app`'s directories and
+   regular files and that the extracted copy passes
+   `scripts/verify-macos-release --notarized`.
+4. **linux** (ubuntu-22.04) runs `scripts/release-linux build` in the
+   pinned Ubuntu 22.04 container. It checks that each binary prints
+   `NAME X.Y.Z` for `--version` and lacks the `update-test` feature. When an
+   earlier release exists, `scripts/release-linux check` upgrades its Linux
+   archive to the new one with live sessions. It has no secrets.
+5. **release** (`release` environment) checks the exact set of assets and
+   their checksums, and writes and signs `manifest.json` with `chasm-release`
+   and `CHASM_MANIFEST_KEY`. It creates the GitHub release `vX.Y.Z` as a
+   draft, with the changelog section as its notes, and publishes it once
+   every asset is uploaded, marked latest unless a newer release exists. A
+   draft keeps `releases/latest` from pointing at a release without its
+   manifest.
+
+### macOS signing
+
+Release bundles are signed with "Developer ID Application: Zendit Oy
+(YG824X87Y2)", the hardened runtime and a secure timestamp. Every
+executable in `Contents/MacOS` gets its own identifier,
+`fi.zendit.chasm.NAME`, as `scripts/assemble-bundle` gives it, and the
+bundle gets `fi.zendit.chasm`. The script `chasm-file-picker` keeps its
+signature in extended attributes.
+
+The executables have no entitlements. The browser pane's WKWebView runs
+pages, including their JIT, in WebKit's own processes. It always denies
+camera and microphone access. Chasm loads no libraries outside the system's
+and its own, and sends no Apple Events itself.
+
+To test the scripts without the certificate, build a bundle and sign it with
+a local identity (`scripts/signing-identity` creates "chasm local signing"):
+
+```sh
+out="$(mktemp -d)"
+CHASM_RELEASE=1 CHASM_BUILD_ID=0.2.0 CHASM_SIGNING_IDENTITY=- \
+  scripts/package --no-symbols --out "$out"
+scripts/sign-macos-release --identity "chasm local signing" "$out/Chasm.app"
+```
+
+That signs and verifies with `--any-identity`, which skips the Developer ID,
+team and timestamp checks. Notarization needs the real certificate.
+
+## Release assets
+
+A release `vX.Y.Z` has these assets:
 
 | File | Contents |
 | --- | --- |
-| `chasm-X.Y.Z-macos-aarch64.tar.gz` | `Chasm.app/` at the root, signed and notarized |
+| `chasm-X.Y.Z-macos-aarch64.tar.gz` | `Chasm.app/` at the root, signed, notarized and stapled |
+| `chasm-X.Y.Z-macos-aarch64-dsym.tar.gz` | The macOS binaries' debug symbols (`NAME.dSYM`), to symbolicate crash reports |
 | `chasm-X.Y.Z-linux-x86_64.tar.gz` | `chasm-linux/` from `scripts/release-linux` |
-| `CHANGELOG.md` | the repository's changelog at the tag |
-| `manifest.json`, `manifest.json.sig` | from `chasm-release manifest` |
+| `*.sha256` | Each archive's checksum, in `shasum -a 256` format |
+| `CHANGELOG.md` | The repository's changelog at the tag |
+| `manifest.json`, `manifest.json.sig` | From `chasm-release manifest` |
 
-Create the macOS archive with the system `tar` (bsdtar):
+The macOS archive is made with the system `tar` (bsdtar):
 
 ```sh
 COPYFILE_DISABLE=1 /usr/bin/tar -czf chasm-X.Y.Z-macos-aarch64.tar.gz -C <dir> Chasm.app
 ```
 
-The bundle's helper script `chasm-file-picker` keeps its code signature in
-`com.apple.cs.*` extended attributes. bsdtar stores them as PAX records, and
-the updater restores exactly those. `COPYFILE_DISABLE=1` keeps AppleDouble
-`._` files out. An archive without these records fails code signature
-verification once staged. Release archives
-must contain only directories and regular files: the updater refuses links
-and devices.
+`chasm-file-picker`'s signature lives in `com.apple.cs.*` extended
+attributes. bsdtar stores them as PAX records, and the updater restores
+exactly those. `COPYFILE_DISABLE=1` keeps AppleDouble `._` files out.
+bsdtar restores extended attributes on extraction only as root or with
+`--xattrs`. Without them the bundle's signature fails ("code object is
+not signed at all"). Release archives contain only directories and regular
+files: the updater refuses links and devices.
 
-Then, in a directory holding the archives and `CHANGELOG.md`:
+`chasm-release manifest DIR --version X.Y.Z --build-seq N --key FILE`, in a
+directory holding the archives and `CHANGELOG.md`, writes `manifest.json`
+and `manifest.json.sig`. The manifest holds the version, build sequence,
+the date from the changelog heading, the protocol, and each archive's and
+the changelog's name, size and SHA-256. The tool checks the changelog's
+format and refuses a key other than the compiled-in release key unless
+given `--test-key`.
 
-```sh
-cargo run -p chasm-release -- manifest DIR --version X.Y.Z \
-  --build-seq "$CHASM_BUILD_SEQ" --key release.key
-```
+## Trust model
 
-This writes `manifest.json` (version, build sequence, date, protocol, and
-each file's name, size and SHA-256) and `manifest.json.sig`. It checks the
-changelog's format and refuses a key other than the compiled-in release key
-unless given `--test-key`.
+The manifest's minisign signature protects against tampering with release
+assets after publishing and with the download path. It doesn't protect
+against someone who can run the release workflow, since the key is a secret
+of that workflow's environment. On macOS the staged bundle must also satisfy
+the Developer ID requirement, so the release key alone can't install an
+arbitrary bundle. The jobs that compile code have no secrets. The jobs with
+secrets run only system tools, the repository's scripts and `chasm-release`.
 
 ## How clients find releases
 
