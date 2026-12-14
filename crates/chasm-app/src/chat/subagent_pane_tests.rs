@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::super::ChatView;
 use super::super::model::RowKey;
-use super::super::subagent_tests::{holders, shown};
+use super::super::subagent_tests::{acted, holders, shown};
 use super::super::tests::{live, mount, serve_live, serve_scope, serve_timeline, session};
 use super::{end_note, state_text};
 use crate::subagents::fixtures::{self, NOW_MS, Scene, State, one, task_id, three};
@@ -906,4 +906,151 @@ fn a_detached_childs_card_opens_its_transcript_and_its_report_ends_it(cx: &mut T
 
 fn opened_task(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<TaskId> {
     chat.read_with(cx, |chat, _| chat.subagent_open().cloned())
+}
+
+/// [`three`] and a fourth agent, finished: "Research the docs".
+fn three_and_finished() -> Scene {
+    let mut scene = three();
+    let (n, title, model) = ("d", "Research the docs", Some("sonnet"));
+    let mut launch = fixtures::launch(n, title, model, State::Finished);
+    launch.at_ms += 3;
+    scene.rows.push(fixtures::row(4, launch));
+    scene.rows.push(fixtures::row(
+        5,
+        fixtures::report(n, title, model, chasm_model::SubagentOutcome::Finished),
+    ));
+    scene
+        .live
+        .tasks
+        .push(fixtures::task(n, title, model, State::Finished));
+    scene
+}
+
+/// The tasks of the tabs the strip shows, in order.
+fn tabs(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Vec<TaskId> {
+    chat.read_with(cx, |chat, cx| {
+        (chat.pane_tab_agents(cx).into_iter())
+            .filter_map(|a| a.task)
+            .collect()
+    })
+}
+
+fn click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_click(at, gpui::Modifiers::none());
+    frames(cx);
+}
+
+fn middle_click(cx: &mut VisualTestContext, selector: &'static str) {
+    let at = cx.debug_bounds(selector).expect(selector).center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    cx.simulate_mouse_up(at, gpui::MouseButton::Middle, gpui::Modifiers::none());
+    frames(cx);
+}
+
+#[gpui::test]
+fn closing_the_open_tab_opens_the_next_and_leaves_its_agent_working(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three());
+    let (a, b, c) = (task_id("a"), task_id("b"), task_id("c"));
+    open(&chat, &a, cx);
+    assert_eq!(tabs(&chat, cx), vec![a.clone(), b.clone(), c.clone()]);
+
+    click(cx, "agent-pane-tab-close-task-a");
+    assert_eq!(opened_task(&chat, cx), Some(b.clone()));
+    assert_eq!(tabs(&chat, cx), vec![b.clone(), c.clone()]);
+    assert!(!shows(cx, "agent-pane-tab-task-a"));
+    // It works on: closing a tab stops nothing, and the dock still has it.
+    assert!(
+        !acted(cx)
+            .iter()
+            .any(|a| matches!(a, chasm_protocol::Action::StopTask { .. }))
+    );
+    let live = chat.read_with(cx, |chat, cx| {
+        (chat.session_subagents(cx).into_iter())
+            .find(|agent| agent.task.as_ref() == Some(&a))
+            .is_some_and(|agent| agent.is_live())
+    });
+    assert!(live);
+    assert_eq!(holders(cx, &a), 0, "its scope is let go");
+
+    // The last tab's close opens the one before it.
+    click(cx, "agent-pane-tab-close-task-c");
+    click(cx, "agent-pane-tab-close-task-b");
+    assert_eq!(opened_task(&chat, cx), None);
+}
+
+#[gpui::test]
+fn a_middle_click_closes_a_tab_and_keeps_the_open_one(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three());
+    let (a, c) = (task_id("a"), task_id("c"));
+    open(&chat, &a, cx);
+    middle_click(cx, "agent-pane-tab-task-b");
+    assert_eq!(opened_task(&chat, cx), Some(a.clone()));
+    assert_eq!(tabs(&chat, cx), vec![a.clone(), c.clone()]);
+    // On the open tab it closes that one.
+    middle_click(cx, "agent-pane-tab-task-a");
+    assert_eq!(opened_task(&chat, cx), Some(c.clone()));
+    assert_eq!(tabs(&chat, cx), vec![c]);
+}
+
+#[gpui::test]
+fn closing_the_last_tab_closes_the_pane_and_gives_the_composer_focus(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    open(&chat, &task_id("a"), cx);
+    click(cx, "agent-pane-tab-close-task-a");
+    assert_eq!(opened_task(&chat, cx), None);
+    assert!(!shows(cx, "agent-pane"));
+    let focused = cx.update(|window, cx| {
+        let composer = chat.read(cx).editor.read(cx).focus_handle(cx);
+        composer.is_focused(window)
+    });
+    assert!(focused);
+}
+
+#[gpui::test]
+fn a_closed_tab_stays_closed_until_its_agent_is_opened_again(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three());
+    let (a, b, c) = (task_id("a"), task_id("b"), task_id("c"));
+    open(&chat, &a, cx);
+    middle_click(cx, "agent-pane-tab-task-b");
+    // The pane closes and opens again on another agent, as the dock
+    // opens one: b's tab stays closed.
+    click(cx, "agent-pane-close");
+    open(&chat, &c, cx);
+    assert_eq!(tabs(&chat, cx), vec![a.clone(), c.clone()]);
+    // Opened again, as its card or dock row opens it, it has its tab.
+    open(&chat, &b, cx);
+    assert_eq!(tabs(&chat, cx), vec![a, b.clone(), c]);
+    assert!(shows(cx, "agent-pane-tab-task-b"));
+}
+
+#[gpui::test]
+fn the_tab_menu_closes_the_others_or_the_finished(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &three_and_finished());
+    let (a, b, c, d) = (task_id("a"), task_id("b"), task_id("c"), task_id("d"));
+    open(&chat, &d, cx);
+    assert_eq!(
+        tabs(&chat, cx),
+        vec![a.clone(), d.clone(), b.clone(), c.clone()]
+    );
+    // Closing the finished closes the open one: the tab after it opens.
+    chat.update_in(cx, |chat, window, cx| {
+        chat.close_subagent_tabs(|a| !a.is_live(), window, cx)
+    });
+    frames(cx);
+    assert_eq!(opened_task(&chat, cx), Some(b.clone()));
+    assert_eq!(tabs(&chat, cx), vec![a.clone(), b.clone(), c.clone()]);
+
+    // The menu, asked for on b's tab.
+    let at = cx.debug_bounds("agent-pane-tab-task-b").unwrap().center();
+    cx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::none());
+    frames(cx);
+    assert!(chat.read_with(cx, |chat, _| chat.agent_pane.menu.is_some()));
+    chat.update_in(cx, |chat, window, cx| {
+        chat.close_subagent_tabs(|a| a.task.as_ref() != Some(&b), window, cx)
+    });
+    frames(cx);
+    assert_eq!(opened_task(&chat, cx), Some(b.clone()));
+    assert_eq!(tabs(&chat, cx), vec![b]);
+    assert!(chat.read_with(cx, |chat, _| chat.agent_pane.menu.is_none()));
 }

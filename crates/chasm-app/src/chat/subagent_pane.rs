@@ -3,7 +3,11 @@
 //! wide enough, over it where it isn't.
 //!
 //! Above its list: a tab per subagent of the session, then the open one's
-//! header. Its list: the lead's brief where a prompt would be, the
+//! header. A tab closes by its ×, a middle-click, its menu, or the close
+//! key while the pane has the keys; that hides the tab, not the agent,
+//! which works on. A closed tab stays closed for as long as the chat is
+//! kept, and comes back as its agent is opened again; the last one
+//! closes the pane. Its list: the lead's brief where a prompt would be, the
 //! subagent's scope as the transcript draws a scope ([`ChatView::render_row_of`]),
 //! and an end that says how it ended, with its report, the files it
 //! changed and its launch details. The list has its own selection and
@@ -20,18 +24,22 @@
 mod tests;
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
+use chasm_ui::fade::Hover;
+use chasm_ui::menu::{MenuItem, menu_panel};
 use chasm_ui::reveal::Reveal;
 use chasm_ui::selectable::{Scroller, TextSelection};
+use chasm_ui::tip::Beside as _;
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, CursorStyle, Div, DragMoveEvent, ElementId,
     EmptyView, Entity, EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, SharedString, Stateful, Window,
-    canvas, div, list, prelude::*, px, relative,
+    ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, SharedString, Stateful,
+    Window, anchored, canvas, deferred, div, list, prelude::*, px, relative,
 };
 use serde_json::{Map, Value};
 
@@ -41,6 +49,7 @@ use super::output::{Output, whole_text};
 use super::reveal::Shown;
 use super::ui;
 use crate::icons::{Icon, icon};
+use crate::prefix::Cmd;
 use crate::style;
 use crate::style::Typed as _;
 use crate::subagents::{self, Subagent, TapeForm};
@@ -86,6 +95,11 @@ pub(super) struct State {
     tabs: Reveal,
     /// An agent was opened: its tab is scrolled into view.
     reveal_tab: bool,
+    /// The agents whose tabs were closed: the strip leaves them out until
+    /// they are opened again.
+    closed: HashSet<TaskId>,
+    /// The tab menu, while open: the tab it was asked for on, and where.
+    menu: Option<(TaskId, Point<Pixels>)>,
 }
 
 impl State {
@@ -117,6 +131,8 @@ impl State {
             launch_open: false,
             tabs: Reveal::new(),
             reveal_tab: false,
+            closed: HashSet::new(),
+            menu: None,
         }
     }
 
@@ -127,6 +143,11 @@ impl State {
         self.reveal_tab = true;
         self.brief_open = false;
         self.launch_open = false;
+    }
+
+    /// Agent `task` was opened: its tab shows again.
+    pub(super) fn reopened(&mut self, task: &TaskId) {
+        self.closed.remove(task);
     }
 
     /// The open agent's scope changed.
@@ -142,6 +163,14 @@ impl State {
     pub(super) fn rows(&self) -> &[Row] {
         &self.rows
     }
+}
+
+/// What the tab menu does to the tabs.
+#[derive(Clone, Copy)]
+enum TabMenu {
+    Close,
+    CloseOthers,
+    CloseFinished,
 }
 
 /// The chat's width from which the pane goes beside the conversation
@@ -451,6 +480,7 @@ impl ChatView {
         let lead = self.lead_name(cx);
         self.measure_slots(agent.as_ref(), &lead, cx);
         let tabs = self.subagent_pane_tabs(&task, window, cx);
+        let menu = self.subagent_tab_menu(cx);
         let header = self.subagent_pane_header(&task, agent.as_ref(), &lead, fit, cx);
         let count = self.agent_pane.rows.len() + 2;
         let body = list(
@@ -478,6 +508,7 @@ impl ChatView {
                 .flex_col()
                 .occlude()
                 .child(tabs)
+                .children(menu)
                 .child(header)
                 .child(
                     div()
@@ -716,8 +747,14 @@ impl ChatView {
         }
     }
 
+    /// The handle the pane's text takes the focus with.
+    #[cfg(test)]
+    pub fn agent_pane_focus(&self, cx: &App) -> gpui::FocusHandle {
+        self.agent_pane.selection.focus_handle(cx)
+    }
+
     /// The pane's text holds the focus.
-    pub(super) fn agent_pane_focused(&self, window: &Window, cx: &App) -> bool {
+    pub fn agent_pane_focused(&self, window: &Window, cx: &App) -> bool {
         self.agent_open.is_some()
             && (self.agent_pane.selection.focus_handle(cx)).contains_focused(window, cx)
     }
@@ -754,32 +791,200 @@ impl ChatView {
         shown.is_some()
     }
 
-    /// A tab per subagent of the session that has a transcript to show,
-    /// and the pane's close.
+    /// The agents the tab strip shows, in its order: each subagent of the
+    /// session that has a transcript to show and whose tab wasn't closed,
+    /// and the open one, which has a tab even when nothing in view lists
+    /// it.
+    pub(super) fn pane_tab_agents(&self, cx: &App) -> Vec<Subagent> {
+        let open = self.subagent_open();
+        let mut agents = self.session_subagents(cx);
+        agents.retain(|a| {
+            a.openable
+                && (a.task.as_ref())
+                    .is_some_and(|t| Some(t) == open || !self.agent_pane.closed.contains(t))
+        });
+        if let Some(open) = open
+            && !agents.iter().any(|a| a.task.as_ref() == Some(open))
+            && let Some(agent) = self.open_agent(cx)
+        {
+            agents.push(agent);
+        }
+        agents
+    }
+
+    /// Closes the tabs of the agents `which` picks. An agent at work goes
+    /// on working; its tab only leaves the strip, until it is opened
+    /// again. Where the open agent's tab closes, the tab after it opens,
+    /// else the one before it; with none left, the pane closes.
+    pub(super) fn close_subagent_tabs(
+        &mut self,
+        which: impl Fn(&Subagent) -> bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_pane.menu = None;
+        let tabs = self.pane_tab_agents(cx);
+        let closing: Vec<bool> = tabs.iter().map(&which).collect();
+        let open = self.subagent_open().cloned();
+        let at = (tabs.iter()).position(|a| a.task.is_some() && a.task == open);
+        (self.agent_pane.closed).extend(
+            (tabs.iter().zip(&closing))
+                .filter(|(_, closing)| **closing)
+                .filter_map(|(a, _)| a.task.clone()),
+        );
+        cx.notify();
+        let Some(at) = at.filter(|&at| closing[at]) else {
+            return;
+        };
+        let after = (at + 1..tabs.len()).find(|&ix| !closing[ix]);
+        let next = after.or_else(|| (0..at).rev().find(|&ix| !closing[ix]));
+        match next.and_then(|ix| tabs[ix].task.clone()) {
+            Some(task) => self.open_subagent(task, cx),
+            None => self.close_subagent(window, cx),
+        }
+    }
+
+    /// Closes the open agent's tab ([`Self::close_subagent_tabs`]); an
+    /// agent nothing tells of has none, and its pane closes.
+    pub fn close_open_subagent_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.subagent_open().cloned() else {
+            return;
+        };
+        let tabs = self.pane_tab_agents(cx);
+        if !tabs.iter().any(|a| a.task.as_ref() == Some(&open)) {
+            return self.close_subagent(window, cx);
+        }
+        self.close_subagent_tabs(|a| a.task.as_ref() == Some(&open), window, cx);
+    }
+
+    /// The menu of the tab it was asked for on, while open and while
+    /// that tab shows.
+    fn subagent_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (task, at) = self.agent_pane.menu.clone()?;
+        let tabs = self.pane_tab_agents(cx);
+        if !tabs.iter().any(|a| a.task.as_ref() == Some(&task)) {
+            return None;
+        }
+        let others = tabs.iter().any(|a| a.task.as_ref() != Some(&task));
+        let finished = tabs.iter().any(|a| !a.is_live());
+        let item = |label: &'static str, enabled: bool, action: TabMenu| MenuItem {
+            label: label.into(),
+            checked: false,
+            enabled,
+            action: Some(action),
+            detail: None,
+            heading: false,
+            icon: None,
+            icon_color: None,
+            subtitle: None,
+            danger: false,
+            icon_image: false,
+        };
+        let items = [
+            item("Close tab", true, TabMenu::Close),
+            item("Close other tabs", others, TabMenu::CloseOthers),
+            item("Close finished tabs", finished, TabMenu::CloseFinished),
+        ];
+        let pick = cx.entity().downgrade();
+        let dismiss = pick.clone();
+        Some(
+            deferred(
+                anchored()
+                    .position(at)
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                    .child(div().id("agent-pane-tab-menu").child(menu_panel(
+                        &chasm_ui::theme::Palette::dark(),
+                        &items,
+                        move |pick_: TabMenu, window, cx| {
+                            let task = task.clone();
+                            pick.update(cx, |this, cx| match pick_ {
+                                TabMenu::Close => this.close_subagent_tabs(
+                                    |a| a.task.as_ref() == Some(&task),
+                                    window,
+                                    cx,
+                                ),
+                                TabMenu::CloseOthers => this.close_subagent_tabs(
+                                    |a| a.task.as_ref() != Some(&task),
+                                    window,
+                                    cx,
+                                ),
+                                TabMenu::CloseFinished => {
+                                    this.close_subagent_tabs(|a| !a.is_live(), window, cx)
+                                }
+                            })
+                            .ok();
+                        },
+                        move |_, cx| {
+                            dismiss
+                                .update(cx, |this, cx| {
+                                    this.agent_pane.menu = None;
+                                    cx.notify();
+                                })
+                                .ok();
+                        },
+                    ))),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// A tab per agent of [`Self::pane_tab_agents`], and the pane's close.
     fn subagent_pane_tabs(
         &mut self,
         open: &TaskId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut agents = self.session_subagents(cx);
-        agents.retain(|a| a.openable && a.task.is_some());
-        // The open one has a tab even when nothing in view lists it.
-        if !agents.iter().any(|a| a.task.as_ref() == Some(open))
-            && let Some(agent) = self.open_agent(cx)
-        {
-            agents.push(agent);
-        }
+        let agents = self.pane_tab_agents(cx);
         if let Some(ix) = agents.iter().position(|a| a.task.as_ref() == Some(open))
             && std::mem::take(&mut self.agent_pane.reveal_tab)
         {
             self.agent_pane.tabs.scroll_to_item(ix);
         }
         self.agent_pane.tabs.retry(window);
+        let focus = self.agent_pane.selection.focus_handle(cx);
         let tabs = agents.into_iter().filter_map(|agent| {
             let task = agent.task.clone()?;
             let on = task == *open;
             let key = task.0.clone();
+            let group = SharedString::from(format!("agent-pane-tab-group-{key}"));
+            let close_group = SharedString::from(format!("agent-pane-tab-close-{key}"));
+            let close = div()
+                .id(close_group.clone())
+                .debug_selector({
+                    let key = key.clone();
+                    move || format!("agent-pane-tab-close-{key}")
+                })
+                .group(close_group.clone())
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(style::r(16.))
+                .rounded(style::radius::R3)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .when(!on, |d| Hover::revealed(d, &group))
+                .tooltip_beside(move |_, cx| match on {
+                    true => crate::tooltip::command("Close tab", Cmd::ClosePane, cx),
+                    false => crate::tooltip::text("Close tab", cx),
+                })
+                // It isn't a press on the tab.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click({
+                    let task = task.clone();
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        let task = task.clone();
+                        this.close_subagent_tabs(|a| a.task.as_ref() == Some(&task), window, cx);
+                    })
+                })
+                .child(
+                    icon(Icon::X, style::icon::I12)
+                        .text_color(style::faint())
+                        .group_hover(close_group, |s| s.text_color(style::text())),
+                );
             Some(
                 div()
                     .id(SharedString::from(format!("agent-pane-tab-{key}")))
@@ -790,6 +995,7 @@ impl ChatView {
                     .children(crate::dev_control::maybe_target(|| {
                         format!("subagent-pane-tab-{key}")
                     }))
+                    .group(group.clone())
                     // The window's tabs': a cell, the open one on the
                     // pane's ground under an accent edge. It keeps its
                     // width as the others give theirs up, down to a few
@@ -802,7 +1008,7 @@ impl ChatView {
                     .items_center()
                     .gap(style::r(7.))
                     .pl(style::r(12.))
-                    .pr(style::r(10.))
+                    .pr(style::r(6.))
                     .border_r_1()
                     .border_color(style::border())
                     .ty(style::ty::LABEL)
@@ -810,6 +1016,7 @@ impl ChatView {
                     .text_color(if on { style::text() } else { style::muted() })
                     .cursor_pointer()
                     .hover(|s| s.text_color(style::text()))
+                    .child(Hover::probe(group))
                     .children(on.then(|| {
                         div()
                             .absolute()
@@ -824,10 +1031,44 @@ impl ChatView {
                         move |_, cx| crate::tooltip::text(title.clone(), cx)
                     })
                     .child(subagents::phase_glyph(agent.phase))
-                    .child(super::rows::ellipsis(agent.title.clone()))
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.open_subagent(task.clone(), cx)),
-                    ),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(super::rows::ellipsis(agent.title.clone())),
+                    )
+                    .child(close)
+                    // A press opens the agent and gives the pane the
+                    // keys, so the close key closes its tab.
+                    .on_mouse_down(MouseButton::Left, {
+                        let task = task.clone();
+                        let focus = focus.clone();
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            window.focus(&focus, cx);
+                            this.open_subagent(task.clone(), cx);
+                        })
+                    })
+                    .on_mouse_down(MouseButton::Middle, {
+                        let task = task.clone();
+                        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            let task = task.clone();
+                            this.close_subagent_tabs(
+                                |a| a.task.as_ref() == Some(&task),
+                                window,
+                                cx,
+                            );
+                        })
+                    })
+                    .on_mouse_down(MouseButton::Right, {
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            this.agent_pane.menu = Some((task.clone(), event.position));
+                            cx.notify();
+                        })
+                    }),
             )
         });
         let close = div()

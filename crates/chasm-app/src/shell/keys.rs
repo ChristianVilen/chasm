@@ -199,6 +199,14 @@ impl Shell {
             {
                 return self.close_changes(cx);
             }
+            // So is the open subagent's tab in the agent pane that has
+            // the keys, rather than the chat's pane.
+            Cmd::ClosePane
+                if let Some(chat) = self.selected_chat().cloned()
+                    && chat.read(cx).agent_pane_focused(window, cx) =>
+            {
+                return chat.update(cx, |chat, cx| chat.close_open_subagent_tab(window, cx));
+            }
             // The text size is the window's, wherever the keys are, but a
             // focused terminal has a size of its own.
             Cmd::TextLarger => return self.step_size(Some(true), window, cx),

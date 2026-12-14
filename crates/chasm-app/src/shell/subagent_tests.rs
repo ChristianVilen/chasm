@@ -206,3 +206,31 @@ fn another_profiles_agent_opens_once_its_profile_shows(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(selected(&shell, cx), (id(1), Some(TaskId("t1".into()))));
 }
+
+#[gpui::test]
+fn the_close_key_closes_the_open_subagents_tab_while_the_agent_pane_has_the_keys(
+    cx: &mut TestAppContext,
+) {
+    let (shell, cx) = shown(cx);
+    open(&shell, cx, 0, "t1");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let run = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
+        shell.update_in(cx, |shell, window, cx| {
+            shell.run(prefix::Cmd::ClosePane, window, cx)
+        });
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    };
+    // The keys elsewhere: the pane stays.
+    run(&shell, cx);
+    assert_eq!(selected(&shell, cx), (id(0), Some(TaskId("t1".into()))));
+    // With the keys, the pane's tab closes: its last, so the pane goes.
+    shell.update_in(cx, |shell, window, cx| {
+        let focus = shell.selected_chat().unwrap().read(cx).agent_pane_focus(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    run(&shell, cx);
+    assert_eq!(selected(&shell, cx), (id(0), None));
+}

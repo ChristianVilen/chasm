@@ -1137,8 +1137,10 @@ impl ChatView {
 
     /// Opens subagent `task`'s transcript in the pane beside the lead's,
     /// holding its scope while it shows; the one open before closes and
-    /// lets go of its scope. Opening the one open changes nothing.
+    /// lets go of its scope. Opening the one open changes nothing. An
+    /// agent whose tab was closed gets it back.
     pub fn open_subagent(&mut self, task: chasm_model::TaskId, cx: &mut Context<Self>) {
+        self.agent_pane.reopened(&task);
         if self
             .agent_open
             .as_ref()
