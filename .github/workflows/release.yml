@@ -401,6 +401,20 @@ jobs:
           target/release/chasm-release manifest dist --version "$VERSION" --build-seq "$BUILD_SEQ" \
             --key "$key" ${args[@]+"${args[@]}"}
           cat dist/manifest.json
+      # Version-less copies of the platform archives, for install
+      # instructions that use releases/latest/download/NAME. The manifest
+      # and the updater use only the versioned names.
+      - name: Add the version-less archive names
+        working-directory: dist
+        run: |
+          for platform in macos-aarch64 linux-x86_64; do
+            versioned="chasm-$VERSION-$platform.tar.gz"
+            alias="chasm-$platform.tar.gz"
+            cp "$versioned" "$alias"
+            hash="$(awk '{ print $1 }' "$versioned.sha256")"
+            printf '%s  %s\n' "$hash" "$alias" >"$alias.sha256"
+            sha256sum -c "$alias.sha256"
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: release-assets

@@ -154,7 +154,8 @@ it as `CHASM_UPDATE_PUBKEY` to an `update-test` build to install the assets.
    with live sessions. It has no secrets.
 6. **release** (`release` environment) checks the exact set of assets and
    their checksums, and writes and signs `manifest.json` with `chasm-release`
-   and `CHASM_MANIFEST_KEY`. It creates the GitHub release `vX.Y.Z` as a
+   and `CHASM_MANIFEST_KEY`. Then it adds the version-less copies of the
+   platform archives and their checksums. It creates the GitHub release `vX.Y.Z` as a
    draft, with the changelog section as its notes, and publishes it once
    every asset is uploaded, marked latest unless a newer release exists. A
    draft keeps `releases/latest` from pointing at a release without its
@@ -197,7 +198,8 @@ A release `vX.Y.Z` has these assets:
 | `chasm-X.Y.Z-macos-aarch64.tar.gz` | `Chasm.app/` at the root, signed, notarized and stapled |
 | `chasm-X.Y.Z-macos-aarch64-dsym.tar.gz` | The macOS binaries' debug symbols (`NAME.dSYM`), to symbolicate crash reports |
 | `chasm-X.Y.Z-linux-x86_64.tar.gz` | `chasm-linux/` from `scripts/release-linux` |
-| `*.sha256` | Each archive's checksum, in `shasum -a 256` format |
+| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz` | Copies of the two platform archives without the version, for install instructions that download `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
+| `*.sha256` | Each archive's checksum, in `shasum -a 256` format, naming the file beside it |
 | `CHANGELOG.md` | The repository's changelog at the tag |
 | `manifest.json`, `manifest.json.sig` | From `chasm-release manifest` |
 
