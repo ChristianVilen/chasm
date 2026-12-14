@@ -253,4 +253,8 @@ The other two only work with `update-test`. Use a throwaway `CHASM_CHANNEL`
 and bundle path, never the installed Chasm.
 
 `crates/chasm-update/tests/update.rs` does this in-process with a loopback
-server, stub executables and temporary installations.
+server, stub executables and temporary installations. `just update-test`
+does it end to end with packaged releases: it installs 0.2.0 on a throwaway
+channel, updates it to 0.2.1 through the offscreen app and through `chasm
+update`, and checks chasmd's handover, live sessions and the relaunch
+(`--help`).

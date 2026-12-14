@@ -1,0 +1,769 @@
+#!/usr/bin/env bash
+# Updates an installed release build to a newer one through the app and
+# the CLI, with live sessions; see usage below.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: scripts/update-test [--keep] [--no-build] [--shots DIR] [--remote]
+       scripts/update-test --dry-run-cleanup DIR
+
+Builds two release builds of this checkout, A (0.2.0) and B (0.2.1, one
+build sequence later), with CHASM_RELEASE=1 and the update-test,
+dev-control and demo-capture features, packaged as releases are: on macOS
+a Chasm.app from scripts/package, signed with the local identity ("chasm
+local signing", scripts/signing-identity) and the hardened runtime, packed
+with bsdtar; on Linux the chasm-linux tree and archive that
+scripts/release-linux makes, built here instead of in its container. Both
+come from one copy of the checkout in target/update-test/src, whose
+CHANGELOG.md dates Unreleased as v0.2.0 for A and adds a v0.2.1 section
+for B. Both speak the same protocol, so chasmd is replaced through `chasm
+ctl upgrade`, not a protocol refusal.
+
+B is published to a local feed on 127.0.0.1, laid out as GitHub's and
+signed by `chasm-release manifest` with a throwaway key. Each pass installs
+A in a temporary directory as a stable installation would be (a Chasm.app
+whose Info.plist is the stable bundle's, or an install-linux tree), but on
+a throwaway channel with its own HOME, config and XDG directories, so no
+data, LaunchAgent or link of the user's is touched:
+
+app   chasmd A runs a fake-claude agent and a terminal that ticks. The app
+      A runs under dev control, off screen, and is driven through its
+      control socket as `scripts/demo-app update` would: `update check`
+      until ready, `update open`, `update restart`. Then it checks that
+      every binary of the installation prints 0.2.1; that chasmd is B's
+      (new pid, build_id 0.2.1, a later epoch); that both runs kept their
+      shims, children and shim build 0.2.0; that the agent answers a
+      prompt through the new chasmd and the terminal keeps ticking; that a
+      new session runs shim 0.2.1; that the relaunched app is B, off
+      screen, and says it was updated from 0.2.0 (the "Updated to 0.2.1"
+      toast); and that the previous installation is gone.
+cli   With no chasmd and no app, A's `chasm update --yes` installs B and
+      starts no chasmd.
+open  With app A open, A's `chasm update --yes` installs B and replaces
+      chasmd, and the app offers "Restart for 0.2.1".
+
+--shots DIR saves offscreen captures there: update-sheet.png (the sheet
+with B's notes, before the restart), updated-toast.png (B's first frame,
+with the toast) and whats-new.png (B's What's New). --keep keeps the
+temporary directory. --no-build reuses the packages of the last run in
+target/update-test. --remote runs the test on the Linux worker that checks
+route to (dev/routed-checks.md); screenshots then stay there.
+
+Everything started runs from the temporary directory, which, with the
+channels' runtime directories, is removed on exit; on macOS the bundles
+are unregistered from LaunchServices first. --dry-run-cleanup DIR prints
+the processes cleanup would signal for DIR, a chasm-update.XXXXXX
+directory of /tmp, and exits.
+USAGE
+}
+
+die() {
+  echo "update-test: $*" >&2
+  exit 1
+}
+
+keep=false
+build=true
+remote=false
+shots=""
+dry_run=false
+dry_run_dir=""
+args=("$@")
+while (($#)); do
+  case "$1" in
+    --dry-run-cleanup)
+      (($# >= 2)) && [[ -n "$2" ]] || { usage >&2; exit 2; }
+      dry_run=true
+      dry_run_dir=$2
+      shift
+      ;;
+    --shots)
+      (($# >= 2)) && [[ -n "$2" ]] || { usage >&2; exit 2; }
+      shots=$2
+      shift
+      ;;
+    --keep) keep=true ;;
+    --no-build) build=false ;;
+    --remote) remote=true ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if $remote; then
+  forward=()
+  for arg in "${args[@]}"; do [[ "$arg" == --remote ]] || forward+=("$arg"); done
+  cd "$root"
+  RROUTE=1 exec "$root/scripts/route-check" exec --exclude history -- \
+    scripts/update-test ${forward[@]+"${forward[@]}"}
+fi
+
+linux=false
+case "$(uname -sm)" in
+  "Darwin arm64") platform=macos-aarch64 ;;
+  "Linux x86_64")
+    linux=true
+    platform="linux-x86_64"
+    ;;
+  *) die "releases are built for macOS arm64 and Linux x86-64 only" ;;
+esac
+uid="$(id -u)"
+# PIDs the test recorded: each chasmd, app, shim, child and the feed.
+pids=()
+
+# Fails unless $1 is a directory name mktemp gave this test.
+check_work() {
+  if $linux; then
+    [[ "$1" =~ ^/tmp/chasm-update\.[A-Za-z0-9]{6}$ ]]
+  else
+    [[ "$1" =~ ^/private/tmp/chasm-update\.[A-Za-z0-9]{6}$ ]]
+  fi
+}
+
+# PIDs of the test's processes still running: the recorded ones whose
+# command still names $work/, and any of this user's processes whose
+# command starts with $work/ (chasmd, apps, shims, fake-claude and
+# install's helpers run from there). Never this script or its parent.
+ours() {
+  local needle="$work/" pid cmd table
+  check_work "$work" || return 1
+  table="$(ps -x -U "$uid" -o pid=,command=)" || return 1
+  while read -r pid cmd; do
+    [[ "$pid" == "$$" || "$pid" == "$PPID" ]] && continue
+    if [[ "$cmd" == "$needle"* ]]; then
+      echo "$pid"
+    elif ((${#pids[@]})) && [[ " ${pids[*]} " == *" $pid "* && "$cmd" == *"$needle"* ]]; then
+      echo "$pid"
+    fi
+  done <<<"$table"
+  return 0
+}
+
+# Most processes a run has: per pass two chasmds, two apps, four shims and
+# their children, a WebKit helper; and the feed.
+max_ours=40
+
+select_ours() {
+  local list
+  list="$(ours)" || return 1
+  [[ -n "$list" ]] || return 0
+  if (($(wc -l <<<"$list") > max_ours)); then
+    echo "update-test: $(wc -l <<<"$list" | tr -d ' ') processes match; refusing to signal any" >&2
+    return 1
+  fi
+  echo "$list"
+}
+
+signal_ours() {
+  local pid list
+  list="$(select_ours)" || return 1
+  for pid in $list; do
+    kill "$1" "$pid" 2>/dev/null
+  done
+  return 0
+}
+
+if $dry_run; then
+  work="$(cd "$dry_run_dir" && pwd -P)"
+  check_work "$work" || die "not a /tmp/chasm-update.XXXXXX directory: $work"
+  selected="$(select_ours)" || exit 1
+  for pid in $selected; do
+    echo "would signal $pid: $(ps -o command= -p "$pid")"
+  done
+  exit 0
+fi
+
+if [[ -n "$shots" ]]; then
+  mkdir -p "$shots"
+  shots="$(cd "$shots" && pwd -P)"
+fi
+unset CHASMD_BIN CHASM_SHIM_BIN CHASM_CLI_BIN CHASM_CHANNEL CHASM_SESSION
+umask 077
+work="$(mktemp -d /tmp/chasm-update.XXXXXX)"
+work="$(cd "$work" && pwd -P)"
+check_work "$work" || die "unexpected temporary directory: $work"
+id="$(basename "$work" | cut -d. -f2 | tr '[:upper:]' '[:lower:]')"
+# The passes' channels, whose runtime directories cleanup removes.
+channels=()
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+cleanup() {
+  local status=$? channel bundle
+  set +e
+  if ((status != 0)); then
+    for log in "$work"/*/home/Library/Application\ Support/chasm/*/chasmd.log \
+      "$work"/*/home/.local/share/chasm/*/chasmd.log "$work"/*/app-*.log; do
+      [[ -f "$log" ]] || continue
+      echo "--- $log (tail)" >&2
+      tail -n 30 "$log" >&2
+    done
+  fi
+  local stopped=false
+  if signal_ours -TERM; then
+    sleep 1
+    signal_ours -KILL && sleep 0.3 && [[ -z "$(select_ours)" ]] && stopped=true
+  fi
+  if ! $stopped; then
+    echo "update-test: the test's processes may still run; keeping its state" >&2
+    ((status != 0)) || status=1
+    keep=true
+  else
+    for channel in ${channels[@]+"${channels[@]}"}; do
+      [[ "$channel" =~ ^upd-[a-z0-9]+-[a-z]+$ ]] && rm -rf "/tmp/chasm-$uid/$channel"
+    done
+  fi
+  if ! $linux; then
+    for bundle in "$work"/*/apps/Chasm.app "$work"/*/apps/.chasm-update-previous/Chasm.app; do
+      [[ -d "$bundle" ]] && "$lsregister" -u "$bundle" >/dev/null 2>&1
+    done
+  fi
+  if $keep; then
+    echo "kept $work" >&2
+  else
+    rm -rf "$work"
+  fi
+  if ((status == 0)); then
+    echo "update-test: PASS"
+  else
+    echo "update-test: FAIL" >&2
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+step() { printf '\n== %s\n' "$*"; }
+
+# Value of key $1 in key=value lines on stdin.
+field() { sed -n "s/^$1=//p" | head -1; }
+
+# Value of key $1 in the space-separated key=value fields of a control
+# answer on stdin.
+cfield() { tr ' ' '\n' | field "$1"; }
+
+# Waits up to $1 seconds for command $2... to succeed.
+wait_secs() {
+  local end=$((SECONDS + $1))
+  shift
+  while :; do
+    "$@" && return 0
+    ((SECONDS < end)) || return 1
+    sleep 0.1
+  done
+}
+
+# Waits up to 10 s for command $@ to succeed.
+wait_for() { wait_secs 10 "$@"; }
+
+# --- Building.
+
+version_a=0.2.0
+version_b=0.2.1
+out="$root/target/update-test"
+src="$out/src"
+# The commit's time, or now in a copy without git (a routed run's mirror).
+seq_a="$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)"
+seq_b=$((seq_a + 1))
+today="$(date -u +%F)"
+
+# Writes the changelog of build $1 (a or b) into the source copy: A dates
+# Unreleased as its release, B adds its own release above it.
+changelog() {
+  local file="$src/CHANGELOG.md"
+  cp "$root/CHANGELOG.md" "$file"
+  /usr/bin/python3 -I - "$file" "$1" "$version_a" "$version_b" "$today" <<'PY'
+import sys
+path, which, a, b, today = sys.argv[1:]
+text = open(path).read()
+head = "## Unreleased\n"
+assert head in text, "no Unreleased heading"
+release = f"{head}\n## v{a} ({today})\n"
+if which == "b":
+    release = (f"{head}\n## v{b} ({today})\n\n"
+               "- New: Update notes name the release they came from.\n"
+               "- UX: The update sheet keeps its place while the download finishes.\n"
+               "- Fix: Restarting for an update keeps every agent and terminal running.\n"
+               f"\n## v{a} ({today})\n")
+open(path, "w").write(text.replace(head, release, 1))
+PY
+}
+
+# Copies the checkout's files (tracked and untracked, not ignored) into
+# the source copy, keeping unchanged files' times so Cargo rebuilds only
+# what changed.
+sync_source() {
+  mkdir -p "$src"
+  if ! git -C "$root" rev-parse --git-dir >/dev/null 2>&1; then
+    # A routed run's mirror has no git, and only the files to build.
+    rsync -a --delete --exclude=/target --exclude=/history "$root/" "$src/"
+    return
+  fi
+  (cd "$root" && git ls-files -z --cached --others --exclude-standard) |
+    rsync -a --from0 --files-from=- "$root/" "$src/"
+  # Files deleted from the checkout since the last copy.
+  (cd "$src" && find . -path ./target -prune -o -type f -print0) |
+    while IFS= read -r -d '' file; do
+      [[ -e "$root/$file" ]] || rm -f "$src/$file"
+    done
+}
+
+# Builds release $2 (a or b) of version $1 with sequence $3.
+cargo_release() {
+  local version=$1 seq=$3
+  changelog "$2"
+  (
+    cd "$src"
+    export CHASM_RELEASE=1 CHASM_BUILD_ID=$version CHASM_BUILD_SEQ=$seq CARGO_TARGET_DIR="$src/target"
+    cargo build --release --locked -p chasm -p chasm-daemon -p chasm-shim --features chasm/update-test
+    if $linux; then
+      CHASM_REQUIRE_WEBKIT=1 cargo build --release --locked -p chasm-app \
+        --features update-test,dev-control,demo-capture
+    else
+      cargo build --release --locked -p chasm-app --features update-test,dev-control,demo-capture
+    fi
+  )
+}
+
+# The local identity's SHA-1, which the bundles are signed with.
+identity_hash() {
+  security find-identity -p codesigning |
+    awk '/Valid identities only/ { exit }
+      $2 ~ /^[0-9A-F]{40}$/ && index($0, " \"chasm local signing\"") { print $2; exit }'
+}
+
+# Packages release $1 (a or b) of version $2 with sequence $3 into $out/$1:
+# chasm-VERSION-PLATFORM.tar.gz.
+package() {
+  local which=$1 version=$2 seq=$3 dir="$out/$1" archive
+  archive="chasm-$version-$platform.tar.gz"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  cargo_release "$version" "$which" "$seq"
+  if $linux; then
+    # As scripts/linux-release/package lays the tree out.
+    local stage="$dir/stage" tree file helper
+    tree="$stage/chasm-linux"
+    mkdir -p "$tree"
+    while IFS= read -r file; do
+      install -m755 "$file" "$tree/"
+    done < <("$src/scripts/bundle-files" "$src/target/release")
+    helper="$("$src/target/release/chasm-app" --print-webkit-helper)"
+    install -m755 "$helper" "$tree/chasm-webkit"
+    install -m755 "$src/scripts/install-linux" "$tree/install"
+    install -m644 "$src/assets/icon/chasm.svg" "$tree/"
+    install -m644 "$src/dev/linux-install.md" "$tree/README.md"
+    (cd "$tree" && sha256sum ./* >SHA256SUMS)
+    tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+      -C "$stage" -cf - chasm-linux | gzip -n >"$dir/$archive"
+    rm -rf "$stage"
+  else
+    local hash file
+    hash="$(identity_hash)"
+    [[ -n "$hash" ]] || die "no \"chasm local signing\" identity; run scripts/signing-identity"
+    CHASM_RELEASE=1 CHASM_BUILD_ID=$version CHASM_BUILD_SEQ=$seq CHASM_SIGNING_IDENTITY=- \
+      "$src/scripts/package" --no-build --no-symbols --out "$dir" >/dev/null
+    # As scripts/sign-macos-release signs, with the local identity and no
+    # timestamp; its verify step refuses update-test builds.
+    for file in "$dir/Chasm.app/Contents/MacOS"/*; do
+      [[ "$(basename "$file")" == chasm-app ]] && continue
+      codesign --force --options runtime --timestamp=none --prefix fi.zendit.chasm. \
+        --sign "$hash" "$file"
+    done
+    codesign --force --options runtime --timestamp=none --sign "$hash" "$dir/Chasm.app"
+    codesign --verify --strict --deep "$dir/Chasm.app"
+    COPYFILE_DISABLE=1 /usr/bin/tar -czf "$dir/$archive" -C "$dir" Chasm.app
+    rm -rf "$dir/Chasm.app"
+  fi
+  cp "$src/CHANGELOG.md" "$dir/CHANGELOG.md"
+  echo "$seq" >"$dir/seq"
+}
+
+if $build; then
+  step "building $version_a and $version_b"
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p chasm-fake --bin fake-claude
+  cargo build --locked --manifest-path "$root/Cargo.toml" -p chasm-release
+  sync_source
+  package a "$version_a" "$seq_a"
+  package b "$version_b" "$seq_b"
+fi
+for which in a b; do
+  [[ -f "$out/$which/seq" ]] || die "no package $which in $out; run without --no-build"
+done
+seq_a="$(<"$out/a/seq")"
+seq_b="$(<"$out/b/seq")"
+archive_a="$out/a/chasm-$version_a-$platform.tar.gz"
+archive_b="$out/b/chasm-$version_b-$platform.tar.gz"
+debug="$(cd "$root" && cargo metadata --format-version 1 --no-deps |
+  /usr/bin/python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')/debug"
+cp "$debug/fake-claude" "$work/fake-claude"
+
+# --- The feed.
+
+step "publishing $version_b to a local feed"
+key="$work/key"
+mkdir -p "$key"
+pubkey="$("$debug/chasm-release" keygen "$key" | grep -v '^untrusted comment' | tail -1)"
+[[ -n "$pubkey" ]] || die "chasm-release keygen printed no public key"
+release="$work/feed/download/v$version_b"
+mkdir -p "$release" "$work/feed/latest/download"
+cp "$archive_b" "$release/"
+cp "$out/b/CHANGELOG.md" "$release/CHANGELOG.md"
+"$debug/chasm-release" manifest "$release" --version "$version_b" --build-seq "$seq_b" \
+  --key "$key/chasm-release.key" --test-key
+cp "$release/manifest.json" "$release/manifest.json.sig" "$work/feed/latest/download/"
+/usr/bin/python3 -I -c '
+import functools, http.server, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+with open(sys.argv[2] + ".tmp", "w") as f:
+    f.write(str(server.server_port))
+import os; os.rename(sys.argv[2] + ".tmp", sys.argv[2])
+server.serve_forever()
+' "$work/feed" "$work/feed.port" 2>"$work/feed.log" &
+pids+=("$!")
+wait_for test -s "$work/feed.port" || die "the feed did not start"
+feed="http://127.0.0.1:$(<"$work/feed.port")"
+echo "feed $feed"
+
+# --- Each pass's installation and environment.
+
+# Sets the pass globals for pass $1: its directory, channel, environment
+# (iso), installation and CLI.
+pass() {
+  local name=$1
+  dir="$work/$name"
+  channel="upd-$id-$name"
+  channels+=("$channel")
+  mkdir -p "$dir/home/.config/chasm" "$dir/tmp" "$dir/fake"
+  printf 'terminal:\n  shell: /bin/sh\n' >"$dir/home/.config/chasm/config.yaml"
+  printf '### respond\n' >"$dir/fake/script-default"
+  # chasmd hands agents a filtered environment, so a wrapper sets
+  # FAKE_CLAUDE_DIR.
+  printf '#!/usr/bin/env bash\nFAKE_CLAUDE_DIR=%q exec %q "$@"\n' "$dir/fake" "$work/fake-claude" \
+    >"$dir/claude"
+  chmod +x "$dir/claude"
+  iso=(
+    HOME="$dir/home" USER="$(id -un)" LOGNAME="$(id -un)" SHELL=/bin/sh TZ=UTC
+    TMPDIR="$dir/tmp" XDG_CONFIG_HOME="$dir/home/.config"
+    PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin GIT_CONFIG_NOSYSTEM=1
+    CHASM_CHANNEL="$channel" CHASM_SHELL_BIN=/bin/sh
+    CHASM_CLAUDE_BIN="$dir/claude" CLAUDE_CONFIG_DIR="$dir/fake" CHASM_TITLE_BIN=""
+    CHASM_UPDATE_FEED="$feed" CHASM_UPDATE_PUBKEY="$pubkey" CHASM_NO_UPDATE_CHECK=1
+  )
+  if $linux; then
+    mkdir -p "$dir/run" "$dir/home/.local/share" "$dir/home/.cache"
+    iso+=(LANG=C.UTF-8 XDG_DATA_HOME="$dir/home/.local/share"
+      XDG_CACHE_HOME="$dir/home/.cache" XDG_RUNTIME_DIR="$dir/run")
+    install_dir="$dir/lib/chasm-$channel"
+    bins="$install_dir"
+  else
+    iso+=(LANG=en_US.UTF-8
+      CHASM_UPDATE_CODESIGN_REQUIREMENT="identifier \"fi.zendit.chasm\" and certificate leaf = H\"$(identity_hash)\"")
+    install_dir="$dir/apps/Chasm.app"
+    bins="$install_dir/Contents/MacOS"
+  fi
+  cli="$bins/chasm"
+}
+
+# Runs $@ in the pass's environment.
+in_pass() { env -i "${iso[@]}" "$@"; }
+
+chasm() { in_pass "$cli" "$@"; }
+
+# Installs A as a user would from its archive.
+install_a() {
+  local unpack="$dir/unpack"
+  mkdir -p "$unpack"
+  if $linux; then
+    tar -xzf "$archive_a" -C "$unpack"
+    in_pass "$unpack/chasm-linux/install" --channel "$channel" --dest "$dir/lib" \
+      --bin-dir "$dir/bin" >/dev/null
+  else
+    mkdir -p "$dir/apps"
+    # bsdtar restores the extended attributes chasm-file-picker's signature
+    # lives in only when asked.
+    /usr/bin/tar --xattrs -xzf "$archive_a" -C "$unpack"
+    mv "$unpack/Chasm.app" "$install_dir"
+    codesign --verify --strict --deep "$install_dir" || die "A's bundle doesn't verify"
+  fi
+  rm -rf "$unpack"
+  check_versions "$version_a"
+}
+
+# The installation's programs.
+programs() {
+  if $linux; then
+    echo chasm-app chasmd chasm-shim chasm chasm-webkit
+  else
+    echo chasm-app chasmd chasm-shim chasm
+  fi
+}
+
+# Fails unless every program of the installation prints version $1.
+check_versions() {
+  local name got
+  for name in $(programs); do
+    got="$(in_pass "$bins/$name" --version)" || die "$name --version failed"
+    [[ "$got" == "$name $1" ]] || die "$bins/$name --version: $got, expected $name $1"
+  done
+  if ! $linux; then
+    got="$(plutil -extract CFBundleShortVersionString raw "$install_dir/Contents/Info.plist")"
+    [[ "$got" == "$1" ]] || die "the bundle's version is $got, expected $1"
+  fi
+  echo "every program prints $1"
+}
+
+# The channel's directories, which must be unused.
+channel_dirs() {
+  local lines
+  lines="$(chasm ctl channel)"
+  data="$(field data_dir <<<"$lines")"
+  runtime="$(field runtime_dir <<<"$lines")"
+  [[ "$data" == "$dir"/* ]] || die "channel data outside the pass: $data"
+  [[ ! -e "$runtime" ]] || die "channel $channel is in use"
+}
+
+# The status line of run $2 of session $1 from `chasm ctl status`.
+run_line() { chasm ctl status | grep -E "^run session=$1 run=$2( |$)" || true; }
+
+run_has() { run_line "$1" "$2" | grep -q -- "$3"; }
+
+# PID of the shim serving run $2 of session $1.
+shim_pid() {
+  ps -axo pid=,command= | awk -v dir=" $data/sessions/$1/runs/$2" \
+    'index($0, "/chasm-shim --") && substr($0, length($0) - length(dir) + 1) == dir { print $1 }'
+}
+
+prompt() {
+  printf '{"type":"user","session_id":"","parent_tool_use_id":null,"uuid":"%s","message":{"role":"user","content":"done %s"}}' \
+    "$(uuidgen | tr '[:upper:]' '[:lower:]')" "$1"
+}
+
+answered() {
+  chasm ctl tail "$1" |
+    awk -v token="$2" 'index($0, token) { seen = 1 } seen && /"type":"result"/ { found = 1 }
+      END { exit !found }'
+}
+
+# PIDs of the chasm-app processes running from the pass's installation.
+app_pids() {
+  ps -x -U "$uid" -o pid=,command= | awk -v exe="$bins/chasm-app" '$2 == exe { print $1 }'
+}
+
+# One request to the app's dev control socket.
+control() {
+  /usr/bin/python3 -I "$root/scripts/demo_control.py" "$runtime/dev-control.sock" "$*"
+}
+
+state_has() { control update state | grep -q -- "$1"; }
+
+app_ready() { [[ -S "$runtime/dev-control.sock" ]] && control frame >/dev/null 2>&1; }
+
+# Starts app A under dev control, off screen.
+start_app() {
+  in_pass CHASM_DEV_CONTROL=1 "$bins/chasm-app" >"$dir/app-a.log" 2>&1 &
+  app_a=$!
+  pids+=("$app_a")
+  wait_secs 60 app_ready || die "app A did not start; see $dir/app-a.log"
+  echo "app A runs as pid $app_a"
+}
+
+# Fails unless the app is off screen and never took the keyboard.
+check_offscreen() {
+  local info
+  info="$(control info)"
+  [[ "$(cfield visible <<<"$info")" == false && "$(cfield active <<<"$info")" == false ]] ||
+    die "the app is on screen: $info"
+}
+
+# Saves a capture of the app as $shots/$1.png.
+shot() {
+  [[ -n "$shots" ]] || return 0
+  control size 1360x860 >/dev/null
+  control capture "$shots/$1.png" >/dev/null
+  echo "saved $shots/$1.png"
+}
+
+chasmd_status() { chasm ctl status; }
+
+# --- Pass: the app updates itself with live sessions.
+
+step "app: installing $version_a"
+pass app
+install_a
+channel_dirs
+status="$(chasm ctl start)"
+old_chasmd="$(field pid <<<"$status")"
+old_epoch="$(field epoch <<<"$status")"
+pids+=("$old_chasmd")
+[[ "$(field build_id <<<"$status")" == "$version_a" ]] || die "chasmd isn't $version_a: $status"
+echo "chasmd $version_a pid $old_chasmd epoch $old_epoch"
+
+repo="$dir/repo"
+git init -q -b main "$repo"
+git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+chasm ctl project add "$repo" >/dev/null
+lines="$(chasm ctl session new --cwd "$repo")"
+agent="$(field session <<<"$lines")"
+agent_run="$(field run <<<"$lines")"
+wait_for test -e "$dir/fake/record-0" || die "fake-claude did not start"
+chasm ctl send-raw "$agent" "$(prompt before-update)" >/dev/null
+wait_for answered "$agent" before-update || die "the agent did not answer"
+
+ticks="$dir/ticks"
+lines="$(chasm terminal create --worktree "$repo" \
+  --command "while :; do date +%s >>'$ticks'; sleep 0.2; done")"
+terminal="$(field terminal <<<"$lines")"
+terminal_run="$(field run <<<"$lines")"
+[[ -n "$terminal" && -n "$terminal_run" ]] || die "no terminal created: $lines"
+wait_for test -s "$ticks" || die "the terminal's command did not start"
+wait_for run_has "$agent" "$agent_run" "state=attached" || die "the agent's run isn't attached"
+wait_for run_has "$terminal" "$terminal_run" "state=attached" ||
+  die "the terminal's run isn't attached"
+agent_line="$(run_line "$agent" "$agent_run")"
+terminal_line="$(run_line "$terminal" "$terminal_run")"
+agent_child="$(sed -n 's/.*child_pid=\([0-9]*\).*/\1/p' <<<"$agent_line")"
+terminal_child="$(sed -n 's/.*child_pid=\([0-9]*\).*/\1/p' <<<"$terminal_line")"
+agent_shim="$(shim_pid "$agent" "$agent_run")"
+terminal_shim="$(shim_pid "$terminal" "$terminal_run")"
+[[ -n "$agent_child" && -n "$terminal_child" && -n "$agent_shim" && -n "$terminal_shim" ]] ||
+  die "the runs aren't attached with known processes"
+pids+=("$agent_child" "$agent_shim" "$terminal_child" "$terminal_shim")
+echo "agent: shim $agent_shim child $agent_child; terminal: shim $terminal_shim child $terminal_child"
+
+step "app: updating through app $version_a"
+start_app
+state_has "current=$version_a" || die "app A isn't $version_a: $(control update state)"
+check_offscreen
+control update check >/dev/null
+wait_secs 60 state_has "phase=ready" || die "the update didn't get ready: $(control update state)"
+control update state
+state_has "offer=$version_b" || die "not offered $version_b"
+control update open >/dev/null
+shot update-sheet
+control update restart >/dev/null
+
+app_gone() { ! kill -0 "$app_a" 2>/dev/null; }
+wait_secs 60 app_gone || die "app A did not quit: $(control update state 2>&1)"
+new_app() {
+  local pid
+  for pid in $(app_pids); do [[ "$pid" != "$app_a" ]] && app_b=$pid && return 0; done
+  return 1
+}
+wait_secs 30 new_app || die "no new app started"
+pids+=("$app_b")
+wait_secs 60 app_ready || die "the new app doesn't answer"
+shot updated-toast
+echo "app $app_a quit; app $app_b started"
+
+step "app: checking the update"
+check_versions "$version_b"
+status="$(chasmd_status)"
+new_chasmd="$(field pid <<<"$status")"
+new_epoch="$(field epoch <<<"$status")"
+pids+=("$new_chasmd")
+[[ "$new_chasmd" != "$old_chasmd" ]] || die "chasmd was not replaced"
+[[ "$(field build_id <<<"$status")" == "$version_b" ]] || die "chasmd isn't $version_b: $status"
+((new_epoch > old_epoch)) || die "the epoch did not grow ($old_epoch, $new_epoch)"
+old_gone() { ! kill -0 "$old_chasmd" 2>/dev/null; }
+wait_for old_gone || die "the old chasmd is still running"
+echo "chasmd $version_b pid $new_chasmd epoch $new_epoch (was pid $old_chasmd epoch $old_epoch)"
+
+check_run() {
+  local line=$1 child=$2
+  grep -q "state=attached child_pid=$child " <<<"$line" ||
+    die "run not attached with child $child: $line"
+  grep -q "build_id=$version_a" <<<"$line" || die "run not on shim $version_a: $line"
+}
+check_run "$(run_line "$agent" "$agent_run")" "$agent_child"
+check_run "$(run_line "$terminal" "$terminal_run")" "$terminal_child"
+[[ "$(shim_pid "$agent" "$agent_run")" == "$agent_shim" ]] || die "the agent's shim changed"
+[[ "$(shim_pid "$terminal" "$terminal_run")" == "$terminal_shim" ]] ||
+  die "the terminal's shim changed"
+echo "both runs attached to the same shims ($agent_shim, $terminal_shim) and children, shim $version_a"
+
+chasm ctl send-raw "$agent" "$(prompt after-update)" >/dev/null
+wait_for answered "$agent" after-update || die "the agent did not answer through the new chasmd"
+echo "the agent answered a prompt sent through the new chasmd"
+before="$(wc -l <"$ticks")"
+ticked() { (($(wc -l <"$ticks") > before)); }
+wait_for ticked || die "the terminal's command stopped"
+echo "the terminal still ticks"
+
+lines="$(chasm ctl session new --cwd "$repo")"
+fresh="$(field session <<<"$lines")"
+fresh_run="$(field run <<<"$lines")"
+wait_for test -e "$dir/fake/record-1" || die "the new session's agent did not start"
+wait_for run_has "$fresh" "$fresh_run" "build_id=$version_b" ||
+  die "the new session isn't on shim $version_b: $(run_line "$fresh" "$fresh_run")"
+echo "a new session runs shim $version_b"
+
+state="$(control update state)"
+echo "app: $state"
+[[ "$(cfield current <<<"$state")" == "$version_b" ]] || die "the new app isn't $version_b"
+[[ "$(cfield updated_from <<<"$state")" == "$version_a" ]] ||
+  die "the new app doesn't say it was updated from $version_a"
+[[ "$(cfield phase <<<"$state")" == idle && "$(cfield offer <<<"$state")" == none ]] ||
+  die "the new app still offers an update"
+check_offscreen
+control update whats-new >/dev/null
+shot whats-new
+if $linux; then
+  leftovers="$(find "$dir/lib" -mindepth 1 -maxdepth 1 ! -name "chasm-$channel")"
+  [[ -z "$leftovers" ]] || die "left beside the tree: $leftovers"
+  ! ls "$data/update"/staging-* >/dev/null 2>&1 || die "staging left in $data/update"
+else
+  previous_gone() { [[ ! -e "$dir/apps/.chasm-update-previous" ]]; }
+  wait_for previous_gone || die "the previous bundle is still in $dir/apps"
+  leftovers="$(find "$dir/apps" -mindepth 1 -maxdepth 1 ! -name Chasm.app)"
+  [[ -z "$leftovers" ]] || die "left beside the bundle: $leftovers"
+fi
+echo "the previous installation is gone"
+
+# --- Pass: chasm update with nothing running.
+
+step "cli: chasm update with no chasmd and no app"
+pass cli
+install_a
+channel_dirs
+chasm update --yes | tee "$dir/update.out"
+check_versions "$version_b"
+if chasm ctl status >/dev/null 2>&1; then
+  die "chasm update started chasmd"
+fi
+grep -q "^not running" "$dir/update.out" || die "the handover didn't say chasmd isn't running"
+echo "no chasmd runs"
+
+# --- Pass: chasm update beside an open app.
+
+step "open: chasm update with app $version_a open"
+pass open
+install_a
+channel_dirs
+start_app
+status="$(chasmd_status)" || die "app A started no chasmd"
+old_chasmd="$(field pid <<<"$status")"
+old_epoch="$(field epoch <<<"$status")"
+pids+=("$old_chasmd")
+[[ "$(field build_id <<<"$status")" == "$version_a" ]] || die "chasmd isn't $version_a: $status"
+chasm update --yes | tee "$dir/update.out"
+check_versions "$version_b"
+status="$(chasmd_status)"
+new_chasmd="$(field pid <<<"$status")"
+pids+=("$new_chasmd")
+[[ "$new_chasmd" != "$old_chasmd" && "$(field build_id <<<"$status")" == "$version_b" ]] ||
+  die "chasmd wasn't replaced by $version_b: $status"
+(($(field epoch <<<"$status") > old_epoch)) || die "the epoch did not grow"
+grep -q "app is open" "$dir/update.out" || die "chasm update didn't say the app is open"
+wait_secs 30 state_has "newer=$version_b" ||
+  die "the app doesn't know $version_b is installed: $(control update state)"
+state_has "item=Accent:Restart_for_$version_b" ||
+  die "the app doesn't offer Restart for $version_b: $(control update state)"
+control update state
+check_offscreen
+echo "chasmd $old_chasmd ($version_a) replaced by $new_chasmd ($version_b); the app offers Restart for $version_b"

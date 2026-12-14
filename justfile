@@ -115,6 +115,11 @@ release version:
 upgrade-test *args:
     scripts/upgrade-test "$@"
 
+# Update a packaged 0.2.0 installation to 0.2.1 from a local signed feed, on a
+# throwaway channel, and check chasmd, live runs and the app's relaunch
+update-test *args:
+    scripts/update-test "$@"
+
 # Run chasm-app on a throwaway channel with a fixture project and fake agents;
 # agents use `scripts/demo-app up --control` instead, which stays offscreen
 demo-app:
