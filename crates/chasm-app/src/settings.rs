@@ -449,6 +449,9 @@ pub struct SettingsPage {
     scroll: ScrollHandle,
     /// The key chasmd last refused to write, and why.
     refused: Option<(String, String)>,
+    /// The key and value last sent, until chasmd publishes or refuses
+    /// it, so a second click steps on from the first.
+    pending: Option<(String, String)>,
     _observe: [Subscription; 2],
 }
 
@@ -467,6 +470,7 @@ impl SettingsPage {
             // What chasmd then publishes supersedes its last refusal.
             cx.observe(workspace.cell(), |this: &mut Self, _, cx| {
                 this.refused = None;
+                this.pending = None;
                 cx.notify()
             }),
             cx.observe(&hub, |_, _, cx| cx.notify()),
@@ -479,6 +483,7 @@ impl SettingsPage {
             menu: None,
             scroll: ScrollHandle::new(),
             refused: None,
+            pending: None,
             _observe: observe,
         }
     }
@@ -511,6 +516,7 @@ impl SettingsPage {
     fn set(&mut self, key: &str, value: Option<String>, cx: &mut Context<Self>) {
         self.menu = None;
         self.refused = None;
+        self.pending = value.clone().map(|value| (key.to_owned(), value));
         let action = Action::SetConfig {
             key: key.to_owned(),
             value,
@@ -522,6 +528,7 @@ impl SettingsPage {
                 if let ActResult::Rejected { reason } = result {
                     let why = crate::actions::draft::describe(&reason);
                     this.refused = Some((key, why));
+                    this.pending = None;
                     cx.notify();
                 }
             })
@@ -1065,7 +1072,10 @@ impl SettingsPage {
         let key = row.key;
         // What a control shows as chosen: the value in force, the default
         // in words for a key with none of its own.
-        let value = setting.value.as_str();
+        let value = match &self.pending {
+            Some((pending, value)) if pending == key => value.as_str(),
+            _ => setting.value.as_str(),
+        };
         match row.control {
             Control::Toggle { on, off } => {
                 let is_on = value == on;
@@ -1148,8 +1158,7 @@ impl SettingsPage {
             Control::Step { step, min, max } => {
                 let now: f32 = value.parse().unwrap_or(min);
                 let side = |name: &'static str, glyph: Icon, by: f32| {
-                    // A value between steps moves to the bound it is short of.
-                    let to = stepped(now, by).clamp(min, max);
+                    let to = step_to(now, by, min, max);
                     let ok = !locked && to != now;
                     div()
                         .id(SharedString::from(format!("settings-{key}-{name}")))
@@ -1491,6 +1500,12 @@ fn capitalised(text: &str) -> String {
     }
 }
 
+/// Where a step of `by` takes `now`: a value short of a bound by less
+/// than a step moves to the bound.
+fn step_to(now: f32, by: f32, min: f32, max: f32) -> f32 {
+    stepped(now, by).clamp(min, max)
+}
+
 /// `now` moved by `by`, kept to a tenth so steps don't drift.
 fn stepped(now: f32, by: f32) -> f32 {
     ((now + by) * 10.).round() / 10.
@@ -1570,6 +1585,14 @@ mod tests {
         assert_eq!(number(stepped(1.5, 0.1)), "1.6");
         assert_eq!(number(stepped(1.1, -0.1)), "1");
         assert_eq!(number(stepped(12., 1.)), "13");
+    }
+
+    #[test]
+    fn a_step_stops_at_its_bounds() {
+        assert_eq!(step_to(31.5, 1., 6., 32.), 32.);
+        assert_eq!(step_to(32., 1., 6., 32.), 32.);
+        assert_eq!(number(step_to(1.04, -0.1, 1., 3.)), "1");
+        assert_eq!(number(step_to(1.25, 0.1, 1., 3.)), "1.4");
     }
 
     #[test]

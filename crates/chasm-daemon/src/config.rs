@@ -48,6 +48,9 @@ pub struct Settings {
     /// Held while the file is read into `current` or written, so a read
     /// begun before a write can't replace what the write read back.
     io: Mutex<()>,
+    /// The file as chasmd last wrote and read it, which the watcher has
+    /// no need to read again.
+    written: Mutex<Option<Stamp>>,
 }
 
 /// What a reading of the file changed.
@@ -91,6 +94,7 @@ impl Default for Settings {
             current: Mutex::new(Current::defaults()),
             hosts: Default::default(),
             io: Mutex::new(()),
+            written: Mutex::new(None),
         }
     }
 }
@@ -107,6 +111,7 @@ impl Settings {
             current: Mutex::new(Current::defaults()),
             hosts: Default::default(),
             io: Mutex::new(()),
+            written: Mutex::new(None),
         };
         settings.reload();
         settings
@@ -166,8 +171,19 @@ impl Settings {
     }
 
     /// Writes the edited file where a symlink at the path points, replacing
-    /// it whole so a reader never sees half of it.
+    /// it whole so a reader never sees half of it. A save by hand made
+    /// while it works is edited in turn rather than replaced.
     fn write(&self, key: &str, value: Option<&str>) -> Result<(), String> {
+        for _ in 0..3 {
+            if self.write_once(key, value)? {
+                return Ok(());
+            }
+        }
+        Err("the config file keeps changing".to_owned())
+    }
+
+    /// [`Self::write`], false if the file changed after it was read.
+    fn write_once(&self, key: &str, value: Option<&str>) -> Result<bool, String> {
         use std::io::Write;
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         let path = self
@@ -175,6 +191,7 @@ impl Settings {
             .as_deref()
             .ok_or("there is no config file without a HOME")?;
         let target = resolve_links(path)?;
+        let read = Stamp::of(&target);
         let text = match fs::read_to_string(&target) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -182,7 +199,7 @@ impl Settings {
         };
         let edited = chasm_config::with_setting(&text, &self.channel, &self.home, key, value)?;
         if edited == text {
-            return Ok(());
+            return Ok(true);
         }
         let cannot = |e: std::io::Error| format!("cannot write {}: {e}", target.display());
         if let Some(dir) = target.parent() {
@@ -209,15 +226,21 @@ impl Settings {
             _ => Err(e),
         });
         let mut file = file.map_err(cannot)?;
-        let written = perms
+        let ready = perms
             .map_or(Ok(()), |perms| file.set_permissions(perms))
             .and_then(|()| file.write_all(edited.as_bytes()))
-            .and_then(|()| file.sync_all())
-            .and_then(|()| fs::rename(&temp, &target));
+            .and_then(|()| file.sync_all());
+        if ready.is_ok() && Stamp::of(&target) != read {
+            let _ = fs::remove_file(&temp);
+            return Ok(false);
+        }
+        let written = ready.and_then(|()| fs::rename(&temp, &target));
         if written.is_err() {
             let _ = fs::remove_file(&temp);
         }
-        written.map_err(cannot)
+        written.map_err(cannot)?;
+        *self.written.lock().unwrap() = Some(Stamp::of(&target));
+        Ok(true)
     }
 
     /// Reads the file again.
@@ -380,6 +403,9 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
+                if shared.settings.written.lock().unwrap().as_ref() == Some(&seen) {
+                    continue;
+                }
                 applied(&shared, shared.settings.reload());
             }
         });

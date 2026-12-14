@@ -862,6 +862,8 @@ pub struct Parsed {
     pub lines: BTreeMap<&'static str, u32>,
     /// The line of each key at the file's top level.
     pub sections: BTreeMap<String, u32>,
+    /// The line of each key at the top of the running channel's entry.
+    pub channel_sections: BTreeMap<String, u32>,
     /// The fixed keys [`with_setting`] can't write as the file spells
     /// them or their section, in a flow mapping or as a quoted scalar.
     pub unwritable: BTreeSet<&'static str>,
@@ -877,6 +879,7 @@ impl Parsed {
             entries: BTreeMap::new(),
             lines: BTreeMap::new(),
             sections: BTreeMap::new(),
+            channel_sections: BTreeMap::new(),
             unwritable: BTreeSet::new(),
             diagnostics: Vec::new(),
         }
@@ -889,6 +892,7 @@ impl Parsed {
             entries: BTreeMap::new(),
             lines: BTreeMap::new(),
             sections: BTreeMap::new(),
+            channel_sections: BTreeMap::new(),
             unwritable: BTreeSet::new(),
             diagnostics: vec![diagnostic],
         }
@@ -993,6 +997,7 @@ fn parse_inner(
         entries: BTreeMap::new(),
         lines: BTreeMap::new(),
         sections: BTreeMap::new(),
+        channel_sections: BTreeMap::new(),
         diagnostics: Vec::new(),
         binding_lines: BTreeMap::new(),
         font_lines: None,
@@ -1036,6 +1041,7 @@ fn parse_inner(
         entries: merge.entries,
         lines: merge.lines,
         sections: merge.sections,
+        channel_sections: merge.channel_sections,
         unwritable,
         diagnostics: merge.diagnostics,
     }
@@ -1594,10 +1600,23 @@ pub fn settings(config: &Config, parsed: &Parsed) -> Vec<Setting> {
         .collect();
     let mut named = Vec::new();
     show::sections(config, parsed, &mut named);
+    // The built-in key bindings are the keys sheet's to list, and far
+    // outnumber everything else here.
+    named.retain(|row| {
+        let binding = ["keys.prefix.", "keys.direct.", "keys.composer."]
+            .iter()
+            .any(|table| row.key.starts_with(table));
+        !(binding && row.source == Source::Default)
+    });
     rows.extend(named.into_iter().map(|row| {
         let section = row.key.split('.').next().unwrap_or_default();
+        let lines = match row.source {
+            Source::File => Some(&parsed.sections),
+            Source::Channel => Some(&parsed.channel_sections),
+            _ => None,
+        };
         Setting {
-            line: parsed.sections.get(section).copied(),
+            line: lines.and_then(|lines| lines.get(section).copied()),
             key: row.key,
             value: row.value,
             unset: false,
@@ -1622,6 +1641,7 @@ struct Merge<'a> {
     entries: BTreeMap<String, Source>,
     lines: BTreeMap<&'static str, u32>,
     sections: BTreeMap<String, u32>,
+    channel_sections: BTreeMap<String, u32>,
     diagnostics: Vec<Diagnostic>,
     /// Where each key binding was written, by table and canonical key.
     binding_lines: BTreeMap<(Table, String), Written>,
@@ -1639,8 +1659,14 @@ impl Merge<'_> {
         for entry in entries {
             let path = format!("{prefix}{}", entry.key);
             let shown = format!("{label}{}", entry.key);
-            if prefix.is_empty() && source == Source::File {
-                self.sections.insert(entry.key.clone(), entry.line);
+            match source {
+                Source::File if prefix.is_empty() => {
+                    self.sections.insert(entry.key.clone(), entry.line);
+                }
+                Source::Channel if prefix.is_empty() => {
+                    self.channel_sections.insert(entry.key.clone(), entry.line);
+                }
+                _ => {}
             }
             if prefix.is_empty() && entry.key == CHANNELS {
                 if source == Source::File {

@@ -619,6 +619,25 @@ mod tests {
         let harness = row("agents.default_harness");
         assert!(harness.unset && harness.value == "claude" && harness.lock.is_none());
         assert_eq!(row("scripts.hi.command").line, Some(5));
+        // An entry only the channel sets is found at the channel's line,
+        // and the built-in bindings are left to the keys sheet.
+        let text = "keys:\n  direct:\n    cmd-9: show-settings\nchannels:\n  stable:\n    popups:\n      top:\n        command: htop\n";
+        let parsed = crate::parse(text, "stable", Path::new("/home/u"));
+        let rows = crate::settings(parsed.config.as_ref().unwrap(), &parsed);
+        let popup = rows
+            .iter()
+            .find(|r| r.key.starts_with("popups.top"))
+            .unwrap();
+        assert_eq!((popup.source, popup.line), (Source::Channel, Some(6)));
+        let bound: Vec<_> = (rows.iter())
+            .filter(|r| r.key.starts_with("keys.direct."))
+            .collect();
+        assert_eq!(bound.len(), 1, "{bound:?}");
+        assert_eq!((bound[0].source, bound[0].line), (Source::File, Some(1)));
+        assert!(
+            rows.iter()
+                .all(|r| r.source != Source::Default || r.line.is_none())
+        );
     }
 
     #[test]

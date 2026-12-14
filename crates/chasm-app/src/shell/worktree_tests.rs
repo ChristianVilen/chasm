@@ -656,6 +656,34 @@ fn history_keeps_a_covered_chat_from_spending_the_request(cx: &mut TestAppContex
     check_form(&shell, cx, 2, true);
 }
 
+#[gpui::test]
+fn settings_and_history_take_each_other_s_place_and_close(cx: &mut TestAppContext) {
+    let (shell, cx, launch) = begin(cx, Start::Placed);
+    created(cx, Start::Placed, launch);
+    shell.update_in(cx, |shell, window, cx| shell.open_settings(window, cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.settings.is_some() && shell.history.is_none() && shell.page_open())
+    });
+    // A covered chat waits under Settings as it does under History.
+    facts(cx);
+    check_form(&shell, cx, 2, false);
+    shell.update_in(cx, |shell, window, cx| shell.open_history(window, cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.settings.is_none() && shell.history.is_some())
+    });
+    shell.update_in(cx, |shell, window, cx| shell.open_settings(window, cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| {
+        assert!(shell.settings.is_some() && shell.history.is_none())
+    });
+    shell.update(cx, |shell, cx| shell.close_page(cx));
+    cx.run_until_parked();
+    shell.read_with(cx, |shell, _| assert!(!shell.page_open()));
+    check_form(&shell, cx, 2, true);
+}
+
 fn busy_retry(cx: &mut TestAppContext, intent: AgentIntent) {
     let (shell, cx) = shown(cx, Start::Loose);
     shell.update(cx, |shell, cx| shell.new_agent_with_intent(intent, cx));
