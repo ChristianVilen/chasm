@@ -100,6 +100,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+      # GPUI compiles its shaders with Xcode's Metal compiler, a separate
+      # download since Xcode 26.
+      - name: Check the Metal toolchain
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       # Without the update-test feature: scripts/verify-macos-release checks
       # the binaries for it. Signed ad hoc here, for real in macos-sign.
       - name: Build Chasm.app
@@ -204,6 +208,12 @@ jobs:
         run: |
           podman --version
           scripts/release-linux build "$VERSION" "$BUILD_SEQ"
+      # What chasm-app links, so it can run --version here.
+      - name: Install the app's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig1 libfreetype6 \
+            libwayland-client0 libwayland-cursor0 libx11-xcb1 libxkbcommon-x11-0 libvulkan1 libegl1
       # A release build is plain X.Y.Z and never has the update-test
       # feature, whose code alone reads CHASM_UPDATE_PUBKEY.
       - name: Check the binaries
