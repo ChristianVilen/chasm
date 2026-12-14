@@ -53,8 +53,10 @@
 //! - `mcp`: calls MCP tools: one alone with a script of several lines as
 //!   its only argument, then two at once, one with a nested object and a
 //!   list among its arguments, the other failing, then replies.
-//! - `subagent S`: runs a subagent for `S` seconds (10 if not given, at
-//!   most 600), then completes. It reads no input until then.
+//! - `subagent S [W]`: runs a subagent for `S` seconds (10 if not given, at
+//!   most 600), then completes. With `W`, the `Task` call's input first
+//!   streams for `W` seconds (at most 600), as claude writes a long brief.
+//!   It reads no input until then.
 //! - `agents [MS] [TYPE[:MODEL[:END]]]...`: starts a background subagent
 //!   per `TYPE` (one `general-purpose:sonnet` if none is given), each an
 //!   `Agent` call run in the background, a `local_agent` task, and
@@ -911,15 +913,15 @@ impl<W: Write> Agent<'_, W> {
             "worklog" => self.worklog(),
             "mcp" => self.mcp(),
             "subagent" => {
-                let secs: u64 = text
-                    .split_whitespace()
-                    .nth(1)
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(10)
-                    .min(600);
+                let mut args = text.split_whitespace().skip(1).map(|a| a.parse::<u64>().ok());
+                let secs = args.next().flatten().unwrap_or(10).min(600);
+                let writing = args.next().flatten().map(|w| w.min(600));
                 let input = json!({"description": "Survey the callers",
                     "prompt": "List the callers of parse.", "subagent_type": "Explore"});
-                let tool = self.tool_use("Task", input);
+                let tool = match writing {
+                    Some(w) => self.streamed_tool_use("Task", input, std::time::Duration::from_secs(w)),
+                    None => self.tool_use("Task", input),
+                };
                 let task = format!("agent-{}", self.next());
                 self.emit(json!({"type": "system", "subtype": "task_started",
                     "task_id": task, "tool_use_id": tool, "description": "Survey the callers",
@@ -1352,6 +1354,47 @@ impl<W: Write> Agent<'_, W> {
         let content = json!([{"type": "tool_use", "id": id, "name": name, "input": input}]);
         self.assistant(content);
         id
+    }
+
+    /// An assistant message with one tool call whose input streams in
+    /// over `over`, in claude's frames, then the whole message; returns
+    /// the call's id.
+    fn streamed_tool_use(&mut self, name: &str, input: Value, over: std::time::Duration) -> String {
+        let n = self.next();
+        let id = format!("msg_{n}");
+        let tool = format!("toolu_{}", self.next());
+        let sid = self.sid.clone();
+        let event = |event: Value| {
+            json!({"type": "stream_event", "event": event, "parent_tool_use_id": null,
+                "session_id": sid, "uuid": format!("{id}-e")})
+        };
+        self.emit(event(
+            json!({"type": "message_start", "message": {"id": id}}),
+        ));
+        self.emit(event(json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "tool_use", "id": tool, "name": name, "input": {}}})));
+        let json = input.to_string();
+        let chunks: Vec<String> = (json.chars().collect::<Vec<_>>())
+            .chunks(json.len().div_ceil(8).max(1))
+            .map(|c| c.iter().collect())
+            .collect();
+        let pause = over / u32::try_from(chunks.len().max(1)).unwrap_or(1);
+        for chunk in chunks {
+            std::thread::sleep(pause);
+            self.emit(event(json!({"type": "content_block_delta", "index": 0,
+                "delta": {"type": "input_json_delta", "partial_json": chunk}})));
+        }
+        self.emit(event(json!({"type": "content_block_stop", "index": 0})));
+        let usage = self.usage();
+        let content = json!([{"type": "tool_use", "id": tool, "name": name, "input": input}]);
+        let message = json!({"type": "assistant", "message": {
+            "model": self.model, "id": id, "type": "message",
+            "role": "assistant", "content": content, "usage": usage,
+        }, "parent_tool_use_id": null, "session_id": self.sid, "uuid": format!("{id}-u")});
+        self.record(&message);
+        self.emit(message);
+        self.emit(event(json!({"type": "message_stop"})));
+        tool
     }
 
     /// Asks to use tool call `tool` of the tool `name`, for the subagent
