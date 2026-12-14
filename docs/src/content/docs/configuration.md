@@ -336,6 +336,7 @@ See [History and search](/agents/#history-and-search) and [Lifecycle and titles]
 | `power.keep_awake` | `while_working` \| `off` | `while_working` | While `while_working`, `chasmd` prevents idle system sleep whenever any agent turn is running and not waiting on a request (`caffeinate -i` on macOS, `systemd-inhibit --what=idle` on Linux). Display sleep and lid close still sleep the machine. |
 | `retention.keep` | Duration | `7d` | How long `chasmd` keeps old receipts, delivered prompts, and other records no session reads any more before deleting them. Sessions and transcripts are kept. |
 | `retention.prune_every` | Duration | `10m` | Interval between `chasmd` retention pruning passes. |
+| `updates.check` | Boolean | `true` | Whether an installed release checks for new releases in the background and downloads them. **Check for Updates…** and `chasm update` work either way. Builds from source never check on their own. |
 
 ### Hidden source fields
 
@@ -376,6 +377,7 @@ history:
 | `XDG_RUNTIME_DIR` | On Linux, when an absolute private (`0700`) directory with room for socket paths, sets the runtime directory root (`$XDG_RUNTIME_DIR/chasm/<channel>`, falling back to `/tmp/chasm-<uid>/<channel>`). |
 | `XDG_STATE_HOME` | When an absolute path, sets the state root used by the default `consult-llm` entries in `history.hidden_sources` (`$XDG_STATE_HOME/consult-llm/sessions`, default `~/.local/state`). |
 | `VISUAL`, `EDITOR` | Used in order by `chasm config edit` (falling back to `vi`), and as the editor fallback when `editor` is unset in `config.yaml` and the command names a known editor. |
+| `CHASM_NO_UPDATE_CHECK` | When set, the app doesn't check for updates in the background, as with `updates.check: false`. |
 | `CHASM_FILE_PICKER_FD_FLAGS` | Replaces `fd`'s default flags in `chasm-file-picker` (see [File picker](/popups/#file-picker)). |
 
 ### Set on agents, terminals and scripts
