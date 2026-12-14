@@ -283,11 +283,6 @@ fn shown(view: &SettingView<String>, fallback: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The first word of a mode's label: "Bypass" of "Bypass permissions".
-fn short(label: &str) -> String {
-    label.split(' ').next().unwrap_or_default().to_owned()
-}
-
 /// What the mode pill and menu show of `view`, the harness's built-in
 /// default being `fallback`, a mode to come taking over as `takes` says.
 pub(super) fn mode_shown(
@@ -297,16 +292,19 @@ pub(super) fn mode_shown(
 ) -> ModeShown {
     let now = match (&view.now, fallback) {
         (Some(now), _) => reported_label(now),
-        (None, Some(fallback)) => format!("Default ({})", reported_label(fallback)),
-        (None, None) => mode_label(AgentMode::Default).to_owned(),
+        (None, Some(fallback)) => ModeName {
+            label: format!("Default ({})", reported_label(fallback).label),
+            short: mode_short(AgentMode::Default).to_owned(),
+        },
+        (None, None) => ModeName::of(AgentMode::Default),
     };
     let checked = (view.next.as_deref().or(view.now.as_deref()))
         .map_or(Some(AgentMode::Default), AgentMode::parse);
     let Some(next) = view.next.as_deref() else {
         return ModeShown {
             text: PillText {
-                short: short(&now),
-                label: now,
+                short: now.short,
+                label: now.label,
                 note: None,
             },
             tip: None,
@@ -314,25 +312,23 @@ pub(super) fn mode_shown(
             pending: None,
         };
     };
-    let next_label = reported_label(next);
+    let to = reported_label(next);
+    let (now_label, next_label) = (now.label.to_lowercase(), &to.label);
     ModeShown {
         text: PillText {
-            label: format!("{} → {}", short(&now), short(&next_label)),
-            short: format!("→ {}", short(&next_label)),
+            label: format!("{} → {}", now.short, to.short),
+            short: format!("→ {}", to.short),
             note: Some(takes.when().to_owned()),
         },
         tip: Some(match takes {
             Takes::Switching => format!(
-                "Switching to {}; {} until the agent confirms",
+                "Switching to {}; {now_label} until the agent confirms",
                 next_label.to_lowercase(),
-                now.to_lowercase()
             ),
             Takes::Restart => format!("Restarting the agent in {}", next_label.to_lowercase()),
-            Takes::NextTurn | Takes::AfterTurn => format!(
-                "{next_label} {}; {} until then",
-                takes.when(),
-                now.to_lowercase()
-            ),
+            Takes::NextTurn | Takes::AfterTurn => {
+                format!("{next_label} {}; {now_label} until then", takes.when())
+            }
         }),
         checked,
         pending: AgentMode::parse(next).map(|m| (m, takes)),
@@ -394,11 +390,55 @@ fn effort_label(effort: &str) -> String {
         .unwrap_or_default()
 }
 
-/// A mode the agent reported, by Chasm's name for it or else its own:
-/// `bypassPermissions` is "Bypass permissions".
-fn reported_label(mode: &str) -> String {
+/// A mode's name in the pill: its label, and the shorter form shown
+/// where the label doesn't fit or beside another mode's.
+#[derive(Debug, PartialEq, Eq)]
+struct ModeName {
+    label: String,
+    short: String,
+}
+
+impl ModeName {
+    fn of(mode: AgentMode) -> Self {
+        Self {
+            label: mode_label(mode).to_owned(),
+            short: mode_short(mode).to_owned(),
+        }
+    }
+
+    /// A name with no shorter form.
+    fn whole(label: String) -> Self {
+        Self {
+            short: label.clone(),
+            label,
+        }
+    }
+}
+
+/// A mode's label shortened to a word that still names it.
+fn mode_short(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Default => "Default",
+        AgentMode::AcceptEdits => "Accept",
+        AgentMode::Plan => "Plan",
+        AgentMode::Auto => "Auto",
+        AgentMode::Bypass => "Bypass",
+    }
+}
+
+/// A mode the agent reported, by Chasm's name for it, else the agent's
+/// own: `dontAsk` is "Don't ask", and a mode Chasm doesn't know is its
+/// words, `fooBar` being "Foo bar", never shortened, since its first word
+/// alone may not name it.
+fn reported_label(mode: &str) -> ModeName {
     if let Some(mode) = AgentMode::parse(mode) {
-        return mode_label(mode).to_owned();
+        return ModeName::of(mode);
+    }
+    // Claude Code's mode that denies any tool not allowed beforehand,
+    // asking nothing. Chasm doesn't offer it: a chat would only see its
+    // tools refused.
+    if mode == "dontAsk" {
+        return ModeName::whole("Don't ask".to_owned());
     }
     let mut label = String::new();
     for (i, c) in mode.chars().enumerate() {
@@ -412,7 +452,7 @@ fn reported_label(mode: &str) -> String {
             (_, c) => label.push(c),
         }
     }
-    label
+    ModeName::whole(label)
 }
 
 impl ChatView {
@@ -1768,10 +1808,57 @@ mod tests {
 
     #[test]
     fn modes_chasm_doesnt_offer_show_by_the_agents_name() {
-        assert_eq!(reported_label("plan"), "Plan mode");
-        assert_eq!(reported_label("bypassPermissions"), "Bypass permissions");
-        assert_eq!(reported_label("auto"), "Auto mode");
-        assert_eq!(reported_label("accept-edits"), "Accept edits");
+        let name = |mode| {
+            let ModeName { label, short } = reported_label(mode);
+            (label, short)
+        };
+        let pair = |label: &str, short: &str| (label.to_owned(), short.to_owned());
+        assert_eq!(name("plan"), pair("Plan mode", "Plan"));
+        assert_eq!(
+            name("bypassPermissions"),
+            pair("Bypass permissions", "Bypass")
+        );
+        assert_eq!(name("auto"), pair("Auto mode", "Auto"));
+        assert_eq!(name("acceptEdits"), pair("Accept edits", "Accept"));
+        // Claude Code's mode Chasm doesn't offer, whole even where short.
+        assert_eq!(name("dontAsk"), pair("Don't ask", "Don't ask"));
+        // A mode Chasm doesn't know is its words, never cut to the first.
+        assert_eq!(name("fooBar"), pair("Foo bar", "Foo bar"));
+        assert_eq!(name("read-only"), pair("Read only", "Read only"));
+    }
+
+    #[test]
+    fn a_mode_chasm_doesnt_offer_shows_whole_in_the_pill() {
+        let v = |now: &str, next: Option<&str>| SettingView {
+            now: Some(now.to_owned()),
+            next: next.map(str::to_owned),
+        };
+        let shown = mode_shown(&v("dontAsk", None), None, Takes::NextTurn);
+        assert_eq!(shown.text.label, "Don't ask");
+        assert_eq!(shown.text.short, "Don't ask");
+        assert_eq!(shown.checked, None);
+        // Leaving it or coming to it, it stays whole beside the other.
+        let shown = mode_shown(&v("dontAsk", Some("plan")), None, Takes::Switching);
+        assert_eq!(shown.text.label, "Don't ask → Plan");
+        assert_eq!(shown.text.short, "→ Plan");
+        assert_eq!(
+            shown.tip.as_deref(),
+            Some("Switching to plan mode; don't ask until the agent confirms")
+        );
+        let shown = mode_shown(&v("default", Some("dontAsk")), None, Takes::NextTurn);
+        assert_eq!(shown.text.label, "Default → Don't ask");
+        assert_eq!(shown.text.short, "→ Don't ask");
+        assert_eq!(shown.pending, None);
+        let shown = mode_shown(&v("fooBar", Some("acceptEdits")), None, Takes::NextTurn);
+        assert_eq!(shown.text.label, "Foo bar → Accept");
+        // The harness's built-in default shortens to "Default".
+        let none = SettingView {
+            now: None,
+            next: None,
+        };
+        let shown = mode_shown(&none, Some("dontAsk"), Takes::NextTurn);
+        assert_eq!(shown.text.label, "Default (Don't ask)");
+        assert_eq!(shown.text.short, "Default");
     }
 
     #[test]
