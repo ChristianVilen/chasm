@@ -3,16 +3,320 @@ title: Agents
 description: Configure harnesses, modes, presets, rewind, side chats, handoffs, heartbeats and history.
 ---
 
+Chasm runs coding agents across four harnesses inside isolated shims, giving every harness the same chat view, worktree tools, coordination CLI and searchable history.
+
 ## Harnesses and modes
+
+Chasm supports four harnesses, named as you pass them on the command line and in `config.yaml`:
+
+| Harness | Agent | Permission modes | Side chats | Subagent views | Models |
+| --- | --- | --- | --- | --- | --- |
+| `claude` | Claude Code | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` | Yes | Yes (can stop subagents and background commands) | Built-in catalog |
+| `codex` | Codex | `default`, `bypassPermissions` | Yes | Yes (can stop background commands) | Reported by agent |
+| `agy` | Antigravity | `default`, `acceptEdits`, `plan`, `bypassPermissions` | No | No | Reported by agent |
+| `pi` | Pi | None (never asks for approvals) | Yes | No | Reported by agent |
+
+Capability notes:
+
+- **Permission modes**: On `claude`, switching modes takes effect during a running turn. On `codex` and `agy`, a mode change applies starting with the next turn; on `agy`, toggling between asking for approvals and `bypassPermissions` restarts the agent process.
+- **Reasoning effort**: `claude` offers `low`, `medium`, `high`, `xhigh` and `max`; `agy` offers `low`, `medium`, `high` and `xhigh`; `pi` offers `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` (clamping to the nearest level the model supports); `codex` reports each model's own effort levels.
+- **Context commands**: On `claude` and `codex`, sending `/clear` or `/new` alone (or `/reset` on `claude`) clears the conversation context, and `/compact` compacts it.
+- **Interrupts**: `claude` and `codex` scope interrupts to the active turn; `agy` and `pi` interrupt whichever turn is running when the signal arrives.
+
+### Default modes and harness
+
+Set starting modes per harness under `agents.default_mode.<harness>` in `config.yaml`:
+
+```yaml
+agents:
+  default_harness: claude
+  default_mode:
+    claude: acceptEdits
+    codex: bypassPermissions
+    agy: default
+```
+
+- `agents.default_mode.<harness>` accepts the harness's own modes: `default`, `acceptEdits`, `plan` (`claude` and `agy`), `auto` (`claude` only), or `bypassPermissions`. By default, `claude` uses `permissions.defaultMode` from your Claude Code settings, while `codex` and `agy` default to `bypassPermissions`.
+- You can also save a default mode from the composer's Mode menu (**Use … for new … sessions**). This is the only setting Chasm writes back to `config.yaml`.
+- `agents.default_harness` chooses the harness `chasm agent new` starts when nothing else specifies one (`claude`, `codex`, `agy` or `pi`; default `claude`).
+
+### Hiding older Codex models
+
+Set `agents.hide_older_models.codex: true` (default `false`) to show only the newest version of each GPT family in the Codex model picker:
+
+```yaml
+agents:
+  hide_older_models:
+    codex: true
+```
+
+Chasm groups IDs such as `gpt-6-sol` and `gpt-6.1-sol` by their full hyphen-separated lowercase suffix and compares major and minor numbers (`gpt-6.10-sol` supersedes `gpt-6.9-sol`, while `gpt-6-sol-mini` stays separate). Saving `config.yaml` updates open sessions immediately. The next turn's model always remains visible and checked even if it is an older default, and sessions, presets, effort menus and the CLI still accept the full catalog.
+
+See [Agents and titles](/configuration/#agents-and-titles) for the full configuration reference.
 
 ## Presets
 
+Define named presets under `agents.presets.<name>` to bundle a harness, model and reasoning effort for `chasm agent new`:
+
+```yaml
+agents:
+  presets:
+    reviewer:
+      harness: codex
+      model: gpt-5.5
+      effort: high
+    quick:
+      harness: claude
+      model: haiku
+      effort: low
+```
+
+Start an agent with a preset using `--agent` (`-a`):
+
+```sh
+chasm agent new --agent reviewer "Review the diff on this branch. Report only."
+chasm agent new -a reviewer --effort xhigh "Deep-review the migration."
+```
+
+Preset rules and precedence:
+
+- Preset names use ASCII letters, digits, `-` and `_`. Every field (`harness`, `model`, `effort`) is optional; if `harness` is omitted, `model` and `effort` are validated against `claude`. A preset with an invalid field is skipped (run `chasm config check` to inspect errors).
+- **Harness precedence**: `--harness` > `--agent` preset's `harness` > the calling agent session's harness (`CHASM_SESSION`) > `agents.default_harness` > `claude`.
+- **Model and effort precedence**: `--model` / `--effort` > `--agent` preset > the harness's own default settings. Model and effort are never inherited from the calling session.
+
 ## Chat and composer
+
+### Sending, steering and queueing
+
+While an agent is working:
+
+- `steer` (**Enter** or **Cmd+Enter** on macOS; **Enter** or **Ctrl+Enter** on Linux) injects your message into the running turn as soon as its current step finishes.
+- `send` (**Option+Enter** on macOS; **Alt+Enter** on Linux) queues a follow-up prompt to run after the current turn ends.
+
+When the agent is idle, both send a normal prompt. **Shift+Enter** inserts a newline, and **Esc** (`stop`) interrupts the running turn when the composer is empty.
+
+Press **Up** with the cursor on the first row to recall earlier prompts from this session, then from the project; **Down** on the last row steps forward back to your draft.
+
+Use **Shift+Tab** (`cycle-agent`) to cycle the harness before a session's first prompt, or to cycle permission modes once it has started. **Option+Up** / **Option+Down** (**Alt+Up** / **Alt+Down** on Linux) step reasoning effort up or down for the next turn. Open the composer menus with `choose-agent`, `choose-model`, `choose-mode` and `choose-effort` (or via the command palette). See [Composer keys](/keys/#composer-keys) to swap `steer` and `send` or rebind any composer key.
+
+### Stashing drafts
+
+Press `stash-draft` (**Cmd+S** on macOS; **Ctrl+S** on Linux) to move the current composer text and attachments into the session's **Stash** tab above the composer. Click **Stash** to open the drawer and restore a stashed draft into the composer or delete it.
+
+### Mentions, commands and attachments
+
+- Type `@` at the start of a word to open the worktree file completion menu. Type `/` at the start of the prompt to list the agent's slash commands along with Chasm's own composer commands (`/side`, `/btw`, `/merge`, `/rebase`).
+- While a completion menu is open, **Up** / **Down** move, **Enter** chooses, **Tab** chooses or enters a directory, and **Esc** closes it. Resolved file mentions and commands render as pills; **Backspace** after a mention removes the whole pill.
+- Paste or drop images into the composer (or attach videos by path) to send them with your prompt. Pasting more than 10,000 characters collapses the paste into a chip so the composer stays readable; use plain-text paste (**Shift+Cmd+V** on macOS; **Ctrl+Shift+V** on Linux) to keep long text inline.
+
+### Image viewer
+
+Click any image thumbnail in a chat—attached images, images in replies, or linked PNG and JPEG files—to open it over the window. Click, pinch, scroll or drag to zoom and pan. Its keys are fixed:
+
+| Key | Action |
+| --- | --- |
+| **Left** / **Right** | Previous or next image in the chat |
+| **Up** / **Down** | Pan a magnified image up or down |
+| **Shift+Arrows** | Pan a magnified image in any direction |
+| **+** or **=**, **-** | Zoom in, zoom out |
+| **1** | Actual size (1:1 pixels) |
+| **0** | Fit to window |
+| **Esc** | Close |
+
+**Left** and **Right** step through every image in the chat in order, keeping your zoom level and offset from the center so screenshots of the same size compare region for region. The toolbar shows your position (for example **2 / 5**) with previous and next buttons.
+
+### Approvals and inline questions
+
+- **Blocking approvals and question forms**: When a tool call needs approval or an agent asks a blocking question form, the chat shows an approval bar or switches the composer into answering mode (your in-progress follow-up draft is preserved and returns when the form closes). You can also respond from the CLI with `chasm agent approve [--always]`, `chasm agent deny [--reason <text>]` or `chasm agent answer <agent> <choices...>`.
+- **Non-blocking inline questions**: An agent can attach inline question cards to a message without pausing its work. Unanswered inline questions put a `?` badge on the session in the sidebar even while the agent keeps running; opening the chat leaves `?` there until you answer each question (or press a number key for the newest open question when the composer is unfocused) or send a regular follow-up to move on.
+
+### Requesting temporary secrets
+
+An agent that needs a credential (such as a one-time API token or password) without placing it in the chat transcript or environment history can run:
+
+```sh
+chasm secret request DEPLOY_TOKEN --purpose "Authenticate the staging deploy"
+```
+
+Both the name and `--purpose` are public and appear in a masked input card in the chat. The command waits up to 10 minutes:
+
+- When you submit a value (up to 16 KiB, no line breaks or NUL bytes), `chasmd` writes it to a private `0600` file inside a `0700` runtime directory and prints only the file path to stdout.
+- `chasmd` deletes the file automatically when the turn ends, after 30 minutes, or when `chasmd` shuts down.
+- Exit codes: `0` path printed, `1` unavailable in this session, `2` invalid name or purpose, `3` declined, `4` timed out, `5` cancelled or disconnected, `6` another secret request is already pending for this session.
+
+### Composer `/merge` and `/rebase`
+
+- `/merge` asks the current agent to commit its changes and run `chasm worktree merge`, which lands the branch and removes the worktree. Use `/merge --keep` to keep the worktree open.
+- `/rebase` updates the current branch onto its base (or a target such as `/rebase origin/main`), keeping the worktree open and stashing and restoring local edits.
+
+See [Merging and rebasing](/worktrees/#merging-and-rebasing) for how worktree merges and hooks behave.
 
 ## Rewind, fork, handoff and side chats
 
+### Rewind
+
+While the agent is idle, press **Esc** twice within half a second to open Rewind in place of the composer (you can also run `edit-last-prompt` or click the pencil button on a prompt). Double-Esc is fixed and works anywhere in a chat unless the first Esc stops a turn or closes a menu; side chats cannot be rewound.
+
+Rewind shows a timeline of every rewindable prompt in the session—including older prompts above the loaded transcript—ending at **Now** (selected initially, which rewinds nothing):
+
+- **Up** / **Ctrl+P** selects an older prompt; **Down** / **Ctrl+N** steps forward; **Home** jumps to the oldest prompt; **End** returns to **Now**; **1**–**9** pick by number. Clicking a timeline row or a prompt in the transcript selects it too.
+- The transcript scrolls to the selected prompt, draws a cut line above it, dims everything after it, and previews what changes. Confirming puts that prompt's text and attachments back in the composer.
+- Press **Enter** to rewind the conversation only, or **Tab** to toggle **Also restore files** (rolling the checkout back to the git checkpoint taken before that prompt).
+- Press **Shift+Enter** to rewind and restore files in one step—unless another session shares the worktree and **Also restore files** is unchecked, in which case **Shift+Enter** checks the box and shows a warning so you can confirm with **Enter**.
+- Press **Esc** to cancel and restore the transcript view.
+
+Agents spawned by the session keep running and retain their worktrees and branches. Rewind does not delete underlying evidence, and restoring files saves a git undo ref so the rewind can be undone.
+
+### Forking a session
+
+Use `fork-session` (or **Fork from here** on a completed reply) to start a new session of the same harness in the same worktree continuing from that reply, leaving the original session intact. The fork inherits the source's model, mode and effort, and displays the conversation up to that reply above its own timeline. You can also fork a past session from History.
+
+### Handing off to another harness
+
+Hand a conversation over to a different harness with `hand-over` in the app or from the CLI:
+
+```sh
+chasm agent handoff feature-x --to codex
+chasm agent handoff feature-x --to pi --archive "Pick up the failing parser test."
+```
+
+- Creates a new session of the target harness in the same worktree and profile, leaving the source session unchanged unless you pass `--archive` (use `--force` to interrupt a running turn first, and `--wait` when passing an initial prompt).
+- Displays the source conversation above the new session's timeline and carries a transcript of it in the first prompt.
+- Moves any active wake-ups and heartbeats from the source session to the new session.
+
+### Side chats
+
+Ask a quick question about a session's work without interrupting its running turn by typing `/side <question>` or `/btw <question>` in the composer. Chasm opens a side chat pane beside the main session (supported on `claude`, `codex` and `pi`; unavailable on `agy`, inside another side chat, or with attachments).
+
+- On `claude` and `codex`, the side chat forks the parent session at its latest completed reply; on `pi` (or when no forkable reply exists), it starts fresh with the conversation carried in its first prompt.
+- The side chat also receives a digest of any main-session activity after that reply—including an in-progress turn—and is framed to answer questions without editing files unless you ask it to.
+- Closing a side chat pane keeps the session. Reopen the most recently closed side chat (preferring the selected chat's own side chats, skipping deleted or archived ones) with `reopen-side-chat` (**Shift+Cmd+T** on macOS, or via the command palette and parent chat header).
+
 ## Lifecycle and titles
+
+### Idle stop
+
+`agents.idle_stop` (default `1h`, or `off`) stops an idle agent process after the configured duration to free memory. The session remains open in the workspace, and your next prompt transparently resumes its conversation in a new process with the same model, mode and effort.
+
+`chasmd` never idle-stops an agent that has a running turn, an open request, a running background task or subagent, a queued or in-flight prompt, an active rate-limit wait or pending auto-continue, or an in-progress rewind or worktree operation.
+
+### Auto-continue after rate limits
+
+`agents.auto_continue` (default `true`) automatically resumes a session when its latest turn failed due to a rate limit with a known reset time. Ten seconds after the reset, `chasmd` queues `"Continue where you left off."` (up to one hour after the reset, staggered 5 seconds apart across sessions). It does not fire if you sent a prompt after the rejection, or if the session is busy, archived or snoozed.
+
+### direnv integration
+
+`agents.direnv` (default `true`) loads directory environments into agents, `chasm terminal create --command` runs and popups when `direnv` is on `PATH`. `chasmd` runs `direnv export json` in the target directory with a 3-second timeout (interactive shell terminals use your own shell's direnv hook instead).
+
+- **Trust**: Blocked `.envrc` files are skipped; Chasm never allows them for you (run `direnv allow` yourself). Missing, failing or timed-out `direnv` calls are skipped so the run still starts.
+- **Precedence**: What Chasm controls always overrides `.envrc`—profile harness directories and `env`, credentials excluded by a configured profile, harness variables, `CHASM_*` and Chasm's own CLI directory first on `PATH`.
+
+### Titles
+
+An unnamed session displays its first prompt until a title is available. Precedence from highest to lowest is: manual rename (`rename-session`) > the agent's own title > generated title > first prompt.
+
+- `titles.generate` (default `true`): `chasmd` runs `claude -p` using the session profile's account in a private directory with no tools, hooks, MCP servers or session persistence, so title calls never show up in History. For `codex` it runs as soon as the first prompt starts a turn; for other harnesses it waits until the first turn ends. Forks, handoffs, imports and side chats are skipped. Failed calls log a warning and retry the next time the session loads.
+- `titles.model` (default `haiku`): model alias or full model name passed to `claude --model`.
+
+### Archiving, restoring and snoozing
+
+- **Archive** (`archive-session`, **Ctrl+Cmd+A** on macOS, prefix **Ctrl+A**, or `chasm agent archive <agent> [--force]`): stops the agent run and removes the session from the active list and attention queue without deleting its history. Bring it back with `restore-session` or `chasm agent restore <agent>`.
+- **Snooze** (`snooze-session`): hides a session from the attention queue until a chosen deadline, `wake-session`, or a new urgent event (such as a new approval request or failure) that was not open when you snoozed it.
+
+### Power, notifications, usage meters and session info
+
+- `power.keep_awake` (default `while_working`, or `off`): prevents idle system sleep while any agent turn is running and not waiting on a request (`caffeinate -i` on macOS; `systemd-inhibit --what=idle` on Linux). The display and lid close can still sleep the machine.
+- `notifications.sound.{needs_you,finished,shell}`: optional macOS notification banner sounds (silent/`none` by default; accepts built-in macOS sound names such as `Glass`, `Ping` or `Pop`, or a `.wav`, `.aiff` or `.caf` filename in `~/Library/Sounds`).
+- `ui.usage_meters`: controls how provider plan usage windows (5-hour before weekly) render in the status bar—`columns` (default: upright bars side by side) or `stacked` (thin bars with a single percentage for the window furthest ahead of pace, or the fullest if none is ahead).
+- `chasm ctl session info <session-id|current> [--json]` (and `copy-debug-info` in the app) prints diagnostic metadata for a session—harness, version, model, mode, effort, worktree, branch, transcript path, recent runs, the *names* (never values) of any variables applied by `direnv`, and Chasm paths.
+
+See [Agents and titles](/configuration/#agents-and-titles), [UI, sidebar and notifications](/configuration/#ui-sidebar-and-notifications) and [History, power and retention](/configuration/#history-power-and-retention) for all related keys.
 
 ## Heartbeats and coordination
 
+### Wake-ups and heartbeats
+
+Instead of sleeping or polling inside a turn for long-running work (CI, deploys, background jobs), an agent can end its turn and schedule `chasmd` to wake it later with a prompt:
+
+```sh
+chasm agent heartbeat add "Check CI for PR #479; report if it failed." --in 20m
+chasm agent heartbeat add "Check the staging deploy." --at 15:00
+chasm agent heartbeat add "Check CI; rm this once green." --every 10m --name ci --expires-in 3h
+chasm agent heartbeat list
+chasm agent heartbeat rm ci
+```
+
+- `--in <duration>` and `--at <time>` schedule a one-shot **wake-up** (`--at` takes local `HH:MM` for the next occurrence, `YYYY-MM-DD HH:MM`, or an RFC 3339 timestamp).
+- `--every <duration>` (minimum `1m`) schedules a repeating **heartbeat** until removed with `rm`, ended by `--expires-in` or `--max-runs`, or ended when the agent is archived. Give it a `--name` to remove it by name later.
+- From outside the target agent, pass `--agent <address>` to `add`, `list` or `rm`. Use `list --all` to include ended heartbeats.
+- A scheduled prompt is delivered once the agent is idle and nothing you typed is waiting ahead of it. Missed beats of a repeating heartbeat coalesce into one wake, and a wake missed while the computer slept fires after wake. Active wake-ups and heartbeats appear in the chat header where you can inspect or cancel them.
+
+### Addressing agents
+
+Commands under `chasm agent` address live, unarchived agents by their shortest unambiguous name:
+
+- `feature-x` for the only active agent in the `feature-x` worktree.
+- `feature-x/2` when multiple active agents share that worktree (numbered in creation order).
+- `project:feature-x` when two projects share the same worktree handle.
+- Any session—active or archived—by its session ID or a unique prefix (at least 4 characters).
+
+`chasm agent list` prints the shortest address for each agent and marks the calling session `(you)`.
+
+### Workers, `--detach` and automatic reports
+
+When an agent starts another agent with `chasm agent new` (in a new `--branch` or `--pr` worktree, an existing `--worktree`, or its own worktree):
+
+- **Worker mode (default inside an agent)**: The new session is tracked as the caller's child (`chasm agent list --children`). In the sidebar, workers started in separate worktrees of the same project group directly under a lead in a linked worktree. Whenever a worker finishes a turn, stops needing the user, fails, or completes a merge that removes its worktree, `chasmd` automatically delivers a report into the parent's turn (or starts a turn if the parent is idle).
+- **Detached mode (`--detach`)**: Starts an independent session for you to continue yourself. It is not recorded as the caller's child and reports nothing back.
+
+When one agent messages another with `chasm agent send`, the prompt steers the receiver's running turn by default (whereas `send` from outside an agent queues it); `--steer`, `--queue` and `--interrupt` override this. Callers that need to block can pass `--wait` to `send` or `new`, or run `chasm agent wait <agent...> [--all] [--timeout 10m]` (exit codes: `0` done, `3` needs user, `4` failed, `5` timed out, `6` another agent's message or report arrived).
+
+For detailed agent-facing instructions on messaging, delegation and merging, point agents to `chasm skill` and `chasm skill coordinator`.
+
 ## History and search
+
+Chasm indexes past sessions across all four harnesses (`claude`, `codex`, `agy`, `pi`), including sessions started outside Chasm.
+
+- **Search** (`search`: **Cmd+K** on macOS, **Ctrl+Shift+S** on Linux) finds sessions across harnesses by title, directory and messages.
+- **History** (`show-history`: **Ctrl+Shift+Y** on Linux, or via the command palette) browses past sessions a page at a time with a conversation preview beside the list (tool calls folded into summary lines). Filter by harness, time (**Today**, **Last 7 days**, **Last 30 days**), project and worktree state (**On a branch**, **Has a PR**). Right-click a row (or use the preview actions) to **Continue**, **Fork**, open its worktree, copy its ID or resume command, reveal its transcript or delete it (**Cmd+Backspace** on macOS / **Ctrl+Shift+Backspace** on Linux when the query is empty).
+
+### History CLI
+
+```sh
+chasm history search "login redirect"                  # search titles, dirs and messages
+chasm history list --harness codex --days 7            # browse paginated history
+chasm history show claude:3f2a9c1e-… --turns 5 --from 1
+chasm agent resume codex:019a…                         # continue an ended or external session
+```
+
+- Every word in a query must match; the last word matches as a prefix. Search and `show` cover prompts and replies, not tool calls.
+- Each hit is identified by its Chasm agent address if Chasm runs it, or `<harness>:<native-id>` otherwise. Pass either form to `chasm history show` or `chasm agent resume`.
+- `chasm history list` prints a `--after <cursor>` token when more pages are available.
+
+### Hiding external tool sessions
+
+Other tools sometimes invoke `claude`, `codex`, `agy` or `pi` in the background and leave transcripts behind. Configure `history.hidden_sources` in `config.yaml` to keep those tool sessions out of Search, History and recent-session lists (sessions Chasm itself ran are never hidden):
+
+```yaml
+history:
+  hidden_sources:
+    - path: ~/.local/state/my-tool/runs.jsonl
+      id_field: session_id
+      harness: claude
+    - dir: ~/.local/state/my-tool/running
+      id_field: session_id
+      harness: claude
+    - path: ~/.local/state/other-tool/calls.jsonl
+      id_field: thread_id
+      harness_field: backend
+      harness_values:
+        codex_cli: codex
+        claude_cli: claude
+```
+
+Each entry names either a JSON Lines log (`path`) or a directory of `*.json` files (`dir`), the `id_field` holding the harness session ID, and either a fixed `harness` or `harness_field` (with optional `harness_values` mapping non-standard backend names to `claude`, `codex`, `agy` or `pi`).
+
+- **Default**: hides `consult-llm`'s finished log (`$XDG_STATE_HOME/consult-llm/sessions/history.jsonl`) and active directory (`active/`, falling back to `~/.local/state/...`). Set `history.hidden_sources: []` to hide nothing.
+- **Showing hidden sessions again**: Enable **Tool sessions** in History's agent filter menu, or pass `--hidden` to `chasm history list`.
+
+See [History, power and retention](/configuration/#history-power-and-retention) for the configuration key details.
