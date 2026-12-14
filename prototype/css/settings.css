@@ -1,0 +1,180 @@
+/* Settings: a page over the panes, as History is. Sections on the left, one section's rows in the middle. */
+.setbtn { flex: none; width: 32px; height: 28px; margin-left: 6px; border: 1px solid var(--border); border-radius: 7px; color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.setbtn:hover, .setbtn.on { background: var(--hover); color: var(--text); }
+.setpage { display: none; position: absolute; inset: 0; z-index: 9; flex-direction: column; background: var(--bg); --edge: #3a3d46; --edge2: #484c57; --well: #0f1013; --soft: #b6bac3; --strong: #eceef2; --ring: color-mix(in srgb, var(--accent) 22%, transparent); }
+.setpage.on { display: flex; }
+.setpage code { font: 11.5px var(--mono); color: var(--soft); }
+.setpage .sp { flex: 1; }
+.setpage .dim { color: var(--faint); }
+.setpage .lnk { color: var(--accent); font-size: inherit; }
+.setpage .lnk:hover { text-decoration: underline; }
+
+.sethead { flex: none; display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 18px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.sethead h1 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); }
+.sethead .spath { font-size: 11.5px; color: var(--muted); padding: 2px 6px; border-radius: 5px; }
+.sethead .spath:hover { background: var(--hover); color: var(--text); }
+.sethead .schan { font-size: 11.5px; color: var(--faint); }
+.sethead .schan b { font: 500 11.5px var(--mono); color: var(--muted); }
+.sethead .sstat { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--faint); }
+.sethead .sstat.ok { color: var(--run); }
+.sethead .sstat.err { color: var(--fail); }
+.sethead .sstat.ok, .sethead .sstat.err { animation: setnote .25s ease-out; }
+@keyframes setnote { from { opacity: 0; } }
+
+/* the file's problems, as `chasm config check` prints them */
+.sprob { flex: none; display: flex; gap: 10px; align-items: flex-start; padding: 9px 18px 10px; border-bottom: 1px solid var(--border); background: var(--panel2); }
+.sprob .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; margin-top: 6px; background: var(--wait); }
+.sprob.err .dot { background: var(--fail); }
+.sprob .bd { white-space: normal; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.sprob .msg { color: var(--text); }
+.sprob .sdl { max-height: 112px; overflow-y: auto; font: 11.5px/1.55 var(--mono); color: var(--muted); }
+.sprob .sdl div { white-space: normal; padding-left: 2ch; text-indent: -2ch; overflow-wrap: anywhere; cursor: pointer; }
+.sprob .sdl div:hover { color: var(--text); }
+.sprob .sdl .e { color: color-mix(in srgb, var(--fail) 70%, var(--muted)); }
+.sprob .btn { height: 24px; font-size: 12px; }
+
+
+.setbody { flex: 1; min-height: 0; display: flex; }
+.setnav { flex: none; width: 176px; padding: 12px 8px; display: flex; flex-direction: column; gap: 1px; border-right: 1px solid var(--border); overflow-y: auto; }
+.setnav button { flex: none; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 6px; color: var(--muted); text-align: left; white-space: nowrap; transition: background .1s, color .1s; }
+.setnav button:hover { background: var(--hover); color: var(--text); }
+.setnav button.on { background: var(--sel); color: var(--strong); }
+.setnav button:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--ring); }
+.setnav .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--fail); margin-left: auto; box-shadow: 0 0 0 3px color-mix(in srgb, var(--fail) 16%, transparent); }
+.setnav hr { flex: none; width: 100%; border: 0; border-top: 1px solid var(--border); margin: 8px 0; }
+.setnav .navh { padding: 3px 10px 5px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; white-space: nowrap; }
+
+.setmain { flex: 1; min-width: 0; overflow-y: auto; padding: 4px 28px 48px; }
+.setmain .smax { max-width: 700px; display: flex; flex-direction: column; }
+.sgrp { display: flex; flex-direction: column; }
+.sgrp + .sgrp { margin-top: 8px; }
+.sgh { padding: 20px 0 8px; color: var(--faint); font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.sgh code { font-size: 10.5px; letter-spacing: 0; text-transform: none; color: var(--muted); }
+/* a group's note closes its rows with the same rule that parts them */
+.sgn { padding: 11px 0 0; font-size: 12px; line-height: 1.5; color: var(--faint); }
+.strow + .sgn { border-top: 1px solid var(--border); }
+.sgn code { color: var(--muted); }
+
+/* the label's line and the control share a centre line; text wraps at one measure whatever the control's width */
+.strow { display: flex; align-items: flex-start; gap: 24px; padding: 12px 0 11px; border-top: 1px solid var(--border); }
+.strow .sl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.strow .sn { color: var(--strong); font-weight: 500; }
+.strow .sd { max-width: 500px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.strow .sc { flex: none; display: flex; align-items: center; gap: 6px; min-height: 26px; margin-top: -4px; }
+.sm { display: flex; align-items: center; gap: 8px; min-height: 18px; margin-top: 3px; font-size: 11px; }
+.sm code { font-size: 11px; color: var(--faint); transition: color .12s; }
+.strow:hover .sm code, .scard .sch:hover .sm code { color: var(--muted); }
+/* where a value comes from: a default is plain text after the key, a line of the file is a chip that opens it */
+.setpage .src { flex: none; font: 10.5px var(--mono); padding: 0 5px; height: 16px; line-height: 16px; border-radius: 4px; white-space: nowrap; transition: background .12s; }
+.setpage .src.d { padding: 0; color: var(--faint); font: 11px var(--ui); }
+.setpage .src.d::before { content: '·'; margin-right: 8px; }
+.setpage .src.f { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.setpage .src.c { color: var(--wait); background: color-mix(in srgb, var(--wait) 13%, transparent); }
+.setpage button.src.f:hover { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+.setpage button.src.c:hover { background: color-mix(in srgb, var(--wait) 23%, transparent); }
+.setpage button.src:focus-visible, .setpage .lnk:focus-visible, .setpage .rst:focus-visible { outline: 0; border-radius: 4px; box-shadow: 0 0 0 2px var(--ring); }
+.setpage .rst { color: var(--faint); font-size: 11px; opacity: 0; transition: opacity .12s, color .12s; }
+.strow:hover .rst, .setpage .rst:focus-visible { opacity: 1; }
+.setpage .rst:hover { color: var(--text); text-decoration: underline; }
+.serr { max-width: 500px; margin-top: 6px; padding-left: 8px; border-left: 2px solid color-mix(in srgb, var(--fail) 55%, transparent); font: 11.5px/1.5 var(--mono); color: color-mix(in srgb, var(--fail) 78%, var(--muted)); overflow-wrap: anywhere; cursor: pointer; }
+.serr:hover { color: var(--fail); }
+.serr span { color: var(--faint); }
+.lockn { max-width: 500px; margin-top: 5px; font-size: 12px; line-height: 1.45; color: var(--muted); }
+/* a control the page can't change now keeps its value, dimmed, behind a lock that says why */
+.strow.locked .sc > :not(.btn):not(.slock), .setpage.ro .strow .sc > :not(.btn):not(.slock) { opacity: .45; }
+.setpage .slock { flex: none; display: flex; align-items: center; height: 26px; padding: 0 2px; color: var(--faint); cursor: default; }
+
+/* controls: one height, one edge, as .btn */
+.setpage .tg { flex: none; width: 32px; height: 18px; border-radius: 9px; background: var(--stripe); display: flex; align-items: center; padding: 2px; transition: background .12s; }
+.setpage .tg i { width: 14px; height: 14px; border-radius: 50%; background: #c9ccd3; box-shadow: 0 1px 2px rgba(0,0,0,.35); transition: transform .12s; }
+.setpage .tg:hover:not(:disabled) { background: var(--edge2); }
+.setpage .tg.on { background: var(--accent); }
+.setpage .tg.on:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
+.setpage .tg.on i { transform: translateX(14px); background: #0e1014; box-shadow: none; }
+.setpage .tg.moved { animation: settgoff .16s ease-out; } .setpage .tg.moved i { animation: settgknoboff .16s ease-out; }
+.setpage .tg.on.moved { animation-name: settgon; } .setpage .tg.on.moved i { animation-name: settgknobon; }
+@keyframes settgon { from { background: var(--stripe); } } @keyframes settgoff { from { background: var(--accent); } }
+@keyframes settgknobon { from { transform: translateX(0); } } @keyframes settgknoboff { from { transform: translateX(14px); } }
+.setpage .tg:focus-visible, .setpage .sel select:focus-visible, .setpage .sin:focus-visible, .setpage .play:focus-visible { outline: 0; box-shadow: 0 0 0 3px var(--ring); border-color: var(--accent); }
+.setpage button:disabled, .setpage select:disabled, .setpage input:disabled { cursor: default; }
+.setmain .seg { flex: none; border-color: var(--edge); }
+.setpage .seg button { height: 24px; padding: 0 10px; font-size: 12px; transition: background .1s, color .1s; }
+.setpage .seg button:hover:not(:disabled):not(.on) { color: var(--text); background: var(--panel2); }
+.setpage .seg button.on { color: var(--strong); }
+.setpage .seg button:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--ring); }
+.setpage .sel { position: relative; display: flex; align-items: center; }
+.setpage .sel select { appearance: none; -webkit-appearance: none; height: 26px; padding: 0 26px 0 10px; border: 1px solid var(--edge); border-radius: 6px; background: var(--panel2); color: var(--text); font: 12.5px var(--ui); cursor: pointer; max-width: 230px; transition: background .1s, border-color .1s; }
+.setpage .sel select:hover:not(:disabled) { background: var(--hover); border-color: var(--edge2); }
+.setpage .sel .mi { position: absolute; right: 9px; pointer-events: none; color: var(--muted); }
+.setpage .step { display: flex; align-items: center; height: 26px; border: 1px solid var(--edge); border-radius: 6px; background: var(--panel2); overflow: hidden; }
+.setpage .step button { width: 26px; height: 24px; color: var(--muted); font-size: 14px; line-height: 1; transition: background .1s, color .1s; }
+.setpage .step button:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+.setpage .step button:focus-visible { outline: 0; box-shadow: inset 0 0 0 2px var(--ring); }
+.setpage .step button:disabled { opacity: .35; }
+.setpage .step span { min-width: 56px; padding: 0 8px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text); border-left: 1px solid var(--border); border-right: 1px solid var(--border); line-height: 24px; }
+.setpage .sin { height: 26px; padding: 0 9px; border: 1px solid var(--edge); border-radius: 6px; background: var(--well); color: var(--text); font-size: 12px; outline: 0; transition: border-color .1s; }
+.setpage .sin:hover:not(:disabled):not(:focus) { border-color: var(--edge2); }
+.setpage .play { flex: none; width: 26px; height: 26px; border-radius: 6px; border: 1px solid var(--edge); background: var(--panel2); display: flex; align-items: center; justify-content: center; color: var(--muted); transition: background .1s, color .1s, border-color .1s; }
+.setpage .play:hover:not(:disabled) { color: var(--text); background: var(--hover); border-color: var(--edge2); }
+.setpage .play:disabled { opacity: .35; }
+.setpage .ro { font-size: 12px; color: var(--text); margin-right: 4px; }
+
+/* a section the file keeps: what it holds now, and a way to its lines */
+.scard { margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); overflow: hidden; }
+.sgh + .scard { margin-top: 0; }
+.scard .sch { display: flex; align-items: center; gap: 14px; padding: 10px 10px 10px 12px; }
+.scard .sct { flex: 1; min-width: 0; }
+.scard .sn { display: flex; align-items: center; gap: 8px; color: var(--strong); font-weight: 500; }
+.scard .tagd { font-size: 10.5px; font-weight: 400; color: var(--muted); background: var(--panel2); border-radius: 4px; padding: 0 5px; line-height: 16px; }
+.scard .btn { height: 24px; font-size: 12px; }
+.scard .scn { padding: 0 12px 10px; margin-top: -2px; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.scard .scn code { margin-right: 4px; }
+.scard .scb { border-top: 1px solid var(--border); padding: 5px 0; background: color-mix(in srgb, var(--bg) 55%, var(--panel)); }
+.scard .scb:empty { display: none; }
+.kv { display: flex; flex-direction: column; }
+.kvr { display: flex; align-items: baseline; gap: 14px; padding: 3px 12px; font-size: 11.5px; line-height: 18px; }
+.kvr[data-setline] { cursor: pointer; }
+.kvr[data-setline]:hover { background: var(--hover); }
+.kvr .k { flex: none; width: 150px; max-width: 40%; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kvr .v { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.kvr .t { flex: none; font-size: 11px; color: var(--faint); }
+.kvr .ln { flex: none; min-width: 3ch; text-align: right; color: color-mix(in srgb, var(--accent) 75%, var(--faint)); font-size: 11px; }
+.kvr[data-setline]:hover .ln { color: var(--accent); }
+.kv.kfull .kvr .k { width: 232px; max-width: 48%; }
+.knone { padding: 5px 12px; font-size: 12px; line-height: 1.5; color: var(--faint); }
+.knone code { color: var(--muted); }
+
+/* Prototype only: the file itself, standing in for the user's editor, and the switches under the page */
+.setfilep { flex: none; width: 42%; max-width: 520px; min-width: 300px; display: flex; flex-direction: column; border-left: 1px dashed var(--stripe); background: var(--well); }
+.setpage.nofile .setfilep { display: none; }
+.setfilep .sfh { flex: none; display: flex; align-items: baseline; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--muted); }
+.setfilep .sfh span { color: var(--faint); font-size: 11px; }
+.setfilep .sfb { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+.setfilep .sfgw { flex: none; width: 38px; overflow: hidden; border-right: 1px solid var(--border); }
+.setfilep .sfg { padding-top: 8px; font: 11px/18px var(--mono); color: var(--faint); text-align: right; }
+.setfilep .sfg div { padding-right: 8px; height: 18px; }
+.setfilep .sfg .e { color: var(--fail); } .setfilep .sfg .w { color: var(--wait); } .setfilep .sfg .fl { color: var(--strong); }
+.setfilep .sfw { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.setfilep .sfhl { position: absolute; left: 0; right: 0; top: 8px; }
+.setfilep .sfhl div { position: absolute; left: 0; right: 0; height: 18px; }
+.setfilep .sfhl .e { background: color-mix(in srgb, var(--fail) 13%, transparent); }
+.setfilep .sfhl .w { background: color-mix(in srgb, var(--wait) 10%, transparent); }
+.setfilep .sfhl .fl { background: color-mix(in srgb, var(--accent) 30%, transparent); animation: setflash 2.4s ease-out forwards; }
+@keyframes setflash { 0%, 35% { background: color-mix(in srgb, var(--accent) 34%, transparent); } 100% { background: color-mix(in srgb, var(--accent) 9%, transparent); } }
+.setfilep .sfcode { position: absolute; left: 0; top: 0; margin: 0; padding: 8px 10px; font: 11.5px/18px var(--mono); white-space: pre; tab-size: 2; color: var(--text2); pointer-events: none; }
+.setfilep .sfcode .tk-f { color: #8fb1f9; } .setfilep .sfcode .tk-s { color: #a8d48e; } .setfilep .sfcode .tk-n { color: #f0a774; } .setfilep .sfcode .tk-k { color: #c3a1f2; } .setfilep .sfcode .tk-c { color: var(--faint); }
+.setfilep textarea { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 8px 10px 40px; border: 0; outline: 0; resize: none; background: transparent; color: transparent; caret-color: var(--text); font: 11.5px/18px var(--mono); white-space: pre; overflow: auto; tab-size: 2; }
+.setproto { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; padding: 7px 18px; border-top: 1px dashed var(--stripe); background: #0b0c0e; color: var(--faint); font-size: 11.5px; }
+.setproto b { color: var(--muted); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; font-size: 10.5px; }
+.setproto .grp { display: flex; align-items: center; gap: 7px; }
+.setproto .seg button { height: 22px; padding: 0 9px; font-size: 11.5px; }
+
+/* a narrow window puts the file under the settings */
+@media (max-width: 1280px) {
+  .setbody { flex-wrap: wrap; }
+  .setnav { width: 172px; height: 62%; }
+  .setmain { height: 62%; padding: 6px 18px 30px; }
+  .setfilep { width: 100%; max-width: none; height: 38%; border-left: 0; border-top: 1px dashed var(--stripe); }
+  .setpage.nofile .setnav, .setpage.nofile .setmain { height: 100%; }
+  .sethead .schan, .sethead .spath { display: none; }
+}

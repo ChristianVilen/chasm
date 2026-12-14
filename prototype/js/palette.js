@@ -71,12 +71,13 @@ const CMDS = [
   { id: 'text-larger', t: 'Larger text', g: 'View', kw: 'font size zoom bigger increase', run: () => toast('Text size up') },
   { id: 'text-smaller', t: 'Smaller text', g: 'View', kw: 'font size zoom decrease', run: () => toast('Text size down') },
   { id: 'text-reset', t: 'Reset text size', g: 'View', kw: 'font size zoom default', run: () => toast('Text size reset') },
+  { id: 'settings', t: 'Settings…', g: 'App', kw: 'preferences config options sounds notifications default mode', run: () => openSettings() },
   { id: 'open-config', t: 'Open config file', g: 'App', kw: 'settings keys keybindings rebind yaml preferences', run: () => toast('Opens config.yaml in your editor', '~/.config/chasm/config.yaml') },
 ];
 // While chasmd is away, every command that changes the layout or an agent waits for it; the app's own (the changes
 // panel, focus, processes, ports, the editor, the config file, popups) and the prototype's extras don't.
 const CHASMD_AWAY = "chasmd isn't connected; the layout can't change now.";
-const OWN = ['toggle-popup', 'popup files', 'switch-profile', 'toggle-focus', 'toggle-changes', 'maximise-changes', 'show-processes', 'open-port', 'stop-process', 'copy-debug-info', 'open-in-editor', 'open-config', 'find', 'automations', 'recently-removed', 'set-up-git', 'search', 'next-line', 'prev-line'];
+const OWN = ['toggle-popup', 'popup files', 'switch-profile', 'toggle-focus', 'toggle-changes', 'maximise-changes', 'show-processes', 'open-port', 'stop-process', 'copy-debug-info', 'open-in-editor', 'open-config', 'settings', 'find', 'automations', 'recently-removed', 'set-up-git', 'search', 'next-line', 'prev-line'];
 CMDS.forEach(c => { if (OWN.includes(c.id)) return; const w = c.why; c.why = () => S.offline ? CHASMD_AWAY : w ? w() : ''; });
 const palTitle = c => typeof c.t === 'function' ? c.t() : c.t;
 // Stop process… and Open port… open a second list in the palette: the profile's jobs, or their ports

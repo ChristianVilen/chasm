@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="css/prefix-hints.css">
 <link rel="stylesheet" href="css/native.css">
 <link rel="stylesheet" href="css/media.css">
+<link rel="stylesheet" href="css/settings.css">
 </head>
 <body class="work">
 <!-- Antigravity's colour mark (lobe-icons, MIT), drawn once and reused by every agy icon -->
@@ -46,7 +47,7 @@
       <div class="filters" id="filters"></div>
       <div class="list" id="list"></div>
       <div class="undo" id="undo"></div>
-      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button></div>
+      <div class="sidefoot"><button class="newbtn" id="histBtn" data-act="hist" title="Browse session history"></button><button class="archivedbtn" id="archivedBtn" data-act="archivedMenu" title="Archived sessions, to restore one" hidden></button><button class="setbtn" id="setBtn" data-setact="open" title="Settings (⌘,)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 5h5M11.5 5h2M2.5 11h2M8.5 11h5"/><circle cx="9.5" cy="5" r="1.8"/><circle cx="6.5" cy="11" r="1.8"/></svg></button></div>
     </div>
     <!-- the worktree's windows as tabs, over the current window's split tree; an agent's chat is a pane in its own window -->
     <div class="pane-col">
@@ -54,6 +55,20 @@
       <div class="hihead"><h1>History</h1><div class="hisearch"><svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="6" cy="6" r="4.25"/><path d="M9.2 9.2 12.5 12.5"/></svg><input id="hiq" placeholder="Search titles, folders and messages" autocomplete="off" spellcheck="false"></div><button class="hiesc" data-hiclose="1"><kbd>esc</kbd>close</button></div>
       <div class="hichips" id="hiChips"></div>
       <div class="hibody"><div class="hilist" id="hiList"></div><div class="hiprev" id="hiPrev"></div></div>
+    </div>
+    <!-- settings: a window onto config.yaml, over the panes; the dashed panel and strip are the prototype's own -->
+    <div class="setpage" id="setPage">
+      <div class="sethead" id="setHead"></div>
+      <div id="setProb"></div>
+      <div class="setbody">
+        <div class="setnav" id="setNav"></div>
+        <div class="setmain" id="setMain"></div>
+        <div class="setfilep">
+          <div class="sfh"><b class="mono">config.yaml</b><span>Prototype: this stands in for your editor. Type here and the page follows.</span></div>
+          <div class="sfb"><div class="sfgw"><div class="sfg" id="setGut"></div></div><div class="sfw"><div class="sfhl" id="setHl"></div><pre class="sfcode" id="setCode" aria-hidden="true"></pre><textarea id="setTxt" spellcheck="false" autocomplete="off" wrap="off"></textarea></div></div>
+        </div>
+      </div>
+      <div class="setproto" id="setProto"></div>
     </div>
     <div class="wtabs" id="wtabs"></div>
     <div class="offbar"></div>
@@ -187,6 +202,8 @@
 <script src="js/media.js"></script>
 <script src="js/browser.js"></script>
 <script src="js/requests.js"></script>
+<script src="js/settings-config.js"></script>
+<script src="js/settings.js"></script>
 <script src="js/boot.js"></script>
 <script src="js/session-restore.js"></script>
 </body>

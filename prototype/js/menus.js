@@ -147,7 +147,7 @@ function menuAct(act, v) {
   if (act === 'mode') return setMode(s, v);
   if (act === 'handover') return handOver(s, v);
   if (act === 'effort') return setEffort(s, v);
-  if (act === 'modeDef') { S.modeDef[s.harness] = v; return; }
+  if (act === 'modeDef') { S.modeDef[s.harness] = v; cfgFromMode(s.harness, v); return; }
   if (act === 'restore') return restoreArchived(SESSIONS.find(x => x.id === v));
   if (act === 'snooze') return snooze(s, v);
   if (act === 'wake') { s.snooze = null; return renderList(); }

@@ -41,8 +41,8 @@ function hiGroups(hits) {
   else { const at = {}; for (const h of hits) { const p = projOf(wtOf(h.s)); if (!(p.id in at)) { at[p.id] = gs.length; gs.push([p.name, []]); } gs[at[p.id]][1].push(h); } gs.forEach(g => g[0] += ` · ${g[1].length}`); }
   return gs;
 }
-function openHistory() { S.hist = true; HI.q = ''; HI.sel = null; renderHistory(); $('histPage').classList.add('on'); $('hiq').value = ''; $('hiq').focus(); renderList(); }
-function hiHide() { S.hist = false; $('histPage').classList.remove('on'); }
+function openHistory() { if (typeof setHide === 'function') setHide(); S.hist = true; HI.q = ''; HI.sel = null; renderHistory(); $('histPage').classList.add('on'); $('hiq').value = ''; $('hiq').focus(); renderList(); }
+function hiHide() { S.hist = false; $('histPage').classList.remove('on'); if (typeof setHide === 'function') setHide(); }
 function closeHistory() { S.hist = false; $('histPage').classList.remove('on'); renderList(); $('input').focus(); }
 function hiChip(which, label, on) { return `<button class="hichip ${on ? 'on' : ''}" data-hichip="${which}">${esc(label)}${mi(MI.down, 10)}</button>`; }
 function renderHistory() {
