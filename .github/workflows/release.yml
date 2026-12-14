@@ -114,6 +114,10 @@ jobs:
       # download since Xcode 26.
       - name: Check the Metal toolchain
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
+      # and a release fails without it.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
       # Without the update-test feature: scripts/verify-macos-release checks
       # the binaries for it. Signed ad hoc here, for real in macos-sign.
       - name: Build Chasm.app
@@ -242,6 +246,10 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+      # scripts/third-party-licenses generates THIRD_PARTY_LICENSES with it,
+      # and a release fails without it.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
       - name: Build in the pinned Ubuntu 22.04 container
         run: |
           podman --version

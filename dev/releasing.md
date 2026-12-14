@@ -78,6 +78,13 @@ read both), and reports exactly `X.Y.Z`. `CHASM_BUILD_SEQ` orders builds, and
 an update needs both a higher version and a higher build sequence than the
 running build. The workflow uses the release commit's time for every build.
 
+Every distribution carries `LICENSE` and `THIRD_PARTY_LICENSES`, the
+notices of the crates Chasm ships. `scripts/third-party-licenses` generates
+the latter with cargo-about 0.9.3 into `target/third-party-licenses/` when a
+distribution is assembled; it isn't committed. A release build fails without
+cargo-about, and the workflow installs that version. Other builds warn and
+leave the file out.
+
 Release builds never enable the `update-test` feature: it lets environment
 variables replace the trust roots. The workflow fails if a shipped binary
 contains that feature's code.

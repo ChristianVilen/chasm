@@ -34,6 +34,11 @@ overrides the build ID, which defaults to the workspace version and a hash
 of the sources. CHASM_RELEASE=1 makes a release build, which checks for
 updates on its own; it needs CHASM_BUILD_ID=X.Y.Z, which also becomes the
 bundle's CFBundleShortVersionString.
+
+The bundle carries LICENSE and THIRD_PARTY_LICENSES, which
+scripts/third-party-licenses generates with cargo-about. Without
+cargo-about a release build fails and any other build leaves the file out
+with a warning.
 USAGE
 }
 
@@ -88,6 +93,11 @@ release="$CARGO_TARGET_DIR/release"
 CHASM_BUILD_SEQ="${CHASM_BUILD_SEQ:-$(git -C "$root" log -1 --format=%ct)}"
 export CHASM_BUILD_SEQ
 [[ "$CHASM_BUILD_SEQ" =~ ^[0-9]+$ ]] || die "invalid CHASM_BUILD_SEQ: $CHASM_BUILD_SEQ"
+
+# A release carries THIRD_PARTY_LICENSES; fail before the build without it.
+if [[ "${CHASM_RELEASE:-}" == 1 ]]; then
+  "$root/scripts/third-party-licenses" >/dev/null
+fi
 
 if $build; then
   cargo_build() {

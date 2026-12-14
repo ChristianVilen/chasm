@@ -79,8 +79,8 @@ notify-example *args:
 package *args:
     scripts/package "$@"
 
-# Regenerate THIRD_PARTY_LICENSES with cargo-about after a dependency change
-# (see `scripts/third-party-licenses --help`)
+# Generate THIRD_PARTY_LICENSES with cargo-about into target/, as packaging
+# does (see `scripts/third-party-licenses --help`)
 third-party-licenses *args:
     scripts/third-party-licenses "$@"
 

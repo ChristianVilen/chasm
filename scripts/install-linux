@@ -22,7 +22,8 @@ import xml.etree.ElementTree as ET
 HELPER = "chasm-webkit"
 PROGRAMS = ("chasm", "chasm-app", "chasmd", "chasm-shim", "chasm-file-picker", HELPER)
 APP_ID = "fi.zendit.chasm"
-# License notices, installed beside the programs.
+# License notices, installed beside the programs. An install from a
+# checkout goes without THIRD_PARTY_LICENSES when cargo-about is missing.
 NOTICES = ("LICENSE", "THIRD_PARTY_LICENSES")
 
 
@@ -77,7 +78,7 @@ def replace(new, app):
 
 
 def stage(sources, new, channel, links, entry):
-    for name in (*PROGRAMS, *NOTICES, "chasm.svg"):
+    for name in (*PROGRAMS, *(n for n in NOTICES if n in sources), "chasm.svg"):
         src = sources[name]
         info = src.lstat()
         if not stat.S_ISREG(info.st_mode) or not info.st_size:
@@ -226,8 +227,9 @@ def install(args):
                                             text=True).splitlines()
             sources = {Path(p).name: Path(p) for p in paths}
             sources["chasm.svg"] = root / "assets/icon/chasm.svg"
-            for name in NOTICES:
-                sources[name] = root / name
+            notices = subprocess.check_output([source / "bundle-files", "--notice-files"],
+                                              text=True).splitlines()
+            sources.update((Path(p).name, Path(p)) for p in notices)
             # The helper stays where build.rs made it; this build names it.
             found = subprocess.run([sources["chasm-app"], "--print-webkit-helper"],
                                    capture_output=True, text=True, timeout=10)

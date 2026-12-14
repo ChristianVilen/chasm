@@ -62,6 +62,10 @@ It also needs WebKitGTK 4.1 and GTK 3's development files
 (`libwebkit2gtk-4.1-dev` and `libgtk-3-dev` on Ubuntu). Use
 `just install --no-build` to install existing binaries from
 `target/release` with the page helper built for that `chasm-app`.
+With [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3
+installed, the installation also gets `THIRD_PARTY_LICENSES`, the notices of
+the crates Chasm uses. Without it, the installer warns and leaves that file
+out.
 
 Without WebKitGTK or GTK 3, Chasm installs with its page helper and the
 installer names the library the helper can't load. Installing the browser
@@ -145,6 +149,8 @@ scripts/release-linux check \
   target/linux-release/chasm-0.1.0-test.2-linux-x86_64.tar.gz
 ```
 
+Builds need cargo-about 0.9.3 on the host, which generates
+`THIRD_PARTY_LICENSES` outside the container.
 Builds use the pinned Ubuntu 22.04 base, Rust toolchain and Cargo lockfile.
 The version becomes the build ID. Archive timestamps, owners and order are
 fixed. System packages receive updates, so separate builds need not be
@@ -173,7 +179,9 @@ It tests reopening from disk. For the in-app restart path, also run
 The archive contains one `chasm-linux/` directory with this guide as
 `README.md`, `SHA256SUMS` and executable `scripts/install-linux` as `install`,
 alongside `assets/icon/chasm.svg` as `chasm.svg`, the license notices
-`scripts/bundle-files --notices` lists, the executable files
+`scripts/bundle-files --notices` lists (`LICENSE` and the
+`THIRD_PARTY_LICENSES` that `scripts/third-party-licenses` generates), the
+executable files
 listed by `scripts/bundle-files target/release` using their basenames
 and `chasm-webkit`, the helper that `chasm-app --print-webkit-helper` names.
 The installer checks that the four binaries run with `--version` and

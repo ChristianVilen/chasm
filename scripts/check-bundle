@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails if a binary the workspace builds, or a chasm-* helper script in
 # scripts/, is missing from scripts/bundle-files, and so from the bundle, or
-# if a license notice the bundle carries is missing or empty.
+# if LICENSE, which the bundle carries, is missing or empty.
 # chasm-fake's binaries, the test fixtures, and chasm-release, the
 # maintainer's release tool, don't ship. Extra arguments go to
 # cargo (e.g. --locked).
@@ -42,13 +42,8 @@ done <<<"$scripts_dir"
 if ((status)); then
   echo 'add it to scripts/bundle-files, or move a test fixture to chasm-fake' >&2
 fi
-notices="$(scripts/bundle-files --notices)"
-[[ -n "$notices" ]] || { echo 'error: scripts/bundle-files names no license notices' >&2; status=1; }
-while IFS= read -r notice; do
-  [[ -n "$notice" ]] || continue
-  if [[ ! -s "$notice" ]]; then
-    echo "error: ${notice#"$PWD/"} is missing or empty, so the bundle can't carry it" >&2
-    status=1
-  fi
-done <<<"$notices"
+if [[ ! -s LICENSE ]]; then
+  echo "error: LICENSE is missing or empty, so the bundle can't carry it" >&2
+  status=1
+fi
 exit "$status"

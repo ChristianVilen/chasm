@@ -356,7 +356,7 @@ package() {
     install -m755 "$helper" "$tree/chasm-webkit"
     install -m755 "$src/scripts/install-linux" "$tree/install"
     install -m644 "$src/assets/icon/chasm.svg" "$tree/"
-    "$src/scripts/bundle-files" --notices | xargs -d '\n' install -m644 -t "$tree/"
+    "$src/scripts/bundle-files" --notice-files | xargs -d '\n' install -m644 -t "$tree/"
     install -m644 "$src/dev/linux-install.md" "$tree/README.md"
     (cd "$tree" && sha256sum ./* >SHA256SUMS)
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
