@@ -21,8 +21,11 @@ pub fn spawn() -> Result<()> {
             let mut open = Command::new("/usr/bin/open");
             open.arg("-n");
             // LaunchServices doesn't pass this process's environment on: a
-            // controlled app's new process stays controlled, off screen.
+            // controlled app's new process stays controlled, off screen,
+            // and in the background, so it never takes the keyboard from
+            // the user's frontmost app.
             if dev_control::enabled() {
+                open.arg("-g");
                 for (name, value) in forwarded() {
                     let mut pair = OsString::from(name);
                     pair.push("=");
