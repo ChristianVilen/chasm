@@ -268,8 +268,8 @@ struct Viewing {
     patch: Option<Patch>,
     /// The file's size, when larger than the [`VIEW_BYTES`] shown.
     cut: Option<u64>,
-    /// The system's default app may open it.
-    external: bool,
+    /// What may open it outside chasm, as the menu names it.
+    external: Option<&'static str>,
     list: ListState,
     /// Over its code, a line's at the line's key.
     selection: Entity<TextSelection>,
@@ -3251,9 +3251,32 @@ mod tests {
         view.read_with(cx, |view, _| {
             let viewing = view.viewing.as_ref().expect("viewing");
             assert_eq!(viewing.local.as_deref(), Some(log.as_path()));
-            assert!(viewing.external);
+            assert_eq!(viewing.external, Some("Open in the default app"));
             assert!(matches!(viewing.patch, Some(Patch::Ready { .. })));
         });
+    }
+
+    /// An HTML document's source in the viewer offers the browser, which
+    /// its menu opens it in.
+    #[gpui::test]
+    fn the_viewer_opens_html_in_the_browser(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let page = outside.path().join("plan.html");
+        std::fs::write(&page, "<h1>Plan</h1>\n").unwrap();
+        let (view, cx) = file_panel(dir.path(), &[], cx);
+        view.update(cx, |view, cx| view.view_local(page.clone(), None, cx));
+        cx.run_until_parked();
+        let items = view.read_with(cx, |view, _| view.menu_items());
+        let item = (items.iter())
+            .find(|item| item.label.as_ref() == "Open in browser")
+            .expect("Open in browser");
+        assert_eq!(item.action, Some(file_mode::MenuPick::OpenExternally));
+        view.update_in(cx, |view, window, cx| {
+            view.picked(file_mode::MenuPick::OpenExternally, window, cx)
+        });
+        let url = url::Url::from_file_path(&page).unwrap().to_string();
+        assert_eq!(cx.opened_url(), Some(url));
     }
 
     /// Find counts the matches in the file shown and steps through them,

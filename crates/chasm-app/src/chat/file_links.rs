@@ -1,11 +1,13 @@
 //! Transcript citations open in the changes panel, except HTML documents
-//! without a line number, which open externally.
+//! without a line number, which open in the system's browser.
 //!
 //! Source citations resolve against the session worktree's file index:
 //! tracked files and untracked files that aren't ignored. The index is
 //! read off the main thread and kept, so checking a citation is a lookup.
-//! Explicit HTML and Markdown links can also open unindexed documents, and
-//! explicit links to PNG and JPEG files open them in the chat's image viewer.
+//! Explicit HTML and Markdown links can also open unindexed documents,
+//! written as relative or absolute paths or `file://` URLs, at their
+//! fragment; a `#L42` fragment or `:42` suffix cites the source instead.
+//! Explicit links to PNG and JPEG files open them in the chat's image viewer.
 //! An explicit link or image naming a local video shows the video's card
 //! under its paragraph, and plays it in the system's default app.
 //! An explicit link to any other existing local file, optionally with a
@@ -109,7 +111,8 @@ fn local_document_link(
             chat?.clone(),
         ));
     }
-    if let Some((path, fallback)) = locate(target, workspace)
+    if let Some((path, fragment)) = document_target(target)
+        && let Some((path, fallback)) = locate(&path, workspace)
         && let Some(ext) = path.extension()
         && (is_html(&path)
             || ext.eq_ignore_ascii_case("md")
@@ -119,6 +122,7 @@ fn local_document_link(
             target.to_owned().into(),
             path,
             fallback,
+            fragment.map(str::to_owned),
             chat.cloned(),
         ));
     }
@@ -192,9 +196,9 @@ fn video_link(target: SharedString, path: PathBuf) -> Link {
     }))
 }
 
-/// Where the file a link's `target` names would be: an absolute path, or
-/// a relative one under the session directory of `workspace`, then under
-/// its root.
+/// Where the file a link's `target` names would be: an absolute path,
+/// decoded, then as written; or a relative one under the session directory
+/// of `workspace`, then under its root.
 fn locate(
     target: &str,
     workspace: Option<&(PathBuf, String)>,
@@ -203,7 +207,10 @@ fn locate(
         return None;
     }
     if Path::new(target).is_absolute() {
-        return Some((PathBuf::from(target), None));
+        return Some(match file_links::percent_decode(target) {
+            Some(decoded) if decoded != target => (decoded.into(), Some(target.into())),
+            _ => (target.into(), None),
+        });
     }
     let (root, inside) = workspace?;
     if !root.is_absolute() {
@@ -217,17 +224,44 @@ fn locate(
     ))
 }
 
+/// The document a link's `target` names, as [`locate`] takes it, and the
+/// fragment to open it at: a `file://` URL's decoded path, or the target
+/// without its fragment. None for a fragment or suffix naming a line,
+/// which cites the document's source.
+fn document_target(target: &str) -> Option<(String, Option<&str>)> {
+    if file_links::parse(target, false).is_some_and(|cite| cite.line.is_some()) {
+        return None;
+    }
+    let (path, fragment) = match target.split_once('#') {
+        Some((path, fragment)) => (path, Some(fragment).filter(|f| !f.is_empty())),
+        None => (target, None),
+    };
+    let path = match path.strip_prefix("file://") {
+        Some(rest) => {
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            if !rest.starts_with('/') {
+                return None;
+            }
+            file_links::percent_decode(rest)?
+        }
+        None => path.to_owned(),
+    };
+    Some((path, fragment))
+}
+
 fn is_html(path: &Path) -> bool {
     path.extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
 }
 
-/// Opens a document in the system's default app, or with [`EDIT_CLICK`]
-/// in the editor of `chat`'s host.
+/// Opens a document in the system's default app, at `fragment`, which for
+/// HTML is the browser; or with [`EDIT_CLICK`] in the editor of `chat`'s
+/// host.
 fn document_link(
     target: SharedString,
     path: PathBuf,
     fallback: Option<PathBuf>,
+    fragment: Option<String>,
     chat: Option<WeakEntity<ChatView>>,
 ) -> Link {
     let tip = match chat {
@@ -256,7 +290,8 @@ fn document_link(
                     .ok();
                 }
                 _ => {
-                    if let Ok(url) = url::Url::from_file_path(path) {
+                    if let Ok(mut url) = url::Url::from_file_path(path) {
+                        url.set_fragment(fragment.as_deref());
                         crate::dev_control::open_url(url.as_str(), cx);
                     }
                 }
@@ -363,7 +398,7 @@ fn file_link(
                     })
                     .ok();
                 }
-                None if opens_externally(&path) => open_externally(&path, cx),
+                None if opens_externally(&path).is_some() => open_externally(&path, cx),
                 None => crate::shell::reveal(&path, cx),
             }
         }),
@@ -379,19 +414,27 @@ fn viewable(path: &Path) -> Option<bool> {
     Some(meta.is_file() && meta.permissions().mode() & 0o111 == 0)
 }
 
-/// Whether the file at `path` is plain text the system's default app may
-/// open: a viewable file with a text extension.
-pub(crate) fn opens_externally(path: &Path) -> bool {
-    let text = path
-        .extension()
-        .is_some_and(|ext| TEXT_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)));
-    text && viewable(path) == Some(true)
+/// What opens the file at `path` outside chasm, as a menu names it, if
+/// anything may: the browser for an HTML document, the system's default
+/// app for plain text. Only a viewable file opens.
+pub(crate) fn opens_externally(path: &Path) -> Option<&'static str> {
+    let has = |exts: &[&str]| {
+        path.extension()
+            .is_some_and(|ext| exts.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+    };
+    let label = if has(&["html", "htm"]) {
+        "Open in browser"
+    } else if has(&TEXT_EXTENSIONS) {
+        "Open in the default app"
+    } else {
+        return None;
+    };
+    (viewable(path) == Some(true)).then_some(label)
 }
 
-/// Opens the file at `path` in the system's default app, if it
-/// [`opens_externally`].
+/// Opens the file at `path` as [`opens_externally`] says, if it may.
 pub(crate) fn open_externally(path: &Path, cx: &mut gpui::App) {
-    if opens_externally(path)
+    if opens_externally(path).is_some()
         && let Ok(url) = url::Url::from_file_path(path)
     {
         crate::dev_control::open_url(url.as_str(), cx);
@@ -486,7 +529,13 @@ impl ChatView {
             let line = cite.line;
             if line.is_none() && is_html(Path::new(&path)) {
                 let absolute = Path::new(&worktree.path).join(&path);
-                return Some(document_link(path.into(), absolute, None, Some(me.clone())));
+                return Some(document_link(
+                    path.into(),
+                    absolute,
+                    None,
+                    None,
+                    Some(me.clone()),
+                ));
             }
             let shown: SharedString = match line {
                 Some(line) => format!("{path}:{line}").into(),
@@ -535,10 +584,19 @@ mod tests {
     }
 
     fn click_first(markdown: &str, style: Rc<MarkupStyle>, cx: &mut TestAppContext) {
+        click_first_with(markdown, style, Modifiers::none(), cx);
+    }
+
+    fn click_first_with(
+        markdown: &str,
+        style: Rc<MarkupStyle>,
+        modifiers: Modifiers,
+        cx: &mut TestAppContext,
+    ) {
         let (_, window) = cx.add_window_view(|_, _| Reply(markup::github::parse(markdown), style));
         let at = point(px(16.), px(8.));
-        window.simulate_mouse_move(at, None, Modifiers::none());
-        window.simulate_click(at, Modifiers::none());
+        window.simulate_mouse_move(at, None, modifiers);
+        window.simulate_click(at, modifiers);
     }
 
     fn click_document_link(filename: &str, cx: &mut TestAppContext) {
@@ -632,6 +690,91 @@ mod tests {
             cx.opened_url(),
             Some(format!("file://{}/notes/original.md", root.display()))
         );
+    }
+
+    /// An HTML link opens in the browser, at its fragment, in every form
+    /// agents write it, even where the source index can't see the file;
+    /// a line fragment, or the edit click, shows its source instead.
+    #[gpui::test]
+    fn html_links_open_in_the_browser_in_every_form(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = dir.path().join("history");
+        std::fs::create_dir(&docs).unwrap();
+        let page = docs.join("cleanup plan.html");
+        std::fs::write(&page, "<h1 id=intro>Plan</h1>\n".repeat(50)).unwrap();
+        let (chat, markup) = {
+            let (chats, cx) = mount_split(cx);
+            let chat = chats[0].clone();
+            let markup = chat.update(cx, |chat, cx| {
+                let cwd = dir.path().display().to_string();
+                chat.facts = Some(facts(chasm_model::Harness::Codex, cwd));
+                chat.style_links(false, cx);
+                chat.markup.clone()
+            });
+            (chat, markup)
+        };
+        let viewed = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let edited = Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let viewed = viewed.clone();
+            cx.subscribe(&chat, move |_, view: &ViewFile, _| {
+                viewed.borrow_mut().push((view.path.clone(), view.line));
+            })
+            .detach();
+            let edited = edited.clone();
+            cx.subscribe(&chat, move |_, edit: &EditFile, _| {
+                edited.borrow_mut().push((edit.path.clone(), edit.line));
+            })
+            .detach();
+        });
+
+        // The URL the browser opens is the last one asked for, so these,
+        // opening none, go first, and the fragment alternates below.
+        let url = url::Url::from_file_path(&page).unwrap().to_string();
+        for target in [
+            format!("{url}#L12"),
+            "history/cleanup%20plan.html#L12".into(),
+        ] {
+            click_first(&format!("[Plan]({target})"), markup.clone(), cx);
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            viewed.take(),
+            [(page.clone(), Some(12)), (page.clone(), Some(12))]
+        );
+        click_first_with(
+            &format!("[Plan]({url}#intro)"),
+            markup.clone(),
+            cx.update(|cx| Modifiers::secondary_key(cx)),
+            cx,
+        );
+        cx.run_until_parked();
+        assert_eq!(edited.take(), [(page.clone(), None)]);
+        assert_eq!(cx.opened_url(), None);
+
+        let absolute = page.display().to_string();
+        let localhost = url.replace("file://", "file://localhost");
+        for (target, fragment) in [
+            ("history/cleanup%20plan.html".to_owned(), ""),
+            ("./history/cleanup%20plan.html#intro".to_owned(), "#intro"),
+            (format!("<{absolute}>"), ""),
+            (format!("<{absolute}#intro>"), "#intro"),
+            (absolute.replace(' ', "%20"), ""),
+            (format!("{}#intro", absolute.replace(' ', "%20")), "#intro"),
+            (url.clone(), ""),
+            (format!("{url}#intro"), "#intro"),
+            (format!("{url}#"), ""),
+            (format!("{localhost}#intro"), "#intro"),
+        ] {
+            click_first(&format!("[Plan]({target})"), markup.clone(), cx);
+            assert_eq!(
+                cx.opened_url(),
+                Some(format!("{url}{fragment}")),
+                "{target}"
+            );
+        }
+        cx.run_until_parked();
+        assert!(viewed.take().is_empty());
     }
 
     #[gpui::test]
@@ -827,7 +970,13 @@ mod tests {
         // Without a chat to show them, images stay plain text.
         assert!(local_document_links(None, None)("/tmp/a.png").is_none());
         let link = local_document_links(Some(("/repo".into(), "sub".into())), None);
-        for target in ["./a.MARKDOWN", "notes/b.htm", "report%20one.HTML"] {
+        for target in [
+            "./a.MARKDOWN",
+            "notes/b.htm",
+            "report%20one.HTML",
+            "file:///tmp/a.md",
+            "b.html#intro",
+        ] {
             assert!(link(target).is_some(), "{target}");
         }
         for target in [
@@ -837,7 +986,8 @@ mod tests {
             "%2fetc/x.md",
             "//host/a.md",
             "https://example.org/a.md",
-            "file:///tmp/a.md",
+            "file://host/tmp/a.md",
+            "file://tmp/a.md",
             "javascript:a.md",
             "a.md?other.md",
             "#a.md",

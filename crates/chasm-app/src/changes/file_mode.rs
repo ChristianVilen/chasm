@@ -88,7 +88,7 @@ pub(super) enum Place {
 
 /// What the file bar's menu does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MenuPick {
+pub(super) enum MenuPick {
     CopyPath,
     CopyAbsolute,
     GoToLine,
@@ -659,7 +659,7 @@ impl ChangesView {
         }
     }
 
-    fn picked(&mut self, pick: MenuPick, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn picked(&mut self, pick: MenuPick, window: &mut Window, cx: &mut Context<Self>) {
         self.file_menu = false;
         cx.notify();
         let Some((inside, absolute)) = self.shown_paths() else {
@@ -681,7 +681,7 @@ impl ChangesView {
         }
     }
 
-    fn menu_items(&self) -> Vec<MenuItem<MenuPick>> {
+    pub(super) fn menu_items(&self) -> Vec<MenuItem<MenuPick>> {
         let item = |label: &'static str, pick: Option<MenuPick>| MenuItem {
             label: label.into(),
             checked: false,
@@ -717,11 +717,8 @@ impl ChangesView {
             ..item("Wrap long lines", Some(MenuPick::Wrap))
         });
         items.push(separator());
-        if viewing.external {
-            items.push(item(
-                "Open in the default app",
-                Some(MenuPick::OpenExternally),
-            ));
+        if let Some(label) = viewing.external {
+            items.push(item(label, Some(MenuPick::OpenExternally)));
         }
         items.push(item(crate::open_in::REVEAL, Some(MenuPick::Reveal)));
         items
