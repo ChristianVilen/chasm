@@ -2,7 +2,6 @@
 //! one delegate for both foreground presentation and clicks.
 
 use std::cell::OnceCell;
-use std::path::Path;
 use std::ptr::NonNull;
 use std::sync::Mutex;
 
@@ -16,7 +15,7 @@ use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationDefaultActionIdentifier, UNNotificationPresentationOptions as Presentation,
     UNNotificationRequest, UNNotificationResponse, UNNotificationSetting, UNNotificationSettings,
-    UNNotificationSound, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
 use super::{Content, Native, Status};
@@ -59,10 +58,10 @@ define_class!(
         fn present(
             &self,
             _center: &UNUserNotificationCenter,
-            notification: &UNNotification,
+            _notification: &UNNotification,
             done: &block2::DynBlock<dyn Fn(Presentation)>,
         ) {
-            done.call((presentation(&notification.request()),));
+            done.call((Presentation::Banner | Presentation::List,));
         }
     }
 );
@@ -72,45 +71,12 @@ fn is_click(action: &NSString) -> bool {
     action == unsafe { UNNotificationDefaultActionIdentifier }
 }
 
-fn presentation(request: &UNNotificationRequest) -> Presentation {
-    let mut options = Presentation::Banner | Presentation::List;
-    if request.content().sound().is_some() {
-        options |= Presentation::Sound;
-    }
-    options
-}
-
-fn request(
-    bundle: &NSBundle,
-    sounds_dir: Option<&Path>,
-    identifier: &str,
-    shown: &Content,
-    sound: Option<&str>,
-) -> Retained<UNNotificationRequest> {
+fn request(identifier: &str, shown: &Content) -> Retained<UNNotificationRequest> {
     let content = UNMutableNotificationContent::new();
     content.setTitle(&NSString::from_str(&shown.title));
     content.setSubtitle(&NSString::from_str(&shown.subtitle));
     content.setBody(&NSString::from_str(&shown.body));
     content.setThreadIdentifier(&NSString::from_str(&shown.thread));
-    if let Some(name) = sound {
-        // soundNamed can play the default alert for a missing file.
-        // Custom filenames are relative to the user's Library/Sounds.
-        let (filename, available) = if name.contains('.') {
-            let available = sounds_dir.is_some_and(|dir| dir.join(name).is_file());
-            (NSString::from_str(name), available)
-        } else {
-            let filename = NSString::from_str(&format!("chasm-{name}.aiff"));
-            let available = bundle
-                .pathForResource_ofType(Some(&filename), None)
-                .is_some_and(|path| Path::new(&path.to_string()).is_file());
-            (filename, available)
-        };
-        if available {
-            content.setSound(Some(&UNNotificationSound::soundNamed(&filename)));
-        } else {
-            eprintln!("chasm: notification sound {filename} unavailable");
-        }
-    }
     UNNotificationRequest::requestWithIdentifier_content_trigger(
         &NSString::from_str(identifier),
         &content,
@@ -129,15 +95,8 @@ impl Native for System {
             .setDelegate(Some(ProtocolObject::from_ref(&**delegate)));
     }
 
-    fn post(&self, identifier: &str, content: &Content, sound: Option<&str>) {
-        let sounds_dir = std::env::home_dir().map(|home| home.join("Library/Sounds"));
-        let request = request(
-            &NSBundle::mainBundle(),
-            sounds_dir.as_deref(),
-            identifier,
-            content,
-            sound,
-        );
+    fn post(&self, identifier: &str, content: &Content) {
+        let request = request(identifier, content);
         let done = RcBlock::new(|error: *mut NSError| {
             // SAFETY: a non-null error lives for the callback.
             if let Some(error) = unsafe { error.as_ref() } {
@@ -177,9 +136,7 @@ impl Native for System {
         });
         UNUserNotificationCenter::currentNotificationCenter()
             .requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert
-                    | UNAuthorizationOptions::Sound
-                    | UNAuthorizationOptions::Badge,
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Badge,
                 &block,
             );
     }
@@ -241,86 +198,20 @@ fn only_default_actions_route_clicks() {
 }
 
 #[test]
-fn configured_sounds_resolve_in_a_signed_bundle_without_posting() {
-    let dir = tempfile::tempdir().unwrap();
-    let app = dir.path().join("Test.app");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/assemble-bundle");
-    let status = std::process::Command::new(script)
-        .env("CHASM_SIGNING_IDENTITY", "-")
-        .arg("--out")
-        .arg(&app)
-        .args([
-            "--id",
-            "fi.zendit.chasm.soundtest",
-            "--name",
-            "Test",
-            "/usr/bin/true",
-        ])
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let bundle = NSBundle::bundleWithPath(&NSString::from_str(app.to_str().unwrap())).unwrap();
-    for name in chasm_config::NotificationSound::NAMES {
-        let filename = NSString::from_str(&format!("chasm-{name}.aiff"));
-        let path = bundle
-            .pathForResource_ofType(Some(&filename), None)
-            .unwrap();
-        let source = std::fs::read_link(path.to_string()).unwrap();
-        assert_eq!(
-            source,
-            Path::new("/System/Library/Sounds").join(format!("{name}.aiff"))
-        );
-        assert!(source.is_file());
-    }
-    let parsed = chasm_config::parse(
-        "notifications: { sound: { needs_you: Glass, finished: Ping, shell: Pop } }",
-        "test",
-        dir.path(),
-    );
-    let sounds = parsed.config.unwrap().notification_sounds;
+fn banners_show_their_content_without_a_sound() {
     let shown = Content {
         title: "Fix the login redirect".into(),
         subtitle: "chasm · fix-login".into(),
         body: "Waiting".into(),
         thread: "project:p1".into(),
     };
-    let custom = "my-chime.aiff";
-    std::fs::copy("/System/Library/Sounds/Ping.aiff", dir.path().join(custom)).unwrap();
-    for (sound, expected) in [
-        (sounds.needs_you, "chasm-Glass.aiff"),
-        (sounds.finished, "chasm-Ping.aiff"),
-        (sounds.shell, "chasm-Pop.aiff"),
-        (Some(custom.parse().unwrap()), custom),
-    ] {
-        let req = request(
-            &bundle,
-            Some(dir.path()),
-            "chasm:v1:test:s1",
-            &shown,
-            sound.as_ref().map(chasm_config::NotificationSound::name),
-        );
-        assert_eq!(req.identifier().to_string(), "chasm:v1:test:s1");
-        assert!(req.trigger().is_none());
-        let content = req.content();
-        assert_eq!(content.title().to_string(), "Fix the login redirect");
-        assert_eq!(content.subtitle().to_string(), "chasm · fix-login");
-        assert_eq!(content.body().to_string(), "Waiting");
-        assert_eq!(content.threadIdentifier().to_string(), "project:p1");
-        assert_eq!(
-            content.sound().unwrap(),
-            UNNotificationSound::soundNamed(&NSString::from_str(expected))
-        );
-        assert_eq!(
-            presentation(&req),
-            Presentation::Banner | Presentation::List | Presentation::Sound
-        );
-    }
-    for sound in [None, Some("Missing"), Some("missing.wav")] {
-        let req = request(&bundle, Some(dir.path()), "chasm:v1:test:s1", &shown, sound);
-        assert!(req.content().sound().is_none());
-        assert_eq!(
-            presentation(&req),
-            Presentation::Banner | Presentation::List
-        );
-    }
+    let req = request("chasm:v1:test:s1", &shown);
+    assert_eq!(req.identifier().to_string(), "chasm:v1:test:s1");
+    assert!(req.trigger().is_none());
+    let content = req.content();
+    assert_eq!(content.title().to_string(), "Fix the login redirect");
+    assert_eq!(content.subtitle().to_string(), "chasm · fix-login");
+    assert_eq!(content.body().to_string(), "Waiting");
+    assert_eq!(content.threadIdentifier().to_string(), "project:p1");
+    assert!(content.sound().is_none());
 }

@@ -14,6 +14,7 @@ pub mod menu;
 pub mod notify;
 pub mod scroll_edges;
 pub mod selectable;
+pub mod sound;
 #[cfg_attr(not(target_os = "macos"), path = "system_other.rs")]
 pub mod system;
 pub mod theme;

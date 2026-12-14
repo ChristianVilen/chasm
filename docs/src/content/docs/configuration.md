@@ -206,11 +206,18 @@ See [Tabs and splits](/workspace/#tabs-and-splits), [Processes and ports](/works
 | `ui.text_size` | Integer, `11`–`22` (pixels) | `14` | Body text size for the app UI (rows and icons scale with it; terminals use `terminal.font_size`). Zoom shortcuts outside a terminal adjust from this size. |
 | `ui.usage_meters` | `columns` \| `stacked` | `columns` | How the status bar draws provider plan usage windows (5-hour before weekly): `columns` draws side-by-side upright bars without a number; `stacked` draws thin stacked bars with the percentage of the window furthest ahead of pace (or the fullest). |
 | `sidebar.outside_processes` | `all` \| `none` | `none` | Show processes Chasm did not start that are working in a worktree as lines in its sidebar card (`all`), or keep them summarized in the hover card and Processes popover (`none`). `tmux`, interactive shells, and workmux helpers are always excluded. |
-| `notifications.sound.needs_you` | macOS sound name, filename, or `none` | `none` | Sound for macOS banners when an agent waits on your approval or answer. |
-| `notifications.sound.finished` | macOS sound name, filename, or `none` | `none` | Sound for macOS banners when an unseen agent finishes a turn. |
-| `notifications.sound.shell` | macOS sound name, filename, or `none` | `none` | Sound for macOS banners posted by a program in a hidden terminal. |
+| `notifications.sound.needs_you` | macOS sound name, filename, or `none` | `none` | Sound when an agent waits on your approval or answer. |
+| `notifications.sound.finished` | macOS sound name, filename, or `none` | `none` | Sound when an agent finishes a turn. |
+| `notifications.sound.shell` | macOS sound name, filename, or `none` | `none` | Sound when a program in a terminal sends a notification (OSC 9 or 777). |
 
-Notification sounds apply to macOS banners; Linux notifications stay silent. Each `notifications.sound.*` key accepts:
+The app plays notification sounds itself, so they don't depend on banners. Sounds play with banners off (**Turn On/Off Notification Banners** in the app menu or command palette), with banners refused in System Settings, and with the app's **Play sound for notifications** switch off. Banners never carry a sound of their own.
+
+A sound plays when:
+
+- An agent needs you or finishes, the session isn't snoozed or archived, and you aren't looking at it: either its pane isn't shown, or the Chasm window isn't the active window. A terminal's notification follows the same rule for its terminal.
+- No other notification sound has played in the last second. Agents that need you or finish within a moment of each other play one sound, picking `needs_you` over `finished` when both are set.
+
+Sounds play on macOS only; Linux stays silent. Each `notifications.sound.*` key accepts:
 
 - `none` (silent)
 - A built-in macOS sound name: `Basso`, `Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`, `Ping`, `Pop`, `Purr`, `Sosumi`, `Submarine`, or `Tink`

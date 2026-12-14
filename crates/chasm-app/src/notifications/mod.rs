@@ -1,13 +1,14 @@
-//! Banners for agents that need the user or finished and for programs'
-//! notifications in shells (OSC 9 and 777), the Dock's count, and routing
-//! a clicked banner to its agent or shell.
+//! Banners and sounds for agents that need the user or finished and for
+//! programs' notifications in shells (OSC 9 and 777), the Dock's count,
+//! and routing a clicked banner to its agent or shell.
 //!
 //! [`Notifier`] is an app global. It follows chasmd's attention edges
 //! through [`SyncHub`], decides with [`policy::Policy`] against the current
-//! `Index` and what the main window shows, and posts through
-//! [`chasm_ui::notify`]. Banners are off until the user turns them on from
-//! the app menu or command palette. The choice is kept per channel in
-//! its data directory.
+//! `Index` and what the main window shows, posts through
+//! [`chasm_ui::notify`] and plays sounds through [`chasm_ui::sound`].
+//! Banners are off until the user turns them on from the app menu or
+//! command palette; the choice is kept per channel in its data directory.
+//! Sounds follow `notifications.sound` alone, with or without banners.
 
 #[cfg(target_os = "linux")]
 mod activation;
@@ -24,11 +25,12 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{SessionId, TerminalId};
 use chasm_protocol::{FetchBody, FetchReq, Key, PeekPreview, Row, Topic};
 use chasm_ui::notify::{self, Content, PostOutcome, Status, Tag};
+use chasm_ui::sound;
 use gpui::{
     App, AppContext as _, Context, Entity, Global, Menu, MenuItem, PromptLevel, Task, WindowHandle,
     actions,
 };
-use policy::{Banner, Policy};
+use policy::{Banner, Policy, SoundGate};
 
 use crate::shell::{Quit, Root};
 use crate::sync::{AttentionEdge, AttentionEdges, Lease, SyncHub};
@@ -55,6 +57,7 @@ pub struct Notifier {
     /// request's answer is acted on.
     opt_ins: u64,
     policy: Policy,
+    sound_gate: SoundGate,
     /// Wakes when the next burst is due.
     timer: Option<Task<()>>,
     /// The count last put on the Dock.
@@ -107,6 +110,7 @@ impl Notifier {
                 enabled,
                 opt_ins: 0,
                 policy: Policy::default(),
+                sound_gate: SoundGate::default(),
                 timer: None,
                 badge: None,
                 index_snapshot: 0,
@@ -248,10 +252,27 @@ impl Notifier {
             .unwrap_or_default()
     }
 
-    fn edges(&mut self, edges: &AttentionEdges, cx: &mut Context<Self>) {
-        if !self.enabled || !notify::opted_in(cx) {
-            return;
+    /// Whether banners post now. Sounds don't depend on it.
+    fn banners(&self, cx: &App) -> bool {
+        self.enabled && notify::opted_in(cx)
+    }
+
+    /// Whether the main window is the active one, so what it shows is
+    /// what the user looks at.
+    fn window_active(&self, cx: &App) -> bool {
+        self.shell
+            .is_some_and(|shell| cx.active_window() == Some(shell.into()))
+    }
+
+    /// Plays `sound` unless one played within [`policy::SOUND_GAP`].
+    fn play(&mut self, sound: &chasm_config::NotificationSound, what: &str) {
+        if self.sound_gate.allow(Instant::now()) {
+            eprintln!("chasm-app: sound {} for {what}", sound.name());
+            sound::play(sound);
         }
+    }
+
+    fn edges(&mut self, edges: &AttentionEdges, cx: &mut Context<Self>) {
         // A program's notification is told once and says all it needs.
         for edge in &edges.0 {
             if !cfg!(target_os = "linux")
@@ -281,15 +302,24 @@ impl Notifier {
     }
 
     /// Posts a program's notification from `terminal` at once, unless the
-    /// window shows that terminal to the user. One without a title takes
-    /// its terminal's.
-    fn post_notice(&self, terminal: TerminalId, title: &str, body: &str, cx: &mut App) {
+    /// window shows that terminal to the user, and plays the shell sound
+    /// unless the user is looking at it. One without a title takes its
+    /// terminal's.
+    fn post_notice(&mut self, terminal: TerminalId, title: &str, body: &str, cx: &mut App) {
         let shown = self
             .shell
             .and_then(|root| root.read(cx).ok())
             .is_some_and(|root| {
                 (root.shell().read(cx).visible_leaves()).contains(&Selection::Terminal(terminal))
             });
+        if !(shown && self.window_active(cx))
+            && let Some(sound) = self.sounds(cx).and_then(|sounds| sounds.shell.clone())
+        {
+            self.play(&sound, &format!("terminal {terminal}"));
+        }
+        if !self.banners(cx) {
+            return;
+        }
         if shown {
             eprintln!("chasm-app: no banner for terminal {terminal}: it is shown");
             return;
@@ -307,14 +337,13 @@ impl Notifier {
                 .unwrap_or_else(|| "Shell".to_owned()),
             title => title.to_owned(),
         };
-        let sound = self.sounds(cx).and_then(|sounds| sounds.shell.clone());
         let shown = Content {
             title,
             body: body.to_owned(),
             thread: format!("{TERMINAL_TAG}{terminal}"),
             ..Content::default()
         };
-        let outcome = notify::post(cx, &tag, &shown, sound);
+        let outcome = notify::post(cx, &tag, &shown);
         eprintln!("chasm-app: banner for terminal {terminal}: {outcome:?}");
         if outcome == PostOutcome::NotAuthorized {
             notify::refresh(cx).detach();
@@ -345,10 +374,22 @@ impl Notifier {
         let banners = self
             .policy
             .due(Instant::now(), rows, |id| visible.contains(&id));
+        let window_active = self.window_active(cx);
+        let sound = self
+            .sounds(cx)
+            .and_then(|sounds| policy::burst_sound(&banners, sounds, window_active))
+            .cloned();
+        if let Some(sound) = sound {
+            self.play(&sound, &format!("{} alerts", banners.len()));
+        }
+        if !self.banners(cx) {
+            self.arm(cx);
+            return;
+        }
         // The banner says what the session's peek tells: the start of its
         // reply, or the call an approval waits on.
         let this = cx.entity().downgrade();
-        for banner in banners {
+        for banner in banners.into_iter().filter(|banner| !banner.visible) {
             let what = FetchReq::Peek {
                 session: banner.session,
                 tail: 0,
@@ -375,7 +416,7 @@ impl Notifier {
         preview: Option<&PeekPreview>,
         cx: &mut Context<Self>,
     ) {
-        if !self.enabled || !notify::opted_in(cx) {
+        if !self.banners(cx) {
             return;
         }
         let visible = self.visible_agents(cx);
@@ -395,14 +436,7 @@ impl Notifier {
         let Some(tag) = Tag::new(self.channel.clone(), banner.session.to_string()) else {
             return;
         };
-        let sound = if cfg!(target_os = "linux") {
-            None
-        } else {
-            self.sounds(cx)
-                .and_then(|sounds| banner.sound(sounds))
-                .cloned()
-        };
-        let outcome = notify::post(cx, &tag, &shown, sound);
+        let outcome = notify::post(cx, &tag, &shown);
         eprintln!(
             "chasm-app: banner for {} ({}): {outcome:?}",
             banner.session, banner.cause_id
@@ -603,8 +637,6 @@ impl Notifier {
                 self.click = None;
                 self.raise = None;
             }
-            self.policy.reset();
-            self.timer = None;
             eprintln!("chasm-app: banners turned off");
         }
     }

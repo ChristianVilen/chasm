@@ -8,7 +8,7 @@ pub(super) struct System {}
 
 impl Native for System {
     fn listen(&self, _: super::ClickSender) {}
-    fn post(&self, _: &str, _: &super::Content, _: Option<&str>) {}
+    fn post(&self, _: &str, _: &super::Content) {}
     fn dismiss(&self, _: &str) {}
 
     fn supported(&self) -> bool {

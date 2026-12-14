@@ -1,12 +1,18 @@
-//! When a banner is due, decided without GPUI.
+//! When a banner or sound is due, decided without GPUI.
 //!
-//! A banner starts from a fresh edge: chasmd raises one only for a cause
+//! An alert starts from a fresh edge: chasmd raises one only for a cause
 //! that arose live, never for what it finds at startup, in recovery or in
 //! a snapshot. A session's edges coalesce for [`COALESCE`]; then its
 //! current `Index` row decides. The row's effective cause must be one of
 //! the burst's own, so a raised cause masked behind an older one never
-//! posts the older one; the session must be neither snoozed nor archived,
-//! and its agent not visible. Each cause is taken once per process.
+//! posts the older one, and the session must be neither snoozed nor
+//! archived. Each cause is taken once per process.
+//!
+//! A banner also needs its agent not visible in the window. A sound needs
+//! only that the user isn't looking at it: the agent not visible, or the
+//! window not active. The bursts due together play one sound, the most
+//! urgent one configured, and a sound never follows another within
+//! [`SOUND_GAP`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -20,13 +26,19 @@ use crate::sync::AttentionEdge;
 /// How long a session's edges gather before its banner is decided.
 pub const COALESCE: Duration = Duration::from_millis(350);
 
-/// A banner to post.
+/// How long after one sound the next stays silent.
+pub const SOUND_GAP: Duration = Duration::from_secs(1);
+
+/// An alert that is due: a banner unless [`Banner::visible`], and maybe a
+/// sound.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Banner {
     pub session: SessionId,
     pub cause_id: String,
     pub reason: AttentionReason,
     pub rank: AttentionRank,
+    /// The window shows the session's agent.
+    pub visible: bool,
 }
 
 impl Banner {
@@ -91,8 +103,9 @@ impl Policy {
         self.pending.values().map(|b| b.due).min()
     }
 
-    /// Ends the bursts due by `now`, returning the banners they earn
-    /// against the current `Index` rows and what is visible.
+    /// Ends the bursts due by `now`, returning the alerts they earn
+    /// against the current `Index` rows, each marked with whether its
+    /// agent is visible.
     pub fn due(
         &mut self,
         now: Instant,
@@ -113,10 +126,7 @@ impl Policy {
                     return None;
                 };
                 let cause = row.effective_attention.as_ref()?;
-                if row.disposition.is_some()
-                    || !burst.causes.contains(&cause.cause_id)
-                    || visible(session)
-                {
+                if row.disposition.is_some() || !burst.causes.contains(&cause.cause_id) {
                     return None;
                 }
                 Some(Banner {
@@ -124,9 +134,43 @@ impl Policy {
                     cause_id: cause.cause_id.clone(),
                     reason: cause.reason.clone(),
                     rank: cause.rank,
+                    visible: visible(session),
                 })
             })
             .collect()
+    }
+}
+
+/// The one sound for alerts due together: the most urgent one configured
+/// among those the user isn't looking at. While the window isn't active
+/// the user looks at none of them.
+pub fn burst_sound<'a>(
+    banners: &[Banner],
+    sounds: &'a NotificationSounds,
+    window_active: bool,
+) -> Option<&'a NotificationSound> {
+    banners
+        .iter()
+        .filter(|b| !(b.visible && window_active))
+        .filter_map(|b| Some((b.rank, b.sound(sounds)?)))
+        .max_by_key(|(rank, _)| *rank)
+        .map(|(_, sound)| sound)
+}
+
+/// Keeps sounds at least [`SOUND_GAP`] apart.
+#[derive(Debug, Default)]
+pub struct SoundGate {
+    last: Option<Instant>,
+}
+
+impl SoundGate {
+    /// Whether a sound may play at `now`, counting it as played if so.
+    pub fn allow(&mut self, now: Instant) -> bool {
+        if self.last.is_some_and(|last| now < last + SOUND_GAP) {
+            return false;
+        }
+        self.last = Some(now);
+        true
     }
 }
 
@@ -267,6 +311,7 @@ mod tests {
                 cause_id: "a".into(),
                 reason: approval(),
                 rank: AttentionRank::NeedsYou,
+                visible: false,
             }]
         );
         assert_eq!(policy.next_due(), None);
@@ -302,9 +347,13 @@ mod tests {
         assert_eq!(
             banners
                 .iter()
-                .map(|b| b.sound(&sounds).map(NotificationSound::name))
+                .map(|b| (b.sound(&sounds).map(NotificationSound::name), b.visible))
                 .collect::<Vec<_>>(),
-            [Some("Glass"), Some("Ping")]
+            [
+                (Some("Glass"), false),
+                (Some("Ping"), false),
+                (Some("Glass"), true)
+            ]
         );
         for edge in &edges {
             policy.edge(edge, t);
@@ -375,19 +424,88 @@ mod tests {
     }
 
     #[test]
-    fn a_visible_agent_gets_no_banner_and_its_cause_is_spent() {
+    fn a_visible_agent_is_marked_and_its_cause_is_spent() {
         let t0 = Instant::now();
         let one = rows([row(id(1), Some(("a", approval())))]);
         let mut policy = Policy::default();
         policy.edge(&raised(id(1), "a"), t0);
-        assert!(policy.due(t0 + COALESCE, &one, |s| s == id(1)).is_empty());
+        let due = policy.due(t0 + COALESCE, &one, |s| s == id(1));
+        assert_eq!(due.iter().map(|b| b.visible).collect::<Vec<_>>(), [true]);
         // Looking away later doesn't bring it back.
         policy.edge(&raised(id(1), "a"), t0 + COALESCE);
         assert!(policy.due(t0 + COALESCE * 3, &one, HIDDEN).is_empty());
         // Another agent's visibility doesn't matter.
         policy.edge(&raised(id(2), "b"), t0);
         let two = rows([row(id(2), Some(("b", approval())))]);
-        assert_eq!(policy.due(t0 + COALESCE, &two, |s| s == id(1)).len(), 1);
+        let due = policy.due(t0 + COALESCE, &two, |s| s == id(1));
+        assert_eq!(due.iter().map(|b| b.visible).collect::<Vec<_>>(), [false]);
+    }
+
+    fn sounds(yaml: &str) -> NotificationSounds {
+        chasm_config::parse(yaml, "test", std::path::Path::new("/"))
+            .config
+            .unwrap()
+            .notification_sounds
+    }
+
+    fn alert(session: SessionId, rank: AttentionRank, visible: bool) -> Banner {
+        Banner {
+            session,
+            cause_id: session.to_string(),
+            reason: AttentionReason::TurnCompleted {},
+            rank,
+            visible,
+        }
+    }
+
+    #[test]
+    fn a_burst_plays_its_most_urgent_configured_sound_once() {
+        let both = sounds("notifications: { sound: { needs_you: Glass, finished: done.wav } }");
+        let finished = alert(id(1), AttentionRank::FinishedUnread, false);
+        let needs = alert(id(2), AttentionRank::NeedsYou, false);
+        let name = |b: &[Banner], s, active| burst_sound(b, s, active).map(NotificationSound::name);
+        assert_eq!(
+            name(&[finished.clone(), needs.clone()], &both, true),
+            Some("Glass")
+        );
+        assert_eq!(
+            name(&[finished.clone(), finished.clone()], &both, true),
+            Some("done.wav")
+        );
+        // An urgent alert without a sound of its own doesn't silence the rest.
+        let only_finished = sounds("notifications: { sound: { finished: done.wav } }");
+        assert_eq!(
+            name(&[needs.clone(), finished], &only_finished, true),
+            Some("done.wav")
+        );
+        assert_eq!(name(&[needs], &only_finished, true), None);
+        assert_eq!(name(&[], &both, true), None);
+    }
+
+    #[test]
+    fn a_sound_needs_the_user_not_looking_at_its_agent() {
+        let ping = sounds("notifications: { sound: { finished: Ping } }");
+        let seen = [alert(id(1), AttentionRank::FinishedUnread, true)];
+        // Visible in the active window: the user is looking.
+        assert_eq!(burst_sound(&seen, &ping, true), None);
+        // Visible, but Chasm is in the background.
+        assert_eq!(
+            burst_sound(&seen, &ping, false).map(NotificationSound::name),
+            Some("Ping")
+        );
+        let hidden = [alert(id(1), AttentionRank::FinishedUnread, false)];
+        assert!(burst_sound(&hidden, &ping, true).is_some());
+    }
+
+    #[test]
+    fn sounds_keep_a_gap() {
+        let t0 = Instant::now();
+        let mut gate = SoundGate::default();
+        assert!(gate.allow(t0));
+        assert!(!gate.allow(t0 + SOUND_GAP / 2));
+        // A refused sound doesn't extend the gap.
+        assert!(gate.allow(t0 + SOUND_GAP));
+        assert!(!gate.allow(t0 + SOUND_GAP));
     }
 
     #[test]

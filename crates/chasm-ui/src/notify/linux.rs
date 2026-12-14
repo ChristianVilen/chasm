@@ -41,7 +41,7 @@ impl Native for System {
         self.clicks.set(clicks).ok();
     }
 
-    fn post(&self, identifier: &str, content: &Content, _: Option<&str>) {
+    fn post(&self, identifier: &str, content: &Content) {
         let mut worker = self.worker.borrow_mut();
         let tx = worker.get_or_insert_with(|| {
             let (tx, rx) = async_channel::bounded(64);

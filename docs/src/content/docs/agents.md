@@ -227,7 +227,7 @@ An unnamed session displays its first prompt until a title is available. Precede
 ### Power, notifications, usage meters and session info
 
 - `power.keep_awake` (default `while_working`, or `off`): prevents idle system sleep while any agent turn is running and not waiting on a request (`caffeinate -i` on macOS; `systemd-inhibit --what=idle` on Linux). The display and lid close can still sleep the machine.
-- `notifications.sound.{needs_you,finished,shell}`: optional macOS notification banner sounds (silent/`none` by default; accepts built-in macOS sound names such as `Glass`, `Ping` or `Pop`, or a `.wav`, `.aiff` or `.caf` filename in `~/Library/Sounds`).
+- `notifications.sound.{needs_you,finished,shell}`: optional macOS sounds the app plays when an agent needs you or finishes, or a terminal sends a notification, while you aren't looking at it. They play with or without banners (silent/`none` by default; accepts built-in macOS sound names such as `Glass`, `Ping` or `Pop`, or a `.wav`, `.aiff` or `.caf` filename in `~/Library/Sounds`).
 - `ui.usage_meters`: controls how provider plan usage windows (5-hour before weekly) render in the status bar—`columns` (default: upright bars side by side) or `stacked` (thin bars with a single percentage for the window furthest ahead of pace, or the fullest if none is ahead).
 - `chasm ctl session info <session-id|current> [--json]` (and `copy-debug-info` in the app) prints diagnostic metadata for a session—harness, version, model, mode, effort, worktree, branch, transcript path, recent runs, the *names* (never values) of any variables applied by `direnv`, and Chasm paths.
 

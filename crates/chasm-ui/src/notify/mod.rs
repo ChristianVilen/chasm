@@ -8,8 +8,8 @@
 //! launching and a click that cold-launches the app reaches it. Clicks that
 //! arrive before the host calls [`on_click`] wait in a queue.
 //!
-//! Nothing prompts the user until [`opt_in`], which asks for alerts, sounds
-//! and badges together. Once an app is registered with the notification
+//! Nothing prompts the user until [`opt_in`], which asks for alerts and
+//! badges together. Once an app is registered with the notification
 //! center macOS hides its Dock badge unless badges were authorized.
 //!
 //! The notification center aborts a process that isn't running from an app
@@ -20,7 +20,7 @@
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), path = "other.rs")]
 mod native;
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use gpui::{App, Global, Task};
@@ -115,9 +115,9 @@ trait Native {
     fn supported(&self) -> bool;
     fn stop(&self) {}
     fn listen(&self, clicks: ClickSender);
-    fn post(&self, identifier: &str, content: &Content, sound: Option<&str>);
+    fn post(&self, identifier: &str, content: &Content);
     fn dismiss(&self, identifier: &str);
-    /// Requests alert, sound and badge permission; `Ok` holds whether it
+    /// Requests alert and badge permission; `Ok` holds whether it
     /// was granted.
     fn request_authorization(&self, done: Box<dyn FnOnce(Result<bool, String>) + Send>);
     /// Reads the current permission without prompting. Only called on supported platforms.
@@ -143,8 +143,6 @@ struct Notifications {
     /// Numbers permission reads, so an older read finishing late can't
     /// overwrite a newer one.
     reads: u64,
-    /// Waiting for current alert settings. Dropping a task cancels delivery.
-    pending_posts: HashMap<Tag, Task<()>>,
     pending_clicks: VecDeque<(Tag, Option<String>)>,
     on_click: Option<ClickHandler>,
 }
@@ -165,7 +163,6 @@ fn install(native: Rc<dyn Native>, cx: &mut App) {
         attempts: 0,
         status: (!supported).then_some(Status::Unavailable),
         reads: 0,
-        pending_posts: HashMap::new(),
         pending_clicks: VecDeque::new(),
         on_click: None,
     });
@@ -262,7 +259,7 @@ pub fn refresh(cx: &mut App) -> Task<Status> {
     forward(cx, rx, Status::NotDetermined)
 }
 
-/// Asks for alert, sound and badge permission, prompting the first time,
+/// Asks for alert and badge permission, prompting the first time,
 /// and enables posting for this process once the request completes.
 /// Resolves to the permission after the request, or the request's error,
 /// which leaves posting disabled.
@@ -309,48 +306,19 @@ pub fn opt_in(cx: &mut App) -> Task<Result<Status, String>> {
 pub fn opt_out(cx: &mut App) {
     let state = cx.global_mut::<Notifications>();
     state.opt_in = OptIn::Out;
-    state.pending_posts.clear();
     state.native.stop();
 }
 
-/// Posts a notification replacing any earlier one with an equal tag, if
-/// opted in and authorized.
-pub fn post(
-    cx: &mut App,
-    tag: &Tag,
-    content: &Content,
-    sound: Option<chasm_config::NotificationSound>,
-) -> PostOutcome {
+/// Posts a silent notification replacing any earlier one with an equal
+/// tag, if opted in and authorized. Sounds play through
+/// [`crate::sound`], whether or not a banner is shown.
+pub fn post(cx: &mut App, tag: &Tag, content: &Content) -> PostOutcome {
     let state = cx.global_mut::<Notifications>();
     match (state.status, state.opt_in) {
         (Some(Status::Unavailable), _) => PostOutcome::Unavailable,
         (_, OptIn::Out) => PostOutcome::NotOptedIn,
         (Some(Status::Authorized { .. }), OptIn::In) => {
-            state.pending_posts.remove(tag);
-            let Some(sound) = sound else {
-                state.native.post(&tag.encode(), content, None);
-                return PostOutcome::Posted;
-            };
-            // Alert style can change independently of sound permission
-            // while chasm is in the background. Avoid sound-only delivery.
-            let settings = refresh(cx);
-            let key = tag.clone();
-            let content = content.clone();
-            let task = cx.spawn(async move |cx| {
-                let status = settings.await;
-                cx.update(|cx| {
-                    let state = cx.global_mut::<Notifications>();
-                    state.pending_posts.remove(&key);
-                    if let (OptIn::In, Status::Authorized { alerts, .. }) = (state.opt_in, status) {
-                        state
-                            .native
-                            .post(&key.encode(), &content, alerts.then_some(sound.name()));
-                    }
-                });
-            });
-            cx.global_mut::<Notifications>()
-                .pending_posts
-                .insert(tag.clone(), task);
+            state.native.post(&tag.encode(), content);
             PostOutcome::Posted
         }
         _ => PostOutcome::NotAuthorized,
@@ -360,7 +328,6 @@ pub fn post(
 /// Removes the notification with this tag, if one is shown or pending.
 pub fn dismiss(cx: &mut App, tag: &Tag) {
     let state = cx.global_mut::<Notifications>();
-    state.pending_posts.remove(tag);
     if state.native.supported() {
         state.native.dismiss(&tag.encode());
     }

@@ -178,7 +178,7 @@ fn failed_worker_does_not_stay_cached() {
     let (tx, rx) = async_channel::bounded(1);
     drop(rx);
     system.worker.replace(Some(tx));
-    system.post("a", &Content::default(), None);
+    system.post("a", &Content::default());
     assert!(system.worker.borrow().is_none());
 }
 
@@ -253,7 +253,9 @@ fn desktop_replaces_by_tag_and_routes_only_live_clicks() {
                     (a.to_string(), Some("token".into()))
                 );
                 for n in 0..257 {
-                    tx.send(post(&format!("chasm:v1:a:more-{n}"))).await.unwrap();
+                    tx.send(post(&format!("chasm:v1:a:more-{n}")))
+                        .await
+                        .unwrap();
                     received.recv().await.unwrap();
                 }
                 tx.send(post(a)).await.unwrap();

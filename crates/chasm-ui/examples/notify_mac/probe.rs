@@ -113,7 +113,7 @@ impl Probe {
             body: "Approve Bash: echo probe".into(),
             thread: "probe".into(),
         };
-        let outcome = notify::post(cx, &tag, &content, None);
+        let outcome = notify::post(cx, &tag, &content);
         self.log(format!("post {}: {outcome:?}", tag.encode()));
     }
 

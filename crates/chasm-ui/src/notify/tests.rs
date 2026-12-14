@@ -13,7 +13,7 @@ type Pending<T> = Arc<Mutex<Vec<Box<dyn FnOnce(T) + Send>>>>;
 struct Fake {
     bundled: bool,
     clicks: RefCell<Option<super::ClickSender>>,
-    delivered: RefCell<std::collections::HashMap<String, Option<String>>>,
+    delivered: RefCell<std::collections::HashSet<String>>,
     requests: Pending<Result<bool, String>>,
     reads: Pending<Status>,
     badge: RefCell<Option<String>>,
@@ -24,10 +24,8 @@ impl Native for Fake {
         *self.clicks.borrow_mut() = Some(clicks);
     }
 
-    fn post(&self, id: &str, _: &Content, sound: Option<&str>) {
-        self.delivered
-            .borrow_mut()
-            .insert(id.to_owned(), sound.map(str::to_owned));
+    fn post(&self, id: &str, _: &Content) {
+        self.delivered.borrow_mut().insert(id.to_owned());
     }
 
     fn dismiss(&self, id: &str) {
@@ -82,12 +80,7 @@ fn setup(cx: &mut TestAppContext, bundled: bool) -> Rc<Fake> {
 
 fn post_ping(cx: &mut TestAppContext) -> PostOutcome {
     cx.update(|cx| {
-        post(
-            cx,
-            &tag("s1"),
-            &content("Waiting"),
-            Some("Ping".parse().unwrap()),
-        )
+        post(cx, &tag("s1"), &content("Waiting"))
     })
 }
 
@@ -155,52 +148,14 @@ async fn posts_only_after_opt_in_completes_with_authorization(cx: &mut TestAppCo
 
     assert_eq!(post_ping(cx), PostOutcome::Posted);
     assert_eq!(post_ping(cx), PostOutcome::Posted);
-    complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
     assert_eq!(fake.delivered.borrow().len(), 1, "an equal tag replaces");
-    assert_eq!(
-        fake.delivered.borrow()["chasm:v1:dev-test:s1"].as_deref(),
-        Some("Ping")
-    );
 
-    // A silent replacement must win even if an earlier read finishes late.
-    assert_eq!(post_ping(cx), PostOutcome::Posted);
-    cx.update(|cx| post(cx, &tag("s1"), &content("Done"), None));
-    complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
-    assert_eq!(fake.delivered.borrow()["chasm:v1:dev-test:s1"], None);
-
-    // Alerts changed in the background without an activation refresh.
-    assert_eq!(post_ping(cx), PostOutcome::Posted);
-    complete(
-        &fake.reads,
-        Status::Authorized {
-            alerts: false,
-            badges: true,
-        },
-    );
-    cx.run_until_parked();
-    assert_eq!(fake.delivered.borrow()["chasm:v1:dev-test:s1"], None);
-    assert_eq!(post_ping(cx), PostOutcome::Posted);
-    complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
-    assert_eq!(
-        fake.delivered.borrow()["chasm:v1:dev-test:s1"].as_deref(),
-        Some("Ping")
-    );
-
-    assert_eq!(post_ping(cx), PostOutcome::Posted);
     cx.update(|cx| dismiss(cx, &tag("s1")));
-    complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
     assert!(fake.delivered.borrow().is_empty());
 
-    assert_eq!(post_ping(cx), PostOutcome::Posted);
     cx.update(opt_out);
-    complete(&fake.reads, GRANTED);
-    cx.run_until_parked();
-    assert!(fake.delivered.borrow().is_empty());
     assert_eq!(post_ping(cx), PostOutcome::NotOptedIn);
+    assert!(fake.delivered.borrow().is_empty());
 }
 
 #[gpui::test]
