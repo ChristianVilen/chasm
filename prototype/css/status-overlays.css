@@ -1,5 +1,20 @@
 /* Status bar */
-.status { height: 26px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 13px; border-top: 1px solid var(--border); background: var(--panel); color: var(--faint); font-size: 11px; white-space: nowrap; overflow: hidden; }
+.status { height: 26px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 6px 0 13px; border-top: 1px solid var(--border); background: var(--panel); color: var(--faint); font-size: 11.5px; white-space: nowrap; overflow: hidden; }
+.status .status-pr, .status .experiments, .status .meters { display: flex; align-items: center; gap: 5px; }
+.status .experiments { opacity: 0; }
+.status:hover .experiments, .status .experiments:focus-within { opacity: 1; }
+.status .meters { gap: 12px; padding-right: 7px; }
+.status .meters .use { gap: 6px; }
+.status .use svg { width: 12px; height: 12px; opacity: .8; }
+.status .levels { display: flex; gap: 2px; }
+.status .levels i { display: flex; align-items: flex-end; width: 4px; height: 13px; border-radius: 1.5px; background: var(--wash, #ffffff12); }
+.status .levels span { width: 100%; min-height: 1px; border-radius: inherit; background: var(--muted); }
+.status .levels .hot { background: var(--wait); }
+.status .levels .over { background: var(--fail); }
+.status .stacked { flex-direction: column; }
+.status .stacked i { width: 34px; height: 3px; }
+.status .stacked span { height: 100%; min-width: 1px; }
+.status .use b { min-width: 24px; text-align: right; }
 .status > * { flex: none; }
 .status .sp { flex: 1; }
 .status .conn { display: flex; align-items: center; gap: 7px; color: var(--muted); }

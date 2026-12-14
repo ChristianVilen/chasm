@@ -1,3 +1,18 @@
+$('list').addEventListener('click', e => {
+  const toggle = e.target.closest('[data-workers]');
+  if (toggle) {
+    const { workers, target } = toggle.dataset;
+    if (foldedWorkers.has(workers)) foldedWorkers.delete(workers);
+    else foldedWorkers.set(workers, S.sel[S.profile]);
+    hidePeek();
+    return target ? select(target) : renderList();
+  }
+  const stat = e.target.closest('[data-stat]');
+  if (stat) {
+    CH.scope = stat.dataset.stat;
+    if (stat.closest('.worker')) setTimeout(() => chgToggle(true));
+  }
+});
 // ports and runaway chips act before the line they sit on: a port opens in the browser, a chip opens its process's menu
 document.addEventListener('click', e => {
   const c = e.target.closest('[data-port],[data-proc],[data-procmenu],[data-row],[data-res],[data-wtnew],[data-wtmore]'); if (!c) return;
@@ -19,11 +34,11 @@ $('list').addEventListener('contextmenu', e => {
 }, true);
 // hovering a sidebar row a moment previews its last exchange; hovering a worktree's header shows what runs in it
 $('list').addEventListener('mouseover', e => {
+  if (e.target.closest('.native-rows,.wacts,.racts,.ports,.heat,.dstat,.dft,.nwin,.pr')) return hidePeek();
   const wh = e.target.closest('.wth[data-wtm]');
   if (wh) { if (peekId === 'w:' + wh.dataset.wtm) return; hidePeek(); peekId = 'w:' + wh.dataset.wtm; peekT = setTimeout(() => showWPeek(wh), 450); return; }
-  if (e.target.closest('.ports,.heat')) return;
   const r = e.target.closest('[data-sel]');
-  if (!r || e.target.closest('.racts')) { if (!r) hidePeek(); return; }
+  if (!r) return hidePeek();
   if (peekId === r.dataset.sel) return;
   hidePeek(); peekId = r.dataset.sel; peekT = setTimeout(() => showPeek(r), 450);
 });

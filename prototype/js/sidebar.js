@@ -1,4 +1,15 @@
 // ---------- sidebar ----------
+// A lead shares the invoice worktree with another agent and shells.
+WORKTREES.push(
+  { id: 'b-split-tests', project: 'billing', name: 'invoice-split-tests', diff: [28, 0] },
+  { id: 'b-split-docs', project: 'billing', name: 'invoice-split-docs' },
+);
+SESSIONS.push(
+  sess({ id: 'a8fc50b4', parent: '7f3a9c21', wt: 'b-split-tests', harness: 'pi', model: 'gpt-5.2', title: 'Cover uneven invoice splits', state: 'idle', done: true, ago: 2,
+    msgs: [{ user: 'Add regression tests for uneven splits.' }, { md: 'Added cases for three and seven recipients. Both assert that the shares add up to the original total.' }] }),
+  sess({ id: 'd2e896ba', parent: '7f3a9c21', wt: 'b-split-docs', harness: 'claude', model: 'sonnet', title: 'Document how the remainder is distributed', state: 'approval', ago: 1,
+    msgs: [{ user: 'Document the rounding rule.' }, { ask: 'Where should the example go?', opts: [{ l: 'API reference', d: 'Next to the split endpoint.' }, { l: 'Billing guide', d: 'In the section on invoice totals.' }] }] }),
+);
 const svg = (cls, size, body) => `<svg class="${cls}" viewBox="0 0 10 10" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const chev = open => svg('cv' + (open ? ' o' : ''), 10, '<path d="M3.5 2 6.5 5 3.5 8"/>');
 const PLUS = svg('plus', 10, '<path d="M5 1.5v7M1.5 5h7"/>');
@@ -14,12 +25,16 @@ function hl(text) {
   return i < 0 ? esc(text) : esc(text.slice(0, i)) + '<mark>' + esc(text.slice(i, i + S.q.length)) + '</mark>' + esc(text.slice(i + S.q.length));
 }
 // what an agent is waiting for, which decides its glyph
+const sidebarQuestion = s => s.msgs.findLast(m => m.inline && !m.skipped && !m.answered);
 function waitOf(s) {
   if (s.draft) return 'draft';
   if (s.setup) return 'setup';
   const m = lastMsg(s);
   if (m.approval) return 'approve';
-  if (m.ask || m.form) return 'ask';
+  if ((!m.inline && (m.ask || m.form)) || sidebarQuestion(s)) return 'ask';
+  const children = sidebarAgents(s);
+  if (children.some(a => a.state === 'approval')) return 'approve';
+  if (children.length && s.state === 'idle' && !s.end) return 'running';
   if (s.state !== 'idle') return s.state;
   // no agent process: an unexpected exit needs you only when it lost something (a turn, a command it left running, a
   // queued prompt); otherwise it reads as not running, in a dashed ring, with the reason on hover
@@ -91,23 +106,122 @@ const HICON = {
   pi: '<svg class="hb pi" viewBox="165.29 165.29 469.43 469.43" width="12" height="12"><path fill="currentColor" fill-rule="evenodd" d="M165.29 165.29 H517.36 V400 H400 V517.36 H282.65 V634.72 H165.29 Z M282.65 282.65 V400 H400 V282.65 Z"/><path fill="currentColor" d="M517.36 400 H634.72 V634.72 H517.36 Z"/></svg>',
 };
 HICON.agy = '<svg class="hb agy" viewBox="0 0 24 24" width="13" height="13"><use href="#agy-mark"/></svg>';
-const HARN = ['claude', 'pi', 'agy'];
-const hname = h => ({ claude: 'Claude Code', pi: 'Pi', agy: 'Antigravity' })[h];
+HICON.codex = '<svg class="hb codex" width="13" height="13" viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="M8 0.5 14.5 4.25V11.75L8 15.5 1.5 11.75V4.25Z M4.3 5.4 5.4 4.6 8.6 8 5.4 11.4 4.3 10.6 6.8 8Z M8.8 10.2H12V11.6H8.8Z"/></svg>';
+const HARN = ['claude', 'codex', 'pi', 'agy'];
+const hname = h => ({ claude: 'Claude Code', codex: 'Codex', pi: 'Pi', agy: 'Antigravity' })[h];
 // the short name a transcript uses for the agent's turns
-const hshort = h => ({ claude: 'Claude', pi: 'Pi', agy: 'Antigravity' })[h];
-// a new session starts on its harness's default model; agy has no model picker, so its default is the only one
-const DEFMODEL = { claude: 'opus', pi: 'gpt-5.2', agy: 'gemini-4-neon-high' };
+const hshort = h => ({ claude: 'Claude', codex: 'Codex', pi: 'Pi', agy: 'Antigravity' })[h];
+// a new session starts on its harness's default model
+const DEFMODEL = { claude: 'opus', codex: 'gpt-6-astra', pi: 'gpt-5.2', agy: 'gemini-4-neon-high' };
 // What a harness lets chasm do. agy has no "always allow", takes no reason with a denial, can't stop a subagent, doesn't
 // show subagent transcripts and reports context as one number.
-const CAPS = { claude: { always: true, denyMsg: true, subItems: true, ctxSplit: true, models: true }, pi: { always: true, denyMsg: true, subItems: true, ctxSplit: true, models: true }, agy: { always: false, denyMsg: false, subItems: false, ctxSplit: false, models: false } };
+const CAPS = {
+  claude: { always: true, denyMsg: true, subItems: true, ctxSplit: true, models: true },
+  codex: { always: false, denyMsg: false, subItems: true, ctxSplit: true, models: true },
+  pi: { always: true, denyMsg: true, subItems: true, ctxSplit: true, models: true },
+  agy: { always: false, denyMsg: false, subItems: false, ctxSplit: false, models: true },
+};
 const caps = s => CAPS[s.harness];
 // [id the agent takes, name shown, description]. Names drop the vendor and keep the version, as the agents' own
 // pickers do; Claude's descriptions are Claude Code's.
 const MODELS = {
+  codex: [['gpt-6.2-sol', 'GPT-6.2-Sol', 'Fast, everyday work'], ['gpt-6.2-astra', 'GPT-6.2-Astra', 'Complex coding and professional work'], ['gpt-6-astra', 'GPT-6-Astra', 'Previous generation']],
   claude: [['fable', 'Fable 5.2', 'For the hardest, longest tasks'], ['opus', 'Opus 5.5', 'Best for everyday, complex tasks'], ['sonnet', 'Sonnet 5.5', 'Efficient for routine tasks'], ['haiku', 'Haiku 5.5', 'Fastest for quick answers']],
   pi: [['gpt-5.2', 'GPT-5.2', 'General purpose'], ['gpt-5.2-codex', 'GPT-5.2 Codex', 'Tuned for coding'], ['gpt-5.2-mini', 'GPT-5.2 Mini', 'Fastest']],
-  agy: [['gemini-4-neon-high', 'Gemini 4 Neon High', '']],
+  agy: [['gemini-4-neon-high', 'Gemini 4 Neon High', ''], ['gemini-4-neon-low', 'Gemini 4 Neon Low', '']],
 };
 const mname = (h, id) => ((MODELS[h] || []).find(m => m[0] === id) || [id, id])[1];
 const hb = s => HICON[s.harness].replace('<svg ', `<svg data-tip="${hname(s.harness)}" `).replace('>', `><title>${hname(s.harness)}</title>`);
-const diffStat = w => w.diff && (w.diff[0] || w.diff[1]) ? `<span class="dstat" title="Show changes (⌃F d)"><span class="a">+${w.diff[0]}</span><span class="d">−${w.diff[1]}</span></span>` : '';
+// Use the changes panel's patches when present. Other fixtures carry only totals.
+function diffStat(w, extra = 0) {
+  const files = CHG_FILES[w.id], scope = CHG_SCOPE[w.id];
+  const sum = list => list.map(chgStat).reduce(([a, d], [x, y]) => [a + x, d + y], [0, 0]);
+  const branch = files ? sum(files) : w.diff;
+  const local = scope ? sum(files.filter(f => scope.uncommitted.includes(f.p))) : branch;
+  const room = document.querySelector('.side').clientWidth - extra - 48 - (w.pr ? 48 : 0) - 6.9 * Math.min(w.name.length, 12);
+  const width = ([a, d]) => 6.9 * `+${a} −${d}`.length;
+  const stat = ([a, d], key, tip, mark = false) => `<span class="dstat ${key}" data-stat="${key}" title="${tip} (+${a} −${d})">${mark ? '●' : `<span class="a">+${a}</span><span class="d">−${d}</span>`}</span>`;
+  let html = '';
+  if (local?.some(Boolean) && room >= 9) html = stat(local, 'uncommitted', 'Uncommitted changes', width(local) > room);
+  if (!w.main && branch?.some(Boolean) && String(local) !== String(branch) && width(branch) + (html ? width(local) + 6 : 0) <= room)
+    html += stat(branch, 'branch', 'Branch changes');
+  return html;
+}
+
+function sidebarAgents(s) {
+  return nativeAgents(s).filter(nativeLive);
+}
+function nativeRows(s) {
+  const rows = sidebarAgents(s).map(a => {
+    const approval = a.state === 'approval', title = a.title?.trim() || a.model;
+    const end = approval ? 'approve' : a.t0 ? turnTime(a) : '';
+    const open = caps(s).subItems ? `data-native-open="${esc(a.id)}" data-native-session="${s.id}"` : '';
+    return `<button class="native-row" ${open} title="${esc([title, a.model !== title && a.model].filter(Boolean).join(', '))}">
+      ${nativeGlyph(a)}<span>${esc(title)}</span><span class="time ${approval ? 'w' : ''}">${end}</span>
+    </button>`;
+  });
+  return rows.length ? `<div class="native-rows">${rows.join('')}</div>` : '';
+}
+
+// Only a linked checkout with one agent and no separate shell line can
+// give up its card. A candidate's own children stay at the top level.
+function workerGroups(cards, sessions) {
+  const linked = cards.filter(w => !w.main);
+  const agents = sessions.filter(s => linked.includes(wtOf(s)));
+  const candidates = agents.filter(s => {
+    if (S.outsideProcesses && STRAY.some(p => p.wt === s.wt)) return false;
+    if (!agents.some(l => l.id === s.parent && l.wt !== s.wt)) return false;
+    if (agents.some(other => other !== s && other.wt === s.wt)) return false;
+    return fitChat(wtOf(s)).list.every(L => chatLeaves(L.root).length);
+  });
+  const workers = candidates.filter(s => !candidates.some(l => l.id === s.parent));
+  const groups = new Map();
+  for (const s of workers) {
+    if (!groups.has(s.parent)) groups.set(s.parent, []);
+    groups.get(s.parent).push(s);
+  }
+  return { groups, cards: cards.filter(w => !workers.some(s => s.wt === w.id)) };
+}
+
+// Remember a deliberately hidden selection until the user navigates away.
+const foldedWorkers = new Map();
+function workersFolded(lead, rows) {
+  if (rows.some(isSel) && foldedWorkers.get(lead) !== S.sel[S.profile]) foldedWorkers.delete(lead);
+  else if (foldedWorkers.has(lead) && !rows.some(isSel)) foldedWorkers.set(lead, null);
+  return foldedWorkers.has(lead);
+}
+function workerBadge(lead, rows) {
+  if (!workersFolded(lead, rows)) return '';
+  const waiting = rows.filter(needsYou).sort((a, b) => waitSince(a) - waitSince(b));
+  const first = waiting[0], n = waiting.length;
+  const count = waiting.every(s => waitOf(s) === 'ask') ? 'waiting' : n === 1 ? 'needs you' : 'need you';
+  const label = first ? `${statusIcon(first)}${n} ${count}` : `${rows.length} worker${rows.length === 1 ? '' : 's'}`;
+  return `<button class="worker-badge ${first ? waitOf(first) : ''}" data-workers="${lead}" data-target="${first?.id || ''}" title="${first ? 'Go to ' + esc(first.title) : 'Show workers'}">${label}</button>`;
+}
+function leadLine(s, line, rows, multiple) {
+  if (!rows) return line;
+  const folded = workersFolded(s.id, rows), hides = folded && rows.some(isSel);
+  if (hides) S.rowOn = s.id;
+  const toggle = `<button class="worker-toggle ${hides ? 'hides' : ''}" data-workers="${s.id}" aria-expanded="${!folded}" title="${folded ? 'Show' : 'Fold'} workers">${chev(!folded)}</button>`;
+  return `<div class="lead-line">${toggle}${line}${multiple ? workerBadge(s.id, rows) : ''}</div>${folded ? '' : workerRows(rows)}`;
+}
+function workerRows(rows) {
+  const names = rows.map(wtName);
+  let common = 0;
+  while (common < names[0].length && names.every(n => n[common] === names[0][common])) common++;
+  const base = names[0].slice(0, common).search(/[^-_/.]*$/);
+  const cuts = names.map(name => {
+    const cut = /[-_/.]/.test(name[common]) ? common + 1 : base;
+    return cut < name.length ? cut : 0;
+  });
+  const shared = cuts.filter(Boolean).length >= 2;
+  return '<div class="worker-rows">' + rows.map((s, i) => {
+    const w = wtOf(s), name = names[i], cut = shared ? cuts[i] : 0, n = reg(s);
+    if (isSel(s)) S.rowOn = s.id;
+    const end = wtTag(w) || diffStat(w, 48) || (waitOf(s) === 'ask' ? `<span class="time a">${busy(s) ? 'Question' : 'Waiting'}</span>` : slotTime(s));
+    return `<div class="guided"><div class="fa ln worker ${isSel(s)} ${waitOf(s)}" data-sel="${s.id}">
+      <div class="l1"><span class="gn">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span><span class="tic">${mi(MI.branch, 13)}</span>
+      <span class="worker-name">${cut ? `<span>${esc(name.slice(0, cut))}</span>` : ''}<span>${esc(name.slice(cut))}</span></span>${end}</div>${nativeRows(s)}
+    </div></div>`;
+  }).join('') + '</div>';
+}

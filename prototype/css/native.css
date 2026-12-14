@@ -1,0 +1,79 @@
+.na-hand, .na-row, .na-head, .na-phase, .na-links, .na-header > div, .na-header span, .na-tabs, .na-tabs > div, .na-tabs button, .na-do, .na-tail { display:flex; align-items:center; gap:8px; white-space:nowrap; }
+.na-title, .na-do > *, .na-tabs button span, .na-ask { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.na-title, .na-do, .na-header b, .na-header .na-tape { flex:1; }
+.na-ask { margin-left:auto; max-width:260px; color:var(--muted); font:11px var(--ui); }
+.na-ask:hover, .na-tail button:hover, .na-tabs button:hover { color:var(--text); }
+.na-hand, .na-report { border:1px solid var(--border); border-radius:8px; color:var(--muted); font-size:12px; overflow:hidden; }
+.na-hand, .na-head { height:32px; padding:0 10px; }
+.na-hand, .na-row { cursor:pointer; }
+.na-hand:hover, .na-hand.chosen { background:var(--panel); border-color:var(--edge); }
+.na-hand b, .na-head b, .na-header b { color:var(--strong); font-weight:600; }
+.na-hand .na-title { color:var(--text2); border-left:1px solid var(--edge); padding-left:8px; }
+.na-kind { font-size:11px; color:var(--muted); background:var(--panel2); padding:1px 5px; border-radius:4px; }
+.na-phase { gap:5px; }
+.na-phase.running, .na-run { color:var(--run); }
+.na-phase.done { color:var(--done); }
+.na-phase.approval, .na-phase.stopped, .na-wait { color:var(--wait); }
+.na-phase.failed, .na-minus { color:var(--fail); }
+.na-head { background:var(--panel); }
+.na-report.stopped { border-style:dashed; border-color:var(--edge); }
+.na-report.stopped .na-head { background:var(--bg); }
+.na-body { padding:9px 12px; border-top:1px solid var(--border); }
+.na-links { justify-content:flex-end; flex-wrap:wrap; gap:6px 14px; margin-top:9px; }
+.na-body .asst { color:var(--text2); }
+.na-links button, .na-brief button, .na-hand .na-tail button { color:var(--accent); font-size:12px; }
+.na-links button { display:flex; align-items:center; gap:3px; }
+.na-links button:hover, .na-brief button:hover { text-decoration:underline; }
+.na-dock, .na-tail, .na-row code { font-size:11px; }
+.na-row { height:30px; border-top:1px solid var(--border); padding:0 10px 0 12px; color:var(--faint); }
+.na-row:hover { background:var(--hover); }
+.na-row.chosen { background:var(--sel); }
+.na-row .na-title { flex:0 1 auto; min-width:72px; max-width:33.33%; color:var(--text); font-size:12px; }
+.na-do { min-width:0; gap:4px; padding-left:6px; overflow:hidden; }
+.na-do:not(.na-wait) { color:var(--muted); }
+.na-do code { color:var(--soft); flex:1; }
+.na-tail { position:relative; min-width:46px; color:var(--faint); justify-content:flex-end; }
+.na-tail button { position:absolute; right:0; display:none; align-items:center; color:var(--muted); }
+:is(.na-row,.na-hand):hover .na-tail > span { visibility:hidden; }
+:is(.na-row,.na-hand):hover .na-tail button { display:flex; }
+.na-tape, .na-header .na-tape { display:flex; align-items:center; gap:2px; width:82px; height:12px; overflow:hidden; }
+.na-tape i { width:2px; height:4px; background:var(--faint); border-radius:1px; }
+.na-tape i.Edit { height:11px; background:var(--text2); }
+.na-tape i.Bash { height:7px; background:var(--muted); }
+.na-tape.running i:last-child { background:var(--run); }
+.na-tape.approval i:last-child { background:var(--wait); }
+#chatPane.na-split { container-type:inline-size; }
+#nativePane { position:absolute; inset:0 0 0 auto; width:100%; display:flex; flex-direction:column; background:var(--bg); z-index:6; }
+.na-line { display:none; position:absolute; top:0; bottom:0; left:-4px; width:9px; cursor:col-resize; touch-action:none; }
+.na-line::before { content:''; width:1px; background:var(--border); margin:auto; height:100%; }
+.na-line:hover::before, .na-line:active::before { background:var(--stripe); }
+@container (min-width:760px) {
+  #chatPane.na-split > * { --na-size:min(801px, calc(100cqw - 380px), var(--na-width,50cqw)); }
+  #chatPane.na-split > :is(#conv,#composer) { margin-right:var(--na-size); }
+  #chatPane.na-split > :is(#mmap,#findbar) { margin-right:var(--na-size); }
+  #chatPane.na-split > #nativePane { top:var(--chat-head,68px); width:var(--na-size); }
+  .na-line { display:flex; }
+}
+.na-tabs { background:var(--panel); border-bottom:1px solid var(--border); height:34px; flex:none; gap:0; }
+.na-tabs > div { flex:1; overflow:auto; height:100%; gap:0; scrollbar-width:none; }
+.na-tabs button { font-size:12px; color:var(--muted); padding:0 10px; height:100%; }
+.na-tabs > div button { min-width:104px; max-width:168px; border-right:1px solid var(--border); }
+.na-tabs button.chosen { flex:none; box-shadow:inset 0 2px var(--accent); background:var(--bg); color:var(--text); }
+.na-header { padding:10px 24px 11px; color:var(--muted); font-size:12px; border-bottom:1px solid var(--border); overflow:hidden; flex:none; }
+.na-header b { font-size:13px; white-space:normal; }
+.na-header > div:first-child { min-height:26px; }
+.na-header > div + div { margin-top:5px; }
+.na-header > div:nth-child(2) > span + span { padding-left:10px; border-left:1px solid var(--border); }
+.na-header > div:last-child { font-size:11px; }
+.na-scroll { min-height:0; flex:1; overflow:auto; }
+.na-scroll .col { padding-top:16px; }
+.na-brief { padding:10px 12px; background:var(--panel2); border-radius:10px; }
+.na-brief > div:first-child, .na-scroll details, .na-end { font-size:12px; color:var(--muted); }
+.na-brief > div:first-child { margin-bottom:5px; }
+.na-brief .cut { mask-image:linear-gradient(black calc(100% - 30px),transparent); }
+.na-scroll summary { cursor:pointer; }
+.na-scroll details div { display:flex; padding:5px 10px; border-bottom:1px solid var(--border); }
+.na-scroll details div span { flex:none; width:86px; }
+.na-scroll details code { font-size:11px; color:var(--text2); overflow-wrap:anywhere; }
+.na-scroll .na-phase { white-space:normal; overflow-wrap:anywhere; }
+.na-end { text-align:center; }

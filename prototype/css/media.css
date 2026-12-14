@@ -1,0 +1,51 @@
+#cbox.media-drop { border-color: var(--accent); }
+.media-paste { max-width: 80%; position: relative; }
+.media-paste summary { cursor: pointer; }
+.media-paste[open] summary { margin-right: 26px; }
+.media-paste button { position: absolute; top: 4px; right: 4px; }
+.media-paste pre { background: var(--well); max-height: 240px; padding: 10px; white-space: pre-wrap; overflow: auto; margin: 0; }
+.media-row, .cattach:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.media-row .pchip img, .media-row .pchip video { width: 18px; height: 18px; display: block; object-fit: cover; border-radius: 3px; }
+.media-row .pchip button:first-child { margin: 0 0 0 -7px; }
+.media-thumb, .media-inline, .media-video { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; max-width: 100%; }
+.media-thumb img, .media-video video { display: block; max-width: 240px; max-height: 160px; }
+.media-inline { display: block; margin-top: 6px; }
+.media-inline img { display: block; max-width: 100%; max-height: 360px; }
+.media-inline img, .media-lightbox img { background: #f5f5f5; }
+[data-picture] { cursor: zoom-in; }
+[data-video], [data-local-file] { cursor: pointer; }
+.media-video { font-size: 11.5px; background: var(--panel); line-height: 26px; }
+.media-video > span { display: flex; position: relative; align-items: center; justify-content: center; }
+.media-video b, .media-video small { position: absolute; background: #000a; border-radius: 5px; padding: 0 8px; color: white; }
+.media-video small { bottom: 5px; right: 5px; line-height: 18px; }
+.media-dialog { border: none; margin: 0; padding: 0; width: 100%; height: 100%; max-width: none; max-height: none; background: transparent; color: var(--text); overflow: hidden; }
+.media-dialog::backdrop { background: #06070acc; }
+.media-lightbox[open] { display: flex; align-items: center; justify-content: center; }
+.media-lightbox img { flex: none; touch-action: none; user-select: none; }
+.media-lightbox video { max-width: 95%; max-height: 88%; }
+.media-tools, .media-close, .media-output section { position: absolute; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 32px #0006; overflow: hidden; }
+.media-close { top: 12px; right: 12px; }
+.media-tools, .media-tools > div { display: flex; align-items: center; gap: 5px; }
+.media-tools { bottom: 12px; padding: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.media-tools output, .media-tools button:last-child { min-width: 40px; text-align: center; }
+.media-caption { width: min(260px,30vw); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+@media (max-width:520px) { .media-caption { display: none; } }
+.media-dialog button, .media-expand { display: grid; place-items: center; min-width: 26px; height: 26px; border-radius: 5px; outline: none; }
+.media-dialog button:hover, .media-expand:hover { background: var(--hover); }
+.media-dialog button:disabled { opacity: .4; }
+.media-tools > div button { font-size: 20px; }
+.tool.open { position: relative; }
+.tool:not(.open) .media-expand { display: none; }
+.media-expand { position: absolute; right: 8px; top: 33px; color: var(--muted); background: var(--panel); opacity: 0; transition: opacity .12s; }
+.tool.open:hover .media-expand, .media-expand:focus { opacity: 1; }
+.media-output section { inset: 44px 28px 28px; display: flex; flex-direction: column; font-size: 12px; }
+.media-output header, .media-command, .media-find:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 3px 8px 3px 12px; border-bottom: 1px solid var(--border); }
+.media-output header code { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--muted); }
+.media-output .tchev { display: none; }
+.media-output .ann, .media-output .res { color: var(--faint); }
+.media-command pre { flex: 1; margin: 4px 0; max-height: 108px; white-space: pre-wrap; overflow: auto; }
+.media-find input { background: var(--bg); color: inherit; border: 1px solid var(--border); padding: 4px; border-radius: 4px; }
+.media-lines { margin: 0; padding: 12px; flex: 1; overflow: auto; outline: none; background: var(--well); counter-reset: row; user-select: text; line-height: 18px; }
+.media-lines > span::before { display: inline-block; counter-increment: row; content: counter(row); min-width: 4ch; text-align: right; color: var(--faint); margin-right: 14px; user-select: none; }
+.media-lines mark, .media-lines .cited { background: #f2b15544; color: inherit; }
+.media-lines mark.current { background: var(--wait); color: var(--bg); }

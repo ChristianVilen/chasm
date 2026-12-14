@@ -14,18 +14,35 @@ function popBack(from) {
   const i = $('input'); i.focus(); i.setSelectionRange(from.at, from.at);
 }
 function popClose() { const o = POP; POP = null; $('popup').classList.remove('on'); $('popupBox').replaceChildren(); if (o.t) o.t.el.classList.remove('kb'); popBack(o.from); }
-// one shell per worktree: hiding keeps it and its scrollback, exit or ⌃D ends it
+// A hidden shell keeps its scrollback. Global shells follow the profile.
+const popupParams = new URLSearchParams(location.search);
+const globalPopup = popupParams.get('popup_scope') === 'global';
+const popupKey = w => globalPopup ? 'profile:' + S.profile : w.id;
+function popupSize(shell) {
+  const size = shell ? popupParams.get('popup_size') || 'big' : 'medium';
+  const preset = { small: 40, medium: 60, big: 80, large: 92 }[size];
+  const dim = (v, unit, cell, floor) => {
+    if (/^([1-9]\d?|100)%$/.test(v)) return parseInt(v) + unit;
+    if (/^[1-9]\d{0,2}$/.test(v)) return v * cell + 'px';
+    return 'max(' + floor * cell + 'px, ' + (preset || 60) + unit + ')';
+  };
+  const [x, y = x] = size.split('x'), box = $('popupBox');
+  box.style.width = 'min(100vw, ' + dim(x, 'vw', 7.2, 60) + ')';
+  box.style.height = 'min(100vh, ' + dim(y, 'vh', 18, 16) + ')';
+}
 function popShell() {
   const w = curWt(); if (!w || w.deleted) return toast('No terminal here', 'A popup shell opens in the worktree, and this session has none');
-  const t = POPSH[w.id] || (POPSH[w.id] = Object.assign(newTerm(w), { popup: true }));
+  const key = popupKey(w);
+  const t = POPSH[key] || (POPSH[key] = Object.assign(newTerm(w), { popup: true, global: globalPopup, popupKey: key }));
+  popupSize(true);
   popOpen({ kind: 'term', t }); $('popupBox').append(t.el); t.el.classList.add('kb'); t.stick = true; termHead(t); termInput(t);
 }
 const popHide = () => popClose();
-function popKill(t) { delete POPSH[t.wt]; delete TERMS[t.id]; popClose(); }
+function popKill(t) { delete POPSH[t.popupKey]; delete TERMS[t.id]; popClose(); }
 document.addEventListener('mousedown', e => { if (POP && e.target === $('popup')) { e.preventDefault(); POP.kind === 'pick' ? popClose() : popHide(); } });
 document.addEventListener('click', e => { if (e.target.closest('[data-popact="hide"]')) popHide(); });
 
-// A stand-in for `tmux-file-picker`: fzf over the worktree's files with a bat preview. Tab marks several, Enter
+// A stand-in for `chasm-file-picker`: fzf over the worktree's files with a bat preview. Tab marks several, Enter
 // inserts them and the popup closes because the program exited.
 const PFILES = {
   billing: ['Cargo.toml', 'README.md', 'crates/billing/src/lib.rs', 'crates/billing/src/invoice/mod.rs', 'crates/billing/src/invoice/allocate.rs', 'crates/billing/src/invoice/split.rs', 'crates/billing/src/invoice/totals.rs', 'crates/billing/src/dunning/schedule.rs', 'crates/billing/src/refund.rs', 'crates/billing/src/credit.rs', 'crates/billing/src/webhooks/mod.rs', 'crates/billing/src/webhooks/retry.rs', 'crates/billing/src/usage/export.rs', 'crates/billing/tests/invoice_split.rs', 'crates/api/src/main.rs', 'crates/api/src/routes/usage.rs', 'crates/api/src/routes/webhooks.rs', 'migrations/20260914_invoice_lines.sql', '.github/workflows/ci.yml', 'rust-toolchain.toml'],
@@ -45,8 +62,13 @@ function pickPreview(path) {
   const lang = ext === 'rs' ? 'rust' : /^tsx?$/.test(ext) ? 'ts' : '';
   return hilite(src, lang).split('\n').map((l, i) => `<span class="ln">${i + 1}</span>${l}`).join('\n');
 }
+function popupFailure() {
+  popOpen({ kind: 'failure' }); popupSize(false);
+  $('popupBox').innerHTML = '<div class="pane-head">files</div><div class="term-scr">chasm-file-picker: command not found</div><div class="pane-head">files exited with status 127. Press any key to close.</div>';
+}
 function popPick() {
   const w = curWt(); if (!w || w.deleted) return toast('No files here', 'The file picker lists the worktree, and this session has none');
+  popupSize(false);
   popOpen({ kind: 'pick', w, files: pickFiles(w), q: '', i: 0, marked: new Set() }); renderPick();
 }
 // fzf's fuzzy match: the query's letters in order; tighter and earlier matches rank first, ties keep list order
@@ -67,7 +89,7 @@ function renderPick() {
   P.hits = hits; P.i = Math.max(0, Math.min(P.i, hits.length - 1));
   const row = (m, j) => { const on = j === P.i, mk = P.marked.has(m.f); return `<div class="fzf-row ${on ? 'on' : ''}" data-pick="${j}"><span class="ptr">${on ? '▌' : ' '}</span><span class="mk">${mk ? '▍' : ' '}</span>${[...m.f].map((c, k) => m.at.includes(k) ? `<b>${esc(c)}</b>` : esc(c)).join('')}</div>`; };
   const cur = hits[P.i];
-  $('popupBox').innerHTML = `<div class="pane-head">${mi(MI.term, 13)}<span class="pane-t">tmux-file-picker</span><span class="pane-p">${esc(pathOf(P.w))}</span><span class="pane-p" style="flex:none">${P.from.chat ? 'inserts @paths into the composer' : 'inserts paths into the shell'}</span></div>`
+  $('popupBox').innerHTML = `<div class="pane-head">${mi(MI.term, 13)}<span class="pane-t">chasm-file-picker</span><span class="pane-p">${esc(pathOf(P.w))}</span><span class="pane-p" style="flex:none">${P.from.chat ? 'inserts @paths into the composer' : 'inserts paths into the shell'}</span></div>`
     + `<div class="fzf"><div class="fzf-l"><div class="fzf-q"><span class="term-b">&gt;</span> ${esc(P.q)}<span class="term-cur" style="background:var(--text)"> </span></div>`
     + `<div class="fzf-info">  ${hits.length}/${P.files.length}${P.marked.size ? ` (${P.marked.size})` : ''} ─────────</div>`
     + `<div class="fzf-list">${hits.map(row).join('')}</div></div><div class="fzf-p">${cur ? pickPreview(cur.f) : ''}</div></div>`;

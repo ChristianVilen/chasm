@@ -18,6 +18,7 @@ document.addEventListener('keydown', e => {
   }
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName), inSearch = document.activeElement === $('q');
   const mod = e.metaKey || e.ctrlKey;
+  if (S.rewind && !POP && !S.prefix && !S.menu && !typing && !termHasKeys() && rewindKey(e)) return;
   // a direct key is bound everywhere, a focused terminal and the composer included
   if (!POP && !S.prefix && !$('pal').classList.contains('on') && keysTake(e, 'direct')) return;
   if ((POP || S.prefix || (termHasKeys() && !e.metaKey && (e.ctrlKey || e.altKey))) && paneKey(e)) return;
@@ -44,9 +45,9 @@ document.addEventListener('keydown', e => {
   if (paneKey(e)) return;
   if (mod && e.key === 'f') { e.preventDefault(); return openFind(); }
   if (mod && e.key === 's') { // stash what you are typing; it is not sent
-    e.preventDefault(); const s = current(), v = $('input').value;
-    if (!s || !v.trim()) return toast('Nothing to stash', 'Stash keeps what you are typing for later');
-    s.stash.unshift({ t: v, at: Date.now() }); $('input').value = ''; S.drafts[s.id] = ''; composing(); renderComposer(); return toast('Stashed', 'Find it under Stash above the composer');
+    e.preventDefault(); const s = current();
+    if (!s || !stashComposer(s)) return toast('Nothing to stash', 'Stash keeps what you are typing for later');
+    composing(); renderComposer(); return toast('Stashed', 'Find it under Stash above the composer');
   }
   if (mod && e.key === 'z' && !typing && S.undo && !S.undo.btn) { e.preventDefault(); return undo(); }
   if (mod && e.key === 't') { e.preventDefault(); return newAgent(); } // a blank session in this worktree; new-agent-in asks where
@@ -63,11 +64,14 @@ document.addEventListener('keydown', e => {
     return;
   }
   const cs = current(), lm = cs ? lastMsg(cs) : {};
-  if (S.rewind) {
-    if (e.key === 'Escape') return closeRewind();
-    if (e.key === 'Enter' && !typing) { e.preventDefault(); return doRewind(); }
-  }
+  if (e.key === 'Escape' && (!typing || document.activeElement === $('input')) && rewindEscape(e, cs)) return;
   if ((e.altKey || e.metaKey) && e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); return decide(true); }
+  if (cs && chatInView(cs) && !typing && !mod && !e.altKey && !lm.form && !lm.ask && /^[1-9]$/.test(e.key) && sidebarQuestion(cs)) {
+    e.preventDefault(); return pickInline(sidebarQuestion(cs), +e.key - 1);
+  }
+  if (e.key === 'Escape' && (lm.form || lm.ask) && document.activeElement === $('input')) {
+    e.preventDefault(); $('input').blur(); return;
+  }
   // digits answer a pending question; on a form they answer the open question, and the last digit is "Something else"
   if (lm.form && !typing && !mod && !e.altKey && /^[1-9]$/.test(e.key) && +e.key <= lm.form[lm.fi].opts.length + 1 && chatInView(cs)) {
     e.preventDefault(); e.stopImmediatePropagation();
@@ -79,10 +83,11 @@ document.addEventListener('keydown', e => {
     e.preventDefault(); e.stopImmediatePropagation(); S.qpick = +e.key - 1; renderMain(true);
     return setTimeout(() => { if (lastMsg(cs).ask && S.qpick !== null) answer(cs, lm.opts[S.qpick].l); }, 200);
   }
-  if (e.key === 'Escape' && document.activeElement === $('input') && cs && inTurn(cs)) { e.preventDefault(); return stop(cs); }
   if (e.key === 'Escape') {
     if (S.profMenu) { S.profMenu = false; return renderChrome(); }
     if (inSearch) { S.q = $('q').value = ''; $('q').blur(); return renderList(); }
+    if ($('input').value || hasAttachments()) return;
+    if (document.activeElement === $('input') && cs && inTurn(cs)) { e.preventDefault(); return stop(cs); }
     if (!typing) return lm.approval ? decide(false) : cs && busy(cs) ? stop(cs) : undefined;
   }
   if (e.key === 'Enter' && !typing) return decide(true);

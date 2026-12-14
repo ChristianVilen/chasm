@@ -24,4 +24,4 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .seg button + button { border-left: 1px solid var(--border); }
 .seg button.on { background: var(--sel); color: var(--text); }
 .proto .hint { margin-left: auto; }
-kbd { font: 10.5px var(--mono); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--muted); }
+kbd { font: 10.5px var(--ui); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; color: var(--muted); }

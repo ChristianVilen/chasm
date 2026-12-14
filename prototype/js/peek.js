@@ -5,10 +5,13 @@ function showPeek(r) {
   const s = SESSIONS.find(x => x.id === r.dataset.sel);
   if (!s || s.draft || S.menu || s.id === S.sel[S.profile] || !document.body.contains(r)) return;
   const u = [...s.msgs].reverse().find(m => m.user !== undefined), a = [...s.msgs].reverse().find(m => m.md && plain(m.md)), lm = lastMsg(s), k = waitOf(s), turns = s.msgs.filter(m => m.user !== undefined).length;
-  const call = lm.approval ? `<div class="call cmd">$ ${esc(lm.cmd)}</div>` : lm.form ? `<div class="call ask">${formSummary(lm)}</div>` : lm.ask ? `<div class="call ask">${esc(lm.ask)} · ${lm.opts.length} options</div>`
+  const inline = sidebarQuestion(s), children = sidebarAgents(s);
+  const title = r.classList.contains('worker') ? `<strong>${esc(s.title)}</strong>` : '';
+  const call = lm.approval ? `<div class="call cmd">$ ${esc(lm.cmd)}</div>` : !lm.inline && lm.form ? `<div class="call ask">${formSummary(lm)}</div>` : !lm.inline && lm.ask ? `<div class="call ask">${esc(lm.ask)} · ${lm.opts.length} options</div>`
+    : inline ? `<div class="call ask">${esc(inline.ask || inline.inline)}</div>` : children.length ? `<div class="call m">${children.length} subagent${children.length === 1 ? '' : 's'} working</div>`
     : k === 'limited' ? `<div class="call">Usage limit · resets ${esc(s.reset)}</div>` : k === 'bg' ? `<div class="call m">${esc(s.bg.cmd)} is still running · ${esc(s.bg.url)}</div>` : lm.note && k === 'failed' ? `<div class="call m">${esc(lm.note)}</div>` : '';
   const p = $('peek');
-  p.innerHTML = (u ? `<div><span class="who">You</span><div class="you">${esc(u.user)}</div></div>` : '') + (a ? `<div><span class="who">${s.harness === 'claude' ? 'Claude' : 'Pi'}</span><div class="re">${esc(plain(a.md))}</div></div>` : '') + call
+  p.innerHTML = title + (u ? `<div><span class="who">You</span><div class="you">${esc(u.user)}</div></div>` : '') + (a ? `<div><span class="who">${hshort(s.harness)}</span><div class="re">${esc(plain(a.md))}</div></div>` : '') + call
     + (s.off ? `<div class="call m">${esc(offText(s))}</div>` : '')
     + `<div class="meta"><span class="mono">${esc(wtName(s))}</span><span>${turns} turn${turns === 1 ? '' : 's'}</span><span>${timeWords(s) || (s.ago < 1 ? 'just now' : fmtAgo(s.ago) + ' ago')}</span><span>${s.off ? 'not running' : s.setup ? '' : 'running · ' + fmtMem(tot(ownJobs(s), 'mb'))}</span></div>`;
   const sr = document.querySelector('.side').getBoundingClientRect(), rr = r.getBoundingClientRect();
@@ -62,39 +65,120 @@ function showWPeek(el) {
   const sr = document.querySelector('.side').getBoundingClientRect(), rr = el.getBoundingClientRect();
   p.style.left = sr.right + 8 + 'px'; p.style.top = Math.max(8, Math.min(rr.top - 4, innerHeight - p.offsetHeight - 12)) + 'px';
 }
-// The Processes popover: the hover cards are a glance, this is where you act. Clicking the status bar's memory opens
-// it for every worktree, Processes… in a worktree's menu for that one. It stays until esc or a click outside, and
-// while it's open chasmd samples what it shows every 2 s. It offers to stop the agents that are idle and wait on
-// nothing, the same ones the hourly idle stop would take.
-function openProcs(wt) { hidePeek(); $('utip').classList.remove('on', 'rtip'); S.procs = { wt: wt || null }; renderProcs(); }
-function closeProcs() { S.procs = null; $('procs').classList.remove('on'); }
-function renderProcs() {
-  if (!S.procs) return;
-  const P = S.procs, el = $('procs'), mb = w => tot(jobsIn(w), 'mb');
-  const ws = P.wt ? [WORKTREES.find(w => w.id === P.wt)] : WORKTREES.filter(w => jobsIn(w).length).sort((a, b) => mb(b) - mb(a));
-  const idle = idleAgents().filter(s => !P.wt || s.wt === P.wt), free = tot(idle.flatMap(ownJobs), 'mb');
-  el.innerHTML = `<div class="pph"><b>Processes</b><span>${P.wt ? 'updated every 2 s while open' : `Chasm uses ${fmtMem(tot(jobs(), 'mb'))} of ${HOST.ramGb} GB · every 2 s while open`}</span><button class="ib" data-pclose title="Close (esc)">${mi(MI.x, 11)}</button></div>`
-    + (idle.length ? `<div class="pidle ${S.pressure ? 'bad' : ''}"><span>${S.pressure ? 'Memory is low. ' : ''}${idle.length === 1 ? 'One agent is' : idle.length + ' agents are'} idle and waiting on nothing.</span><button class="btn ${S.pressure ? 'pri' : ''}" data-pidle>Stop ${idle.length === 1 ? 'it' : 'them'} · frees ${fmtMem(free)}</button></div>` : '')
-    + ws.map(w => `<div class="ppw">${wtTable(w, true)}</div>`).join('') + `<div class="wpn">${CPUNOTE}</div>`;
-  el.classList.add('on');
-  const a = P.wt ? document.querySelector(`.wth[data-wtm="${P.wt}"]`) : document.querySelector('[data-res]'), sr = document.querySelector('.side').getBoundingClientRect();
-  if (P.wt) { const r = a ? a.getBoundingClientRect() : { top: 60 }; el.style.left = sr.right + 8 + 'px'; el.style.top = Math.max(8, Math.min(r.top - 4, innerHeight - el.offsetHeight - 12)) + 'px'; }
-  else { const r = a.getBoundingClientRect(); el.style.left = Math.max(8, Math.min(r.left, innerWidth - el.offsetWidth - 8)) + 'px'; el.style.top = Math.max(8, r.top - el.offsetHeight - 8) + 'px'; }
+// Processes groups the sampled jobs by worktree, then by agent or terminal.
+function openProcs(wt) {
+  hidePeek(); $('utip').classList.remove('on', 'rtip');
+  S.procs = { wt, folds: new Set(), parts: false, pending: null };
+  renderProcs();
 }
-function stopIdle() {
-  const idle = idleAgents().filter(s => !S.procs || !S.procs.wt || s.wt === S.procs.wt), mb = tot(idle.flatMap(ownJobs), 'mb');
-  for (const s of idle) s.off = { why: 'you', at: hhmm() };
-  toast(`Stopped ${idle.length} idle agent${idle.length === 1 ? '' : 's'}`, `freed ${fmtMem(mb)} · each starts again when you send it a message`); render();
+function closeProcs() { S.procs = null; $('procs').classList.remove('on'); }
+function processTree(groups, idle) {
+  const expanded = key => S.procs.folds.has(key) !== key.startsWith('wt:');
+  function line(label, js, depth, key, icon, actions = '') {
+    const heat = worst(js)?.runaway;
+    const tone = kind => heat?.kind === kind ? heat.lvl : '';
+    return `<div class="prc process-line ${depth ? '' : 'group'}" style="padding-left:${depth * 15}px" ${key ? `data-fold="${esc(key)}"` : ''}>
+      <span class="ic">${key ? chev(expanded(key)) : ''}</span>${icon ? `<span class="ic">${mi(icon, 13)}</span>` : ''}
+      <span class="n"><span class="${depth && !icon ? 'mono' : 'tt'}" title="${esc(label)}">${esc(label)}</span></span>${actions}
+      <span class="c ${tone('cpu')}">${fmtCpu(tot(js, 'cpu'))}</span><span class="m ${tone('mem')}">${fmtMem(tot(js, 'mb'))}</span></div>`;
+  }
+  const stop = (attr, text) => S.offline ? '' : `<button class="pstop" ${attr} title="${esc(text)}">Stop</button>`;
+  function jobRow(j, depth, label) {
+    const key = 'job:' + j.pid + ':' + j.start;
+    const ports = j.ports.map(p => p.http ? `<button class="pp" data-port="${p.port}">:${p.port}</button>` : `<span class="pp nh">:${p.port}</span>`).join('');
+    const button = ['runtime', 'shell'].includes(j.role) ? '' : stop(`data-pstop="${j.pid}"`, 'Stop ' + j.cmd + ' and its children');
+    return line(label, [j], depth, key, null, ports + button) + (!expanded(key) ? '' : j.tree.map(p =>
+      `<div class="prc" style="padding-left:${15 * (depth + 1) + 21}px"><span class="n"><span class="mono">${esc(p.cmd)} · ${p.pid}</span></span><span class="c">—</span><span class="m">${fmtMem(p.mb)}</span></div>`).join(''));
+  }
+  function ownerRow(key, js) {
+    const s = SESSIONS.find(s => s.id === js[0].owner.sid);
+    const label = s ? (s.title || 'Untitled') + (s.state === 'idle' ? ' · idle' : '') : 'Terminal · ' + (js.find(j => j.role === 'foreground')?.cmd || js[0].cmd);
+    const button = idle.includes(s) ? stop(`data-pstopag="${s.id}"`, 'Stop the agent using ' + fmtMem(tot(js, 'mb'))) : '';
+    return line(label, js, 1, key, s ? MI.agent : MI.term, button) + (!expanded(key) ? '' : js.map(j =>
+      jobRow(j, 2, j.role === 'runtime' ? 'Runtime' : j.role === 'shell' ? 'Shell · ' + j.cmd : j.cmd)).join(''));
+  }
+  return groups.map(g => {
+    const outside = g.key === 'outside', key = outside ? 'outside' : g.key === 'hidden' ? null : 'wt:' + g.key;
+    let html = line(g.label, g.js, 0, key, !outside && key && MI.branch);
+    if (!key || !expanded(key)) return html;
+    if (outside) {
+      const hidden = [];
+      for (const j of g.js) {
+        const w = WORKTREES.find(w => w.id === j.wt);
+        if (w && projOf(w).profile !== S.profile) hidden.push(j);
+        else html += jobRow(j, 1, j.cmd + ' · ' + (w?.deleted ? 'Removed · ' + pathOf(w) : resourceLabel(w)));
+      }
+      return html + (hidden.length ? line('Other profiles', hidden, 1, null) : '');
+    }
+    const owners = new Map();
+    for (const j of g.js) {
+      const k = j.owner.kind + ':' + (j.owner.sid ?? j.owner.terminal);
+      if (!owners.has(k)) owners.set(k, []);
+      owners.get(k).push(j);
+    }
+    for (const [k, js] of owners) html += ownerRow(k, js);
+    return html;
+  }).join('') || '<div class="wpn">Nothing chasm started is running.</div>';
+}
+const processIdle = () => idleAgents().filter(s => profOf(s) === S.profile && (!S.procs.wt || s.wt === S.procs.wt));
+function renderProcs() {
+  const P = S.procs;
+  if (!P) return;
+  const el = $('procs'), all = jobs(), idle = processIdle(), pending = P.pending;
+  const scroll = el.classList.contains('on') ? el.querySelector('.process-list').scrollTop : 0;
+  const disabled = S.offline ? 'disabled' : '';
+  el.innerHTML = `<div class="pph"><b>Processes</b><span>updated every 2 s while open</span><span title="Memory sums tracked processes. Shared memory can overlap. Detached processes may appear outside Chasm.">${mi(MI.info, 13)}</span><button class="ib" data-pclose title="Close (esc)">${mi(MI.x, 11)}</button></div>`
+    + (P.wt ? '' : memorySummary(resourceMemory(all), P.parts))
+    + (!P.wt || S.pressure ? `<div class="prc host ${pressureState()}"><span class="n">This Mac · Pressure ${pressureState()}</span>${hostUsed().toFixed(1)} of ${HOST.ramGb} GB</div>` : '')
+    + (idle.length ? `<div class="pidle"><span>${idleText(idle)}${multi() && !P.wt ? ' in this profile' : ''}</span><button class="btn" data-pidle ${disabled}>Stop ${idle.length} idle agent${idle.length === 1 ? '' : 's'}</button></div>` : '')
+    + `<div class="prc th"><span class="n">Worktree</span><span class="c">CPU</span><span class="m">Memory</span></div>
+      <div class="process-list">${processTree(processGroups(all, P.wt), idle)}</div>`
+    + (pending ? `<div class="pidle"><span>${esc(pending.label)}</span><button class="btn" data-pcancel>Cancel</button><button class="btn" data-pconfirm ${disabled}>Stop</button></div>` : '')
+    + '<div class="wpn">CPU is a share of one core. Expand a row to see what it includes.</div>';
+  el.classList.add('on');
+  el.querySelector('.process-list').scrollTop = scroll;
+  const side = document.querySelector('.side').getBoundingClientRect();
+  const top = document.querySelector(`.wth[data-wtm="${P.wt}"]`)?.getBoundingClientRect().top ?? 60;
+  const x = P.wt ? side.right + 8 : document.querySelector('[data-res]').getBoundingClientRect().left;
+  el.style.left = Math.max(8, Math.min(x, innerWidth - el.offsetWidth - 8)) + 'px';
+  el.style.top = Math.max(8, Math.min(P.wt ? top - 4 : innerHeight - el.offsetHeight - 34, innerHeight - el.offsetHeight - 8)) + 'px';
 }
 document.addEventListener('click', e => {
-  const el = $('procs');
-  if (!S.procs) return;
-  if (!el.contains(e.target)) { if (!e.target.closest('[data-res],#menu')) closeProcs(); return; }
-  const b = e.target.closest('[data-pclose],[data-pstop],[data-pstopag],[data-pidle]'); if (!b) return;
+  const P = S.procs;
+  if (!P) return;
+  if (!$('procs').contains(e.target)) { if (!e.target.closest('[data-res],#menu')) closeProcs(); return; }
+  const b = e.target.closest('button,[data-fold],[data-app-memory]');
+  if (!b) return;
   const d = b.dataset;
   if (d.pclose !== undefined) return closeProcs();
-  if (d.pstop) { stopJob(+d.pstop); return render(); }
-  if (d.pstopag) return stopAgent(SESSIONS.find(x => x.id === d.pstopag));
-  if (d.pidle !== undefined) return stopIdle();
+  if (d.fold) { if (!P.folds.delete(d.fold)) P.folds.add(d.fold); }
+  if (d.appMemory !== undefined) P.parts = !P.parts;
+  if (d.pcancel !== undefined) P.pending = null;
+  if (d.pstop) {
+    const j = jobOf(+d.pstop);
+    if (j) P.pending = { j, label: `Stop ${j.cmd} and its children${j.role === 'stray' ? ' outside chasm' : ''}?` };
+  }
+  if (d.pstopag || d.pidle !== undefined) {
+    const agents = processIdle().filter(s => !d.pstopag || s.id === d.pstopag);
+    if (agents.length) P.pending = { agents, label: `Stop ${agents.length} idle agent${agents.length === 1 ? '' : 's'}? Resume by sending a message.` };
+  }
+  if (d.pconfirm !== undefined && P.pending && !S.offline) {
+    const { j, agents } = P.pending;
+    P.pending = null;
+    if (j && jobOf(j.pid)?.start === j.start) stopJob(j.pid);
+    if (agents) {
+      const idle = processIdle().filter(s => agents.includes(s));
+      if (idle.length === 1) return stopAgent(idle[0]);
+      for (const s of idle) s.off = { why: 'you', at: hhmm() };
+      if (idle.length) toast(`Stopped ${idle.length} idle agents`, 'Each starts again when you send it a message');
+    }
+    return render();
+  }
+  renderProcs();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.procs) { e.preventDefault(); e.stopImmediatePropagation(); closeProcs(); } }, true);
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !S.procs) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (S.procs.pending) { S.procs.pending = null; renderProcs(); }
+  else closeProcs();
+}, true);

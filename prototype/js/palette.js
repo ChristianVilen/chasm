@@ -1,7 +1,7 @@
 // ---------- action palette ----------
 // ⌘⇧P, or ⌃F ; as tmux's command prompt, lists every command with the keys that run it now, so a command without a
 // key is still one search away and every row teaches its key. Each command is named as the config file names it.
-const PAL_GROUPS = ['Windows', 'Panes', 'Agents', 'Worktrees', 'View', 'Popups', 'App'];
+const PAL_GROUPS = ['Windows', 'Panes', 'Navigation', 'Agents', 'Worktrees', 'View', 'Popups', 'App'];
 // why a command can't run where you are now; '' when it can. The palette lists it anyway, with this reason.
 const whyWt = () => { const w = curWt(); return !w ? 'No worktree is selected' : w.deleted ? 'This worktree was removed' : ''; };
 const whyWin = () => whyWt() || (curLayout() ? '' : 'This worktree has no window open');
@@ -10,6 +10,9 @@ const whyPanes = () => whyWin() || (leavesOf(curLayout().root).length < 2 ? 'Thi
 const whyTerm = () => whyWin() || (TERMS[curLayout().focus] ? '' : 'The selected pane is the chat, not a terminal');
 const tabStep = d => () => { const W = winsOf(curWt()); winGo((W.cur + d + W.list.length) % W.list.length); };
 const CMDS = [
+  { id: 'annotate-page', t: 'Annotate the local page', g: 'Panes', kw: 'browser region screenshot', run: () => annotatePage(), why: () => $('localPage')?.querySelector('[data-mark]:enabled') ? '' : 'Open a local page first' },
+  { id: 'reopen-side-chat', t: 'Reopen side chat', g: 'Windows', run: reopenSide },
+  { id: 'edit-last-prompt', t: 'Edit last prompt', g: 'Agents', kw: 'rewind', run: () => openRewind(current()), why: () => canOpenRewind(current()) ? '' : 'No editable prompt here' },
   { id: 'new-shell-tab', t: 'New shell window', g: 'Windows', kw: 'terminal tab create', run: newWindow, why: whyWt },
   { id: 'new-agent-tab', t: 'New agent window', g: 'Windows', kw: 'session tab create claude', run: () => newAgent(), why: whyWt },
   { id: 'new-shell-in', t: 'New shell window in…', g: 'Windows', kw: 'terminal tab worktree project', run: () => openLauncher(null, false, 'term') },
@@ -24,6 +27,8 @@ const CMDS = [
   { id: 'split-down', t: 'Split down', g: 'Panes', kw: 'shell horizontal below', run: () => paneSplit('col'), why: whyWin },
   { id: 'split-agent-right', t: 'Split right with an agent', g: 'Panes', kw: 'vertical beside', run: () => newAgent('row'), why: whyWin },
   { id: 'split-agent-down', t: 'Split down with an agent', g: 'Panes', kw: 'horizontal below', run: () => newAgent('col'), why: whyWin },
+  { id: 'navigate-back', t: 'Back', g: 'Navigation', run: () => navigate(-1) },
+  { id: 'navigate-forward', t: 'Forward', g: 'Navigation', run: () => navigate(1) },
   { id: 'next-pane', t: 'Next pane', g: 'Panes', kw: 'cycle focus', run: () => paneCycle(1), why: whyPanes },
   { id: 'prev-pane', t: 'Previous pane', g: 'Panes', kw: 'cycle focus', run: () => paneCycle(-1), why: whyPanes },
   { id: 'swap-prev', t: 'Swap with the previous pane', g: 'Panes', kw: 'move reorder', run: () => paneSwapStep(-1), why: whyPanes },
@@ -89,7 +94,7 @@ function palSub(k) { PAL.sub = k; PAL.i = 0; $('palQ').value = ''; renderPal(); 
 // No built-in key needs Shift. A bare key acts on a shell, a first makes it an agent's; r and m stay on for repeated
 // h j k l. Rare commands are in the palette. "a c" is a sequence: a, then c. ⌃F ⌃F sends ⌃F to the pane.
 const KEYS_PREFIX = [['c', 'new-shell-tab'], ['i', 'new-shell-in'], ['a c', 'new-agent-tab'], ['a a', 'new-agent-tab'], ['a i', 'new-agent-in'], ['a v', 'split-agent-right'], ['a s', 'split-agent-down'], ['a n', 'new-worktree'], ['v', 'split-right'], ['%', 'split-right'], ['s', 'split-down'], ['"', 'split-down'], ['n', 'next-tab'], ['b', 'prev-tab'], ['tab', 'last-tab'], ['w', 'choose-window'], [',', 'rename-tab'], ['q', 'close-tab'], ['&', 'close-tab'], ['x', 'close-pane'], ['h', 'focus-left'], ['j', 'focus-down'], ['k', 'focus-up'], ['l', 'focus-right'], ['left', 'focus-left'], ['down', 'focus-down'], ['up', 'focus-up'], ['right', 'focus-right'], ['o', 'next-pane'], ['z', 'toggle-zoom'], ['r h', 'resize-left'], ['r l', 'resize-right'], ['r k', 'resize-up'], ['r j', 'resize-down'], ['m h', 'swap-left'], ['m j', 'swap-down'], ['m k', 'swap-up'], ['m l', 'swap-right'], ['m b', 'swap-prev'], ['m n', 'swap-next'], ['{', 'swap-prev'], ['}', 'swap-next'], ['p', 'toggle-popup'], ['ctrl-p', 'switch-profile'], ['ctrl-o', 'toggle-focus'], ['f', 'popup files'], ['space', 'next-attention'], ['e', 'open-in-editor'], ['d', 'toggle-changes'], [':', 'command-palette']];
-const KEYS_DIRECT = [['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'next-pane'], ['cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['ctrl-cmd-n', 'next-tab'], ['ctrl-cmd-p', 'prev-tab'], ['cmd-t', 'new-agent-tab'], ['cmd-w', 'close-terminal'], ['cmd-\\', 'split-agent-right'], ['shift-cmd-\\', 'split-agent-down'], ['alt-shift-cmd-left', 'swap-left'], ['alt-shift-cmd-down', 'swap-down'], ['alt-shift-cmd-up', 'swap-up'], ['alt-shift-cmd-right', 'swap-right'], ['ctrl-shift-cmd-left', 'resize-left'], ['ctrl-shift-cmd-down', 'resize-down'], ['ctrl-shift-cmd-up', 'resize-up'], ['ctrl-shift-cmd-right', 'resize-right'], ['shift-cmd-]', 'next-tab'], ['shift-cmd-[', 'prev-tab'], ['shift-cmd-t', 'new-shell-tab'], ['cmd-i', 'new-agent-in'], ['shift-cmd-i', 'new-shell-in'], ['shift-cmd-w', 'close-tab'], ['shift-cmd-r', 'rename-tab'], ['cmd-p', 'choose-window'], ['cmd-b', 'toggle-changes'], ['shift-cmd-a', 'next-attention'], ['cmd-,', 'open-config'], ['cmd-/', 'show-keys'], ['cmd-g', 'find-next'], ['shift-cmd-g', 'find-prev'], ['cmd-=', 'text-larger'], ['cmd-+', 'text-larger'], ['cmd--', 'text-smaller'], ['cmd-0', 'text-reset'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['alt-cmd-p', 'switch-profile'], ['alt-cmd-f', 'toggle-focus'], ['alt-cmd-a', 'automations'], ['alt-cmd-j', 'next-line'], ['alt-cmd-k', 'prev-line'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
+const KEYS_DIRECT = [['shift-cmd-m', 'annotate-page'], ['shift-cmd-p', 'command-palette'], ['cmd-d', 'split-right'], ['shift-cmd-d', 'split-down'], ['ctrl-cmd-h', 'focus-left'], ['ctrl-cmd-j', 'focus-down'], ['ctrl-cmd-k', 'focus-up'], ['ctrl-cmd-l', 'focus-right'], ['cmd-]', 'navigate-forward'], ['cmd-[', 'navigate-back'], ['alt-cmd-]', 'next-pane'], ['alt-cmd-[', 'prev-pane'], ['ctrl-cmd-z', 'toggle-zoom'], ['shift-cmd-enter', 'toggle-zoom'], ['ctrl-cmd-n', 'next-tab'], ['ctrl-cmd-p', 'prev-tab'], ['cmd-t', 'new-agent-tab'], ['cmd-w', 'close-terminal'], ['cmd-\\', 'split-agent-right'], ['shift-cmd-\\', 'split-agent-down'], ['alt-shift-cmd-left', 'swap-left'], ['alt-shift-cmd-down', 'swap-down'], ['alt-shift-cmd-up', 'swap-up'], ['alt-shift-cmd-right', 'swap-right'], ['ctrl-shift-cmd-left', 'resize-left'], ['ctrl-shift-cmd-down', 'resize-down'], ['ctrl-shift-cmd-up', 'resize-up'], ['ctrl-shift-cmd-right', 'resize-right'], ['shift-cmd-]', 'next-tab'], ['shift-cmd-[', 'prev-tab'], ['alt-cmd-t', 'new-shell-tab'], ['shift-cmd-t', 'reopen-side-chat'], ['cmd-i', 'new-agent-in'], ['shift-cmd-i', 'new-shell-in'], ['shift-cmd-w', 'close-tab'], ['shift-cmd-r', 'rename-tab'], ['cmd-p', 'choose-window'], ['cmd-b', 'toggle-changes'], ['shift-cmd-a', 'next-attention'], ['cmd-,', 'open-config'], ['cmd-/', 'show-keys'], ['cmd-g', 'find-next'], ['shift-cmd-g', 'find-prev'], ['cmd-=', 'text-larger'], ['cmd-+', 'text-larger'], ['cmd--', 'text-smaller'], ['cmd-0', 'text-reset'], ['cmd-o', 'open-in-editor'], ['cmd-f', 'find'], ['cmd-n', 'new-worktree'], ['alt-cmd-p', 'switch-profile'], ['alt-cmd-f', 'toggle-focus'], ['alt-cmd-a', 'automations'], ['alt-cmd-j', 'next-line'], ['alt-cmd-k', 'prev-line'], ['alt-down', 'next-line'], ['alt-up', 'prev-line']];
 const PANE_KEYS = ['cmd-v', 'cmd-c', 'cmd-x', 'cmd-a', 'cmd-z', 'shift-cmd-z'];
 
 // chasm-config's key syntax: modifiers joined by '-', then one key. Returns its one spelling, or throws the message.
@@ -117,6 +122,7 @@ function keyShow(k) {
 // a key event in that spelling: a shifted symbol is the symbol, a shifted letter is shift- and the letter
 function keyOf(e) {
   let k = e.key;
+  if (e.metaKey && /^Bracket/.test(e.code)) k = e.code === 'BracketLeft' ? '[' : ']';
   if ((e.altKey || e.ctrlKey) && /^Key[A-Z]$/.test(e.code)) k = e.code[3].toLowerCase();
   else if ((e.altKey || e.ctrlKey) && /^Digit\d$/.test(e.code)) k = e.code[5];
   k = { ' ': 'space', Tab: 'tab', Enter: 'enter', Escape: 'escape', ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[k] || k;
@@ -213,11 +219,18 @@ function runCmd(name) {
   c.run();
 }
 // a key the file bound (or unbound), or a built-in key with no handler of its own; true when it was taken
-const KEYS_UNHANDLED = ['command-palette', 'open-in-editor', 'automations', 'clean-up-worktrees', 'remove-worktree', 'switch-profile', 'toggle-focus', 'swap-prev', 'swap-next', 'swap-left', 'swap-down', 'swap-up', 'swap-right'];
+const KEYS_UNHANDLED = ['annotate-page', 'reopen-side-chat', 'new-shell-tab', 'navigate-back', 'navigate-forward', 'next-pane', 'prev-pane', 'toggle-changes', 'command-palette', 'open-in-editor', 'automations', 'clean-up-worktrees', 'remove-worktree', 'switch-profile', 'toggle-focus', 'swap-prev', 'swap-next', 'swap-left', 'swap-down', 'swap-up', 'swap-right'];
 function keysTake(e, sec) {
   const c = keyOf(e); let b = KEYS[sec][c];
+  if (sec === 'direct' && b == null) b = {
+    'ctrl-PageUp': 'navigate-back', 'ctrl-PageDown': 'navigate-forward',
+    'ctrl-shift-PageUp': 'prev-pane', 'ctrl-shift-PageDown': 'next-pane',
+    'ctrl-shift-m': 'annotate-page', 'ctrl-shift-b': 'toggle-changes', 'ctrl-shift-p': 'command-palette',
+    'ctrl-shift-s': 'search', 'ctrl-shift-f': 'find', 'ctrl-shift-t': 'new-agent-tab',
+    'ctrl-shift-n': 'new-shell-tab', 'ctrl-shift-o': 'choose-window'
+  }[c];
   if (b == null) b = keysBound(sec).find(x => keyCanon(x.k) === c && KEYS_UNHANDLED.includes(x.n))?.n;
-  if (!b) return false;
+  if (!b || b === 'annotate-page' && !$('localPage')?.querySelector('[data-mark]:enabled')) return false;
   e.preventDefault(); if (b !== 'none') runCmd(b);
   return true;
 }

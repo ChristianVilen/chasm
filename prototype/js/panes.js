@@ -75,6 +75,7 @@ function fitChat(w) {
 // the chat pane and each terminal are long-lived elements that are moved, never re-created, so they keep their state.
 // Moving or hiding an element drops its scroll position, so those are carried across.
 function syncPanes() {
+  queueMicrotask(rememberVisit);
   const area = $('paneArea'), L = curLayout(), w = curWt(), vis = [], c = $('conv'), chat = $('chatPane'), had = S.kb || document.activeElement === $('input');
   const root = L ? L.root : { k: 'chat' };
   if (L && !leavesOf(root).includes(L.focus)) L.focus = leavesOf(root)[0];
@@ -96,6 +97,7 @@ function syncPanes() {
     if (act && act !== document.body && act.isConnected) act.focus();
   }
   PV = { vis, sig, wt: w ? w.id : '' };
+  syncPage();
   // Arriving at another worktree with the keyboard in a pane puts it in that worktree's active pane, as switching
   // tmux windows does. Arriving from the sidebar leaves it there.
   if (moved && had && L) { S.kb = L.focus !== 'chat'; if (S.kb) $('input').blur(); else $('input').focus(); }
@@ -287,7 +289,7 @@ function paintTabs() {
       const name = S.renaming && S.renaming.w === w.id && S.renaming.i === i ? `<input id="wrename" value="${esc(winName(L))}" spellcheck="false">` : `<span class="wtn">${esc(winName(L))}</span>`;
       return `<div class="wtab ${i === W.cur ? 'on' : ''} ${ags.some(needsYou) ? 'need' : ''}" data-win="${i}" title="⌃F ${i + 1} · double-click to rename (⌃F ,)"><b>${i + 1}</b>${ic}${name}${s && s.harness !== 'claude' ? `<span class="hbt" title="${hname(s.harness)}">${HICON[s.harness]}</span>` : ''}${termFlag(ts.map(id => TERMS[id]))}${k > 1 ? `<span class="wsplit" title="${k} panes">${k}</span>` : ''}<span class="wx" data-wclose="${i}" title="${!s ? 'Close window' : unsent(s) ? 'Close this new session' : 'Close window; its agents keep running'} (⌃F &amp;)">${mi(MI.x, 12)}</span></div>`;
     }).join('') + `<div class="wplus" data-act="newwin" title="New window (⌃F c)">${mi(MI.plus, 13)}</div><div class="wtsp"></div>`;
-    const pt = POPSH[w.id];
+    const pt = POPSH[popupKey(w)];
     if (pt && TERMS[pt.id]) h += `<button class="wpop" data-act="popup" title="Popup shell (⌃F p)"><i class="${pt.run ? 'run' : ''}"></i>popup · ${esc(pt.run ? pt.run.cmd : 'zsh')}</button>`;
   }
   if (h === tabsWas) return;
@@ -351,8 +353,9 @@ function paneAct(act, id) {
 // ⌘ chords act on panes. ⌘ never reaches a shell, so nothing is taken from the program running in the terminal.
 function paneKey(e) {
   const L = curLayout(); if ($('pick').classList.contains('on')) return false;
+  if (POP?.kind === 'failure') { e.preventDefault(); popClose(); return true; }
   if (S.prefix) return prefixKey(e, L);
-  if (KEYS.prefixKey && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.code === 'KeyF') { e.preventDefault(); setPrefix(true); return true; }
+  if (KEYS.prefixKey && e.ctrlKey && !e.metaKey && !e.altKey && (e.shiftKey ? e.code === 'Space' : e.code === 'KeyF')) { e.preventDefault(); setPrefix(true); return true; }
   if (!L) return false;
   // an open popup takes every key; the app's own shortcuts wait until it closes
   if (POP) { (POP.kind === 'pick' ? pickKey(e) : termKey(e, POP.t)); return true; }
@@ -370,7 +373,6 @@ function paneKey(e) {
   if (ar && mod && e.altKey) return hit(() => paneDir(...ar));
   if (e.metaKey && !e.ctrlKey && !e.altKey && e.code === 'KeyD') return hit(() => paneSplit(e.shiftKey ? 'col' : 'row'));
   if ((mod && e.shiftKey && e.key === 'Enter') || (e.metaKey && e.ctrlKey && !e.shiftKey && !e.altKey && e.code === 'KeyZ')) return hit(() => paneAct('zoom', L.focus));
-  if (e.metaKey && !e.altKey && !e.shiftKey && (e.code === 'BracketRight' || e.code === 'BracketLeft')) return hit(() => paneCycle(e.code === 'BracketRight' ? 1 : -1));
   if (L && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key === 'w') return hit(() => paneClose(L.focus));
   const t = termHasKeys();
   return t ? termKey(e, t) : false;
@@ -409,7 +411,7 @@ function prefixKey(e, L) {
   if (S.psub) return subKey(e, L);
   if (e.key === '?' && !POP && !(e.key in KEYS.prefix)) return hintAll(), true;
   setPrefix(false);
-  if (POP) { if (e.key === 'p' && POP.kind === 'term') popHide(); else if (e.ctrlKey && e.code === 'KeyF') sendCtrlF(); return true; }
+  if (POP) { if (e.key === 'x' || e.key === (POP.kind === 'term' ? 'p' : 'f')) popHide(); else if (e.ctrlKey && e.code === 'KeyF') sendCtrlF(); return true; }
   if (keysTake(e, 'prefix')) return true;
   // c opens a shell window here and i asks where; a makes the next key an agent's; ⌃F again sends ⌃F on
   if (e.key === 'i') return openLauncher(null, false, 'term'), true;
@@ -454,3 +456,30 @@ $('wtabs').addEventListener('contextmenu', e => {
   const n = chatLeaves(fitChat(w).list[+t.dataset.win].root).find(x => SESSIONS.some(s => s.id === x.sid));
   if (n) openMenu('row', n.sid, null, e.clientX, e.clientY);
 });
+
+// A window switch can select its chat before focusing the destination shell.
+// Record the final pane once both steps have finished.
+const visits = [];
+let visitIndex = -1;
+function rememberVisit() {
+  const w = curWt(), L = w && winLayout(w);
+  if (!L) return;
+  const n = leafNode(L.root, L.focus);
+  if (!n || visits[visitIndex]?.node === n && visits[visitIndex].profile === S.profile) return;
+  visits.splice(++visitIndex, Infinity, { profile: S.profile, w, node: n });
+}
+function navigate(step) {
+  rememberVisit();
+  for (let i = visitIndex + step; visits[i]; i += step) {
+    const { profile, w, node } = visits[i];
+    if (!PROFILES[profile] || w.deleted || !WORKTREES.includes(w)) continue;
+    const W = winsOf(w), tab = W.list.findIndex(L => leafNode(L.root, leafId(node)) === node);
+    if (tab < 0 || (node.sid && !SESSIONS.some(s => s.id === node.sid && live(s) && !s.hidden))) continue;
+    visitIndex = i;
+    if (S.profile !== profile) setProfile(profile);
+    if (node.sid) select(node.sid);
+    else goWin(w, tab);
+    paneFocus(leafId(node));
+    return;
+  }
+}

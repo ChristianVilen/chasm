@@ -1,11 +1,20 @@
 // ---------- plan usage ----------
 // per profile and provider: [percent used, percent of the window elapsed]
 const USAGE = {
-  work: [{ p: 'Claude', plan: 'Claude Max', who: 'Claude Code sessions', h5: [62, 48], wk: [18, 30] }, { p: 'OpenAI', plan: 'ChatGPT Pro', who: 'Pi sessions on gpt-5.2', h5: [12, 48], wk: [41, 30] }],
-  hobby: [{ p: 'Claude', plan: 'Claude Pro', who: 'Claude Code sessions', h5: [34, 70], wk: [52, 55] }, { p: 'OpenAI', plan: 'ChatGPT Plus', who: 'Pi sessions on gpt-5.2', h5: [8, 20], wk: [12, 55] }],
+  work: [{ p: 'Claude', harness: 'claude', h5: [38, 24], wk: [18, 30] }],
+  hobby: [{ p: 'Claude', harness: 'claude', h5: [34, 70], wk: [52, 55] }, { p: 'Codex', harness: 'codex', h5: [8, 20], wk: [12, 55] }],
 };
-// the status bar shows each provider's tightest window as a bare percentage; the tooltip names it and holds the rest
-const meterHtml = u => { const [used, el] = u.h5[0] >= u.wk[0] ? u.h5 : u.wk; return `<b class="${used >= 90 ? 'over' : used > el ? 'hot' : ''}">${used}<small>%</small></b>`; };
+function meterHtml(u) {
+  const stacked = S.usageMeters === 'stacked';
+  const levels = [u.h5, u.wk].filter(Boolean).map(([used, elapsed]) => ({
+    used, tone: used >= 90 ? 2 : used > elapsed ? 1 : 0,
+  }));
+  const tone = l => ['', 'hot', 'over'][l.tone];
+  const bars = levels.map(l => `<i><span class="${tone(l)}" style="${stacked ? 'width' : 'height'}:${Math.min(l.used, 100)}%"></span></i>`).join('');
+  const top = levels.reduce((a, b) => a.tone > b.tone || (a.tone === b.tone && a.used > b.used) ? a : b);
+  return `${HICON[u.harness]}<span class="levels ${stacked ? 'stacked' : ''}">${bars}</span>`
+    + (stacked ? `<b class="${tone(top)}">${top.used}<small>%</small></b>` : '');
+}
 // One row per window: how much is used, a bar whose tick marks how much of the window has passed (fill past the
 // tick means you're ahead of pace), and one line saying how it ends at this pace.
 function usageTip(u) {
@@ -16,7 +25,7 @@ function usageTip(u) {
       : `~${100 - Math.round(used / el * 100)}% left at reset · ${fmt(reset)}`;
     return `<div class="ur ${lvl}"><div class="ul"><span>${name}</span><b>${used}<small>%</small></b></div><div class="ub"><i style="width:${used}%"></i><s style="left:${el}%" title="${el}% of the window has passed"></s></div><div class="uf">${fc}</div></div>`;
   };
-  return `<div class="h"><b>${u.p}</b><span>${u.plan}</span></div>${win(u.h5, '5-hour window', 300, t)}${win(u.wk, 'Weekly', 10080, day)}<div class="uk"><s></s>time passed in the window</div>`;
+  return `<div class="h"><b>${u.p}</b></div>${u.h5 ? win(u.h5, '5-hour window', 300, t) : ''}${u.wk ? win(u.wk, 'Weekly', 10080, day) : ''}<div class="uk"><s></s>time passed in the window</div>`;
 }
 
 // ⌃J lists live agents first, ordered by how much they need you, then projects. One query filters both.
@@ -92,7 +101,7 @@ function renderChrome() {
       const others = Object.keys(PROFILES).filter(k => k !== S.profile), away = others.reduce((n, k) => n + needs(k), 0);
       const awayIn = others.filter(needs).map(k => PROFILES[k].label).join(', ');
       // the button's amber badge and a row's amber count are the same mark, so the badge reads as "look in the menu"
-      return `<button class="profbtn ${S.profMenu ? 'open' : ''}" data-act="profmenu" title="Switch profile (⌃P)${away ? ` · ${away} need${away === 1 ? 's' : ''} you in ${esc(awayIn)}` : ''}">${dot(S.profile)}<span class="pbl">${esc(PROFILES[S.profile].label)}</span>${svg('', 10, '<path d="M2.5 4 5 6.5 7.5 4"/>')}${away ? '<span class="paway"></span>' : ''}</button>`
+      return `<button class="profbtn ${S.profMenu ? 'open' : ''}" data-act="profmenu" title="Switch profile (⌥⌘P)${away ? ` · ${away} need${away === 1 ? 's' : ''} you in ${esc(awayIn)}` : ''}">${dot(S.profile)}<span class="pbl">${esc(PROFILES[S.profile].label)}</span>${svg('', 10, '<path d="M2.5 4 5 6.5 7.5 4"/>')}${away ? '<span class="paway"></span>' : ''}</button>`
         + (S.profMenu ? `<div class="profmenu"><div class="pmlist">${Object.keys(PROFILES).map((k, i) => { const P = PROFILES[k], n = needs(k), cur = k === S.profile, tip = `Projects under ${P.roots.join(', ')}. Agents and shells started there use ${Object.entries(P.env).map(([k, v]) => k + '=' + v).join(', ')}${P.agy ? '' : '. agy is off'}.`;
           // one highlighted row, moved by the keys and by the pointer alike; its trailing slot says what Enter does
           return `<button class="pmrow ${cur ? 'on' : ''} ${i === S.profI ? 'kb' : ''}" data-profile="${k}" data-pi="${i}" title="${esc(tip)}">${dot(k)}<span class="pmb"><span class="pml">${esc(P.label)}</span><span class="pme mono">${esc(P.roots.join('  '))}</span></span>${n ? `<span class="pmn w"><i></i>${n} need${n === 1 ? 's' : ''} you</span>` : `<span class="pmn">${lv(k)} live</span>`}<span class="pmc">${cur ? svg('', 10, CHECKS.pass) : i === S.profI ? '<kbd>↵</kbd>' : ''}</span></button>`; }).join('')}</div><div class="pmf"><span class="kh"><kbd>⌃P</kbd>next</span><span class="kh"><kbd>↑</kbd><kbd>↓</kbd>move</span><span class="kh"><kbd>esc</kbd>close</span></div></div>` : '');
@@ -101,13 +110,10 @@ function renderChrome() {
   document.querySelectorAll('#segGone button').forEach(b => b.classList.toggle('on', b.dataset.gone === S.gone));
   const n = profSessions().filter(live).length;
   renderConnBar();
-  $('status').innerHTML = `${connItem()}<span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}<span class="sep"></span>${prStatus()}<span class="sep"></span>${USAGE[S.profile].map((u, j) => `<span class="use" data-use="${j}"><span class="up">${u.p}</span>${meterHtml(u)}</span>`).join('<span class="sep"></span>')}<span class="sp"></span>${autoStatus()}<button data-act="simMenu" title="Simulate a restart, a lost daemon or a reboot">Simulate…</button>`;
-}
-// PR lookups fail per project (a repo the profile's gh login can't see); the status bar only names them in its tooltip,
-// and the project's branches and menu say so where it matters
-function prStatus() {
-  const bad = PROJECTS.filter(p => p.profile === S.profile && p.prErr);
-  return `<span title="${bad.length ? 'No PR status for ' + bad.map(p => `${esc(p.name)}: ${esc(p.prErr)}`).join('\n') : 'Refreshed for every project'}">PR status 2m ago</span>`;
+  const w = curWt(), meters = (USAGE[S.profile] || []).map((u, j) => `<span class="use" data-use="${j}">${meterHtml(u)}</span>`).join('');
+  $('status').innerHTML = `${connItem()}<span class="sep"></span><span>${n} live</span><span class="sep"></span>${resItem()}`
+    + (w?.pr ? `<span class="sep"></span><span class="status-pr">PR ${prBadge(w)}</span>` : '')
+    + `<span class="sp"></span><span class="experiments">${autoStatus()}<button data-act="simMenu" title="Prototype scenarios and experiments">Simulate…</button></span><span class="meters">${meters}</span>`;
 }
 function render() { renderChrome(); renderList(); renderMain(); chgFollow(); renderProcs(); }
 // the panel follows the worktree in view; a new worktree starts on Branch, as does a new recipient in Turn scope

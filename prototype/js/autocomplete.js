@@ -1,8 +1,7 @@
 // ---------- composer autocomplete: slash commands and @file mentions ----------
-// The harness's commands: its built-ins, the project's and the profile's custom commands, and skills. chasm adds /btw,
-// which it handles itself instead of sending it to the agent. Custom ones come first when nothing is typed: the
-// built-ins are the ones you already know.
+// Commands reported by the harness, alongside chasm's own commands.
 const CMD_BUILTIN = {
+  codex: [['clear', '', 'Start a new conversation'], ['new', '', 'Start a new conversation'], ['compact', '', 'Compact the conversation'], ['goal', '<objective> | pause | resume | clear', 'Set or change the agent’s goal']],
   claude: [['add-dir', '<path>', 'Give the agent access to another directory'], ['agents', '', 'Manage subagents'], ['clear', '', 'Start over with an empty context'],
     ['compact', '[instructions]', 'Summarise the conversation to free context'], ['config', '', 'Open settings'], ['context', '', 'Show what fills the context window'],
     ['cost', '', 'Tokens and cost of this session'], ['doctor', '', 'Check the installation'], ['export', '[file]', 'Save the conversation as text'],
@@ -11,13 +10,11 @@ const CMD_BUILTIN = {
     ['pr-comments', '[pr]', 'Fetch the comments on a pull request'], ['review', '[pr]', 'Review a pull request'], ['rewind', '', 'Go back to an earlier message'],
     ['security-review', '', 'Review the pending changes for security issues'], ['status', '', 'Version, model, account and connectivity'],
     ['todos', '', 'Show the current task list'], ['usage', '', 'Plan usage and limits']],
-  pi: [['compact', '[instructions]', 'Summarise the conversation to free context'], ['copy', '', 'Copy the last reply'], ['export', '[file]', 'Save the session as HTML'],
-    ['fork', '', 'Branch from an earlier message'], ['hotkeys', '', 'Keyboard shortcuts'], ['login', '', 'Sign in to a provider'], ['model', '[name]', 'Choose the model'],
-    ['new', '', 'Start a new session'], ['resume', '', 'Open an earlier session'], ['session', '', 'Session file, tokens and cost'], ['settings', '', 'Open settings'],
-    ['tree', '', 'Move around the session tree']],
+  pi: [['compact', '[instructions]', 'Summarise the conversation to free context']],
   agy: [],
 };
 const CMD_CUSTOM = {
+  codex: [['skill', 'review-panel', '', 'Several models review the current diff', 'review-panel'], ['skill', 'git-surgeon', '', 'Stage, split and squash hunks without a TTY', 'git-surgeon']],
   claude: [['project', 'release', '<version>', 'Bump the version, write the changelog and tag', 'release.md'], ['project', 'migrate-check', '', 'Dry-run pending migrations against a staging snapshot', 'migrate-check.md'],
     ['project', 'fix-ci', '[pr]', 'Read the failing checks and fix what they point at', 'fix-ci.md'], ['user', 'commit', '', 'Commit the staged work with a message in house style', 'commit.md'],
     ['user', 'standup', '', 'Summarise yesterday’s commits and open PRs', 'standup.md'], ['user', 'explain', '<symbol>', 'Explain a function and everything that calls it', 'explain.md'],
@@ -29,10 +26,14 @@ const CMD_CUSTOM = {
 };
 const ACGROUP = { project: 'Project', user: 'User', skill: 'Skills', 'built-in': 'Built-in', chasm: 'Built-in' };
 function cmdsFor(s) {
-  const env = PROFILES[S.profile].env, home = s.harness === 'pi' ? env.PI_CODING_AGENT_DIR : env.CLAUDE_CONFIG_DIR, dot = s.harness === 'pi' ? '.pi' : '.claude';
+  const env = PROFILES[S.profile].env, home = env[HDIR[s.harness]], dot = s.harness === 'pi' ? '.pi' : '.claude';
   const where = { project: `${dot}/commands/`, user: `${home}/${s.harness === 'pi' ? 'prompts' : 'commands'}/`, skill: `${home}/skills/` };
   const custom = CMD_CUSTOM[s.harness].map(([src, n, a, d, f]) => ({ src, n, a, d, f: where[src] + f + (src === 'skill' ? '/SKILL.md' : '') }));
-  const own = s.draft || s.harness === 'agy' ? [] : [{ src: 'chasm', n: 'btw', a: '<question>', d: 'Ask a side question; the answer stays out of this chat' }];
+  const own = [
+    { src: 'chasm', n: 'merge', a: '[--keep]', d: 'Commit any changes and merge this worktree into its base' },
+    { src: 'chasm', n: 'rebase', a: '[target]', d: 'Rebase this worktree onto its base or another branch' },
+  ];
+  if (s.harness !== 'agy' && !s.sideChat) for (const n of ['side', 'btw']) own.push({ src: 'chasm', n, a: '<question>', d: 'Ask a side question without interrupting this chat' });
   const built = [...own, ...CMD_BUILTIN[s.harness].map(([n, a, d]) => ({ src: 'built-in', n, a, d }))].sort((x, y) => x.n.localeCompare(y.n));
   return [...custom, ...built];
 }
@@ -118,9 +119,9 @@ function renderAc() {
   const empty = a.kind === 'slash'
     ? (CMD_BUILTIN[s.harness].length ? `<b>No command matches <code>/${esc(a.q)}</code></b><span>↵ sends it to ${H} as typed</span>` : `<b>${H} has no commands chasm can list</b><span>Type one in full; ↵ sends it as typed</span>`)
     : `<b>No file matches <code>@${esc(a.q)}</code> in ${esc(w.name)}</b><span>esc keeps it as plain text</span>`;
-  const src = !cur ? '' : a.kind === 'slash' ? (cur.f ? `<code>${esc(cur.f)}</code>` : cur.src === 'chasm' ? 'Runs in chasm, never reaches the agent' : `Built into ${H}`)
+  const src = !cur ? '' : a.kind === 'slash' ? (cur.f ? `<code>${esc(cur.f)}</code>` : cur.src === 'chasm' ? 'Built into chasm' : `Built into ${H}`)
     : cur.dir ? `<code>${esc(cur.p)}</code> · ⇥ opens it, ↵ mentions the folder` : `<code>${esc(pathOf(w))}/</code>`;
-  const keys = hits.length ? `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd></span><span class="kh"><kbd>↵</kbd>${a.kind === 'slash' ? 'insert' : 'mention'}</span><span class="kh"><kbd>esc</kbd></span>` : '<span class="kh"><kbd>esc</kbd>close</span>';
+  const keys = hits.length ? `<span class="kh"><kbd>↑</kbd><kbd>↓</kbd></span><span class="kh"><kbd>↵</kbd>${a.kind !== 'slash' ? 'mention' : cur.n !== a.q ? 'insert' : cur.n === 'compact' && s.harness === 'codex' ? 'compact' : 'send'}</span><span class="kh"><kbd>esc</kbd></span>` : '<span class="kh"><kbd>esc</kbd>close</span>';
   el.className = `acm on ${a.kind}`;
   el.innerHTML = `<div class="acl">${hits.length ? rows : `<div class="acempty">${empty}</div>`}</div><div class="acf"><span class="src">${src}</span>${keys}</div>`;
   // the file menu starts under its "@", kept inside the composer
@@ -175,6 +176,7 @@ $('input').addEventListener('keydown', e => {
   if (!n) return;
   const step = (k === 'ArrowDown' || (e.ctrlKey && k === 'n')) ? 1 : (k === 'ArrowUp' || (e.ctrlKey && k === 'p')) ? -1 : 0;
   if (step && !e.altKey && !e.metaKey) { stop(); a.i = (a.i + step + n) % n; return renderAc(); }
+  if (k === 'Enter' && a.kind === 'slash' && a.hits[a.i].n === a.q) return;
   if ((k === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) || (k === 'Tab' && !e.shiftKey)) { stop(); acAccept(k === 'Tab'); }
 });
 $('input').addEventListener('input', acScan);
@@ -183,6 +185,14 @@ $('input').addEventListener('keyup', e => { if (['ArrowLeft', 'ArrowRight', 'Hom
 $('input').addEventListener('scroll', () => { $('chl').scrollTop = $('input').scrollTop; });
 document.addEventListener('mousedown', e => { const r = e.target.closest('[data-acr]'); if (r && S.ac) { e.preventDefault(); S.ac.i = +r.dataset.acr; acAccept(false); } else if (e.target.closest('#acm')) e.preventDefault(); });
 $('input').addEventListener('keydown', e => {
+  if (e.isComposing) return;
+  if (e.altKey && ['ArrowUp', 'ArrowDown'].includes(e.key) && !S.ac) {
+    e.preventDefault(); e.stopPropagation();
+    const s = current(), levels = EFFORTS[s.harness];
+    const next = levels[levels.indexOf(s.nextEffort || effortNow(s)) + (e.key === 'ArrowUp' ? 1 : -1)];
+    if (next) setEffort(s, next);
+    return;
+  }
   if (e.key === 'Tab' && e.shiftKey && unsent(current())) {
     e.preventDefault(); const s = current(), ok = HARN.filter(h => harnOk(h));
     return setDraftHarness(s, ok[(ok.indexOf(s.harness) + 1) % ok.length]);
@@ -190,14 +200,25 @@ $('input').addEventListener('keydown', e => {
   if (e.key === 'Tab' && e.shiftKey && current() && stepsModes(current())) { e.preventDefault(); return stepMode(current()); }
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!e.altKey) send(e.metaKey || e.ctrlKey); return; }
   if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.metaKey && !e.ctrlKey) return histStep(e);
-  if (e.key === 'Meta' || e.key === 'Control') { document.body.classList.add('cmdheld'); renderComposer(); }
 });
-$('input').addEventListener('keyup', e => { if (e.key === 'Meta' || e.key === 'Control') { document.body.classList.remove('cmdheld'); renderComposer(); } });
 $('input').addEventListener('input', () => { S.hidx = -1; composing(); renderComposer(); });
 $('input').addEventListener('focus', composing);
-$('input').addEventListener('blur', () => { document.body.classList.remove('cmdheld'); composing(); renderComposer(); });
+$('input').addEventListener('blur', () => { composing(); acScan(); });
+// Keep the editor and its selection while operating the dock.
+$('composer').addEventListener('mousedown', e => {
+  if (e.target.closest('button') && !e.target.closest('#requests')) e.preventDefault();
+});
 // a paste this large becomes an attachment instead of filling the composer
-$('input').addEventListener('paste', e => { const t = e.clipboardData.getData('text'); if (t.length > 10000) { e.preventDefault(); S.paste = { lines: t.split('\n').length, kb: Math.max(1, Math.round(t.length / 1024)) }; renderComposer(); } });
+let plainPaste = false;
+$('input').addEventListener('keydown', e => { plainPaste = e.shiftKey && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v'; });
+$('input').addEventListener('keyup', () => { plainPaste = false; });
+$('input').addEventListener('paste', e => {
+  const text = e.clipboardData.getData('text');
+  if (plainPaste || text.length <= 10000) return;
+  e.preventDefault();
+  S.paste = { text, lines: text.split('\n').length, kb: Math.ceil(new Blob([text]).size / 1024) };
+  renderComposer();
+});
 // a transcript read at its end stays at its end when the composer grows or shrinks (docks, chips, a longer draft)
 new ResizeObserver(() => { const c = $('conv'); if (!S.detached) c.scrollTop = c.scrollHeight; }).observe($('composer'));
 // the same holds when the chat pane itself is resized by a divider, and the minimap and find bar follow it

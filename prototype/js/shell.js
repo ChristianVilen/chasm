@@ -14,12 +14,13 @@ const noGit = w => w.main && w.name === 'no git';
 const termWt = t => WORKTREES.find(w => w.id === t.wt);
 const tc = (c, s) => `<span class="term-${c}">${esc(s)}</span>`;
 function termPrompt(t) {
+  if (t.global) return tc('b', ['~', ...t.dir].join('/')) + ' ' + tc(t.code ? 'r' : 'g', '❯') + ' ';
   const w = termWt(t), dirty = w.diff && (w.diff[0] || w.diff[1]);
   return `${tc('b', [projOf(w).name, ...t.dir].join('/'))} ${noGit(w) ? '' : tc('m', w.name) + (dirty ? tc('y', '*') : '') + ' '}${tc(t.code ? 'r' : 'g', '❯')} `;
 }
 // the title is the foreground process, as a terminal's title is
 function termHead(t) {
-  const path = [pathOf(termWt(t)), ...t.dir].join('/');
+  const path = [t.global ? '~' : pathOf(termWt(t)), ...t.dir].join('/');
   const acts = t.popup ? `<button class="pane-btn" data-popact="hide" title="Hide, the shell keeps running (⌃F p)">${mi(MI.x, 14)}</button>` : paneActs(t.id);
   const h = `${t.run ? '<span class="st running"></span>' : mi(MI.term, 13)}<span class="pane-t">${esc(t.run ? t.run.cmd : 'zsh')}</span><span class="pane-p" title="${esc(path)}">${esc(path)}</span>${t.dead ? '<span class="ttag fail">failed</span>' : ''}<span class="pane-acts">${acts}</span>`;
   if (h !== t.headWas) { t.head.innerHTML = h; t.headWas = h; }
@@ -67,7 +68,7 @@ const TTESTS = {
 const TCOMPLETE = ['cargo test', 'cargo build', 'cargo run', 'clear', 'cd ', 'echo ', 'exit', 'git status', 'git log', 'git branch', 'git diff --stat', 'help', 'lazygit', 'ls', 'nvim', 'pnpm test', 'pnpm dev', 'pwd', 'terraform plan'];
 const cargoLabel = (l, rest) => `<span class="term-g term-s">${l.padStart(12)}</span> ${esc(rest)}`;
 function termExec(t, line) {
-  const w = termWt(t), p = projOf(w), kind = TKIND[p.id] || (p.temp ? 'plain' : 'rust'), a = line.trim().split(/\s+/), cmd = a[0], sub = a[1] || '', root = pathOf(w), crate = p.name.replace(/-api$/, '');
+  const w = termWt(t), p = projOf(w), kind = TKIND[p.id] || (p.temp ? 'plain' : 'rust'), a = line.trim().split(/\s+/), cmd = a[0], sub = a[1] || '', root = t.global ? '~' : pathOf(w), crate = p.name.replace(/-api$/, '');
   const out = h => termPrint(t, h), fail = (h, code = 1) => { out(h); t.code = code; };
   const loss = LOSS[w.id] || { files: w.diff && (w.diff[0] || w.diff[1]) ? [['M', kind === 'rust' ? 'src/lib.rs' : kind === 'node' ? 'src/App.tsx' : 'main.tf', `+${w.diff[0]} −${w.diff[1]}`]] : [], ahead: [] };
   const mod = loss.files.filter(f => f[0] === 'M'), untracked = loss.files.filter(f => f[0] === '?');

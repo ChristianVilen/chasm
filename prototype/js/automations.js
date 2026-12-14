@@ -169,20 +169,24 @@ function termTitle(w) {
 }
 // A worktree is a card: its branch, PR, diff and latest activity once, then a line per window in tab-strip order,
 // agents and shells alike. Lines carry the ⌥ numbers; the line shown in the panes is the selected one.
-function wtCard(w, ls) {
+function wtCard(w, ls, groups = new Map()) {
   const W = fitChat(w), mine = ls.filter(s => s.wt === w.id), here = curWt() === w, lines = [];
+  const leads = mine.filter(s => groups.has(s.id));
+  const addAgent = (s, i) => lines.push(leadLine(s, agentLine(s, W, i), groups.get(s.id), leads.length > 1));
+  const badge = leads.length === 1 ? workerBadge(leads[0].id, groups.get(leads[0].id)) : '';
+  const active = here || leads.some(s => groups.get(s.id).some(isSel));
   W.list.forEach((L, i) => {
     const cs = chatLeaves(L.root);
     if (!cs.length) return lines.push(shellLine(w, W, L, i, here));
-    cs.forEach(n => { const s = mine.find(x => x.id === n.sid); if (s) lines.push(agentLine(s, W, i)); });
+    cs.forEach(n => { const s = mine.find(x => x.id === n.sid); if (s) addAgent(s, i); });
   });
-  for (const s of mine) if (chatWin(W, s.id) < 0) lines.push(agentLine(s, W, -1));
-  lines.push(...jobsIn(w).filter(j => j.role === 'stray').map(strayLine));
+  for (const s of mine) if (chatWin(W, s.id) < 0) addAgent(s, -1);
+  if (S.outsideProcesses) lines.push(...jobsIn(w).filter(j => j.role === 'stray').map(strayLine));
   const pr = w.pr, ic = pr ? `<span class="wic ${pr.state === 'merged' ? 'merged' : pr.checks === 'fail' ? 'bad' : pr.state}">${mi(MI.pr, 13)}</span>` : `<span class="wic">${mi(noGit(w) ? MI.folder : MI.branch, 13)}</span>`;
-  return `<div class="wtc ${here ? 'on' : ''} ${lines.length ? '' : 'quiet'}"><div class="wth" data-gowin="${w.id}:" data-wtm="${w.id}">${ic}<span class="wname">${esc(noGit(w) ? projOf(w).path : w.name)}</span>${prBadge(w)}${wtTag(w)}${diffStat(w)}<span class="wacts">${S.offline ? '' : `<button class="ib" data-wtnew="${w.id}" title="New shell here">${mi(MI.plus, 12)}</button>`}<button class="ib" data-wtmore="${w.id}" title="Open in…">${mi(MI.more, 12)}</button></span></div>${lines.join('')}</div>`;
+  return `<div class="wtc ${active ? 'on' : ''} ${lines.length ? '' : 'quiet'}"><div class="wt-heading"><div class="wth" data-gowin="${w.id}:" data-wtm="${w.id}">${ic}<span class="wname">${esc(noGit(w) ? projOf(w).path : w.name)}</span>${prBadge(w)}${wtTag(w)}${diffStat(w, badge ? 84 : 0)}<span class="wacts">${S.offline ? '' : `<button class="ib" data-wtnew="${w.id}" title="New shell here">${mi(MI.plus, 12)}</button>`}<button class="ib" data-wtmore="${w.id}" title="Open in…">${mi(MI.more, 12)}</button></span></div>${badge}</div>${lines.join('')}</div>`;
 }
 // a worktree has lines when it has a window, or a live agent shown in the sidebar
-const hasLines = (w, ls) => ls.some(s => s.wt === w.id) || STRAY.some(p => p.wt === w.id) || fitChat(w).list.some(L => !chatLeaves(L.root).length || chatLeaves(L.root).some(n => ls.some(s => s.id === n.sid)));
+const hasLines = (w, ls) => ls.some(s => s.wt === w.id) || (S.outsideProcesses && STRAY.some(p => p.wt === w.id)) || fitChat(w).list.some(L => !chatLeaves(L.root).length || chatLeaves(L.root).some(n => ls.some(s => s.id === n.sid)));
 function agentLine(s, W, i) {
   const n = reg(s), st = sttOf(s), k = waitOf(s), on = !!isSel(s) && W.cur === i;
   if (on) S.rowOn = s.id;
@@ -191,7 +195,7 @@ function agentLine(s, W, i) {
   const dft = hasDraft(s) ? `<span class="dft" title="Unsent draft">${mi(MI.pencil, 11)}</span>` : '';
   const acts = s.draft ? `<span class="racts"><button class="ib" data-dclose="${s.id}" title="Close this new session (⌃F q)">${mi(MI.x, 11)}</button></span>` : `<span class="racts"><button class="ib" data-snz="${s.id}" title="Snooze">${mi(MI.alarm, 12)}</button>${busy(s) || s.setup ? '' : `<button class="ib" data-archive="${s.id}" title="Archive">${mi(MI.check, 12)}</button>`}</span>`;
   const key = 's:' + s.id, chips = lineChips(jobsAt(key), key);
-  return `<div class="fa ln t-${st} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? `<span class="nwin" title="In no window; select it to open one">${mi(MI.winoff, 12)}</span>` : ''}${chips}${slotTime(s)}${acts}</div></div>`;
+  return `<div class="fa ln t-${st} ${attnRank(s) < 2 ? 'attention' : ''} ${rc} ${on ? 'sel' : ''} ${chips ? 'chips' : ''}" data-sel="${s.id}"><div class="l1"><span class="gn" title="⌥${n}">${n < 10 ? n : ''}</span><span class="tic">${statusIcon(s)}</span>${hb(s)}${autoMark(s)}<span class="ftt">${esc(s.draft && (S.drafts[s.id] || '').trim() ? S.drafts[s.id].trim().split('\n')[0] : s.title)}</span>${dft}${s.hidden ? `<span class="nwin" title="In no window; select it to open one">${mi(MI.winoff, 12)}</span>` : ''}${chips}${slotTime(s)}${acts}</div>${nativeRows(s)}</div>`;
 }
 function shellLine(w, W, L, i, here) {
   const id = `win:${w.id}:${i}`, n = regId(id), on = here && W.cur === i, ts = leavesOf(L.root).map(x => TERMS[x]).filter(Boolean), run = ts.some(t => t.run), k = leavesOf(L.root).length;
@@ -225,7 +229,7 @@ function vFocus(all, projs) {
     // unfolded, the rows show their own state, so the summary is left out
     const sum = open ? '' : needs ? `<button class="npill" data-needs="${p.id}" title="Show the agents waiting on you">${mi(MI.shield, 11)}${needs} need${needs === 1 ? 's' : ''} you</button>`
       : done ? `<span class="fsum d">${done} finished</span>` : run ? `<span class="fsum r">${run} working</span>` : `<span class="fsum">${ls.length ? ls.length + ' idle' : nt ? `${nt} terminal${nt === 1 ? '' : 's'}` : 'no agents'}</span>`;
-    const pips = open ? '' : `<span class="pips">${ls.map(s => { const n = reg(s); return `<span class="pip ${isSel(s)}" ${needsYou(s) ? 'data-must="1"' : ''} data-sel="${s.id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(wtName(s))} · ${esc(s.title)}${timeWords(s) ? ' · ' + timeWords(s) : ''}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id, n = regId(id); return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${n < 10 ? `⌥${n} · ` : ''}${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
+    const pips = open ? '' : `<span class="pips">${ls.map(s => { return `<span class="pip ${isSel(s)}" ${needsYou(s) ? 'data-must="1"' : ''} data-sel="${s.id}" title="${esc(wtName(s))} · ${esc(s.title)}${timeWords(s) ? ' · ' + timeWords(s) : ''}">${statusIcon(s)}</span>`; }).join('')}${tws.map(w => { const id = 'wt:' + w.id; return `<span class="pip ${S.sel[S.profile] === id ? 'sel' : ''}" data-sel="${id}" title="${esc(w.name)} · ${esc(termTitle(w))}">${mi(MI.term, 12)}</span>`; }).join('')}</span>`;
     // folded, a runaway anywhere in the project shows on its header, so it is seen without unfolding
     const pw = WORKTREES.filter(w => w.project === p.id), ph = open ? null : worst(pw.flatMap(jobsIn));
     const tmp = p.temp && !p.home ? '<span class="ftmp" title="Not a project: it is listed while it has terminals or a new session open, and becomes a project when you send a first message in it">temporary</span>' : '';
@@ -236,10 +240,14 @@ function vFocus(all, projs) {
     if (!open) continue;
     // every worktree is listed until it is removed; one with no windows is a quiet line, and past a few they fold
     const wts = WORKTREES.filter(w => w.project === p.id && !w.deleted), act = wts.filter(w => hasLines(w, ls)), qs = p.temp ? [] : wts.filter(w => !act.includes(w));
-    const QMAX = 3, kq = 'quiet-' + p.id, fold = qs.length > QMAX && !S.open[kq] ? qs.filter(w => curWt() !== w).slice(QMAX - 1) : [];
-    h += '<div class="fbody">' + act.map(w => wtCard(w, ls)).join('') + qs.filter(w => !fold.includes(w)).map(w => wtCard(w, ls)).join('');
+    const QMAX = 3, kq = 'quiet-' + p.id;
+    const visible = qs.slice(0, QMAX);
+    if (qs.includes(curWt()) && !visible.includes(curWt())) visible[QMAX - 1] = curWt();
+    const fold = S.open[kq] ? [] : qs.filter(w => !visible.includes(w));
+    const { groups, cards } = workerGroups(act, ls);
+    h += '<div class="fbody">' + cards.map(w => wtCard(w, ls, groups)).join('') + qs.filter(w => !fold.includes(w)).map(w => wtCard(w, ls)).join('');
     // what still runs in a removed worktree's directory, under the branch it was
-    for (const w of WORKTREES.filter(w => w.project === p.id && w.deleted && STRAY.some(x => x.wt === w.id)))
+    if (S.outsideProcesses) for (const w of WORKTREES.filter(w => w.project === p.id && w.deleted && STRAY.some(x => x.wt === w.id)))
       h += `<div class="wtc gone"><div class="wth"><span class="wic">${mi(MI.branch, 13)}</span><span class="wname">${esc(w.name)}</span><span class="wgone">Removed</span></div>${jobsIn(w).filter(j => j.role === 'stray').map(strayLine).join('')}</div>`;
     if (qs.length > QMAX) h += `<div class="fpast" data-open="${kq}">${chev(S.open[kq])}${S.open[kq] ? 'Fewer' : `${fold.length} more quiet worktree${fold.length === 1 ? '' : 's'}`}</div>`;
     if (c.length) h += `<div class="fpast" data-open="${k}">${chev(S.open[k])}${c.length} past session${c.length === 1 ? '' : 's'}</div>` + (S.open[k] ? c.map(s => sessionRow(s, 0, 'wt')).join('') : '');

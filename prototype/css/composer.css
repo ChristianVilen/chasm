@@ -66,3 +66,29 @@
 .user .umen b { font-weight: 500; color: var(--strong); }
 .user .ucmd { font: 12.5px var(--mono); color: var(--ask); }
 .banner .link { margin-left: auto; }
+
+.cfoot .cmeta { overflow: hidden; gap: 4px; }
+.cfoot .mpill { flex: none; margin: 0; padding: 0 5px; }
+.cfoot .mpill.byp { color: var(--muted); }
+.cmeta .short, .no-notes .mnext, .short-effort [data-act="effortMenu"] .long,
+.short-mode [data-act="modeMenu"] .long, .cfoot .no-effort [data-act="effortMenu"],
+.cfoot .no-effort [data-act="speedMenu"], .cfoot .no-mode [data-act="modeMenu"]:not(.byp) { display: none; }
+.short-effort [data-act="effortMenu"] .short, .short-mode [data-act="modeMenu"] .short { display: inline; }
+.cfoot .sendb kbd, .cfoot .kh kbd { font-family: var(--ui); }
+.goal-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#mcpIndicator { font-size: 12px; color: var(--muted); padding: 0 4px; height: 22px; border-radius: 4px; }
+#mcpIndicator:hover, .mcp-panel button:hover { background: var(--hover); }
+#mcpIndicator.attention, .mcp-row .warn { color: var(--wait); }
+#mcpIndicator.attention::before { content: ''; display: inline-block; vertical-align: middle; margin-right: 5px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.mcp-panel { width: 332px; max-width: 90vw; max-height: 330px; overflow: auto; font-size: 11.5px; color: var(--muted); }
+.mcp-panel header, .mcp-row { display: flex; padding: 0 6px; min-height: 28px; align-items: center; gap: 8px; }
+.mcp-name { flex: 1; text-overflow: ellipsis; overflow: hidden; color: var(--text); font-size: 12px; }
+.mcp-row .good { color: var(--run); }
+.mcp-panel button { border-radius: 5px; padding: 3px 6px; color: var(--text); }
+.mcp-row button { border: 1px solid var(--edge); }
+.mcp-panel header button { font-size: 16px; }
+.mcp-panel .sp { flex: 1; }
+.cfoot .kh { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.cfoot .sendb { flex: none; }
+/* A split with focus elsewhere keeps the live dock above a dimmed editor. */
+.pane-slot:not(.on) #chatPane .cbox:not(:focus-within) { opacity: .6; }

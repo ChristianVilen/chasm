@@ -1,5 +1,5 @@
 /* Window */
-.win { position: relative; flex: 1; min-height: 0; margin: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
+.win { position: relative; flex: 1; min-height: 0; background: var(--bg); display: flex; flex-direction: column; overflow: hidden; }
 .sidetop { height: 44px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 9px 0 13px; }
 .sidetop .newag { margin-left: auto; width: 26px; height: 26px; flex: none; display: flex; align-items: center; justify-content: center; border-radius: 6px; color: var(--muted); }
 .sidetop .newag:hover { background: var(--hover); color: var(--text); }

@@ -2,7 +2,7 @@
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-mact],[data-needs],[data-snz],[data-archive],[data-dclose],[data-wake],[data-sel],[data-layout],[data-profile],[data-filter],[data-open],[data-group],[data-tool],[data-act],[data-term],[data-rm],[data-gone],[data-ans],[data-fopt],[data-fgo],[data-adhoc],[data-harness],[data-jump],[data-lpick],[data-lmode],[data-lharn],[data-ftoggle],[data-elsewhere],[data-copen],[data-full],[data-wclose],[data-win],[data-gowin]');
   if (S.profMenu && !e.target.closest('#profArea')) { S.profMenu = false; renderChrome(); }
-  if (S.menu && !e.target.closest('#menu')) { closeMenu(); if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
+  if (S.menu && !e.target.closest('#menu')) { const same = t?.dataset.act === S.menu.kind + 'Menu'; closeMenu(); if (same) return; if (t && (t.dataset.needs || t.dataset.snz || t.dataset.act === 'hbMenu' || t.dataset.act === 'modelMenu' || t.dataset.act === 'handoverMenu' || t.dataset.act === 'locMenu' || t.dataset.act === 'modeMenu' || t.dataset.act === 'effortMenu')) return; }
   if (!t) { if (['pick', 'launch', 'rmdlg', 'autodlg'].includes(e.target.id)) { e.target.classList.remove('on'); if (e.target.id === 'rmdlg') S.rm = null; if (e.target.id === 'autodlg') S.autoOpen = null; } return; }
   const d = t.dataset;
   if (d.mact) return menuAct(d.mact, d.v);
@@ -51,17 +51,31 @@ document.addEventListener('click', e => {
     newwin: () => openMenu('new', null, t), archivedMenu: () => openMenu('archived', null, t), connRetry,
     emptyShell: () => openTerm(curWt()), emptyAgent: () => newAgent(), popup: popShell,
     allow: () => decide(true), deny: () => decide(false),
-    allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd.split(' ').slice(0, 2).join(' ')])]; decide(true); },
+    allowAlways: () => { s.allow = [...new Set([...(s.allow || []), lastMsg(s).cmd])]; decide(true); },
     agyLogin: () => { openTerm(wtOf(s)); toast('Sign in to agy', 'Run agy in this terminal, then try the turn again'); },
     agyRetry: () => { if (!harnOk('agy', profOf(s))) return toast('agy is unavailable', harnTip('agy', profOf(s))); s.msgs = s.msgs.filter(x => !x.signin); s.end = null; reply(s, "Two buckets in staging have no `owner` tag: `stg-exports-tmp` and `stg-athena-results`.\n\nThe Terraform adds `owner = \"data-platform\"` to both through the shared `tags` local, so the next plan shows two in-place updates."); render(); },
     send: () => send(), steer: () => send(true), fsubmit: () => formSubmit(s), fother: () => $('input').focus(), stop: () => stop(s), force: () => finishStop(s, true),
+    speedMenu: () => composerMenu(s, 'speed'), speedPick: () => chooseSpeed(s, d.tier),
+    mcpMenu: () => composerMenu(s, 'mcp'),
+    mcpRefresh: () => {
+      for (const r of mcpRows(s)) if (r.waiting) Object.assign(r, { status: 'Connected', waiting: false });
+      renderComposer(); composerMenu(s, 'mcp');
+    },
+    mcpLogin: () => {
+      const row = mcpRows(s)[+d.i];
+      if (row.waiting) Object.assign(row, { waiting: false, status: 'Connected' });
+      else row.waiting = true;
+      renderComposer(); composerMenu(s, 'mcp');
+    },
+    goalToggle: () => { s.goal.paused = !s.goal.paused; renderComposer(); },
+    goalClear: () => { s.goal = null; renderComposer(); },
     latest: () => { $('conv').scrollTop = $('conv').scrollHeight; },
     tasks: () => { S.tasksOpen = !S.tasksOpen; renderComposer(); },
     unpaste: () => { S.paste = null; renderComposer(); $('input').focus(); },
     copydiff: () => toast('Copied the diff', 'Unified diff for every file this turn changed'),
     rewind: () => openRewind(s, +d.i), undoRewind: () => undoRewind(s),
     rewindOk: doRewind, rewindFiles: () => doRewind(true), rewindNo: closeRewind,
-    qedit: () => { const q = s.queue.splice(+d.i, 1)[0]; $('input').value = q.user; renderMain(true); $('input').focus(); },
+    qedit: () => { restoreComposer(s, s.queue.splice(+d.i, 1)[0]); },
     qrm: () => { s.queue.splice(+d.i, 1); renderMain(true); },
     qsend: () => { const q = s.queue.splice(+d.i, 1)[0]; if (busy(s)) { closeTurn(s); s.msgs.push({ ...q, steer: true }); s.t0 = Date.now(); } else { s.msgs.push(q); reply(s, FOLLOW, genericSteps()); } render(); },
     qresume: () => { s.qpaused = false; if (!busy(s) && s.queue.length) { s.msgs.push(s.queue.shift()); reply(s, FOLLOW, genericSteps()); } render(); },
@@ -89,7 +103,7 @@ document.addEventListener('click', e => {
     bgdetails: () => { S.bgOpen = !S.bgOpen; renderComposer(); },
     bgstop: () => { const c = s.bg.cmd; s.bg = null; s.msgs.push({ note: `Stopped ${c}` }); S.bgOpen = false; render(); },
     stash: () => { S.stashOpen = !S.stashOpen; renderComposer(); },
-    unstash: () => { const x = s.stash.splice(+d.i, 1)[0], cur = $('input').value; if (cur.trim()) s.stash.unshift({ t: cur, at: Date.now() }); $('input').value = x.t; S.stashOpen = false; composing(); renderComposer(); $('input').focus(); },
+    unstash: () => { restoreComposer(s, s.stash.splice(+d.i, 1)[0]); },
     stashrm: () => { s.stash.splice(+d.i, 1); if (!s.stash.length) S.stashOpen = false; renderComposer(); },
     setupStop: () => setupStop(s), setupRetry: () => setupRetry(s), setupGoOn: () => setupGoOn(s),
     tui: () => toast('Resuming in the CLI', s.harness === 'claude' ? `${envPrefix()}claude --resume ${s.id}` : `PI_CODING_AGENT_DIR=${PROFILES[S.profile].env.PI_CODING_AGENT_DIR} pi --session ${s.id}`),

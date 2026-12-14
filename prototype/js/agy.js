@@ -5,7 +5,7 @@ const agyWhy = () => S.agyBin === 'old' ? 'agy 1.4.2 is older than 1.5.5, the ol
 const agyFix = () => S.agyBin === 'old' ? 'Update agy' : 'Install the Antigravity CLI';
 // A harness can't start in a profile when the profile's directory for it doesn't exist (chasm never creates one, so a
 // typo doesn't look like a lost login), or, for agy, when the profile turns it off or agy itself can't run.
-const HDIR = { claude: 'CLAUDE_CONFIG_DIR', pi: 'PI_CODING_AGENT_DIR' }, HBIN = { claude: 'claude', pi: 'pi' };
+const HDIR = { claude: 'CLAUDE_CONFIG_DIR', codex: 'CODEX_HOME', pi: 'PI_CODING_AGENT_DIR' }, HBIN = { claude: 'claude', codex: 'codex', pi: 'pi' };
 const harnWhy = (h, k = S.profile) => {
   const P = PROFILES[k];
   if (h === 'agy') return !P.agy ? `agy is off in the ${P.label} profile` : agyOk() ? '' : agyWhy();

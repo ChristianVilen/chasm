@@ -19,6 +19,8 @@
 <link rel="stylesheet" href="css/session-ui.css">
 <link rel="stylesheet" href="css/cleanup.css">
 <link rel="stylesheet" href="css/prefix-hints.css">
+<link rel="stylesheet" href="css/native.css">
+<link rel="stylesheet" href="css/media.css">
 </head>
 <body class="work">
 <!-- Antigravity's colour mark (lobe-icons, MIT), drawn once and reused by every agy icon -->
@@ -32,8 +34,8 @@
       <div class="sidetop">
         <div class="lights"><i></i><i></i><i></i></div>
         <div id="profArea"></div>
-        <button class="focbtn" id="focBtn" data-act="focus" title="Focus on this project (⌃F F)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg></button>
-        <button class="newag" data-act="adhoc" title="New agent (⌃T)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
+        <button class="focbtn" id="focBtn" data-act="focus" title="Focus on this project (⌥⌘F)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor" stroke="none"/></svg></button>
+        <button class="newag" data-act="adhoc" title="New agent (⌘T)"><svg class="mi" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg></button>
       </div>
       <div class="phead" id="projHead" data-act="pick"></div>
       <div class="search">
@@ -62,9 +64,10 @@
       <div class="conv" id="conv"></div>
       <div class="mmap" id="mmap"></div>
       <div class="findbar" id="findbar"><svg class="mi" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg><input id="findQ" placeholder="Find in session" autocomplete="off" spellcheck="false"><span class="fc" id="fcount"></span><button data-act="findPrev" title="Previous match (⇧↵)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg></button><button data-act="findNext" title="Next match (↵)"><svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg></button><button data-act="findClose" title="Close (esc)"><svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></div>
+      <div class="btw" id="btw"></div>
       <div class="composer" id="composer">
         <button class="jumpl" id="jumpl" data-act="latest"></button>
-        <div class="btw" id="btw"></div>
+        <div class="cdock" id="requests"></div>
         <div class="cdock" id="cdock"></div>
         <div class="stashw" id="stashw"></div>
         <div class="chint" id="chint"></div>
@@ -180,6 +183,10 @@
 <script src="js/sidebar-events.js"></script>
 <script src="js/text-size.js"></script>
 <script src="js/keyboard.js"></script>
+<script src="js/native.js"></script>
+<script src="js/media.js"></script>
+<script src="js/browser.js"></script>
+<script src="js/requests.js"></script>
 <script src="js/boot.js"></script>
 <script src="js/session-restore.js"></script>
 </body>

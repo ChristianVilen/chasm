@@ -1,7 +1,28 @@
 // ---------- markdown ----------
 function inline(t) {
-  return esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  const cards = [];
+  const text = esc(t).replace(/`([^`]+)`|(!?)\[([^\]]*)\]\(([^)]+)\)|\*\*([^*]+)\*\*/g,
+    (all, code, image, label, href, bold) => {
+      if (code) return `<code>${code}</code>`;
+      if (bold) return `<b>${bold}</b>`;
+      const path = href.replace(/^&lt;|&gt;$/g, '');
+      if (/^(https?:|mailto:)/i.test(path)) return `<a href="${path}">${label}</a>`;
+      if (/^(?!blob:|file:)[\w+-]+:|^\/\//i.test(path)) return label;
+      const name = path.split('/').pop().replaceAll('&amp;', '&').replaceAll('&quot;', '"');
+      const file = mediaFiles.get(name), url = file ? mediaURL(file) : path;
+      if (videoPath.test(path)) {
+        cards.push(mediaChips([{name:label || name, url, type:'video/', size:file?.size}]));
+        return image || all === esc(t) ? '' : `<a data-video="${url}" title="${path}">${label}</a>`;
+      }
+      if (imagePath.test(path)) {
+        const attrs = `data-picture="${url}" title="${path}"`;
+        if (!image) return `<a ${attrs}>${label}</a>`;
+        cards.push(`<button class="media-inline" ${attrs}><img src="${url}" alt="${label || path}"></button>`);
+        return '';
+      }
+      return `<a data-local-file="${path}" title="${path}">${label || path}</a>`;
+    });
+  return text + cards.join('');
 }
 // minimal syntax highlighting for fenced code: comments, strings, numbers, keywords, types and calls
 const KW = {

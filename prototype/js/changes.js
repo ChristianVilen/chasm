@@ -132,7 +132,7 @@ const TEST_NAME = /(\.(test|spec|e2e)\.[^.\/]+$|_(tests?|spec)\.[^.\/]+$|(^|\/)t
 const isTestFile = p => TEST_DIR.test(p) || TEST_NAME.test(p);
 // Side by side needs two columns of code: number gutter, sign and 56 characters a side.
 const SPLIT_COLS = 56;
-const CH = Object.assign({ open: false, max: false, scope: 'branch', turn: 0, file: null, view: 'one', ws: false, tests: true, split: false, wrap: null, tree: true, tray: false, w: 0, closed: {}, pick: null, draft: null, comments: {}, hold: false },
+const CH = Object.assign({ open: false, max: false, scope: 'uncommitted', turn: 0, file: null, view: 'one', ws: false, tests: true, split: false, wrap: null, tree: true, tray: false, w: 0, closed: {}, pick: null, draft: null, comments: {}, hold: false },
   JSON.parse(localStorage.getItem('proto-chg') || '{}'));
 const chgSave = () => localStorage.setItem('proto-chg', JSON.stringify({ view: CH.view, ws: CH.ws, tests: CH.tests, split: CH.split, wrap: CH.wrap, tree: CH.tree, w: CH.w }));
 const chgWt = () => curWt();
@@ -222,7 +222,7 @@ function renderChg() {
   el.parentElement.classList.toggle('chmax', CH.open && CH.max);
   if (!CH.open) return;
   const w = chgWt();
-  if (!CH.w) CH.w = Math.round(innerWidth * 0.4);
+  if (!CH.w) CH.w = 480;
   el.style.width = CH.max ? '' : Math.max(320, Math.min(CH.w, innerWidth - 700)) + 'px';
   el.classList.toggle('narrow', el.clientWidth < 400);
   const files = chgFiles(), s = chgTo(), ts = chgTurns(s), tests = files.filter(f => isTestFile(f.p)), shown = chgShown();
@@ -230,7 +230,7 @@ function renderChg() {
   const tab = (k, t) => `<button class="tab ${CH.scope === k ? 'on' : ''}" data-chs="${k}">${t}</button>`;
   let h = `<div class="chgrip" id="chgrip" title="Drag to resize"></div><div class="chh"><span class="ttl">Changes</span>${tab('branch', 'Branch')}${tab('uncommitted', 'Uncommitted')}${tab('turn', 'Turn')}<span class="sp"></span>`
     + `<button class="ib" data-chact="max" title="${CH.max ? 'Back beside the chat' : 'Maximise over the chat'}">${mi(CH.max ? '<path d="M6.5 2v4.5H2M9.5 14V9.5H14M6.5 6.5 2 2M9.5 9.5 14 14"/>' : '<path d="M10 2h4v4M6 14H2v-4M14 2 9.5 6.5M2 14l4.5-4.5"/>', 13)}</button>`
-    + `<button class="ib" data-chact="refresh" title="Refresh">${mi('<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/>', 14)}</button><button class="ib" data-chact="close" title="Close (⌃F d)">${mi(MI.x, 13)}</button></div>`;
+    + `<button class="ib" data-chact="refresh" title="Refresh">${mi('<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5V5h-2.5"/>', 14)}</button><button class="ib" data-chact="close" title="Close (⌘B)">${mi(MI.x, 13)}</button></div>`;
   if (CH.scope === 'turn') {
     const n = ts.length, k = n - CH.turn, t = ts[n - 1 - CH.turn];
     h += `<div class="chturn"><button class="stp" data-chact="older" ${k <= 1 ? 'disabled' : ''} title="Older turn">‹</button><span class="n">Turn ${n ? k : 0} of ${n}</span><button class="stp" data-chact="newer" ${CH.turn <= 0 ? 'disabled' : ''} title="Newer turn">›</button>${t ? `<span class="q">“${esc(t[0].user.split('\n')[0])}”</span>` : ''}</div>`;
@@ -464,7 +464,7 @@ $('chg').addEventListener('click', e => {
 });
 $('chg').addEventListener('input', e => { if (e.target.id === 'chta' && CH.draft) CH.draft.text = e.target.value; });
 $('chg').addEventListener('keydown', e => {
-  if (e.target.id !== 'chta') return;
+  if (e.target.id !== 'chta' || e.metaKey || e.ctrlKey && e.shiftKey) return;
   e.stopPropagation();
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); chgAddDraft(); }
   else if (e.key === 'Escape') { e.preventDefault(); chgDropDraft(); }

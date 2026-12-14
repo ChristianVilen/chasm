@@ -11,7 +11,7 @@
 // CPU is a share of one core averaged over 10 s (cpu) and 5 minutes (cpu5); memory is physical footprint in MB.
 // chasmd samples every 15 s for the flags and totals, and every 2 s for a worktree whose hover card or Processes
 // popover is open. Ports are listeners on loopback or wildcard addresses, each probed once for whether it speaks HTTP.
-const HOST = { ramGb: 36, cores: 12, usedGb: 21.4 };
+const HOST = { ramGb: 36, cores: 12, usedGb: 29.4 };
 const hostUsed = () => S.pressure ? 34.6 : HOST.usedGb;
 // A runaway: 5 minutes at a quarter of the Mac's cores (at least 3), or 12% of its memory (at least 4 GB), or above
 // 2 GB and still growing for 5 minutes. Builds and tests are meant to be busy, so a command that is the running
@@ -19,16 +19,18 @@ const hostUsed = () => S.pressure ? 34.6 : HOST.usedGb;
 // falls below two-thirds of the threshold for a minute, so the chip doesn't flicker. Under host memory pressure the
 // memory runaways turn red. chasmd owns the flag.
 const HOT = { cpu5: Math.max(300, HOST.cores * 25), mb: Math.max(4096, HOST.ramGb * 1024 * .12), grow: 2048 };
-const fmtMem = mb => mb < 1 ? '<1 MB' : mb < 1024 ? Math.round(mb) + ' MB' : mb < 10240 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb / 1024) + ' GB';
+const fmtMem = mb => !mb ? '0 B' : mb < 1000 / 1024 ? Math.ceil(mb * 1024) + ' KB'
+  : mb < 9.95 ? mb.toFixed(1) + ' MB' : mb < 1023.5 ? Math.round(mb) + ' MB'
+  : mb < 10188.8 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb / 1024) + ' GB';
 const fmtCpu = c => c < .5 ? '<1%' : Math.round(c) + '%';
 const hashN = (s, lo, hi) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return lo + h % (hi - lo + 1); };
 const tot = (ps, k) => ps.reduce((n, p) => n + (p[k] || 0), 0);
 const ago = t => { const m = Math.round((Date.now() - t) / 60e3); return m < 1 ? 'just now' : m < 60 ? m + ' min' : m < 1440 ? Math.round(m / 60) + ' h' : Math.round(m / 1440) + ' days'; };
 // the agent's runtime: its CLI, idle or streaming a turn, and the MCP servers it started
-const AGMB = { claude: [340, 520], pi: [170, 260], agy: [420, 610] };
-const MCP = { claude: [['mcp-server-github', 52, 66], ['mcp-filesystem', 28, 36]], pi: [], agy: [['mcp-filesystem', 28, 36]] };
+const AGMB = { codex: [140, 230], claude: [340, 520], pi: [170, 260], agy: [420, 610] };
+const MCP = { codex: [], claude: [['mcp-server-github', 52, 66], ['mcp-filesystem', 28, 36]], pi: [], agy: [['mcp-filesystem', 28, 36]] };
 function runtimeOf(s) {
-  const pid = hashN(s.id, 40100, 59900), cli = { claude: 'claude', pi: 'pi', agy: 'agy' }[s.harness];
+  const pid = hashN(s.id, 40100, 59900), cli = { codex: 'codex', claude: 'claude', pi: 'pi', agy: 'agy' }[s.harness];
   return { pid, cmd: cli, name: hname(s.harness), cpu: busy(s) ? hashN(s.id, 6, 18) : hashN(s.id, 0, 1) * .6, cpu5: busy(s) ? 9 : .3,
     tree: [{ pid, cmd: cli, mb: hashN(s.id, ...AGMB[s.harness]) }, ...MCP[s.harness].map(([c, lo, hi], i) => ({ pid: pid + 2 + i, cmd: c, mb: hashN(s.id + c, lo, hi) }))] };
 }
@@ -71,7 +73,7 @@ function jobs() {
     const cs = chatLeaves(L.root), line = cs.length ? 's:' + cs[0].sid : `w:${w.id}:${i}`;
     for (const id of leavesOf(L.root)) {
       const t = TERMS[id]; if (!t || t.dead) continue;
-      const at = { line, wt: w.id, owner: { kind: 'shell', win: i } };
+      const at = { line, wt: w.id, owner: { kind: 'shell', win: i, terminal: id } };
       out.push(job({ pid: t.pid || (t.pid = hashN(t.id + t.wt, 30100, 39900)), cmd: 'zsh', mb: 6 }, { ...at, role: 'shell' }));
       if (t.run) out.push(job({ cpu: 1, cpu5: 1, mb: 60, ...t.run, pid: t.run.pid || (t.run.pid = t.pid + 7), since: t.run.since || t.run.t0 }, { ...at, role: 'foreground' }));
     }

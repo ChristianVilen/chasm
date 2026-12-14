@@ -90,7 +90,7 @@ function harnSeg(w) {
   return `<div class="lharn">${HARN.map(b).join('')}</div>`;
 }
 // A blank session's agent, from its form's buttons or ⇧⇥ in the composer; it becomes the project's default.
-function setDraftHarness(s, h) { s.harness = projOf(wtOf(s)).lastHarness = h; s.model = DEFMODEL[h]; renderList(); renderMain(); }
+function setDraftHarness(s, h) { s.harness = projOf(wtOf(s)).lastHarness = h; s.model = DEFMODEL[h]; s.mode = S.modeDef[h] || 'default'; s.effort = s.speed = s.mcp = null; s.confirmedSpeeds = []; renderList(); renderMain(); }
 const cycleHarn = () => { const ok = HARN.filter(h => harnOk(h)); L.harness = ok[(ok.indexOf(L.harness) + 1) % ok.length]; L.picked = true; };
 function launch(bg) {
   const text = $('lQ').value.trim();
@@ -142,8 +142,9 @@ function finishTurn(s, vis) {
 }
 function stop(s = current()) {
   if (!s || !inTurn(s) || s.stopping) return;
-  if (s.state === 'approval') { const m = s.msgs.pop(); if (m.approval) s.msgs.push({ receipt: 'denied', cmd: m.cmd }); return finishStop(s); }
+  if (s.state === 'approval') { const m = s.msgs.pop(); if (m.approval) s.msgs.push({ receipt: 'denied', cmd: m.cmd }); if (m.nativeId) return nativeDecision(s, m, false); return finishStop(s); }
   if (s.harness === 'agy') return cancelAgy(s);
+  if (s.harness === 'pi') return finishStop(s);
   s.stopping = Date.now(); renderChrome(); renderMain();
 }
 // agy's cancel lands at once: the running command is killed and fails, then the turn ends
@@ -163,7 +164,7 @@ function completeStep(s) {
 }
 function answer(s, text) {
   const m = s.msgs.pop();
-  s.msgs.push({ answered: m.ask, a: text }); S.qpick = null;
+  s.msgs.push({ answered: m.ask, a: text, opts: m.opts }); S.qpick = null;
   reply(s, "Understood, going with that.\n\n1. Add `GET /v1/usage/export` reusing `UsageFilter` and the keyset query.\n2. Implement delivery as chosen, with the row-count estimate taken from the existing index statistics.\n3. Cover it with an endpoint test using a 10k-row fixture.\n\nStarting with the handler.", [{ tool: 'Read', arg: 'crates/billing/src/api/router.rs', res: '88 lines', ms: 1200, out: '…', think: 'Finding where the usage routes are registered' }]);
   render();
 }
@@ -181,8 +182,8 @@ function formHtml(m) {
   const open = `<div class="qs on">${n > 1 ? `<div class="qq"><span class="qn">${m.fi + 1}</span><span>${esc(q.q)}${q.multi ? '<span class="qm">Pick any</span>' : ''}</span></div>` : q.multi ? '<div class="qq"><span class="qm">Pick any</span></div>' : ''}<div class="opts">${q.opts.map(opt).join('')}${other}</div></div>`;
   const line = (x, k) => k === m.fi ? open : fDone(m, k) ? `<div class="qs done" data-fgo="${k}" title="Change this answer">${mi(MI.check, 12)}<span class="qt">${esc(x.q)}</span><span class="qa">${esc(fText(m, k))}</span></div>` : `<div class="qs later" data-fgo="${k}"><span class="qn">${k + 1}</span><span class="qt">${esc(x.q)}</span></div>`;
   const keys = `Press<kbd>1</kbd>–<kbd>${q.opts.length + 1}</kbd>to ${q.multi ? 'toggle' : 'pick'}${n > 1 || q.multi ? `,<kbd>↵</kbd>${all ? 'to submit' : 'for the next question'}` : ''}, or type your own answer below`;
-  return `<div class="appr k-ask qf"><div class="q"><span class="st approval"></span>${n === 1 ? esc(q.q) : `The agent has ${n} questions`}</div>${m.form.map(line).join('')}
-    <div class="foot"><div class="alt">${keys}</div>${n > 1 || q.multi ? `<div class="btns"><button class="btn pri" data-act="fsubmit" ${all ? '' : 'disabled'}>Submit answers<kbd>↵</kbd></button><span class="fcount">${m.form.filter((_, k) => fDone(m, k)).length} of ${n} answered</span></div>` : ''}</div></div>`;
+  return `<div class="appr k-ask qf"><div class="q"><span class="st approval"></span>${n === 1 ? esc(q.q) : `The agent has ${n} questions`}<span class="fcount">${m.form.filter((_, k) => fDone(m, k)).length} of ${n} answered</span></div>${m.form.map(line).join('')}
+    <div class="foot"><div class="alt">${keys}</div>${n > 1 || q.multi ? `<div class="btns"><button class="btn pri" data-act="fsubmit" ${all ? '' : 'disabled'}>Submit answers<kbd>↵</kbd></button><span class="sp"></span><button class="btn" data-reject="1">Deny</button></div>` : ''}</div></div>`;
 }
 // the next question still open after this one, wrapping round; -1 when every question has an answer
 const fNextOpen = m => { for (let d = 1; d <= m.form.length; d++) { const k = (m.fi + d) % m.form.length; if (!fDone(m, k)) return k; } return -1; };
@@ -210,22 +211,47 @@ function formOther(s, v) {
 function formSubmit(s) {
   const m = lastMsg(s);
   if (!m.form.every((_, k) => fDone(m, k))) return;
-  s.msgs.pop(); m.form.forEach((q, k) => s.msgs.push({ answered: q.q, a: fText(m, k) }));
+  s.msgs.pop(); m.form.forEach((q, k) => s.msgs.push({ answered: q.q, a: fText(m, k), opts: q.opts }));
   reply(s, m.reply || "Thanks, that settles it. Going ahead with those choices.", m.then || []);
   render();
 }
 function send(steer) {
   if (S.offline) return toast('Daemon disconnected', 'Sending waits until it reconnects');
   const s = current(), v = $('input').value.trim();
-  if (!s || (!v && !S.paste) || wtOf(s).deleted) return;
+  if (!s || (!v && !hasAttachments()) || wtOf(s).deleted) return;
   if (!harnOk(s.harness, profOf(s))) return toast(`${hname(s.harness)} is unavailable`, harnTip(s.harness, profOf(s)));
-  if (locUnsent(s) && locNew(s)) return locStart(s, v);
+  const own = composerCommand(s, v);
+  if (own?.hint || s.stopping) return;
+  if (s.draft) s.mode ||= modeOf(s);
+  if (locUnsent(s) && locNew(s)) {
+    const attachments = S.attachments, paste = S.paste;
+    locStart(s, v);
+    if (!s.draft && lastMsg(s).held) {
+      Object.assign(lastMsg(s), { attachments, paste }); S.attachments = []; renderMain();
+    }
+    return;
+  }
   projOf(wtOf(s)).temp = false;
-  const um = { user: v || 'The text is attached.' }, m = lastMsg(s);
-  if (S.paste) um.paste = { lines: S.paste.lines, kb: S.paste.kb };
+  const um = { user: v }, m = lastMsg(s);
+  if (S.attachments.length) um.attachments = S.attachments;
+  S.attachments = [];
+  if (S.paste) um.paste = S.paste;
   S.paste = null; S.hidx = -1; $('input').value = ''; S.drafts[s.id] = ''; document.body.classList.remove('composing', 'cmdheld');
-  // /btw asks aside: it never queues, steers or answers what the agent is waiting on
-  if (/^\/btw\s+\S/.test(v) && !s.draft) { btwAsk(s, v.replace(/^\/btw\s+/, '')); renderComposer(); return; }
+  if (own?.kind === 'side') { btwAsk(s, v.replace(/^\/(btw|side)\s+/, '')); renderComposer(); return; }
+  if (own?.kind === 'goal') {
+    if (own.arg === 'clear') s.goal = null;
+    else if (['pause', 'resume'].includes(own.arg)) s.goal.paused = own.arg === 'pause';
+    else s.goal = { text: own.arg };
+    return renderComposer();
+  }
+  S.detached = S.toNew = false;
+  if (own?.kind === 'compact') {
+    const before = s.ctx; s.ctx = Math.round(before * .3);
+    s.msgs.push({ compact: [before, s.ctx] }); return renderMain();
+  }
+  if (!inTurn(s) && !um.attachments && !um.paste && (['claude', 'codex'].includes(s.harness) && /^\/(clear|new)$/.test(v) || s.harness === 'claude' && v === '/reset')) {
+    s.ctx = 0; s.msgs.push({ note: 'Conversation cleared' }); return renderMain();
+  }
   if (s.setup) { // the first prompt waits for the worktree; anything after it queues
     if (!s.msgs.some(x => x.user !== undefined)) { s.msgs.push({ ...um, held: true }); if (s.title === 'New session') s.title = v.slice(0, 60); }
     else s.queue.push(um);
@@ -233,13 +259,14 @@ function send(steer) {
   }
   if (m.ask) return answer(s, v);
   if (m.form) return formOther(s, v);
+  skipInline(s);
   if (m.approval) { s.queue.push(um); return renderMain(); } // the request stays open; the message runs after the turn
   if (busy(s)) {
     if (steer) { closeTurn(s); s.msgs.push({ ...um, steer: true, read: false }); s.t0 = s.steerAt = Date.now(); }
     else s.queue.push(um);
     return renderMain();
   }
-  if (s.draft) { s.draft = false; s.title = v.slice(0, 60); }
+  if (s.draft) { s.draft = false; s.title = v.slice(0, 60) || um.attachments?.[0]?.name || 'Pasted text'; }
   if (!live(s) || s.off) s.msgs.push(restartNote(s));
   s.msgs.push(um); reply(s, FOLLOW, genericSteps());
   render();
@@ -257,7 +284,13 @@ function decide(allow, s = current()) {
   if (!chatInView(s)) return notInView(s);
   if (S.offline) return toast('Daemon disconnected', 'Approving waits until it reconnects');
   const m = s.msgs.pop();
-  s.msgs.push({ receipt: allow ? 'allowed' : 'denied', cmd: m.cmd });
+  s.msgs.push({ receipt: allow ? 'allowed' : 'denied', cmd: m.cmd, feedback: !allow && m.feedback?.trim() });
+  if (m.nativeId) return nativeDecision(s, m, allow);
+  if (!allow && m.feedback?.trim()) { reply(s, "I’ll leave that command out and follow your feedback."); return render(); }
+  if (m.plan || m.mcp || m.secret) {
+    const result = m.plan ? 'I’ll start with the invoice query.' : m.mcp ? 'There are two open export issues.' : 'The simulated staging check passed.';
+    reply(s, allow ? result : 'I’ll stop here.'); return render();
+  }
   if (m.then) { allow ? reply(s, m.then.allow, [{ tool: 'Bash', arg: m.cmd, ms: 1200, exit: 0, out: '' }]) : reply(s, m.then.deny); return render(); }
   if (allow) reply(s, "All 15 tests pass, including the new property test.\n\n## Summary\n\n- `allocate` now uses largest-remainder allocation, so shares always sum to the total.\n- The public signature is unchanged.\n- CI on #482 was failing on the old snapshot for the 3-way split; the snapshot is updated in this change.",
     [{ tool: 'Bash', arg: m.cmd, ms: 2600, exit: 0, out: 'running 15 tests\n...............\ntest result: ok. 15 passed; 0 failed; finished in 2.31s', think: 'Running the invoice tests, including the new property test', todo: s.id === '7f3a9c21' ? ROUND_TODO(['done', 'done', 'done', 'done']) : null }]);
@@ -265,15 +298,19 @@ function decide(allow, s = current()) {
   else reply(s, "I won't run the tests. The change is in place but unverified; you can run `cargo test -p billing invoice::` yourself.");
   render();
 }
-// ↑ in an empty composer walks back through prompts you sent, this session's first
+// Recall starts on the first row and returns to the saved draft on the last.
 function histStep(e) {
   const el = $('input'), up = e.key === 'ArrowUp';
-  if (S.hidx < 0 && (!up || el.value)) return;
+  if (el.selectionStart !== el.selectionEnd || e.shiftKey || hasAttachments()) return;
+  if (up ? el.value.slice(0, el.selectionStart).includes('\n') : S.hidx < 0 || el.value.slice(el.selectionEnd).includes('\n')) return;
+  if (S.hidx < 0) S.recallDraft = el.value;
   const s = current(), mine = m => m.user && !m.src, own = s ? s.msgs.filter(mine).map(m => m.user).reverse() : [];
-  const list = [...new Set([...own, ...profSessions().filter(x => x !== s).sort(byRecency).flatMap(x => x.msgs.filter(mine).map(m => m.user).reverse())])];
+  const list = [...new Set([...own, ...profSessions().filter(x => x !== s && wtOf(x)?.project === wtOf(s)?.project).sort(byRecency).flatMap(x => x.msgs.filter(mine).map(m => m.user).reverse())])];
   const j = S.hidx + (up ? 1 : -1);
   if (j >= list.length) return;
-  e.preventDefault(); S.hidx = j; el.value = j < 0 ? '' : list[j]; composing(); renderComposer();
+  e.preventDefault(); S.hidx = j; el.value = j < 0 ? S.recallDraft : list[j];
+  if (up) el.setSelectionRange(0, 0);
+  composing(); renderComposer();
 }
 // Removing a project only stops chasm listing it, with its worktrees and history; nothing on disk changes, and
 // opening its directory again brings it back.

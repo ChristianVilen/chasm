@@ -60,11 +60,11 @@ const MI = {
 // streamed markdown with the cursor placed at the end of the last text block, so it follows the text instead of dropping to a new line
 const streaming = html => { const c = '<span class="cursor"></span>', r = /((?:<\/(?:p|li|ul|ol|h2|h3|blockquote)>)+)$/; return r.test(html) ? html.replace(r, c + '$1') : html + c; };
 const hbHtml = h => HICON[h];
-const CTXMAX = { claude: 200000, pi: 400000, agy: 1048576 };
+const CTXMAX = { claude: 200000, codex: 400000, pi: 400000, agy: 1048576 };
 const busy = s => s.state === 'running';
 // A turn waiting on an approval or an answer is still a turn: the composer queues what you write and offers Stop
 const inTurn = s => busy(s) || s.state === 'approval';
-const composerPh = s => inTurn(s) ? 'Queue a follow-up, or steer with ⌘↵' : `Message ${s.harness === 'claude' ? 'Claude' : hname(s.harness)}`;
+const composerPh = s => inTurn(s) && !lastMsg(s).nativeId ? 'Write a follow-up' : nativePlaceholder(s) || `Message ${s.harness === 'claude' ? 'Claude' : hname(s.harness)}`;
 const fmtDur = sec => { sec = Math.max(0, Math.round(sec)); return sec < 60 ? sec + 's' : sec < 3600 ? `${Math.floor(sec / 60)}m ${String(sec % 60).padStart(2, '0')}s` : `${Math.floor(sec / 3600)}h ${String(Math.floor(sec / 60) % 60).padStart(2, '0')}m`; };
 const fmtMs = ms => ms < 60000 ? (ms / 1000).toFixed(1) + 's' : fmtDur(ms / 1000);
 const exitOf = m => m.exit !== undefined ? m.exit : /^exit (\d+)/.test(m.res || '') ? +RegExp.$1 : undefined;
@@ -128,7 +128,7 @@ function toolHtml(m, key) {
   const tl = m.live && m.stream ? printed(m.out).slice(-2) : [];
   const tail = tl.length && !open ? `<div class="ttail">${tl.map(l => `<div>${esc(l)}</div>`).join('')}</div>` : '';
   const more = cut ? `<div class="omore">Earlier output not shown · last 14 of ${lines.length} lines<span class="sp"></span><span class="link" data-full="${key}">Show full output</span></div>` : '';
-  return `<div class="tool ${open ? 'open' : ''}"><div class="thead ${empty ? 'still' : ''}" ${empty ? '' : `data-tool="${key}"`}>${empty ? '<span class="tgap"></span>' : mi(MI.chev, 12, 'tchev')}${slot}<span class="tn">${m.tool}</span><code>${esc(m.arg)}</code>${res}</div>${tail}${more}<pre class="mono">${body}</pre></div>`;
+  return `<div class="tool ${open ? 'open' : ''}"><div class="thead ${empty ? 'still' : ''}" ${empty ? '' : `data-tool="${key}"`}>${empty ? '<span class="tgap"></span>' : mi(MI.chev, 12, 'tchev')}${slot}<span class="tn">${m.tool}</span><code>${esc(m.arg)}</code>${res}</div>${tail}${more}${n && (!diff || failed(m)) ? `<button class="media-expand" data-output="${esc(m.out)}" title="Open in a larger view">${mi('<path d="M9 2h5v5M14 2 9 7M7 14H2V9m0 5 5-5"/>',13)}</button>` : ''}<pre class="mono">${body}</pre></div>`;
 }
 // The step the agent is running now, as a call with the output it has printed so far.
 const shownLines = (st, now = Date.now()) => Math.floor(Math.min(1, (now - st.t0) / st.ms) * (st.out || '').split('\n').length);
@@ -159,8 +159,9 @@ const stepDur = (s, t) => { const x = STEP[s.id + '\n' + t] = STEP[s.id + '\n' +
 // Collapsed it shows the current step (the running one, else the next pending); open, every step.
 // `live` is the session in view, the only one whose bar opens.
 function taskDock(s, live) {
+  const agents = nativeDock(s);
   const td = [...s.msgs].reverse().find(x => x.todo);
-  if (!td || !(busy(s) || td.todo.some(x => x[1] !== 'done'))) return '';
+  if (!td || !(busy(s) || td.todo.some(x => x[1] !== 'done'))) return agents;
   const list = td.todo, n = list.length, d = list.filter(x => x[1] === 'done').length, open = live && S.tasksOpen;
   const cur = list.find(x => x[1] === 'now') || list.find(x => x[1] === 'todo');
   const head = `<div class="th"${live ? ` data-act="tasks" title="${open ? 'Collapse' : 'Expand'} tasks, ${d} of ${n} completed"` : ''}><h3>Tasks</h3><span class="tb"><span class="cnt${d === n ? ' all' : ''}">${d}/${n}</span>${mi(MI.chev, 12, 'cv' + (open ? ' o' : ''))}</span></div>`;
@@ -168,7 +169,7 @@ function taskDock(s, live) {
   const time = ([t, st]) => st === 'done' ? `<span class="d">${fmtDur(stepDur(s, t) / 1000)}</span>` : st === 'now' ? `<span class="d now" data-since="${stepT0(s, t)}">${fmtDur((Date.now() - stepT0(s, t)) / 1000)}</span>` : '';
   const row = x => `<div class="ti ${stc(x[1])}"><span class="g">${mi(x[1] === 'done' ? MI.check : x[1] === 'now' ? MI.cdot : MI.circ, 14)}</span><span class="t">${esc(x[0])}</span>${time(x)}</div>`;
   const rows = open ? list.map(row).join('') : cur ? row(cur) : '<div class="ti none">All done</div>';
-  return `<div class="tdock">${head}<div class="tl">${rows}</div></div>`;
+  return agents + `<div class="tdock">${head}<div class="tl">${rows}</div></div>`;
 }
 // a task list update shows only what changed since the previous one; the full list lives in the task bar above the composer
 function todoHtml(s, m, i) {
@@ -183,7 +184,7 @@ function userHtml(s, m, i, canRewind) {
   const n = m.user.split('\n').length, long = n > 8 || m.user.length > 600, key = 'u:' + s.id + ':' + i;
   const ut = userText(s, m.user), body = !long ? ut : S.open[key] ? `${ut}<button class="umore" data-copen="${key}">Show less</button>` : `<div class="ufade">${ut}</div><button class="umore" data-copen="${key}">Show more · ${n} lines</button>`;
   const steer = m.steer ? `<span class="ulab steer">${mi(MI.steer, 11)}Steer${m.read ? '' : '<span class="w">· waiting to be read</span>'}</span>` : '';
-  return `<div class="uwrap" data-mi="${i}">${steer}<div class="user">${body}</div>${m.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${m.paste.lines.toLocaleString('en')} lines · ${m.paste.kb} KB</span></span>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts">${canRewind === 'busy' ? `<button disabled title="Available when the agent is idle">` : `<button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it">`}${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>`;
+  return `<div class="uwrap" data-mi="${i}">${steer}${mediaPaste(m.paste)}${mediaChips(m.attachments)}${m.layout ? `<details><summary>Layout data</summary>${esc(m.layout)}</details>` : ''}${body ? `<div class="user">${body}</div>` : ''}${m.held ? '<span class="ulab held">Sends when the worktree is ready</span>' : ''}${canRewind ? `<div class="uacts">${canRewind === 'busy' ? `<button disabled title="Available when the agent is idle">` : `<button data-act="rewind" data-i="${i}" title="Go back to before this prompt and edit it">`}${mi(MI.pencil, 11)}Edit from here</button></div>` : ''}</div>`;
 }
 // an agy subagent's card: who works, on what model, and for how long; one line of its latest step while it
 // works, or of the first finding of what it sent back; its task, steps and full report each open on their own
@@ -203,6 +204,8 @@ function agySubHtml(s, m, i) {
     ${open('prompt') ? `<div class="sec pr">${esc(b.prompt)}</div>` : ''}${open('steps') ? `<div class="sec">${steps.map(step).join('')}</div>` : ''}${open('report') && b.report ? `<div class="sec">${md(b.report)}</div>` : ''}</div>`;
 }
 function msgHtml(s, m, i, canRewind) {
+  if (m.native) return nativeHandoff(s, m.native);
+  if (m.reportId) return nativeReport(s, m.reportId);
   const last = i === s.msgs.length - 1;
   if (m.user !== undefined) return userHtml(s, m, i, canRewind);
   if (m.md !== undefined) {
@@ -224,19 +227,10 @@ function msgHtml(s, m, i, canRewind) {
   if (m.todo) return todoHtml(s, m, i);
   if (m.wake) return wakeSetHtml(s, m);
   if (m.receipt && m.by === 'chasm') return `<div class="receipt chasm">${mi(MI.shieldx, 13, 'no')}<span class="gby">Chasm</span><span class="w">Denied: ${esc(m.why)}</span><span class="mono">${esc(m.cmd)}</span></div>`;
-  if (m.receipt) return `<div class="receipt">${m.receipt === 'allowed' ? mi(MI.shield, 13) : mi(MI.shieldx, 13, 'no')}<span class="w">${m.receipt === 'allowed' ? 'Allowed' : 'Denied'}</span><span class="mono">${esc(m.cmd)}</span></div>`;
-  if (m.answered) return `<div class="receipt">${mi(MI.check, 13)}<span class="aq">${esc(m.answered)}</span><span class="w">→</span><span class="aa">${esc(m.a)}</span></div>`;
-  if (m.approval) return caps(s).always ? `<div class="appr"><div class="q"><span class="st approval"></span><span class="qt">Allow <span class="tk">${m.approval}</span> to run this command?</span></div><pre class="mono">${esc(m.cmd)}</pre>${unattWait(s, m)}
-      <div class="foot"><div class="ahint">${mi(MI.info, 12)}The composer kept focus, so typing can't answer this. <kbd>↵</kbd> sends your message and denies. <kbd>⌥↵</kbd> allows.</div>
-      <div class="btns"><button class="btn pri" data-act="allow">Allow once<kbd class="k-a">↵</kbd><kbd class="k-b">⌥↵</kbd></button><button class="btn" data-act="allowAlways">Always allow <span class="mono">${esc(m.cmd.split(' ').slice(0, 2).join(' '))}</span></button><span class="sp"></span><button class="btn" data-act="deny">Deny<kbd class="k-a">esc</kbd></button></div></div></div>`
-    // agy offers only allow and deny, once each, and a denial carries no reason
-    : `<div class="appr"><div class="q"><span class="st approval"></span><span class="qt">Allow <span class="tk">${m.approval}</span> to run this command?</span></div><pre class="mono">${esc(m.cmd)}</pre>
-      <div class="foot"><div class="ahint">${mi(MI.info, 12)}The composer kept focus, so typing can't answer this. <kbd>↵</kbd> denies, then sends your message as the next prompt. <kbd>⌥↵</kbd> allows.</div>
-      <div class="btns"><button class="btn pri" data-act="allow">Allow<kbd class="k-a">↵</kbd><kbd class="k-b">⌥↵</kbd></button><button class="btn" data-act="deny">Deny<kbd class="k-a">esc</kbd></button><span class="sp"></span><span class="anote" title="agy offers no always-allow, and a denial can't carry a reason">agy has no always-allow</span></div></div></div>`;
-  if (m.form) return formHtml(m);
-  if (m.ask) return `<div class="appr k-ask"><div class="q"><span class="st approval"></span>${esc(m.ask)}</div>
-      <div class="opts">${m.opts.map((o, k) => `<button class="opt ${S.qpick === k ? 'hi' : ''}" data-ans="${k}"><kbd>${k + 1}</kbd><div><div class="ol">${esc(o.l)}</div><div class="od">${esc(o.d)}</div></div></button>`).join('')}</div>
-      <div class="foot"><div class="alt">Press<kbd>1</kbd>–<kbd>${m.opts.length}</kbd>to pick, or type your own answer below</div></div></div>`;
+  if (m.receipt) return `<div class="receipt">${m.receipt === 'allowed' ? mi(MI.shield, 13) : mi(MI.shieldx, 13, 'no')}<span class="w">${m.receipt === 'allowed' ? 'Allowed' : 'Denied'}</span><span class="mono">${esc(m.cmd)}</span>${m.feedback ? `<span>${esc(m.feedback)}</span>` : ''}</div>`;
+  if (m.answered) return answerHtml(m);
+  if (m.inline) return m.skipped ? '<div class="receipt">Not answered</div>' : questionHtml({ ...m, ask: m.inline }, i);
+  if (m.approval || m.form || m.ask) return requestWait(s, m);
   if (m.signin) return `<div class="nbox"><div class="nh">${mi(MI.warn, 13)}agy is signed out</div><div class="nd">The turn didn't start. Run <code>agy</code> in a terminal once to sign in, then try again.</div><div class="btns"><button class="btn" data-act="agyLogin">${mi(MI.term, 13)}Open a terminal running agy</button><button class="btn quiet" data-act="agyRetry">Try again</button></div></div>`;
   // a request chasm doesn't serve is refused on the spot, so the agent never waits on it
   if (m.unsup) return `<div class="unsup">${mi(MI.info, 12)}<span>${esc(m.unsup.what)}</span><code>${esc(m.unsup.method)}</code><span class="sp"></span><span class="w" title="chasm answers requests it doesn't serve with an error, and the agent carries on">Refused automatically</span></div>`;
@@ -301,7 +295,7 @@ function convHtml(s) {
     // a finished turn keeps the prompt, the final answer and any decisions; the work between folds away
     const lastTool = Math.max(...idx.filter(i => s.msgs[i].tool || s.msgs[i].todo || s.msgs[i].think));
     const fin = [...idx].reverse().find(i => s.msgs[i].md && i > lastTool);
-    const keep = i => { const m = s.msgs[i]; return i === fin || m.user !== undefined || m.wake || m.note || m.receipt || m.answered || m.raw || m.unsup || m.compact; };
+    const keep = i => { const m = s.msgs[i]; return i === fin || m.native || m.reportId || m.user !== undefined || m.wake || m.inline || m.note || m.receipt || m.answered || m.raw || m.unsup || m.compact; };
     const head = idx.filter(i => s.msgs[i].user !== undefined), open = S.open[`fold:${s.id}:${ti}`];
     const rest = idx.filter(i => !head.includes(i)), hidden = rest.filter(i => !keep(i));
     h += rows(head);
@@ -315,16 +309,18 @@ const syncSpin = root => root.querySelectorAll('.st.running').forEach(e => { e.s
 function renderMain(keepScroll) {
   const s = current(), c = $('conv');
   syncPanes(); renderBtw();
+  renderNativePane(s);
   $('composer').style.display = s ? '' : 'none';
   const ew = !s && wtSel(S.sel[S.profile] || '');
   if (ew && !winsOf(ew).list.length) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bs">${esc(noGit(ew) ? projOf(ew).path : ew.name)} has no windows.</div><div class="bbtns"><button class="btn" data-act="emptyShell" ${S.offline ? "disabled" : ""}>New Shell</button><button class="btn" data-act="emptyAgent" ${S.offline ? "disabled" : ""}>New Agent</button></div></div>`; return; }
-  if (!s) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bic">${mi(MI.spark, 18)}</div><div class="bt">No session selected</div><div class="kline"><kbd>⌘K</kbd>to search<span>·</span><kbd>⌃T</kbd>for a new agent<span>·</span><kbd>⌃F</kbd><kbd>c</kbd>for a terminal</div></div>`; return; }
+  if (!s) { $('mhead').innerHTML = ''; $('jumpl').classList.remove('on'); $('mmap').classList.remove('on'); c.innerHTML = `<div class="blank"><div class="bic">${mi(MI.spark, 18)}</div><div class="bt">No session selected</div><div class="kline"><kbd>⌘K</kbd>to search<span>·</span><kbd>⌘T</kbd>for a new agent<span>·</span><kbd>⌃F</kbd><kbd>c</kbd>for a terminal</div></div>`; return; }
   $('composer').style.display = '';
   const w = wtOf(s), p = projOf(w), keep = S.mainId === s.id && (S.detached || keepScroll) ? c.scrollTop : null, k = waitOf(s);
-  const stl = s.stopping ? 'Stopping…' : s.starting ? 'Starting the agent…' : s.setup ? 'Setting up the worktree' : k === 'ask' ? 'Waiting for your answer' : k === 'limited' ? `Usage limit · resets at ${s.reset}` : k === 'failed' ? (s.off ? 'Stopped unexpectedly' : lastMsg(s).signin ? 'agy is signed out' : 'Last turn failed') : k === 'off' ? (s.off.why === 'crash' ? 'Exited · ' + (s.off.sig || 'crashed') : 'Not running') : k === 'stopped' ? 'Stopped' : k === 'bg' ? `Idle · ${s.bg.cmd} running` : stText[s.state];
-  $('mhead').innerHTML = `<div class="mhead"><div class="hrow"><h1>${esc(s.title)}</h1>${chatActs()}</div>
+  const children = nativeAgents(s).filter(nativeLive), waiting = children.find(a => a.state === 'approval');
+  const stl = waiting ? esc(waiting.model) + ' needs approval' + (children.length > 1 ? `<span class="dim">${children.length - 1} more working</span>` : '') : children.length && !inTurn(s) ? `${children.length} agent${children.length > 1 ? 's' : ''} working` : s.stopping ? 'Stopping…' : s.starting ? 'Starting the agent…' : s.setup ? 'Setting up the worktree' : k === 'ask' ? 'Waiting for your answer' : k === 'limited' ? `Usage limit · resets at ${s.reset}` : k === 'failed' ? (s.off ? 'Stopped unexpectedly' : lastMsg(s).signin ? 'agy is signed out' : 'Last turn failed') : k === 'off' ? (s.off.why === 'crash' ? 'Exited · ' + (s.off.sig || 'crashed') : 'Not running') : k === 'stopped' ? 'Stopped' : k === 'bg' ? `Idle · ${s.bg.cmd} running` : stText[s.state];
+  $('mhead').innerHTML = `<div class="mhead"><div class="hrow"><h1>${esc(s.title)}</h1>${s.closedSide ? '<button data-reopen-side title="Reopen side chat (⇧⌘T)">Reopen side chat</button>' : ''}${pageButton(s)}${chatActs()}</div>
     <div class="crumbs"><span class="stlabel ${s.state} k-${k}" ${!live(s) || s.draft || s.setup ? '' : `title="${esc(s.off ? offText(s) : onText(s))}"`}>${statusIcon(s)}${stl}</span><span class="sep"></span>
-    <span class="cr hot" data-act="handoverMenu" title="Continue in another agent">${hbHtml(s.harness)}${hname(s.harness)}<span class="dim">${esc(mname(s.harness, s.model))}</span></span>${hbMark(s)}<span class="sep"></span>
+    <span class="cr hot" data-act="handoverMenu" title="Continue in another agent">${hbHtml(s.harness)}${hname(s.harness)}<span class="dim">${esc(mname(s.harness, s.model))}</span></span>${hbMark(s)}${HMODES[s.harness]?.length ? `<span class="sep"></span><span class="cr">${esc(MODES[modeOf(s)][0])}</span>` : ''}<span class="sep"></span>
     <span class="cr loc ${w.deleted ? '' : 'hot'}" ${w.deleted ? '' : 'data-act="locMenu"'}>${locHtml(w)}</span>${prBadge(w)}</div></div>
     ${w.deleted ? `<div class="banner warn">${mi(MI.warn)}Worktree removed. This transcript is read-only.</div>` : s.unatt && live(s) ? unattBanner(s) : !harnOk(s.harness, profOf(s)) && !busy(s) ? `<div class="banner warn">${mi(MI.warn)}${harnWhy(s.harness, profOf(s))}, so this session can't continue. ${harnFix(s.harness, profOf(s))}, then send a message.</div>` : profOf(s) !== p.profile ? `<div class="banner">${pdot(profOf(s))}Ran under the ${esc(PROFILES[profOf(s)].label)} profile's accounts in a ${esc(PROFILES[p.profile].label)} project, so it's listed in ${esc(PROFILES[profOf(s)].label)}. Sending a message resumes it with ${esc(PROFILES[profOf(s)].label)}'s accounts.</div>` : s.origin === 'cli' && !live(s) ? `<div class="banner">${mi(MI.info)}Started in the CLI. Sending a message resumes it here.</div>` : ''}`;
   c.innerHTML = s.msgs.length || s.setup ? `<div class="col">${convHtml(s)}${s.setup ? setupHtml(s) : ''}</div>` : `<div class="blank"><div class="bic">${mi(MI.spark, 18)}</div><div class="bt">New session</div>${locBar(s)}</div>`;
@@ -346,24 +342,39 @@ function renderMain(keepScroll) {
 // queue, task list, attachments, context and the send button: everything around the text box
 function renderComposer() {
   const s = current(); if (!s) return;
-  const v = !!$('input').value.trim() || !!S.paste, run = inTurn(s), m = lastMsg(s), hold = document.body.classList.contains('cmdheld');
+  const v = !!$('input').value.trim() || hasAttachments(), m = lastMsg(s), run = inTurn(s) && !m.nativeId;
+  const own = composerCommand(s, $('input').value.trim());
   let dock = '';
   // work the turn started that outlives it, such as a dev server
   if (s.bg) dock += `<div class="bgdock"><div class="bh">${mi(MI.term, 13)}<span>Running</span><code>${esc(s.bg.cmd)}</code><span class="f">· ${esc(s.bg.url)}</span><span class="sp"></span>${since(s.bg.t0)}<button data-act="bgdetails">${S.bgOpen ? 'Hide output' : 'Details'}</button><button data-act="bgstop">Stop</button></div>${S.bgOpen ? `<pre class="mono">${esc(s.bg.log)}</pre>` : ''}</div>`;
   dock += taskDock(s, true);
   if (s.queue.length) dock += `<div class="qdock"><div class="qh"><span>${s.queue.length} queued${s.setup ? ' · runs after setup' : s.qpaused ? (s.qpaused === 'reboot' ? ' · paused after a reboot' : ' · paused after Stop') : run ? ' · runs after this turn' : ''}</span><span class="sp"></span>${s.qpaused ? '<button class="link" data-act="qresume">Resume</button>' : ''}</div>${s.queue.map((q, k) => `<div class="qi"><span class="n">${k + 1}</span><span class="t">${esc(q.user)}</span><button data-act="qedit" data-i="${k}">Edit</button><button data-act="qsend" data-i="${k}">Send now</button><button data-act="qrm" data-i="${k}" title="Remove from queue">${mi(MI.x, 11)}</button></div>`).join('')}</div>`;
+  if (s.goal) dock += `<div class="bgdock"><div class="bh"><strong>${s.goal.paused ? 'Goal paused' : run ? 'Pursuing goal' : 'Goal set'}</strong><span class="goal-text">${esc(s.goal.text)}</span><button data-act="goalToggle">${s.goal.paused ? 'Resume' : 'Pause'}</button><button data-act="goalClear">Clear</button></div></div>`;
   $('cdock').innerHTML = dock;
+  renderRequest(s);
   acScan();
   // drafts set aside with ⌘S; unlike the queue, nothing here is sent on its own
-  $('stashw').innerHTML = s.stash.length ? `${S.stashOpen ? `<div class="sdrawer"><div class="mh">Stashed in this session</div>${s.stash.map((x, k) => `<div class="si" data-act="unstash" data-i="${k}" title="Put back in the composer">${mi(MI.bookmark, 12)}<span class="t">${esc(x.t.trim().split('\n')[0])}</span><span class="w">${fmtAgo(Math.floor((Date.now() - x.at) / 60000))}</span><button data-act="stashrm" data-i="${k}" title="Delete">${mi(MI.x, 10)}</button></div>`).join('')}</div>` : ''}<button class="stasht ${S.stashOpen ? 'on' : ''}" data-act="stash" title="Stashed drafts. ⌘S stashes what you are typing.">${mi(MI.bookmark, 11)}Stash<span class="c">${s.stash.length}</span></button>` : '';
-  $('cattach').innerHTML = (S.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${S.paste.lines.toLocaleString('en')} lines · ${S.paste.kb} KB</span><button data-act="unpaste" title="Remove">${mi(MI.x, 10)}</button></span>` : '');
+  $('stashw').innerHTML = s.stash.length ? `${S.stashOpen ? `<div class="sdrawer"><div class="mh">Stashed in this session</div>${s.stash.map((x, k) => `<div class="si" data-act="unstash" data-i="${k}" title="Put back in the composer">${mi(MI.bookmark, 12)}<span class="t">${esc(x.t.trim().split('\n')[0] || x.attachments?.[0]?.name || 'Pasted text')}</span><span class="w">${fmtAgo(Math.floor((Date.now() - x.at) / 60000))}</span><button data-act="stashrm" data-i="${k}" title="Delete">${mi(MI.x, 10)}</button></div>`).join('')}</div>` : ''}<button class="stasht ${S.stashOpen ? 'on' : ''}" data-act="stash" title="Stashed drafts. ⌘S stashes what you are typing.">${mi(MI.bookmark, 11)}Stash<span class="c">${s.stash.length}</span></button>` : '';
+  $('cattach').innerHTML = (S.paste ? `<span class="pchip">${mi(MI.paste, 12)}Pasted text<span class="s">${S.paste.lines.toLocaleString('en')} lines · ${S.paste.kb} KB</span><button data-act="unpaste" title="Remove">${mi(MI.x, 10)}</button></span>` : '') + mediaChips(S.attachments, true);
+  const rows = mcpRows(s), attention = rows.some(r => needsLogin(r) || r.status === 'Failed');
+  let mark = $('mcpIndicator');
+  if (!mark) {
+    mark = document.createElement('button'); mark.id = 'mcpIndicator'; mark.dataset.act = 'mcpMenu';
+    mark.textContent = 'MCP'; $('ctxr').before(mark);
+  }
+  mark.hidden = !rows.length || $('input').disabled;
+  mark.classList.toggle('attention', attention);
   const max = CTXMAX[s.harness], pct = Math.min(1, s.ctx / max), col = pct > .9 ? 'var(--fail)' : pct > .7 ? 'var(--wait)' : 'var(--muted)';
   $('ctxr').innerHTML = `${ringSvg(pct, col)}<span>${Math.round(pct * 100)}%</span><div class="cpop"><div class="r"><span>Context</span><b>${kTok(s.ctx)} / ${kTok(max)}</b></div><div class="bar"><i style="width:${pct * 100}%;background:${col}"></i>${caps(s).ctxSplit ? '<u style="left:92%"></u>' : ''}</div>${caps(s).ctxSplit ? `<div class="r"><span>Messages</span><b>${kTok(s.ctx * .82)}</b></div><div class="r"><span>Tools and system</span><b>${kTok(s.ctx * .18)}</b></div><div class="f">Compacts automatically at about ${kTok(max * .92)}</div>` : '<div class="f">agy reports only the total, not what it is made of</div>'}</div>`;
   $('cact').innerHTML = s.setup ? `<span class="kh w">Sends when the worktree is ready</span><button class="sendb ${v ? 'pri' : ''}" data-act="send">Send<kbd>↵</kbd></button>`
+    : m.form || m.ask ? `<button class="sendb ${v ? 'pri' : ''}" data-act="send" ${v ? '' : 'disabled'}>Answer<kbd>↵</kbd></button>`
+    : own?.hint ? `<span class="kh">${esc(own.hint)}</span><button class="sendb" disabled>${own.label}</button>`
+    : own ? `<button class="sendb pri" data-act="send">${own.label}<kbd>↵</kbd></button>`
     : s.stopping ? '<button class="sendb" disabled>Stopping…</button>'
     : run && !v ? `<button class="sendb" data-act="stop" title="${s.harness === 'agy' ? 'Stop the turn. agy cancels the running command.' : 'Stop the agent'}"><span class="sq"></span>Stop<kbd>esc</kbd></button>`
-    : run ? (hold ? '<span class="kh"><kbd>↵</kbd>queue</span><button class="sendb pri" data-act="steer">Steer<kbd>⌘↵</kbd></button>' : '<span class="kh"><kbd>⌘↵</kbd>steer</span><button class="sendb pri" data-act="send">Queue<kbd>↵</kbd></button>')
+    : run ? '<span class="kh"><kbd>⌘↵</kbd>steer</span><button class="sendb pri" data-act="send">Queue<kbd>↵</kbd></button>'
     : `<button class="sendb ${v ? 'pri' : ''}" data-act="send">Send<kbd>↵</kbd></button>`;
+  fitComposer();
 }
 // while you type next to a pending approval, Enter belongs to the composer and the card says so
 function composing() { const s = current(); document.body.classList.toggle('composing', !!s && document.activeElement === $('input') && !!$('input').value.trim() && !!lastMsg(s).approval); }

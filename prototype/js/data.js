@@ -133,6 +133,12 @@ function generic(title, summary) {
 const longChat = turns => turns.flatMap(([u, a], i) => [{ user: u, secs: 20 + (i * 37) % 160 }, ...(i % 3 === 1 ? [{ tool: 'Edit', arg: 'src/auth/sso.ts', res: `+${4 + i % 7} −${i % 4}`, out: `@@ -${40 + i},3 +${40 + i},4 @@\n   const state = sign(payload);\n+  payload.next = safeNext(next);\n   return redirect(idp, state);` }] : []), { md: a }]);
 
 let SESSIONS = [
+  { id: 'cx91e322', wt: 'c-main', harness: 'codex', model: 'gpt-6-astra', title: 'Choose a chart library', state: 'idle', ago: 7, msgs: [
+    { user: 'Compare chart libraries for the usage page.' },
+    { md: 'The current charts only need a scale and a small set of SVG paths.' },
+    { inline: 'Which tradeoff matters most?', opts: [{ l: 'Bundle size', d: 'Keep our existing SVG renderer.' }, { l: 'More chart types', d: 'Try a chart library.' }] },
+    { md: 'I also checked the test fixtures. Both options support the date range we use.' },
+  ] },
   { id: '7f3a9c21', wt: 'b-round', harness: 'claude', model: 'opus', title: 'Fix off-by-one-cent in split invoices', state: 'approval', ago: 1, ctx: 148000, msgs: T.rounding },
   { id: 'c81e02aa', wt: 'c-charts', harness: 'pi', model: 'gpt-5.2', title: 'Stacked area chart for usage by product', state: 'running', ago: 0, seen: 2, ctx: 61000, msgs: T.charts, steps: [
     { tool: 'Bash', arg: 'pnpm vitest run src/charts', ms: 26000, exit: 0, out: [' RUN  v2.1.8 web/', '', ...['DailySpend renders one bar per day', 'DailySpend shares the date range', 'ChartFrame formats the y axis in dollars', 'ChartFrame hides the legend under 2 series', 'palette keeps product order stable', 'useUsage groups by product', 'useUsage refetches on range change', 'tooltip sums stacked values'].map((t, i) => ` ✓ src/charts/${['DailySpend', 'DailySpend', 'ChartFrame', 'ChartFrame', 'palette', 'useUsage', 'useUsage', 'tooltip'][i]}.test.tsx > ${t} ${40 + i * 13}ms`), '', ' Test Files  5 passed (5)', '      Tests  8 passed (8)', '   Duration  4.81s'].join('\n') },
