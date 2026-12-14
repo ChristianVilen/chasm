@@ -317,15 +317,12 @@ document.cookie = "c=1";
    display:block;background:rgb(0,0,255)"></a>
 <button id="blank" style="position:absolute;left:0;top:60px;width:100px;height:30px;
    border:0;background:rgb(255,255,0)"></button>
-<input id="field" style="position:absolute;left:120px;top:0;width:10px;height:10px">
 <script>
-// Focus events fire only while the page has focus. The blur stops the
-// caret blinking.
-field.onfocus = () => {
-    document.body.style.background = "rgb(255,0,255)";
-    field.blur();
-};
-field.focus();
+// An element's focus event isn't a test: WebKitGTK before 2.54 fires
+// it on a page without focus.
+const focused = () => document.body.style.background = "rgb(255,0,255)";
+if (document.hasFocus()) focused();
+addEventListener("focus", focused);
 addEventListener("beforeunload", e => { e.preventDefault(); e.returnValue = ""; });
 blank.onclick = () => location = "about:blank";
 </script></body></html>"#;
