@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Local x86-64 builds and installed upgrades. See dev/linux-install.md.
+# CHASM_RELEASE=1 makes the build a release build (dev/releasing.md).
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,7 +26,7 @@ case $1 in
     # A fresh target also handles source archives with older mtimes.
     podman run --rm -v "$PWD:/src:ro" -v "${rust%/bin/rustc}:/rust:ro" \
       -v "$out/cargo:/cargo" -v /target -v "$out:/out" \
-      -e CHASM_BUILD_ID="$2" -e CHASM_BUILD_SEQ="$3" \
+      -e CHASM_BUILD_ID="$2" -e CHASM_BUILD_SEQ="$3" -e CHASM_RELEASE="${CHASM_RELEASE:-0}" \
       localhost/chasm-linux-release-builder bash scripts/linux-release/package
     ;;
   check)
