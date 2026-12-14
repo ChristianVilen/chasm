@@ -26,8 +26,6 @@ pub(super) struct Host {
     engine: Engine,
     /// The page's own place in GPUI's focus.
     pub(super) focus: FocusHandle,
-    /// A page was asked for, so there is one to reload or go back to.
-    asked: Cell<bool>,
     shown: Cell<bool>,
     /// Whether the page was told it has the keys.
     keys: Cell<bool>,
@@ -78,7 +76,6 @@ impl Host {
         Rc::new(Self {
             engine: Engine::new(status_tx, frames_tx),
             focus,
-            asked: Cell::new(false),
             shown: Cell::new(false),
             keys: Cell::new(false),
             frame: RefCell::new(None),
@@ -87,14 +84,7 @@ impl Host {
         })
     }
 
-    pub fn has_page(&self) -> bool {
-        self.asked.get()
-    }
-
     pub fn load(&self, address: Option<&chasm_protocol::BrowserUrl>) {
-        if address.is_some() {
-            self.asked.set(true)
-        }
         self.engine.load(address)
     }
 

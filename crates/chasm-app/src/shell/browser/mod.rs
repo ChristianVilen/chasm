@@ -378,6 +378,14 @@ impl Browser {
             },
         )
         .detach();
+        // Leaving the field, other than by opening what it holds, leaves
+        // the page where it was and shows its address again.
+        let address = editor(1, true, cx);
+        address.update(cx, |e, _| e.set_select_all_on_focus_click(true));
+        cx.on_blur(&address.focus_handle(cx), window, |b, _, cx| {
+            b.revert_address(cx)
+        })
+        .detach();
         cx.on_release(|b, cx| {
             b.host.hide(cx);
             #[cfg(target_os = "linux")]
@@ -396,7 +404,7 @@ impl Browser {
             annotate_when_shown: Cell::new(false),
             bounds: Default::default(),
             scale: Cell::new(1.),
-            address: editor(1, true, cx),
+            address,
             page: None,
             pending: None,
             editor: editor(3, false, cx),
@@ -563,8 +571,8 @@ impl Browser {
         // A request must never replace a note, a capture or an address
         // the user is editing. Repeating the current URL keeps page state.
         if let Some(url) = url
-            && (matches!(self.mode, Mode::Live)
-                || (matches!(self.mode, Mode::Address) && self.address.read(cx).text().is_empty()))
+            && matches!(self.mode, Mode::Live | Mode::Address)
+            && !self.address_edited(cx)
         {
             self.pending =
                 (self.page.as_deref() != Some(&shown_address(url.as_str()))).then_some(url);
@@ -572,14 +580,15 @@ impl Browser {
         cx.notify();
     }
 
+    /// Opens `url` and gives the page the keys, or leaves an address
+    /// that can't open where it is, to be fixed.
     fn load(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.navigate(url, cx);
-        if matches!(self.mode, Mode::Live) {
+        if self.navigate(url, cx) {
             self.focus(window, cx);
         }
     }
 
-    fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
+    fn navigate(&mut self, url: &str, cx: &mut Context<Self>) -> bool {
         if let Some(address) = host::address(url) {
             let shown = shown_address(url);
             self.address.update(cx, |e, cx| e.set_text(&shown, cx));
@@ -589,25 +598,30 @@ impl Browser {
             self.loaded = false;
             self.error = None;
             self.host.load(Some(&address));
+            cx.notify();
+            true
         } else {
             self.error = Some("Enter a localhost or loopback HTTP(S) URL.".into());
+            cx.notify();
+            false
         }
-        cx.notify();
     }
 
-    /// Puts the page aside for the address field, holding the page's
-    /// address selected, so typing replaces it.
-    fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.host.hide(cx);
-        self.mode = Mode::Address;
-        self.error = None;
-        let page = self.page.clone().unwrap_or_default();
-        self.address.update(cx, |e, cx| {
-            e.set_text(&page, cx);
-            e.select_range(0..page.len(), cx)
-        });
-        self.focus(window, cx);
-        cx.notify();
+    /// Puts the page's address back in the field, undoing what was typed.
+    fn revert_address(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.page.clone() {
+            self.address.update(cx, |e, cx| {
+                e.set_text(&page, cx);
+                e.select_range(0..0, cx)
+            });
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    /// Whether the field holds something other than the page's address.
+    fn address_edited(&self, cx: &App) -> bool {
+        self.address.read(cx).text() != self.page.as_deref().unwrap_or_default()
     }
 
     fn freeze(&mut self, window: &mut Window, cx: &mut Context<Self>) {

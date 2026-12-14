@@ -262,7 +262,6 @@ fn agent_browser_requests_reveal_the_pane_without_replacing_work(cx: &mut TestAp
         assert_eq!(b.split, Direction::Left);
         assert!(!b.collapsed);
         assert_eq!(b.pending.take().as_ref(), Some(&url));
-        assert!(!b.host.has_page());
         b.address.update(cx, |e, cx| e.set_text("localhost:8", cx));
         b.request(Some(url.clone()), None, cx);
         assert!(b.pending.is_none());
@@ -589,6 +588,110 @@ mod in_the_shell {
         cx.simulate_keystrokes(ANNOTATE);
         assert_eq!(mode(cx), "live");
         assert!(cx.update(|w, _| composer.is_focused(w)));
+    }
+
+    /// The address bar acts as a browser's: a click that focuses it
+    /// selects the whole address, later clicks place the caret, a double
+    /// click selects a word and a triple click all of it. The page stays
+    /// beside it throughout. Esc and a press elsewhere put the page's
+    /// address back and leave the field; Return opens what it holds.
+    #[gpui::test]
+    fn the_address_bar_selects_and_reverts_as_a_browsers_does(cx: &mut TestAppContext) {
+        const PAGE: &str = "localhost:5173/list?page=2";
+        let (_shell, browser, cx) = shown(cx);
+        // Focus is only lost from an active window.
+        cx.update(|window, _| window.activate_window());
+        let composer = cx.update(|window, cx| window.focused(cx)).unwrap();
+        load(&browser, cx);
+        browser.update(cx, |b, cx| {
+            b.page = Some(PAGE.into());
+            b.address.update(cx, |e, cx| e.set_text(PAGE, cx));
+        });
+        cx.run_until_parked();
+        let field = cx.debug_bounds("browser-address-field").expect("a field");
+        // Over "list", well inside the text.
+        let at = |x: f32| point(field.left() + px(x), field.center().y);
+        let word = at(150.);
+        let press =
+            |count: usize, from: Point<Pixels>, to: Point<Pixels>, cx: &mut VisualTestContext| {
+                cx.simulate_event(gpui::MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: from,
+                    modifiers: Modifiers::none(),
+                    click_count: count,
+                    first_mouse: false,
+                });
+                if from != to {
+                    cx.simulate_event(MouseMoveEvent {
+                        position: to,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    });
+                }
+                cx.simulate_event(gpui::MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: to,
+                    modifiers: Modifiers::none(),
+                    click_count: count,
+                });
+                cx.run_until_parked();
+            };
+        let state = |cx: &mut VisualTestContext| {
+            browser.update_in(cx, |b, w, cx| {
+                assert!(matches!(b.mode, Mode::Live), "the page went away");
+                let e = b.address.read(cx);
+                let focused = e.focus_handle(cx).is_focused(w);
+                (e.text().to_owned(), e.selected_range(), focused)
+            })
+        };
+        let all = 0..PAGE.len();
+
+        press(1, word, word, cx);
+        assert_eq!(state(cx), (PAGE.into(), all.clone(), true), "first click");
+        press(1, word, word, cx);
+        let (_, caret, focused) = state(cx);
+        assert!(focused && caret.is_empty() && caret.start > 0, "{caret:?}");
+        press(2, word, word, cx);
+        let (_, selected, _) = state(cx);
+        assert_eq!(&PAGE[selected], "list", "double click");
+        press(3, word, word, cx);
+        assert_eq!(state(cx).1, all, "triple click");
+
+        // Typing replaces the address; Esc puts it back and leaves.
+        cx.simulate_input("localhost:9");
+        assert_eq!(state(cx).0, "localhost:9");
+        cx.simulate_keystrokes("escape");
+        assert_eq!(state(cx), (PAGE.into(), 0..0, false), "Esc");
+
+        // A press elsewhere leaves the field and the page's address too.
+        press(1, word, word, cx);
+        cx.simulate_input("localhost:9");
+        cx.update(|w, cx| w.focus(&composer, cx));
+        cx.run_until_parked();
+        assert_eq!(state(cx), (PAGE.into(), 0..0, false), "blur");
+
+        // A drag from an unfocused field selects what it covers.
+        press(1, at(60.), word, cx);
+        let (_, dragged, focused) = state(cx);
+        assert!(
+            focused && !dragged.is_empty() && dragged != all,
+            "{dragged:?}"
+        );
+
+        // Return opens what the field holds: here an address that can't
+        // open, which stays to be fixed.
+        press(3, word, word, cx);
+        cx.simulate_input("example.test");
+        cx.simulate_keystrokes("enter");
+        let (text, _, focused) = state(cx);
+        assert!(focused && text == "example.test", "{text:?} {focused}");
+        browser.read_with(cx, |b, _| {
+            assert_eq!(
+                b.error.as_deref(),
+                Some("Enter a localhost or loopback HTTP(S) URL.")
+            )
+        });
+        assert!(cx.update(|w, _| !composer.is_focused(w)));
     }
 
     /// A link or a frame the page was refused leaves the page as it was,

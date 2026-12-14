@@ -123,6 +123,38 @@ fn on_page(at: Point<Pixels>, pane: Rect, scale: f32) -> Point<Pixels> {
     (at - pane.origin).map(|c| c / scale)
 }
 
+/// The page's address as the unfocused field shows it, over the field's
+/// own text and letting presses through to it: the path gives way
+/// before the host and its port do.
+fn shown_page(page: &str, narrow: bool) -> Div {
+    let (host, path) = page.split_at(page.find('/').unwrap_or(page.len()));
+    let host = match host.strip_prefix("localhost") {
+        Some(port) if narrow && port.starts_with(':') => port,
+        _ => host,
+    };
+    let mut path = div()
+        .min_w_0()
+        .truncate()
+        .text_color(style::muted())
+        .child(SharedString::from(path.to_owned()));
+    path.style().flex_shrink = Some(1000.);
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .overflow_hidden()
+        .ty(style::ty::CODE)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(style::text())
+                .child(SharedString::from(host.to_owned())),
+        )
+        .child(path)
+}
+
 impl Browser {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
@@ -130,9 +162,11 @@ impl Browser {
             return;
         }
         match (&self.mode, key.key.as_str()) {
-            (Mode::Address, "escape") if self.host.has_page() => {
+            // Esc puts back the page's address and leaves the field, as
+            // a browser's does.
+            (Mode::Live, "escape") if self.address.focus_handle(cx).is_focused(window) => {
                 cx.stop_propagation();
-                self.resume(cx);
+                self.revert_address(cx);
                 self.focus(window, cx);
             }
             (Mode::Frozen { crop: Some(_), .. }, "enter") if key.modifiers.secondary(cx) => {
@@ -177,22 +211,12 @@ impl Browser {
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(Close)))
         };
         let cancel = || {
-            text_button("browser-cancel", "Cancel", "esc").on_click(cx.listener(
-                |b, _: &ClickEvent, w, cx| match b.mode {
-                    Mode::Address => {
-                        b.resume(cx);
-                        b.focus(w, cx)
-                    }
-                    _ => b.stop_annotating(w, cx),
-                },
-            ))
+            text_button("browser-cancel", "Cancel", "esc")
+                .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.stop_annotating(w, cx)))
         };
         let label = |text: &'static str| div().flex_1().min_w_0().truncate().child(text);
         match &self.mode {
-            Mode::Address => bar
-                .child(self.address_field(window, cx))
-                .when(self.host.has_page(), |bar| bar.child(cancel()))
-                .child(close()),
+            Mode::Address => bar.child(self.address_field(window, cx)).child(close()),
             Mode::Live => bar
                 .child(
                     icon_button("browser-reload", Icon::Refresh).on_click(cx.listener(
@@ -203,7 +227,7 @@ impl Browser {
                         },
                     )),
                 )
-                .child(self.address_pill(window, cx))
+                .child(self.address_field(window, cx))
                 .child(self.annotate_button(window, cx))
                 .child(close()),
             Mode::Capturing => bar
@@ -224,73 +248,6 @@ impl Browser {
                     _ => bar,
                 }),
         }
-    }
-
-    /// The page's address in the toolbar, which a click turns into the
-    /// field. A ring turns in the globe's place while the page loads.
-    fn address_pill(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
-        let page = self.page.as_deref().unwrap_or_default();
-        let (host, path) = page.split_at(page.find('/').unwrap_or(page.len()));
-        let loading = self.status.as_deref() == Some(LOADING);
-        // A narrow pane gives the globe's room to the address, and names
-        // localhost by its port alone.
-        let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
-        let host = match host.strip_prefix("localhost") {
-            Some(port) if narrow && port.starts_with(':') => port,
-            _ => host,
-        };
-        // The path gives way before the host and its port do.
-        let mut path = div()
-            .min_w_0()
-            .truncate()
-            .text_color(style::muted())
-            .child(SharedString::from(path.to_owned()));
-        path.style().flex_shrink = Some(1000.);
-        div()
-            .id("browser-address")
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h(style::height::H24)
-            .px(style::space::S8)
-            .flex()
-            .items_center()
-            .gap(style::space::S6)
-            .rounded(style::radius::R6)
-            .border_1()
-            .border_color(style::border())
-            .bg(style::bg())
-            .cursor_pointer()
-            .hover(|s| s.border_color(style::edge()))
-            .on_click(cx.listener(|b, _: &ClickEvent, window, cx| b.edit_address(window, cx)))
-            .children(if loading {
-                Some(ui::spinner(style::icon::I12, style::muted()))
-            } else if narrow {
-                None
-            } else {
-                Some(
-                    icon(Icon::Globe, style::icon::I12)
-                        .text_color(style::faint())
-                        .into_any_element(),
-                )
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .overflow_hidden()
-                    .ty(style::ty::CODE)
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(style::text())
-                            .child(SharedString::from(host.to_owned())),
-                    )
-                    .child(path),
-            )
-            .child(target("browser-address"))
     }
 
     /// Freezes the page to mark an area of it, once the page has loaded,
@@ -338,14 +295,34 @@ impl Browser {
         }
     }
 
-    /// The address as a field, in the page's pill's place: Return opens
-    /// what it holds.
+    /// The address as a field, as a browser's: Return opens what it
+    /// holds. Unfocused over a page, it reads as the page's address, its
+    /// host bright and its path dim, over the field's own text; the field
+    /// stays laid out beneath, so focusing it moves nothing. A ring turns
+    /// in the globe's place while the page loads.
     fn address_field(&self, window: &Window, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let handle = self.address.focus_handle(cx);
         let focused = handle.is_focused(window);
         let empty = self.address.read(cx).text().is_empty();
+        let page = self.page.as_deref().filter(|_| !focused);
+        let loading = self.status.as_deref() == Some(LOADING) && page.is_some();
+        // A narrow pane gives the globe's room to the address, and names
+        // localhost by its port alone.
+        let narrow = self.bounds.get().size.width < style::r(NARROW).to_pixels(window.rem_size());
+        let glyph = if loading {
+            Some(ui::spinner(style::icon::I12, style::muted()))
+        } else if narrow && page.is_some() {
+            None
+        } else {
+            Some(
+                icon(Icon::Globe, style::icon::I12)
+                    .text_color(style::faint())
+                    .into_any_element(),
+            )
+        };
         div()
             .id("browser-address-field")
+            .debug_selector(|| "browser-address-field".into())
             .key_context("BrowserAddress")
             .on_action(cx.listener(|b, _: &OpenAddress, w, cx| b.open_address(w, cx)))
             .relative()
@@ -361,9 +338,17 @@ impl Browser {
             .border_1()
             .bg(style::bg())
             .cursor_text()
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&handle, cx)
-            })
+            // The field's text takes its own presses first; one around it
+            // focuses the field as a press on the text would.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|b, _: &MouseDownEvent, window, cx| {
+                    if !b.address.focus_handle(cx).is_focused(window) {
+                        b.address
+                            .update(cx, |e, cx| e.focus_and_select_all(window, cx))
+                    }
+                }),
+            )
             .map(|field| match focused {
                 true => field
                     .border_color(style::accent())
@@ -376,14 +361,18 @@ impl Browser {
                     .border_color(style::border())
                     .hover(|s| s.border_color(style::edge())),
             })
-            .child(icon(Icon::Globe, style::icon::I12).text_color(style::faint()))
+            .children(glyph)
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_w_0()
-                    .child(self.address.clone())
-                    .when(empty, |field| {
+                    .child(
+                        div()
+                            .when(page.is_some(), |text| text.opacity(0.))
+                            .child(self.address.clone()),
+                    )
+                    .when(empty && page.is_none(), |field| {
                         field.child(
                             div()
                                 .absolute()
@@ -394,20 +383,24 @@ impl Browser {
                                 .child("localhost:3000"),
                         )
                     })
+                    .children(page.map(|page| shown_page(page, narrow)))
                     .child(target("browser-url")),
             )
-            .child(
-                div()
-                    .id("browser-go")
-                    .relative()
-                    .flex_none()
-                    .rounded(style::radius::R4)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(style::hover()))
-                    .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.open_address(w, cx)))
-                    .child(ui::kbd("↵", ui::Cap::Outline))
-                    .child(target("browser-go")),
-            )
+            .when(focused || self.page.is_none(), |field| {
+                field.child(
+                    div()
+                        .id("browser-go")
+                        .relative()
+                        .flex_none()
+                        .rounded(style::radius::R4)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(style::hover()))
+                        .on_click(cx.listener(|b, _: &ClickEvent, w, cx| b.open_address(w, cx)))
+                        .child(ui::kbd("↵", ui::Cap::Outline))
+                        .child(target("browser-go")),
+                )
+            })
+            .child(target("browser-address"))
     }
 
     /// The servers listening in the chat's worktree or started by its

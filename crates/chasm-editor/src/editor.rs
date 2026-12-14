@@ -322,6 +322,12 @@ pub struct Editor {
     pub(crate) layout: Option<Rc<Layout>>,
     /// A mouse drag selection is in progress.
     selecting: bool,
+    /// A plain click that focuses the editor selects all of its text;
+    /// see [`Editor::set_select_all_on_focus_click`].
+    select_all_on_focus_click: bool,
+    /// The press under way focused the editor, so its release selects
+    /// all unless it dragged out a selection first.
+    focusing_press: bool,
     /// The chip and its bounds when a single press began.
     pressed_chip: Option<(Range<usize>, Bounds<Pixels>)>,
     /// What the drag selects by, and the unit it started on.
@@ -414,6 +420,8 @@ impl Editor {
             autoscroll: false,
             layout: None,
             selecting: false,
+            select_all_on_focus_click: false,
+            focusing_press: false,
             pressed_chip: None,
             drag: (Granularity::Char, 0..0),
             drag_pointer: Point::default(),
@@ -757,6 +765,13 @@ impl Editor {
         self.read_only
     }
 
+    /// Makes a plain click that focuses the editor select all of its
+    /// text, as a browser's address bar does. Once focused, clicks place
+    /// the caret; a drag, or a double or triple click, selects as usual.
+    pub fn set_select_all_on_focus_click(&mut self, on: bool) {
+        self.select_all_on_focus_click = on;
+    }
+
     /// Blocks user edits; selection, copying and the replace methods still
     /// work.
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
@@ -1021,6 +1036,10 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.focusing_press = self.select_all_on_focus_click
+            && !self.focus_handle.is_focused(window)
+            && event.click_count == 1
+            && !event.modifiers.modified();
         window.focus(&self.focus_handle, cx);
         let Some((offset, affinity)) = self.hit(event.position) else {
             return;
@@ -1267,7 +1286,13 @@ impl Editor {
         self.after_change(Some(window), true, cx);
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.focusing_press) && self.selected_range().is_empty() {
+            self.selecting = false;
+            self.pressed_chip = None;
+            self.select_all(&SelectAll, window, cx);
+            return;
+        }
         if self.selecting {
             self.selecting = false;
             if let Some((range, bounds)) = self.pressed_chip.take()

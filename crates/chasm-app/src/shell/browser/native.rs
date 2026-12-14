@@ -77,9 +77,6 @@ unsafe extern "C" fn receive(
 }
 
 impl Host {
-    pub fn has_page(&self) -> bool {
-        self.web.get().is_some()
-    }
     /// A host whose page tells `Browser` what it does. No page exists
     /// until the first `load`.
     pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> std::rc::Rc<Self> {
