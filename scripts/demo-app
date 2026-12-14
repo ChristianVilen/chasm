@@ -255,10 +255,11 @@ permission:
                `shift-c` (GPUI keystroke syntax), as a press and a release.
                Put `--` before a KEY that starts with -.
   move         Move the pointer to X, Y points from the top left of the
-               window's content, so hover follows it. With cmd, ⌘ is held.
+               window's content, so hover follows it. With cmd, ⌘ is held
+               (Ctrl on Linux).
   click        Move there, then click the left button, the right one, or
                the left one twice as a double click, or three times as
-               a triple click. With cmd, ⌘ is held.
+               a triple click. With cmd, ⌘ is held (Ctrl on Linux).
   wait-id      Wait up to three seconds for one painted target in a hidden
                debug window: history, history-close, image-close, search-query
                (focused), open-output (an open tool card's larger view),

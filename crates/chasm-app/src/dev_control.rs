@@ -336,7 +336,9 @@ async fn run(line: &str, window: AnyWindowHandle, cx: &mut AsyncApp) -> Result<S
         }
         (Some(verb @ ("move" | "click" | "click-id")), rest) => {
             let (rest, modifiers) = match rest.split_last() {
-                Some((&"cmd", rest)) if verb != "click-id" => (rest, Modifiers::command()),
+                Some((&"cmd", rest)) if verb != "click-id" => {
+                    (rest, cx.update(|cx| Modifiers::secondary_key(cx)))
+                }
                 _ => (rest, Modifiers::default()),
             };
             let mut target = None;
