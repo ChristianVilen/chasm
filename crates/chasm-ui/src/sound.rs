@@ -2,32 +2,25 @@
 //! don't depend on a banner being posted or on the notification center's
 //! sound setting.
 //!
-//! A built-in name plays the app bundle's `chasm-<Name>.aiff`, falling back
-//! to `/System/Library/Sounds/<Name>.aiff` outside a bundle. A filename
-//! plays from the user's `~/Library/Sounds`. Only macOS plays anything:
-//! the sounds are macOS ones, so other platforms stay silent.
+//! A built-in name plays `/System/Library/Sounds/<Name>.aiff`; the bundle
+//! holds no copies or links, so it is all regular files. A filename plays
+//! from the user's `~/Library/Sounds`. Only macOS plays anything: the
+//! sounds are macOS ones, so other platforms stay silent.
 
 use std::path::{Path, PathBuf};
 
 use chasm_config::NotificationSound;
 
-/// Where a configured sound's file is, if it exists. `resources` is the app
-/// bundle's resource directory and `sounds_dir` the user's
-/// `Library/Sounds`.
-pub fn resolve(
-    sound: &NotificationSound,
-    resources: Option<&Path>,
-    sounds_dir: Option<&Path>,
-) -> Option<PathBuf> {
+/// Where a configured sound's file is, if it exists. `sounds_dir` is the
+/// user's `Library/Sounds`.
+pub fn resolve(sound: &NotificationSound, sounds_dir: Option<&Path>) -> Option<PathBuf> {
     let name = sound.name();
-    let candidates: Vec<PathBuf> = if NotificationSound::NAMES.contains(&name) {
-        let bundled = resources.map(|dir| dir.join(format!("chasm-{name}.aiff")));
-        let system = Path::new("/System/Library/Sounds").join(format!("{name}.aiff"));
-        bundled.into_iter().chain([system]).collect()
+    let path = if NotificationSound::NAMES.contains(&name) {
+        Path::new("/System/Library/Sounds").join(format!("{name}.aiff"))
     } else {
-        sounds_dir.map(|dir| dir.join(name)).into_iter().collect()
+        sounds_dir?.join(name)
     };
-    candidates.into_iter().find(|path| path.is_file())
+    path.is_file().then_some(path)
 }
 
 /// Plays `sound` now, replacing a sound still playing. Logs and stays
@@ -46,7 +39,7 @@ mod mac {
     use objc2::AnyThread;
     use objc2::rc::Retained;
     use objc2_app_kit::NSSound;
-    use objc2_foundation::{NSBundle, NSString};
+    use objc2_foundation::NSString;
 
     use super::*;
 
@@ -56,11 +49,8 @@ mod mac {
     }
 
     pub(super) fn play(sound: &NotificationSound) {
-        let resources = NSBundle::mainBundle()
-            .resourcePath()
-            .map(|path| PathBuf::from(path.to_string()));
         let sounds_dir = std::env::home_dir().map(|home| home.join("Library/Sounds"));
-        let Some(path) = resolve(sound, resources.as_deref(), sounds_dir.as_deref()) else {
+        let Some(path) = resolve(sound, sounds_dir.as_deref()) else {
             eprintln!("chasm: notification sound {} unavailable", sound.name());
             return;
         };
@@ -91,57 +81,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("chime.wav"), b"").unwrap();
         assert_eq!(
-            resolve(&sound("chime.wav"), None, Some(dir.path())),
+            resolve(&sound("chime.wav"), Some(dir.path())),
             Some(dir.path().join("chime.wav"))
         );
-        assert_eq!(resolve(&sound("missing.wav"), None, Some(dir.path())), None);
-        assert_eq!(resolve(&sound("chime.wav"), Some(dir.path()), None), None);
+        assert_eq!(resolve(&sound("missing.wav"), Some(dir.path())), None);
+        assert_eq!(resolve(&sound("chime.wav"), None), None);
     }
 
     #[test]
-    fn built_in_names_prefer_the_bundled_copy() {
+    fn built_in_names_play_the_system_sound() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("chasm-Ping.aiff"), b"").unwrap();
-        assert_eq!(
-            resolve(&sound("Ping"), Some(dir.path()), None),
-            Some(dir.path().join("chasm-Ping.aiff"))
-        );
-        // A name chasm didn't bundle: the system's own, where it has one.
+        std::fs::write(dir.path().join("Glass.aiff"), b"").unwrap();
         let system = Path::new("/System/Library/Sounds/Glass.aiff");
         assert_eq!(
-            resolve(&sound("Glass"), Some(dir.path()), None),
+            resolve(&sound("Glass"), Some(dir.path())),
             system.is_file().then(|| system.to_owned())
         );
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn every_built_in_name_resolves_in_a_signed_bundle() {
-        let dir = tempfile::tempdir().unwrap();
-        let app = dir.path().join("Test.app");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/assemble-bundle");
-        let status = std::process::Command::new(script)
-            .env("CHASM_SIGNING_IDENTITY", "-")
-            .arg("--out")
-            .arg(&app)
-            .args([
-                "--id",
-                "fi.zendit.chasm.soundtest",
-                "--name",
-                "Test",
-                "/usr/bin/true",
-            ])
-            .status()
-            .unwrap();
-        assert!(status.success());
-        let resources = app.join("Contents/Resources");
+    fn every_built_in_name_resolves() {
         for name in NotificationSound::NAMES {
-            let path = resolve(&sound(name), Some(&resources), None).unwrap();
-            assert_eq!(path, resources.join(format!("chasm-{name}.aiff")));
-            assert_eq!(
-                std::fs::read_link(&path).unwrap(),
-                Path::new("/System/Library/Sounds").join(format!("{name}.aiff"))
-            );
+            assert!(resolve(&sound(name), None).is_some(), "{name}");
         }
     }
 }

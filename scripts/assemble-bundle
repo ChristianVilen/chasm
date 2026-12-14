@@ -102,12 +102,6 @@ mkdir -p "$contents/MacOS" "$contents/Resources"
 notices="$("$(dirname "${BASH_SOURCE[0]}")/bundle-files" --notices)"
 while IFS= read -r notice; do cp "$notice" "$contents/Resources/"; done <<<"$notices"
 cp "$(dirname "${BASH_SOURCE[0]}")/../assets/icon/chasm.icns" "$contents/Resources/"
-# UserNotifications looks up sound filenames in the bundle. Keep the
-# audio on the system volume and sign only the links.
-for sound in /System/Library/Sounds/*.aiff; do
-  [[ -f "$sound" ]] || continue
-  ln -s "$sound" "$contents/Resources/chasm-${sound##*/}"
-done
 for file in "${files[@]}"; do
   # A clone on APFS, a copy elsewhere.
   cp -c "$file" "$contents/MacOS/" 2>/dev/null || cp "$file" "$contents/MacOS/"

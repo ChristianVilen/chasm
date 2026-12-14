@@ -155,8 +155,9 @@ the value to its filename, for example `finished: chime.wav`. Use a
 To convert an MP3 to a PCM WAV, run
 `afconvert chime.mp3 -f WAVE -d LEI16 ~/Library/Sounds/chime.wav`.
 
-The app bundle links to the AIFF files in `/System/Library/Sounds`.
-A missing resource leaves the banner silent. Sounds follow the same
+The app plays the built-in names from `/System/Library/Sounds`; the
+bundle holds no sound files, so the updater can reject every link in a
+release archive. A missing file leaves the sound silent. Sounds follow the same
 rules as banners, so a visible session gets neither. Focus and System
 Settings → Notifications can silence them. Linux accepts the settings
 but ignores them.
