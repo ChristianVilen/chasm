@@ -717,6 +717,14 @@ pub struct Row {
     pub cells: Vec<Cell>,
 }
 
+impl Row {
+    /// The heap bytes its cells take, not counting graphemes too long to
+    /// keep inline.
+    pub fn held_bytes(&self) -> usize {
+        self.cells.capacity() * size_of::<Cell>()
+    }
+}
+
 /// One grid cell. A full frame carries thousands, so fields holding their
 /// usual value are left off the wire and decode to that value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

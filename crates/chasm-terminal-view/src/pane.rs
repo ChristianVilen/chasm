@@ -27,7 +27,9 @@ use std::time::Duration;
 use chasm_client::terminal::{SendError, Status, Viewer};
 use chasm_core::channel::ChannelPaths;
 use chasm_model::{RunSeq, TerminalId};
-use chasm_shim_protocol::{Effect, InputEvent, Key, KeyKind, MAX_CELLS, MAX_COLS, MAX_ROWS, Mods};
+use chasm_shim_protocol::{
+    Effect, InputEvent, Key, KeyKind, MAX_CELLS, MAX_COLS, MAX_ROWS, Mods, Screen,
+};
 use chasm_ui::tokens::ty::{self, Typed};
 use chasm_ui::tokens::{border, color};
 use gpui::{
@@ -252,6 +254,16 @@ impl TerminalPane {
 
     pub fn view(&self) -> &Entity<TerminalView> {
         &self.view
+    }
+
+    /// The heap bytes the pane keeps of its terminal, near enough: the
+    /// connection's screen, the view's copy of it and the history the view
+    /// fetched. The terminal's own grid and scrollback are the shim's.
+    pub fn held_bytes(&self, cx: &App) -> usize {
+        let view = self.view.read(cx);
+        self.viewer.with_screen(|s| s.map_or(0, Screen::held_bytes))
+            + view.screen.as_ref().map_or(0, Screen::held_bytes)
+            + view.scroll.held_bytes()
     }
 
     pub fn status(&self) -> &Status {

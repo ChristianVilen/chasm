@@ -85,6 +85,17 @@ enum CachedRow {
 }
 
 impl CachedRow {
+    /// The heap bytes it takes: packed bytes, and the row they decode to
+    /// while it is read.
+    fn held_bytes(&self) -> usize {
+        match self {
+            Self::Plain(row) => row.held_bytes(),
+            Self::Packed { bytes, decoded, .. } => {
+                bytes.len() + decoded.get().map_or(0, Row::held_bytes)
+            }
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Plain(row) => row.cells.len(),
@@ -232,6 +243,15 @@ impl Scrollback {
                 row.compact();
             }
         }
+    }
+
+    /// The heap bytes the cached history takes, near enough: its rows and
+    /// the map's entries. Walks at most [`MAX_CACHED_CELLS`] cells' rows.
+    pub fn held_bytes(&self) -> usize {
+        let entry = size_of::<(u64, (CachedRow, Arc<Links>))>();
+        (self.rows.values())
+            .map(|(row, _)| entry + row.held_bytes())
+            .sum()
     }
 
     /// Drops rows over the cache budget, keeping those inside `pin`.
@@ -739,6 +759,24 @@ mod tests {
         assert_eq!(sb.cells, cells);
         sb.evict_below(11);
         assert_eq!(sb.cells, cells - styled.cells.len());
+    }
+
+    #[test]
+    fn held_bytes_follow_the_cached_history() {
+        let s = screen(1000, false, 1);
+        let mut sb = Scrollback::default();
+        assert_eq!(sb.held_bytes(), 0);
+        sb.sync(&s, vec![page(10, 100, 1)], false, None);
+        let some = sb.held_bytes();
+        assert!(some > 0);
+        sb.sync(&s, vec![page(110, 100, 1)], false, None);
+        let more = sb.held_bytes();
+        assert!(more > some, "{more} > {some}");
+        sb.evict_below(110);
+        assert!(sb.held_bytes() < more);
+        // A new generation drops what was cached for the old one.
+        sb.sync(&screen(1000, false, 2), vec![], true, None);
+        assert_eq!(sb.held_bytes(), 0);
     }
 
     #[test]

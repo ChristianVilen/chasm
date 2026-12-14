@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io::{BufReader, Cursor, Read, Seek},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use chasm_model::{Attachment, BlobId};
@@ -92,6 +95,39 @@ impl Images {
         }
         dropped
     }
+}
+
+/// Decoded bytes of the bitmaps [`Held`] counts.
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// Counts a bitmap no cache counts, such as the viewer's full-size one,
+/// for as long as it is kept.
+pub(in crate::chat) struct Held(usize);
+
+impl Held {
+    pub(in crate::chat) fn new(image: &RenderImage) -> Self {
+        let bytes = (0..image.frame_count())
+            .filter_map(|i| image.as_bytes(i))
+            .map(<[u8]>::len)
+            .sum();
+        HELD.fetch_add(bytes, Ordering::Relaxed);
+        Self(bytes)
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        HELD.fetch_sub(self.0, Ordering::Relaxed);
+    }
+}
+
+/// The decoded image bytes kept in memory: cached thumbnails and
+/// previews, the transcript's Markdown images and the viewer's full-size
+/// bitmaps. Their copies on the GPU are its own.
+pub(in crate::chat) fn decoded_bytes(cx: &App) -> usize {
+    cx.try_global::<Images>().map_or(0, |i| i.cost)
+        + local::decoded_bytes(cx)
+        + HELD.load(Ordering::Relaxed)
 }
 
 /// The already-decoded preview to display while the viewer reads the original.
@@ -412,5 +448,21 @@ mod tests {
         let evicted = cache.insert(id('c'), bitmap(1), (1, 1), 12);
         assert_eq!(evicted[0].id, older.id);
         assert_eq!(cache.cost, 12);
+    }
+
+    #[gpui::test]
+    fn decoded_bytes_count_cached_and_held_bitmaps(cx: &mut gpui::TestAppContext) {
+        let bitmap = |w| Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(w, 1))]));
+        let start = cx.update(|cx| decoded_bytes(cx));
+        let id = "a".repeat(64).parse::<BlobId>().unwrap();
+        cx.update(|cx| {
+            cx.default_global::<Images>()
+                .insert(id, bitmap(2), (2, 1), IMAGE_BUDGET);
+        });
+        assert_eq!(cx.update(|cx| decoded_bytes(cx)), start + 8);
+        let held = Held::new(&bitmap(5));
+        assert_eq!(cx.update(|cx| decoded_bytes(cx)), start + 28);
+        drop(held);
+        assert_eq!(cx.update(|cx| decoded_bytes(cx)), start + 8);
     }
 }

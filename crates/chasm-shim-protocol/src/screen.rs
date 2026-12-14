@@ -35,6 +35,12 @@ pub struct Screen {
 pub struct OutOfSync;
 
 impl Screen {
+    /// The heap bytes its rows take: see [`Row::held_bytes`].
+    pub fn held_bytes(&self) -> usize {
+        self.rows.capacity() * size_of::<Row>()
+            + self.rows.iter().map(Row::held_bytes).sum::<usize>()
+    }
+
     /// The state a full frame describes, or `None` for a delta.
     pub fn from_full(frame: &Frame) -> Option<Self> {
         if !frame.full {
@@ -238,6 +244,18 @@ mod tests {
             shift: None,
             ..prev.clone()
         }
+    }
+
+    #[test]
+    fn held_bytes_count_every_rows_cells() {
+        let small = Screen::from_full(&full(vec![row("ab", None)])).unwrap();
+        let big = Screen::from_full(&full(vec![row("ab", None); 3])).unwrap();
+        assert!(small.held_bytes() >= 2 * size_of::<Cell>() + size_of::<Row>());
+        assert!(
+            big.held_bytes() >= 3 * small.held_bytes(),
+            "{}",
+            big.held_bytes()
+        );
     }
 
     /// Applying deltas reaches the state a full frame of the end result

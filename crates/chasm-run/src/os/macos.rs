@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 use crate::listen::{Listener, local};
 use crate::procs::ArgsEnv;
-use crate::sample::{Pressure, Proc, Usage};
+use crate::sample::{OwnMemory, Pressure, Proc, Usage};
 
 /// `kern.bootsessionuuid`: changes on every boot.
 pub fn boot_session_uuid() -> io::Result<String> {
@@ -278,6 +278,201 @@ pub fn resident(pid: i32) -> Option<u64> {
     (n == size).then(|| unsafe { info.assume_init() }.pti_resident_size)
 }
 
+/// What this process's own footprint is made of: the kernel's ledgers of
+/// it and what the allocator has handed out.
+pub fn own_memory() -> Option<OwnMemory> {
+    let mut info = MaybeUninit::<TaskVmInfo>::zeroed();
+    let mut count = (size_of::<TaskVmInfo>() / size_of::<libc::natural_t>()) as u32;
+    // SAFETY: `info` is valid for `count` natural_t, the flavor asked, and
+    // `mach_task_self_` is this task's port, set before `main`.
+    let rc = unsafe {
+        libc::task_info(
+            mach_task_self_,
+            TASK_VM_INFO,
+            info.as_mut_ptr().cast(),
+            &raw mut count,
+        )
+    };
+    // A kernel too old for the ledgers fills fewer fields.
+    if rc != libc::KERN_SUCCESS || count < TASK_VM_INFO_REV3_COUNT {
+        return None;
+    }
+    // SAFETY: the kernel filled the fields up to revision 3.
+    let info = unsafe { info.assume_init() };
+    let ledger = |n: i64| u64::try_from(n).unwrap_or(0);
+    let mut heap = MaybeUninit::<libc::malloc_statistics_t>::zeroed();
+    // SAFETY: a null zone sums every zone; `heap` is writable.
+    unsafe { libc::malloc_zone_statistics(std::ptr::null_mut(), heap.as_mut_ptr()) };
+    // SAFETY: filled above.
+    let heap = unsafe { heap.assume_init() };
+    Some(OwnMemory {
+        footprint: info.phys_footprint,
+        surfaces: ledger(info.ledger_purgeable_nonvolatile)
+            + ledger(info.ledger_purgeable_novolatile_compressed),
+        graphics: ledger(info.ledger_tag_graphics_footprint)
+            + ledger(info.ledger_tag_graphics_footprint_compressed),
+        heap: heap.size_in_use as u64,
+        heap_charged: malloc_charged(),
+    })
+}
+
+/// The bytes of the allocator's regions the footprint counts: dirty or
+/// compressed pages, in use or kept after they were freed. Only those
+/// regions' pages are looked at; the others are told apart by their tag.
+fn malloc_charged() -> u64 {
+    /// `VM_MEMORY_MALLOC*` (`mach/vm_statistics.h`): the default, small,
+    /// large, huge, tiny, large-reusable, large-reused, nano, medium and
+    /// guarded zones.
+    const MALLOC_TAGS: [u32; 10] = [1, 2, 3, 4, 7, 8, 9, 11, 12, 13];
+    // SAFETY: no preconditions.
+    let page = unsafe { libc::vm_page_size } as u64;
+    let mut charged = 0;
+    let mut address: u64 = 0;
+    loop {
+        let mut size: u64 = 0;
+        let mut depth: u32 = 0;
+        let mut short = MaybeUninit::<SubmapShortInfo>::zeroed();
+        let mut count = (size_of::<SubmapShortInfo>() / 4) as u32;
+        // SAFETY: `short` is valid for `count` natural_t; the short flavor
+        // counts no pages.
+        let rc = unsafe {
+            mach_vm_region_recurse(
+                mach_task_self_,
+                &raw mut address,
+                &raw mut size,
+                &raw mut depth,
+                short.as_mut_ptr().cast(),
+                &raw mut count,
+            )
+        };
+        if rc != libc::KERN_SUCCESS {
+            break;
+        }
+        // SAFETY: filled by the kernel.
+        let short = unsafe { short.assume_init() };
+        if short.is_submap == 0 && MALLOC_TAGS.contains(&short.user_tag) {
+            let mut at = address;
+            let mut len: u64 = 0;
+            let mut depth: u32 = 0;
+            let mut info = MaybeUninit::<SubmapInfo>::zeroed();
+            let mut count = (size_of::<SubmapInfo>() / 4) as u32;
+            // SAFETY: as above, for the long flavor.
+            let rc = unsafe {
+                mach_vm_region_recurse(
+                    mach_task_self_,
+                    &raw mut at,
+                    &raw mut len,
+                    &raw mut depth,
+                    info.as_mut_ptr().cast(),
+                    &raw mut count,
+                )
+            };
+            if rc == libc::KERN_SUCCESS && at == address {
+                // SAFETY: filled by the kernel.
+                let info = unsafe { info.assume_init() };
+                charged += u64::from(info.pages_dirtied + info.pages_swapped_out) * page;
+            }
+        }
+        address = address.saturating_add(size);
+    }
+    charged
+}
+
+/// `struct vm_region_submap_short_info_64` (`mach/vm_region.h`).
+#[repr(C, packed(4))]
+struct SubmapShortInfo {
+    protection: i32,
+    max_protection: i32,
+    inheritance: u32,
+    offset: u64,
+    user_tag: u32,
+    ref_count: u32,
+    shadow_depth: u16,
+    external_pager: u8,
+    share_mode: u8,
+    is_submap: i32,
+    behavior: i32,
+    object_id: u32,
+    user_wired_count: u16,
+    flags: u16,
+}
+
+/// `struct vm_region_submap_info_64` (`mach/vm_region.h`), its v0 fields.
+#[repr(C, packed(4))]
+struct SubmapInfo {
+    protection: i32,
+    max_protection: i32,
+    inheritance: u32,
+    offset: u64,
+    user_tag: u32,
+    pages_resident: u32,
+    pages_shared_now_private: u32,
+    pages_swapped_out: u32,
+    pages_dirtied: u32,
+    ref_count: u32,
+    shadow_depth: u16,
+    external_pager: u8,
+    share_mode: u8,
+    is_submap: i32,
+    behavior: i32,
+    object_id: u32,
+    user_wired_count: u16,
+    flags: u16,
+}
+
+const TASK_VM_INFO: libc::task_flavor_t = 22;
+/// `task_vm_info` up to its revision 3 ledgers, in `natural_t`.
+const TASK_VM_INFO_REV3_COUNT: u32 = (size_of::<TaskVmInfo>() / 4) as u32;
+
+/// `struct task_vm_info` (`mach/task_info.h`) through revision 3, which
+/// `#pragma pack(4)` lays out.
+#[repr(C, packed(4))]
+struct TaskVmInfo {
+    virtual_size: u64,
+    region_count: i32,
+    page_size: i32,
+    resident_size: u64,
+    resident_size_peak: u64,
+    device: u64,
+    device_peak: u64,
+    internal: u64,
+    internal_peak: u64,
+    external: u64,
+    external_peak: u64,
+    reusable: u64,
+    reusable_peak: u64,
+    purgeable_volatile_pmap: u64,
+    purgeable_volatile_resident: u64,
+    purgeable_volatile_virtual: u64,
+    compressed: u64,
+    compressed_peak: u64,
+    compressed_lifetime: u64,
+    phys_footprint: u64,
+    min_address: u64,
+    max_address: u64,
+    ledger_phys_footprint_peak: i64,
+    ledger_purgeable_nonvolatile: i64,
+    ledger_purgeable_novolatile_compressed: i64,
+    ledger_purgeable_volatile: i64,
+    ledger_purgeable_volatile_compressed: i64,
+    ledger_tag_network_nonvolatile: i64,
+    ledger_tag_network_nonvolatile_compressed: i64,
+    ledger_tag_network_volatile: i64,
+    ledger_tag_network_volatile_compressed: i64,
+    ledger_tag_media_footprint: i64,
+    ledger_tag_media_footprint_compressed: i64,
+    ledger_tag_media_nofootprint: i64,
+    ledger_tag_media_nofootprint_compressed: i64,
+    ledger_tag_graphics_footprint: i64,
+    ledger_tag_graphics_footprint_compressed: i64,
+    ledger_tag_graphics_nofootprint: i64,
+    ledger_tag_graphics_nofootprint_compressed: i64,
+    ledger_tag_neural_footprint: i64,
+    ledger_tag_neural_footprint_compressed: i64,
+    ledger_tag_neural_nofootprint: i64,
+    ledger_tag_neural_nofootprint_compressed: i64,
+}
+
 #[repr(C)]
 struct MachTimebaseInfo {
     numer: u32,
@@ -288,6 +483,15 @@ struct MachTimebaseInfo {
 unsafe extern "C" {
     fn mach_timebase_info(info: *mut MachTimebaseInfo) -> libc::c_int;
     fn mach_host_self() -> libc::mach_port_t;
+    static mach_task_self_: libc::mach_port_t;
+    fn mach_vm_region_recurse(
+        task: libc::mach_port_t,
+        address: *mut u64,
+        size: *mut u64,
+        depth: *mut u32,
+        info: *mut i32,
+        count: *mut u32,
+    ) -> libc::kern_return_t;
 }
 
 /// Mach absolute time units, as `proc_pid_rusage` counts CPU time, in
@@ -529,6 +733,25 @@ impl ListenReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_memory_counts_what_the_heap_holds() {
+        let before = own_memory().expect("ledgers");
+        let held = std::hint::black_box(vec![1u8; 32 << 20]);
+        let during = own_memory().expect("ledgers");
+        assert!(
+            during.heap >= before.heap + (32 << 20),
+            "{before:?} {during:?}"
+        );
+        assert!(during.surfaces + during.graphics <= during.footprint);
+        assert!(during.heap_charged >= 32 << 20, "{during:?}");
+        drop(held);
+        let after = own_memory().expect("ledgers");
+        assert!(
+            after.heap + (16 << 20) < during.heap,
+            "{during:?} {after:?}"
+        );
+    }
 
     fn procargs2(exec: &str, pad: usize, args: &[&str], env: &[&str]) -> Vec<u8> {
         let mut buf = (args.len() as i32).to_ne_bytes().to_vec();

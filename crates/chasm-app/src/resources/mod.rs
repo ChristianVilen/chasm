@@ -171,6 +171,95 @@ pub fn app_footprint() -> Option<u64> {
     chasm_run::sample::usage(std::process::id() as i32).map(|u| u.footprint)
 }
 
+/// What the desktop app's footprint goes to, near enough. The parts add
+/// up to `total`: each takes at most what the ones before it left, and
+/// `other` is the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppBreakdown {
+    pub total: u64,
+    /// The buffers its windows draw into, a few frames of each window's
+    /// pixels.
+    pub windows: u64,
+    /// Textures and buffers on the GPU: glyphs, images, icons and effects.
+    pub gpu: u64,
+    /// Terminal screens and the history fetched to scroll through.
+    pub terminals: u64,
+    /// Decoded images kept in memory.
+    pub images: u64,
+    /// The rest of the heap in use: chats, layout, text and caches.
+    pub data: u64,
+    /// Memory freed but kept by the allocator for reuse, which the system
+    /// takes back only when it runs short.
+    pub freed: u64,
+    /// What none of the parts covers: code, stacks, and what the system
+    /// libraries keep of their own.
+    pub other: u64,
+}
+
+impl AppBreakdown {
+    /// The breakdown of `own`, of whose heap `terminals` and `images`
+    /// bytes are terminals' and images'.
+    pub fn of(own: chasm_run::sample::OwnMemory, terminals: u64, images: u64) -> Self {
+        let mut left = own.footprint;
+        let mut take = |n: u64| {
+            let n = n.min(left);
+            left -= n;
+            n
+        };
+        let windows = take(own.surfaces);
+        let gpu = take(own.graphics);
+        let terminals = terminals.min(own.heap);
+        let images = images.min(own.heap - terminals);
+        let data = own.heap - terminals - images;
+        let (terminals, images, data) = (take(terminals), take(images), take(data));
+        let freed = take(own.heap_charged.saturating_sub(own.heap));
+        Self {
+            total: own.footprint,
+            windows,
+            gpu,
+            terminals,
+            images,
+            data,
+            freed,
+            other: left,
+        }
+    }
+
+    /// The parts as the popover lists them: name, what it holds, bytes.
+    pub fn parts(&self) -> [(&'static str, &'static str, u64); 7] {
+        [
+            (
+                "Window buffers",
+                "frames drawn for the screen",
+                self.windows,
+            ),
+            ("GPU textures", "glyphs, images, effects", self.gpu),
+            (
+                "Terminals",
+                "screens and fetched scrollback",
+                self.terminals,
+            ),
+            ("Images", "decoded pictures", self.images),
+            (
+                "Chats & interface",
+                "transcripts, layout, caches",
+                self.data,
+            ),
+            (
+                "Freed",
+                "kept for reuse until memory runs short",
+                self.freed,
+            ),
+            ("Other", "code, stacks, system libraries", self.other),
+        ]
+    }
+
+    /// The parts' sizes as text, which changes only when one shown does.
+    pub fn summary(&self) -> Vec<String> {
+        self.parts().iter().map(|p| bytes(p.2)).collect()
+    }
+}
+
 fn memory_text(footprint: Option<u64>) -> String {
     match footprint {
         None => "Unavailable".to_owned(),
@@ -710,6 +799,61 @@ pub fn idle_agents<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_parts_add_up_to_the_footprint() {
+        use chasm_run::sample::OwnMemory;
+        let sum = |b: &AppBreakdown| b.parts().iter().map(|p| p.2).sum::<u64>();
+        let own = OwnMemory {
+            footprint: 1000,
+            surfaces: 300,
+            graphics: 100,
+            heap: 400,
+            heap_charged: 550,
+        };
+        let b = AppBreakdown::of(own, 120, 30);
+        assert_eq!(
+            b,
+            AppBreakdown {
+                total: 1000,
+                windows: 300,
+                gpu: 100,
+                terminals: 120,
+                images: 30,
+                data: 250,
+                freed: 150,
+                other: 50,
+            }
+        );
+        // Counts past what the heap or the footprint hold are cut to fit,
+        // and the allocator's charge can trail what it handed out.
+        for (own, terminals, images) in [
+            (OwnMemory { heap: 100, ..own }, 120, 30),
+            (
+                OwnMemory {
+                    footprint: 500,
+                    ..own
+                },
+                120,
+                30,
+            ),
+            (
+                OwnMemory {
+                    heap_charged: 10,
+                    ..own
+                },
+                0,
+                900,
+            ),
+            (OwnMemory::default(), 5, 5),
+        ] {
+            let b = AppBreakdown::of(own, terminals, images);
+            assert_eq!(sum(&b), own.footprint, "{b:?}");
+            assert!(b.terminals + b.images + b.data <= own.heap, "{b:?}");
+        }
+        let b = AppBreakdown::of(OwnMemory { heap: 100, ..own }, 120, 30);
+        assert_eq!((b.terminals, b.images, b.data), (100, 0, 0));
+    }
 
     #[test]
     fn cpu_reads_as_the_prototype_writes_it() {

@@ -221,6 +221,11 @@ pub fn usage(pid: i32) -> Option<Usage> {
     })
 }
 
+/// Linux keeps no ledgers that split a process's memory this way.
+pub fn own_memory() -> Option<crate::sample::OwnMemory> {
+    None
+}
+
 /// The resident memory of `pid` in bytes, or `None` if it is gone.
 pub fn resident(pid: i32) -> Option<u64> {
     resident_bytes(&stat(pid)?.1)

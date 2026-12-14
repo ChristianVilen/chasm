@@ -663,10 +663,28 @@ fn includes(multi: bool) -> &'static str {
     }
 }
 
-pub fn memory_summary(m: super::MemorySummary, multi: bool) -> Div {
-    let part = |label: &str, detail: String, value: String| {
+/// What the popover shows of the desktop app's parts.
+pub enum AppParts {
+    /// The system doesn't say what they are.
+    Unknown,
+    Folded,
+    Shown(Option<super::AppBreakdown>),
+}
+
+pub fn memory_summary(
+    m: super::MemorySummary,
+    multi: bool,
+    parts: AppParts,
+    on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let part = |label: &str, chevron: Option<Icon>, detail: String, value: String| {
         row()
             .child(label.to_owned())
+            .children(chevron.map(|glyph| {
+                icon(glyph, style::icon::I11)
+                    .text_color(style::muted())
+                    .ml(style::r(-3.))
+            }))
             .child(
                 name(detail, false)
                     .flex_1()
@@ -675,19 +693,90 @@ pub fn memory_summary(m: super::MemorySummary, multi: bool) -> Div {
             )
             .child(div().ty(style::ty::CAPTION.mono()).child(value))
     };
+    let (chevron, shown) = match parts {
+        AppParts::Unknown => (None, None),
+        AppParts::Folded => (Some(Icon::ChevronRight), None),
+        AppParts::Shown(b) => (Some(Icon::ChevronDown), Some(b)),
+    };
+    let app = part(
+        "App & service",
+        chevron,
+        format!("Desktop {} · Service {}", m.app, m.daemon),
+        m.overhead.clone(),
+    );
+    let app = match chevron {
+        None => app.into_any_element(),
+        Some(_) => app
+            .id("app-memory")
+            .relative()
+            .children(crate::dev_control::maybe_target(|| "app-memory"))
+            .mx(style::r(-6.))
+            .px(style::r(6.))
+            .rounded(style::radius::R4)
+            .hover(|d| d.bg(style::hover()))
+            .cursor_pointer()
+            .on_click(on_toggle)
+            .into_any_element(),
+    };
     divider()
         .child(total(&m))
-        .child(part(
-            "App & service",
-            format!("Desktop {} · Service {}", m.app, m.daemon),
-            m.overhead,
-        ))
+        .child(app)
+        .children(shown.map(app_parts))
         .child(part(
             "Agents & terminals",
+            None,
             format!("Agents {} · Terminals {}", m.agents, m.terminals),
             m.work,
         ))
         .child(note(includes(multi)))
+}
+
+/// The desktop app's parts under its row, each with a bar of its share.
+fn app_parts(b: Option<super::AppBreakdown>) -> Div {
+    let list = div().flex().flex_col().pl(style::r(21.)).pb(style::r(4.));
+    let Some(b) = b else {
+        return list.child(note("Unavailable"));
+    };
+    let whole = b.total.max(1);
+    list.children(b.parts().into_iter().map(|(label, detail, bytes)| {
+        row()
+            .min_h(style::r(20.))
+            .gap(style::r(10.))
+            .ty(style::ty::CAPTION)
+            .child(name(label, false).flex_none().text_color(style::text()))
+            .child(name(detail, false).flex_1().text_color(style::faint()))
+            .child(
+                div()
+                    .flex_none()
+                    .w(style::r(64.))
+                    .h(style::r(4.))
+                    .rounded(style::radius::R3)
+                    .bg(style::wash())
+                    .child(
+                        div()
+                            .h_full()
+                            .min_w(style::r(2.))
+                            .w(gpui::relative(bytes as f32 / whole as f32))
+                            .rounded(style::radius::R3)
+                            .bg(Part::App.color()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(style::r(52.))
+                    .flex()
+                    .justify_end()
+                    .child(size(
+                        &super::memory_text(Some(bytes)),
+                        style::ty::CAPTION.mono(),
+                        style::text(),
+                    )),
+            )
+    }))
+    .child(note(
+        "Approximate: some parts are estimates, and Other is the rest.",
+    ))
 }
 
 /// The status bar tooltip's width.

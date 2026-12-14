@@ -218,6 +218,8 @@ pub(super) struct Viewer {
     /// Full-resolution bitmap loaded on demand for the viewer and dropped from
     /// the GPU atlas on close.
     full: Option<Arc<RenderImage>>,
+    /// Counts `full` while the viewer keeps it.
+    _held: Option<super::attachments::images::Held>,
     _load: Option<Task<()>>,
     zoom: Zoom,
     press: Option<Press>,
@@ -388,6 +390,7 @@ impl ChatView {
                 let full = read.await;
                 let _ = this.update(cx, |this, cx| {
                     if let Some(viewer) = &mut this.viewer {
+                        viewer._held = full.as_deref().map(super::attachments::images::Held::new);
                         viewer.full = full;
                         cx.notify();
                     }
@@ -413,6 +416,7 @@ impl ChatView {
         self.viewer = Some(Viewer {
             picture,
             full: None,
+            _held: None,
             _load: load,
             zoom: Zoom::default(),
             press: None,

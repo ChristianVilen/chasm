@@ -219,6 +219,11 @@ struct Reads {
 }
 impl Global for Reads {}
 
+/// The decoded bytes of the Markdown images rows on screen keep.
+pub(in crate::chat) fn decoded_bytes(cx: &App) -> usize {
+    cx.try_global::<Reads>().map_or(0, |r| r.bytes)
+}
+
 fn start(cx: &mut App) {
     let reads = cx.default_global::<Reads>();
     if reads.active >= 2 {

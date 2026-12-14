@@ -357,6 +357,12 @@ fn picture(
     }
 }
 
+/// The decoded image bytes chats keep in memory: see
+/// [`images::decoded_bytes`].
+pub fn decoded_image_bytes(cx: &App) -> usize {
+    images::decoded_bytes(cx)
+}
+
 /// A pasted text's whole contents, as UTF-8 with any invalid bytes
 /// replaced; `None` once its file is gone.
 pub fn pasted_text(blob: &BlobId, cx: &App) -> Option<String> {

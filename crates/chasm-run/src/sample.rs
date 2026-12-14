@@ -76,6 +76,31 @@ pub fn resident(pid: i32) -> Option<u64> {
     os::resident(pid)
 }
 
+/// What this process's own footprint is made of, as the kernel's ledgers
+/// and the allocator count it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnMemory {
+    /// The physical footprint, as [`Usage::footprint`] reads it.
+    pub footprint: u64,
+    /// Purgeable memory kept non-volatile, compressed or not: in a GPUI
+    /// app chiefly the IOSurfaces its windows draw into.
+    pub surfaces: u64,
+    /// Memory the GPU driver tags as graphics, compressed or not: textures
+    /// and buffers.
+    pub graphics: u64,
+    /// Bytes the allocator has handed out and not had back.
+    pub heap: u64,
+    /// What the allocator's own regions are charged: `heap`, and memory
+    /// freed but kept for reuse.
+    pub heap_charged: u64,
+}
+
+/// What this process's own memory is made of, or `None` where the kernel
+/// doesn't say (Linux).
+pub fn own_memory() -> Option<OwnMemory> {
+    os::own_memory()
+}
+
 /// The working directory of `pid`, or `None` if it is gone, not this
 /// user's, or has none the kernel can name.
 pub fn cwd(pid: i32) -> Option<PathBuf> {

@@ -26,6 +26,9 @@ use crate::style::Typed as _;
 use crate::sync::Acked;
 use chasm_protocol::ActResult;
 
+/// Whether the system says what the desktop app's memory is made of.
+const APP_PARTS: bool = cfg!(target_os = "macos");
+
 /// The open Processes popover.
 pub struct Open {
     /// One worktree's processes, or every worktree's.
@@ -42,6 +45,9 @@ pub struct Open {
     pending: Option<Pending>,
     /// What its head showed when last drawn.
     head: Option<HeadKey>,
+    /// The desktop app's parts, while listed: `Some(None)` where they
+    /// can't be measured.
+    parts: Option<Option<resources::AppBreakdown>>,
     /// The sample and index its tables were last brought up to, and
     /// whether the user could act.
     synced: Option<(Rc<JobsSnapshot>, Rc<SidebarModel>, bool)>,
@@ -61,6 +67,7 @@ enum Pending {
 #[derive(PartialEq)]
 struct HeadKey {
     memory: Option<resources::MemorySummary>,
+    parts: Option<Option<Vec<String>>>,
     host: chasm_protocol::Host,
     idle: usize,
     frees: String,
@@ -81,10 +88,13 @@ impl Shell {
         let strays = (jobs.as_ref())
             .map(|s| Strays::of(s, now, self.outside_processes))
             .unwrap_or_default();
+        // Listed parts are measured with the footprint they add up to.
+        let parts = self.measure_app_parts(cx);
+        let app = parts.flatten().map(|b| b.total);
         cx.set_global(Latest {
             memory: jobs
                 .as_ref()
-                .map(|s| resources::Memory::of(s, resources::app_footprint()))
+                .map(|s| resources::Memory::of(s, app.or_else(resources::app_footprint)))
                 .unwrap_or_default(),
             jobs: jobs.clone(),
             model: self.model.clone(),
@@ -265,6 +275,7 @@ impl Shell {
             spinners: cx.new(|_| crate::icons::Spinners::new(Vec::new())),
             head: None,
             synced: None,
+            parts: None,
         });
         self.sync_jobs_watch(cx);
         self.refresh_status(cx);
@@ -506,11 +517,46 @@ impl Shell {
                 .processes
                 .as_ref()
                 .and_then(|open| open.scope.is_none().then(|| Latest::memory(cx).summary())),
+            parts: (self.processes.as_ref())
+                .and_then(|open| open.parts)
+                .map(|b| b.map(|b| b.summary())),
             host: s.host.clone(),
             idle: idle.len(),
             frees: crate::fmt::bytes(frees),
             can_act: self.hub.read(cx).state().can_act(),
         }
+    }
+
+    /// Measures the desktop app's parts if the popover lists them, and
+    /// keeps them for it: `None` if it doesn't.
+    fn measure_app_parts(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<resources::AppBreakdown>> {
+        self.processes.as_ref()?.parts?;
+        let terminals = (self.terminals.values())
+            .map(|m| m.pane.read(cx).held_bytes(cx) as u64)
+            .sum();
+        let images = crate::chat::attachments::decoded_image_bytes(cx) as u64;
+        let parts = chasm_run::sample::own_memory()
+            .map(|own| resources::AppBreakdown::of(own, terminals, images));
+        if let Some(open) = &mut self.processes {
+            open.parts = Some(parts);
+        }
+        Some(parts)
+    }
+
+    /// Lists the desktop app's parts under its row, or folds them.
+    fn toggle_app_parts(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.processes else {
+            return;
+        };
+        open.parts = match open.parts {
+            Some(_) => None,
+            None => Some(None),
+        };
+        self.jobs_changed(cx);
+        cx.notify();
     }
 
     /// Brings the open popover's tables up to sample `s`, keeping each
@@ -706,9 +752,21 @@ impl Shell {
         let (idle, frees) = self.popover_idle(open, s);
         let mut body = vec![res::processes_head(on_close).into_any_element()];
         if open.scope.is_none() {
+            let me = me.clone();
             body.push(
-                res::memory_summary(Latest::memory(cx).summary(), self.model.multi())
-                    .into_any_element(),
+                res::memory_summary(
+                    Latest::memory(cx).summary(),
+                    self.model.multi(),
+                    match open.parts {
+                        _ if !APP_PARTS => res::AppParts::Unknown,
+                        None => res::AppParts::Folded,
+                        Some(parts) => res::AppParts::Shown(parts),
+                    },
+                    move |_, _, cx| {
+                        let _ = me.update(cx, |this, cx| this.toggle_app_parts(cx));
+                    },
+                )
+                .into_any_element(),
             );
         }
         if open.scope.is_none() || resources::under_pressure(s) {
@@ -805,5 +863,37 @@ impl Shell {
             body.push(line.into_any_element());
         }
         body
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{TestAppContext, VisualTestContext};
+
+    use super::super::sidebar_view::tests::mount;
+    use super::*;
+
+    #[gpui::test]
+    fn the_app_row_lists_its_parts_until_folded(cx: &mut TestAppContext) {
+        let (shell, cx) = mount(cx);
+        let parts = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| (shell.read(cx).processes.as_ref()).and_then(|o| o.parts))
+        };
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.open_processes(None, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(parts(cx), None);
+
+        shell.update(cx, |s, cx| s.toggle_app_parts(cx));
+        cx.run_until_parked();
+        let listed = parts(cx).expect("listed");
+        if APP_PARTS {
+            let b = listed.expect("measured");
+            assert_eq!(b.parts().iter().map(|p| p.2).sum::<u64>(), b.total);
+            assert!(b.data > 0 && b.total > 0, "{b:?}");
+        }
+
+        shell.update(cx, |s, cx| s.toggle_app_parts(cx));
+        cx.run_until_parked();
+        assert_eq!(parts(cx), None);
     }
 }
