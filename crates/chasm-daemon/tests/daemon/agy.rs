@@ -444,6 +444,7 @@ fn an_interrupt_cancels_the_turn() {
     let approved = app.act(Action::Approve {
         session,
         request: open.id,
+        mode: None,
     });
     assert!(matches!(approved, ActResult::Done { .. }), "{approved:?}");
     let turn = live.live_state(&session_id).turn;

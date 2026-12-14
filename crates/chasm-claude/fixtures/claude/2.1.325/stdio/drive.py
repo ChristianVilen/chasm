@@ -12,7 +12,7 @@ import json, os, queue, signal, subprocess, sys, threading, time, uuid
 CLAUDE = os.path.expanduser("~/.local/bin/claude")
 scenario, cwd, outdir = sys.argv[1:4]
 extra = []
-if scenario == "plan":
+if scenario.startswith("plan"):
     extra = ["--permission-mode", "plan"]
 args = [CLAUDE, "-p", "--input-format", "stream-json", "--output-format", "stream-json",
         "--verbose", "--include-partial-messages", "--replay-user-messages",
@@ -63,6 +63,7 @@ def user(text):
           "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": text}})
 
 seen = []
+plans_denied = []
 # The background subagents' task IDs, and the runs Claude has started a
 # turn of its own for.
 agents, relayed = set(), set()
@@ -77,6 +78,13 @@ def answer(o):
         resp = {"behavior": "allow", "updatedInput": {**inp, "answers": answers}}
     elif scenario == "deny":
         resp = {"behavior": "deny", "message": "The user doesn't want to run this."}
+    elif scenario == "plan-feedback" and r.get("tool_name") == "ExitPlanMode" and not plans_denied:
+        # The first plan is sent back with feedback; the revision is approved.
+        plans_denied.append(rid)
+        resp = {"behavior": "deny", "message": "Name the file greeting.txt instead."}
+    elif scenario == "plan-accept-edits" and r.get("tool_name") == "ExitPlanMode":
+        resp = {"behavior": "allow", "updatedInput": inp,
+                "updatedPermissions": [{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]}
     else:
         resp = {"behavior": "allow", "updatedInput": inp}
     send({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}})
@@ -187,6 +195,14 @@ elif scenario == "compact":
 elif scenario == "plan":
     user("Plan how to create a file hello.txt containing the word hi. Keep the plan to two lines, then exit plan mode and do it.")
     wait(is_result, 240, "result")
+    drain(3)
+elif scenario == "plan-accept-edits":
+    user("Plan how to create a file hello.txt containing the word hi. Keep the plan to two lines, then exit plan mode and do it.")
+    wait(is_result, 240, "result")
+    drain(3)
+elif scenario == "plan-feedback":
+    user("Plan how to create a file hello.txt containing the word hi. Keep the plan to two lines, then exit plan mode and do it. If the plan is rejected, revise it as asked and exit plan mode again.")
+    wait(is_result, 300, "result")
     drain(3)
 elif scenario == "agent-background":
     user(launch("general-purpose", "run the Bash command `sleep 20`, then read a.txt, then read b.txt, "

@@ -99,6 +99,7 @@ fn each_scenario_shows_what_it_is_for() {
             action: None,
             always: false,
             rules: Vec::new(),
+            mode: None,
         }]
     );
 
@@ -136,6 +137,7 @@ fn each_scenario_shows_what_it_is_for() {
             action: None,
             always: true,
             rules: Vec::new(),
+            mode: None,
         }]
     );
 

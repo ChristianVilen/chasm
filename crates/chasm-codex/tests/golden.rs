@@ -207,6 +207,7 @@ fn each_scenario_shows_what_it_is_for() {
             action: None,
             always: false,
             rules: Vec::new(),
+            mode: None,
         }]
     );
     let [(ToolKind::Bash, "Bash", input, Some(ToolOutcome::Success))] = p.tools()[..] else {

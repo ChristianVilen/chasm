@@ -343,6 +343,7 @@ fn a_command_codex_asks_to_run_is_approved() {
     done(app.act(Action::Approve {
         session,
         request: open.id.clone(),
+        mode: None,
     }));
     wait_turn(&live, &session_id, RunSeq(1), 1);
 
@@ -613,6 +614,7 @@ fn project_close_rechecks_second_approval(queued: bool) {
     done(app.act(Action::Approve {
         session,
         request: requests[1].id.clone(),
+        mode: None,
     }));
     let reply_projected = |app: &App| {
         app.live(detail).is_some_and(|s| {
@@ -2179,7 +2181,8 @@ fn codex_interaction_permissions_are_retired_on_disconnect_or_withdrawal() {
         assert!(matches!(
             app.act(Action::Approve {
                 session,
-                request: open.id.clone()
+                request: open.id.clone(),
+                mode: None,
             }),
             ActResult::Rejected { .. }
         ));
@@ -2773,6 +2776,7 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
     done(app.act(Action::Approve {
         session,
         request: open.id,
+        mode: None,
     }));
     wait_turn(&live, &sid, RunSeq(1), 2);
     assert_eq!(

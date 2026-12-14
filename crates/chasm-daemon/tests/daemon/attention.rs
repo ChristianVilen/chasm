@@ -597,6 +597,7 @@ fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
         Action::Approve {
             session: a,
             request,
+            mode: None,
         },
     );
     assert_eq!(
@@ -650,6 +651,7 @@ fn edges_follow_rows_and_stay_silent_for_what_a_restart_finds() {
         Action::Approve {
             session: b,
             request,
+            mode: None,
         },
     );
     assert_eq!(

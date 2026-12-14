@@ -91,3 +91,26 @@ fn the_viewed_or_linked_file_opens_in_the_editor_at_its_line(cx: &mut TestAppCon
         ]
     );
 }
+
+/// A denial's feedback field keeps the keys when the shell next gives
+/// them to the selected pane, as it does the transcript's.
+#[gpui::test]
+fn the_feedback_field_keeps_the_keys_from_the_selected_chat(cx: &mut TestAppContext) {
+    let (shell, cx) = super::subagent_tests::shown(cx);
+    let chat = shell.read_with(cx, |shell, _| shell.selected_chat().unwrap().clone());
+    let request = chasm_model::RequestId {
+        provider: "ask-1".into(),
+        run: chasm_model::RunSeq(1),
+    };
+    chat.update_in(cx, |chat, window, cx| {
+        chat.open_feedback(&request, window, cx)
+    });
+    shell.update(cx, |shell, cx| {
+        shell.focus_selected = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
+}

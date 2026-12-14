@@ -406,6 +406,7 @@ impl Interp {
                         action: None,
                         always: false,
                         rules: Vec::new(),
+                        mode: None,
                     },
                     2 => Resolution::Denied {
                         action: None,

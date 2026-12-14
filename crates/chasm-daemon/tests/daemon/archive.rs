@@ -273,6 +273,7 @@ fn an_archived_agent_leaves_its_split_stops_and_is_restored_by_id() {
             run: RunSeq(run.parse().unwrap()),
             provider: "perm-1".into(),
         },
+        mode: None,
     }));
     app.wait("the approval answered", |app| {
         app.summary(index, id)

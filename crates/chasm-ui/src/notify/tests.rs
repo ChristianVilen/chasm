@@ -79,9 +79,7 @@ fn setup(cx: &mut TestAppContext, bundled: bool) -> Rc<Fake> {
 }
 
 fn post_ping(cx: &mut TestAppContext) -> PostOutcome {
-    cx.update(|cx| {
-        post(cx, &tag("s1"), &content("Waiting"))
-    })
+    cx.update(|cx| post(cx, &tag("s1"), &content("Waiting")))
 }
 
 fn content(body: &str) -> Content {

@@ -562,28 +562,43 @@ impl ChatView {
                         .tooltip_beside(move |_, cx| crate::tooltip::text(tip.clone(), cx))
                         .child("No always-allow here")
                 });
-                let allow = button(
-                    format!("allow-{}", open.id.provider),
+                // A plan is approved as Claude Code's own choices do: its
+                // edits made without asking, or each asked for.
+                let approve = |id: String, label, tone, mode| {
+                    let request = request.clone();
+                    button(id.clone(), label, tone, enabled && !unsupported)
+                        .debug_selector(move || id.clone())
+                        .when(enabled && !unsupported, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                let action = Action::Approve {
+                                    session,
+                                    request: request.clone(),
+                                    mode,
+                                };
+                                this.actions.update(cx, |a, cx| {
+                                    a.act(Busy::Request(session, request.clone()), action, cx)
+                                });
+                            }))
+                        })
+                };
+                let allow = approve(
+                    format!("approve-{}", open.id.provider),
                     match (busy, lone) {
                         (true, _) => "Sending…",
-                        (false, _) if plan => "Approve plan",
+                        (false, _) if plan => "Approve, auto-accept edits",
                         (false, true) => "Allow",
                         (false, false) => "Allow once",
                     },
                     Tone::Primary,
-                    enabled && !unsupported,
-                )
-                .debug_selector(|| format!("approve-{}", open.id.provider))
-                .when(enabled && !unsupported, |b| {
-                    b.on_click(cx.listener(move |this, _, _, cx| {
-                        let action = Action::Approve {
-                            session,
-                            request: request.clone(),
-                        };
-                        this.actions.update(cx, |a, cx| {
-                            a.act(Busy::Request(session, request.clone()), action, cx)
-                        });
-                    }))
+                    plan.then_some(chasm_model::AgentMode::AcceptEdits),
+                );
+                let ask_edits = (plan && !busy).then(|| {
+                    approve(
+                        format!("approve-asking-{}", open.id.provider),
+                        "Approve, ask for edits",
+                        Tone::Secondary,
+                        None,
+                    )
                 });
                 // Attributed but not yet known: still a subagent asking.
                 let who = (subagent.as_ref()).map(|_| {
@@ -634,15 +649,16 @@ impl ChatView {
                             .text_color(style::muted())
                             .child("Sending feedback…")
                     } else {
-                        self.feedback_form(foot, &open.id, editor, enabled, cx)
+                        self.feedback_form(foot, &open.id, editor, plan, enabled, cx)
                     }
                 } else {
                     foot.child(allow)
+                        .children(ask_edits)
                         .children(always)
                         .child(div().flex_1())
                         .children(no_always)
                         .when(self.is_claude(), |foot| {
-                            foot.child(self.feedback_button(&open.id, enabled, cx))
+                            foot.child(self.feedback_button(&open.id, plan, enabled, cx))
                         })
                         .child(deny)
                 };

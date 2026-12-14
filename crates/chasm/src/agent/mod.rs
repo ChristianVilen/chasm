@@ -612,6 +612,7 @@ pub fn run(paths: &ChannelPaths, cmd: AgentCmd) -> Result<ExitCode> {
                 false => Action::Approve {
                     session,
                     request: id.clone(),
+                    mode: None,
                 },
             })?;
             closed(&mut ctx, &agent, &id)?;

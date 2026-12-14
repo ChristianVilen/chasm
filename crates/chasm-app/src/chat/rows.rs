@@ -359,7 +359,13 @@ impl ChatView {
             }
             ItemBody::Subagent { .. } => self.subagent_handoff(key, row, open, ix, cx),
             ItemBody::TodoList { todos } => Self::render_todo_list(todos),
-            ItemBody::Plan { markdown } => self.render_plan(item, markdown, ix),
+            ItemBody::Plan { markdown } => {
+                let answer = member.and_then(|request| match &request.item.body {
+                    ItemBody::Request { resolution, .. } => Some(resolution.as_ref()),
+                    _ => None,
+                });
+                self.render_plan(item, markdown, answer, ix)
+            }
             ItemBody::Request {
                 req,
                 resolution: Some(Resolution::Refused {}),
@@ -878,8 +884,23 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// A plan the agent proposes.
-    fn render_plan(&mut self, item: &Item, markdown: &str, ix: usize) -> AnyElement {
+    /// A plan, with how it was answered when the agent asked to carry it
+    /// out: `answer` is its request's resolution, `None` while open.
+    fn render_plan(
+        &mut self,
+        item: &Item,
+        markdown: &str,
+        answer: Option<Option<&Resolution>>,
+        ix: usize,
+    ) -> AnyElement {
+        let status = answer.map(plan_status);
+        let feedback = match answer {
+            Some(Some(Resolution::Denied {
+                message: Some(message),
+                ..
+            })) if message.trim() != chasm_model::DENIED_WITHOUT_MESSAGE => Some(message.clone()),
+            _ => None,
+        };
         div()
             .flex()
             .flex_col()
@@ -889,13 +910,43 @@ impl ChatView {
             .border_color(style::border())
             .rounded(style::radius::R8)
             .bg(style::panel())
+            .debug_selector(|| "plan-card".into())
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child("Plan"),
+                    .child(div().text_color(style::faint()).child("Plan"))
+                    .child(div().flex_1())
+                    .children(status.map(|(glyph, tone, label)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_color(tone)
+                            .debug_selector(|| "plan-status".into())
+                            .child(glyph)
+                            .child(label)
+                    })),
             )
             .child(self.markdown(item, markdown, ix))
+            .children(feedback.map(|feedback| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .pt(style::space::S8)
+                    .border_t_1()
+                    .border_color(style::border())
+                    .child(
+                        div()
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::faint())
+                            .child("Feedback"),
+                    )
+                    .child(div().text_color(style::soft()).child(feedback))
+            }))
             .into_any_element()
     }
 
@@ -4684,6 +4735,57 @@ impl ChatView {
                     .child(chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8)),
             )
             .into_any_element()
+    }
+}
+
+/// How a plan the agent asked to carry out was answered, `None` while
+/// open, as its card's status: a glyph, its tone and a label.
+fn plan_status(answer: Option<&Resolution>) -> (AnyElement, Rgba, &'static str) {
+    let glyph = |glyph, tone| {
+        icon(glyph, style::icon::I13)
+            .text_color(tone)
+            .into_any_element()
+    };
+    match answer {
+        None => (
+            div()
+                .flex_none()
+                .w(style::icon::I13)
+                .flex()
+                .justify_center()
+                .child(ui::halo_dot(style::wait()))
+                .into_any_element(),
+            style::wait(),
+            "Waiting for approval",
+        ),
+        Some(Resolution::Approved {
+            mode: Some(chasm_model::AgentMode::AcceptEdits),
+            ..
+        }) => (
+            glyph(Icon::Check, style::run()),
+            style::run(),
+            "Approved, auto-accepting edits",
+        ),
+        Some(Resolution::Approved {
+            mode: None | Some(chasm_model::AgentMode::Default),
+            ..
+        }) => (
+            glyph(Icon::Check, style::run()),
+            style::run(),
+            "Approved, asking for edits",
+        ),
+        Some(Resolution::Approved { .. }) => {
+            (glyph(Icon::Check, style::run()), style::run(), "Approved")
+        }
+        Some(Resolution::Denied { .. }) => (
+            glyph(Icon::X, style::soft()),
+            style::soft(),
+            "Kept planning",
+        ),
+        Some(Resolution::Cancelled {}) => {
+            (glyph(Icon::X, style::faint()), style::faint(), "Withdrawn")
+        }
+        Some(_) => (glyph(Icon::X, style::faint()), style::faint(), "Unanswered"),
     }
 }
 

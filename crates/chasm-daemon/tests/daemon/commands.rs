@@ -13,7 +13,8 @@ use chasm_client::View;
 use chasm_daemon::outbox;
 use chasm_fake::claude;
 use chasm_model::{
-    Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, RunSeq, SessionId, TurnState,
+    Attachment, ChasmSource, Item, ItemBody, PromptSource, RequestId, Resolution, RunSeq, SessionId,
+    TurnState,
 };
 use chasm_protocol::{
     ActResult, Action, Created, Draft, DraftRev, FetchBody, FetchReq, HistoryHit, QueuePlace,
@@ -344,7 +345,11 @@ fn receipts_drafts_and_marks() {
         provider: "perm-1".into(),
     };
     assert_eq!(
-        app.act(Action::Approve { session, request }),
+        app.act(Action::Approve {
+            session,
+            request,
+            mode: None,
+        }),
         rejected(Rejection::NotFound {})
     );
     assert_eq!(
@@ -469,6 +474,7 @@ fn an_approval_is_written_once_across_a_crash() {
             Action::Approve {
                 session,
                 request: request.clone(),
+                mode: None,
             },
         );
         std::thread::sleep(Duration::from_millis(delay_ms));
@@ -477,7 +483,11 @@ fn an_approval_is_written_once_across_a_crash() {
         live.start();
 
         let mut app = App::new(&live);
-        let approve = Action::Approve { session, request };
+        let approve = Action::Approve {
+            session,
+            request,
+            mode: None,
+        };
         // Decided before the kill or after, the action is done once.
         assert_eq!(app.act_as(id, approve.clone()), done(None));
         assert_eq!(app.act_as(id, approve), done(None), "a retry");
@@ -4801,7 +4811,14 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
         }),
         rejected(Rejection::NotFound {})
     );
-    assert_eq!(app.act(Action::Approve { session, request }), done(None));
+    assert_eq!(
+        app.act(Action::Approve {
+            session,
+            request,
+            mode: None,
+        }),
+        done(None)
+    );
     let request = open("perm-2");
     assert_eq!(
         app.act(Action::ApproveAlways {
@@ -4812,7 +4829,11 @@ fn always_allow_adds_the_offered_rules_for_the_session() {
     );
     // One answer per request, whichever button.
     assert_eq!(
-        app.act(Action::Approve { session, request }),
+        app.act(Action::Approve {
+            session,
+            request,
+            mode: None,
+        }),
         rejected(Rejection::AlreadyResolved {})
     );
     wait_until("the turn to end", || {
@@ -5966,6 +5987,143 @@ fn a_mode_chosen_mid_turn_reaches_claude_at_once() {
     );
 }
 
+/// A session in plan mode with its agent asking to carry out a plan:
+/// the plan's request.
+fn proposed_plan(live: &Live, app: &mut App, session: SessionId) -> RequestId {
+    let session_id = session.to_string();
+    let plan = Action::SetMode {
+        session,
+        mode: chasm_model::AgentMode::Plan,
+    };
+    assert_eq!(app.act(plan), done(None));
+    assert_eq!(app.act(send(session, "plan", SendMode::Queue)), done(None));
+    wait_until("the plan's approval", || {
+        let state = live.live_state(&session_id);
+        state.mode.as_deref() == Some("plan") && !state.open_requests.is_empty()
+    });
+    live.live_state(&session_id).open_requests[0].id.clone()
+}
+
+/// The resolution of the transcript's request `request`, once it has one.
+fn resolution_of(live: &Live, session: &str, request: &RequestId) -> Option<Resolution> {
+    live.timeline(session)
+        .into_iter()
+        .find_map(|(_, item)| match item.body {
+            chasm_model::ItemBody::Request { id, resolution, .. } if id == *request => resolution,
+            _ => None,
+        })
+}
+
+/// A plan approved to auto-accept edits puts Claude in acceptEdits as
+/// Claude Code's own approval does, with the approval itself, and the
+/// session keeps that mode for its later runs; the transcript says how
+/// the plan was approved.
+#[test]
+fn a_plan_approved_to_accept_edits_leaves_plan_mode_for_accept_edits() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let index = app.subscribe(Topic::Index {});
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let request = proposed_plan(&live, &mut app, session);
+    let approve = Action::Approve {
+        session,
+        request: request.clone(),
+        mode: Some(chasm_model::AgentMode::AcceptEdits),
+    };
+    assert_eq!(app.act(approve), done(None));
+    wait_until("acceptEdits taken", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.mode.as_deref() == Some("acceptEdits")
+    });
+    let answer = accepted(&live, &session_id, "1")
+        .into_iter()
+        .map(|(_, p)| serde_json::from_slice::<serde_json::Value>(&p).unwrap())
+        .find(|w| w["type"] == "control_response")
+        .expect("the plan's answer");
+    assert_eq!(
+        answer["response"]["response"]["updatedPermissions"],
+        serde_json::json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]),
+    );
+    app.wait("the mode kept", |app| {
+        app.summary(index, session)
+            .is_some_and(|s| s.mode == Some(chasm_model::AgentMode::AcceptEdits))
+    });
+    wait_until("the approval recorded", || {
+        matches!(
+            resolution_of(&live, &session_id, &request),
+            Some(Resolution::Approved {
+                mode: Some(chasm_model::AgentMode::AcceptEdits),
+                ..
+            })
+        )
+    });
+}
+
+/// Feedback on a plan keeps Claude in plan mode: it revises the plan by
+/// it and asks again, and approving the revision leaves plan mode.
+#[test]
+fn feedback_on_a_plan_keeps_planning() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let first = proposed_plan(&live, &mut app, session);
+    let deny = Action::Deny {
+        session,
+        request: first.clone(),
+        message: Some("Add a test step.".into()),
+    };
+    assert_eq!(app.act(deny), done(None));
+    wait_until("the revised plan", || {
+        let state = live.live_state(&session_id);
+        state.mode.as_deref() == Some("plan") && state.open_requests.iter().any(|r| r.id != first)
+    });
+    let revised = live.live_state(&session_id).open_requests[0].clone();
+    assert!(
+        matches!(&revised.req, chasm_model::Request::Approval { input, .. }
+            if input["plan"].as_str().is_some_and(|p| p.contains("Add a test step."))),
+        "{revised:?}"
+    );
+    assert!(matches!(
+        resolution_of(&live, &session_id, &first),
+        Some(Resolution::Denied { message: Some(m), .. }) if m == "Add a test step."
+    ));
+    let approve = Action::Approve {
+        session,
+        request: revised.id,
+        mode: None,
+    };
+    assert_eq!(app.act(approve), done(None));
+    wait_until("plan mode left", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.mode.as_deref() == Some("default")
+    });
+}
+
+/// Only a plan's approval takes a mode to carry it out in.
+#[test]
+fn approving_with_a_mode_is_only_for_plans() {
+    let live = Live::new(&["### respond"]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    assert_eq!(
+        app.act(send(session, "approval", SendMode::Queue)),
+        done(None)
+    );
+    wait_until("the approval", || {
+        !live.live_state(&session_id).open_requests.is_empty()
+    });
+    let request = live.live_state(&session_id).open_requests[0].id.clone();
+    let approve = Action::Approve {
+        session,
+        request,
+        mode: Some(chasm_model::AgentMode::AcceptEdits),
+    };
+    assert_eq!(app.act(approve), rejected(Rejection::NotFound {}));
+}
+
 /// Approving a plan takes Claude out of plan mode, and spends the choice
 /// of it: the session shows no mode chosen, and its next run isn't put
 /// back in plan mode.
@@ -5987,7 +6145,14 @@ fn approving_a_plan_spends_the_plan_mode_choice() {
         state.mode.as_deref() == Some("plan") && !state.open_requests.is_empty()
     });
     let request = live.live_state(&session_id).open_requests[0].id.clone();
-    assert_eq!(app.act(Action::Approve { session, request }), done(None));
+    assert_eq!(
+        app.act(Action::Approve {
+            session,
+            request,
+            mode: None,
+        }),
+        done(None)
+    );
     wait_until("plan mode left", || {
         let state = live.live_state(&session_id);
         state.turn == TurnState::Idle {} && state.mode.as_deref() == Some("default")

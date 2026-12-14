@@ -1709,6 +1709,7 @@ fn the_step_an_approval_names_is_the_one_waiting() {
             action: None,
             always: false,
             rules: Vec::new(),
+            mode: None,
         },
     });
     assert_eq!(tape_of(&f, "a1").steps[0].state, StepState::Running);

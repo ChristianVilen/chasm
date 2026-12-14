@@ -48,7 +48,9 @@ pub(super) fn decide(
             )?;
             done()
         }
-        Action::Approve { session, request }
+        Action::Approve {
+            session, request, ..
+        }
         | Action::ApproveAlways { session, request }
         | Action::Deny {
             session, request, ..
@@ -253,7 +255,19 @@ pub(super) fn answer(
             message: message.as_deref(),
         },
         _ if unsupported(live) => return Ok(rejected(Rejection::UnsupportedRequest {})),
-        (Action::Approve { .. }, Request::Approval { input, .. }) => Reply::Approve { input },
+        (Action::Approve { mode: None, .. }, Request::Approval { input, .. }) => {
+            Reply::Approve { input, mode: None }
+        }
+        // A mode to carry out a plan in, for a request that ends plan mode.
+        (
+            Action::Approve {
+                mode: Some(mode), ..
+            },
+            Request::Approval { input, tool, .. },
+        ) if driver.ends_plan(tool) => Reply::Approve {
+            input,
+            mode: Some(*mode),
+        },
         (
             Action::ApproveAlways { .. },
             Request::Approval {
@@ -290,29 +304,44 @@ pub(super) fn answer(
     ) {
         Ok(_) => {
             // The agent leaves plan mode with the plan approved: the
-            // choice of it is spent, and a later run starts without it.
+            // choice of it is spent, and a later run starts without it,
+            // or in the mode the plan is carried out in. That mode is the
+            // session's choice as well, so the run is given it again:
+            // harmless, as the approval put the agent in it first.
             if let (
                 Action::Approve { .. } | Action::ApproveAlways { .. },
                 Request::Approval { tool, .. },
             ) = (action, &open.req)
                 && driver.ends_plan(tool)
             {
-                // Only a plan choice the run was given: one made since is
-                // for the next turn.
+                // Only over a mode choice the run was given, or none: one
+                // made since is for the next turn.
                 let mode_intent = IntentId::setting_sql(
                     "mode",
                     "sessions.session_id",
                     "sessions.current_run",
                     "sessions.mode_action",
                 );
-                tx.execute(
-                    &format!(
-                        "UPDATE sessions SET mode = NULL, mode_action = NULL \
-                         WHERE session_id = ?1 AND mode = ?2 AND EXISTS (SELECT 1 FROM outbox o \
-                         WHERE o.intent_id = {mode_intent})"
-                    ),
-                    params![session, chasm_model::AgentMode::Plan.as_str()],
-                )?;
+                let given =
+                    format!("EXISTS (SELECT 1 FROM outbox o WHERE o.intent_id = {mode_intent})");
+                match action {
+                    Action::Approve {
+                        mode: Some(mode), ..
+                    } => tx.execute(
+                        &format!(
+                            "UPDATE sessions SET mode = ?2, mode_action = ?3 \
+                             WHERE session_id = ?1 AND (mode_action IS NULL OR {given})"
+                        ),
+                        params![session, mode.as_str(), action_id.to_string()],
+                    )?,
+                    _ => tx.execute(
+                        &format!(
+                            "UPDATE sessions SET mode = NULL, mode_action = NULL \
+                             WHERE session_id = ?1 AND mode = ?2 AND {given}"
+                        ),
+                        params![session, chasm_model::AgentMode::Plan.as_str()],
+                    )?,
+                };
             }
             fx.kick = Some((session.to_owned(), run));
             Ok(done())

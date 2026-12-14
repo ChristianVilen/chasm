@@ -27,7 +27,9 @@ command, skill, agent and plugin lists in init frames are empty.
 | `interrupt-tool` | A turn interrupted while a Bash call runs. |
 | `question` | An `AskUserQuestion` permission request, answered. |
 | `deny` | A Bash permission request, denied. |
-| `plan` | `--permission-mode plan`: `ExitPlanMode` with the plan, approved. |
+| `plan` | `--permission-mode plan`: `ExitPlanMode` with the plan, approved. Claude reports `permissionMode: "default"` before the call's result. |
+| `plan-accept-edits` | As `plan`, approved with `updatedPermissions: [{type: "setMode", mode: "acceptEdits", destination: "session"}]`: Claude reports `permissionMode: "acceptEdits"` instead, and its Write needs no permission. |
+| `plan-feedback` | As `plan`, the first `ExitPlanMode` denied with a message: the call's result is that message as an error, Claude stays in plan mode, revises the plan and calls `ExitPlanMode` again, which is approved. |
 | `compact` | `/compact` after a turn, then another turn. |
 | `todo` | A real `TodoWrite` call. |
 | `tasks` | `TaskCreate` and `TaskUpdate`, which replace `TodoWrite` by default. |

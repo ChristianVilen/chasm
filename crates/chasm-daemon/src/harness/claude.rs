@@ -372,12 +372,29 @@ impl HarnessDriver for Claude {
                 provider,
                 json!({
                     "behavior": "deny",
-                    "message": message.unwrap_or("The user denied this."),
+                    "message": message.unwrap_or(chasm_model::DENIED_WITHOUT_MESSAGE),
                 }),
             ),
-            Reply::Approve { input } => control_success(
+            Reply::Approve { input, mode: None } => control_success(
                 provider,
                 json!({"behavior": "allow", "updatedInput": input}),
+            ),
+            // As Claude Code's own plan approval does: the mode applies
+            // as the plan is approved, before the plan's first call.
+            Reply::Approve {
+                input,
+                mode: Some(mode),
+            } => control_success(
+                provider,
+                json!({
+                    "behavior": "allow",
+                    "updatedInput": input,
+                    "updatedPermissions": [{
+                        "type": "setMode",
+                        "mode": mode.as_str(),
+                        "destination": "session",
+                    }],
+                }),
             ),
             Reply::ApproveAlways {
                 input,

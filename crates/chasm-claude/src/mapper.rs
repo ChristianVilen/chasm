@@ -1269,6 +1269,7 @@ impl Mapper {
                         action: None,
                         always: !rules.is_empty(),
                         rules,
+                        mode: set_mode(&answer["updatedPermissions"]),
                     }
                 }
                 Some("deny") => Resolution::Denied {
@@ -1913,6 +1914,14 @@ fn granted_rules(updates: &Value) -> Vec<PermissionRule> {
         .flat_map(|u| u["rules"].as_array().into_iter().flatten())
         .filter_map(allow_rule)
         .collect()
+}
+
+/// The mode a permission answer's updates put Claude in, as a plan's
+/// approval may.
+fn set_mode(updates: &Value) -> Option<chasm_model::AgentMode> {
+    (updates.as_array().into_iter().flatten())
+        .filter(|u| u["type"] == "setMode")
+        .find_map(|u| chasm_model::AgentMode::parse(u["mode"].as_str()?))
 }
 
 /// One suggested rule: a tool, and the constraint on its calls if it has

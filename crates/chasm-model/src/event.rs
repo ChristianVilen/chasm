@@ -592,12 +592,17 @@ pub struct QuestionOption {
     pub description: Option<String>,
 }
 
+/// What an agent that needs a reason with a denial is told when the user
+/// gives none: chasm's words, not the user's.
+pub const DENIED_WITHOUT_MESSAGE: &str = "The user denied this.";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Resolution {
     /// The tool was allowed. `action` is the chasm action that answered, when
     /// one did. `always` when the answer also allowed calls like it from
     /// then on; `rules`, the allow rules it added, for an agent whose answer
-    /// names them.
+    /// names them. `mode`, the mode the answer put the agent in, as a
+    /// plan's approval may.
     Approved {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,
@@ -605,6 +610,8 @@ pub enum Resolution {
         always: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         rules: Vec<PermissionRule>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<crate::AgentMode>,
     },
     Denied {
         #[serde(default, skip_serializing_if = "Option::is_none")]

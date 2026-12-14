@@ -450,6 +450,7 @@ impl ChatModel {
         if main {
             self.ended = ended(view, self.running);
         }
+        let plans = plan_answers(view);
         let mut items = view.rows.values().enumerate().peekable();
         while let Some((at, item)) = items.next() {
             if let ItemBody::ToolCall {
@@ -479,7 +480,11 @@ impl ChatModel {
             // An item with nothing to show, such as a thought with only a
             // signature, takes no row, and the tool calls around it share
             // one run.
-            if is_blank(item) || is_plain_approval(item) || repeats_compaction_error(view, item) {
+            if is_blank(item)
+                || is_plain_approval(item)
+                || answers_plan(&plans, item)
+                || repeats_compaction_error(view, item)
+            {
                 continue;
             }
             if let ItemBody::SkillInstructions { .. } = item.item.body {
@@ -530,6 +535,7 @@ impl ChatModel {
                         | ItemBody::Notice { .. }
                         | ItemBody::AsyncQuestions { .. }
                         | ItemBody::SubagentReport { .. }
+                        | ItemBody::Plan { .. }
                 )
             {
                 if !joins {
@@ -567,6 +573,12 @@ impl ChatModel {
             };
             let at = out.len();
             self.push_item(scope, depth, item, out);
+            // A plan's card shows how it was answered.
+            if let Some(request) = plans.get(&item.item.id) {
+                let row = &mut out[at].0;
+                row.members.push(request.item.id.clone());
+                row.ver = rehash(row.ver, (&request.item.id, request.rev));
+            }
             if main && is_rewind(item) {
                 // Rules accumulate across runs. Show the latest set once.
                 let continued = items.next_if(|(_, next)| restart_rules(next).is_some());
@@ -861,6 +873,38 @@ fn is_plain_approval(row: &TimelineRow) -> bool {
             resolution: Some(Resolution::Approved { always: false, .. }),
             ..
         }
+    )
+}
+
+/// The request that asked to approve each plan of `view`, by the plan's
+/// item: a plan's card shows its answer, so the request takes no row.
+fn plan_answers(view: &TimelineView) -> HashMap<&ItemId, &TimelineRow> {
+    let plans: HashSet<&ItemId> = (view.rows.values())
+        .filter(|row| matches!(row.item.body, ItemBody::Plan { .. }))
+        .map(|row| &row.item.id)
+        .collect();
+    (view.rows.values())
+        .filter_map(|row| match &row.item.body {
+            ItemBody::Request {
+                req:
+                    chasm_model::Request::Approval {
+                        item: Some(plan), ..
+                    },
+                ..
+            } if plans.contains(plan) => Some((plan, row)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether `row` is the request of a plan in `plans`.
+fn answers_plan(plans: &HashMap<&ItemId, &TimelineRow>, row: &TimelineRow) -> bool {
+    matches!(
+        &row.item.body,
+        ItemBody::Request {
+            req: chasm_model::Request::Approval { item: Some(plan), .. },
+            ..
+        } if plans.get(plan).is_some_and(|request| request.item.id == row.item.id)
     )
 }
 
@@ -1992,6 +2036,7 @@ mod tests {
                 action: None,
                 always,
                 rules: Vec::new(),
+                mode: None,
             })
         };
         let mut model = ChatModel::default();
@@ -2335,6 +2380,72 @@ mod tests {
         model.toggle(RowKey::Run(ScopeId::Main {}, main("i1")));
         let open = feed.project(&mut model);
         assert_eq!(keys(&open)[2..4], [item_key("i1"), item_key("i2")]);
+    }
+
+    /// A plan stays outside its finished turn's fold, and its card holds
+    /// the request that asked to approve it, which takes no row itself.
+    #[test]
+    fn a_plan_stays_out_of_the_fold_and_holds_its_answer() {
+        let plan = item(
+            2,
+            ItemBody::Plan {
+                markdown: "1. Read the code".into(),
+            },
+        );
+        let answer = |resolution: Option<Resolution>| {
+            let mut row = item(
+                3,
+                ItemBody::Request {
+                    id: chasm_model::RequestId {
+                        run: chasm_model::RunSeq(1),
+                        provider: "plan".into(),
+                    },
+                    req: chasm_model::Request::Approval {
+                        tool: "ExitPlanMode".into(),
+                        input: serde_json::json!({"plan": "1. Read the code"}),
+                        item: Some(ItemId::user("i2")),
+                        always: None,
+                        options: None,
+                        subagent: None,
+                    },
+                    resolution: resolution.clone(),
+                },
+            );
+            // An answer is a new revision of the request.
+            row.rev.n += u64::from(resolution.is_some());
+            row
+        };
+        let rows = |resolution| {
+            [
+                prompt(0),
+                tool(1),
+                plan.clone(),
+                answer(resolution),
+                tool(4),
+                text(5),
+            ]
+            .into_iter()
+            .map(|r| in_turn(1, r))
+            .collect()
+        };
+        let key = |n: &str| RowKey::Item(ScopeId::Main {}, ItemId::user(n));
+        let run = |n: &str| RowKey::Run(ScopeId::Main {}, ItemId::user(n));
+        let mut model = ChatModel::default();
+        let pending = Feed::new(rows(None), 6, None).project(&mut model);
+        let approved = Some(Resolution::Approved {
+            action: None,
+            always: false,
+            rules: Vec::new(),
+            mode: Some(chasm_model::AgentMode::AcceptEdits),
+        });
+        let done = Feed::new(rows(approved), 6, None).project(&mut model);
+        assert_eq!(
+            keys(&done),
+            [key("i0"), run("i1"), key("i2"), run("i4"), key("i5")]
+        );
+        assert_eq!(done[2].members, [ItemId::user("i3")]);
+        // Answered, the card is drawn again.
+        assert_ne!(pending[2].ver, done[2].ver);
     }
 
     #[test]

@@ -78,26 +78,48 @@ impl ChatView {
             .is_some()
     }
 
+    /// Whether a denial's feedback field has focus.
+    pub(crate) fn feedback_focused(&self, window: &Window, cx: &App) -> bool {
+        (self.denial_feedback.values())
+            .any(|editor| editor.focus_handle(cx).contains_focused(window, cx))
+    }
+
+    /// Opens a field for the feedback a denial of `request` carries,
+    /// with the keys.
+    pub(crate) fn open_feedback(
+        &mut self,
+        request: &RequestId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = card_editor("", cx);
+        window.focus(&editor.focus_handle(cx), cx);
+        self.denial_feedback.insert(request.clone(), editor);
+        cx.notify();
+    }
+
     pub(super) fn feedback_button(
         &self,
         id: &RequestId,
+        plan: bool,
         enabled: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let request = id.clone();
         ui::text_button(
             format!("feedback-{}", id.provider),
-            "Deny with feedback…",
+            if plan {
+                "Keep planning with feedback…"
+            } else {
+                "Deny with feedback…"
+            },
             enabled,
         )
         .debug_selector(|| format!("feedback-{}", id.provider))
         .when(enabled, |button| {
-            button.on_click(cx.listener(move |this, _, window, cx| {
-                let editor = card_editor("", cx);
-                window.focus(&editor.focus_handle(cx), cx);
-                this.denial_feedback.insert(request.clone(), editor);
-                cx.notify();
-            }))
+            button.on_click(
+                cx.listener(move |this, _, window, cx| this.open_feedback(&request, window, cx)),
+            )
         })
     }
 
@@ -131,6 +153,7 @@ impl ChatView {
         foot: Div,
         id: &RequestId,
         editor: &Entity<chasm_editor::Editor>,
+        plan: bool,
         enabled: bool,
         cx: &Context<Self>,
     ) -> Div {
@@ -168,7 +191,11 @@ impl ChatView {
         .child(
             ui::button(
                 format!("send-feedback-{}", id.provider),
-                "Deny with feedback",
+                if plan {
+                    "Keep planning"
+                } else {
+                    "Deny with feedback"
+                },
                 ui::Tone::Secondary,
                 enabled,
             )

@@ -92,6 +92,9 @@ enum Command {
         session: SessionId,
         run: u32,
         request: String,
+        /// For a plan approval, the mode the agent carries the plan out in
+        #[arg(long, value_parser = ["default", "acceptEdits", "auto", "bypassPermissions"])]
+        mode: Option<String>,
     },
     /// Allow a tool call request, and calls the rules it offers match for
     /// the rest of the run
@@ -472,9 +475,11 @@ fn action(paths: &ChannelPaths, command: Command) -> Result<Action> {
             session,
             run,
             request: r,
+            mode,
         } => Action::Approve {
             session,
             request: request(run, r),
+            mode: mode.map(|mode| chasm_model::AgentMode::parse(&mode).expect("checked by clap")),
         },
         Command::ApproveAlways {
             session,

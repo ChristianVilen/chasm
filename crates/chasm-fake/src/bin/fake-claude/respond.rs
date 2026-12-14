@@ -5,8 +5,12 @@
 //! completes like `done`:
 //!
 //! - `approval`: asks to run a Bash command and waits for the answer.
-//! - `plan`: asks to leave plan mode with a plan (`ExitPlanMode`) and
-//!   waits for the answer; approving it leaves plan mode.
+//! - `plan [N]`: asks to leave plan mode with a plan (`ExitPlanMode`),
+//!   of two steps or a long one of `N` (at most 200), and waits for the
+//!   answer. Approving it leaves plan mode for `default`, or for the mode
+//!   a `setMode` permission update in the answer names, as claude does.
+//!   Denied with feedback (any message but the generic denial chasm sends
+//!   without one), it revises the plan by it and asks again.
 //! - `question`: asks an `AskUserQuestion` question and waits for the
 //!   answer.
 //! - `form`: asks three `AskUserQuestion` questions at once, the second
@@ -660,9 +664,11 @@ impl<W: Write> Agent<'_, W> {
                 self.request(tool, "Bash", json!({"command": "cargo test --workspace"}));
             }
             "plan" => {
-                let input = json!({"plan": "1. Read the code\n2. Change it"});
-                let tool = self.tool_use("ExitPlanMode", input.clone());
-                self.request(tool, "ExitPlanMode", input);
+                let plan = match text.split_whitespace().nth(1).and_then(|n| n.parse().ok()) {
+                    Some(n) => list_reply(u64::min(n, 200)),
+                    None => "1. Read the code\n2. Change it".to_owned(),
+                };
+                self.propose(plan);
             }
             "mcp-form" | "mcp-url" => {
                 let tool=self.tool_use("mcp__docs__publish",json!({}));
@@ -1294,7 +1300,15 @@ impl<W: Write> Agent<'_, W> {
             return;
         }
         if answer["behavior"] == "allow" && name == "ExitPlanMode" {
-            self.mode = "default".to_owned();
+            // As claude does: a mode the answer sets applies as the plan
+            // is approved, and otherwise the plan is carried out asking.
+            let set = (answer["updatedPermissions"]
+                .as_array()
+                .into_iter()
+                .flatten())
+            .filter(|update| update["type"] == "setMode")
+            .find_map(|update| update["mode"].as_str());
+            self.mode = set.unwrap_or("default").to_owned();
             self.emit(
                 json!({"type": "system", "subtype": "status", "status": null,
                 "permissionMode": self.mode, "session_id": self.sid}),
@@ -1314,6 +1328,15 @@ impl<W: Write> Agent<'_, W> {
         } else {
             let message = answer["message"].as_str().unwrap_or("Denied");
             self.tool_result(&tool, message, true);
+            // Feedback on a plan: claude stays in plan mode, revises the
+            // plan by it and asks again, in the same turn.
+            if name == "ExitPlanMode" && message != chasm_model::DENIED_WITHOUT_MESSAGE {
+                self.text("I'll revise the plan.");
+                self.propose(format!(
+                    "1. Read the code\n2. Change it\n3. Then, as asked: {message}"
+                ));
+                return;
+            }
             // The work it was asked within ends with the turn.
             if let Some(work) = then {
                 self.tool_result(&work, message, true);
@@ -1357,6 +1380,13 @@ impl<W: Write> Agent<'_, W> {
         }
         self.emit(json!({"type": "control_request", "request_id": id, "request": request}));
         id
+    }
+
+    /// Asks to leave plan mode with `plan` (`ExitPlanMode`).
+    fn propose(&mut self, plan: String) {
+        let input = json!({"plan": plan});
+        let tool = self.tool_use("ExitPlanMode", input.clone());
+        self.request(tool, "ExitPlanMode", input);
     }
 
     fn request(&mut self, tool: String, name: &str, input: Value) {

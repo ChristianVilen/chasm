@@ -3021,7 +3021,8 @@ impl Shell {
                 Some(chat)
                     if chat.read(cx).transcript_focused(window, cx)
                         || chat.read(cx).launch_field_focused(window, cx)
-                        || chat.read(cx).interaction_field_focused(window, cx) =>
+                        || chat.read(cx).interaction_field_focused(window, cx)
+                        || chat.read(cx).feedback_focused(window, cx) =>
                 {
                     self.focus_selected = false;
                     return;

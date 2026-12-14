@@ -596,6 +596,7 @@ impl CodexMapper {
                 action: None,
                 always: decision == ACCEPT_FOR_SESSION,
                 rules: Vec::new(),
+                mode: None,
             },
             Some(_) => Resolution::Denied {
                 action: None,

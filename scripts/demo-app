@@ -141,6 +141,10 @@ composer, or send it with `trigger`.
 
   approval    asks to run a Bash command and waits for the answer
   question    asks a question (AskUserQuestion) and waits for the answer
+  plan        proposes a plan (ExitPlanMode) and waits for its approval;
+              `plan N` proposes a long one of N steps. beacon-plan's
+              agent starts in plan mode. Feedback has it revise the plan
+              and ask again
   rate-limit  is rejected by the rate limit, and the turn fails
   fail        the turn fails with an API error
   done        completes with a short reply (so does any other prompt)
@@ -305,7 +309,7 @@ if [[ "${1:-}" != __inner ]]; then
   export CARGO_TARGET_DIR="$root/target"
   bin="$CARGO_TARGET_DIR/debug"
 fi
-causes=(approval question rate-limit fail 'done' interrupt long work skill skill-fail)
+causes=(approval question plan rate-limit fail 'done' interrupt long work skill skill-fail)
 # Set by `setup` or `load`; an inherited one is never the demo's, but in
 # the isolated demo the one it was started for.
 [[ "${1:-}" == __inner ]] || unset CHASM_CHANNEL CHASM_SESSION
@@ -2585,6 +2589,9 @@ setup() {
   env="channel=$CHASM_CHANNEL"$'\n'"scenario=lab"
   for cause in "${causes[@]}"; do
     session="$(start_agent "$fixture/beacon-$cause" "$n")"
+    if [[ $cause == plan ]]; then
+      "$bin/chasm" 9<&- ctl act set-mode "$session" plan >/dev/null
+    fi
     env+=$'\n'"session_${cause//-/_}=$session"
     n=$((n + 1))
   done

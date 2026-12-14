@@ -456,8 +456,12 @@ pub(crate) enum Choice<'a> {
 
 /// An answer to an agent's blocking request.
 pub(crate) enum Reply<'a> {
+    /// Approves; `mode`, for a request that [ends plan
+    /// mode](HarnessDriver::ends_plan), is the mode the agent carries the
+    /// plan out in.
     Approve {
         input: &'a Value,
+        mode: Option<chasm_model::AgentMode>,
     },
     /// Approves, and takes the request's offer to allow calls like it.
     ApproveAlways {

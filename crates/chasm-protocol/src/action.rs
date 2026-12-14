@@ -217,9 +217,16 @@ pub enum Action {
         session: SessionId,
         heartbeat: String,
     },
+    /// Approves the request. `mode`, for a request whose approval ends
+    /// plan mode (Claude's `ExitPlanMode`), is the mode the agent carries
+    /// the plan out in, and the session keeps for its later runs; without
+    /// one, the agent leaves plan mode for the mode it picks itself.
+    /// Rejected as `NotFound` with a mode for any other request.
     Approve {
         session: SessionId,
         request: RequestId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<chasm_model::AgentMode>,
     },
     /// Approves as `Approve` does, and takes the request's
     /// [`AlwaysOffer`](chasm_model::AlwaysOffer): the agent allows calls

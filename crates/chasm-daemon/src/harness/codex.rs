@@ -1201,7 +1201,14 @@ mod tests {
         };
         let input = json!({});
         assert_eq!(
-            reply("0", &approval, Reply::Approve { input: &input }),
+            reply(
+                "0",
+                &approval,
+                Reply::Approve {
+                    input: &input,
+                    mode: None
+                }
+            ),
             Some(json!({"id": 0, "result": {"decision": "accept"}}))
         );
         let offer = AlwaysOffer::Option {

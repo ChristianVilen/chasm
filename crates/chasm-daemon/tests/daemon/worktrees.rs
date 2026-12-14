@@ -1625,6 +1625,7 @@ fn removal_archives_its_agents_closes_its_terminals_and_fences_new_starts() {
     busy(app.act(Action::Approve {
         session,
         request: request.clone(),
+        mode: None,
     }));
     busy(app.act(Action::ApproveAlways {
         session,

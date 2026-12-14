@@ -1484,6 +1484,7 @@ fn replaying_a_closed_run_never_reopens_a_request() {
             action: None,
             always: false,
             rules: Vec::new(),
+            mode: None,
         },
     });
     assert!(f.ev(open).is_empty());
@@ -2270,6 +2271,7 @@ fn a_turn_clock_pauses_while_a_request_waits_on_the_user() {
         action: None,
         always: false,
         rules: Vec::new(),
+        mode: None,
     };
     let mut f = Fold::new();
     f.ev(run_started(1));

@@ -677,7 +677,10 @@ mod tests {
         let ok = reply(
             "1",
             &approval(options.clone()),
-            Reply::Approve { input: &input },
+            Reply::Approve {
+                input: &input,
+                mode: None,
+            },
         );
         assert_eq!(ok["id"], "1");
         assert_eq!(
@@ -700,7 +703,14 @@ mod tests {
         );
         // Without the provider's option there is no approval to send.
         assert_eq!(
-            Agy.reply("1", &approval(None), Reply::Approve { input: &input }),
+            Agy.reply(
+                "1",
+                &approval(None),
+                Reply::Approve {
+                    input: &input,
+                    mode: None
+                }
+            ),
             None
         );
         assert_eq!(

@@ -618,6 +618,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
                 action: None,
                 always: false,
                 rules: Vec::new(),
+                mode: None,
             },
         ),
         (
@@ -626,6 +627,7 @@ fn permission_requests_are_approvals_resolved_by_the_written_answer() {
                 action: None,
                 always: true,
                 rules: Vec::new(),
+                mode: None,
             },
         ),
         (

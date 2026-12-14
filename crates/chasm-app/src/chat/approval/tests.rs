@@ -59,6 +59,73 @@ fn denials(cx: &mut VisualTestContext) -> Vec<(RequestId, Option<String>)> {
     })
 }
 
+fn approvals(cx: &mut VisualTestContext) -> Vec<(RequestId, Option<chasm_model::AgentMode>)> {
+    cx.update(|_, cx| {
+        SyncHub::global(cx)
+            .read(cx)
+            .acted()
+            .iter()
+            .filter_map(|(_, action)| match action {
+                chasm_protocol::Action::Approve { request, mode, .. } => {
+                    Some((request.clone(), *mode))
+                }
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// A plan is approved with its edits made without asking, or with each
+/// asked for; any other approval names no mode.
+#[gpui::test]
+fn a_plan_is_approved_auto_accepting_edits_or_asking_for_them(cx: &mut TestAppContext) {
+    let plan = |provider: &str| chasm_model::OpenRequest {
+        id: RequestId {
+            provider: provider.into(),
+            ..ask_id()
+        },
+        ..tool_approval("ExitPlanMode", serde_json::json!({"plan":"# Steps"}))
+            .state
+            .open_requests
+            .remove(0)
+    };
+    let mut snapshot = live(1, "");
+    snapshot.state.open_requests = vec![plan("ask-1"), plan("second"), approval("third", "ls")];
+    let (chat, cx) = asked(cx, snapshot);
+    cx.simulate_resize(gpui::size(px(2700.), px(1400.)));
+    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
+    assert!(cx.debug_bounds("approve-asking-third").is_none());
+    click_approval(cx, "approve-ask-1");
+    click_approval(cx, "approve-asking-second");
+    click_approval(cx, "approve-third");
+    let id = |provider: &str| RequestId {
+        provider: provider.into(),
+        ..ask_id()
+    };
+    assert_eq!(
+        approvals(cx),
+        [
+            (id("ask-1"), Some(chasm_model::AgentMode::AcceptEdits)),
+            (id("second"), None),
+            (id("third"), None),
+        ]
+    );
+}
+
+/// The field for feedback on a plan has the keys until it is let go.
+#[gpui::test]
+fn the_feedback_field_has_the_keys_until_let_go(cx: &mut TestAppContext) {
+    let (chat, cx) = asked(
+        cx,
+        tool_approval("ExitPlanMode", serde_json::json!({"plan":"# Steps"})),
+    );
+    show_approval_as(&chat, chasm_model::Harness::Claude, cx);
+    click_approval(cx, "feedback-ask-1");
+    assert!(cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
+    cx.simulate_keystrokes("escape");
+    assert!(!cx.update(|window, cx| chat.read(cx).feedback_focused(window, cx)));
+}
+
 #[gpui::test]
 fn approval_feedback_is_claude_only_and_escape_preserves_immediate_deny(cx: &mut TestAppContext) {
     use chasm_model::Harness;
