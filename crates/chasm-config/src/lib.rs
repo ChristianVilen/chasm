@@ -1024,7 +1024,7 @@ fn parse_inner(
         .filter(|key| merge.sources.get(key.path) != Some(&Source::Channel))
         .filter(|key| {
             let path: Vec<&str> = key.path.split('.').collect();
-            edit::set_scalar(text, &path, "x").is_err()
+            more || edit::unwritable(text, root.as_ref(), &path)
         })
         .map(|key| key.path)
         .collect();

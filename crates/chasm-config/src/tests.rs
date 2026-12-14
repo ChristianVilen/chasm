@@ -52,7 +52,12 @@ fn linux_clipboard_overrides_explain_terminal_scope() {
 fn no_text_is_every_default() {
     assert_eq!(parse(""), Parsed::defaults());
     assert_eq!(parse("# just a comment\n"), Parsed::defaults());
-    assert_eq!(parse("~\n"), Parsed::defaults());
+    // A lone null says nothing too, and leaves the line editor no
+    // mapping to write a key into.
+    let null = parse("~\n");
+    assert_eq!(null.config, Parsed::defaults().config);
+    assert!(null.sources.is_empty() && null.diagnostics.is_empty());
+    assert!(null.unwritable.contains("ui.text_size"));
 }
 
 #[test]

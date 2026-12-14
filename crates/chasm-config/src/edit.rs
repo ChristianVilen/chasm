@@ -4,19 +4,20 @@
 //!
 //! Only block mappings are edited. A setting the file spells another way,
 //! in a flow mapping (`agents: {…}`) or a block scalar, is refused rather
-//! than rewritten; so is an edit that doesn't then read back as the file
-//! did with only that value changed, as when the running channel's entry
-//! overrides it or the file holds YAML the line editor misreads.
+//! than rewritten; so is an edit the running channel's entry would
+//! override, and one after which the file doesn't read back as the
+//! document it was with only that key changed, as when it holds YAML the
+//! line editor misreads.
 
 use std::path::Path;
 
-use crate::yaml::{self, Kind, Node};
-use crate::{Parsed, Source};
+use crate::Source;
+use crate::yaml::{self, Entry, Kind, Node};
 
 /// `text` with the setting `key`, a fixed key's dotted path, set to
 /// `value`, or taken out of the file with `None`, which leaves it to its
-/// default. The edit is read back for `channel` to check that it took and
-/// that nothing else changed.
+/// default. The edit is read back to check that the file then says what
+/// it said before with only that key changed.
 pub fn with_setting(
     text: &str,
     channel: &str,
@@ -34,51 +35,189 @@ pub fn with_setting(
             "{key} is set elsewhere in the file, under channels.{channel}"
         ));
     }
-    let problems = before.diagnostics.len();
+    let unread = || format!("{key} can't be written: the file doesn't read");
     let Some(config) = before.config else {
-        return Err(format!("{key} can't be written: the file doesn't read"));
+        return Err(unread());
     };
+    let (root, more) = yaml::parse(text).map_err(|_| unread())?;
     let refused = || format!("{key} is written in a form chasm doesn't edit");
-    let reads_back = |edited: &str| -> Result<Parsed, String> {
-        let after = crate::parse(edited, channel, home);
-        match after.config.is_some() && after.diagnostics.len() <= problems {
-            true => Ok(after),
-            false => Err(refused()),
-        }
-    };
-    match value {
+    if more {
+        return Err(refused());
+    }
+    let edited = match value {
         Some(value) => {
             let node =
                 plain(value).ok_or_else(|| format!("{key} can't be written as {value:?}"))?;
-            let mut expected = config;
-            (spec.set)(&mut expected, &node, home).map_err(|e| format!("{key}: {e}"))?;
-            let edited = set_scalar(text, &path, value)?;
-            let after = reads_back(&edited)?;
-            match after.config == Some(expected) {
-                true => Ok(edited),
-                false => Err(refused()),
-            }
+            (spec.set)(&mut config.clone(), &node, home).map_err(|e| format!("{key}: {e}"))?;
+            set_scalar(text, &path, value)?
         }
-        None => {
-            let (edited, old) = unset_scalar(text, &path)?;
-            let Some(old) = old else {
-                return Ok(edited);
-            };
-            let after = reads_back(&edited)?;
-            if after.source(key) == Source::File {
-                return Err(refused());
-            }
-            // With the value taken out put back, it is the file as it was.
-            let mut restored = after.config.unwrap_or_default();
-            if let Some(node) = plain(&old) {
-                let _ = (spec.set)(&mut restored, &node, home);
-            }
-            match restored == config {
-                true => Ok(edited),
-                false => Err(refused()),
-            }
-        }
+        None => match unset_scalar(text, &path)? {
+            Some(edited) => edited,
+            // A key the parser reads and the line editor can't find.
+            None if holds(root.as_ref(), &path) => return Err(refused()),
+            None => return Ok(text.to_owned()),
+        },
+    };
+    match reads_as(root.as_ref(), &edited, &path, value) {
+        true => Ok(edited),
+        false => Err(refused()),
     }
+}
+
+/// Whether the line editor can't write the scalar at `path` into `text`,
+/// the document `root`: the file spells the key, or something the edit
+/// would touch, in a form it doesn't edit.
+pub(crate) fn unwritable(text: &str, root: Option<&Node>, path: &[&str]) -> bool {
+    const PROBE: &str = "x";
+    match set_scalar(text, path, PROBE) {
+        Ok(edited) => !reads_as(root, &edited, path, Some(PROBE)),
+        Err(_) => true,
+    }
+}
+
+/// Whether `edited` is one document that says what `root` did with only
+/// the scalar at `path` set to `value`, or taken out.
+fn reads_as(root: Option<&Node>, edited: &str, path: &[&str], value: Option<&str>) -> bool {
+    let Ok((after, false)) = yaml::parse(edited) else {
+        return false;
+    };
+    let mut expected = root.cloned();
+    let changed = match value {
+        Some(value) => put(&mut expected, path, value),
+        None => take(&mut expected, path),
+    };
+    changed && said(expected) == said(after)
+}
+
+/// What a document says: its tree without lines, and without the keys
+/// that have no value or an empty section, which say nothing.
+fn said(root: Option<Node>) -> Option<Node> {
+    fn strip(mut node: Node) -> Node {
+        node.line = 0;
+        node.kind = match node.kind {
+            Kind::Seq(items) => Kind::Seq(items.into_iter().map(strip).collect()),
+            Kind::Map(entries) => Kind::Map(
+                entries
+                    .into_iter()
+                    .map(|e| Entry {
+                        key: e.key,
+                        line: 0,
+                        value: strip(e.value),
+                    })
+                    .filter(|e| !silent(&e.value))
+                    .collect(),
+            ),
+            scalar => scalar,
+        };
+        node
+    }
+    root.map(strip).filter(|root| !silent(root))
+}
+
+fn silent(node: &Node) -> bool {
+    node.is_null() || matches!(&node.kind, Kind::Map(entries) if entries.is_empty())
+}
+
+/// The one entry of `node`'s mapping under `key`, if it is a mapping
+/// with exactly one.
+fn entry<'a>(node: &'a mut Node, key: &str) -> Result<Option<&'a mut Entry>, ()> {
+    let Kind::Map(entries) = &mut node.kind else {
+        return Err(());
+    };
+    let mut found = entries.iter_mut().filter(|e| e.key == key);
+    match (found.next(), found.next()) {
+        (found, None) => Ok(found),
+        _ => Err(()),
+    }
+}
+
+fn empty_section() -> Node {
+    Node {
+        line: 0,
+        kind: Kind::Map(Vec::new()),
+    }
+}
+
+/// Sets the scalar at `path` in `root`, adding the sections it lacks at
+/// the end of theirs; false if a key on the way is there twice or isn't a
+/// section.
+fn put(root: &mut Option<Node>, path: &[&str], value: &str) -> bool {
+    if root.as_ref().is_none_or(Node::is_null) {
+        *root = Some(empty_section());
+    }
+    let mut node = root.as_mut().expect("just filled");
+    for (depth, key) in path.iter().enumerate() {
+        let last = depth + 1 == path.len();
+        if entry(node, key) == Ok(None) {
+            let Kind::Map(entries) = &mut node.kind else {
+                return false;
+            };
+            entries.push(Entry {
+                key: (*key).to_owned(),
+                line: 0,
+                value: empty_section(),
+            });
+        }
+        let Ok(Some(found)) = entry(node, key) else {
+            return false;
+        };
+        if last {
+            found.value = Node {
+                line: 0,
+                kind: Kind::Scalar {
+                    text: value.to_owned(),
+                    plain: true,
+                },
+            };
+            return true;
+        }
+        if found.value.is_null() {
+            found.value = empty_section();
+        }
+        node = &mut found.value;
+    }
+    false
+}
+
+/// Takes the entry at `path` out of `root`; false if the document has no
+/// such one entry.
+fn take(root: &mut Option<Node>, path: &[&str]) -> bool {
+    let Some(mut node) = root.as_mut() else {
+        return false;
+    };
+    let Some((last, sections)) = path.split_last() else {
+        return false;
+    };
+    for key in sections {
+        let Ok(Some(found)) = entry(node, key) else {
+            return false;
+        };
+        node = &mut found.value;
+    }
+    if !matches!(entry(node, last), Ok(Some(_))) {
+        return false;
+    }
+    let Kind::Map(entries) = &mut node.kind else {
+        return false;
+    };
+    entries.retain(|e| e.key != *last);
+    true
+}
+
+/// Whether the document `root` has a key at `path`.
+fn holds(root: Option<&Node>, path: &[&str]) -> bool {
+    let mut node = root;
+    for key in path {
+        let Some(Node {
+            kind: Kind::Map(entries),
+            ..
+        }) = node
+        else {
+            return false;
+        };
+        node = entries.iter().find(|e| e.key == *key).map(|e| &e.value);
+    }
+    node.is_some()
 }
 
 /// `value` as the node a file's `key: value` gives, if it is a plain
@@ -99,12 +238,30 @@ fn plain(value: &str) -> Option<Node> {
     (reads && !node.is_null()).then_some(node)
 }
 
+/// The line ending `text` uses.
+fn ending(text: &str) -> &'static str {
+    match text.contains("\r\n") {
+        true => "\r\n",
+        false => "\n",
+    }
+}
+
 fn split(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
     if lines.last().is_some_and(|l| !l.ends_with('\n')) {
-        lines.last_mut().unwrap().push('\n');
+        lines.last_mut().unwrap().push_str(ending(text));
     }
     lines
+}
+
+/// Where a new top-level section goes: the end of the file, before a
+/// document end marker that closes it.
+fn file_end(lines: &[String]) -> usize {
+    let closing = lines.iter().rposition(|l| l.trim_end() == "...");
+    match closing {
+        Some(at) if lines[at + 1..].iter().all(|l| is_blank_or_comment(l)) => at,
+        _ => lines.len(),
+    }
 }
 
 /// Where the section the key on line `at` opens ends, before `hi`: the
@@ -135,19 +292,25 @@ const FORMS: [char; 9] = ['{', '[', '|', '>', '&', '*', '!', '"', '\''];
 /// YAML scalar.
 pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<String, String> {
     let mut lines = split(text);
+    let nl = ending(text);
     let (mut lo, mut hi, mut parent) = (0, lines.len(), None::<usize>);
     for (depth, key) in path.iter().enumerate() {
         let (found, indent) = find_key(&lines, lo, hi, key);
         let Some(at) = found else {
             let indent = indent.unwrap_or_else(|| parent.map_or(0, |p| p + 2));
-            let at = content(&lines[lo..hi])
-                .last()
-                .map_or(lo, |(i, _)| lo + i + 1);
+            // A section's trailing comments stay at its end; the file's
+            // stay with the section they follow.
+            let at = match depth {
+                0 => file_end(&lines),
+                _ => content(&lines[lo..hi])
+                    .last()
+                    .map_or(lo, |(i, _)| lo + i + 1),
+            };
             let added = path[depth..].iter().enumerate().map(|(n, k)| {
                 let pad = " ".repeat(indent + 2 * n);
                 match n + depth + 1 == path.len() {
-                    true => format!("{pad}{k}: {value}\n"),
-                    false => format!("{pad}{k}:\n"),
+                    true => format!("{pad}{k}: {value}{nl}"),
+                    false => format!("{pad}{k}:{nl}"),
                 }
             });
             lines.splice(at..at, added);
@@ -164,11 +327,20 @@ pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<Strin
             if nested || inline.starts_with(FORMS) {
                 return Err(format!("{label} is written in a form chasm doesn't edit"));
             }
-            let head = key_head(line);
-            lines[at] = match comment {
-                Some(comment) => format!("{head} {value} {comment}\n"),
-                None => format!("{head} {value}\n"),
+            // The comment keeps the gap the file gave it.
+            let gap = match comment {
+                Some(comment) => {
+                    let before = &rest[..rest.len() - comment.len()];
+                    let gap = &before[before.trim_end().len()..];
+                    if inline.is_empty() { " " } else { gap }
+                }
+                None => "",
             };
+            lines[at] = format!(
+                "{} {value}{gap}{}{nl}",
+                key_head(line),
+                comment.unwrap_or_default()
+            );
             return Ok(lines.concat());
         }
         if !matches!(inline, "" | "~" | "null" | "Null" | "NULL") {
@@ -177,8 +349,8 @@ pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<Strin
         if !inline.is_empty() {
             // `key: ~` or `key: null` is an empty section.
             lines[at] = match comment {
-                Some(comment) => format!("{} {comment}\n", key_head(line)),
-                None => format!("{}\n", key_head(line)),
+                Some(comment) => format!("{} {comment}{nl}", key_head(line)),
+                None => format!("{}{nl}", key_head(line)),
             };
         }
         (lo, hi, parent) = (at + 1, end, Some(indent_of(&lines[at])));
@@ -187,15 +359,16 @@ pub(crate) fn set_scalar(text: &str, path: &[&str], value: &str) -> Result<Strin
 }
 
 /// `text` without the line of the scalar at the dotted `path`, and
-/// without the sections that leaves with no key, and the value the line
-/// held; `text` as it is and `None` if the file doesn't set it.
-pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<(String, Option<String>), String> {
+/// without the sections that leaves with nothing in them; `None` if no
+/// line sets it. A section that still holds a comment, or has one on its
+/// own line, stays.
+pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<Option<String>, String> {
     let mut lines = split(text);
     let (mut lo, mut hi) = (0, lines.len());
     let mut parents = Vec::new();
     for (depth, key) in path.iter().enumerate() {
         let (Some(at), _) = find_key(&lines, lo, hi, key) else {
-            return Ok((text.to_owned(), None));
+            return Ok(None);
         };
         let (inline, _) = split_comment(after_key(&lines[at]));
         let refused = || {
@@ -205,20 +378,21 @@ pub(crate) fn unset_scalar(text: &str, path: &[&str]) -> Result<(String, Option<
         let end = section_end(&lines, at, hi);
         if depth + 1 == path.len() {
             let nested = content(&lines[at + 1..end]).next().is_some();
-            if nested || inline.is_empty() || inline.starts_with(FORMS) {
+            if nested || inline.starts_with(FORMS) {
                 return refused();
             }
-            let old = inline.to_owned();
             lines.remove(at);
             // Innermost first, so a removal moves no line still to check.
             for &parent in parents.iter().rev() {
                 let end = section_end(&lines, parent, lines.len());
-                if content(&lines[parent + 1..end]).next().is_some() {
+                let (_, comment) = split_comment(after_key(&lines[parent]));
+                let bare = lines[parent + 1..end].iter().all(|l| l.trim().is_empty());
+                if comment.is_some() || !bare {
                     break;
                 }
                 lines.remove(parent);
             }
-            return Ok((lines.concat(), Some(old)));
+            return Ok(Some(lines.concat()));
         }
         if !inline.is_empty() {
             return refused();
@@ -301,7 +475,7 @@ mod tests {
         let text = "# mine\nagents:\n  default_mode:\n    claude: plan  # why\n    agy: plan\n";
         assert_eq!(
             set(text).unwrap(),
-            "# mine\nagents:\n  default_mode:\n    claude: bypassPermissions # why\n    agy: plan\n"
+            "# mine\nagents:\n  default_mode:\n    claude: bypassPermissions  # why\n    agy: plan\n"
         );
     }
 
@@ -361,22 +535,16 @@ mod tests {
             "# mine\nagents:\n  default_mode:\n    claude: plan  # why\nui:\n  text_size: 14";
         assert_eq!(
             unset(text).unwrap(),
-            (
-                "# mine\nui:\n  text_size: 14\n".to_owned(),
-                Some("plan".to_owned())
-            )
+            Some("# mine\nui:\n  text_size: 14\n".to_owned())
         );
         // A section with another key stays.
         let text = "agents:\n  idle_stop: 1h\n  default_mode:\n    claude: plan\n    agy: plan\n";
         assert_eq!(
-            unset(text).unwrap().0,
+            unset(text).unwrap().unwrap(),
             "agents:\n  idle_stop: 1h\n  default_mode:\n    agy: plan\n"
         );
         // A key the file doesn't set leaves it as it is.
-        assert_eq!(
-            unset("ui:\n  text_size: 14").unwrap(),
-            ("ui:\n  text_size: 14".to_owned(), None)
-        );
+        assert_eq!(unset("ui:\n  text_size: 14").unwrap(), None);
         assert!(unset("agents: {default_mode: {claude: plan}}\n").is_err());
         assert!(unset("agents:\n  default_mode:\n    claude: \"plan\"\n").is_err());
     }
@@ -473,13 +641,100 @@ mod tests {
             err.unwrap_err(),
             "agents.default_mode.claude is set elsewhere in the file, under channels.stable"
         );
-        // An edit that would change another setting, here a block scalar
-        // whose last line looks like a comment, is refused.
+        // A new section goes after a block scalar that ends the file,
+        // whatever its last lines look like.
         let block = "editor: |-\n  zed\n  # literal\n";
-        let refused = with(block);
         assert_eq!(
-            refused.unwrap_err(),
-            "agents.default_mode.claude is written in a form chasm doesn't edit"
+            with(block).unwrap(),
+            "editor: |-\n  zed\n  # literal\nagents:\n  default_mode:\n    claude: bypassPermissions\n"
         );
+    }
+
+    #[test]
+    fn an_edit_that_changes_anything_else_is_refused() {
+        let home = Path::new("/home/u");
+        let with = |text: &str, key: &str, value| with_setting(text, "stable", home, key, value);
+        let size = |text: &str, value| with(text, "ui.text_size", value);
+        let form = "ui.text_size is written in a form chasm doesn't edit";
+        // Another channel's block scalar, which the settings in force
+        // don't show, and a key the line editor would add inside it.
+        let other = "agents:\n  idle_stop: 1h\nchannels:\n  dev:\n    editor: |+\n      zed\n\n";
+        assert_eq!(
+            size(other, Some("16")).unwrap(),
+            format!("{other}ui:\n  text_size: 16\n")
+        );
+        let inside = "ui:\n  usage_meters: stacked\n  note: |-\n    zed\n    # literal\n";
+        assert_eq!(size(inside, Some("16")).unwrap_err(), form);
+        // A key spelled a way the line editor doesn't find would be
+        // added a second time, and a reset would do nothing.
+        for text in [
+            "\"ui\":\n  text_size: 14\n",
+            "ui :\n  text_size: 14\n",
+            "\u{feff}ui:\n  text_size: 14\n",
+        ] {
+            assert_eq!(size(text, Some("16")).unwrap_err(), form, "{text:?}");
+            assert_eq!(size(text, None).unwrap_err(), form, "{text:?}");
+        }
+        // A key written twice, a later document, and a list at the key's
+        // own indent.
+        let twice = "ui:\n  text_size: 14\nui:\n  text_size: 16\n";
+        assert_eq!(size(twice, Some("16")).unwrap_err(), form);
+        assert_eq!(size(twice, None).unwrap_err(), form);
+        let documents = "ui:\n  text_size: 14\n---\nagents:\n  direnv: true\n";
+        assert!(with(documents, "agents.direnv", None).is_err());
+        assert!(size(documents, Some("16")).is_err());
+        assert!(with("project_roots:\n- ~/code\n", "editor", Some("zed")).is_ok());
+        // Each is locked on the settings page too.
+        for text in [inside, "\"ui\":\n  text_size: 14\n", twice, documents] {
+            let parsed = crate::parse(text, "stable", home);
+            assert!(parsed.unwritable.contains("ui.text_size"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_reset_keeps_a_section_s_comments() {
+        let unset = |text: &str| unset_scalar(text, &["ui", "text_size"]).unwrap().unwrap();
+        assert_eq!(
+            unset("ui:\n  text_size: 14\n  # usage_meters: stacked\nagents:\n  idle_stop: 1h\n"),
+            "ui:\n  # usage_meters: stacked\nagents:\n  idle_stop: 1h\n"
+        );
+        assert_eq!(
+            unset("ui: # appearance\n  text_size: 14\n"),
+            "ui: # appearance\n"
+        );
+        // A key with no value is a line to take out like any other.
+        assert_eq!(unset("ui:\n  text_size:\n"), "");
+        let home = Path::new("/home/u");
+        let text = "ui: # appearance\n  text_size: 14\n";
+        assert_eq!(
+            with_setting(text, "stable", home, "ui.text_size", None).unwrap(),
+            "ui: # appearance\n"
+        );
+    }
+
+    #[test]
+    fn line_endings_and_comment_columns_are_kept() {
+        let size = |text: &str| set_scalar(text, &["ui", "text_size"], "16").unwrap();
+        assert_eq!(
+            size("ui:\r\n  text_size: 14      # big\r\n"),
+            "ui:\r\n  text_size: 16      # big\r\n"
+        );
+        assert_eq!(
+            size("agents:\r\n  idle_stop: 1h"),
+            "agents:\r\n  idle_stop: 1h\r\nui:\r\n  text_size: 16\r\n"
+        );
+        assert_eq!(
+            size("ui:\n  text_size: # none\n"),
+            "ui:\n  text_size: 16 # none\n"
+        );
+    }
+
+    #[test]
+    fn a_font_the_machine_lacks_can_be_written_and_reset() {
+        let home = Path::new("/home/u");
+        let key = "terminal.font_family";
+        let set = with_setting("", "stable", home, key, Some("Nope Mono")).unwrap();
+        assert_eq!(set, "terminal:\n  font_family: Nope Mono\n");
+        assert_eq!(with_setting(&set, "stable", home, key, None).unwrap(), "");
     }
 }

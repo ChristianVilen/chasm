@@ -81,14 +81,14 @@ impl Open {
     }
 }
 
-/// What a command does while History shows.
+/// What a command does while a page, History or Settings, shows.
 #[derive(Debug, PartialEq)]
 pub(super) enum OverHistory {
-    /// It shows a new tab in History's place.
+    /// It shows a new tab in the page's place.
     Closes,
     /// It runs as usual: it doesn't act on the tabs.
     Runs,
-    /// It acts on the tabs History covers, so it waits until it is closed.
+    /// It acts on the tabs the page covers, so it waits until it is closed.
     Waits,
 }
 
@@ -1035,7 +1035,7 @@ impl Shell {
         self.shown_changes().is_some() && self.changes.as_ref().is_some_and(|c| c.max)
     }
 
-    /// The changes panel, while it shows: History covers it.
+    /// The changes panel, while it shows: a page covers it.
     pub(super) fn shown_changes(&self) -> Option<&gpui::Entity<ChangesView>> {
         (self.changes.as_ref())
             .filter(|c| c.open && !self.page_open())

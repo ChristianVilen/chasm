@@ -264,7 +264,9 @@ permission:
   wait-id      Wait up to three seconds for one painted target in a hidden
                debug window: history, history-close, image-close, search-query
                (focused), open-output (an open tool card's larger view),
-               output-close,
+               output-close, settings, settings-close, settings-nav-<section>,
+               settings-<key> (dots as dashes; -less and -more on a stepper,
+               -<option> on a segmented choice), settings-reset-<key>,
                or session-title-<session id>, and print its bounds in
                points (x= y= width= height=). Duplicate IDs, clipped targets
                and covered centers fail immediately.

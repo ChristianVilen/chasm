@@ -428,17 +428,6 @@ impl Section {
             _ => false,
         }
     }
-
-    /// The file's top-level key a section's list is written under.
-    fn file_key(self) -> Option<&'static str> {
-        match self {
-            Self::Agents => Some("agents"),
-            Self::Profiles => Some("profiles"),
-            Self::Keys => Some("keys"),
-            Self::Commands => Some("scripts"),
-            _ => None,
-        }
-    }
 }
 
 /// Why every control is read-only.
@@ -475,7 +464,11 @@ impl SettingsPage {
     pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
         let workspace = hub.update(cx, |hub, cx| hub.acquire(Topic::Workspace {}, cx));
         let observe = [
-            cx.observe(workspace.cell(), |_, _, cx| cx.notify()),
+            // What chasmd then publishes supersedes its last refusal.
+            cx.observe(workspace.cell(), |this: &mut Self, _, cx| {
+                this.refused = None;
+                cx.notify()
+            }),
             cx.observe(&hub, |_, _, cx| cx.notify()),
         ];
         Self {
@@ -745,8 +738,9 @@ impl SettingsPage {
             Section::Agents => Some("Agent presets"),
             _ => None,
         };
-        let line = (section.file_key())
-            .and_then(|key| listed.iter().find(|s| s.key.starts_with(key))?.line);
+        let line = (listed.iter())
+            .filter(|s| s.source != Source::Default)
+            .find_map(|s| s.line);
         let has_list = !section.rows().is_empty() || !listed.is_empty();
         let in_file = section.rows().is_empty() || !listed.is_empty();
         div()
@@ -932,11 +926,19 @@ impl SettingsPage {
         let refused = (self.refused.as_ref())
             .filter(|(refused, _)| refused == key)
             .map(|(_, why)| why.clone());
-        let line = setting.line;
-        let resets = locked.is_none()
-            && setting.source == Source::File
-            && !matches!(row.control, Control::Fixed);
-        let place = match (setting.source, line) {
+        // A wrong value keeps the key's default in force, and is still a
+        // line of the file to open or take out.
+        let wrong_line = wrong
+            .filter(|d| setting.source == Source::Default && d.key.as_deref() == Some(key))
+            .and_then(|d| d.line);
+        let source = match wrong_line {
+            Some(_) => Source::File,
+            None => setting.source,
+        };
+        let line = wrong_line.or(setting.line);
+        let resets =
+            locked.is_none() && source == Source::File && !matches!(row.control, Control::Fixed);
+        let place = match (source, line) {
             (Source::File, Some(line)) => format!("{}:{line}", file_name(&config.path)),
             (Source::File, None) => file_name(&config.path),
             (Source::Channel, Some(line)) => format!("channel override, line {line}"),
@@ -956,7 +958,7 @@ impl SettingsPage {
             .child(
                 div()
                     .id(SharedString::from(format!("settings-place-{key}")))
-                    .text_color(source_tone(setting.source))
+                    .text_color(source_tone(source))
                     .when(line.is_some(), |d| {
                         d.cursor_pointer()
                             .hover(|s| s.text_color(style::text()))
@@ -1025,7 +1027,10 @@ impl SettingsPage {
                     .children(wrong.map(|d| {
                         note(
                             style::fail(),
-                            format!("Line {}: {}", d.line.unwrap_or_default(), d.message),
+                            match d.line {
+                                Some(line) => format!("Line {line}: {}", d.message),
+                                None => d.message.clone(),
+                            },
                         )
                     }))
                     .children(
@@ -1142,8 +1147,10 @@ impl SettingsPage {
             }
             Control::Step { step, min, max } => {
                 let now: f32 = value.parse().unwrap_or(min);
-                let side = |name: &'static str, glyph: Icon, to: f32| {
-                    let ok = !locked && (min..=max).contains(&to) && to != now;
+                let side = |name: &'static str, glyph: Icon, by: f32| {
+                    // A value between steps moves to the bound it is short of.
+                    let to = stepped(now, by).clamp(min, max);
+                    let ok = !locked && to != now;
                     div()
                         .id(SharedString::from(format!("settings-{key}-{name}")))
                         .when(crate::dev_control::targets_enabled(), |d| {
@@ -1179,7 +1186,7 @@ impl SettingsPage {
                     .bg(style::panel_low())
                     .overflow_hidden()
                     .when(locked, |d| d.opacity(0.5))
-                    .child(side("less", Icon::Minus, stepped(now, -step)))
+                    .child(side("less", Icon::Minus, -step))
                     .child(
                         div()
                             .h_full()
@@ -1193,9 +1200,9 @@ impl SettingsPage {
                             .border_color(style::border())
                             .ty(style::ty::LABEL.mono())
                             .text_color(style::text())
-                            .child(SharedString::from(number(now))),
+                            .child(SharedString::from(value.to_owned())),
                     )
-                    .child(side("more", Icon::Plus, stepped(now, step)))
+                    .child(side("more", Icon::Plus, step))
                     .into_any_element()
             }
             Control::Fixed => {
@@ -1498,7 +1505,7 @@ fn number(value: f32) -> String {
     }
 }
 
-/// A switch (`.sw`), on or off.
+/// A switch, on or off.
 fn toggle(key: &'static str, on: bool, locked: bool) -> Stateful<Div> {
     div()
         .id(SharedString::from(format!("settings-{key}")))

@@ -2259,7 +2259,7 @@ impl Shell {
         if !self.hub.read(cx).state().can_act() {
             return;
         }
-        // History or a loose session can cover even the selected worktree.
+        // A page or a loose session can cover even the selected worktree.
         let select = self.page_open() || self.shown_worktree() != Some(&worktree);
         self.layout_with_intent(
             LayoutAction::Place {

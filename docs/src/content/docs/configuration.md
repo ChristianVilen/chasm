@@ -28,13 +28,14 @@ If the file does not exist, every setting uses its default.
 
 **Settings…** in the command palette, <kbd>⌘</kbd><kbd>,</kbd> on macOS, or the sliders button at the sidebar's foot opens a page over the panes. It shows `config.yaml` as it applies: each setting's value, its key, and whether that value is the default, a line of the file, or the running channel's override. Clicking a line reference opens the file there in your editor.
 
-The page keeps nothing of its own. A control rewrites its key's line in `config.yaml` (or adds the key at the end of its section, creating the file if needed) and keeps every other line and comment. **Reset** removes the key's line, along with a section that leaves empty. Edits you make in the file show on the page as soon as it reloads.
+The page keeps nothing of its own. A control rewrites its key's line in `config.yaml` (or adds the key at the end of its section, creating the file if needed) and keeps every other line and comment. **Reset** removes the key's line, along with a section that leaves empty. A section that still holds a comment stays. Edits you make in the file show on the page as soon as it reloads.
 
 A setting is read-only on the page when:
 
 - the running channel's entry under `channels.<channel>` sets it, since the top-level key would not apply;
 - the file writes it in a form Chasm doesn't edit, such as a flow mapping or a quoted or block scalar;
-- the file has a whole-file error, until it reads again.
+- the file has a whole-file error, until it reads again;
+- the app has lost its connection to `chasmd`.
 
 Lists and mappings (profiles, keys, scripts, popups, presets, project and worktree settings) are shown as they apply, with **Edit in config.yaml** to change them.
 

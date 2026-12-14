@@ -50,6 +50,17 @@ pub struct Settings {
     io: Mutex<()>,
 }
 
+/// What a reading of the file changed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Change {
+    Nothing,
+    /// Only where the file says what it said, as when a comment added
+    /// above moves a setting's line.
+    Places,
+    /// The config in force or the file's problems.
+    Config,
+}
+
 #[derive(Clone, PartialEq)]
 struct Current {
     config: Arc<Config>,
@@ -147,9 +158,8 @@ impl Settings {
     }
 
     /// Writes `value` into the file as the setting `key`, or takes the
-    /// key out of it with `None`, and reads the file again, returning
-    /// whether the config in force, its sources or the problems changed.
-    fn set(&self, key: &str, value: Option<&str>) -> Result<bool, String> {
+    /// key out of it with `None`, and reads the file again.
+    fn set(&self, key: &str, value: Option<&str>) -> Result<Change, String> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         self.write(key, value)?;
         Ok(self.read())
@@ -210,15 +220,14 @@ impl Settings {
         written.map_err(cannot)
     }
 
-    /// Reads the file again. Returns whether the config in force or the
-    /// problems changed.
-    pub fn reload(&self) -> bool {
+    /// Reads the file again.
+    pub fn reload(&self) -> Change {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         self.read()
     }
 
     /// [`Self::reload`], `io` held.
-    fn read(&self) -> bool {
+    fn read(&self) -> Change {
         let parsed = match &self.path {
             Some(path) => chasm_config::load(path, &self.channel, &self.home),
             None => Parsed::defaults(),
@@ -241,8 +250,14 @@ impl Settings {
             settings,
         };
         let config = next.config.clone();
-        let changed = next != *current;
-        if changed {
+        let changed = match () {
+            () if next == *current => Change::Nothing,
+            () if next.config == current.config && next.diagnostics == current.diagnostics => {
+                Change::Places
+            }
+            () => Change::Config,
+        };
+        if changed != Change::Nothing {
             *current = next;
         }
         drop(current);
@@ -268,15 +283,20 @@ pub(crate) fn set(shared: &Arc<Shared>, _: ActionId, action: &Action) -> Result<
     };
     let changed = (shared.settings.set(&key, value.as_deref()))
         .map_err(|reason| Rejection::CannotWriteConfig { reason })?;
-    if changed {
-        applied(shared);
-    }
+    applied(shared, changed);
     Ok(())
 }
 
-/// Tells what follows the config that a reading changed it.
-fn applied(shared: &Arc<Shared>) {
+/// Tells what follows the config what a reading changed.
+fn applied(shared: &Arc<Shared>, changed: Change) {
+    if changed == Change::Nothing {
+        return;
+    }
+    // The settings rows carry their lines.
     shared.publish(GlobalMsg::Workspace);
+    if changed == Change::Places {
+        return;
+    }
     // A project worktree.remove_on_merge newly names arms.
     shared.publish(GlobalMsg::Rearm);
     // A profile or root added may own what had none.
@@ -360,9 +380,7 @@ pub(crate) fn watch(shared: Weak<Shared>) {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
-                if shared.settings.reload() {
-                    applied(&shared);
-                }
+                applied(&shared, shared.settings.reload());
             }
         });
 }
