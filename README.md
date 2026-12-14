@@ -8,12 +8,13 @@ Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux).
 
 ## What it does
 
-- Runs Claude Code, Codex, Antigravity (`agy`), and Pi in native chat panes with tool approvals, prompt steering and queueing, rewind, and cross-harness history search.
+- Runs Claude Code, Codex, Antigravity, and Pi in the same native chat UI.
+- Stores session transcripts in SQLite and starts each harness CLI on demand, so chats stay visible and searchable without keeping idle agent processes running in memory.
 - Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
-- Mixes agent chats and persistent shells in per-worktree tabs and splits.
-- Designed for keyboard users even though it's a GUI, with tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette so you can drive the whole app without touching the mouse.
+- Lets you arrange agent chats and terminals freely in tabs and splits, with each worktree keeping its own layout.
+- Designed for keyboard users even though it's a GUI, with tmux-style prefix keys, direct shortcuts, numbered sidebar jumps, and a command palette so you use the app without mouse.
 - Reads your existing `.workmux.yaml` setup (file copies, symlinks, and hooks) and handles PR checkouts, serialized rebases, merges, and cleanup.
-- Shows all projects and worktrees in a sidebar with an attention queue and notifications when an agent finishes or needs input, plus a changes panel for reviewing diffs.
+- Shows your projects and worktrees in a sidebar, notifies you when an agent finishes or needs input, and includes a diff panel.
 - Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
 
 ## Performance
