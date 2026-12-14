@@ -195,14 +195,17 @@ if $include_ignored && [[ -z "${CHASM_FILE_PICKER_FD_FLAGS+x}" ]]; then
   fd_flags+=(--no-ignore)
 fi
 
+# fd fails writing to an fzf that has quit, as a cancelled fzf does
+# before the list ends: fzf's answer decides, not fd's status.
+list() { "$fd_cmd" "${fd_flags[@]}" "$@" || true; }
 if [[ ${#search_dirs[@]} -eq 1 ]]; then
   # Inside the directory, fzf lists short relative paths.
   picked="$(
     cd "${search_dirs[0]}"
-    "$fd_cmd" "${fd_flags[@]}" | fzf_pick "$preview"
+    list | fzf_pick "$preview"
   )"
 else
-  picked="$("$fd_cmd" "${fd_flags[@]}" "${search_dirs[@]}" | fzf_pick "$preview")"
+  picked="$(list "${search_dirs[@]}" | fzf_pick "$preview")"
 fi
 if [[ -z "$picked" ]]; then
   # Cancelling the file list after choosing directories keeps the directories.

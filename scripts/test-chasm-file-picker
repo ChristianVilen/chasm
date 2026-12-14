@@ -79,6 +79,24 @@ check "--dir-only outputs the directory" "$(printf '%q' "$dir") " "'/src" termin
 check "cancelling a directory pick after zoxide outputs the directory" "$(printf '%q' "$dir") " "'/src" terminal zsh --zoxide -d
 check "cancelling -g writes nothing" "" "zzzznomatch" terminal zsh -g
 
+# A cancelled fzf quits without reading the whole list, and fd fails
+# writing the rest; the cancel is still a clean exit.
+mkdir -p "$work/big/bin"
+printf '#!/usr/bin/env bash\nexit 130\n' >"$work/big/bin/fzf"
+chmod +x "$work/big/bin/fzf"
+(
+  cd "$work/big"
+  for i in $(seq 4000); do echo >"file-with-a-fairly-long-name-to-fill-the-pipe-$i"; done
+)
+: >"$work/out"
+if (cd "$work/big" && PATH="$work/big/bin:$PATH" CHASM_POPUP_OUTPUT="$work/out" \
+  CHASM_PANE_DIR="$work/big" "$picker" >/dev/null 2>&1) && [[ ! -s "$work/out" ]]; then
+  echo "ok   cancelling before fd finishes exits 0"
+else
+  echo "FAIL cancelling before fd finishes exits 0"
+  fails=$((fails + 1))
+fi
+
 : >"$work/out"
 if env -u CHASM_POPUP_OUTPUT "$picker" 2>"$work/err"; then
   echo "FAIL a missing CHASM_POPUP_OUTPUT is an error"

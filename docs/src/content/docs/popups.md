@@ -75,7 +75,8 @@ Before starting the command, Chasm creates an empty, private (`0600`) temporary 
   - **Terminal**: sent via `paste` or `typed` according to the popup's `paste` setting. If the terminal has exited, Chasm copies the text to the clipboard.
   - **Neither (`none`)**: copied to the clipboard with a toast.
 - **Exit status `0` with no output**: the popup closes quietly.
-- **Non-zero exit or signal**: the popup stays open showing the command's terminal output and a footer with the exit status or signal (for example, `files exited with status 1. Press any key to close.`). Press any key or click outside to dismiss it; nothing is delivered to the target.
+- **Exit status `130` or `SIGINT`**: the popup closes quietly and nothing is delivered. This is how `fzf` and shells exit when you press `Esc` or `Ctrl+C`, so cancelling a picker needs no extra key.
+- **Any other non-zero exit or signal**: the popup stays open showing the command's terminal output and a footer with the exit status or signal (for example, `files exited with status 127. Press any key to close.`). Press any key or click outside to dismiss it; nothing is delivered to the target.
 
 ### Popup environment variables
 

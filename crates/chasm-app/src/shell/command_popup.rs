@@ -420,7 +420,8 @@ impl Shell {
     }
 
     /// The command exited: with status 0 its result goes to the target;
-    /// otherwise the popup stays, showing how it ended, until a key.
+    /// cancelled, the popup closes; otherwise the popup stays, showing how
+    /// it ended, until a key.
     fn command_ended(
         &mut self,
         status: Option<i32>,
@@ -428,8 +429,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if status == Some(0) && signal.is_none() {
-            return self.finish_command(cx);
+        match ending(status, signal) {
+            Ending::Succeeded => return self.finish_command(cx),
+            Ending::Cancelled => return self.hide_popup(cx),
+            Ending::Failed => {}
         }
         let Some(popup) = &mut self.popup else {
             return;
@@ -563,6 +566,24 @@ fn resolve_dir(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    Succeeded,
+    /// The user backed out: status 130, as fzf and shells exit on Esc or
+    /// ctrl-c, or killed by SIGINT.
+    Cancelled,
+    Failed,
+}
+
+fn ending(status: Option<i32>, signal: Option<i32>) -> Ending {
+    const SIGINT: i32 = 2;
+    match (status, signal) {
+        (_, Some(SIGINT)) | (Some(130), None) => Ending::Cancelled,
+        (Some(0), None) => Ending::Succeeded,
+        _ => Ending::Failed,
+    }
+}
+
 /// How a command that didn't succeed ended, as the popup shows it.
 fn failure(name: &str, status: Option<i32>, signal: Option<i32>) -> String {
     match (status, signal) {
@@ -642,6 +663,17 @@ mod tests {
         assert_eq!(go(Dir::Path("/etc".into()), None), "/etc");
         assert_eq!(go(Dir::Path("~/notes".into()), None), "/home/me/notes");
         assert_eq!(go(Dir::Path("../up".into()), None), "/w/tree/sub/../up");
+    }
+
+    #[test]
+    fn status_130_and_sigint_cancel_and_other_failures_stay() {
+        assert_eq!(ending(Some(0), None), Ending::Succeeded);
+        assert_eq!(ending(Some(130), None), Ending::Cancelled);
+        assert_eq!(ending(None, Some(2)), Ending::Cancelled);
+        assert_eq!(ending(Some(1), None), Ending::Failed);
+        assert_eq!(ending(Some(127), None), Ending::Failed);
+        assert_eq!(ending(None, Some(9)), Ending::Failed);
+        assert_eq!(ending(Some(0), Some(15)), Ending::Failed);
     }
 
     #[test]

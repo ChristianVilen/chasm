@@ -16,6 +16,11 @@
 //! `title` is how the ⌃F card names the popup; it defaults to the popup's
 //! name.
 //!
+//! A command that exits 0 closes its popup and delivers what it wrote to
+//! `$CHASM_POPUP_OUTPUT`. Exiting 130 or by SIGINT, as `fzf` does when
+//! cancelled, closes it with nothing delivered. Any other exit keeps the
+//! popup open with the status until a key, so its error can be read.
+//!
 //! `terminal.popup_size` sizes the popup shell (⌃F p) the same way, and
 //! defaults to `big`.
 
