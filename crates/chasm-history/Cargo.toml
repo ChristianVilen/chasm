@@ -14,7 +14,7 @@ chasm-claude = { path = "../chasm-claude" }
 chasm-config = { path = "../chasm-config" }
 chasm-model = { path = "../chasm-model" }
 chasm-pi = { path = "../chasm-pi" }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"

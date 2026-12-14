@@ -323,7 +323,7 @@ linux=false
 [[ $(uname -s) != Linux ]] || linux=true
 prefix_key=ctrl-f
 palette_key=shift-cmd-p
-search_key=cmd-k
+search_key='cmd-k'
 if $linux; then
   prefix_key=ctrl-shift-space
   palette_key=ctrl-shift-p

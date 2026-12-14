@@ -1,0 +1,81 @@
+[graph]
+all-features = true
+targets = [
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # Unmaintained, not vulnerable, with no maintained drop-in replacement.
+    { id = "RUSTSEC-2026-0543", reason = "chrono formats and parses timestamps; no safe upgrade exists" },
+    { id = "RUSTSEC-2026-0542", reason = "humantime parses config durations; no safe upgrade exists" },
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is required by serde_yaml_ng, which reads workmux config" },
+    { id = "RUSTSEC-2025-0141", reason = "bincode 1.3.3 is required by syntect's bundled syntax sets" },
+    # Unmaintained, not vulnerable; only the app reaches them, through GPUI.
+    { id = "RUSTSEC-2024-0436", reason = "paste is required by GPUI's dependencies" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is required by GPUI's text stack" },
+    { id = "RUSTSEC-2026-0206", reason = "rustybuzz is required by GPUI's text stack" },
+    # The Linux app talks D-Bus through zbus 5, which GPUI, ashpd and
+    # accesskit require; these crates are folded into zbus 6.
+    # https://github.com/z-galaxy/zbus/issues/2043
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is required by the Linux app's zbus 5 stack" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is required by the Linux app's zbus 5 stack" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is required by the Linux app's zbus 5 stack" },
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+# Permissive licences only; no GPL, LGPL or AGPL.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Unlicense",
+    "Zlib",
+]
+
+# MPL-2.0 is file-level copyleft: allowed for these unmodified crates only.
+# dirs reaches option-ext; cbindgen generates GPUI's macOS headers at build
+# time and isn't linked.
+[[licenses.exceptions]]
+name = "option-ext"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "cbindgen"
+allow = ["MPL-2.0"]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+# Path-only dependencies on unpublished workspace crates carry no version.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = [
+    # GPUI's pinned revision, the forks Cargo.toml patches in, and the forks
+    # and wgpu revision GPUI depends on.
+    "https://github.com/gfx-rs/wgpu",
+    "https://github.com/zed-industries/async-task.git",
+    "https://github.com/zed-industries/calloop",
+    "https://github.com/zed-industries/font-kit",
+    "https://github.com/zed-industries/khronos-egl",
+    "https://github.com/zed-industries/oo7",
+    "https://github.com/zed-industries/xim-rs.git",
+    "https://github.com/zed-industries/zed",
+]

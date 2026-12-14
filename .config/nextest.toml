@@ -75,3 +75,9 @@ setup = ["chasmd", "chasm-shim", "fake-claude", "chasm"]
 [[profile.default.scripts]]
 filter = "package(chasm) & binary(config)"
 setup = "chasm"
+
+# GitHub Actions' runners have few cores and noisy neighbours, which some
+# timing-bound tests feel; a test that passes on a retry is reported as
+# flaky rather than failing the run.
+[profile.ci]
+retries = 2

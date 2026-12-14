@@ -122,6 +122,11 @@ checks = ["readonly", "clippy", "clippy-darwin", "test"]
 name = "remote-check-all"
 checks = ["readonly", "clippy", "clippy-darwin", "test-all"]
 
+# GitHub Actions' Linux checks; the macOS and app jobs run the rest.
+[[group]]
+name = "ci"
+checks = ["format-check", "readonly", "clippy", "test-all"]
+
 [[group]]
 name = "fast-readonly"
 checks = ["format-check", "readonly"]

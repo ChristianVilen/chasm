@@ -18,6 +18,18 @@ check-all:
 check-pkg +packages:
     @scripts/route-check run check-pkg -- "$@"
 
+# Run CI's Linux checks here, without routing, and fail if they leave
+# uncommitted changes
+check-ci:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    RROUTE=0 checkle run ci
+    if ! git diff --quiet || ! git diff --cached --quiet; then
+        echo "check-ci: the checks changed tracked files:" >&2
+        git diff --stat >&2
+        exit 1
+    fi
+
 # Install chasm's pinned check tools on the Linux worker
 install-worker-tools:
     @scripts/install-worker-tools
