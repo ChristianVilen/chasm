@@ -8,7 +8,7 @@
 {"at":"in:4","event":{"TurnStarted":{"cause":{"Prompt":{"message":"chasm-p1"}},"turn":{"n":1,"run":1}}}}
 {"at":"in:4","event":{"ItemCompleted":{"item":{"at_ms":5256,"body":{"UserMessage":{"text":"/chasm-ask"}},"id":"user:1-chasm-p1","scope":{"Main":{}},"status":"Complete","turn":{"n":1,"run":1}}}}}
 {"at":"out:5367","event":{"RequestOpened":{"id":{"provider":"select:ecf91dce-0b27-4fff-b102-2db8f7e49797","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Red"},{"label":"Blue"}],"question":"Pick a colour"}]}}}}}
-{"at":"in:5","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"select:ecf91dce-0b27-4fff-b102-2db8f7e49797","run":1}}}}
+{"at":"in:5","event":{"RequestResolved":{"how":{"Answered":{"answers":["Blue"]}},"id":{"provider":"select:ecf91dce-0b27-4fff-b102-2db8f7e49797","run":1}}}}
 {"at":"out:5510","event":{"RequestOpened":{"id":{"provider":"input:85b971a6-b4fa-4835-9f57-9bce0e14d7e5","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[],"question":"Name it"}]}}}}}
 {"at":"in:6","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"input:85b971a6-b4fa-4835-9f57-9bce0e14d7e5","run":1}}}}
 {"at":"out:5644","event":{"Noted":{"notice":{"Note":{"text":"picked Blue Sky"}}}}}
@@ -24,7 +24,7 @@
 {"at":"out:13007","event":{"ItemStarted":{"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","kind":{"ToolCall":{"name":"bash","tool":"Bash"}},"scope":{"Main":{}}}}}
 {"at":"out:13007","event":{"ItemCompleted":{"item":{"at_ms":13007,"body":{"ToolCall":{"input":{"command":"echo chasm-guarded","timeout":null},"name":"bash","tool":"Bash"}},"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","scope":{"Main":{}},"status":"Complete","turn":{"n":3,"run":1}}}}}
 {"at":"out:13218","event":{"RequestOpened":{"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1},"req":{"Question":{"questions":[{"multi_select":false,"options":[{"label":"Yes"},{"label":"No"}],"question":"Run this command?\n\necho chasm-guarded"}]}}}}}
-{"at":"in:9","event":{"RequestResolved":{"how":{"Answered":{}},"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1}}}}
+{"at":"in:9","event":{"RequestResolved":{"how":{"Answered":{"answers":["No"]}},"id":{"provider":"confirm:7ac1dc47-b460-4022-848d-f0aaf70a3613","run":1}}}}
 {"at":"out:13371","event":{"ItemResult":{"id":"tool:1:call_30613ea097e14d29990c20711661807a|fc_031a406c97ec9e0a016b15d80e6a6887d2aef2e37941c61cec","result":{"outcome":"Error","preview":"The user refused this command."}}}}
 {"at":"out:15998","event":{"ItemStarted":{"id":"text:1:out:15998","kind":{"AssistantText":{}},"scope":{"Main":{}}}}}
 {"at":"out:15998","event":{"ItemDelta":{"delta":{"Text":{"text":"REF"}},"id":"text:1:out:15998"}}}

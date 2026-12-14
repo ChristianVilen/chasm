@@ -1259,7 +1259,10 @@ impl Mapper {
             }
         } else {
             match answer["behavior"].as_str() {
-                Some("allow") if asked == Asked::Question => Resolution::Answered { action: None },
+                Some("allow") if asked == Asked::Question => Resolution::Answered {
+                    action: None,
+                    answers: Vec::new(),
+                },
                 Some("allow") => {
                     let rules = granted_rules(&answer["updatedPermissions"]);
                     Resolution::Approved {

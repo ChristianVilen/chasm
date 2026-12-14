@@ -601,7 +601,10 @@ impl CodexMapper {
                 action: None,
                 message: None,
             },
-            None => Resolution::Answered { action: None },
+            None => Resolution::Answered {
+                action: None,
+                answers: Vec::new(),
+            },
         };
         self.resolve(id, how, out);
     }
@@ -3665,7 +3668,10 @@ mod tests {
                     action: None,
                     message: None
                 },
-                Resolution::Answered { action: None },
+                Resolution::Answered {
+                    action: None,
+                    answers: Vec::new(),
+                },
             ]
         );
     }

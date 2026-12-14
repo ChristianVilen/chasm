@@ -20,6 +20,7 @@ use gpui::{
 };
 
 use super::approval::Review;
+use super::asked::{Asked, Detail};
 use super::model::RowKey;
 use super::ui::{self, Cap, Tone, button, kbd, text_button};
 use super::{ChatView, attachments};
@@ -1090,6 +1091,38 @@ impl ChatView {
             Request::Question { questions } => questions.clone(),
             _ => Vec::new(),
         };
+        let asked = Asked::of(&q.question);
+        // What the question is about, under its heading: arguments as an
+        // approval lists them, or its text, scrolled where it is long.
+        let detail = asked.detail.map(|detail| {
+            let body = match &detail {
+                Detail::Fields(input) => Review::new(input, None).map(|review| {
+                    div()
+                        .id(SharedString::from(format!(
+                            "asked-{}-{qi}",
+                            open.id.provider
+                        )))
+                        .child(review)
+                        .into_any_element()
+                }),
+                Detail::Text(text) => {
+                    Some(well(&(&open.id, qi), false, text.clone()).into_any_element())
+                }
+            };
+            chasm_ui::scroll_edges::shaded(
+                div()
+                    .id(ElementId::Name(
+                        format!("asked-detail-{:?}-{qi}", open.id).into(),
+                    ))
+                    .debug_selector(|| "question-detail".into())
+                    .flex_none()
+                    .max_h(style::r(220.))
+                    .overflow_y_scroll()
+                    .px(style::space::S14)
+                    .pb(style::space::S10)
+                    .children(body),
+            )
+        });
         div()
             .flex()
             .flex_col()
@@ -1113,11 +1146,7 @@ impl ChatView {
                                     .text_color(style::ask())
                                     .child(SharedString::from(h))
                             }))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .child(SharedString::from(q.question.clone())),
-                            ),
+                            .child(div().min_w_0().child(SharedString::from(asked.heading))),
                     )
                     .when(q.multi_select, |d| {
                         d.child(
@@ -1132,6 +1161,7 @@ impl ChatView {
                         )
                     }),
             )
+            .children(detail)
             .child(
                 ui::card_options(style::ask()).children(q.options.iter().enumerate().map(
                     |(oi, o)| {

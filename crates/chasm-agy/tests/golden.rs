@@ -145,7 +145,13 @@ fn each_scenario_shows_what_it_is_for() {
     };
     assert_eq!(questions.len(), 2);
     assert!(questions[1].multi_select);
-    assert_eq!(p.resolutions(), [&Resolution::Answered { action: None }]);
+    assert_eq!(
+        p.resolutions(),
+        [&Resolution::Answered {
+            action: None,
+            answers: Vec::new(),
+        }]
+    );
 
     let p = play("cancel-mid-tool");
     assert!(

@@ -231,10 +231,18 @@ impl PiMapper {
                 // chasmd cancels a dialog it refuses and one the user
                 // denies alike; only a request chasm can't show is known
                 // to have been refused.
-                let unsupported = self
-                    .asks
-                    .iter()
-                    .any(|(a, _, _, unsupported)| *a == id && *unsupported);
+                let ask = self.asks.iter().find(|(a, ..)| *a == id);
+                let unsupported = ask.is_some_and(|(.., unsupported)| *unsupported);
+                // The option picked: a confirmation's by the name chasm
+                // offered it under. What the user typed isn't kept.
+                let method = ask.and_then(|(_, req, ..)| req.provider.split_once(':'));
+                let picked = match method {
+                    Some(("confirm", _)) => msg["confirmed"]
+                        .as_bool()
+                        .map(|yes| if yes { CONFIRM_YES } else { CONFIRM_NO }),
+                    Some(("select", _)) => msg["value"].as_str(),
+                    _ => None,
+                };
                 let how = if msg["cancelled"] == true && unsupported {
                     Resolution::Refused {}
                 } else if msg["cancelled"] == true {
@@ -243,7 +251,10 @@ impl PiMapper {
                         message: None,
                     }
                 } else {
-                    Resolution::Answered { action: None }
+                    Resolution::Answered {
+                        action: None,
+                        answers: picked.map(str::to_owned).into_iter().collect(),
+                    }
                 };
                 self.resolve(&id, how, out);
                 return;

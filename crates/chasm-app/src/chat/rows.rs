@@ -8,9 +8,9 @@ use chasm_protocol::TimelineRow;
 use chasm_ui::fade::Hover;
 use chasm_ui::tip::Beside as _;
 use gpui::{
-    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, Rgba,
-    ScrollEvent, ScrollHandle, SharedString, Stateful, WeakEntity, Window, div, prelude::*, px,
-    relative,
+    AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FontWeight, HighlightStyle,
+    Rgba, ScrollEvent, ScrollHandle, SharedString, Stateful, StyledText, WeakEntity, Window, div,
+    prelude::*, px, relative,
 };
 
 use std::collections::HashMap;
@@ -19,6 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::ChatView;
+use super::asked::{self, Detail};
 use super::diff::Edit;
 use super::model::{Gap, Outcome, Row, RowKey, Status};
 use super::output::{CopyOf, Copying};
@@ -372,14 +373,7 @@ impl ChatView {
                             Some(agent) => agent.name(),
                             None => crate::subagents::FALLBACK_NAME.to_owned(),
                         });
-                request_line(
-                    req,
-                    resolution.as_ref(),
-                    asker,
-                    self.select_at(ix, 0),
-                    self.is_claude(),
-                )
-                .into_any_element()
+                self.request_row(key, req, resolution.as_ref(), asker, open, ix, cx)
             }
             ItemBody::Notice {
                 notice: Notice::SignedOut {},
@@ -4144,7 +4138,7 @@ fn no_input(input: &serde_json::Value) -> bool {
 /// each argument's key and value, a string as it is, lines and all, and
 /// anything else as JSON on a line. `None` for input that isn't an object
 /// with keys.
-fn input_fields(input: &serde_json::Value) -> Option<Vec<(String, String)>> {
+pub(super) fn input_fields(input: &serde_json::Value) -> Option<Vec<(String, String)>> {
     fields_with(input, |key, value| {
         Some((
             key.to_owned(),
@@ -4550,17 +4544,115 @@ fn refused_row(req: &Request, harness: chasm_model::Harness) -> Stateful<Div> {
         )
 }
 
+impl ChatView {
+    /// A request's row: its line, and under it, once opened, the whole of
+    /// a detail too long for the line.
+    #[allow(clippy::too_many_arguments)]
+    fn request_row(
+        &mut self,
+        key: &RowKey,
+        req: &Request,
+        resolution: Option<&Resolution>,
+        asker: Option<String>,
+        open: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let details: Vec<Detail> = (asked::receipts(req, resolution).into_iter())
+            .filter_map(|receipt| receipt.asked.detail)
+            .collect();
+        let folds = details.iter().any(Detail::folds);
+        let fold = folds.then(|| {
+            ui::text_button(
+                "request-details",
+                if open { "Hide" } else { "Details" },
+                true,
+            )
+            .debug_selector(|| "request-details".into())
+            .on_click(cx.listener(toggle(key)))
+            .into_any_element()
+        });
+        let line = request_line(
+            req,
+            resolution,
+            asker,
+            self.select_at(ix, 0),
+            self.is_claude(),
+            fold,
+        );
+        if !(folds && open) {
+            return line.into_any_element();
+        }
+        let scroll = (self.wells.entry((key.clone(), Well::Detail)))
+            .or_default()
+            .clone();
+        // The line's own selectable text is paragraph 0.
+        let mut paragraph = 1;
+        let details = details.iter().map(|detail| {
+            let select = self.select_at(ix, paragraph);
+            match detail.fields() {
+                Ok(fields) => {
+                    paragraph += 2 * fields.len();
+                    fields_list(&fields, &select)
+                }
+                Err(text) => {
+                    paragraph += 1;
+                    pre(text.to_owned(), select).text_color(style::soft())
+                }
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(line)
+            .child(
+                div()
+                    .id("request-detail")
+                    .debug_selector(|| "request-detail".into())
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    // Under the line's words, past its glyph.
+                    .ml(style::space::S2 + style::icon::I13 + style::space::S8)
+                    .px(style::space::S10)
+                    .py(style::space::S8)
+                    .rounded(style::radius::R8)
+                    .border_1()
+                    .border_color(style::border())
+                    .bg(style::panel())
+                    .flex()
+                    .flex_col()
+                    .gap(style::space::S10)
+                    .children(details)
+                    .child(chasm_ui::scroll_edges::scroll_edges(&scroll).rounded(style::radius::R8)),
+            )
+            .into_any_element()
+    }
+}
+
+/// What a request's line is about.
+enum What {
+    /// A command, a path or a tool, in code type.
+    Code(String),
+    /// A question, with what was answered where that is known.
+    Asked(asked::Receipt),
+}
+
 /// A request's line in the transcript: waiting, or how it was answered,
 /// a line for each question answered. The card to answer it is in the
 /// dock while it is open.
 /// A request and how it was answered; a denial's message is selectable as
-/// `select`. `asker` names the subagent that asks, where one does.
+/// `select`. `asker` names the subagent that asks, where one does. A
+/// question reads as its heading, then the option picked where the answer
+/// says, then one line of its detail; `fold` opens the rest of the detail.
 fn request_line(
     req: &Request,
     resolution: Option<&Resolution>,
     asker: Option<String>,
     select: Select,
     claude: bool,
+    fold: Option<AnyElement>,
 ) -> Div {
     let what = match req {
         Request::Approval { tool, input, .. } if claude && tool == "ExitPlanMode" => input
@@ -4581,19 +4673,9 @@ fn request_line(
                 title
             }
         }
-        Request::Question { questions } => {
-            questions_summary(questions.iter().map(|q| q.question.as_str()))
-        }
+        Request::Question { .. } => String::new(),
         Request::Interactive {} => "Private request".to_owned(),
         Request::Unsupported { subtype, .. } => subtype.clone(),
-    };
-    let whats = match (req, resolution) {
-        (Request::Question { questions }, Some(Resolution::Answered { .. }))
-            if !questions.is_empty() =>
-        {
-            questions.iter().map(|q| q.question.clone()).collect()
-        }
-        _ => vec![what],
     };
     // An answer that allowed calls like it from then on: what it granted,
     // under the name its option goes by.
@@ -4608,12 +4690,26 @@ fn request_line(
         ) => Some(always_receipt(offer.as_ref(), rules)),
         _ => None,
     };
-    let whats = match &always {
-        Some((_, granted)) => vec![granted.clone().unwrap_or_else(|| whats.concat())],
-        None => whats,
+    let mut receipts = asked::receipts(req, resolution);
+    let answered = matches!(resolution, Some(Resolution::Answered { .. }));
+    let whats: Vec<What> = match (&always, receipts.len()) {
+        (Some((_, granted)), _) => vec![What::Code(granted.clone().unwrap_or(what))],
+        (None, 0) => vec![What::Code(what)],
+        // Several questions still open, or over unanswered, are one line.
+        (None, 2..) if !answered => {
+            let headings = receipts.iter().map(|r| r.asked.heading.as_str());
+            let heading = questions_summary(headings);
+            receipts.truncate(1);
+            receipts[0].asked = asked::Asked {
+                heading,
+                detail: None,
+            };
+            receipts.into_iter().map(What::Asked).collect()
+        }
+        (None, _) => receipts.into_iter().map(What::Asked).collect(),
     };
     let question = matches!(req, Request::Question { .. } | Request::Interactive {});
-    let glyph = || -> (AnyElement, _) {
+    let glyph = |declined: bool| -> (AnyElement, _) {
         match resolution {
             None => {
                 let (tone, label) = match (question, &asker) {
@@ -4646,6 +4742,9 @@ fn request_line(
                             }),
                     ),
                     Resolution::Denied { .. } => (Icon::ShieldX, style::fail(), "Denied".into()),
+                    Resolution::Answered { .. } if declined => {
+                        (Icon::X, style::fail(), "Answered".into())
+                    }
                     Resolution::Answered { .. } => (Icon::Check, style::run(), "Answered".into()),
                     Resolution::Cancelled {} => (Icon::X, style::faint(), "Withdrawn".into()),
                     Resolution::Expired {} => (
@@ -4672,26 +4771,47 @@ fn request_line(
         }) => Some(m.clone()),
         _ => None,
     };
-    let line = |what: String| {
-        let (glyph, label) = glyph();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .min_w_0()
-            .child(glyph)
-            // A long subagent name gives way before the line's subject does.
-            .child(
-                ellipsis(label)
-                    .flex_none()
-                    .max_w(relative(0.6))
-                    .text_color(style::faint()),
-            )
-            .child(
+    let line = |what: What| {
+        let declined = matches!(&what, What::Asked(receipt) if receipt.declined);
+        let (glyph, label) = glyph(declined);
+        // A long subagent name gives way before the line's subject does.
+        let label = ellipsis(label)
+            .flex_none()
+            .max_w(relative(0.6))
+            .text_color(style::faint());
+        let row = div().flex().items_center().gap_2().min_w_0().child(glyph);
+        match what {
+            What::Code(what) => row.child(label).child(
                 ellipsis(what)
                     .ty(style::ty::CAPTION.mono())
                     .text_color(style::soft()),
-            )
+            ),
+            What::Asked(receipt) => {
+                let asked::Receipt { asked, answer, .. } = receipt;
+                // A heading of several lines reads on as one.
+                let heading = asked.heading.lines().collect::<Vec<_>>().join(" ");
+                // The heading keeps its place before what follows it does.
+                let heading = if answer.is_some() || asked.detail.is_some() {
+                    ellipsis(heading).flex_none().max_w(relative(0.55))
+                } else {
+                    ellipsis(heading)
+                };
+                let row = match answer {
+                    // The answer says the question was answered.
+                    Some(answer) => row
+                        .child(heading)
+                        .child(div().flex_none().text_color(style::faint()).child("→"))
+                        .child(
+                            ellipsis(answer)
+                                .flex_none()
+                                .max_w(relative(0.25))
+                                .text_color(style::text()),
+                        ),
+                    None => row.child(label).child(heading.text_color(style::soft())),
+                };
+                row.children(asked.detail.as_ref().map(detail_line))
+            }
+        }
     };
     let mut lines: Vec<Div> = whats.into_iter().map(line).collect();
     if let Some(m) = message
@@ -4712,6 +4832,11 @@ fn request_line(
             ),
         );
     }
+    if let Some(fold) = fold
+        && let Some(last) = lines.pop()
+    {
+        lines.push(last.child(fold));
+    }
     div()
         .flex()
         .flex_col()
@@ -4729,6 +4854,24 @@ fn request_line(
                 _ => d,
             }
         })
+}
+
+/// One line of a question's detail, in code type: each argument's key
+/// fainter than its value.
+fn detail_line(detail: &Detail) -> Div {
+    let (line, keys) = detail.line();
+    let faint = HighlightStyle {
+        color: Some(style::faint().into()),
+        ..Default::default()
+    };
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .text_ellipsis()
+        .whitespace_nowrap()
+        .ty(style::ty::CAPTION.mono())
+        .text_color(style::muted())
+        .child(StyledText::new(line).with_highlights(keys.into_iter().map(|key| (key, faint))))
 }
 
 const ALWAYS: &str = "Always allow";

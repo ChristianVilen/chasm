@@ -313,7 +313,13 @@ fn each_scenario_shows_what_it_is_for() {
     };
     assert_eq!(questions[0].id.as_deref(), Some("colour"));
     assert_eq!(questions[0].options[0].label, "Teal");
-    assert_eq!(p.resolutions(), [&Resolution::Answered { action: None }]);
+    assert_eq!(
+        p.resolutions(),
+        [&Resolution::Answered {
+            action: None,
+            answers: Vec::new(),
+        }]
+    );
     assert_eq!(p.texts(), ["Teal."]);
 
     // A prompt steering the running turn continues it as its own turn

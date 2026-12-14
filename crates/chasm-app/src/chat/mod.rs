@@ -16,6 +16,7 @@ mod activation;
 #[cfg(test)]
 mod anchoring;
 mod approval;
+mod asked;
 mod async_questions;
 pub mod attachments;
 mod blank;

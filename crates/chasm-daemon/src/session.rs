@@ -2398,7 +2398,7 @@ fn attribute_action(
         CanonicalEvent::RequestResolved { id, how } => match how {
             Resolution::Approved { action, .. }
             | Resolution::Denied { action, .. }
-            | Resolution::Answered { action } => match via {
+            | Resolution::Answered { action, .. } => match via {
                 Some(via) => (Key::Via(via), action),
                 None => (Key::Answer(&id.provider), action),
             },

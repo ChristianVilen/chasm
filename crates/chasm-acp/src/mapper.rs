@@ -283,7 +283,10 @@ impl<D: Dialect> AcpMapper<D> {
                             message: None,
                         },
                         Some("cancel") => Resolution::Cancelled {},
-                        _ => Resolution::Answered { action: None },
+                        _ => Resolution::Answered {
+                            action: None,
+                            answers: Vec::new(),
+                        },
                     },
                 };
                 self.resolve(&id, how, out);

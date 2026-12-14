@@ -498,7 +498,10 @@ impl CanonicalEvent {
                     req: Request::Interactive {},
                 });
             }
-            "accept" => Resolution::Answered { action: None },
+            "accept" => Resolution::Answered {
+                action: None,
+                answers: Vec::new(),
+            },
             "decline" => Resolution::Denied {
                 action: None,
                 message: None,
@@ -609,10 +612,15 @@ pub enum Resolution {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
-    /// A question was answered.
+    /// A question was answered. `answers` holds what was picked of each
+    /// question's options, in the questions' order, for an agent whose
+    /// answer says: several picks joined by `, `, and an empty string for
+    /// a question answered in the user's own words, which aren't kept.
     Answered {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         action: Option<ActionId>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<String>,
     },
     /// chasm refused it unseen, being a request it doesn't serve; the
     /// agent carries on without it.
