@@ -1,0 +1,38 @@
+# Chasm
+
+A native desktop app for orchestrating coding agents (no, it's not Electron).
+
+Chasm is the spiritual successor to [workmux](https://github.com/raine/workmux). Workmux runs CLI agents in git worktrees inside tmux. Chasm keeps that worktree workflow and moves it into a native GPUI app backed by a local daemon, giving agents a proper GUI with rendered markdown alongside your shells and diffs. At the same time, it aims to be a drop-in replacement for tmux users, with prefix-based shortcuts, splits, overlay popups, and sessions that stay alive when you close the window. I quit my tmux server on December 11, 2026 and have been using Chasm as my daily driver since.
+
+*(Screenshot coming soon.)*
+
+## What it does
+
+- Runs Claude Code, Codex, Antigravity (`agy`), and Pi in native chat panes with tool approvals, prompt steering and queueing, rewind, and cross-harness history search.
+- Keeps every agent and terminal running inside per-process shims under `chasmd`, so closing the window or restarting the daemon never interrupts active work.
+- Mixes agent chats and persistent shells in per-worktree tabs and splits.
+- Reads your existing `.workmux.yaml` setup (file copies, symlinks, and hooks) and handles PR checkouts, serialized rebases, merges, and cleanup.
+- Shows all projects and worktrees in a sidebar with an attention queue and notifications when an agent finishes or needs input, plus a changes panel for reviewing diffs.
+- Gives agents a `chasm` CLI to start workers in new worktrees, message each other, hand off across harnesses, and open terminals or browser previews.
+
+## Performance
+
+Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions, and 20 terminals (`scripts/bench`, `scripts/term-gui-bench`, `scripts/term-bench`):
+
+- ~116 MiB idle and ~153 MiB active RSS.
+- ~380 ms startup to ready, and ~175 ms reconnect across a `chasmd` restart.
+- 3.6 ms mean terminal key-to-paint, and 1.58 ms p50 frames on 120 Hz fullscreen redraws (1.31 ms across 4 busy splits).
+- 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
+- 143.9 MiB shim RSS after 100k scrollback lines (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
+
+## Install
+
+Coming with the first release (starting with macOS).
+
+## Docs
+
+See [docs/src/content/docs/overview.md](docs/src/content/docs/overview.md) or run `chasm docs`.
+
+## License
+
+[MIT](LICENSE)
