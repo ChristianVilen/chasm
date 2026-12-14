@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 
 use chasm_model::PromptContent;
 use chasm_model::{
-    ActionId, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq, TaskId,
-    TurnCause,
+    ActionId, AgentMode, AlwaysOffer, Harness, LiveState, Question, Request, RunMapper, RunSeq,
+    TaskId, TurnCause,
 };
 use chasm_protocol::{Availability, QuestionAnswer, Rejection};
 use rusqlite::{Connection, OptionalExtension};
@@ -127,7 +127,8 @@ pub(crate) trait HarnessDriver: Sync {
     /// The write of a prompt of `content` (see [`crate::attach::content`])
     /// as outbox intent `intent`, carrying `action`; `session` is the
     /// agent's session the run opened, if its handshake names one. `None`
-    /// if the run can't take one yet. Codex takes `ask_approvals` here.
+    /// if the run can't take one yet. Codex takes the session's `mode`
+    /// here, [`AgentMode::Bypass`] when it skips approvals.
     fn prompt(
         &self,
         intent: &str,
@@ -135,7 +136,7 @@ pub(crate) trait HarnessDriver: Sync {
         content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
-        ask_approvals: bool,
+        mode: AgentMode,
     ) -> Option<Vec<u8>>;
 
     /// The write of a prompt joining the running turn, which the agent
@@ -150,7 +151,14 @@ pub(crate) trait HarnessDriver: Sync {
         _turn: Option<&str>,
         harness_env: &BTreeMap<String, String>,
     ) -> Option<Vec<u8>> {
-        self.prompt(intent, action, content, session, harness_env, true)
+        self.prompt(
+            intent,
+            action,
+            content,
+            session,
+            harness_env,
+            AgentMode::Default,
+        )
     }
 
     /// The write interrupting the running turn, started by `cause`, in the
@@ -630,10 +638,17 @@ pub(crate) fn prompt_fits(
     max: usize,
     harness_env: &BTreeMap<String, String>,
 ) -> bool {
-    // Size for the longer of Codex's two approval policies (Bypass).
+    // Size for Codex's longest turn settings (Auto's).
     let longest = "0".repeat(agy::MAX_SESSION_ID);
     driver
-        .prompt("", action, content, Some(&longest), harness_env, false)
+        .prompt(
+            "",
+            action,
+            content,
+            Some(&longest),
+            harness_env,
+            AgentMode::Auto,
+        )
         .is_some_and(|w| w.len() <= max)
 }
 

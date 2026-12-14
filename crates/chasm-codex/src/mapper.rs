@@ -327,12 +327,10 @@ fn speed(tier: String) -> CanonicalEvent {
     }
 }
 
+/// The mode `settings`, a turn's parameters or an opened thread's, run
+/// in. A thread opens in read-only `sandbox` for every mode that asks.
 fn approval_mode(settings: &Value) -> Option<AgentMode> {
-    match settings["approvalPolicy"].as_str() {
-        Some("never") => Some(AgentMode::Bypass),
-        Some("on-request") => Some(AgentMode::Default),
-        _ => None,
-    }
+    crate::launch::turn_mode(settings)
 }
 
 fn report_approvals(mode: Option<AgentMode>, out: &mut Vec<CanonicalEvent>) {

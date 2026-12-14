@@ -2728,10 +2728,12 @@ fn a_pi_session_handed_over_to_codex_carries_its_conversation() {
     assert!(input.contains(typed), "{input}");
 }
 
-/// Codex's modes are its approvals: bypassing permissions skips them,
-/// the default asks; it has no mode of its own to give.
+/// Codex's modes are each turn's approvals, sandbox and reviewer:
+/// bypassing permissions skips approvals unsandboxed, the default asks in
+/// a read-only sandbox, accepting edits writes the workspace and auto has
+/// Codex's own reviewer decide what leaves it.
 #[test]
-fn bypassing_permissions_is_codex_skipping_approvals() {
+fn codex_modes_are_each_turn_s_approvals_and_sandbox() {
     use chasm_model::{AgentMode, ApprovalMode};
     let mut script = scripts("tool-approval").remove(0);
     let start = script
@@ -2748,6 +2750,12 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
 {"dir":"in","msg":{"method":"turn/start","id":"three"}}
 {"dir":"out","msg":{"id":"three","result":{"turn":{"id":"three"}}}}
 {"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"three","status":"completed"}}}}
+{"dir":"in","msg":{"method":"turn/start","id":"four"}}
+{"dir":"out","msg":{"id":"four","result":{"turn":{"id":"four"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"four","status":"completed"}}}}
+{"dir":"in","msg":{"method":"turn/start","id":"five"}}
+{"dir":"out","msg":{"id":"five","result":{"turn":{"id":"five"}}}}
+{"dir":"out","msg":{"method":"turn/completed","params":{"turn":{"id":"five","status":"completed"}}}}
 "#);
     let live = Live::codex(&[script]);
     let mut app = App::new(&live);
@@ -2767,7 +2775,7 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
         done(app.act(Action::SetMode { session, mode }));
         app.wait("the approvals published", |app| {
             app.summary(index, session).is_some_and(|s| {
-                s.mode.is_none() && s.approvals == approvals && s.run_approvals.is_none()
+                s.mode == Some(mode) && s.approvals == approvals && s.run_approvals.is_none()
             })
         });
     };
@@ -2793,6 +2801,14 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
     let state = live.live_state(&sid);
     assert_eq!(state.mode.as_deref(), Some("default"));
     assert_eq!(state.speed.unwrap().tier, "priority");
+    select(&mut app, AgentMode::AcceptEdits, ApprovalMode::Ask);
+    send(&mut app, session, "edit");
+    wait_turn(&live, &sid, RunSeq(1), 4);
+    assert_eq!(live.live_state(&sid).mode.as_deref(), Some("acceptEdits"));
+    select(&mut app, AgentMode::Auto, ApprovalMode::Ask);
+    send(&mut app, session, "review");
+    wait_turn(&live, &sid, RunSeq(1), 5);
+    assert_eq!(live.live_state(&sid).mode.as_deref(), Some("auto"));
     let writes = written(&live, &sid, "1");
     assert_eq!(
         methods(&writes)[5..],
@@ -2802,6 +2818,8 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
             "turn/start",
             "reply",
             "turn/start",
+            "turn/start",
+            "turn/start",
             "turn/start"
         ]
     );
@@ -2809,14 +2827,17 @@ fn bypassing_permissions_is_codex_skipping_approvals() {
     assert_eq!(writes[6]["params"]["serviceTier"], "priority");
     assert_eq!(writes[8]["result"]["decision"], "accept");
     assert_eq!(writes[9]["params"]["input"][0]["text"], "queued");
-    for (i, policy, sandbox) in [
-        (7, "on-request", "readOnly"),
-        (9, "never", "dangerFullAccess"),
-        (10, "on-request", "readOnly"),
+    for (i, policy, sandbox, reviewer) in [
+        (7, "on-request", "readOnly", "user"),
+        (9, "never", "dangerFullAccess", "user"),
+        (10, "on-request", "readOnly", "user"),
+        (11, "on-request", "workspaceWrite", "user"),
+        (12, "on-request", "workspaceWrite", "auto_review"),
     ] {
         let params = &writes[i]["params"];
         assert_eq!(params["threadId"], writes[7]["params"]["threadId"]);
         assert_eq!(params["approvalPolicy"], policy);
+        assert_eq!(params["approvalsReviewer"], reviewer);
         assert_eq!(
             params["sandboxPolicy"],
             serde_json::json!({"type": sandbox})

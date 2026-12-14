@@ -1589,8 +1589,8 @@ pub(crate) fn starts_asking(
 }
 
 /// Puts session `id`, of `harness`, in `mode` from its next turn: the
-/// agent's own mode, for a harness whose agent switches between them, and
-/// for one with approval modes, asking unless `mode` bypasses permissions.
+/// session's mode, for a harness with modes, and for one with approval
+/// modes, asking unless `mode` bypasses permissions.
 /// Chosen again, a mode is given again: the agent may have left it.
 fn put_in_mode(
     tx: &Connection,
@@ -1599,7 +1599,7 @@ fn put_in_mode(
     mode: AgentMode,
     action_id: ActionId,
 ) -> rusqlite::Result<()> {
-    if harness.agent_modes() {
+    if !harness.modes().is_empty() {
         tx.execute(
             "UPDATE sessions SET mode = ?1, mode_action = ?2 WHERE session_id = ?3",
             params![mode.as_str(), action_id.to_string(), id],
@@ -3093,7 +3093,14 @@ mod tests {
             (s("bypassPermissions"), false)
         );
         assert_eq!(start(Harness::Codex, false, None), (None, false));
-        assert_eq!(start(Harness::Codex, false, Some(Default)), (None, true));
+        assert_eq!(
+            start(Harness::Codex, false, Some(Default)),
+            (s("default"), true)
+        );
+        assert_eq!(
+            start(Harness::Codex, false, Some(AgentMode::AcceptEdits)),
+            (s("acceptEdits"), true)
+        );
         assert_eq!(start(Harness::Codex, true, Some(Bypass)), (None, true));
         assert_eq!(start(Harness::Agy, false, Some(Plan)), (s("plan"), true));
         assert_eq!(

@@ -1,5 +1,7 @@
 //! How chasm starts `codex app-server`.
 
+use chasm_model::AgentMode;
+
 /// Overrides the `codex` binary chasm runs, as `CHASM_CLAUDE_BIN` does
 /// Claude's.
 pub const BIN_ENV: &str = "CHASM_CODEX_BIN";
@@ -29,21 +31,61 @@ pub fn args(ask_approvals: bool) -> Vec<String> {
 pub(crate) struct Modes {
     pub policy: &'static str,
     pub launch_sandbox: &'static str,
-    pub turn_sandbox: &'static str,
 }
 
+/// What a turn of a session in `mode` is given: its approval policy,
+/// sandbox and who reviews its requests to leave the sandbox. A mode
+/// Codex lacks asks, as [`AgentMode::Default`] does.
+pub(crate) struct Turn {
+    pub policy: &'static str,
+    pub sandbox: &'static str,
+    pub reviewer: &'static str,
+}
+
+pub(crate) fn turn(mode: AgentMode) -> Turn {
+    let (policy, sandbox, reviewer) = match mode {
+        AgentMode::Bypass => ("never", "dangerFullAccess", "user"),
+        AgentMode::AcceptEdits => ("on-request", "workspaceWrite", "user"),
+        AgentMode::Auto => ("on-request", "workspaceWrite", "auto_review"),
+        AgentMode::Default | AgentMode::Plan => ("on-request", "readOnly", "user"),
+    };
+    Turn {
+        policy,
+        sandbox,
+        reviewer,
+    }
+}
+
+/// The mode a turn given `params` (`approvalPolicy`, `sandboxPolicy` and
+/// `approvalsReviewer`) runs in; `None` for an approval policy chasm
+/// doesn't give.
+pub(crate) fn turn_mode(params: &serde_json::Value) -> Option<AgentMode> {
+    let writes = params["sandboxPolicy"]["type"] == "workspaceWrite";
+    match params["approvalPolicy"].as_str()? {
+        "never" => Some(AgentMode::Bypass),
+        "on-request" if writes && params["approvalsReviewer"] == "auto_review" => {
+            Some(AgentMode::Auto)
+        }
+        "on-request" if writes => Some(AgentMode::AcceptEdits),
+        "on-request" => Some(AgentMode::Default),
+        _ => None,
+    }
+}
+
+/// How a run launches and opens its thread. Any mode but bypassing
+/// permissions opens it read-only: Codex can start a turn of its own on
+/// opening a thread (an active goal's), before chasm's first turn gives
+/// the session's mode, and that turn must not get more than chasm's would.
 pub(crate) fn modes(ask_approvals: bool) -> Modes {
     if ask_approvals {
         Modes {
             policy: "on-request",
             launch_sandbox: "read-only",
-            turn_sandbox: "readOnly",
         }
     } else {
         Modes {
             policy: "never",
             launch_sandbox: "danger-full-access",
-            turn_sandbox: "dangerFullAccess",
         }
     }
 }

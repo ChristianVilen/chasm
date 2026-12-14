@@ -88,7 +88,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 
 use chasm_model::PromptContent;
-use chasm_model::{ActionId, LiveState, Request, RunSeq, RunState, TurnState};
+use chasm_model::{ActionId, AgentMode, LiveState, Request, RunSeq, RunState, TurnState};
 use chasm_shim_protocol::MAX_WRITE;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -592,22 +592,31 @@ fn next_turn(shared: &Shared, session: &str, run: &str) -> Result<Option<Turn>, 
 
 struct Approvals {
     harness: chasm_model::Harness,
-    ask: bool,
     restart: bool,
+    /// The mode a turn is given: bypassing permissions unless it asks,
+    /// else the session's mode if the harness has it, else the default.
+    mode: AgentMode,
 }
 
 fn approvals(db: &Connection, session: &str) -> rusqlite::Result<Option<Approvals>> {
     db.query_row(
-        "SELECT harness, ask_approvals, run_ask_approvals FROM sessions WHERE session_id = ?1",
+        "SELECT harness, ask_approvals, run_ask_approvals, mode FROM sessions WHERE session_id = ?1",
         [session],
         |r| {
-            let harness = crate::harness::column(r, 0)?;
+            let harness: chasm_model::Harness = crate::harness::column(r, 0)?;
             let ask: bool = r.get(1)?;
             let ran: Option<bool> = r.get(2)?;
+            let chosen = r
+                .get::<_, Option<String>>(3)?
+                .and_then(|m| AgentMode::parse(&m))
+                .filter(|m| *m != AgentMode::Bypass && harness.modes().contains(m));
             Ok(Approvals {
                 harness,
-                ask,
                 restart: harness.approvals_require_restart() && ran.is_some_and(|ran| ran != ask),
+                mode: match ask {
+                    false => AgentMode::Bypass,
+                    true => chosen.unwrap_or(AgentMode::Default),
+                },
             })
         },
     )
@@ -1020,37 +1029,44 @@ fn give_choices(shared: &Arc<Shared>, session: &str) -> Result<(), String> {
 }
 
 /// The session's choices `run` wasn't given yet, as `(setting, value,
-/// intent)`, in [`CHOICES`] order.
+/// intent)`, in [`CHOICES`] order. A harness that takes its mode with
+/// each turn (Codex) has no mode to be given.
 fn pending_choices(
     db: &Connection,
     session: &str,
     run: &str,
 ) -> Result<Vec<(&'static str, String, String)>, String> {
-    let row: Option<[Option<String>; 8]> = db
+    let row: Option<(chasm_model::Harness, [Option<String>; 8])> = db
         .query_row(
-            "SELECT model, model_action, effort, effort_action, mode, mode_action, speed, speed_action \
+            "SELECT model, model_action, effort, effort_action, mode, mode_action, speed, speed_action, harness \
              FROM sessions WHERE session_id = ?1",
             [session],
             |r| {
-                Ok([
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ])
+                Ok((
+                    crate::harness::column(r, 8)?,
+                    [
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ],
+                ))
             },
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    let Some(row) = row else {
+    let Some((harness, row)) = row else {
         return Ok(Vec::new());
     };
     let mut pending = Vec::new();
     for (ix, setting) in CHOICES.into_iter().enumerate() {
+        if setting == "mode" && !harness.agent_modes() {
+            continue;
+        }
         let (Some(value), Some(action)) = (&row[2 * ix], &row[2 * ix + 1]) else {
             continue;
         };
@@ -1530,7 +1546,8 @@ struct Prepared {
     prompt: Queued,
     intent: String,
     payload: Vec<u8>,
-    ask_approvals: bool,
+    /// The mode it was written for.
+    mode: AgentMode,
     /// The rewind or handover whose conversation it carries to the agent.
     catch_up: Option<ActionId>,
     /// The rewind or handover owed when it was prepared, carried or not.
@@ -1559,7 +1576,7 @@ fn prepare(
     turn: &Turn,
 ) -> Result<Option<Prepared>, String> {
     let seq = crate::source::parse_run(run).ok_or_else(|| format!("bad run {run}"))?;
-    let (prompt, harness, ask_approvals) = {
+    let (prompt, harness, mode) = {
         let db = shared.db();
         // As [`commit`] will find it, so nothing is read for a run that
         // can't take it.
@@ -1569,8 +1586,9 @@ fn prepare(
         }
         let Some(Approvals {
             harness,
-            ask,
             restart,
+            mode,
+            ..
         }) = approvals(&db, session).map_err(|e| e.to_string())?
         else {
             return Ok(None);
@@ -1581,7 +1599,7 @@ fn prepare(
         let Some(prompt) = next_prompt(&db, session, turn.steer_only)? else {
             return Ok(None);
         };
-        (prompt, harness, ask)
+        (prompt, harness, mode)
     };
     let driver = crate::harness::driver(harness);
     // Codex's `/clear` starts a new thread once the run's is open, and
@@ -1655,7 +1673,7 @@ fn prepare(
             prompt,
             intent,
             payload,
-            ask_approvals,
+            mode,
             catch_up: None,
             owed: owed.map(|o| o.action),
             notes,
@@ -1678,7 +1696,7 @@ fn prepare(
             turn.native.as_deref(),
             &env,
         ),
-        false => driver.prompt(&intent, prompt.action, &content, ready, &env, ask_approvals),
+        false => driver.prompt(&intent, prompt.action, &content, ready, &env, mode),
     };
     let Some(payload) = payload else {
         return Ok(None);
@@ -1687,7 +1705,7 @@ fn prepare(
         prompt,
         intent,
         payload,
-        ask_approvals,
+        mode,
         catch_up,
         owed: owed.map(|o| o.action),
         notes,
@@ -1723,7 +1741,7 @@ fn commit(
         prompt,
         intent,
         payload,
-        ask_approvals,
+        mode,
         catch_up,
         owed,
         notes,
@@ -1776,15 +1794,16 @@ fn commit(
     }
     if !turn.steer_only {
         // The selection can change while checkpointing or encoding attachments.
-        let Some(Approvals { ask, restart, .. }) =
-            approvals(&tx, session).map_err(|e| e.to_string())?
+        let Some(Approvals {
+            restart, mode: now, ..
+        }) = approvals(&tx, session).map_err(|e| e.to_string())?
         else {
             return Ok(Committed::No);
         };
         if restart {
             return Ok(Committed::No);
         }
-        if ask != ask_approvals {
+        if now != mode {
             return Ok(Committed::Again);
         }
         if !pending_choices(&tx, session, run)?.is_empty() {

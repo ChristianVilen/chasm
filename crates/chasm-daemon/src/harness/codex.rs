@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 use chasm_codex::wire;
 use chasm_model::PromptContent;
 use chasm_model::{
-    ActionId, AlwaysOffer, Handshake, LiveState, Request, RunHandshake, RunMapper, RunSeq, TaskId,
-    TurnCause,
+    ActionId, AgentMode, AlwaysOffer, Handshake, LiveState, Request, RunHandshake, RunMapper,
+    RunSeq, TaskId, TurnCause,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -353,7 +353,7 @@ impl HarnessDriver for Codex {
         content: &[PromptContent],
         session: Option<&str>,
         harness_env: &BTreeMap<String, String>,
-        ask_approvals: bool,
+        mode: AgentMode,
     ) -> Option<Vec<u8>> {
         let thread = session?;
         let input = input(content, harness_env);
@@ -362,7 +362,7 @@ impl HarnessDriver for Codex {
             thread,
             action,
             input,
-            ask_approvals,
+            mode,
         )))
     }
 
@@ -1307,12 +1307,26 @@ mod tests {
         ];
         assert!(
             Codex
-                .prompt("i", action, &content, None, &BTreeMap::new(), true)
+                .prompt(
+                    "i",
+                    action,
+                    &content,
+                    None,
+                    &BTreeMap::new(),
+                    AgentMode::Default
+                )
                 .is_none()
         );
         let msg = parse(
             &Codex
-                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new(), true)
+                .prompt(
+                    "i",
+                    action,
+                    &content,
+                    Some(THREAD),
+                    &BTreeMap::new(),
+                    AgentMode::Default,
+                )
                 .unwrap(),
         )
         .remove(0);
@@ -1369,7 +1383,14 @@ mod tests {
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let msg = parse(
             &Codex
-                .prompt("i", action, &content, Some(THREAD), &BTreeMap::new(), true)
+                .prompt(
+                    "i",
+                    action,
+                    &content,
+                    Some(THREAD),
+                    &BTreeMap::new(),
+                    AgentMode::Default,
+                )
                 .unwrap(),
         )
         .remove(0);

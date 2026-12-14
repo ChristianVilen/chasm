@@ -495,7 +495,7 @@ pub struct Agents {
     /// `agents.default_mode.<harness>`: the mode a new session of
     /// `claude`, `agy` or `codex` starts in, one of its harness's modes by
     /// its `chasm ctl` name: `default`, `acceptEdits`, `plan` (Claude Code
-    /// and agy), `auto` (Claude Code only) or `bypassPermissions`.
+    /// and agy), `auto` (Claude Code and Codex) or `bypassPermissions`.
     /// Default: Claude Code's own
     /// (`permissions.defaultMode` of its settings), and for agy and Codex
     /// `bypassPermissions`. The composer's Mode menu writes it for the

@@ -193,7 +193,8 @@ pub enum AgentMode {
     /// It explores and proposes a plan, changing nothing until the plan
     /// is approved.
     Plan,
-    /// Claude reviews tool calls and can ask the user when unsure.
+    /// The agent's own reviewer decides on tool calls and can ask the
+    /// user when unsure.
     Auto,
     /// It runs every tool without asking. A harness that takes it only
     /// at launch is restarted for it.
@@ -245,8 +246,15 @@ const AGY_MODES: &[AgentMode] = &[
     AgentMode::Bypass,
 ];
 
-/// Codex's: asking for approvals, or not.
-const CODEX_MODES: &[AgentMode] = &[AgentMode::Default, AgentMode::Bypass];
+/// Codex's, each an approval policy and sandbox for its turns: asking in
+/// a read-only sandbox, writing the workspace unasked with the user or
+/// Codex's own reviewer deciding what leaves it, or no sandbox.
+const CODEX_MODES: &[AgentMode] = &[
+    AgentMode::Default,
+    AgentMode::AcceptEdits,
+    AgentMode::Auto,
+    AgentMode::Bypass,
+];
 
 /// Claude Code's reasoning efforts, lowest first, as its models list them
 /// (`supportedEffortLevels`).
@@ -288,7 +296,7 @@ impl Harness {
     }
 
     /// Whether the agent itself switches between its modes between turns,
-    /// as Claude Code and agy do; Codex's are only its approvals.
+    /// as Claude Code and agy do; Codex takes its mode with each turn.
     pub fn agent_modes(self) -> bool {
         matches!(self, Self::Claude | Self::Agy)
     }

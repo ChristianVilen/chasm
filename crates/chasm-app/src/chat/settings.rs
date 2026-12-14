@@ -145,11 +145,15 @@ fn mode_label(mode: AgentMode) -> &'static str {
     }
 }
 
-fn mode_subtitle(mode: AgentMode) -> &'static str {
+fn mode_subtitle(harness: chasm_model::Harness, mode: AgentMode) -> &'static str {
+    let codex = harness == chasm_model::Harness::Codex;
     match mode {
+        AgentMode::Default if codex => "Reads in a sandbox and asks before anything else",
         AgentMode::Default => "Works as its approvals say",
+        AgentMode::AcceptEdits if codex => "Edits the workspace without asking",
         AgentMode::AcceptEdits => "Makes edits without asking",
         AgentMode::Plan => "Plans without changing anything, then asks to go on",
+        AgentMode::Auto if codex => "Edits the workspace; Codex reviews anything beyond it",
         AgentMode::Auto => "Claude reviews tool calls and may ask you",
         AgentMode::Bypass => "Runs every tool without asking",
     }
@@ -499,7 +503,10 @@ impl ChatView {
         {
             let selected = match facts.approvals {
                 ApprovalMode::Skip => AgentMode::Bypass,
-                ApprovalMode::Ask => AgentMode::Default,
+                ApprovalMode::Ask => facts
+                    .mode
+                    .filter(|m| *m != AgentMode::Bypass && facts.harness.modes().contains(m))
+                    .unwrap_or(AgentMode::Default),
             };
             return SettingView::of(
                 reported.filter(|_| self.run_alive(cx)),
@@ -722,7 +729,7 @@ impl ChatView {
             .map(|m| {
                 let mut item = item(
                     mode_label(*m).into(),
-                    Some(mode_subtitle(*m)),
+                    Some(mode_subtitle(harness, *m)),
                     Some(*m) == shown.checked,
                     ModeAction::Choose(*m),
                 );
@@ -2021,7 +2028,7 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_cycles_through_auto_and_bypass() {
+    fn only_claude_cycles_through_bypass() {
         use AgentMode::*;
         assert_eq!(
             mode_cycle(Harness::Claude, false),
@@ -2035,11 +2042,18 @@ mod tests {
             mode_cycle(Harness::Agy, false),
             [Default, AcceptEdits, Plan]
         );
-        assert_eq!(mode_cycle(Harness::Codex, false), [Default]);
+        assert_eq!(
+            mode_cycle(Harness::Codex, false),
+            [Default, AcceptEdits, Auto]
+        );
         assert_eq!(mode_label(AgentMode::Bypass), "Bypass permissions");
         assert_eq!(
-            mode_subtitle(AgentMode::Bypass),
+            mode_subtitle(Harness::Codex, AgentMode::Bypass),
             "Runs every tool without asking"
+        );
+        assert_eq!(
+            mode_subtitle(Harness::Codex, AgentMode::Auto),
+            "Edits the workspace; Codex reviews anything beyond it"
         );
     }
 }

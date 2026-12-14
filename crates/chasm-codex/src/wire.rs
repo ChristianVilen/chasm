@@ -6,7 +6,7 @@
 //! the chasm action it is for as `clientUserMessageId`, which the mapper
 //! reads back.
 
-use chasm_model::{ActionId, GoalChange, TaskId};
+use chasm_model::{ActionId, AgentMode, GoalChange, TaskId};
 use serde_json::{Value, json};
 
 /// The ID suffixes of the handshake's requests besides the one opening
@@ -196,21 +196,17 @@ pub fn compact(id: &str, thread: &str) -> Value {
     json!({"id": id, "method": "thread/compact/start", "params": {"threadId": thread}})
 }
 
-/// A turn of `input` in thread `thread`, for chasm action `action`.
-pub fn turn(
-    id: &str,
-    thread: &str,
-    action: ActionId,
-    input: Vec<Value>,
-    ask_approvals: bool,
-) -> Value {
-    let modes = crate::launch::modes(ask_approvals);
+/// A turn of `input` in thread `thread`, for chasm action `action`, in
+/// the session's `mode`.
+pub fn turn(id: &str, thread: &str, action: ActionId, input: Vec<Value>, mode: AgentMode) -> Value {
+    let turn = crate::launch::turn(mode);
     json!({
         "id": id,
         "method": "turn/start",
         "params": {
-            "approvalPolicy": modes.policy,
-            "sandboxPolicy": {"type": modes.turn_sandbox},
+            "approvalPolicy": turn.policy,
+            "sandboxPolicy": {"type": turn.sandbox},
+            "approvalsReviewer": turn.reviewer,
             "threadId": thread,
             "input": input,
             "clientUserMessageId": action.to_string(),
@@ -377,13 +373,43 @@ mod tests {
             "T",
             action,
             input(&[Input::Text("hi"), Input::Image("image/png", "AAAA")]),
-            true,
+            AgentMode::Default,
         );
         assert_eq!(turn_action(&msg), Some(action));
         assert_eq!(
             msg["params"]["input"],
             json!([{"type": "text", "text": "hi"}, {"type": "image", "url": "data:image/png;base64,AAAA"}])
         );
+    }
+
+    #[test]
+    fn a_turn_takes_its_mode_s_policy_sandbox_and_reviewer() {
+        let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        for (mode, policy, sandbox, reviewer) in [
+            (AgentMode::Default, "on-request", "readOnly", "user"),
+            (
+                AgentMode::AcceptEdits,
+                "on-request",
+                "workspaceWrite",
+                "user",
+            ),
+            (
+                AgentMode::Auto,
+                "on-request",
+                "workspaceWrite",
+                "auto_review",
+            ),
+            (AgentMode::Bypass, "never", "dangerFullAccess", "user"),
+        ] {
+            let params = &turn("t", "T", action, Vec::new(), mode)["params"];
+            assert_eq!(params["approvalPolicy"], policy, "{mode:?}");
+            assert_eq!(params["sandboxPolicy"]["type"], sandbox, "{mode:?}");
+            assert_eq!(params["approvalsReviewer"], reviewer, "{mode:?}");
+            assert_eq!(crate::launch::turn_mode(params), Some(mode));
+        }
+        // A mode Codex lacks asks.
+        let plan = &turn("t", "T", action, Vec::new(), AgentMode::Plan)["params"];
+        assert_eq!(crate::launch::turn_mode(plan), Some(AgentMode::Default));
     }
 
     #[test]

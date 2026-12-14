@@ -135,7 +135,7 @@ See [Harnesses and modes](/agents/#harnesses-and-modes), [Presets](/agents/#pres
 | --- | --- | --- | --- |
 | `agents.default_mode.claude` | `default` \| `acceptEdits` \| `plan` \| `auto` \| `bypassPermissions` | Claude Code's own `permissions.defaultMode` | Permission mode for new Claude Code sessions. |
 | `agents.default_mode.agy` | `default` \| `acceptEdits` \| `plan` \| `bypassPermissions` | `bypassPermissions` | Permission mode for new Antigravity (`agy`) sessions. |
-| `agents.default_mode.codex` | `default` \| `bypassPermissions` | `bypassPermissions` | Approval mode for new Codex sessions. |
+| `agents.default_mode.codex` | `default` \| `acceptEdits` \| `auto` \| `bypassPermissions` | `bypassPermissions` | Permission mode for new Codex sessions. |
 | `agents.hide_older_models.codex` | Boolean | `false` | Show only the newest version per GPT suffix family in the Codex model picker (keeping the checked model visible; presets, sessions, effort choices, and the CLI still use the full catalog). |
 | `agents.idle_stop` | Duration or `off` | `1h` | Stop an idle agent process after this long waiting for a prompt to free memory; the session stays open and resumes on the next prompt. Agents with background tasks, open requests, or queued prompts are left running. |
 | `agents.auto_continue` | Boolean | `true` | After a rate limit with a reported reset time ends the latest turn, automatically send a short continuation prompt once the limit resets (unless you messaged, archived, or snoozed the session). |

@@ -479,7 +479,7 @@ fn a_default_mode_is_one_of_its_harness_s_modes() {
         rendered(&parsed),
         [
             "config.yaml:5: agents.default_mode.codex: expected one of default, \
-             bypassPermissions, not \"plan\"",
+             acceptEdits, auto, bypassPermissions, not \"plan\"",
             "config.yaml:6: warning: agents.default_mode.pi: unknown key",
         ]
     );

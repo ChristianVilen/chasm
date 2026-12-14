@@ -202,7 +202,7 @@ impl HarnessDriver for Agy {
         content: &[PromptContent],
         session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
-        _ask_approvals: bool,
+        _mode: AgentMode,
     ) -> Option<Vec<u8>> {
         let id = Id::Str(rpc_id(intent));
         // agy's `initialize` offers `promptCapabilities.image`.
@@ -596,12 +596,26 @@ mod tests {
         let action: ActionId = "01JF0000000000000000000000".parse().unwrap();
         let hi = [PromptContent::Text("hi".into())];
         assert_eq!(
-            Agy.prompt("dispatch:a", action, &hi, None, &BTreeMap::new(), true),
+            Agy.prompt(
+                "dispatch:a",
+                action,
+                &hi,
+                None,
+                &BTreeMap::new(),
+                AgentMode::Default
+            ),
             None
         );
         let prompt = parse(
-            &Agy.prompt("dispatch:a", action, &hi, Some("S"), &BTreeMap::new(), true)
-                .unwrap(),
+            &Agy.prompt(
+                "dispatch:a",
+                action,
+                &hi,
+                Some("S"),
+                &BTreeMap::new(),
+                AgentMode::Default,
+            )
+            .unwrap(),
         );
         assert_eq!(prompt["method"], "session/prompt");
         assert_eq!(prompt["id"], rpc_id("dispatch:a"));
@@ -621,7 +635,7 @@ mod tests {
                 &[image, hi[0].clone()],
                 Some("S"),
                 &BTreeMap::new(),
-                true,
+                AgentMode::Default,
             )
             .unwrap(),
         );
@@ -655,7 +669,7 @@ mod tests {
                 &content,
                 Some("S"),
                 &BTreeMap::new(),
-                true,
+                AgentMode::Default,
             )
             .unwrap(),
         );

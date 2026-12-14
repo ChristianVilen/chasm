@@ -23,8 +23,8 @@ use std::time::SystemTime;
 use crate::profile::Profile;
 use chasm_model::PromptContent;
 use chasm_model::{
-    ActionId, Handshake, LiveState, ModelOption, Request, RunHandshake, RunMapper, RunSeq, TaskId,
-    TurnCause,
+    ActionId, AgentMode, Handshake, LiveState, ModelOption, Request, RunHandshake, RunMapper,
+    RunSeq, TaskId, TurnCause,
 };
 use chasm_pi::launch::Resume;
 use chasm_pi::wire;
@@ -240,7 +240,7 @@ impl HarnessDriver for Pi {
         content: &[PromptContent],
         session: Option<&str>,
         _harness_env: &BTreeMap<String, String>,
-        _ask_approvals: bool,
+        _mode: AgentMode,
     ) -> Option<Vec<u8>> {
         session?;
         let mut text = Vec::new();
@@ -952,12 +952,26 @@ mod tests {
             PromptContent::Text("b".into()),
         ];
         assert!(
-            Pi.prompt("i", action, &content, None, &BTreeMap::new(), true)
-                .is_none()
+            Pi.prompt(
+                "i",
+                action,
+                &content,
+                None,
+                &BTreeMap::new(),
+                AgentMode::Default
+            )
+            .is_none()
         );
         let msg = parse(
-            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new(), true)
-                .unwrap(),
+            &Pi.prompt(
+                "i",
+                action,
+                &content,
+                Some("S"),
+                &BTreeMap::new(),
+                AgentMode::Default,
+            )
+            .unwrap(),
         );
         assert_eq!(msg["message"], "a\n\nb");
         assert_eq!(msg["streamingBehavior"], "steer");
@@ -970,8 +984,15 @@ mod tests {
         let (content, line) = crate::attach::image_prompt(home.path());
         let action: ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
         let msg = parse(
-            &Pi.prompt("i", action, &content, Some("S"), &BTreeMap::new(), true)
-                .unwrap(),
+            &Pi.prompt(
+                "i",
+                action,
+                &content,
+                Some("S"),
+                &BTreeMap::new(),
+                AgentMode::Default,
+            )
+            .unwrap(),
         );
         // Pi takes images apart from the text: the line names the first.
         assert_eq!(msg["message"], format!("{line}\n\nwhat is it?"));

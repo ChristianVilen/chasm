@@ -12,13 +12,13 @@ Chasm supports four harnesses, named as you pass them on the command line and in
 | Harness | Agent | Permission modes | Side chats | Subagent views | Models |
 | --- | --- | --- | --- | --- | --- |
 | `claude` | Claude Code | `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions` | Yes | Yes (can stop subagents and background commands) | Built-in catalog |
-| `codex` | Codex | `default`, `bypassPermissions` | Yes | Yes (can stop background commands) | Reported by agent |
+| `codex` | Codex | `default`, `acceptEdits`, `auto`, `bypassPermissions` | Yes | Yes (can stop background commands) | Reported by agent |
 | `agy` | Antigravity | `default`, `acceptEdits`, `plan`, `bypassPermissions` | No | No | Reported by agent |
 | `pi` | Pi | None (never asks for approvals) | Yes | No | Reported by agent |
 
 Capability notes:
 
-- **Permission modes**: On `claude`, switching modes takes effect during a running turn. On `codex` and `agy`, a mode change applies starting with the next turn; on `agy`, toggling between asking for approvals and `bypassPermissions` restarts the agent process.
+- **Permission modes**: On `claude`, switching modes takes effect during a running turn. On `codex` and `agy`, a mode change applies starting with the next turn; on `agy`, toggling between asking for approvals and `bypassPermissions` restarts the agent process. On `codex`, `default` runs each turn in a read-only sandbox and asks before anything beyond it, `acceptEdits` lets it write the workspace and asks before anything beyond it, and `auto` lets it write the workspace and has Codex's own reviewer decide on anything beyond it.
 - **Reasoning effort**: `claude` offers `low`, `medium`, `high`, `xhigh` and `max`; `agy` offers `low`, `medium`, `high` and `xhigh`; `pi` offers `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` (clamping to the nearest level the model supports); `codex` reports each model's own effort levels.
 - **Context commands**: On `claude` and `codex`, sending `/clear` or `/new` alone (or `/reset` on `claude`) clears the conversation context, and `/compact` compacts it.
 - **Interrupts**: `claude` and `codex` scope interrupts to the active turn; `agy` and `pi` interrupt whichever turn is running when the signal arrives.
@@ -36,7 +36,7 @@ agents:
     agy: default
 ```
 
-- `agents.default_mode.<harness>` accepts the harness's own modes: `default`, `acceptEdits`, `plan` (`claude` and `agy`), `auto` (`claude` only), or `bypassPermissions`. By default, `claude` uses `permissions.defaultMode` from your Claude Code settings, while `codex` and `agy` default to `bypassPermissions`.
+- `agents.default_mode.<harness>` accepts the harness's own modes: `default`, `acceptEdits`, `plan` (`claude` and `agy`), `auto` (`claude` and `codex`), or `bypassPermissions`. By default, `claude` uses `permissions.defaultMode` from your Claude Code settings, while `codex` and `agy` default to `bypassPermissions`.
 - You can also save a default mode from the composer's Mode menu (**Use … for new … sessions**). This is the only setting Chasm writes back to `config.yaml`.
 - `agents.default_harness` chooses the harness `chasm agent new` starts when nothing else specifies one (`claude`, `codex`, `agy` or `pi`; default `claude`).
 
