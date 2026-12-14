@@ -20,6 +20,10 @@ While that is `None`, every build refuses to install updates ("this Chasm has
 no release signing key") and `chasm-release` refuses to sign a release
 without `--test-key`.
 
+The release key's ID is `DECE366A407FFB4B`. Its secret half is the
+Bitwarden secure note "chasm release manifest signing key (minisign)" and the
+`CHASM_MANIFEST_KEY` secret. To replace it:
+
 1. Generate the key pair in a private directory:
 
    ```sh

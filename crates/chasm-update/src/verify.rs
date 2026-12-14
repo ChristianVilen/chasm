@@ -15,10 +15,10 @@ use crate::error::{Error, Result};
 use crate::manifest::{Asset, hex};
 
 /// The minisign public key (the base64 line of a `.pub` file) whose
-/// signature a release manifest needs. `None` until the release key
-/// exists; a build without one refuses to install updates. See
-/// `dev/releasing.md`.
-pub const RELEASE_PUBLIC_KEY: Option<&str> = None;
+/// signature a release manifest needs (key ID DECE366A407FFB4B). A build
+/// with `None` refuses to install updates. See `dev/releasing.md`.
+pub const RELEASE_PUBLIC_KEY: Option<&str> =
+    Some("RWRL+39AajbO3lCD5BeullChZz4dzVvM8vBUENGBD/MQB/tgWA3QhUTS");
 
 /// The code signing requirement a release bundle must satisfy: chasm's
 /// Developer ID. Compiled in rather than read from the running bundle, so
