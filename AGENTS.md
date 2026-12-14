@@ -13,6 +13,13 @@ migrations that preserve data. Two exceptions:
 A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
 `scripts/upgrade-test`'s default `--old` to the commit before it.
 
+# Changelog
+
+A user-visible change adds one bullet under `## Unreleased` in
+`CHANGELOG.md`: one source line, starting with `New:`, `UX:`, `Perf:`,
+`Fix:`, `Changed:` or `Breaking:`. A release turns `Unreleased` into
+`## vX.Y.Z (YYYY-MM-DD)`; the app and `chasm changelog` show these notes.
+
 # Checks
 
 - Merging runs `scripts/merge-gate`, which runs the checks the branch needs.
