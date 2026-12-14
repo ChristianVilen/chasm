@@ -8,11 +8,14 @@
 #   -g, --git-root     paths relative to the repository root
 #   -d, --directories  pick directories instead of files
 #   --include-ignored  also list files .gitignore and friends exclude
+#                      (the default lists files only .git/info/exclude
+#                      excludes: they are your own, not the project's)
 #   --zoxide           pick the directories to search from zoxide's list
 #   --dir-only         with --zoxide, output the directories themselves
 #   PATH               search PATH, and output absolute paths
 #
-# CHASM_FILE_PICKER_FD_FLAGS replaces fd's default flags.
+# CHASM_FILE_PICKER_FD_FLAGS replaces fd's default flags, and the list is
+# then fd's alone.
 #
 # Output is `@path ` per path for a composer, and for a terminal running an
 # agent that completes @-mentions; `@"path" ` when the path has characters
@@ -195,17 +198,62 @@ if $include_ignored && [[ -z "${CHASM_FILE_PICKER_FD_FLAGS+x}" ]]; then
   fd_flags+=(--no-ignore)
 fi
 
+# fd hides what .git/info/exclude excludes along with what .gitignore does,
+# and has no flag to tell them apart. Prints, relative to the current
+# directory, the untracked files below it that only .git/info/exclude
+# excludes: of the files .gitignore and the global gitignore leave, those
+# git still ignores. With -d, prints their ignored ancestor directories.
+locally_excluded() {
+  local exclude global
+  exclude="$(git rev-parse --git-path info/exclude 2>/dev/null)" || return 0
+  grep -qv '^[[:space:]]*\(#\|$\)' "$exclude" 2>/dev/null || return 0
+  global="$(git config --path core.excludesFile 2>/dev/null ||
+    echo "${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore")"
+  local args=(ls-files -z --others --exclude-per-directory=.gitignore)
+  [[ -f "$global" ]] && args+=("--exclude-from=$global")
+  if $select_directories; then
+    git "${args[@]}" | tr '\0' '\n' |
+      awk -F/ '{ d = $1; for (i = 2; i <= NF; i++) { if (!seen[d]++) print d; d = d "/" $i } }' |
+      git check-ignore --stdin | sed 's|$|/|'
+  else
+    git "${args[@]}" | git check-ignore -z --stdin | tr '\0' '\n'
+  fi
+}
+
+add_local_excludes=false
+if ! $include_ignored && [[ -z "${CHASM_FILE_PICKER_FD_FLAGS+x}" ]] &&
+  command -v git >/dev/null 2>&1; then
+  add_local_excludes=true
+fi
+
+# Prints the files to pick from in the current directory, with a prefix for
+# each.
+list_in() {
+  local prefix="$1"
+  shift
+  "$fd_cmd" "${fd_flags[@]}" "$@"
+  if $add_local_excludes; then
+    local path
+    locally_excluded | while IFS= read -r path; do
+      printf '%s%s\n' "$prefix" "$path"
+    done
+  fi
+}
+
 # fd fails writing to an fzf that has quit, as a cancelled fzf does
 # before the list ends: fzf's answer decides, not fd's status.
-list() { "$fd_cmd" "${fd_flags[@]}" "$@" || true; }
 if [[ ${#search_dirs[@]} -eq 1 ]]; then
   # Inside the directory, fzf lists short relative paths.
   picked="$(
     cd "${search_dirs[0]}"
-    list | fzf_pick "$preview"
+    { list_in "" || true; } | fzf_pick "$preview"
   )"
 else
-  picked="$(list "${search_dirs[@]}" | fzf_pick "$preview")"
+  picked="$(
+    for dir in "${search_dirs[@]}"; do
+      (cd "$dir" && list_in "$dir/" . "$dir") || true
+    done | fzf_pick "$preview"
+  )"
 fi
 if [[ -z "$picked" ]]; then
   # Cancelling the file list after choosing directories keeps the directories.

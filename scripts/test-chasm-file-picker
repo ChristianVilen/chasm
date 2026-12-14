@@ -37,6 +37,16 @@ chmod +x "$work/bin/fzf"
 touch "$work/repo/src/main.rs" "$work/repo/docs/my notes.md" "$work/repo/docs/it's.md"
 git -C "$work/repo" init -q
 
+# What each kind of ignore rule hides: .gitignore, the global gitignore and
+# .git/info/exclude.
+export GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$work/xdg"
+mkdir -p "$work/xdg/git" "$work/repo/docs/build" "$work/repo/docs/.local/deep"
+echo build/ >"$work/repo/.gitignore"
+echo global-secret.md >"$work/xdg/git/ignore"
+printf '# mine\n.local/\nglobal-secret.md\n' >>"$work/repo/.git/info/exclude"
+touch "$work/repo/docs/build/out.md" "$work/repo/docs/global-secret.md" \
+  "$work/repo/docs/.local/deep/plan.md"
+
 fails=0
 # check NAME EXPECTED PICK TARGET FG ARGS...
 check() {
@@ -69,6 +79,15 @@ check "no target gets quoted paths" "my\\ notes.md " "my notes" none ""
 check "git root makes paths repo-relative" "docs/my\\ notes.md " "my notes" terminal zsh --git-root
 check "a path argument gives absolute paths" "$(printf '%q' "$work/repo/src/main.rs") " "main" terminal zsh "$work/repo/src"
 check "cancel writes nothing" "" "zzzznomatch" terminal zsh
+
+check "files .git/info/exclude excludes are listed" ".local/deep/plan.md " "'plan.md" terminal zsh
+check "…by repo-relative path with --git-root" "docs/.local/deep/plan.md " "'plan.md" terminal zsh -g
+check "…and their directories with -d" ".local/ .local/deep/ " "'.local" terminal zsh -d
+check "…once with --include-ignored" ".local/deep/plan.md " "'plan.md" terminal zsh --include-ignored
+check "files .gitignore excludes are not listed" "" "'out.md" terminal zsh
+check "…nor their directories with -d" "" "'build" terminal zsh -d
+check "files the global gitignore excludes are not listed" "" "'global-secret" terminal zsh
+CHASM_FILE_PICKER_FD_FLAGS="--type f" check "CHASM_FILE_PICKER_FD_FLAGS lists fd's files alone" "" "'plan.md" terminal zsh
 
 dir="$work/repo/src"
 PICK2=main check "zoxide picks files by absolute path" "$(printf '%q' "$dir/main.rs") " "'/src" terminal zsh --zoxide
