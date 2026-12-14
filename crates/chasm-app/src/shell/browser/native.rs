@@ -182,7 +182,7 @@ impl Host {
 
     /// The page's pixels and layout, held still, or `None` when it
     /// can't be captured.
-    pub fn freeze(&self) -> impl Future<Output = Option<Frame>> + use<> {
+    pub fn freeze(&self, _window: &Window) -> impl Future<Output = Option<Frame>> + use<> {
         let (tx, rx) = async_channel::bounded(1);
         let frame = async move { rx.recv().await.ok().flatten() };
         let Some(&web) = self.web.get() else {

@@ -635,18 +635,20 @@ impl Browser {
     }
 
     /// Takes the page's pixels and layout at the pane's size, to freeze
-    /// it with once they come, or again if the pane changed size first.
+    /// it with once they come, or again if the pane changed size or the
+    /// window's scale changed first.
     fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let epoch = self.epoch;
         let size = self.bounds.get().size;
-        let capture = self.host.freeze();
+        let scale = window.scale_factor();
+        let capture = self.host.freeze(window);
         cx.spawn_in(window, async move |this, cx| {
             let frame = capture.await;
             let _ = this.update_in(cx, |b, window, cx| {
                 if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
                     return;
                 }
-                let resized = size != b.bounds.get().size;
+                let resized = size != b.bounds.get().size || scale != window.scale_factor();
                 if resized && !b.covered.get() {
                     return b.capture(window, cx);
                 }

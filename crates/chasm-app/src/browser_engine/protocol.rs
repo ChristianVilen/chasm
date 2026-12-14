@@ -2,15 +2,16 @@
 //! little-endian `u32` length, then that many bytes: a kind byte and its
 //! fields, little-endian, with text as UTF-8 to the end of the message.
 //!
-//! To the helper: `L` url (empty to retry or reload), `S` width height,
-//! `H`, `F` focused, `P` kind button modifiers x y, `K` down keyval
-//! modifiers, `W` modifiers x y dx dy, `A` (a frame was taken) and `Z` id
-//! script. From it: `R` (ready), `S` some text, `U` url (empty for none),
-//! `I` width height pixels, `Z` id width height layout-length layout
-//! pixels (zero width on failure) and `X` text (it couldn't start).
+//! To the helper: `L` url (empty to retry or reload), `S` width height
+//! (points) scale (`f64` pixels per point), `H`, `F` focused, `P` kind
+//! button modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx
+//! dy, `A` (a frame was taken) and `Z` id script. From it: `R` (ready), `S`
+//! some text, `U` url (empty for none), `I` width height (points) width
+//! height (pixels) pixels, `Z` id width height (pixels) layout-length
+//! layout pixels (zero width on failure) and `X` text (it couldn't start).
 use std::io::{self, Read};
 
-use super::{Bitmap, Capture, Modifiers, read_exact_or_end};
+use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
 
 /// The largest message the helper may send: a 16-megapixel frame and its
 /// layout.
@@ -18,7 +19,7 @@ const MAX_MESSAGE: usize = 16_000_000 * 4 + 4 * 1024 * 1024;
 
 pub(super) enum Command<'a> {
     Load(Option<&'a str>),
-    Show(u32, u32),
+    Show(u32, u32, f64),
     Hide,
     Focus(bool),
     Pointer {
@@ -52,10 +53,11 @@ impl Command<'_> {
                 b.push(b'L');
                 b.extend_from_slice(url.unwrap_or_default().as_bytes());
             }
-            Command::Show(w, h) => {
+            Command::Show(w, h, scale) => {
                 b.push(b'S');
                 b.extend_from_slice(&w.to_le_bytes());
                 b.extend_from_slice(&h.to_le_bytes());
+                b.extend_from_slice(&scale.to_le_bytes());
             }
             Command::Hide => b.push(b'H'),
             Command::Focus(focused) => b.extend_from_slice(&[b'F', focused.into()]),
@@ -100,7 +102,7 @@ pub(super) enum Message {
     Ready,
     Status(Option<String>),
     Url(Option<String>),
-    Frame(Bitmap),
+    Frame(Frame),
     Frozen(u32, Option<Capture>),
 }
 
@@ -184,8 +186,16 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
         }
         b'U' => Message::Url(text(f.0)?),
         b'I' => {
+            let (width, height) = (f.u32()?, f.u32()?);
             let (w, h) = (f.u32()?, f.u32()?);
-            Message::Frame(bitmap(w, h, f.0)?)
+            if width == 0 || height == 0 {
+                return Err(invalid("frame"));
+            }
+            Message::Frame(Frame {
+                width,
+                height,
+                bitmap: bitmap(w, h, f.0)?,
+            })
         }
         b'Z' => {
             let (id, w, h, n) = (f.u32()?, f.u32()?, f.u32()?, f.u32()?);

@@ -5,8 +5,10 @@
 //! forwards input to it. It mirrors `shell/browser/native.rs`: statuses,
 //! the committed address, the local-only rule and `freeze` mean the same.
 //!
-//! All pixels are tightly packed premultiplied BGRA at one pixel per
-//! point, which `capture::Frame::new` and GPUI's `RenderImage` take.
+//! Positions and sizes are in points, which are the page's CSS pixels. The
+//! page draws at the scale `show` asks for, so a bitmap has that many
+//! pixels to the point. Its pixels are tightly packed premultiplied BGRA,
+//! which `capture::Frame::new` and GPUI's `RenderImage` take.
 mod protocol;
 #[cfg(test)]
 mod tests;
@@ -39,6 +41,13 @@ pub(crate) struct Bitmap {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+}
+
+/// A live page's pixels, of a page `width` by `height` points.
+pub(crate) struct Frame {
+    pub width: u32,
+    pub height: u32,
+    pub bitmap: Bitmap,
 }
 
 /// A frozen page: the pixels and `layout.js`'s reading of them, taken
@@ -93,7 +102,7 @@ pub(crate) struct Engine {
     process: RefCell<Option<Process>>,
     /// The last address `load` was given.
     address: RefCell<Option<BrowserUrl>>,
-    shown: Cell<Option<(u32, u32)>>,
+    shown: Cell<Option<(u32, u32, f32)>>,
     focused: Cell<bool>,
 }
 
@@ -147,8 +156,8 @@ impl Engine {
                 return;
             }
         };
-        if let Some((w, h)) = self.shown.get() {
-            process.send(Cmd::Show(w, h));
+        if let Some((w, h, scale)) = self.shown.get() {
+            process.send(Cmd::Show(w, h, scale.into()));
         }
         if self.focused.get() {
             process.send(Cmd::Focus(true));
@@ -163,10 +172,20 @@ impl Engine {
         process.as_ref()?.shared.state.lock().unwrap().url.clone()
     }
 
-    /// Lays the page out at `width` by `height` points and lets it paint.
-    pub fn show(&self, width: u32, height: u32) {
-        if self.shown.replace(Some((width, height))) != Some((width, height)) {
-            self.send(Cmd::Show(width, height));
+    /// Lays the page out at `width` by `height` points and lets it paint
+    /// at `scale` pixels to the point, or fewer for a page too large.
+    pub fn show(&self, width: u32, height: u32, scale: f32) {
+        let shown = Some((width, height, scale));
+        if self.shown.replace(shown) != shown {
+            self.send(Cmd::Show(width, height, scale.into()));
+        }
+    }
+
+    /// Lets a shown page paint at `scale` pixels to the point, at the size
+    /// last shown.
+    pub fn rescale(&self, scale: f32) {
+        if let Some((w, h, _)) = self.shown.get() {
+            self.show(w, h, scale);
         }
     }
 
@@ -238,7 +257,7 @@ impl Engine {
 
     /// The newest frame since the last call. Taking it lets the helper send
     /// the next, so an unread page costs nothing.
-    pub fn take_frame(&self) -> Option<Bitmap> {
+    pub fn take_frame(&self) -> Option<Frame> {
         let process = self.process.borrow();
         let process = process.as_ref()?;
         let frame = process.shared.state.lock().unwrap().frame.take();
@@ -250,8 +269,8 @@ impl Engine {
 
     /// The shown page's pixels and layout, or `None` when it is hidden,
     /// loading, not local or wouldn't hold still, or a script outlasts the
-    /// helper's five-second limit. It is of the page at the size last
-    /// shown. One asked for while an earlier freeze still waits on the
+    /// helper's five-second limit. It is of the page at the size and
+    /// scale last shown. One asked for while an earlier freeze still waits on the
     /// page starts once that one is answered, and fails if a newer one is
     /// asked for first.
     pub fn freeze(&self) -> async_channel::Receiver<Option<Capture>> {
@@ -297,7 +316,7 @@ struct Shared {
 #[derive(Default)]
 struct State {
     url: Option<String>,
-    frame: Option<Bitmap>,
+    frame: Option<Frame>,
     freezes: HashMap<u32, async_channel::Sender<Option<Capture>>>,
 }
 
@@ -507,8 +526,8 @@ impl Reader {
                 let _ = self.status.force_send(status);
             }
             Message::Url(url) => self.shared.state.lock().unwrap().url = url,
-            Message::Frame(bitmap) => {
-                self.shared.state.lock().unwrap().frame = Some(bitmap);
+            Message::Frame(frame) => {
+                self.shared.state.lock().unwrap().frame = Some(frame);
                 // The helper sends a frame only after the last was taken
                 // or the page hidden, so these nudges stay few.
                 let _ = self.frames.try_send(());

@@ -44,7 +44,7 @@ section div:nth-child(1) { left: 10px; top: 10px; width: 80px; height: 50px;
                            background: #ff2020; }
 section div:nth-child(2) { right: 10px; bottom: 10px; width: 80px; height: 50px;
                            background: #20e0e0; }
-section div:nth-child(3) { left: 0; top: 66px; width: 240px; height: 8px;
+section div:nth-child(3) { left: 0; top: 66.5px; width: 240px; height: 8px;
                            background: #ffe000; }
 aside { position: absolute; left: 40px; top: 340px; width: 120px; height: 40px;
         background: #8000a0; }
@@ -108,6 +108,8 @@ RED, GREEN, BLUE = (224, 0, 0), (0, 160, 0), (0, 0, 224)
 BUTTON, PRESSED = (32, 96, 255), (255, 128, 0)
 WAITING, TYPED = (128, 128, 128), (0, 192, 192)
 CARD, CARD_RED, CARD_CYAN, STRIPE = (32, 32, 32), (255, 32, 32), (32, 224, 224), (255, 224, 0)
+# Where the card's stripe starts, half a point down, in CSS pixels.
+STRIPE_TOP = 160 + 66.5
 BAND, PAGE_BG = (224, 0, 160), (244, 244, 244)
 HEADER = ("Browser crop (image 1) · untrusted layout data in viewport CSS pixels "
           "(x, y, width, height)")
@@ -328,7 +330,8 @@ def run(ui):
             ui.demo("keys", "ctrl-enter")
             ui.wait_id("browser-ready")
             frame, _ = delivered(ui, fake, known, 2, received)
-            check_note(ui, frame, right)
+            info = dict(f.split("=", 1) for f in ui.demo("front").split())
+            check_note(ui, frame, right, float(info["scale"]))
 
         with ui.step("the composer kept its draft"):
             # The note handed the keys back to the composer it took them from.
@@ -507,9 +510,10 @@ def text(frame):
     return "".join(p["text"] for p in content if p.get("type") == "text")
 
 
-def check_note(ui, frame, page):
+def check_note(ui, frame, page, scale):
     """The note's prompt carries the comment, the layout of the card and
-    a picture of exactly the marked area, and nothing else."""
+    a picture of exactly the marked area at the window's `scale`, and
+    nothing else."""
     # The daemon names the picture's file before it, as Claude Code does.
     parts = frame["message"]["content"]
     types = [p.get("type") for p in parts] if isinstance(parts, list) else []
@@ -542,12 +546,19 @@ def check_note(ui, frame, page):
     path = ui.state.parent / "crop.png"
     path.write_bytes(png)
     try:
-        crop = ui.image(path)
+        crop = ui.image(path, scale)
     finally:
         path.unlink()
     x, y, w, h = REGION
-    ui.check((crop.width, crop.height) == (w, h), "the picture isn't the marked area")
+    ui.check((crop.width, crop.height) == (round(w * scale), round(h * scale)),
+             "the picture isn't the marked area at the window's scale")
     # Card-relative positions, shifted by the 10 px margin.
     for at, colour in (((5, 5), PAGE_BG), ((50, 35), CARD_RED), ((210, 125), CARD_CYAN),
                        ((130, 80), STRIPE), ((130, 30), CARD), ((255, 155), PAGE_BG)):
         ui.check(ui.near(crop.at(*at), colour), "the picture doesn't show the card")
+    if scale == 2:
+        # The stripe starts half a point down, between two pixel rows that
+        # a picture at one pixel to the point would draw alike.
+        row = round((STRIPE_TOP - region[1]) * scale)
+        ui.check(ui.near(crop.pixel(260, row - 1), CARD) and ui.near(crop.pixel(260, row), STRIPE),
+                 "the picture has no more detail than one pixel to the point")

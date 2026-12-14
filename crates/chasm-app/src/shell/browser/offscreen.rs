@@ -18,7 +18,7 @@ use super::{Browser, Event, Mode, Rect};
 use crate::browser_engine::{Button, Engine, Modifiers, Pointer};
 use crate::dev_control::target;
 use gpui::prelude::*;
-use gpui::{Div, Pixels, Point, Stateful, div, px};
+use gpui::{Div, Pixels, Point, Size, Stateful, div, px};
 
 pub(super) use crate::browser_engine::address;
 
@@ -31,9 +31,10 @@ pub(super) struct Host {
     shown: Cell<bool>,
     /// Whether the page was told it has the keys.
     keys: Cell<bool>,
-    /// The newest frame, drawn at its own size from the page's top left.
-    /// It stays while the page hides, to draw at once when it shows again.
-    frame: RefCell<Option<Arc<RenderImage>>>,
+    /// The newest frame, drawn from the page's top left at the size of
+    /// the page it shows, which can lag the pane's. It stays while the
+    /// page hides, to draw at once when it shows again.
+    frame: RefCell<Option<(Arc<RenderImage>, Size<Pixels>)>>,
     /// Buttons pressed on the page: their moves and release go to it
     /// wherever the pointer is, and no other press's do.
     pub(super) pressed: Cell<u8>,
@@ -102,11 +103,13 @@ impl Host {
         self.engine.url()
     }
 
-    /// Lays the page out at `r`'s size, at one pixel per point, and gives
-    /// it the keys if its handle has GPUI's in the active window.
+    /// Lays the page out at `r`'s size, drawn at the window's scale, and
+    /// gives it the keys if its handle has GPUI's in the active window.
     pub fn show(&self, r: Rect, window: &Window) {
         let side = |p: Pixels| f32::from(p).round().max(1.) as u32;
-        self.engine.show(side(r.size.width), side(r.size.height));
+        let scale = window.scale_factor();
+        self.engine
+            .show(side(r.size.width), side(r.size.height), scale);
         self.shown.set(true);
         self.set_keys(window.is_window_active() && self.focus.is_focused(window));
     }
@@ -126,7 +129,7 @@ impl Host {
 
     /// Lets go of the last frame, as the browser closes.
     pub fn drop_frame(&self, cx: &mut App) {
-        if let Some(frame) = self.frame.borrow_mut().take() {
+        if let Some((frame, _)) = self.frame.borrow_mut().take() {
             // A window being updated rejoins the app's window list after dispatch.
             cx.defer(move |cx| cx.drop_image(frame, None));
         }
@@ -152,9 +155,10 @@ impl Host {
         window.focus(&self.focus, cx);
     }
 
-    /// The page's pixels and layout, held still, or `None` when it can't
-    /// be captured.
-    pub fn freeze(&self) -> impl Future<Output = Option<Frame>> + use<> {
+    /// The page's pixels and layout, held still at `window`'s scale, or
+    /// `None` when it can't be captured.
+    pub fn freeze(&self, window: &Window) -> impl Future<Output = Option<Frame>> + use<> {
+        self.engine.rescale(window.scale_factor());
         let capture = self.engine.freeze();
         async move {
             let capture = capture.recv().await.ok().flatten()?;
@@ -171,16 +175,18 @@ impl Host {
     /// Takes the page's newest frame to draw, and whether there was one to
     /// draw. One that comes after the page hid is let go unseen.
     pub fn take_frame(&self, window: &mut Window, cx: &mut App) -> bool {
-        let Some(bitmap) = self.engine.take_frame() else {
+        let Some(frame) = self.engine.take_frame() else {
             return false;
         };
         if !self.shown.get() {
             return false;
         }
+        let bitmap = frame.bitmap;
         let Some(image) = capture::page_image(bitmap.width, bitmap.height, bitmap.bgra) else {
             return false;
         };
-        if let Some(old) = self.frame.borrow_mut().replace(image) {
+        let size = gpui::size(px(frame.width as f32), px(frame.height as f32));
+        if let Some((old, _)) = self.frame.borrow_mut().replace((image, size)) {
             cx.drop_image(old, Some(window));
         }
         true
@@ -269,14 +275,14 @@ impl Browser {
             .absolute()
             .inset_0()
             .track_focus(&self.host.focus)
-            .children(frame.map(|image| {
-                let size = image.size(0);
+            .children(frame.map(|(image, size)| {
                 img(image)
+                    .object_fit(gpui::ObjectFit::Fill)
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(u32::from(size.width) as f32))
-                    .h(px(u32::from(size.height) as f32))
+                    .w(size.width)
+                    .h(size.height)
             }))
             .children(painted.then(|| target("browser-page")))
             .child(

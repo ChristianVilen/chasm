@@ -45,7 +45,18 @@ static char *pending;
 // document the page sent itself to, which `refused` marks.
 static char *last_local;
 static gboolean refused;
-static int width = 800, height = 600;
+// The page's size in points, which are its CSS pixels, and in the view's
+// pixels, `zoom` times as many. Broadway has no scale factor, so WebKit's
+// device scale stays 1 and page zoom gives the page its detail: text,
+// shapes and positions draw at the view's pixels, and devicePixelRatio is
+// `zoom`. What reads the device scale doesn't see it: srcset and
+// image-set pick 1x images, resolution media queries see 1, and a border
+// thinner than a CSS pixel rounds up to a whole one.
+static struct {
+    int width, height;
+    int pixel_width, pixel_height;
+    double zoom;
+} size = {800, 600, 800, 600, 1};
 static guint buttons;
 
 static void stop_broadway(void);
@@ -161,16 +172,23 @@ static gboolean send_frame(gpointer unused) {
     frame_timer = 0;
     if (!visible || awaiting_ack || !dirty)
         return G_SOURCE_REMOVE;
+    // A surface GTK hasn't yet given the size last shown would be drawn at
+    // the wrong size. The page paints once it has, which sends it.
+    cairo_surface_t *surface = gtk_offscreen_window_get_surface(GTK_OFFSCREEN_WINDOW(window));
+    if (!surface || cairo_image_surface_get_width(surface) != size.pixel_width ||
+        cairo_image_surface_get_height(surface) != size.pixel_height)
+        return G_SOURCE_REMOVE;
     int w, h;
-    g_autofree uint8_t *pixels =
-        bgra(gtk_offscreen_window_get_surface(GTK_OFFSCREEN_WINDOW(window)), &w, &h);
+    g_autofree uint8_t *pixels = bgra(surface, &w, &h);
     if (!pixels)
         return G_SOURCE_REMOVE;
     dirty = FALSE;
     awaiting_ack = TRUE;
     last_frame = g_get_monotonic_time();
     size_t len = (size_t)w * h * 4;
-    header('I', 8 + len);
+    header('I', 16 + len);
+    put_u32(size.width);
+    put_u32(size.height);
     put_u32(w);
     put_u32(h);
     put(pixels, len);
@@ -310,7 +328,7 @@ static gboolean capturable(void) {
 static gboolean laid_out(void) {
     GtkAllocation at;
     gtk_widget_get_allocation(GTK_WIDGET(web), &at);
-    return at.width == width && at.height == height;
+    return at.width == size.pixel_width && at.height == size.pixel_height;
 }
 
 static void start_freeze(Freeze *f) {
@@ -384,10 +402,12 @@ static guint button_mask(guint button) {
     return button == 1 ? GDK_BUTTON1_MASK : button == 2 ? GDK_BUTTON2_MASK : GDK_BUTTON3_MASK;
 }
 
-// kind: 0 move, 1 press, 2 release, 3 leave.
+// kind: 0 move, 1 press, 2 release, 3 leave. x and y are points.
 static void pointer(uint8_t kind, uint8_t button, guint mods, double x, double y) {
     if (button < 1 || button > 3)
         button = 1;
+    x *= size.zoom;
+    y *= size.zoom;
     GdkDevice *device = gdk_seat_get_pointer(seat());
     if (kind == 3) {
         GdkEvent *e = event(GDK_LEAVE_NOTIFY, device);
@@ -441,15 +461,17 @@ static double line_step(int side) {
     return (int)pow(side, 2. / 3.);
 }
 
-// dx and dy are CSS pixels; smooth scrolling is off, so they land exactly.
+// All are points, as CSS pixels. Smooth scrolling is off, so the page
+// moves by exactly dx and dy: WebKit scrolls the view's pixels, which page
+// zoom makes `zoom` to a CSS pixel.
 static void scroll(guint mods, double x, double y, double dx, double dy) {
     GdkEvent *e = event(GDK_SCROLL, gdk_seat_get_pointer(seat()));
     e->scroll.time = now();
-    e->scroll.x = e->scroll.x_root = x;
-    e->scroll.y = e->scroll.y_root = y;
+    e->scroll.x = e->scroll.x_root = x * size.zoom;
+    e->scroll.y = e->scroll.y_root = y * size.zoom;
     e->scroll.direction = GDK_SCROLL_SMOOTH;
-    e->scroll.delta_x = dx / line_step(width);
-    e->scroll.delta_y = dy / line_step(height);
+    e->scroll.delta_x = dx * size.zoom / line_step(size.pixel_width);
+    e->scroll.delta_y = dy * size.zoom / line_step(size.pixel_height);
     // Shift would swap the axes, which chasm-app has already chosen.
     e->scroll.state = (mods & ~GDK_SHIFT_MASK) | buttons;
     dispatch(e);
@@ -474,17 +496,33 @@ static void release_buttons(void) {
             pointer(2, b, 0, -1, -1);
 }
 
-// Showing again at the same size changes nothing, so a pane may call it
-// on every paint.
-static void show(int w, int h) {
+// Lays the page out at w by h points, drawn `scale` pixels to the point,
+// or as near to that as MAX_SIDE and MAX_PIXELS allow. Showing again at
+// the same size and scale changes nothing, so a pane may call it on every
+// paint.
+static void show(int w, int h, double scale) {
     w = CLAMP(w, 1, MAX_SIDE);
     h = MIN(CLAMP(h, 1, MAX_SIDE), MAX_PIXELS / w);
-    if (w != width || h != height) {
+    // One zoom for both sides keeps the page's shape. A point never gets
+    // less than a pixel.
+    double zoom = isfinite(scale) && scale > 1 ? scale : 1;
+    zoom = fmin(zoom, fmin((double)MAX_SIDE / w, (double)MAX_SIDE / h));
+    zoom = fmax(1, fmin(zoom, sqrt((double)MAX_PIXELS / ((double)w * h))));
+    int pw = (int)lround(w * zoom), ph = (int)lround(h * zoom);
+    if ((gint64)pw * ph > MAX_PIXELS) {
+        pw = (int)(w * zoom);
+        ph = (int)(h * zoom);
+    }
+    if (w != size.width || h != size.height || zoom != size.zoom) {
         generation++;
-        width = w;
-        height = h;
-        gtk_widget_set_size_request(GTK_WIDGET(web), w, h);
-        gtk_window_resize(GTK_WINDOW(window), w, h);
+        size.width = w;
+        size.height = h;
+        size.pixel_width = pw;
+        size.pixel_height = ph;
+        size.zoom = zoom;
+        webkit_web_view_set_zoom_level(web, zoom);
+        gtk_widget_set_size_request(GTK_WIDGET(web), pw, ph);
+        gtk_window_resize(GTK_WINDOW(window), pw, ph);
         dirty = TRUE;
     }
     if (!visible) {
@@ -681,8 +719,8 @@ static void command(const uint8_t *m, size_t len) {
     case 'L':
         return load((const char *)a, n);
     case 'S':
-        if (n == 8)
-            show((int)MIN(u32(a), MAX_SIDE), (int)MIN(u32(a + 4), MAX_SIDE));
+        if (n == 16)
+            show((int)MIN(u32(a), MAX_SIDE), (int)MIN(u32(a + 4), MAX_SIDE), f64(a + 8));
         return;
     case 'H':
         return hide();
@@ -830,7 +868,7 @@ static WebKitWebView *create_view(void) {
 
     WebKitSettings *settings = webkit_settings_new_with_settings(
         "enable-developer-extras", FALSE, "javascript-can-open-windows-automatically", FALSE,
-        "enable-smooth-scrolling", FALSE, "enable-fullscreen", FALSE, "enable-webrtc", FALSE, "enable-media-stream", FALSE,
+        "enable-smooth-scrolling", FALSE, "zoom-text-only", FALSE, "enable-fullscreen", FALSE, "enable-webrtc", FALSE, "enable-media-stream", FALSE,
         "enable-write-console-messages-to-stdout", FALSE, "allow-file-access-from-file-urls", FALSE,
         "allow-universal-access-from-file-urls", FALSE, NULL);
     WebKitWebView *view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "web-context", context, "settings",
@@ -870,7 +908,7 @@ int main(int argc, char **argv) {
 
     web = create_view();
     window = gtk_offscreen_window_new();
-    gtk_widget_set_size_request(GTK_WIDGET(web), width, height);
+    gtk_widget_set_size_request(GTK_WIDGET(web), size.pixel_width, size.pixel_height);
     gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(web));
     gtk_widget_show(GTK_WIDGET(web));
     gtk_widget_realize(window);

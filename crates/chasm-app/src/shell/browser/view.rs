@@ -911,6 +911,7 @@ impl Render for Browser {
                 body = body
                     .child(
                         img(frame.image.clone())
+                            .object_fit(gpui::ObjectFit::Fill)
                             .absolute()
                             .top_0()
                             .left_0()

@@ -56,13 +56,19 @@ fn browser_engine_keys_map_to_keysyms() {
 #[test]
 fn browser_engine_messages_decode_and_reject_bad_input() {
     let mut frame = b"I".to_vec();
-    frame.extend_from_slice(&2u32.to_le_bytes());
-    frame.extend_from_slice(&1u32.to_le_bytes());
+    for v in [1u32, 1, 2, 1] {
+        frame.extend_from_slice(&v.to_le_bytes());
+    }
     frame.extend_from_slice(&[1, 2, 3, 255, 4, 5, 6, 255]);
-    let Message::Frame(b) = protocol::decode(&frame).unwrap() else {
+    let Message::Frame(f) = protocol::decode(&frame).unwrap() else {
         panic!("frame")
     };
+    let b = &f.bitmap;
+    assert_eq!((f.width, f.height), (1, 1));
     assert_eq!((b.width, b.height, b.bgra.len()), (2, 1, 8));
+    let mut empty = frame.clone();
+    empty[1..5].copy_from_slice(&0u32.to_le_bytes());
+    assert!(protocol::decode(&empty).is_err(), "a page of no points");
     frame.pop();
     assert!(protocol::decode(&frame).is_err(), "short frame");
 
@@ -114,8 +120,13 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
 
 #[test]
 fn browser_engine_commands_are_length_prefixed() {
-    let show = Cmd::Show(640, 400).encode();
-    assert_eq!(show, [9, 0, 0, 0, b'S', 128, 2, 0, 0, 144, 1, 0, 0]);
+    let show = Cmd::Show(640, 400, 2.).encode();
+    assert_eq!(
+        show,
+        [
+            17, 0, 0, 0, b'S', 128, 2, 0, 0, 144, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64
+        ]
+    );
     let pointer = Cmd::Pointer {
         kind: 1,
         button: 3,
@@ -243,8 +254,31 @@ addEventListener("beforeunload", e => { e.preventDefault(); e.returnValue = ""; 
 blank.onclick = () => location = "about:blank";
 </script></body></html>"#;
 
-    /// Serves `STILL` at `/still`, `STORE` at `/store` and `PAGE` at
-    /// anything else on a loopback port.
+    /// Black lines half a point wide with as much white between, which a
+    /// page drawn at one pixel to the point can't tell apart, two buttons
+    /// that turn orange when clicked, and room to scroll.
+    const FINE: &str = r#"<!doctype html><html><head><style>
+html, body { margin: 0; background: rgb(255, 255, 255); }
+.line { position: absolute; top: 20px; width: 0.5px; height: 20px; background: rgb(0, 0, 0); }
+button { position: absolute; top: 100px; width: 60px; height: 40px; border: 0;
+         background: rgb(0, 0, 255); }
+#tall { position: absolute; left: 0; top: 200px; width: 100%; height: 3000px;
+        background: rgb(255, 0, 0); }
+</style></head><body>
+<button id="one" style="left: 100px"></button><button id="two" style="left: 200px"></button>
+<div id="tall"></div>
+<script>
+for (let i = 0; i < 20; i++) {
+    const line = document.createElement("div");
+    line.className = "line";
+    line.style.left = 20 + i + "px";
+    document.body.append(line);
+}
+for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128, 0)";
+</script></body></html>"#;
+
+    /// Serves `STILL` at `/still`, `STORE` at `/store`, `FINE` at `/fine`
+    /// and `PAGE` at anything else on a loopback port.
     fn serve() -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -258,6 +292,8 @@ blank.onclick = () => location = "about:blank";
                     STORE
                 } else if request.starts_with("GET /still ") {
                     STILL
+                } else if request.starts_with("GET /fine ") {
+                    FINE
                 } else {
                     PAGE
                 };
@@ -304,16 +340,16 @@ blank.onclick = () => location = "about:blank";
             panic!("no status {want:?}, saw {:?}", self.seen);
         }
 
-        /// The first frame that `check` accepts.
-        fn wait_frame(&self, what: &str, check: impl Fn(&Bitmap) -> bool) -> Bitmap {
+        /// The first frame whose pixels `check` accepts.
+        fn wait_frame(&self, what: &str, check: impl Fn(&Bitmap) -> bool) -> Frame {
             let start = Instant::now();
             let mut last = None;
             while start.elapsed() < WAIT {
                 if let Some(frame) = self.engine.take_frame() {
-                    if check(&frame) {
+                    if check(&frame.bitmap) {
                         return frame;
                     }
-                    last = Some((frame.width, frame.height));
+                    last = Some((frame.bitmap.width, frame.bitmap.height));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -400,12 +436,128 @@ blank.onclick = () => location = "about:blank";
     const CYAN: [u8; 3] = [0, 200, 200];
     const GRAY: [u8; 3] = [100, 100, 100];
     const MAGENTA: [u8; 3] = [255, 0, 255];
+    const BLACK: [u8; 3] = [0, 0, 0];
+
+    /// The bounds `layout` gives the element shown as `display` whose left
+    /// edge is at `x`.
+    fn bounds(layout: &serde_json::Value, display: &str, x: f64) -> Vec<f64> {
+        let found = layout["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|el| el["display"] == display && el["bounds"][0].as_f64() == Some(x));
+        let found = found.unwrap_or_else(|| panic!("no {display} at {x} in {layout}"));
+        found["bounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_f64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn browser_engine_draws_at_the_window_scale() {
+        let fine = address(&format!("127.0.0.1:{}/fine", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(320, 200, 2.);
+        h.engine.load(Some(&fine));
+        h.wait_status(None);
+        // Each half-point line has a pixel of its own, and so does the
+        // white between: detail a page drawn at one pixel to the point
+        // and enlarged doesn't have.
+        let lines = |b: &Bitmap| {
+            (0..20).all(|i| near(b, 40 + i * 2, 60, BLACK) && near(b, 41 + i * 2, 60, WHITE))
+        };
+        let live = h.wait_frame("the page at twice the pixels", |b| {
+            sized(b, 640, 400) && lines(b) && near(b, 260, 240, BLUE)
+        });
+        assert_eq!((live.width, live.height), (320, 200));
+        let capture = h.freeze().expect("a frozen page");
+        assert!(sized(&capture.bitmap, 640, 400) && lines(&capture.bitmap));
+        // The layout is the same in CSS pixels at any scale.
+        let layout: serde_json::Value = serde_json::from_str(&capture.layout).unwrap();
+        assert_eq!(
+            (layout["width"].as_f64(), layout["height"].as_f64()),
+            (Some(320.), Some(200.))
+        );
+        assert_eq!(bounds(&layout, "block", 100.), [100., 100., 60., 40.]);
+
+        // Points land on the page where it has them, and scroll by as
+        // many CSS pixels.
+        h.click(130., 120.);
+        h.wait_frame("the first button clicked", |b| near(b, 260, 240, ORANGE));
+        h.engine.scroll(160., 150., 0., 100., Modifiers::default());
+        h.wait_frame("the page scrolled", |b| {
+            near(b, 300, 196, WHITE) && near(b, 300, 204, RED)
+        });
+        let layout: serde_json::Value =
+            serde_json::from_str(&h.freeze().expect("a scrolled page").layout).unwrap();
+        assert_eq!(layout["scroll"][1].as_f64(), Some(100.));
+        h.engine.scroll(160., 150., 0., -100., Modifiers::default());
+
+        // At a fractional scale the page keeps its layout, odd sizes
+        // round to whole pixels, and clicks still land.
+        h.engine.show(321, 201, 1.5);
+        let live = h.wait_frame("the page at one and a half", |b| {
+            sized(b, 482, 302) && near(b, 195, 180, ORANGE) && near(b, 345, 180, BLUE)
+        });
+        assert_eq!((live.width, live.height), (321, 201));
+        h.click(230., 120.);
+        h.wait_frame("the second button clicked", |b| near(b, 345, 180, ORANGE));
+        let capture = h.freeze().expect("a page frozen at one and a half");
+        assert!(sized(&capture.bitmap, 482, 302));
+        let layout: serde_json::Value = serde_json::from_str(&capture.layout).unwrap();
+        let width = layout["width"].as_f64().unwrap();
+        assert!((width - 321.).abs() < 1., "{width} CSS pixels wide");
+        assert_eq!(bounds(&layout, "block", 200.), [200., 100., 60., 40.]);
+
+        // Back at one pixel to the point, as on a display of that scale.
+        h.engine.show(320, 200, 1.);
+        let live = h.wait_frame("the page at one pixel to the point", |b| {
+            sized(b, 320, 200) && near(b, 130, 120, ORANGE)
+        });
+        assert_eq!((live.width, live.height), (320, 200));
+        assert!(sized(
+            &h.freeze().expect("a page frozen at 1x").bitmap,
+            320,
+            200
+        ));
+
+        // A page that keeps its pixels but halves its points shows only
+        // when it has drawn at the new scale.
+        h.engine.show(640, 400, 1.);
+        h.wait_frame("the page at 640x400", |b| sized(b, 640, 400));
+        h.engine.show(320, 200, 2.);
+        let start = Instant::now();
+        let first = loop {
+            if let Some(frame) = h.engine.take_frame() {
+                break frame;
+            }
+            assert!(start.elapsed() < WAIT, "no frame at twice the pixels");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!((first.width, first.height), (320, 200));
+        assert!(
+            near(&first.bitmap, 260, 240, ORANGE),
+            "a frame from before the zoom"
+        );
+
+        // A page too large for its scale draws at as many pixels as the
+        // helper allows, the same scale both ways.
+        h.engine.show(3000, 2000, 2.);
+        let live = h.wait_frame("the large page", |b| {
+            b.width > 3000 && u64::from(b.width) * u64::from(b.height) <= 16_000_000
+        });
+        assert_eq!((live.width, live.height), (3000, 2000));
+        let (w, h) = (f64::from(live.bitmap.width), f64::from(live.bitmap.height));
+        assert!((w / 3000. - h / 2000.).abs() < 0.001, "{w}x{h}");
+    }
 
     #[test]
     fn browser_engine_renders_interacts_resizes_and_freezes() {
         let url = address(&format!("127.0.0.1:{}/", serve())).unwrap();
         let mut h = Harness::new();
-        h.engine.show(640, 400);
+        h.engine.show(640, 400, 1.);
         h.engine.load(Some(&url));
         h.wait_status(Some(LOADING));
         h.wait_status(None);
@@ -414,6 +566,8 @@ blank.onclick = () => location = "about:blank";
         let first = h.wait_frame("the page at 640x400", |b| {
             sized(b, 640, 400) && near(b, 100, 50, BLUE) && near(b, 620, 20, GREEN)
         });
+        assert_eq!((first.width, first.height), (640, 400));
+        let first = first.bitmap;
         assert!(near(&first, 300, 300, RED) && near(&first, 300, 150, WHITE));
 
         h.click(100., 50.);
@@ -457,7 +611,7 @@ blank.onclick = () => location = "about:blank";
         assert!(near(&capture.bitmap, 300, tall as u32 - 2, WHITE));
 
         h.engine.scroll(300., 300., 0., -100., Modifiers::default());
-        h.engine.show(900, 500);
+        h.engine.show(900, 500, 1.);
         h.wait_frame("the page at 900x500", |b| {
             sized(b, 900, 500) && near(b, 880, 20, GREEN) && near(b, 100, 50, ORANGE)
         });
@@ -491,7 +645,7 @@ blank.onclick = () => location = "about:blank";
 
         // A freeze asked for just after the pane changed size waits for
         // the page at the new size.
-        h.engine.show(700, 450);
+        h.engine.show(700, 450, 1.);
         let capture = h.freeze().expect("a page frozen at its new size");
         assert!(
             sized(&capture.bitmap, 700, 450),
@@ -500,7 +654,7 @@ blank.onclick = () => location = "about:blank";
             capture.bitmap.height
         );
         assert!(capture.layout.contains(r#""width":700,"height":450"#));
-        h.engine.show(900, 500);
+        h.engine.show(900, 500, 1.);
 
         // A hidden page sends nothing and won't freeze.
         h.engine.hide();
@@ -509,7 +663,7 @@ blank.onclick = () => location = "about:blank";
         std::thread::sleep(Duration::from_millis(400));
         assert!(h.engine.take_frame().is_none());
         assert!(h.freeze().is_none());
-        h.engine.show(900, 500);
+        h.engine.show(900, 500, 1.);
         h.wait_frame("the page shown again", |b| sized(b, 900, 500));
 
         // WebKit's sandbox holds the page's process in its own mounts.
@@ -548,7 +702,7 @@ blank.onclick = () => location = "about:blank";
         // Focus given before the page shows still reaches it.
         h.engine.focus(true);
         h.engine.load(Some(&still));
-        h.engine.show(200, 100);
+        h.engine.show(200, 100, 1.);
         h.wait_status(None);
         h.wait_frame("the focused page", |b| near(b, 150, 50, MAGENTA));
 
@@ -559,7 +713,7 @@ blank.onclick = () => location = "about:blank";
         let mut frames = 0;
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(600) {
-            h.engine.show(200, 100);
+            h.engine.show(200, 100, 1.);
             frames += usize::from(h.engine.take_frame().is_some());
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -589,7 +743,7 @@ blank.onclick = () => location = "about:blank";
         h.engine.focus(true);
         h.engine.hide();
         h.engine.load(Some(&still));
-        h.engine.show(200, 100);
+        h.engine.show(200, 100, 1.);
         h.wait_status(None);
         h.wait_frame("the unfocused page", |b| near(b, 150, 50, GREEN));
     }
@@ -603,12 +757,12 @@ blank.onclick = () => location = "about:blank";
             h.wait_frame("the stored state", |b| near(b, 10, 10, want));
         };
         let mut a = Harness::new();
-        a.engine.show(200, 100);
+        a.engine.show(200, 100, 1.);
         open(&mut a, Some(&store), GREEN);
         open(&mut a, None, RED);
 
         let mut b = Harness::new();
-        b.engine.show(200, 100);
+        b.engine.show(200, 100, 1.);
         open(&mut b, Some(&store), GREEN);
 
         let (pid, _) = a.helper();
