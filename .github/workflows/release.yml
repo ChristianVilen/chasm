@@ -237,7 +237,6 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     env:
-      CHASM_RELEASE: '1'
       VERSION: ${{ needs.preflight.outputs.version }}
       BUILD_SEQ: ${{ needs.preflight.outputs.build_seq }}
     steps:
@@ -250,7 +249,11 @@ jobs:
       # and a release fails without it.
       - name: Install cargo-about
         run: cargo install cargo-about --locked --features cli --version 0.9.3
+      # Only chasm's own build is a release build: chasm-release, built on
+      # the host below, is a tool and has no release version.
       - name: Build in the pinned Ubuntu 22.04 container
+        env:
+          CHASM_RELEASE: '1'
         run: |
           podman --version
           scripts/release-linux build "$VERSION" "$BUILD_SEQ"
