@@ -286,19 +286,13 @@ impl Shell {
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.continue_hit(&hit, cx)),
                 )
         });
+        let heading = match &only {
+            Some(_) => "CONTINUE HERE".to_owned(),
+            None => format!("CONTINUE IN {}", group.name.to_uppercase()),
+        };
         Some(
-            div()
-                .w_full()
-                .max_w(style::r(620.))
-                .px(style::r(24.))
-                .pt(style::r(20.))
-                .flex()
-                .flex_col()
-                .child(super::worktree_log::heading(match &only {
-                    Some(_) => "CONTINUE HERE".to_owned(),
-                    None => format!("CONTINUE IN {}", group.name.to_uppercase()),
-                }))
-                .children(lines),
+            super::worktree_log::section(heading)
+                .child(super::worktree_log::card().children(lines)),
         )
     }
 

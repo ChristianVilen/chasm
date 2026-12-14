@@ -113,13 +113,41 @@ impl Line {
     }
 }
 
+/// How much a fact asks to be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tone {
+    /// Nothing to act on.
+    Quiet,
+    Plain,
+    /// Work that removing the worktree would lose.
+    Warn,
+}
+
+/// A fact about the branch beside its verdict: what it is, and its value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Part {
+    pub label: &'static str,
+    pub value: String,
+    pub tone: Tone,
+}
+
+impl Part {
+    fn new(label: &'static str, value: impl Into<String>, tone: Tone) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            tone,
+        }
+    }
+}
+
 /// What the view says of a worktree's branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Summary {
     /// None without a base: the main worktree, or a detached HEAD.
     pub verdict: Option<Verdict>,
-    /// The status line's parts after the verdict.
-    pub parts: Vec<String>,
+    /// The facts beside the verdict.
+    pub parts: Vec<Part>,
     /// Merged, with nothing uncommitted: removing it loses nothing.
     pub done: bool,
     /// Its own commits, newest first, and how many more it has.
@@ -162,12 +190,20 @@ pub(super) fn summary(log: &WorktreeLog, pr: Option<&PullRequest>, now_ms: i64) 
     };
     let mut parts = Vec::new();
     match dirty {
-        Some(0) => parts.push("No uncommitted changes".to_owned()),
-        Some(n) => parts.push(plural(n as usize, "uncommitted file", "uncommitted files")),
+        Some(0) => parts.push(Part::new("Uncommitted", "Nothing", Tone::Quiet)),
+        Some(n) => parts.push(Part::new(
+            "Uncommitted",
+            plural(n as usize, "file", "files"),
+            Tone::Warn,
+        )),
         None => {}
     }
     if let Some(head) = head {
-        parts.push(format!("last commit {}", ago(head.committed_ms, now_ms)));
+        parts.push(Part::new(
+            "Last commit",
+            sentence(ago(head.committed_ms, now_ms)),
+            Tone::Plain,
+        ));
     }
     if let Some(pr) = pr {
         let state = match pr.state {
@@ -176,7 +212,11 @@ pub(super) fn summary(log: &WorktreeLog, pr: Option<&PullRequest>, now_ms: i64) 
             PrState::Merged => "merged",
             PrState::Closed => "closed",
         };
-        parts.push(format!("PR #{} {state}", pr.number));
+        parts.push(Part::new(
+            "Pull request",
+            format!("#{} {state}", pr.number),
+            Tone::Plain,
+        ));
     }
     let done = matches!(verdict, Some(Verdict::Merged { .. })) && dirty == Some(0);
     let commits: Vec<Line> = (log.commits.iter()).map(|c| Line::of(c, now_ms)).collect();
@@ -210,6 +250,15 @@ fn ago(ms: i64, now_ms: i64) -> String {
     match age(ms, now_ms).as_str() {
         "now" => "just now".to_owned(),
         a => format!("{a} ago"),
+    }
+}
+
+/// `text` with its first letter a capital, to stand by itself.
+fn sentence(text: String) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => text,
     }
 }
 
@@ -287,51 +336,61 @@ impl Shell {
         matches!(self.worktree_summary(worktree), Some(Ok(s)) if s.done)
     }
 
-    /// The status line under the worktree's name: a quiet placeholder
-    /// until chasmd answers.
+    /// The branch's verdict as a badge beside its name, in the colour of
+    /// where it stands; nothing until read, nor without a base.
+    pub(super) fn worktree_verdict(&self, worktree: &WorktreeRef) -> Option<Div> {
+        let summary = self.worktree_summary(worktree)?.ok()?;
+        let verdict = summary.verdict?;
+        let (ink, fill) = match verdict {
+            Verdict::Merged { .. } => (style::merged(), style::alpha(style::merged(), 0.14)),
+            Verdict::Ahead { .. } => (style::accent(), style::alpha(style::accent(), 0.14)),
+            Verdict::Level { .. } => (style::muted(), style::wash()),
+        };
+        Some(
+            div()
+                .flex_none()
+                .px(style::r(8.))
+                .py(style::r(2.))
+                .rounded(style::radius::R9)
+                .bg(fill)
+                .ty(style::ty::CAPTION)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(SharedString::from(verdict.text())),
+        )
+    }
+
+    /// The facts under the worktree's name, each a label over its value:
+    /// a quiet placeholder until chasmd answers.
     pub(super) fn worktree_status(&self, worktree: &WorktreeRef) -> Option<Div> {
+        // As tall as the facts, so they take the placeholder's place
+        // without moving what is under them.
         let row = div()
             .id("worktree-status")
             .debug_selector(|| "worktree-status".to_owned())
+            .min_h(style::r(34.))
             .flex()
             .flex_wrap()
-            .justify_center()
             .items_center()
-            .gap(style::r(6.));
-        let line = |row| Some(div().max_w(style::r(620.)).px(style::r(24.)).child(row));
+            .gap_x(style::r(28.))
+            .gap_y(style::r(10.));
+        let line = |row| Some(div().child(row));
+        let quiet = |text: &'static str| {
+            div()
+                .ty(style::ty::CAPTION)
+                .text_color(style::faint())
+                .child(text)
+        };
         let summary = match self.worktree_summary(worktree) {
             None if self.worktree_log.is_some() => {
-                return line(row.child(caption("Reading the branch…", style::faint())));
+                return line(row.child(quiet("Reading the branch…")));
             }
             None => return None,
-            Some(Err(())) => {
-                return line(row.child(caption("Couldn't read the branch", style::faint())));
-            }
+            Some(Err(())) => return line(row.child(quiet("Couldn't read the branch"))),
             Some(Ok(s)) => s,
         };
-        let verdict = summary.verdict.as_ref().map(|v| {
-            let tone = match v {
-                Verdict::Merged { .. } => style::merged(),
-                Verdict::Ahead { .. } => style::text2(),
-                Verdict::Level { .. } => style::muted(),
-            };
-            caption(v.text(), tone)
-        });
-        let mut items: Vec<Div> = verdict.into_iter().collect();
-        items.extend(
-            summary
-                .parts
-                .into_iter()
-                .map(|p| caption(p, style::faint())),
-        );
-        let mut row = row;
-        for (n, item) in items.into_iter().enumerate() {
-            if n > 0 {
-                row = row.child(caption("·", style::faint()));
-            }
-            row = row.child(item);
-        }
-        line(row)
+        line(row.children(summary.parts.into_iter().map(stat)))
     }
 
     /// The branch's own commits, newest first, or the commit it sits on
@@ -339,62 +398,38 @@ impl Shell {
     pub(super) fn worktree_commits(&self, worktree: &WorktreeRef) -> Option<gpui::Stateful<Div>> {
         let summary = self.worktree_summary(worktree)?.ok()?;
         let verdict = summary.verdict.as_ref()?;
-        let mut section = div()
+        let section = section("ON THIS BRANCH")
             .id("worktree-log")
-            .debug_selector(|| "worktree-log".to_owned())
-            .w_full()
-            .max_w(style::r(620.))
-            .px(style::r(24.))
-            .pt(style::r(20.))
-            .flex()
-            .flex_col()
-            .child(heading("ON THIS BRANCH"));
-        if summary.commits.is_empty() {
-            let lead = match verdict {
-                Verdict::Merged { into } => format!("Its commits are in {into}. It sits on"),
-                _ => "No commits of its own. It sits on".to_owned(),
-            };
-            let sits = div()
+            .debug_selector(|| "worktree-log".to_owned());
+        let note = |text: String| {
+            div()
+                .h(ROW)
                 .px(style::r(10.))
-                .py(style::r(4.))
                 .flex()
-                .flex_wrap()
-                .gap(style::r(6.))
+                .items_center()
                 .ty(style::ty::CAPTION)
-                .text_color(style::faint())
-                .child(lead);
-            let sits = match &summary.sits_on {
-                Some(line) => sits
-                    .child(
-                        div()
-                            .ty(style::ty::CAPTION.mono())
-                            .text_color(style::muted())
-                            .child(SharedString::from(line.sha.clone())),
-                    )
-                    .child(
-                        div()
-                            .text_color(style::muted())
-                            .child(SharedString::from(line.subject.clone())),
-                    )
-                    .child(SharedString::from(format!("· {}", line.age))),
-                None => sits.child("no commit."),
+                .text_color(style::muted())
+                .child(SharedString::from(text))
+        };
+        let mut list = card();
+        if summary.commits.is_empty() {
+            list = list.child(note(match verdict {
+                Verdict::Merged { into } => format!("All of its commits are in {into}"),
+                _ => "No commits of its own".to_owned(),
+            }));
+            list = match summary.sits_on {
+                Some(line) => list.child(commit_row(line, Some("Sits on"))),
+                None => list.child(note("It sits on no commit".to_owned())),
             };
-            return Some(section.child(sits));
+            return Some(section.child(list));
         }
         for line in summary.commits {
-            section = section.child(commit_row(line));
+            list = list.child(commit_row(line, None));
         }
         if summary.more > 0 {
-            section = section.child(
-                div()
-                    .px(style::r(10.))
-                    .pt(style::r(2.))
-                    .ty(style::ty::CAPTION)
-                    .text_color(style::faint())
-                    .child(SharedString::from(format!("+{} more", summary.more))),
-            );
+            list = list.child(note(format!("+{} more", summary.more)).text_color(style::faint()));
         }
-        Some(section)
+        Some(section.child(list))
     }
 
     /// The view's Remove button: filled when removing loses nothing.
@@ -411,7 +446,8 @@ impl Shell {
         {
             return None;
         }
-        // As the view's other buttons, filled with the accent when primary.
+        // Filled with the accent when it is what to do next; otherwise the
+        // quietest of the view's buttons.
         let button = div()
             .id("empty-remove-worktree")
             .debug_selector(|| "empty-remove-worktree".to_owned())
@@ -431,9 +467,9 @@ impl Shell {
                 .font_weight(FontWeight::MEDIUM)
                 .hover(|s| s.opacity(0.88)),
             false => button
-                .border_color(style::edge())
-                .text_color(style::text())
-                .hover(|s| s.bg(style::hover())),
+                .border_color(style::border())
+                .text_color(style::muted())
+                .hover(|s| s.bg(style::hover()).text_color(style::text())),
         };
         let worktree = worktree.clone();
         Some(button.when(can_act, |b| {
@@ -444,40 +480,80 @@ impl Shell {
     }
 }
 
-fn caption(text: impl Into<SharedString>, color: gpui::Rgba) -> Div {
+/// The height of a line in one of the view's cards.
+const ROW: gpui::Rems = style::height::H28;
+
+/// A fact of the status: its label over its value.
+fn stat(part: Part) -> Div {
+    let ink = match part.tone {
+        Tone::Quiet => style::muted(),
+        Tone::Plain => style::text2(),
+        Tone::Warn => style::wait(),
+    };
     div()
-        .ty(style::ty::CAPTION)
-        .text_color(color)
-        .whitespace_nowrap()
-        .child(text.into())
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(style::r(2.))
+        .child(
+            div()
+                .ty(style::ty::MICRO)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(style::faint())
+                .child(part.label.to_uppercase()),
+        )
+        .child(
+            div()
+                .ty(style::ty::LABEL)
+                .text_color(ink)
+                .whitespace_nowrap()
+                .child(SharedString::from(part.value)),
+        )
 }
 
-/// A section's heading in the view, as "Continue in" has.
-pub(super) fn heading(text: impl Into<SharedString>) -> Div {
-    div()
-        .px(style::r(10.))
-        .pb(style::r(4.))
-        .ty(style::ty::CAPTION)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(style::faint())
-        .child(text.into())
+/// A section of the view: its heading, over the card added to it.
+pub(super) fn section(heading: impl Into<SharedString>) -> Div {
+    div().pt(style::r(28.)).flex().flex_col().child(
+        div()
+            .pb(style::r(7.))
+            .ty(style::ty::MICRO)
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(style::faint())
+            .child(heading.into()),
+    )
 }
 
-fn commit_row(line: Line) -> Div {
-    let faint = |text: String| {
+/// The raised surface a section's lines sit on.
+pub(super) fn card() -> Div {
+    div()
+        .p(style::r(4.))
+        .flex()
+        .flex_col()
+        .rounded(style::radius::R8)
+        .border_1()
+        .border_color(style::border())
+        .bg(style::panel())
+}
+
+/// A commit as a line of a card: what it is of the branch when `role`
+/// says, its hash, subject and age.
+fn commit_row(line: Line, role: Option<&'static str>) -> Div {
+    let faint = |text: SharedString| {
         div()
             .flex_none()
             .whitespace_nowrap()
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
-            .child(SharedString::from(text))
+            .child(text)
     };
     div()
-        .h(style::r(26.))
+        .h(ROW)
         .px(style::r(10.))
         .flex()
         .items_center()
         .gap(style::r(12.))
+        .children(role.map(|role| faint(role.into())))
+        .child(faint(line.sha.into()).ty(style::ty::CAPTION.mono()))
         .child(
             div()
                 .flex_1()
@@ -489,8 +565,7 @@ fn commit_row(line: Line) -> Div {
                 .text_color(style::text2())
                 .child(SharedString::from(line.subject)),
         )
-        .child(faint(line.sha).ty(style::ty::CAPTION.mono()))
-        .child(faint(line.age).w(style::r(32.)).flex().justify_end())
+        .child(faint(line.age.into()).w(style::r(32.)).flex().justify_end())
 }
 
 #[cfg(test)]
@@ -541,6 +616,12 @@ mod tests {
         }
     }
 
+    fn said(s: &Summary) -> Vec<String> {
+        (s.parts.iter())
+            .map(|p| format!("{}: {}", p.label, p.value))
+            .collect()
+    }
+
     #[test]
     fn a_merged_clean_branch_is_done_and_shows_what_it_sits_on() {
         let s = summary(&log(0, 118, true, (0, 0)), None, NOW);
@@ -551,7 +632,8 @@ mod tests {
             })
         );
         assert_eq!(s.verdict.as_ref().unwrap().text(), "Merged into main");
-        assert_eq!(s.parts, ["No uncommitted changes", "last commit 4w ago"]);
+        assert_eq!(said(&s), ["Uncommitted: Nothing", "Last commit: 4w ago"]);
+        assert_eq!(s.parts[0].tone, Tone::Quiet);
         assert!(s.done);
         assert!(s.commits.is_empty());
         let on = s.sits_on.unwrap();
@@ -582,7 +664,8 @@ mod tests {
     fn uncommitted_files_keep_a_merged_branch_from_being_done() {
         let s = summary(&log(0, 0, true, (2, 1)), None, NOW);
         assert!(matches!(s.verdict, Some(Verdict::Merged { .. })));
-        assert_eq!(s.parts[0], "3 uncommitted files");
+        assert_eq!(said(&s)[0], "Uncommitted: 3 files");
+        assert_eq!(s.parts[0].tone, Tone::Warn);
         assert!(!s.done);
     }
 
@@ -608,12 +691,12 @@ mod tests {
         let s = summary(&l, Some(&pr(PrState::Merged, Some(&head))), NOW);
         assert!(matches!(s.verdict, Some(Verdict::Merged { .. })));
         assert!(s.done);
-        assert_eq!(s.parts.last().unwrap(), "PR #42 merged");
+        assert_eq!(said(&s).last().unwrap(), "Pull request: #42 merged");
         // Commits after the merge are the branch's own again.
         let s = summary(&l, Some(&pr(PrState::Merged, Some("ffff"))), NOW);
         assert!(matches!(s.verdict, Some(Verdict::Ahead { .. })));
         let s = summary(&l, Some(&pr(PrState::Open, Some(&head))), NOW);
-        assert_eq!(s.parts.last().unwrap(), "PR #42 open");
+        assert_eq!(said(&s).last().unwrap(), "Pull request: #42 open");
         assert!(!s.done);
     }
 
@@ -636,5 +719,6 @@ mod tests {
         assert_eq!(age(NOW - 120 * DAY, NOW), "4mo");
         assert_eq!(age(NOW - 800 * DAY, NOW), "2y");
         assert_eq!(ago(NOW, NOW), "just now");
+        assert_eq!(sentence(ago(NOW, NOW)), "Just now");
     }
 }

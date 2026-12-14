@@ -3542,51 +3542,97 @@ impl Shell {
     /// stands and what it has of its own, and offers to remove it.
     fn empty_worktree(&self, worktree: &WorktreeRef, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let can_act = self.hub.read(cx).state().can_act();
-        let label = self.model.worktree(worktree).map_or_else(
-            || crate::paths::tilde(&worktree.path),
-            |(p, w)| format!("{} › {}", p.name, w.label),
-        );
-        let shell = worktree.clone();
-        let content = div()
-            .min_h_full()
-            .w_full()
-            .py(style::r(32.))
+        let (project, name, branch) = match self.model.worktree(worktree) {
+            Some((p, w)) => (Some(p.name.clone()), w.label.clone(), !w.folder),
+            None => (None, crate::paths::tilde(&worktree.path), false),
+        };
+        let named = project.is_some();
+        let eyebrow = |text: SharedString, color| {
+            div()
+                .flex_none()
+                .ty(style::ty::CAPTION)
+                .text_color(color)
+                .child(text)
+        };
+        let title = div()
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .children(branch.then(|| {
+                crate::icons::icon(crate::icons::Icon::Branch, style::icon::I14)
+                    .text_color(style::muted())
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .ty(style::ty::TITLE.mono())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(style::strong())
+                    .child(SharedString::from(name)),
+            )
+            .children(self.worktree_verdict(worktree).map(|v| v.ml(style::r(4.))));
+        let header = div()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(placeholder(format!("{label} has no tabs.")))
-            .children(self.worktree_status(worktree))
+            .gap(style::r(6.))
             .child(
                 div()
                     .flex()
-                    .gap_2()
-                    .child(button("empty-new-shell", "New Shell").when(can_act, |b| {
-                        b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.new_shell(shell.clone(), cx)
-                        }))
-                    }))
-                    .child(button("empty-new-agent", "New Agent").when(can_act, |b| {
-                        b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_agent(cx)))
-                    }))
-                    .children(self.remove_button(worktree, can_act, cx)),
+                    .items_center()
+                    .gap(style::r(6.))
+                    .children(project.map(|p| eyebrow(p.into(), style::muted())))
+                    .when(named, |row| row.child(eyebrow("·".into(), style::faint())))
+                    .child(eyebrow("No tabs open".into(), style::faint())),
             )
+            .child(title);
+        let shell = worktree.clone();
+        let actions =
+            div()
+                .pt(style::r(20.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(button("empty-new-agent", "New Agent").when(can_act, |b| {
+                    b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.new_agent(cx)))
+                }))
+                .child(button("empty-new-shell", "New Shell").when(can_act, |b| {
+                    b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.new_shell(shell.clone(), cx)
+                    }))
+                }))
+                .child(div().flex_1())
+                .children(self.remove_button(worktree, can_act, cx));
+        // Anchored to the top, so the name stays put from one worktree to
+        // the next whatever each has to list.
+        let content = div()
+            .w_full()
+            .max_w(style::r(668.))
+            .px(style::column::GUTTER)
+            .pt(style::r(56.))
+            .pb(style::r(40.))
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(self.worktree_status(worktree).map(|s| s.pt(style::r(18.))))
+            .child(actions)
+            .children(self.worktree_commits(worktree))
+            .children(self.recent_sessions(worktree, cx));
+        div()
+            .id("empty-worktree")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(
                 div()
                     .w_full()
                     .flex()
                     .flex_col()
                     .items_center()
-                    .children(self.worktree_commits(worktree))
-                    .children(self.recent_sessions(worktree, cx)),
-            );
-        div()
-            .id("empty-worktree")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(content)
+                    .child(content),
+            )
     }
 }
 
