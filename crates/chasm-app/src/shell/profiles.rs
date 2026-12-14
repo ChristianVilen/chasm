@@ -64,6 +64,10 @@ pub(super) struct PendingJump {
 enum Jump {
     Show(Selection),
     Worktree(WorktreeRef),
+    /// The pending Back or Forward visit, going `forward` or not.
+    Navigate {
+        forward: bool,
+    },
 }
 
 impl Shell {
@@ -168,6 +172,7 @@ impl Shell {
                         if this.target_profile() != Some(profile.as_str()) =>
                     {
                         this.pending_jump = None;
+                        this.navigation.cancel();
                         this.switch_profile(profile, cx);
                         this.focus_selected = true;
                     }
@@ -232,6 +237,7 @@ impl Shell {
         self.switching = None;
         if let ActResult::Rejected { reason } = &result {
             self.pending_jump = None;
+            self.navigation.cancel();
             traversal::refused(&mut self.traversal);
             self.notice = Some(Notice::Failed(format!(
                 "Couldn't switch profile: {}",
@@ -271,6 +277,19 @@ impl Shell {
         self.jump_to(profile.to_owned(), Jump::Worktree(worktree.clone()), cx)
     }
 
+    /// Switches to `profile` for the pending Back or Forward visit;
+    /// `false` if no switch is on its way.
+    pub(super) fn switch_for_navigation(
+        &mut self,
+        profile: String,
+        forward: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.pending_jump = None;
+        self.jump_to(profile, Jump::Navigate { forward }, cx);
+        self.pending_jump.is_some()
+    }
+
     fn jump_to(&mut self, profile: String, target: Jump, cx: &mut Context<Self>) -> bool {
         if self.profile.as_ref() == Some(&profile) && !self.switch_pending() {
             return false;
@@ -305,6 +324,7 @@ impl Shell {
                     false => self.hint("That worktree is gone", cx),
                 };
             }
+            Jump::Navigate { forward } => return self.land_navigation(forward, cx),
             Jump::Show(selection) => selection,
         };
         let there = match selection {

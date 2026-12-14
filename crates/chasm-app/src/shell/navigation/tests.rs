@@ -1,11 +1,12 @@
 use chasm_protocol::layout::{WorkspaceSelection, WorktreeLayout};
-use chasm_protocol::{SessionStatus, TerminalKind};
+use chasm_protocol::{DaemonPhase, DaemonRow, SessionStatus, TerminalKind};
 use gpui::{TestAppContext, VisualTestContext};
 
 use super::super::sidebar_view::tests::{index_events, mount};
 use super::super::tests::{ack, id, last_acted, serve_chats, workspace_events_for_profile};
 use super::super::*;
-use crate::sidebar::model::tests::{profile_row, project, session, terminal, worktree};
+use super::Destination;
+use crate::sidebar::model::tests::{of, profile_row, project, session, terminal, worktree};
 
 fn start(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
     cx.update(chasm_ui::theme::init);
@@ -110,10 +111,29 @@ fn publish_for(cx: &mut VisualTestContext, at: u8, open: bool, profile: Option<S
 }
 
 fn step(cx: &mut VisualTestContext, key: &str, at: u8, open: bool) {
+    step_in(cx, key, at, open, None);
+}
+
+fn step_in(cx: &mut VisualTestContext, key: &str, at: u8, open: bool, profile: Option<&str>) {
     let hub = cx.update(|_, cx| SyncHub::global(cx));
     let before = hub.read_with(cx, |hub, _| hub.acted().len());
     cx.simulate_keystrokes(key);
-    let actions = hub.read_with(cx, |hub, _| hub.acted()[before..].to_vec());
+    let actions = acted_since(cx, before);
+    settle(cx, &actions, at, open, profile);
+}
+
+/// Answers the pane and worktree selections that show `at`, and nothing
+/// else, as chasmd would.
+fn settle(
+    cx: &mut VisualTestContext,
+    actions: &[(ActionId, Action)],
+    at: u8,
+    open: bool,
+    profile: Option<&str>,
+) {
+    let publish = |cx: &mut VisualTestContext, at| {
+        publish_for(cx, at, open, profile.map(str::to_owned));
+    };
     let window = if at == 2 { 5 } else { at };
     let [
         (
@@ -123,7 +143,7 @@ fn step(cx: &mut VisualTestContext, key: &str, at: u8, open: bool) {
             }),
         ),
         (worktree_id, Action::Layout(LayoutAction::SelectWorktree { worktree, .. })),
-    ] = actions.as_slice()
+    ] = actions
     else {
         panic!("expected only selection actions, got {actions:?}");
     };
@@ -132,7 +152,7 @@ fn step(cx: &mut VisualTestContext, key: &str, at: u8, open: bool) {
         worktree.path,
         match at {
             1 => "/p",
-            2 => "/branch",
+            2 | 4 => "/branch",
             _ => "/q",
         }
     );
@@ -142,10 +162,10 @@ fn step(cx: &mut VisualTestContext, key: &str, at: u8, open: bool) {
     };
     if at == 2 {
         // The worktree selection arrives before its requested pane.
-        publish(cx, 4, open);
+        publish(cx, 4);
     }
     ack(cx, *worktree_id, done.clone());
-    publish(cx, at, open);
+    publish(cx, at);
     ack(cx, *pane_id, done);
 }
 
@@ -197,7 +217,7 @@ fn repeated_back_steps_from_the_pending_target(cx: &mut TestAppContext) {
     shell.read_with(cx, |shell, cx| {
         assert!(shell.navigation_target(false, cx).is_none());
         let (_, place) = shell.navigation_target(true, cx).unwrap();
-        assert_eq!(place.unwrap().shows, Selection::Terminal(id(102)));
+        assert_eq!(placed(place).shows, Selection::Terminal(id(102)));
     });
     finish(
         cx,
@@ -234,8 +254,171 @@ fn profile_jump_skips_the_profiles_initial_selection(cx: &mut TestAppContext) {
     finish(cx, |l| matches!(l, LayoutAction::SelectWorktree { .. }));
     shell.read_with(cx, |shell, cx| {
         assert_eq!(shell.selected(), Some(Selection::Terminal(id(102))));
-        assert!(shell.navigation_target(false, cx).is_none());
+        // Back returns to the chat the jump left, not to the chat the
+        // profile showed before the terminal did.
+        let (_, to) = shell.navigation_target(false, cx).unwrap();
+        assert!(matches!(to, Destination::Place(p) if p.shows == Selection::Agent(id(3))));
     });
+}
+
+/// Home holds project p, with chats 1 and 4 and the terminal; work holds
+/// project q and chat 3. The window shows chat 1, then the terminal, in
+/// home.
+fn two_profiles(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
+    cx.update(chasm_ui::theme::init);
+    let (shell, cx) = mount(cx);
+    let hub = cx.update(|_, cx| {
+        crate::keymap::apply(&Keymap::default(), cx);
+        SyncHub::global(cx)
+    });
+    let rows = vec![
+        Row::Daemon(DaemonRow {
+            profiles: vec![profile_row("work", "Work"), profile_row("home", "Home")],
+            phase: DaemonPhase::Ready {},
+            harnesses: vec![],
+            usage: vec![],
+            plugin_problem: None,
+        }),
+        of("home", project("p", "One", "/p")),
+        worktree("p", "/p", Some("main"), true),
+        worktree("p", "/branch", Some("branch"), false),
+        of("work", project("q", "Two", "/q")),
+        worktree("q", "/q", Some("main"), true),
+        of("home", session(1, "/p", Some("p"), SessionStatus::Idle {})),
+        terminal(2, "p", "/branch", TerminalKind::Shell),
+        of("work", session(3, "/q", Some("q"), SessionStatus::Idle {})),
+        of(
+            "home",
+            session(4, "/branch", Some("p"), SessionStatus::Idle {}),
+        ),
+    ];
+    hub.update(cx, |hub, cx| {
+        let index = hub.handle(&Topic::Index {}).unwrap();
+        hub.apply_events(index_events(index, true, 0, rows), cx);
+    });
+    publish_for(cx, 1, true, Some("home".into()));
+    publish_for(cx, 2, true, Some("home".into()));
+    (shell, cx)
+}
+
+/// Switches profile as the profile switcher does, chasmd then showing
+/// that profile's own selection, `at`.
+fn switch(shell: &Entity<Shell>, cx: &mut VisualTestContext, profile: &str, at: u8) {
+    shell.update(cx, |shell, cx| assert!(shell.switch_profile(profile, cx)));
+    let (action, _) = last_acted(cx, |a| matches!(a, Action::SetActiveProfile { .. })).unwrap();
+    publish_for(cx, at, true, Some(profile.into()));
+    ack(
+        cx,
+        action,
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        },
+    );
+}
+
+/// Presses `key`, which switches to `profile`. chasmd shows that profile's
+/// own selection, `arrives`, before the window shows the visit, `at`.
+fn step_across(
+    cx: &mut VisualTestContext,
+    key: &str,
+    profile: &str,
+    arrives: u8,
+    at: u8,
+    open: bool,
+) {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let before = hub.read_with(cx, |hub, _| hub.acted().len());
+    cx.simulate_keystrokes(key);
+    let actions = acted_since(cx, before);
+    let [(switch, Action::SetActiveProfile { profile: to })] = actions.as_slice() else {
+        panic!("expected only a profile switch, got {actions:?}");
+    };
+    assert_eq!(to, profile);
+    let before = hub.read_with(cx, |hub, _| hub.acted().len());
+    publish_for(cx, arrives, open, Some(profile.into()));
+    ack(
+        cx,
+        *switch,
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        },
+    );
+    let actions = acted_since(cx, before);
+    settle(cx, &actions, at, open, Some(profile));
+}
+
+/// The layout actions and profile switches sent since the first
+/// `before`, not the stores of what the sidebar shows that go with them.
+fn acted_since(cx: &mut VisualTestContext, before: usize) -> Vec<(ActionId, Action)> {
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    hub.read_with(cx, |hub, _| hub.acted()[before..].to_vec())
+        .into_iter()
+        .filter(|(_, a)| matches!(a, Action::Layout(_) | Action::SetActiveProfile { .. }))
+        .collect()
+}
+
+fn shows(shell: &Entity<Shell>, cx: &mut VisualTestContext, profile: &str, selection: Selection) {
+    shell.read_with(cx, |shell, _| {
+        assert_eq!(shell.profile.as_deref(), Some(profile));
+        assert_eq!(shell.selected(), Some(selection));
+    });
+}
+
+#[gpui::test]
+fn back_and_forward_follow_a_profile_switch(cx: &mut TestAppContext) {
+    let (shell, cx) = two_profiles(cx);
+    switch(&shell, cx, "work", 3);
+    shows(&shell, cx, "work", Selection::Agent(id(3)));
+    // Home shows chat 4 when it comes back, which Back doesn't record.
+    step_across(cx, BACK, "home", 4, 2, true);
+    shows(&shell, cx, "home", Selection::Terminal(id(102)));
+    shell.read_with(cx, |shell, cx| {
+        let (_, to) = shell.navigation_target(false, cx).unwrap();
+        assert!(matches!(to, Destination::Place(p) if p.shows == Selection::Agent(id(1))));
+        let (_, to) = shell.navigation_target(true, cx).unwrap();
+        assert!(matches!(to, Destination::Profile(p) if p == "work"));
+    });
+    step_across(cx, FORWARD, "work", 3, 3, true);
+    shows(&shell, cx, "work", Selection::Agent(id(3)));
+    shell.read_with(cx, |shell, cx| {
+        assert!(shell.navigation_target(true, cx).is_none())
+    });
+    step_across(cx, BACK, "home", 1, 2, true);
+    step_in(cx, BACK, 1, true, Some("home"));
+    shows(&shell, cx, "home", Selection::Agent(id(1)));
+}
+
+#[gpui::test]
+fn back_skips_a_pane_closed_in_the_profile_it_returns_to(cx: &mut TestAppContext) {
+    let (shell, cx) = two_profiles(cx);
+    switch(&shell, cx, "work", 3);
+    // The terminal's tab closed meanwhile; its row remains.
+    step_across(cx, BACK, "home", 4, 1, false);
+    shows(&shell, cx, "home", Selection::Agent(id(1)));
+    shell.read_with(cx, |shell, cx| {
+        assert!(shell.navigation_target(false, cx).is_none());
+        let (_, to) = shell.navigation_target(true, cx).unwrap();
+        assert!(matches!(to, Destination::Profile(p) if p == "work"));
+    });
+}
+
+#[gpui::test]
+fn back_skips_a_removed_profiles_visits(cx: &mut TestAppContext) {
+    let (shell, cx) = two_profiles(cx);
+    switch(&shell, cx, "work", 3);
+    switch(&shell, cx, "home", 4);
+    shows(&shell, cx, "home", Selection::Agent(id(4)));
+    shell.update(cx, |shell, _| {
+        Rc::make_mut(&mut shell.all)
+            .profiles
+            .retain(|p| p.id != "work");
+    });
+    step_in(cx, BACK, 2, true, Some("home"));
+    step_in(cx, BACK, 1, true, Some("home"));
+    step_in(cx, FORWARD, 2, true, Some("home"));
+    step_in(cx, FORWARD, 4, true, Some("home"));
 }
 
 #[gpui::test]
@@ -262,7 +445,7 @@ fn back_after_cycling_panes_before_the_daemon_replies(cx: &mut TestAppContext) {
     shell.read_with(cx, |shell, cx| {
         assert_eq!(shell.selected(), Some(Selection::Terminal(id(102))));
         let (_, place) = shell.navigation_target(false, cx).unwrap();
-        assert_eq!(place.unwrap().shows, Selection::Agent(id(4)));
+        assert_eq!(placed(place).shows, Selection::Agent(id(4)));
     });
 }
 
@@ -326,4 +509,11 @@ fn a_pane_closed_during_back_does_not_add_its_sibling(cx: &mut TestAppContext) {
     finish(cx, |l| matches!(l, LayoutAction::SelectPane { .. }));
     finish(cx, |l| matches!(l, LayoutAction::SelectWorktree { .. }));
     step(cx, FORWARD, 3, false);
+}
+
+fn placed(to: Destination) -> crate::workspace::Place {
+    match to {
+        Destination::Place(place) => place,
+        _ => panic!("expected a pane in the profile shown"),
+    }
 }

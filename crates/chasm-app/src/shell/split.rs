@@ -820,7 +820,8 @@ impl Shell {
         // This pick is already visible. Back can follow it before chasmd
         // acknowledges the selection.
         if !selected && !self.switch_pending() {
-            self.navigation.observe(self.selected(), false);
+            self.navigation
+                .observe(self.selected(), false, self.profile.as_deref());
         }
     }
 

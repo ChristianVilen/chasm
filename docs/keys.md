@@ -375,9 +375,12 @@ The ⌘ keys avoid the combinations macOS keeps: ⌘Space, ⌘⇥, ⌘`, ⌘H, �
 | ⌘[ | `navigate-back` |
 | ⌘] | `navigate-forward` |
 
-Back and Forward retrace visits to chats and terminals across worktrees and
-projects. Closed panes are skipped. Visiting a new destination after going
-back clears the forward path. Switching profiles clears the window's history.
+Back and Forward retrace visits to chats and terminals across worktrees,
+projects and profiles. A visit in another profile switches the window to that
+profile first, and switching profiles with the profile switcher counts as a
+visit, so Back returns to where you were in the previous profile. Closed panes
+and visits in removed profiles are skipped. Visiting a new destination after
+going back clears the forward path.
 
 ### Panes
 

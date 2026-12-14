@@ -1224,7 +1224,6 @@ impl Shell {
             }
             if reprofiled {
                 self.visiting = None;
-                self.navigation = navigation::Navigation::default();
             }
         }
         // The sizes are the person's, not the profile's: a profile switch
