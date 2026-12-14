@@ -45,7 +45,10 @@ pub(crate) fn extract_from(
     let mut remaining = MAX_BYTES;
     let mut dirs = fs::DirBuilder::new();
     dirs.recursive(true).mode(0o755);
-    for entry in archive.entries().map_err(invalid)? {
+    // Raw entries, because the tar crate splits PAX records at newlines,
+    // which binary attribute values contain.
+    let mut extensions: Option<Extensions> = None;
+    for entry in archive.entries().map_err(invalid)?.raw(true) {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -54,11 +57,25 @@ pub(crate) fn extract_from(
         if kind.is_pax_global_extensions() {
             continue;
         }
+        if kind.is_pax_local_extensions() {
+            if extensions.is_some() {
+                return Err(invalid("two PAX headers for one entry"));
+            }
+            extensions = Some(Extensions::read(&mut entry)?);
+            continue;
+        }
         entries += 1;
         if entries > MAX_ENTRIES {
             return Err(invalid(format!("more than {MAX_ENTRIES} entries")));
         }
-        let raw = entry.path().map_err(invalid)?.into_owned();
+        if kind.is_gnu_longname() || kind.is_gnu_longlink() {
+            return Err(invalid(format!("unsupported {kind:?} entry")));
+        }
+        let extensions = extensions.take().unwrap_or_default();
+        let raw = match extensions.path {
+            Some(path) => path,
+            None => entry.path().map_err(invalid)?.into_owned(),
+        };
         let relative = entry_path(&raw, root)?;
         let path = dest.join(&relative);
         if kind.is_dir() {
@@ -75,11 +92,13 @@ pub(crate) fn extract_from(
             return Err(invalid(format!("{} is not a directory", raw.display())));
         }
         let size = entry.size();
+        if extensions.size.is_some_and(|pax| pax != size) {
+            return Err(invalid(format!("{} has two sizes", raw.display())));
+        }
         remaining = remaining
             .checked_sub(size)
             .ok_or_else(|| invalid(format!("more than {MAX_BYTES} bytes")))?;
         let executable = entry.header().mode().map_err(invalid)? & 0o111 != 0;
-        let attributes = code_signature_attributes(&mut entry)?;
         if let Some(parent) = path.parent() {
             dirs.create(parent).map_err(Error::at("create", parent))?;
         }
@@ -98,7 +117,7 @@ pub(crate) fn extract_from(
             return Err(invalid(format!("{} is truncated", raw.display())));
         }
         file.sync_all().map_err(Error::at("write", &path))?;
-        for (name, value) in attributes {
+        for (name, value) in extensions.attributes {
             set_attribute(&path, &name, &value)?;
         }
     }
@@ -135,24 +154,84 @@ const XATTR_PREFIX: &str = "SCHILY.xattr.";
 /// The extended attributes that hold a code signature.
 const CODE_SIGNATURE_ATTRIBUTES: &str = "com.apple.cs.";
 
-fn code_signature_attributes<R: Read>(
-    entry: &mut tar::Entry<'_, R>,
-) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut attributes = Vec::new();
-    let Some(extensions) = entry.pax_extensions().map_err(invalid)? else {
-        return Ok(attributes);
-    };
-    for extension in extensions {
-        let extension = extension.map_err(invalid)?;
-        let Ok(key) = extension.key() else { continue };
-        if let Some(name) = key.strip_prefix(XATTR_PREFIX)
-            && name.starts_with(CODE_SIGNATURE_ATTRIBUTES)
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
-        {
-            attributes.push((name.to_owned(), extension.value_bytes().to_vec()));
+/// The most PAX header bytes one entry may have.
+const MAX_EXTENSION_BYTES: u64 = 1024 * 1024;
+
+/// What an entry's PAX header says about it.
+#[derive(Default)]
+struct Extensions {
+    path: Option<PathBuf>,
+    size: Option<u64>,
+    /// The code signature attributes, by name.
+    attributes: Vec<(String, Vec<u8>)>,
+}
+
+impl Extensions {
+    fn read(entry: &mut impl Read) -> Result<Self> {
+        let mut data = Vec::new();
+        entry
+            .take(MAX_EXTENSION_BYTES + 1)
+            .read_to_end(&mut data)
+            .map_err(invalid)?;
+        if data.len() as u64 > MAX_EXTENSION_BYTES {
+            return Err(invalid("PAX header too large"));
         }
+        let mut extensions = Self::default();
+        for (key, value) in pax_records(&data)? {
+            match key {
+                "path" => {
+                    use std::os::unix::ffi::OsStrExt as _;
+                    let path = std::ffi::OsStr::from_bytes(value);
+                    extensions.path = Some(PathBuf::from(path));
+                }
+                "size" => {
+                    let size = std::str::from_utf8(value)
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or_else(|| invalid("PAX size is not a number"))?;
+                    extensions.size = Some(size);
+                }
+                _ => {
+                    if let Some(name) = key.strip_prefix(XATTR_PREFIX)
+                        && name.starts_with(CODE_SIGNATURE_ATTRIBUTES)
+                        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.')
+                    {
+                        extensions
+                            .attributes
+                            .push((name.to_owned(), value.to_vec()));
+                    }
+                }
+            }
+        }
+        Ok(extensions)
     }
-    Ok(attributes)
+}
+
+/// The `(key, value)` pairs of PAX records, each `"<length> <key>=<value>\n"`
+/// with `<length>` counting the whole record, so values may hold any byte.
+fn pax_records(mut data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
+    let malformed = || invalid("malformed PAX record");
+    let mut records = Vec::new();
+    while !data.is_empty() {
+        let space = data.iter().position(|&b| b == b' ').ok_or_else(malformed)?;
+        let length: usize = std::str::from_utf8(&data[..space])
+            .ok()
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok())
+            .ok_or_else(malformed)?;
+        if length <= space + 1 || length > data.len() || data[length - 1] != b'\n' {
+            return Err(malformed());
+        }
+        let record = &data[space + 1..length - 1];
+        let equals = record
+            .iter()
+            .position(|&b| b == b'=')
+            .ok_or_else(malformed)?;
+        let key = std::str::from_utf8(&record[..equals]).map_err(|_| malformed())?;
+        records.push((key, &record[equals + 1..]));
+        data = &data[length..];
+    }
+    Ok(records)
 }
 
 #[cfg(target_os = "macos")]
@@ -200,6 +279,24 @@ pub(crate) mod tests {
         /// A file whose header path is written raw, bypassing the tar
         /// crate's own checks.
         RawPath(&'a str, &'a [u8]),
+        /// A PAX header for the next item, of `(key, value)` records.
+        Pax(&'a [(&'a str, &'a [u8])]),
+    }
+
+    /// PAX records, each prefixed with its length.
+    fn pax(records: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for (key, value) in records {
+            let body = key.len() + value.len() + 3;
+            let mut length = body + 1;
+            while body + length.to_string().len() != length {
+                length += 1;
+            }
+            data.extend_from_slice(format!("{length} {key}=").as_bytes());
+            data.extend_from_slice(value);
+            data.push(b'\n');
+        }
+        data
     }
 
     /// A tar.gz of `items`, in order.
@@ -244,6 +341,16 @@ pub(crate) mod tests {
                     name[..path.len()].copy_from_slice(path.as_bytes());
                     header.set_cksum();
                     builder.append(&header, bytes).unwrap();
+                }
+                Item::Pax(records) => {
+                    let data = pax(records);
+                    let mut header = tar::Header::new_ustar();
+                    header.set_entry_type(tar::EntryType::XHeader);
+                    header.set_path("PaxHeader").unwrap();
+                    header.set_mode(0o644);
+                    header.set_size(data.len() as u64);
+                    header.set_cksum();
+                    builder.append(&header, data.as_slice()).unwrap();
                 }
             }
         }
@@ -316,6 +423,79 @@ pub(crate) mod tests {
             );
             assert!(!dir.path().parent().unwrap().join("evil").exists());
         }
+    }
+
+    #[test]
+    fn pax_records_name_files_and_carry_binary_code_signatures() {
+        let long = format!("Chasm.app/Contents/Resources/{}", "n".repeat(120));
+        let signature: &[u8] = b"\xfa\xde\x0c\x01\n12 path=evil\n\0=\n";
+        let bytes = tar_gz(&[
+            Item::Pax(&[
+                ("SCHILY.xattr.com.apple.cs.CodeSignature", signature),
+                ("LIBARCHIVE.xattr.com.apple.provenance", b"AQIA"),
+                ("path", long.as_bytes()),
+            ]),
+            Item::File("Chasm.app/short", b"long", 0o755),
+            Item::Pax(&[("SCHILY.xattr.com.apple.provenance", b"\x01\n")]),
+            Item::File("Chasm.app/plain", b"plain", 0o644),
+        ]);
+        let (_dir, result) = extract_bytes(&bytes);
+        let root = result.unwrap();
+        let named = root.parent().unwrap().join(&long);
+        assert_eq!(fs::read(&named).unwrap(), b"long");
+        assert!(!root.join("short").exists());
+        assert_eq!(fs::read(root.join("plain")).unwrap(), b"plain");
+        #[cfg(target_os = "macos")]
+        {
+            let attribute = |path: &Path, name: &str| {
+                use std::ffi::CString;
+                use std::os::unix::ffi::OsStrExt as _;
+                let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+                let c_name = CString::new(name).unwrap();
+                let mut buf = vec![0u8; 256];
+                // SAFETY: both strings are NUL-terminated and `buf` is
+                // valid for `buf.len()` bytes.
+                let n = unsafe {
+                    libc::getxattr(
+                        c_path.as_ptr(),
+                        c_name.as_ptr(),
+                        buf.as_mut_ptr().cast(),
+                        buf.len(),
+                        0,
+                        libc::XATTR_NOFOLLOW,
+                    )
+                };
+                (n >= 0).then(|| buf[..n as usize].to_vec())
+            };
+            assert_eq!(
+                attribute(&named, "com.apple.cs.CodeSignature").as_deref(),
+                Some(signature)
+            );
+            // macOS gives new files a provenance of its own; the archive's
+            // must not replace it.
+            assert_ne!(
+                attribute(&root.join("plain"), "com.apple.provenance").as_deref(),
+                Some(&b"\x01\n"[..])
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_pax_records_fail() {
+        let cases: [&[u8]; 4] = [b"8 path=a\n", b"x path=a\n", b"8 patha\n", b"99 path=a\n"];
+        for data in cases {
+            assert!(
+                pax_records(data).is_err(),
+                "{:?}",
+                String::from_utf8_lossy(data)
+            );
+        }
+        let size = tar_gz(&[
+            Item::Pax(&[("size", b"2")]),
+            Item::File("Chasm.app/a", b"x", 0o644),
+        ]);
+        let (_dir, result) = extract_bytes(&size);
+        assert!(matches!(result, Err(Error::Verification(_))), "{result:?}");
     }
 
     #[test]
