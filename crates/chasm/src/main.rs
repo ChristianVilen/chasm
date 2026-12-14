@@ -27,6 +27,7 @@ mod peek;
 mod search;
 mod secret;
 mod terminal;
+mod update;
 mod watch;
 mod worktree;
 
@@ -80,6 +81,12 @@ enum Commands {
         #[arg(long, value_name = "WORDS", conflicts_with = "page")]
         search: Option<String>,
     },
+    /// Install the latest chasm release over this installation, after
+    /// showing its release notes, and restart chasmd into it; agents and
+    /// terminals keep running
+    Update(update::UpdateCmd),
+    /// Print the release notes of this chasm and the releases before it
+    Changelog(update::ChangelogCmd),
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -368,12 +375,19 @@ fn run() -> Result<ExitCode> {
     if let Commands::Docs { page, search } = command {
         return Ok(docs(page.as_deref(), search.as_deref()));
     }
+    if let Commands::Changelog(cmd) = &command {
+        return Ok(update::changelog(cmd));
+    }
     let paths = ChannelPaths::current()?;
     let ctl = match command {
         Commands::Ctl(ctl) => ctl,
-        Commands::Secret(_) | Commands::Skill { .. } | Commands::Docs { .. } => {
+        Commands::Secret(_)
+        | Commands::Skill { .. }
+        | Commands::Docs { .. }
+        | Commands::Changelog(_) => {
             unreachable!("handled above")
         }
+        Commands::Update(cmd) => return update::run(&paths, &cmd),
         Commands::Agent(cmd) => return agent::run(&paths, cmd),
         Commands::History(cmd) => {
             history::run(&paths, cmd)?;

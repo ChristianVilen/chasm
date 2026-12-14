@@ -139,6 +139,10 @@ impl Updater {
     /// build for this platform. Records the outcome in the state, for the
     /// next automatic check's time.
     pub fn check(&self, cancel: &AtomicBool) -> Result<Option<Offer>> {
+        // Nothing to record: no check could succeed.
+        if self.trust.public_key.is_none() {
+            return Err(Error::NoKey);
+        }
         let result = self.check_inner(cancel);
         let now = now_ms();
         let _ = self.state.modify(|s| match &result {
@@ -150,9 +154,6 @@ impl Updater {
     }
 
     fn check_inner(&self, cancel: &AtomicBool) -> Result<Option<Offer>> {
-        if self.trust.public_key.is_none() {
-            return Err(Error::NoKey);
-        }
         let state = self.state.load();
         let etag = state.manifest.as_ref().and(state.etag.as_deref());
         let latest = self.feed.fetch(
