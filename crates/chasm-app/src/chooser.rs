@@ -31,8 +31,8 @@ use chasm_protocol::{
 };
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, MouseDownEvent, Rgba, ScrollHandle, SharedString, Subscription, Task, Window,
-    actions, div, font, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, Rgba, ScrollHandle, SharedString, Subscription,
+    Task, Window, actions, div, font, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon};
@@ -963,6 +963,12 @@ pub struct Chooser {
     /// The highlighted one of those.
     selected: usize,
     scroll: ScrollHandle,
+    /// The highlighted row is still to be scrolled into view: the list
+    /// can't scroll until it has been laid out once.
+    reveal: bool,
+    /// The profile shown's list as it was when every profile's was
+    /// asked for: the row highlighted and how far it was scrolled.
+    left: Option<(Target, Point<Pixels>)>,
     focus: FocusHandle,
     /// Reading the directory a ⇥ completes in; replaced by the next ⇥.
     completing: Option<Task<()>>,
@@ -1000,8 +1006,6 @@ impl Chooser {
             Mode::Switch => 0,
             _ => rows.iter().position(|r| r.current).unwrap_or(0),
         };
-        let scroll = ScrollHandle::new();
-        scroll.scroll_to_item(selected);
         Self {
             mode,
             rows,
@@ -1011,7 +1015,9 @@ impl Chooser {
             shown,
             ranked: false,
             selected,
-            scroll,
+            scroll: ScrollHandle::new(),
+            reveal: true,
+            left: None,
             focus: cx.focus_handle(),
             completing: None,
             _edits: edits,
@@ -1044,26 +1050,54 @@ impl Chooser {
             .collect()
     }
 
+    /// The highlighted row's target, and how far the list is scrolled.
+    #[cfg(test)]
+    pub fn view_state(&self) -> (Option<Target>, Point<Pixels>) {
+        let target = (self.shown.get(self.selected)).map(|ix| self.rows[*ix].target.clone());
+        (target, self.scroll.offset())
+    }
+
     /// Lists every profile's windows instead of the profile shown's, or
-    /// back. The highlighted row stays highlighted if listed, else what
-    /// the window shows is.
+    /// back, the list staying where it is: the profile shown's rows lead
+    /// every profile's, so they stay in place and the rest follow them.
+    /// The highlighted row stays highlighted if listed. Back from another
+    /// profile's row, the profile shown's list is as it was left; failing
+    /// that, what the window shows is highlighted.
     pub fn toggle_profiles(&mut self, cx: &mut Context<Self>) {
         let Some(scopes) = self.scopes.as_mut() else {
             return;
         };
+        let kept = (self.shown.get(self.selected))
+            .and_then(|ix| self.rows.get(*ix))
+            .map(|r| r.target.clone());
+        let left = match scopes.everywhere {
+            false => {
+                self.left = kept.clone().map(|t| (t, self.scroll.offset()));
+                None
+            }
+            true => self.left.take(),
+        };
         scopes.everywhere = !scopes.everywhere;
         std::mem::swap(&mut self.rows, &mut scopes.other);
-        let kept = (self.shown.get(self.selected))
-            .and_then(|ix| scopes.other.get(*ix))
-            .map(|r| r.target.clone());
         self.rebuild(cx);
         let at =
             |pick: &dyn Fn(&Row) -> bool| self.shown.iter().position(|ix| pick(&self.rows[*ix]));
-        self.selected = kept
-            .and_then(|t| at(&|r| r.target == t))
-            .or_else(|| at(&|r| r.current))
-            .unwrap_or(0);
-        self.scroll.scroll_to_item(self.selected);
+        let listed = kept.and_then(|t| at(&|r| r.target == t));
+        let restored = left.and_then(|(t, offset)| Some((at(&|r| r.target == t)?, offset)));
+        match (listed, restored) {
+            (Some(ix), _) => {
+                self.selected = ix;
+                self.scroll.scroll_to_item(ix);
+            }
+            (None, Some((ix, offset))) => {
+                self.selected = ix;
+                self.scroll.set_offset(offset);
+            }
+            (None, None) => {
+                self.selected = at(&|r| r.current).unwrap_or(0);
+                self.scroll.scroll_to_item(self.selected);
+            }
+        }
         cx.notify();
     }
 
@@ -1716,6 +1750,17 @@ impl Render for Chooser {
             .collect();
         let none = rows.is_empty();
         let max_h = list_max_h(window);
+        if self.reveal {
+            // Until laid out, the list doesn't know it scrolls and would
+            // drop the scroll; it is asked for again on the next frame.
+            match self.scroll.bounds().size.height > px(0.) {
+                true => {
+                    self.reveal = false;
+                    self.scroll.scroll_to_item(self.selected);
+                }
+                false => window.request_animation_frame(),
+            }
+        }
         // The window chooser's key, pressed again, widens it to every
         // profile and back.
         let profiles_hint = (self.scopes.as_ref())
@@ -2119,6 +2164,79 @@ mod tests {
         // A search finds another profile's worktree as it does the shown's.
         assert_eq!(titles(&rows, &rank(&rows, "job")), ["main"]);
         assert_eq!(rows[rank(&rows, "job")[0]].profile.as_deref(), Some("work"));
+    }
+
+    /// The window chooser of a profile shown with more windows than fit,
+    /// what the window shows near its end, and another profile's after
+    /// them in every profile's list.
+    fn open_scoped(
+        cx: &mut gpui::TestAppContext,
+    ) -> (Entity<Chooser>, &mut gpui::VisualTestContext) {
+        let rows = |project: &str, n: usize, profile: Option<&str>| {
+            (0..n)
+                .map(|i| Row {
+                    target: Target::Worktree(wt(&format!("/{project}/{i}"))),
+                    project: project.to_owned(),
+                    title: format!("{project}-{i}"),
+                    profile: profile.map(str::to_owned),
+                    ..Row::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut local = [rows("a", 20, None), rows("b", 20, None)].concat();
+        local[36].current = true;
+        let other = [local.clone(), rows("w", 30, Some("work"))].concat();
+        let (chooser, cx) = cx.add_window_view(|window, cx| {
+            let scopes = Scopes {
+                all: Rc::new(SidebarModel::build_placed(&[])),
+                shown: "home".into(),
+                other,
+                everywhere: false,
+            };
+            Chooser::windows(local, Some(scopes), window, cx)
+        });
+        cx.run_until_parked();
+        (chooser, cx)
+    }
+
+    #[gpui::test]
+    fn toggling_every_profile_s_windows_leaves_the_list_where_it_is(cx: &mut gpui::TestAppContext) {
+        setup(cx);
+        let (chooser, cx) = open_scoped(cx);
+        // Drawn a few frames, as the window would be.
+        let state = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            chooser.read_with(cx, |c, _| c.view_state())
+        };
+        let toggle = |cx: &mut gpui::VisualTestContext| {
+            chooser.update(cx, |c, cx| c.toggle_profiles(cx));
+        };
+        // It opens scrolled to what the window shows, highlighted.
+        let opened = state(cx);
+        assert_eq!(opened.0, Some(Target::Worktree(wt("/b/16"))));
+        assert!(opened.1.y < px(0.), "scrolled to it: {:?}", opened.1);
+        // Every profile's list keeps both: the rows above stay put.
+        toggle(cx);
+        assert_eq!(state(cx), opened);
+        assert!(chooser.read_with(cx, |c, _| c.everywhere()));
+        // Moved on to another profile's row, back to the profile shown's
+        // list as it was.
+        chooser.update(cx, |c, cx| c.step(10, cx));
+        let away = state(cx);
+        assert_eq!(away.0, Some(Target::Worktree(wt("/w/6"))));
+        assert_ne!(away.1, opened.1);
+        toggle(cx);
+        assert_eq!(state(cx), opened);
+        // A row of the profile shown's stays highlighted either way.
+        chooser.update(cx, |c, cx| c.step(-3, cx));
+        let moved = state(cx);
+        toggle(cx);
+        assert_eq!(state(cx), moved);
+        toggle(cx);
+        assert_eq!(state(cx), moved);
     }
 
     fn repo(path: &str, project: Option<&str>, last: Option<i64>) -> Repo {
