@@ -321,9 +321,6 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let item = &row.item;
-        if let Some(card) = self.detached_subagent(key, item, ix, cx) {
-            return card;
-        }
         let Some(agent) = self.launched_subagent(item, cx) else {
             return div().into_any_element();
         };

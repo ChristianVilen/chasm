@@ -1,8 +1,8 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use chasm_model::TaskStatus;
-use serde_json::json;
+use chasm_model::{ItemBody, TaskStatus, ToolKind, ToolOutcome};
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -137,6 +137,35 @@ fn work(children: &mut Children, store: &Store) -> Vec<ChildWork> {
     children.work().to_vec()
 }
 
+/// The items of the scope of the child `call` started, as served.
+fn items(children: &Children, call: &str) -> Vec<Item> {
+    let scope = ScopeId::Agent {
+        task: TaskId::detached(call),
+    };
+    children.scope(&scope).unwrap_or_default().to_vec()
+}
+
+/// The tool calls among `items`: their family, name, input and outcome.
+fn tools(items: &[Item]) -> Vec<(ToolKind, String, Value, Option<ToolOutcome>)> {
+    (items.iter())
+        .filter_map(|i| match &i.body {
+            ItemBody::ToolCall {
+                tool,
+                name,
+                input,
+                result,
+                ..
+            } => Some((
+                *tool,
+                name.clone(),
+                input.clone(),
+                result.as_ref().map(|r| r.outcome),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 fn one(children: &mut Children, store: &Store) -> ChildWork {
     let mut work = work(children, store);
     assert_eq!(work.len(), 1, "{work:#?}");
@@ -161,8 +190,9 @@ fn a_child_works_until_its_report_is_in_and_its_turn_has_ended() {
             ("call_1", &ChildStatus::Working)
         );
         assert_eq!(w.started_ms, Some(ms(LAUNCHED)));
-        assert!(w.steps.is_empty() && w.messages.is_empty());
+        assert!(items(&children, "call_1").is_empty() && w.messages.is_empty());
         assert_eq!(children.roles()["call_1"], "Reviewer");
+        assert!(children.scope(&ScopeId::Main {}).is_none());
 
         store.step(CHILD, assigned(0, "2026-03-02T10:00:00Z"));
         store.step(
@@ -172,21 +202,21 @@ fn a_child_works_until_its_report_is_in_and_its_turn_has_ended() {
         let w = one(&mut children, &store);
         assert_eq!(w.status, ChildStatus::Working);
         assert_eq!(w.model.as_deref(), Some("gemini-4-neon-medium"));
-        let [step] = &w.steps[..] else {
-            panic!("{:?}", w.steps)
+        // Its call is an item of its scope, read as the parent's are.
+        let read_call = (
+            ToolKind::Read,
+            "Read".to_owned(),
+            json!({"file_path": "/w/src/harness.rs", "offset": 570, "limit": 35}),
+        );
+        let [(tool, name, input, outcome)] = &tools(&items(&children, "call_1"))[..] else {
+            panic!("{:?}", items(&children, "call_1"))
         };
-        assert_eq!(
-            (step.tool, step.name.as_str()),
-            (chasm_model::ToolKind::Read, "Read")
-        );
-        assert_eq!(
-            step.input,
-            json!({"file_path": "/w/src/harness.rs", "offset": 570, "limit": 35})
-        );
-        assert_eq!(step.outcome, None);
+        assert_eq!((*tool, name.clone(), input.clone()), read_call);
+        assert_eq!(*outcome, None);
         store.step(CHILD, result(2, "2026-03-02T10:00:04Z", "DONE"));
+        assert!(children.refresh(store.root(), PARENT));
         assert_eq!(
-            one(&mut children, &store).steps[0].outcome,
+            tools(&items(&children, "call_1"))[0].3,
             Some(ToolOutcome::Success)
         );
 
@@ -223,7 +253,12 @@ fn a_child_works_until_its_report_is_in_and_its_turn_has_ended() {
         // Read again, nothing changes; read afresh, as after chasmd
         // restarts, the same.
         assert!(!children.refresh(store.root(), PARENT));
-        assert_eq!(one(&mut Children::default(), &store), w);
+        let mut again = Children::default();
+        assert_eq!(one(&mut again, &store), w);
+        assert_eq!(items(&again, "call_1"), items(&children, "call_1"));
+        // Each item can be read on its own, by its ID.
+        let last = items(&children, "call_1").pop().unwrap();
+        assert_eq!(children.item(&last.id), Some(&last));
     }
 }
 
@@ -297,7 +332,10 @@ fn a_child_goes_on_after_a_progress_message_and_a_follow_up() {
     store.step(CHILD, reply(5, "2026-03-02T10:01:00Z", "Reported."));
     let w = one(&mut children, &store);
     assert_eq!((w.status.clone(), w.messages.len()), (ChildStatus::Idle, 2));
-    assert_eq!(w.steps[1].outcome, Some(ToolOutcome::Error));
+    assert_eq!(
+        tools(&items(&children, "call_1"))[1].3,
+        Some(ToolOutcome::Error)
+    );
 
     // The parent asks for more.
     store.message(
@@ -397,28 +435,23 @@ fn partial_and_missing_files_leave_what_was_read() {
     assert_eq!(one(&mut children, &store), w);
 }
 
-/// A child at work runs as a task while its parent's run does, and was
-/// stopped with that run once it ended.
+/// A child at work runs as a task of its launch while its parent's run
+/// does, and was stopped with that run once it ended.
 #[test]
 fn a_working_child_runs_as_a_task_while_its_run_does() {
-    let work = ChildWork {
-        call: "call_1".into(),
-        status: ChildStatus::Working,
-        started_ms: Some(5),
-        ended_ms: None,
-        model: None,
-        steps: Vec::new(),
-        step_count: 0,
-        messages: Vec::new(),
-    };
-    let roles = BTreeMap::from([("call_1".to_owned(), "Reviewer".to_owned())]);
+    let store = Store::new();
+    let mut children = Children::default();
+    store.list(CHILD, "Reviewer", "SUBAGENT_STATE_ALIVE");
+    store.launch(CHILD, "call_1", "2026-03-02T10:00:00Z");
+    store.step(CHILD, assigned(0, "2026-03-02T10:00:00Z"));
+    store.step(CHILD, calls(1, "2026-03-02T10:00:01Z", read("/w/a.rs")));
+    let work = one(&mut children, &store);
+    let run = chasm_model::RunSeq(3);
     let mut live = LiveState {
-        run: RunState::Running {
-            run: chasm_model::RunSeq(1),
-        },
+        run: RunState::Running { run },
         ..LiveState::default()
     };
-    apply(std::slice::from_ref(&work), &roles, &mut live);
+    children.apply(&mut live);
     assert_eq!(live.children, std::slice::from_ref(&work));
     let [task] = &live.tasks[..] else {
         panic!("{:?}", live.tasks)
@@ -427,9 +460,15 @@ fn a_working_child_runs_as_a_task_while_its_run_does() {
         (task.kind, task.status, task.description.as_str()),
         (TaskKind::Subagent, TaskStatus::Running, "Reviewer")
     );
+    assert_eq!(task.id, TaskId::detached("call_1"));
+    assert_eq!(task.item, Some(ItemId::tool(run, "call_1")));
+    assert_eq!(
+        (task.progress.tool.as_deref(), task.progress.steps),
+        (Some("Read"), Some(1))
+    );
 
     let mut ended = LiveState::default();
-    apply(&[work], &roles, &mut ended);
+    children.apply(&mut ended);
     assert_eq!(ended.children[0].status, ChildStatus::Stopped);
     assert!(ended.tasks.is_empty());
 }

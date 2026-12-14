@@ -7,14 +7,19 @@
 //! - [`gate`]: whether an `initialize` result is an agy chasm can run.
 //! - [`launch`]: its command line and environment.
 //! - [`models`]: its models, with their thinking levels as efforts.
+//! - [`transcript`]: how a line of a conversation's transcript reads.
+//! - [`child`]: a detached subagent's transcript as items of its own
+//!   scope, its calls mapped as [`Agy`] maps the agent's.
 //!
 //! `fixtures/` holds recordings of the real agy 1.5.25; see its README.
 
+pub mod child;
 mod dialect;
 pub mod form;
 pub mod gate;
 pub mod launch;
 pub mod models;
+pub mod transcript;
 
 pub use dialect::{Agy, tool_input, tool_kind, tool_name};
 

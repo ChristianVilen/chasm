@@ -409,7 +409,6 @@ struct Transcript {
     title: Option<String>,
     title_read: Option<Instant>,
     children: children::Children,
-    roles: BTreeMap<String, String>,
 }
 
 impl Observer for Transcript {
@@ -434,10 +433,7 @@ impl Observer for Transcript {
             self.call = call.cloned();
             changed = true;
         }
-        if self.children.refresh(&self.root, provider) {
-            self.roles = self.children.roles();
-            changed = true;
-        }
+        changed |= self.children.refresh(&self.root, provider);
         if self.title_read.is_none_or(|at| {
             at.elapsed() >= crate::test_time::or_env("CHASM_TEST_AGY_TITLE_EVERY_MS", TITLE_EVERY)
         }) {
@@ -454,7 +450,11 @@ impl Observer for Transcript {
     fn apply(&self, live: &mut LiveState) {
         live.model_call.clone_from(&self.call);
         live.title.clone_from(&self.title);
-        children::apply(self.children.work(), &self.roles, live);
+        self.children.apply(live);
+    }
+
+    fn observed(&self) -> Option<&dyn crate::publish::session::Observed> {
+        Some(&self.children)
     }
 }
 

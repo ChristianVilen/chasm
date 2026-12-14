@@ -1894,16 +1894,6 @@ impl ChatView {
     }
 }
 
-/// `ms` as `41.0s` under a minute, else as [`duration`] has it.
-pub(super) fn duration_ms(ms: i64) -> String {
-    let tenths = (ms.max(0) + 50) / 100;
-    if tenths < 600 {
-        format!("{}.{}s", tenths / 10, tenths % 10)
-    } else {
-        duration(tenths / 10)
-    }
-}
-
 pub(super) use crate::fmt::duration;
 
 /// Seconds since `since_ms`, counting up each second.

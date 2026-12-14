@@ -156,6 +156,16 @@ pub struct RequestId {
 #[serde(transparent)]
 pub struct TaskId(pub String);
 
+impl TaskId {
+    /// The task of a detached subagent
+    /// ([`AgentInfo::detached`](crate::AgentInfo::detached)), by the
+    /// provider's ID of the call that started it
+    /// ([`AgentInfo::call`](crate::AgentInfo::call)): its scope's too.
+    pub fn detached(call: &str) -> Self {
+        Self(format!("child:{call}"))
+    }
+}
+
 /// Which list an item belongs to: the session's main transcript, or the
 /// transcript of one subagent, shown when its row is expanded.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -249,6 +259,14 @@ impl ItemId {
             SpoolFile::Sidecar { task } => format!("agent-{}", task.0),
         };
         Self(format!("{kind}:{}:{file}:{}", pos.run, pos.offset))
+    }
+
+    /// Part `part` of step `step` of the agent's conversation
+    /// `conversation`, as the agent's own transcript records it beside the
+    /// evidence: a detached subagent's reply, thinking, message or tool
+    /// call.
+    pub fn transcript_step(conversation: &str, step: u64, part: u32) -> Self {
+        Self(format!("step:{conversation}:{step}:{part}"))
     }
 
     /// The copy of this item a session forked from its session shows.

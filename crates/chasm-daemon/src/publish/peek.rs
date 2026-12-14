@@ -511,6 +511,7 @@ pub(in crate::publish) mod tests {
 
     fn peek(cache: &Connection, newer: &[(ItemSeq, &Item)]) -> PeekPreview {
         let items = Items {
+            observed: None,
             cache,
             session: SESSION,
             newer: newer.to_vec(),

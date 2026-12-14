@@ -1118,7 +1118,7 @@ case "$command" in
         ;;
       keys) control "keys ${args[*]}" >/dev/null ;;
       wait-id | click-id)
-        [[ ${args[0]} =~ ^[a-zA-Z0-9_-]+$ ]] || die "expected a target ID"
+        [[ ${args[0]} =~ ^[a-zA-Z0-9_:-]+$ ]] || die "expected a target ID"
         if [[ $command == wait-id ]]; then
           control "$command ${args[0]}"
         else

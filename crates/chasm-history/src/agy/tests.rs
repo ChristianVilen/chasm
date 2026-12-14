@@ -1,6 +1,6 @@
 use std::fs;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -88,13 +88,6 @@ fn a_cut_argument_is_the_text_it_starts_with_the_marker() {
         short[1].args["Recipient"],
         json!("00000000-0000-4000-8000-000000000001")
     );
-    // Cut inside an escape.
-    assert_eq!(
-        decode_arg(json!("\"a\\nb\\\n<truncated 3 bytes>")),
-        json!("a\nb\n<truncated 3 bytes>")
-    );
-    // Not JSON and not cut: left alone.
-    assert_eq!(decode_arg(json!("[{\"a\":")), json!("[{\"a\":"));
 }
 
 /// Older agy builds wrote `step_index` and token counts as strings.

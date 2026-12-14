@@ -2063,6 +2063,7 @@ dependencies = [
  "chasm-acp",
  "chasm-fake",
  "chasm-model",
+ "serde",
  "serde_json",
 ]
 

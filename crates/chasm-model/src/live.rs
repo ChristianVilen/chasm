@@ -199,10 +199,7 @@ pub struct ChildWork {
     /// The model it ran on, as the agent names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// Its latest steps, oldest first: at most [`ChildWork::MAX_STEPS`].
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub steps: Vec<ChildStep>,
-    /// How many steps it took in all, those left out included.
+    /// The tool calls it has made.
     #[serde(default)]
     pub step_count: u32,
     /// The messages it sent the agent that started it, oldest first, each
@@ -212,8 +209,19 @@ pub struct ChildWork {
 }
 
 impl ChildWork {
-    /// How many of its latest steps it keeps.
-    pub const MAX_STEPS: usize = 50;
+    /// Its task, and so its scope: what it did, as the agent's own
+    /// transcript of it records, is that scope's items.
+    pub fn task(&self) -> TaskId {
+        TaskId::detached(&self.call)
+    }
+
+    /// Its last message to the agent that started it: its report, once it
+    /// has settled.
+    pub fn report(&self) -> Option<&str> {
+        (self.messages.last())
+            .map(|m| m.text.trim())
+            .filter(|t| !t.is_empty())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,20 +238,6 @@ pub enum ChildStatus {
     },
     /// It was stopped, or its agent's run ended while it worked.
     Stopped,
-}
-
-/// A tool call a subagent made, named and with input as the agent's own
-/// tool calls are.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ChildStep {
-    pub tool: crate::ToolKind,
-    pub name: String,
-    pub input: serde_json::Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at_ms: Option<i64>,
-    /// How it ended; `None` while it runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<crate::ToolOutcome>,
 }
 
 /// A message a subagent sent the agent that started it.

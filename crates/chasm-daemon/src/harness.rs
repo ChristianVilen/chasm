@@ -351,6 +351,11 @@ pub(crate) trait Observer: Send {
 
     /// Adds what it read to `live`.
     fn apply(&self, live: &mut LiveState);
+
+    /// The timeline scopes it reads, which the projection doesn't hold.
+    fn observed(&self) -> Option<&dyn crate::publish::session::Observed> {
+        None
+    }
 }
 
 /// Where a fork continues the agent's session it forks.

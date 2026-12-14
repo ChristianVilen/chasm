@@ -936,9 +936,9 @@ pub fn edit_path(row: &TimelineRow) -> &str {
 
 /// The finished turns of `view`, each with the reply that ends it (its
 /// last item, if that is text; notices don't count, as they stay out of
-/// the fold, nor do reports) and whether it ran a tool or a detached
-/// subagent, so its work folds. A handoff to a native subagent is a row of
-/// its own, so it alone folds nothing.
+/// the fold, nor do reports) and whether it ran a tool, so its work folds.
+/// A handoff to a subagent is a row of its own, so it alone folds
+/// nothing.
 fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Option<ItemId>, bool)> {
     let mut turns: HashMap<TurnId, (&TimelineRow, bool)> = HashMap::new();
     for row in view.rows.values() {
@@ -972,11 +972,10 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
         .collect()
 }
 
-/// Whether `row` launches a native subagent: its handoff card is a row of
-/// its own, in a running turn or a finished one, and never folds. A
-/// detached subagent's card (agy's) folds as a call does.
+/// Whether `row` launches a subagent: its handoff card is a row of its
+/// own, in a running turn or a finished one, and never folds.
 fn hands_off(row: &TimelineRow) -> bool {
-    matches!(&row.item.body, ItemBody::Subagent { agent, .. } if !agent.detached)
+    matches!(&row.item.body, ItemBody::Subagent { .. })
 }
 
 fn same_turn(a: &Option<TurnId>, b: &Option<TurnId>) -> bool {

@@ -14,7 +14,10 @@
 //!   idle, and the user's and background commands' messages.
 //! - `C`'s transcript records its steps: a model call with the tools it
 //!   calls, a step for each tool's result, and a model call that calls no
-//!   tool to end its turn.
+//!   tool to end its turn. Read by [`chasm_agy::child::Child`], they are the
+//!   items of the child's own scope, `Agent { task }` with
+//!   [`TaskId::detached`] of its call, which chasmd serves beside the
+//!   projection ([`Observed`]).
 //!
 //! A child is matched to the call that started it by that call's ID and
 //! `P`'s identity, among the children `P` lists; a call two children claim
@@ -22,27 +25,25 @@
 //! is read on from where the last read stopped, and a file that can't be
 //! read now leaves what was read of it before.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use chasm_history::agy::{
-    self, Message, READ_RECEIPTS, Step, SubagentRecord, Tail, ToolCalls, Transcript,
-};
+use chasm_agy::child::Child as Log;
+use chasm_history::agy::{self, Message, READ_RECEIPTS, SubagentRecord, Tail, Transcript};
 use chasm_model::{
-    ChildMessage, ChildStatus, ChildStep, ChildWork, LiveState, RunState, TaskId, TaskKind,
-    TaskState, ToolOutcome,
+    ChildMessage, ChildStatus, ChildWork, Item, ItemId, LiveState, RunState, ScopeId, TaskId,
+    TaskKind, TaskProgress, TaskState,
 };
-use serde_json::Value;
+
+use crate::publish::session::Observed;
 
 /// The children of one parent read at most, and the files of one inbox.
 const MAX_CHILDREN: usize = 64;
 const MAX_MESSAGES: usize = 512;
 /// The largest inbox message or subagent record read.
 const MAX_FILE: u64 = 1 << 20;
-/// Bytes of a step's input string kept, each.
-const INPUT_TEXT: usize = 400;
 /// The call that starts a subagent.
 const LAUNCH: &str = "invoke_subagent";
 /// The sender of the runtime's own messages.
@@ -56,6 +57,8 @@ pub(super) struct Children {
     children: BTreeMap<String, Child>,
     inbox: Inbox,
     work: Vec<ChildWork>,
+    /// Each matched child, by its task: the conversation it is.
+    tasks: BTreeMap<TaskId, String>,
 }
 
 impl Children {
@@ -75,36 +78,60 @@ impl Children {
             }
         }
         self.inbox.refresh(&agy::inbox_dir(root, parent));
+        let mut read = false;
         for (id, child) in &mut self.children {
-            child.refresh(root, parent, id);
+            read |= child.refresh(root, parent, id);
         }
-        let work = self.assemble();
-        let changed = work != self.work;
+        let tasks: BTreeMap<TaskId, String> = (self.matched().into_iter())
+            .map(|(call, id)| (TaskId::detached(call), id.to_owned()))
+            .collect();
+        for (task, id) in &tasks {
+            if let Some(log) = self.children.get_mut(id).and_then(|c| c.log.as_mut()) {
+                log.set_scope(&ScopeId::Agent { task: task.clone() });
+            }
+        }
+        let work = self.assemble(&tasks);
+        let changed = read || work != self.work || tasks != self.tasks;
         self.work = work;
+        self.tasks = tasks;
         changed
     }
 
+    #[cfg(test)]
     pub(super) fn work(&self) -> &[ChildWork] {
         &self.work
     }
 
-    /// Each child matched to the call that started it, in launch order.
-    fn assemble(&self) -> Vec<ChildWork> {
-        let mut claims: BTreeMap<&str, Vec<(&str, &Child)>> = BTreeMap::new();
+    /// Each child matched to the call that started it, by the call's ID:
+    /// one a single child claims.
+    fn matched(&self) -> Vec<(&str, &str)> {
+        let mut claims: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for (id, child) in &self.children {
             if let Some(call) = child.launch(&self.parent) {
-                claims.entry(call).or_default().push((id, child));
+                claims.entry(call).or_default().push(id);
             }
         }
-        let mut work: Vec<ChildWork> = claims
-            .into_iter()
-            .filter_map(|(call, claimants)| match claimants[..] {
-                [(id, child)] => Some(self.work_of(call, id, child)),
+        (claims.into_iter())
+            .filter_map(|(call, ids)| match ids[..] {
+                [id] => Some((call, id)),
                 _ => None,
             })
+            .collect()
+    }
+
+    /// The work of each child of `tasks`, in launch order.
+    fn assemble(&self, tasks: &BTreeMap<TaskId, String>) -> Vec<ChildWork> {
+        let mut work: Vec<ChildWork> = (self.matched().into_iter())
+            .filter(|(call, _)| tasks.contains_key(&TaskId::detached(call)))
+            .map(|(call, id)| self.work_of(call, id, &self.children[id]))
             .collect();
         work.sort_by(|a, b| (a.started_ms, &a.call).cmp(&(b.started_ms, &b.call)));
         work
+    }
+
+    /// The transcript of the child that `task` is.
+    fn log(&self, task: &TaskId) -> Option<&Log> {
+        self.children.get(self.tasks.get(task)?)?.log.as_ref()
     }
 
     fn work_of(&self, call: &str, id: &str, child: &Child) -> ChildWork {
@@ -140,74 +167,90 @@ impl Children {
         };
         let reported_since =
             reported.is_some_and(|r| last_assigned.is_none_or(|assigned| r >= assigned));
-        let fold = &child.fold;
-        let status = if child.record.as_ref().is_some_and(SubagentRecord::killed) || fold.cancelled
+        let log = child.log.as_ref();
+        let status = if child.record.as_ref().is_some_and(SubagentRecord::killed)
+            || log.is_some_and(Log::cancelled)
         {
             ChildStatus::Stopped
-        } else if let Some(message) = &fold.failure {
+        } else if let Some(message) = log.and_then(Log::failure) {
             ChildStatus::Failed {
-                message: message.clone(),
+                message: message.map(str::to_owned),
             }
-        } else if fold.settled() && reported_since {
+        } else if log.is_some_and(Log::settled) && reported_since {
             ChildStatus::Idle
         } else {
             ChildStatus::Working
         };
         let ended_ms = match status {
             ChildStatus::Working => None,
-            _ => [fold.turn_end_ms, reported.filter(|r| *r != i64::MAX)]
-                .into_iter()
-                .flatten()
-                .max(),
+            _ => [
+                log.and_then(Log::turn_end_ms),
+                reported.filter(|r| *r != i64::MAX),
+            ]
+            .into_iter()
+            .flatten()
+            .max(),
         };
         ChildWork {
             call: call.to_owned(),
             status,
-            started_ms: first_assigned.or(fold.first_ms),
+            started_ms: first_assigned.or(log.and_then(Log::first_ms)),
             ended_ms,
-            model: fold.model.clone(),
-            steps: fold.steps.iter().cloned().collect(),
-            step_count: fold.base + fold.steps.len() as u32,
+            model: log.and_then(Log::model).map(str::to_owned),
+            step_count: log.map_or(0, Log::calls),
             messages,
         }
     }
 }
 
-/// Adds `work`, as of `live`'s run, to `live`: a child at work while the
-/// run that hosts it is gone was stopped with it. One at work runs as a
-/// task, which keeps the run from being stopped for idling.
-pub(super) fn apply(work: &[ChildWork], roles: &BTreeMap<String, String>, live: &mut LiveState) {
-    let running = matches!(live.run, RunState::Running { .. });
-    live.children = work
-        .iter()
-        .map(|w| {
-            let mut w = w.clone();
-            if !running && w.status == ChildStatus::Working {
-                w.status = ChildStatus::Stopped;
-            }
-            w
-        })
-        .collect();
-    for w in &live.children {
-        if w.status != ChildStatus::Working {
-            continue;
-        }
-        live.tasks.push(TaskState {
-            started_ms: w.started_ms,
-            backgrounded: true,
-            model: w.model.clone(),
-            ..TaskState::started(
-                TaskId(format!("agy-child:{}", w.call)),
-                TaskKind::Subagent,
-                roles.get(&w.call).cloned().unwrap_or_default(),
-            )
-        });
-    }
-}
-
 impl Children {
+    /// Adds the children's work, as of `live`'s run, to `live`: a child at
+    /// work while the run that hosts it is gone was stopped with it. One
+    /// at work runs as a task of its call's item, which keeps the run from
+    /// being stopped for idling: agy's children live only as long as the
+    /// run that started them.
+    pub(super) fn apply(&self, live: &mut LiveState) {
+        let run = match live.run {
+            RunState::Running { run } => Some(run),
+            _ => None,
+        };
+        live.children = (self.work.iter())
+            .map(|w| {
+                let mut w = w.clone();
+                if run.is_none() && w.status == ChildStatus::Working {
+                    w.status = ChildStatus::Stopped;
+                }
+                w
+            })
+            .collect();
+        let roles = self.roles();
+        for w in &live.children {
+            let Some(run) = run.filter(|_| w.status == ChildStatus::Working) else {
+                continue;
+            };
+            let task = w.task();
+            let log = self.log(&task);
+            live.tasks.push(TaskState {
+                started_ms: w.started_ms,
+                backgrounded: true,
+                model: w.model.clone(),
+                item: Some(ItemId::tool(run, &w.call)),
+                progress: TaskProgress {
+                    tool: log.and_then(Log::tool).map(str::to_owned),
+                    steps: Some(w.step_count),
+                    ..TaskProgress::default()
+                },
+                ..TaskState::started(
+                    task,
+                    TaskKind::Subagent,
+                    roles.get(&w.call).cloned().unwrap_or_default(),
+                )
+            });
+        }
+    }
+
     /// Each matched child's role, by the call that started it.
-    pub(super) fn roles(&self) -> BTreeMap<String, String> {
+    fn roles(&self) -> BTreeMap<String, String> {
         (self.children.values())
             .filter_map(|c| {
                 let call = c.launch(&self.parent)?;
@@ -224,6 +267,21 @@ impl Children {
     }
 }
 
+impl Observed for Children {
+    fn scope(&self, scope: &ScopeId) -> Option<&[Item]> {
+        let ScopeId::Agent { task } = scope else {
+            return None;
+        };
+        Some(self.log(task)?.items())
+    }
+
+    fn item(&self, id: &ItemId) -> Option<&Item> {
+        (self.tasks.keys())
+            .filter_map(|task| self.log(task))
+            .find_map(|log| log.items().iter().find(|i| i.id == *id))
+    }
+}
+
 /// What one child's files said when last read.
 #[derive(Default)]
 struct Child {
@@ -231,11 +289,14 @@ struct Child {
     record_stamp: Stamped,
     inbox: Inbox,
     transcript: Tail,
-    fold: Fold,
+    /// Its transcript as read, once there is one.
+    log: Option<Log>,
 }
 
 impl Child {
-    fn refresh(&mut self, root: &Path, parent: &str, id: &str) {
+    /// Reads what changed of child `id`'s files. Returns whether its
+    /// transcript gave anything new.
+    fn refresh(&mut self, root: &Path, parent: &str, id: &str) -> bool {
         let record = agy::subagents_dir(root, parent).join(format!("{id}.json"));
         if self.record_stamp.changed(&record)
             && let Some(read) = read_small(&record).and_then(|b| SubagentRecord::decode(&b))
@@ -244,22 +305,31 @@ impl Child {
             self.record = Some(read);
         }
         self.inbox.refresh(&agy::inbox_dir(root, id));
-        if let Some(path) = agy::transcript_in(&agy::brain(root, id)) {
-            let kind = Transcript::of(&path);
-            let mut steps = Vec::new();
-            match self
-                .transcript
-                .read(&path, |line| steps.push(line.to_vec()))
-            {
-                Ok(fresh) => {
-                    if fresh {
-                        self.fold = Fold::default();
+        let Some(path) = agy::transcript_in(&agy::brain(root, id)) else {
+            return false;
+        };
+        let kind = Transcript::of(&path);
+        let mut lines = Vec::new();
+        match (self.transcript).read(&path, |line| lines.push(line.to_vec())) {
+            Ok(fresh) => {
+                let log = match &mut self.log {
+                    Some(log) if !fresh => log,
+                    log => {
+                        // Its scope is its task's once it is matched.
+                        let unmatched = ScopeId::Agent {
+                            task: TaskId(format!("conversation:{id}")),
+                        };
+                        log.insert(Log::new(id, unmatched))
                     }
-                    for line in steps {
-                        self.fold.step(&line, kind);
-                    }
+                };
+                for line in &lines {
+                    log.line(line, kind);
                 }
-                Err(e) => eprintln!("chasmd: cannot read agy subagent {id}'s transcript: {e}"),
+                fresh || !lines.is_empty()
+            }
+            Err(e) => {
+                eprintln!("chasmd: cannot read agy subagent {id}'s transcript: {e}");
+                false
             }
         }
     }
@@ -271,147 +341,6 @@ impl Child {
             .filter(|(_, call)| call.name == LAUNCH)
             .min_by_key(|(at, _)| at.unwrap_or(i64::MIN))
             .map(|(_, call)| call.id.as_str())
-    }
-}
-
-/// What a child's transcript says, step by step.
-#[derive(Debug, Default)]
-struct Fold {
-    /// Its latest steps, the first of them its `base`th.
-    steps: VecDeque<ChildStep>,
-    base: u32,
-    /// Steps whose result is still to come, by number, in call order.
-    pending: VecDeque<u32>,
-    /// Whether it read any step, and whether a turn is under way.
-    seen: bool,
-    open: bool,
-    first_ms: Option<i64>,
-    /// When its latest turn ended.
-    turn_end_ms: Option<i64>,
-    model: Option<String>,
-    /// Its latest turn failed, with the message, if any.
-    failure: Option<Option<String>>,
-    cancelled: bool,
-}
-
-impl Fold {
-    /// Whether it ended its latest turn and no other started.
-    fn settled(&self) -> bool {
-        self.seen && !self.open
-    }
-
-    fn step(&mut self, line: &[u8], transcript: Transcript) {
-        let Some(step) = Step::decode(line) else {
-            return;
-        };
-        let at_ms = step.at_ms();
-        self.seen = true;
-        self.first_ms = self.first_ms.or(at_ms);
-        let kind = step.kind.as_deref().unwrap_or_default();
-        if step.is_model_call() {
-            if let Some(model) = step.model.as_deref().filter(|m| !m.trim().is_empty()) {
-                self.model = Some(model.to_owned());
-            }
-            // The model went on, so every call it made before returned.
-            self.settle_pending(ToolOutcome::Success);
-            if step.status.as_deref() == Some("CANCELED") {
-                self.cancelled = true;
-                self.end_turn(at_ms);
-                return;
-            }
-            let calls = match step.tool_calls(transcript) {
-                Some(ToolCalls::Calls(calls)) => calls,
-                _ => Vec::new(),
-            };
-            if calls.is_empty() {
-                self.end_turn(at_ms);
-                return;
-            }
-            self.open = true;
-            for call in calls {
-                self.push(ChildStep {
-                    tool: chasm_agy::tool_kind(&call.name, None),
-                    name: chasm_agy::tool_name(&call.name)
-                        .unwrap_or(&call.name)
-                        .to_owned(),
-                    input: bounded(chasm_agy::tool_input(&call.name, &Value::Object(call.args))),
-                    at_ms,
-                    outcome: None,
-                });
-            }
-        } else if kind == "ERROR_MESSAGE" {
-            self.settle_pending(ToolOutcome::Interrupted);
-            let message = [&step.error, &step.content]
-                .into_iter()
-                .flatten()
-                .map(|t| t.trim().to_owned())
-                .find(|t| !t.is_empty());
-            self.end_turn(at_ms);
-            self.failure = Some(message);
-        } else if kind == "CHECKPOINT" {
-        } else if step.source.as_deref() == Some("MODEL") {
-            let failed = step.status.as_deref() == Some("ERROR");
-            if let Some(n) = self.pending.pop_front() {
-                self.set_outcome(
-                    n,
-                    match failed {
-                        true => ToolOutcome::Error,
-                        false => ToolOutcome::Success,
-                    },
-                );
-            }
-        } else {
-            // Input to it: an assignment, a message, a prompt.
-            self.open = true;
-            self.failure = None;
-            self.cancelled = false;
-        }
-    }
-
-    fn end_turn(&mut self, at_ms: Option<i64>) {
-        self.open = false;
-        self.failure = None;
-        self.turn_end_ms = at_ms.or(self.turn_end_ms);
-        self.settle_pending(ToolOutcome::Interrupted);
-    }
-
-    fn push(&mut self, step: ChildStep) {
-        let n = self.base + self.steps.len() as u32;
-        self.steps.push_back(step);
-        self.pending.push_back(n);
-        while self.steps.len() > ChildWork::MAX_STEPS {
-            self.steps.pop_front();
-            self.base += 1;
-        }
-    }
-
-    fn settle_pending(&mut self, outcome: ToolOutcome) {
-        while let Some(n) = self.pending.pop_front() {
-            self.set_outcome(n, outcome);
-        }
-    }
-
-    fn set_outcome(&mut self, n: u32, outcome: ToolOutcome) {
-        if let Some(step) = n
-            .checked_sub(self.base)
-            .and_then(|i| self.steps.get_mut(i as usize))
-        {
-            step.outcome = Some(outcome);
-        }
-    }
-}
-
-/// `input` with each long string cut to [`INPUT_TEXT`] bytes.
-fn bounded(input: Value) -> Value {
-    match input {
-        Value::String(s) if s.len() > INPUT_TEXT => {
-            Value::String(format!("{}…", &s[..s.floor_char_boundary(INPUT_TEXT)]))
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(bounded).collect()),
-        Value::Object(map) => {
-            Value::Object(map.into_iter().map(|(k, v)| (k, bounded(v))).collect())
-        }
-        other => other,
     }
 }
 

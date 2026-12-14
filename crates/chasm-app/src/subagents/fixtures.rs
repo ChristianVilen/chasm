@@ -323,6 +323,56 @@ pub(crate) fn one(state: State) -> Scene {
     Scene { live, rows }
 }
 
+/// One detached subagent, as agy's are, working on call `c2` or settled
+/// as `status`, having sent the lead `messages`: its launch never learns
+/// a task, and its call only starts it. What it does is its own work,
+/// which names its task.
+pub(crate) fn detached(status: chasm_model::ChildStatus, messages: &[&str]) -> Scene {
+    let mut scene = one(State::Starting);
+    let launch = &mut scene.rows[1].item;
+    launch.status = chasm_model::ItemStatus::Complete;
+    let ItemBody::Subagent { agent, result, .. } = &mut launch.body else {
+        unreachable!()
+    };
+    agent.detached = true;
+    agent.call = Some("c2".into());
+    *result = Some(chasm_model::ToolResult {
+        outcome: chasm_model::ToolOutcome::Success,
+        preview: "Subagent started.".into(),
+        full: None,
+        exit_code: None,
+        patch: Vec::new(),
+    });
+    let working = status == chasm_model::ChildStatus::Working;
+    scene.live.children.push(chasm_model::ChildWork {
+        call: "c2".into(),
+        status,
+        started_ms: Some(STARTED_MS + 1_000),
+        ended_ms: (!working).then_some(STARTED_MS + 61_000),
+        model: Some("gemini-4-neon-high".into()),
+        step_count: 6,
+        messages: (messages.iter().enumerate())
+            .map(|(n, text)| chasm_model::ChildMessage {
+                id: format!("m{n}"),
+                at_ms: None,
+                text: (*text).to_owned(),
+            })
+            .collect(),
+    });
+    // chasmd stands a task for the child while it works.
+    if working {
+        let mut task = chasm_model::TaskState::started(
+            TaskId::detached("c2"),
+            chasm_model::TaskKind::Subagent,
+            "Parser Scout",
+        );
+        task.item = Some(launch.id.clone());
+        task.backgrounded = true;
+        scene.live.tasks.push(task);
+    }
+    scene
+}
+
 /// Three background subagents at once: Sonnet working, Haiku needing
 /// approval, and one whose model nobody named, working; the lead idle.
 pub(crate) fn three() -> Scene {

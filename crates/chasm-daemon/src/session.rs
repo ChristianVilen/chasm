@@ -1039,8 +1039,11 @@ impl Actor {
             }
             self.commit();
             if self.decoding() {
-                if let Some((observer, provider)) = self.observation() {
-                    observer.refresh_streaming(provider, Instant::now());
+                let changed = (self.observation()).is_some_and(|(observer, provider)| {
+                    observer.refresh_streaming(provider, Instant::now())
+                });
+                if changed {
+                    self.publish_observed();
                 }
             } else {
                 self.observe();
@@ -1110,6 +1113,7 @@ impl Actor {
                 .chain(self.pending.iter().map(|(seq, item)| (*seq, item)))
                 .chain(projector.open_items())
                 .collect(),
+            observed: self.observer.as_ref().and_then(|o| o.observed()),
         };
         Some((&mut self.publish, items))
     }
@@ -1462,8 +1466,24 @@ impl Actor {
     /// loaded and its agent has named its session, and says whether
     /// anything did.
     fn observe(&mut self) -> bool {
-        self.observation()
-            .is_some_and(|(observer, provider)| observer.refresh(provider))
+        let changed = self
+            .observation()
+            .is_some_and(|(observer, provider)| observer.refresh(provider));
+        if changed {
+            self.publish_observed();
+        }
+        changed
+    }
+
+    /// Publishes what changed of the scopes the observer reads beside the
+    /// projection ([`crate::publish::session::Observed`]).
+    fn publish_observed(&mut self) {
+        if self.observer.as_ref().and_then(|o| o.observed()).is_none() {
+            return;
+        }
+        if let Some((publish, items)) = self.split() {
+            publish.observed(&items);
+        }
     }
 
     fn observation(&mut self) -> Option<(&mut dyn Observer, &str)> {

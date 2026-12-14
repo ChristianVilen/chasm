@@ -76,6 +76,7 @@ mod prompt;
 pub mod reducer;
 mod run;
 mod spool;
+mod time;
 mod title;
 
 pub use attachment::*;
@@ -89,4 +90,5 @@ pub use preview::*;
 pub use prompt::*;
 pub use run::*;
 pub use spool::*;
+pub use time::*;
 pub use title::*;

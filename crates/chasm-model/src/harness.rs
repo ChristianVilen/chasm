@@ -67,7 +67,8 @@ impl Harness {
             Self::Agy => HarnessCaps {
                 interrupt_turn_scoped: false,
                 stop_task: false,
-                subagent_items: false,
+                // Read from each subagent's own transcript.
+                subagent_items: true,
                 context_split: false,
                 reported_models: true,
                 approvals_mode: true,

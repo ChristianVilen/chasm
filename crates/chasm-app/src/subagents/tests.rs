@@ -403,39 +403,48 @@ fn stop_names_the_session_run_and_provider_task() {
 }
 
 #[test]
-fn a_detached_child_is_listed_once_and_only_while_it_works() {
-    // agy's: its launch never learns a task; chasmd stands a task of its
-    // own for the child while it works.
-    let mut scene = one(State::Starting);
-    let ItemBody::Subagent { agent, result, .. } = &mut scene.rows[1].item.body else {
-        unreachable!()
-    };
-    agent.detached = true;
-    agent.call = Some("c2".into());
-    *result = Some(chasm_model::ToolResult {
-        outcome: chasm_model::ToolOutcome::Success,
-        preview: String::new(),
-        full: None,
-        exit_code: None,
-        patch: Vec::new(),
-    });
-    let mut child = chasm_model::TaskState::started(
-        TaskId("agy-child:c2".into()),
-        chasm_model::TaskKind::Subagent,
-        "Parser Scout",
-    );
-    child.status = chasm_model::TaskStatus::Running;
-    scene.live.tasks.push(child);
+fn a_detached_child_is_one_subagent_that_opens_its_own_transcript() {
+    let scene = fixtures::detached(chasm_model::ChildStatus::Working, &["Halfway there."]);
     let agents = all(&scene);
-    assert_eq!(agents.len(), 1);
-    assert_eq!(agents[0].task, Some(TaskId("agy-child:c2".into())));
+    assert_eq!(agents.len(), 1, "{agents:#?}");
+    let agent = &agents[0];
+    assert_eq!(agent.task, Some(TaskId::detached("c2")));
+    assert!(agent.openable && agent.is_live());
+    assert_eq!(agent.launch.as_ref(), Some(&scene.rows[1].item.id));
+    assert_eq!(agent.model.as_deref(), Some("gemini-4-neon-high"));
+    assert_eq!(agent.step_count(), Some(6));
+    // Timed from its launch, which its own record of its start follows.
+    assert_eq!(agent.started_ms, Some(fixtures::STARTED_MS));
+    // Its call's acknowledgement and a message on its way aren't its report.
+    assert_eq!(agent.report_text, None);
+    // Its card is the same subagent.
     assert_eq!(
-        of_launch(&scene.rows[1].item, Some(&scene.live), &scene.rows),
-        None
+        of_launch(&scene.rows[1].item, Some(&scene.live), &scene.rows).as_ref(),
+        Some(agent)
     );
-    // Its child gone, nothing is left at work.
-    scene.live.tasks.clear();
-    assert!(all(&scene).is_empty());
+}
+
+#[test]
+fn a_settled_detached_child_reports_its_last_message_and_still_opens() {
+    let scene = fixtures::detached(
+        chasm_model::ChildStatus::Idle,
+        &["Halfway.", "  Found 412 files.  "],
+    );
+    let agents = all(&scene);
+    assert_eq!(agents.len(), 1, "{agents:#?}");
+    let agent = &agents[0];
+    assert_eq!(agent.phase, chasm_model::SubagentPhase::Finished);
+    assert_eq!(agent.task, Some(TaskId::detached("c2")));
+    assert!(agent.openable);
+    assert_eq!(agent.report_text.as_deref(), Some("Found 412 files."));
+    assert_eq!(agent.elapsed_ms(i64::MAX), Some(61_000));
+    // One whose work isn't known yet is its launch alone, with nothing
+    // to open.
+    let mut unknown = scene.clone();
+    unknown.live.children.clear();
+    let agents = all(&unknown);
+    assert_eq!(agents.len(), 1);
+    assert!(agents[0].task.is_none() && !agents[0].openable);
 }
 
 #[test]

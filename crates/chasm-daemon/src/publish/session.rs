@@ -29,9 +29,9 @@ use chasm_model::reducer::{ItemChange, ItemSeq};
 use chasm_model::{Item, ItemBody, ItemId, LiveState, ScopeId, SessionId, SpoolFile, SpoolPos};
 use chasm_protocol::wire::json_len;
 use chasm_protocol::{
-    CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, LiveSnapshot, Op, OutboxRow,
-    OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos, TimelineRow, Topic,
-    TopicSnapshot,
+    CommandCatalog, FetchBody, FetchError, FetchId, FetchReq, ItemRev, Key, LiveSnapshot, Op,
+    OutboxRow, OutboxStatus, PageCursor, ResetReason, Row, ServerMsg, SubId, TimelinePos,
+    TimelineRow, Topic, TopicSnapshot,
 };
 use rusqlite::Connection;
 
@@ -75,13 +75,29 @@ fn page_rows() -> usize {
 }
 
 /// What a session actor holds of its items: the cache, items final since
-/// the last commit, and items that may still change.
+/// the last commit, items that may still change, and the scopes the
+/// agent's own files give beside the projection.
 pub struct Items<'a> {
     pub cache: &'a Connection,
     pub session: &'a str,
     /// Items not committed yet, any seq; a later entry replaces an earlier
     /// one of the same seq.
     pub newer: Vec<(ItemSeq, &'a Item)>,
+    /// Reads the scopes the projection doesn't hold ([`Observed`]).
+    pub observed: Option<&'a dyn Observed>,
+}
+
+/// Scopes whose items the agent's own files give, read beside the
+/// projection and never in it, as an agy subagent's transcript
+/// ([`crate::harness::Observer::scope`]). Such a scope holds no projected
+/// item. Its items are whole, in order, each at its index as its
+/// [`TimelinePos`], and published by [`SessionPub::observed`].
+pub trait Observed {
+    /// Scope `scope`'s items, if it is one of these.
+    fn scope(&self, scope: &ScopeId) -> Option<&[Item]>;
+
+    /// Item `id` of one of these scopes.
+    fn item(&self, id: &ItemId) -> Option<&Item>;
 }
 
 impl Items<'_> {
@@ -97,8 +113,15 @@ impl Items<'_> {
             .map(|(seq, item)| (*seq, *item))
     }
 
+    fn observed(&self, scope: &ScopeId) -> Option<&[Item]> {
+        self.observed?.scope(scope)
+    }
+
     fn item(&self, id: &ItemId) -> Result<Option<Cow<'_, Item>>, String> {
         if let Some((_, item)) = self.newer(id) {
+            return Ok(Some(Cow::Borrowed(item)));
+        }
+        if let Some(item) = self.observed.and_then(|o| o.item(id)) {
             return Ok(Some(Cow::Borrowed(item)));
         }
         let cached = cache::item(self.cache(), self.session, id.as_str())?;
@@ -115,6 +138,9 @@ impl Items<'_> {
         limit: usize,
         max_bytes: usize,
     ) -> Result<(Vec<Clipped>, bool), String> {
+        if let Some(observed) = self.observed(scope) {
+            return Ok(observed_window(observed, before, limit, max_bytes));
+        }
         let mut rows = Vec::new();
         let mut newer = BTreeMap::new();
         for &(seq, item) in &self.newer {
@@ -166,6 +192,34 @@ impl Items<'_> {
 /// A published item and its seq, and the length of its whole text if that
 /// is cut short.
 type Clipped = (ItemSeq, Item, Option<u64>);
+
+/// [`Items::window`] of an [`Observed`] scope's `items`.
+fn observed_window(
+    items: &[Item],
+    before: Option<ItemSeq>,
+    limit: usize,
+    max_bytes: usize,
+) -> (Vec<Clipped>, bool) {
+    let end = before.map_or(items.len(), |b| (b.0 as usize).min(items.len()));
+    let mut rows = Vec::new();
+    let mut remaining = max_bytes;
+    for (ix, item) in items[..end].iter().enumerate().rev() {
+        if rows.len() == limit || (!rows.is_empty() && remaining < ROW_ENVELOPE) {
+            rows.reverse();
+            return (rows, true);
+        }
+        let (item, text_total) = clip(item.clone());
+        let bytes = ROW_ENVELOPE + json_len(&item).unwrap_or(0);
+        if bytes > remaining && !rows.is_empty() {
+            rows.reverse();
+            return (rows, true);
+        }
+        remaining = remaining.saturating_sub(bytes);
+        rows.push((ItemSeq(ix as u64), item, text_total));
+    }
+    rows.reverse();
+    (rows, false)
+}
 
 /// Bytes of a tool call's input string or a subagent's prompt a published
 /// row carries at most. Nothing reads the rest from the row, so this only
@@ -363,6 +417,8 @@ pub struct SessionPub {
     pub(crate) secret: Option<chasm_protocol::secret::Pending>,
     pub(crate) mcp: Option<(chasm_model::RunSeq, Vec<chasm_protocol::McpServer>)>,
     outputs: Outputs,
+    /// Each [`Observed`] scope as last published.
+    observed_sent: HashMap<ScopeId, Vec<Item>>,
 }
 
 /// Where a session's whole tool outputs are read: its runs' stdout, by its
@@ -437,6 +493,7 @@ impl SessionPub {
             secret: None,
             mcp: None,
             outputs: Outputs::default(),
+            observed_sent: HashMap::new(),
         }
     }
 
@@ -507,6 +564,15 @@ impl SessionPub {
             let counts = self.counts(items)?;
             let len = counts.scopes.get(&cache::scope_key(scope)).copied();
             (len.unwrap_or(0), counts.next)
+        };
+        let (len, next) = match items.observed(scope) {
+            Some(observed) => {
+                (self.observed_sent)
+                    .entry(scope.clone())
+                    .or_insert_with(|| observed.to_vec());
+                (observed.len() as u64, ItemSeq(observed.len() as u64))
+            }
+            None => (len, next),
         };
         let (rows, more) = items.window(scope, None, tail as usize, SNAPSHOT_BYTES)?;
         let older = more.then(|| self.cursor(rows.first().map_or(next, |(seq, ..)| *seq)));
@@ -868,6 +934,85 @@ impl SessionPub {
             }
             if !ops.is_empty() {
                 self.push(ix, ops, items);
+            }
+        }
+        self.subs.retain(|s| !s.conn.is_closed());
+    }
+
+    /// Publishes what changed of each [`Observed`] scope a subscription
+    /// follows since it was last published: its new and changed items, the
+    /// ones it no longer has, and its length.
+    pub fn observed(&mut self, items: &Items) {
+        if self.paused.is_some() {
+            return;
+        }
+        self.subs.retain(|s| !s.conn.is_closed());
+        // Those shown before too, so a change while none follows one still
+        // takes a new revision.
+        let mut scopes: Vec<ScopeId> = self.observed_sent.keys().cloned().collect();
+        for s in &self.subs {
+            if let SubKind::Timeline { scope, .. } = &s.kind
+                && items.observed(scope).is_some()
+                && !scopes.contains(scope)
+            {
+                scopes.push(scope.clone());
+            }
+        }
+        for scope in scopes {
+            let Some(now) = items.observed(&scope) else {
+                self.observed_sent.remove(&scope);
+                continue;
+            };
+            let before = self.observed_sent.remove(&scope).unwrap_or_default();
+            let changed: Vec<usize> = (0..now.len())
+                .filter(|&ix| before.get(ix) != Some(&now[ix]))
+                .collect();
+            let gone: Vec<ItemId> = (before.iter().skip(now.len()))
+                .map(|i| i.id.clone())
+                .collect();
+            let resized = now.len() != before.len();
+            self.observed_sent.insert(scope.clone(), now.to_vec());
+            if changed.is_empty() && !resized {
+                continue;
+            }
+            let revs: Vec<(usize, ItemRev)> = (changed.iter())
+                .map(|&ix| {
+                    self.rev += 1;
+                    self.revs.insert(now[ix].id.clone(), self.rev);
+                    let rev = ItemRev {
+                        epoch: self.epoch,
+                        n: self.rev,
+                    };
+                    (ix, rev)
+                })
+                .collect();
+            for ix in 0..self.subs.len() {
+                let s = &self.subs[ix];
+                if !matches!(&s.kind, SubKind::Timeline { scope: shown, .. } if *shown == scope) {
+                    continue;
+                }
+                let low = s.low().0 as usize;
+                let mut ops: Vec<Op> = (revs.iter())
+                    .filter(|(at, _)| *at >= low)
+                    .map(|&(at, rev)| {
+                        let (item, text_total) = clip(now[at].clone());
+                        Op::Upsert(Box::new(Row::Item(TimelineRow {
+                            pos: TimelinePos(at as u64),
+                            rev,
+                            item,
+                            text_total,
+                        })))
+                    })
+                    .collect();
+                ops.extend((gone.iter()).map(|id| Op::Remove(Key::Item { id: id.clone() })));
+                if resized {
+                    ops.push(Op::Len {
+                        len: now.len() as u64,
+                    });
+                }
+                if !ops.is_empty() {
+                    self.push(ix, ops, items);
+                }
             }
         }
         self.subs.retain(|s| !s.conn.is_closed());
@@ -1348,6 +1493,7 @@ mod tests {
         let items = Items {
             cache: &cache,
             session: SESSION,
+            observed: None,
             newer: vec![
                 (ItemSeq(3), &stale),
                 (ItemSeq(4), &last),
@@ -1390,6 +1536,7 @@ mod tests {
             cache: &cache,
             session: SESSION,
             newer: vec![],
+            observed: None,
         };
         let exact = row_cost(&preview) + row_cost(&small);
         let newest = (ItemSeq(1), preview, Some((ROW_TEXT_BYTES + 1) as u64));
@@ -1413,6 +1560,7 @@ mod tests {
             cache: &cache,
             session: SESSION,
             newer: vec![(ItemSeq(0), &full)],
+            observed: None,
         };
         let (rows, more) = items.window(&MAIN, None, 1, PAGE_BYTES).unwrap();
         assert!(!more);
@@ -1436,6 +1584,7 @@ mod tests {
             cache: &cache,
             session: SESSION,
             newer: vec![],
+            observed: None,
         };
         for (before, start) in [(None, 1), (Some(ItemSeq(MAX_TAIL.into())), 0)] {
             let (rows, more) = items
@@ -1467,6 +1616,7 @@ mod tests {
             cache: &cache,
             session: SESSION,
             newer: vec![],
+            observed: None,
         };
         // Row 1 must be measured to discover it won't fit. Row 0 is never needed.
         assert_eq!(
@@ -1539,6 +1689,7 @@ mod tests {
             cache: &reader,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: vec![(ItemSeq(0), &big)],
+            observed: None,
         };
         let (stream, peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1613,6 +1764,7 @@ mod tests {
             cache: &reader,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: vec![(ItemSeq(0), &start)],
+            observed: None,
         };
         let (stream, peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1647,6 +1799,7 @@ mod tests {
                 cache: &reader,
                 session: "01M91M5TCT9HJRT52DHQ2HS1QE",
                 newer: vec![(ItemSeq(0), &now)],
+                observed: None,
             };
             publish.changes(&[append], &items);
         };
@@ -1675,6 +1828,7 @@ mod tests {
             cache: &reader,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: vec![(ItemSeq(1), &marker)],
+            observed: None,
         };
         publish.changes(
             &[ItemChange::Upsert {
@@ -1830,6 +1984,7 @@ mod tests {
             cache: &reader,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: Vec::new(),
+            observed: None,
         };
         let conn = |stream: UnixStream| {
             let conn = Arc::new(Conn::new(stream, Limits::default()));
@@ -1896,6 +2051,7 @@ mod tests {
             cache: &reader,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: Vec::new(),
+            observed: None,
         };
         let (stream, peer) = UnixStream::pair().unwrap();
         peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -1964,6 +2120,7 @@ mod tests {
             cache: &reader,
             session: "01M91M5TCT9HJRT52DHQ2HS1QE",
             newer: Vec::new(),
+            observed: None,
         };
         let live = LiveState::default();
         let mut publish = SessionPub::new(session, 1);

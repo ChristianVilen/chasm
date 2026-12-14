@@ -821,3 +821,89 @@ fn a_drag_let_go_in_its_first_move_still_sizes_the_pane(cx: &mut TestAppContext)
     frames(cx);
     assert_eq!(pane_width(cx).round(), (half + px(150.)).round());
 }
+
+/// Item `k` of detached child `c2`'s scope, as chasmd reads it from the
+/// child's own transcript.
+fn child_item(k: u64, status: &str, body: serde_json::Value) -> TimelineRow {
+    let item = serde_json::from_value(json!({
+        "id": format!("step:conv:{k}:2"),
+        "scope": {"Agent": {"task": TaskId::detached("c2")}},
+        "status": status,
+        "at_ms": fixtures::STARTED_MS + 1_000 * k as i64,
+        "body": body,
+    }))
+    .unwrap();
+    fixtures::row(k, item)
+}
+
+#[gpui::test]
+fn a_detached_childs_card_opens_its_transcript_and_its_report_ends_it(cx: &mut TestAppContext) {
+    use chasm_model::ChildStatus;
+    let (chat, cx) = shown(cx, &fixtures::detached(ChildStatus::Working, &[]));
+    let c2 = TaskId::detached("c2");
+    let card = chat.read_with(cx, |chat, cx| chat.session_subagents(cx));
+    assert_eq!(card.len(), 1);
+    assert!(card[0].openable && card[0].task.as_ref() == Some(&c2));
+    open(&chat, &c2, cx);
+    assert_eq!(holders(cx, &c2), 1);
+    let scope = ScopeId::Agent { task: c2.clone() };
+    let call = |k, command: &str, result: serde_json::Value| {
+        let status = if result.is_null() {
+            "Streaming"
+        } else {
+            "Complete"
+        };
+        child_item(
+            k,
+            status,
+            json!({"ToolCall": {
+                "tool": "Bash", "name": "Bash", "input": {"command": command},
+                "result": result,
+            }}),
+        )
+    };
+    let rows = vec![
+        child_item(
+            1,
+            "Complete",
+            json!({"AssistantText": {"text": "Counting files."}}),
+        ),
+        call(2, "ls", json!({"outcome": "Success", "preview": "src"})),
+        call(3, "find . | wc -l", serde_json::Value::Null),
+    ];
+    serve_scope(cx, 1, scope.clone(), 400, rows.clone());
+    frames(cx);
+    // Its latest call shows live, as a native subagent's does.
+    let keys = pane_rows(&chat, cx);
+    assert!(
+        matches!(keys.last(), Some(RowKey::Live(s, _)) if *s == scope),
+        "{keys:?}"
+    );
+    assert!(!shows(cx, "agent-pane-note"));
+
+    // It settles and reports in its last message.
+    let done = fixtures::detached(ChildStatus::Idle, &["Halfway.", "Found 412 files."]);
+    serve_live(cx, vec![(1, done.snapshot())], 1);
+    let mut rows = rows;
+    rows[2] = call(
+        3,
+        "find . | wc -l",
+        json!({"outcome": "Success", "preview": "412"}),
+    );
+    serve_scope(cx, 1, scope, 401, rows);
+    frames(cx);
+    assert_eq!(opened_task(&chat, cx), Some(c2.clone()));
+    let report = chat.read_with(cx, |chat, cx| {
+        let agent = chat.find_subagent(&c2, cx)?;
+        chat.pane_report(&agent, cx)
+    });
+    assert_eq!(report.as_deref(), Some("Found 412 files."));
+    chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
+    frames(cx);
+    assert!(shows(cx, "agent-pane-note"));
+    assert!(shows(cx, "agent-pane-report"));
+}
+
+fn opened_task(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> Option<TaskId> {
+    chat.read_with(cx, |chat, _| chat.subagent_open().cloned())
+}

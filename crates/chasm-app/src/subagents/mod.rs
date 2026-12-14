@@ -2,7 +2,8 @@
 //! cards, dock and pane, the header, the tabs and the sidebar.
 //!
 //! A subagent is its task ([`TaskId`]). What is known of one is spread
-//! over its launch item, its task in [`LiveState`] and its report item;
+//! over its launch item, its task in [`LiveState`] and its report item,
+//! or for a detached child (agy's) its work in [`LiveState::children`];
 //! [`Subagent`] puts them together, taking each fact from the freshest
 //! source that has it. Any of them may be missing: the launch item may be
 //! on a page of the timeline that isn't loaded, the task gone with its
@@ -15,8 +16,8 @@ pub mod tape;
 pub(crate) mod fixtures;
 
 use chasm_model::{
-    Harness, Item, ItemBody, ItemId, LiveState, RunState, StepCounts, StepKind, StepMark,
-    SubagentPhase, SubagentStats, TaskId, TaskKind, TaskState, TaskStatus,
+    ChildWork, Harness, Item, ItemBody, ItemId, LiveState, RunState, StepCounts, StepKind,
+    StepMark, SubagentPhase, SubagentStats, TaskId, TaskKind, TaskState, TaskStatus,
 };
 use chasm_protocol::TimelineRow;
 use chasm_protocol::{Action, SessionId};
@@ -89,7 +90,7 @@ pub struct Subagent {
     /// Its transcript or output file.
     pub output_file: Option<String>,
     /// It has a transcript of its own to open in the pane: it has a task
-    /// and was launched by an item. agy's children have none.
+    /// and was launched by an item.
     pub openable: bool,
 }
 
@@ -224,6 +225,9 @@ impl Subagent {
         let task = parts.task;
         let launch = parts.launch;
         let report = parts.report;
+        // A detached child's work, which names its task.
+        let child = (live.into_iter().flat_map(|l| &l.children))
+            .find(|c| task_id.as_ref() == Some(&c.task()));
         if task.is_none() && launch.is_none() && report.is_none() {
             return None;
         }
@@ -308,6 +312,7 @@ impl Subagent {
         let model = named(agent.and_then(|a| a.model.as_deref()))
             .or_else(|| named(report_body.and_then(|r| r.model.as_deref())))
             .or_else(|| named(task.and_then(|t| t.model.as_deref())))
+            .or_else(|| named(child.and_then(|c| c.model.as_deref())))
             .or_else(|| named(agent.and_then(|a| a.requested_model.as_deref())))
             .map(str::to_owned);
         let agent_type = (agent.and_then(|a| a.agent_type.as_deref()))
@@ -331,9 +336,15 @@ impl Subagent {
         let steps = (task.and_then(TaskState::step_count))
             .into_iter()
             .chain(stats.steps)
+            .chain(child.map(|c| c.step_count))
             .max();
         let report_text = match (report_body, launch_body) {
             (Some(r), _) => r.text.clone(),
+            // A detached child's call only started it; it reports in its
+            // last message, once it settles.
+            (None, _) if child.is_some() => (child.and_then(ChildWork::report))
+                .filter(|_| !phase.is_live())
+                .map(str::to_owned),
             // One that reports in its result; a background launch's result
             // is its acknowledgement, never its report.
             (
@@ -343,7 +354,7 @@ impl Subagent {
                     agent,
                     ..
                 }),
-            ) if !agent.background => Some(result.preview.clone()),
+            ) if !agent.background && !agent.detached => Some(result.preview.clone()),
             _ => None,
         }
         .filter(|t| !t.trim().is_empty());
@@ -351,10 +362,12 @@ impl Subagent {
         // launch once its task arrives.
         let started_ms = (task.and_then(|t| t.started_ms))
             .into_iter()
+            .chain(child.and_then(|c| c.started_ms))
             .chain(launch_item.map(|i| i.at_ms))
             .min();
         let ended_ms = (launch_body.and_then(|b| *b.ended_ms))
             .or(report.map(|r| r.at_ms))
+            .or(child.and_then(|c| c.ended_ms))
             .filter(|_| !phase.is_live());
         // Its report, once made, says which launch is its own
         // ([`Parts::claims`]); before that its task does.
@@ -485,8 +498,7 @@ pub fn phase_glyph(phase: SubagentPhase) -> AnyElement {
 /// rows of its main timeline (`TimelineView::rows.values()`), in the
 /// order they started. One whose launch item isn't loaded is still listed
 /// from its task or its report; a subagent's own subagents are left to
-/// its transcript, and a detached child (agy's) to its launch item's card
-/// while its task stands for it.
+/// its transcript.
 pub fn subagents<'a>(
     live: Option<&'a LiveState>,
     main: impl IntoIterator<Item = &'a TimelineRow>,
@@ -511,13 +523,13 @@ pub fn find<'a>(
 
 /// The subagent launch item `item` started, as [`subagents`] would list
 /// it, whether or not it has a task yet: for its card. `None` for any
-/// other item, and for a detached child's launch.
+/// other item.
 pub fn of_launch<'a>(
     item: &'a Item,
     live: Option<&'a LiveState>,
     main: impl IntoIterator<Item = &'a TimelineRow>,
 ) -> Option<Subagent> {
-    if !is_native_launch(item) {
+    if !matches!(item.body, ItemBody::Subagent { .. }) {
         return None;
     }
     // The card's own item, loaded or not among `main`.
@@ -532,14 +544,12 @@ pub fn of_launch<'a>(
     };
     part.launch = Some(item);
     if part.task_id.is_none()
-        && let ItemBody::Subagent {
-            task: Some(task), ..
-        } = &item.body
+        && let Some(task) = launch_task(item, live)
     {
-        part.task_id = Some(task.clone());
         part.task = live
-            .and_then(|l| l.task(task))
+            .and_then(|l| l.task(&task))
             .filter(|t| t.is_own_subagent());
+        part.task_id = Some(task);
     }
     Subagent::assemble(part, live)
 }
@@ -585,10 +595,18 @@ impl Parts<'_> {
     }
 }
 
-/// A launch item of a subagent the native surfaces show: not a detached
-/// child, which its own card and the live state's children tell of.
-fn is_native_launch(item: &Item) -> bool {
-    matches!(&item.body, ItemBody::Subagent { agent, .. } if !agent.detached)
+/// The task subagent launch `item` names. A detached child's is its
+/// call's ([`ChildWork::task`]), once `live` tells of its work.
+fn launch_task(item: &Item, live: Option<&LiveState>) -> Option<TaskId> {
+    let ItemBody::Subagent { task, agent, .. } = &item.body else {
+        return None;
+    };
+    if let Some(task) = task {
+        return Some(task.clone());
+    }
+    let call = agent.call.as_deref().filter(|_| agent.detached)?;
+    let child = (live?.children.iter()).find(|c| c.call == call)?;
+    Some(child.task())
 }
 
 /// Every subagent's parts, from `live` and `main`. A subagent is its
@@ -612,14 +630,13 @@ fn join<'a>(
     let mut untold: Vec<&'a Item> = Vec::new();
     for row in main {
         match &row.item.body {
-            ItemBody::Subagent { .. } if !is_native_launch(&row.item) => {}
-            ItemBody::Subagent {
-                task: Some(task), ..
-            } => {
-                let ix = at(&mut parts, task);
-                parts[ix].launch = Some(&row.item);
-            }
-            ItemBody::Subagent { task: None, .. } => untold.push(&row.item),
+            ItemBody::Subagent { .. } => match launch_task(&row.item, live) {
+                Some(task) => {
+                    let ix = at(&mut parts, &task);
+                    parts[ix].launch = Some(&row.item);
+                }
+                None => untold.push(&row.item),
+            },
             ItemBody::SubagentReport { task, .. } => {
                 let ix = at(&mut parts, task);
                 parts[ix].report = Some(&row.item);

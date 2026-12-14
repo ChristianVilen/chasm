@@ -215,6 +215,7 @@ mod tests {
         upto: u64,
     ) -> Vec<(String, u64, i64, Option<i64>)> {
         let items = Items {
+            observed: None,
             cache,
             session: SESSION,
             newer: newer.to_vec(),
@@ -260,6 +261,7 @@ mod tests {
         )]);
         assert_eq!(listed(&blank, &[], 1)[0].0, "hello");
         let items = Items {
+            observed: None,
             cache: &cache,
             session: SESSION,
             newer: Vec::new(),
@@ -362,6 +364,7 @@ mod tests {
         added.id = ItemId::user("u-added");
         let newer = [(ItemSeq(3), &added)];
         let items = Items {
+            observed: None,
             cache: &cache,
             session: SESSION,
             newer: newer.to_vec(),
