@@ -310,13 +310,16 @@ impl Keymap {
     /// chord, a ⌘ one before the rest, else the prefix and the first key
     /// after it, if there is a prefix. `None` when no key runs it.
     pub fn shortcut(&self, cmd: Cmd) -> Option<String> {
+        self.direct_shortcut(cmd).or_else(|| self.prefixed(cmd))
+    }
+
+    /// How the first direct chord that runs `cmd` is shown, a ⌘ one
+    /// before the rest; `None` when only the prefix or no key runs it.
+    pub fn direct_shortcut(&self, cmd: Cmd) -> Option<String> {
         let direct = || self.direct.iter().filter(|(_, c, _)| *c == cmd);
-        let chord = (direct().find(|(k, _, _)| parse_key(k).is_ok_and(|k| k.cmd)))
-            .or_else(|| direct().next());
-        if let Some((key, _, _)) = chord {
-            return Some(display_key(key));
-        }
-        self.prefixed(cmd)
+        let (key, _, _) = (direct().find(|(k, _, _)| parse_key(k).is_ok_and(|k| k.cmd)))
+            .or_else(|| direct().next())?;
+        Some(display_key(key))
     }
 
     fn prefixed(&self, cmd: Cmd) -> Option<String> {
@@ -657,6 +660,12 @@ pub fn shortcut(cmd: Cmd, cx: &App) -> Option<String> {
     cx.try_global::<Current>()?.0.shortcut(cmd)
 }
 
+/// How `cmd`'s direct chord is shown in a hint, as the keymap in force has
+/// it; `None` if no chord runs it.
+pub fn direct_shortcut(cmd: Cmd, cx: &App) -> Option<String> {
+    with_current(cx, |map| map.direct_shortcut(cmd))
+}
+
 fn composer_cap(key: &str) -> String {
     display_key(key).replace('↩', "↵").replace("Esc", "esc")
 }
@@ -806,6 +815,14 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
         };
         for ctx in contexts(reach) {
             bind(cx, key, Run(*cmd), &ctx);
+        }
+        // Pressed again in the window chooser, its key lists every
+        // profile's windows, or the profile shown's again.
+        if *cmd == Cmd::ChooseWindow {
+            let field = format!("{} > Editor", crate::chooser::KEY_CONTEXT);
+            for ctx in [crate::chooser::KEY_CONTEXT, field.as_str()] {
+                bind(cx, key, crate::chooser::ToggleProfiles, ctx);
+            }
         }
     }
 

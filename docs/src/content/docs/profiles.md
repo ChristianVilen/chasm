@@ -97,6 +97,7 @@ If a directory matches no profile's `roots`, or ties between two profiles at the
 
 - Open the profile switcher with `switch-profile` (**Option+Cmd+P** on macOS; prefix **Ctrl+P** on both macOS and Linux) or click the profile button in the sidebar. The switcher is available whenever two or more profiles are configured.
 - **Back and Forward** (`navigate-back` and `navigate-forward`; see [Tabs and splits](/workspace/#tabs-and-splits) and [Keys](/keys/)) automatically switch profiles when retracing visits across profiles. Switching profiles with the switcher counts as a visit, so Back returns to where you were in the previous profile.
+- **`choose-window`** (**Cmd+P** on macOS, **Ctrl+Shift+O** on Linux) lists the active profile's worktrees and tabs. Press the key again while it is open to list every profile's; choosing another profile's worktree or tab switches to that profile and shows it.
 - **Next attention** (`next-attention`: **Shift+Cmd+A** on macOS, **Ctrl+Shift+A** on Linux, or prefix **Space**) stays within the active profile, even when it wraps around.
 - When you start an agent or shell in a directory outside every profile's `roots`, the app opens the profile switcher so you can assign a profile to that path and retry automatically.
 

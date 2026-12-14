@@ -4,7 +4,7 @@
 
 use std::rc::Rc;
 
-use chasm_model::ActionId;
+use chasm_model::{ActionId, WindowId};
 use chasm_protocol::layout::LayoutAction;
 use chasm_protocol::{ActResult, Action, ProjectId, WorktreeRef};
 use gpui::{AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
@@ -63,7 +63,8 @@ pub(super) struct PendingJump {
 
 enum Jump {
     Show(Selection),
-    Worktree(WorktreeRef),
+    /// The worktree, and that tab of it if one is given.
+    Worktree(WorktreeRef, Option<WindowId>),
     /// The pending Back or Forward visit, going `forward` or not.
     Navigate {
         forward: bool,
@@ -260,11 +261,13 @@ impl Shell {
         self.jump_to(profile.to_owned(), Jump::Show(selection), cx)
     }
 
-    /// Selects `worktree` once its profile shows, if it is another
-    /// profile's project's; `false` if it is the profile shown's.
+    /// Selects `worktree`, and its tab `tab` if one is given, once its
+    /// profile shows, if it is another profile's project's; `false` if it
+    /// is the profile shown's.
     pub(super) fn worktree_elsewhere(
         &mut self,
         worktree: &WorktreeRef,
+        tab: Option<WindowId>,
         cx: &mut Context<Self>,
     ) -> bool {
         self.pending_jump = None;
@@ -274,7 +277,11 @@ impl Shell {
         let Some(profile) = self.all.worktree_profile(worktree) else {
             return false;
         };
-        self.jump_to(profile.to_owned(), Jump::Worktree(worktree.clone()), cx)
+        self.jump_to(
+            profile.to_owned(),
+            Jump::Worktree(worktree.clone(), tab),
+            cx,
+        )
     }
 
     /// Switches to `profile` for the pending Back or Forward visit;
@@ -317,11 +324,12 @@ impl Shell {
         };
         // What went or archived meanwhile isn't shown.
         let selection = match jump.target {
-            Jump::Worktree(worktree) => {
+            Jump::Worktree(worktree, tab) => {
                 let there = self.model.worktree(&worktree).is_some();
-                return match there {
-                    true => self.select_worktree_showing(worktree, None, cx),
-                    false => self.hint("That worktree is gone", cx),
+                return match (there, tab) {
+                    (true, None) => self.select_worktree_showing(worktree, None, cx),
+                    (true, Some(tab)) => self.select_tab_of(worktree, tab, cx),
+                    (false, _) => self.hint("That worktree is gone", cx),
                 };
             }
             Jump::Navigate { forward } => return self.land_navigation(forward, cx),
@@ -477,7 +485,7 @@ impl Shell {
                 };
                 self.layout_with_intent(*action, intent, cx);
                 if let (Some(worktree), Some(chosen)) = (worktree, unplaced.chosen) {
-                    self.jump_to(chosen, Jump::Worktree(worktree), cx);
+                    self.jump_to(chosen, Jump::Worktree(worktree, None), cx);
                 }
             }
         }

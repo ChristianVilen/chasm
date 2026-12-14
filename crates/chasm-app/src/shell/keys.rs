@@ -611,7 +611,18 @@ impl Shell {
                     _ => None,
                 };
                 let rows = chooser::window_rows(&self.model, view, current.as_ref());
-                cx.new(|cx| Chooser::new(mode, rows, window, cx))
+                // With profiles to tell apart, every profile's too.
+                let scopes = (self.profile.clone().filter(|_| self.all.multi())).map(|shown| {
+                    let other =
+                        chooser::every_profile_rows(&self.all, &shown, view, current.as_ref());
+                    chooser::Scopes {
+                        all: self.all.clone(),
+                        shown,
+                        other,
+                        everywhere: false,
+                    }
+                });
+                cx.new(|cx| Chooser::windows(rows, scopes, window, cx))
             }
             chooser::Mode::Switch => {
                 let view = match self.hub.read(cx).view(&self.workspace) {
@@ -1082,13 +1093,17 @@ impl Shell {
         }
     }
 
-    /// Shows tab `window` of `worktree`, which needn't be the one shown.
-    fn select_tab_of(
+    /// Shows tab `window` of `worktree`, which needn't be the one shown,
+    /// nor the profile shown's.
+    pub(super) fn select_tab_of(
         &mut self,
         worktree: WorktreeRef,
         window: chasm_model::WindowId,
         cx: &mut Context<Self>,
     ) {
+        if self.worktree_elsewhere(&worktree, Some(window), cx) {
+            return;
+        }
         self.layout(
             LayoutAction::SelectTab {
                 target: workspace::target(&worktree),

@@ -6,6 +6,7 @@ use super::super::sidebar_view::tests::{index_events, mount};
 use super::super::tests::{ack, id, last_acted, serve_chats, workspace_events_for_profile};
 use super::super::*;
 use super::Destination;
+use crate::chooser::{Chooser, Target};
 use crate::sidebar::model::tests::{of, profile_row, project, session, terminal, worktree};
 
 fn start(cx: &mut TestAppContext) -> (Entity<Shell>, &mut VisualTestContext) {
@@ -516,4 +517,85 @@ fn placed(to: Destination) -> crate::workspace::Place {
         Destination::Place(place) => place,
         _ => panic!("expected a pane in the profile shown"),
     }
+}
+
+const CHOOSE_WINDOW: &str = chasm_editor::by_platform!("cmd-p", "ctrl-shift-o");
+
+/// What the open window chooser lists, and whether it is every
+/// profile's list.
+fn chooser_lists(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (Vec<Target>, bool) {
+    shell.read_with(cx, |shell, cx| {
+        let open = shell.chooser.as_ref().expect("the chooser is open");
+        let chooser = open.view.clone().downcast::<Chooser>().unwrap();
+        let chooser = chooser.read(cx);
+        (chooser.shown_targets(), chooser.everywhere())
+    })
+}
+
+#[gpui::test]
+fn the_window_chooser_s_key_again_lists_and_reaches_every_profile(cx: &mut TestAppContext) {
+    let (shell, cx) = two_profiles(cx);
+    let home = |path: &str| WorktreeRef {
+        project: ProjectId("p".into()),
+        path: path.into(),
+    };
+    let work = WorktreeRef {
+        project: ProjectId("q".into()),
+        path: "/q".into(),
+    };
+    cx.simulate_keystrokes(CHOOSE_WINDOW);
+    let (local, everywhere) = chooser_lists(&shell, cx);
+    assert!(!everywhere);
+    assert!(local.contains(&Target::Worktree(home("/p"))));
+    assert!(!local.contains(&Target::Worktree(work.clone())));
+    // Pressed again, it lists work's windows after home's.
+    cx.simulate_keystrokes(CHOOSE_WINDOW);
+    let (global, everywhere) = chooser_lists(&shell, cx);
+    assert!(everywhere);
+    assert_eq!(global[..local.len()], local[..]);
+    assert_eq!(
+        global[local.len()..],
+        [
+            Target::Worktree(work.clone()),
+            Target::Tab(work.clone(), id(3))
+        ]
+    );
+    // And once more, home's alone.
+    cx.simulate_keystrokes(CHOOSE_WINDOW);
+    assert_eq!(chooser_lists(&shell, cx), (local, false));
+    cx.simulate_keystrokes(CHOOSE_WINDOW);
+    // A search finds work's tab, by its project's name.
+    cx.simulate_input("two");
+    let (found, _) = chooser_lists(&shell, cx);
+    assert_eq!(found[1], Target::Tab(work.clone(), id(3)));
+    // Choosing it switches to work, then shows the tab.
+    let hub = cx.update(|_, cx| SyncHub::global(cx));
+    let before = hub.read_with(cx, |hub, _| hub.acted().len());
+    cx.simulate_keystrokes("down enter");
+    let actions = acted_since(cx, before);
+    let [(switch, Action::SetActiveProfile { profile })] = actions.as_slice() else {
+        panic!("expected only a profile switch, got {actions:?}");
+    };
+    assert_eq!(profile, "work");
+    shell.read_with(cx, |shell, _| assert!(shell.chooser.is_none()));
+    let before = hub.read_with(cx, |hub, _| hub.acted().len());
+    publish_for(cx, 3, true, Some("work".into()));
+    ack(
+        cx,
+        *switch,
+        ActResult::Done {
+            created: None,
+            draft_rev: None,
+        },
+    );
+    let actions = acted_since(cx, before);
+    let [
+        (_, Action::Layout(LayoutAction::SelectTab { target, window })),
+        (_, Action::Layout(LayoutAction::SelectWorktree { worktree, .. })),
+    ] = actions.as_slice()
+    else {
+        panic!("expected the tab and its worktree selected, got {actions:?}");
+    };
+    assert_eq!((&target.worktree, *window), (&work, id(3)));
+    assert_eq!(worktree, &work);
 }

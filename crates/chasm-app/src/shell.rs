@@ -1501,7 +1501,7 @@ impl Shell {
 
     /// Opens the project and shows `worktree`'s active tab or empty state.
     fn select_worktree(&mut self, worktree: WorktreeRef, cx: &mut Context<Self>) {
-        if self.worktree_elsewhere(&worktree, cx) {
+        if self.worktree_elsewhere(&worktree, None, cx) {
             return;
         }
         self.select_worktree_showing(worktree, None, cx);

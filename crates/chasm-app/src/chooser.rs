@@ -1,5 +1,6 @@
 //! A list to pick from, with a search field over it: the window chooser
-//! (every worktree and its tabs, as tmux's choose-tree), the project
+//! (every worktree and its tabs, as tmux's choose-tree, of the profile
+//! shown or, once its key is pressed again, of every profile), the project
 //! switcher, which goes back to where the user was in a project, and the
 //! project picker, which opens a shell in a project, registering a
 //! repository that isn't one yet.
@@ -43,7 +44,15 @@ use crate::workspace;
 
 actions!(
     chooser,
-    [Next, Previous, Confirm, ConfirmOther, Dismiss, Complete]
+    [
+        Next,
+        Previous,
+        Confirm,
+        ConfirmOther,
+        Dismiss,
+        Complete,
+        ToggleProfiles
+    ]
 );
 
 /// The chooser's key context.
@@ -135,6 +144,9 @@ pub struct Row {
     /// Said before its title, which is then a name: what picking it
     /// makes.
     pub verb: Option<&'static str>,
+    /// In the window chooser of every profile, the profile of a project
+    /// other than the profile shown's.
+    pub profile: Option<String>,
 }
 
 impl Default for Target {
@@ -152,52 +164,103 @@ pub fn window_rows(
 ) -> Vec<Row> {
     let mut rows = Vec::new();
     for project in &model.projects {
-        for group in &project.worktrees {
-            let worktree = WorktreeRef {
-                project: project.id.clone(),
-                path: group.path.clone(),
-            };
-            let tabs = view
-                .and_then(|v| v.layouts.get(&worktree))
-                .map_or_else(Vec::new, |l| {
-                    workspace::tabs(l, model, |_| sidebar::Mark::default())
-                });
-            let here = current == Some(&worktree);
-            rows.push(Row {
-                target: Target::Worktree(worktree.clone()),
-                project: project.name.clone(),
-                glyph: group.folder.then(|| (Icon::Folder, style::faint())),
-                panes: 0,
-                number: None,
-                title: group.label.clone(),
-                detail: project.name.clone(),
-                path: crate::paths::tilde(&group.path),
-                current: here && tabs.is_empty(),
-                tabs: Some(tabs.len()),
-                pr: group.pr.clone(),
-                ..Row::default()
-            });
-            for tab in tabs {
-                rows.push(Row {
-                    target: Target::Tab(worktree.clone(), tab.id),
-                    project: project.name.clone(),
-                    glyph: tab.agent.as_ref().map(|a| sidebar::agent_glyph(Some(a))),
-                    panes: tab.panes.len(),
-                    number: Some(tab.number),
-                    title: tab.name,
-                    detail: match group.folder {
-                        true => format!("{} · {}", project.name, group.label),
-                        false => format!("{} › {}", project.name, group.label),
-                    },
-                    path: crate::paths::tilde(&group.path),
-                    current: here && tab.active,
-                    tabs: None,
-                    ..Row::default()
-                });
-            }
-        }
+        project_window_rows(&mut rows, project, model, view, current, None);
     }
     rows
+}
+
+/// The window chooser's rows of every profile, `all` holding every
+/// profile's: the projects of `shown`, and those of none, as
+/// [`window_rows`] lists them, then each other profile's in config order,
+/// their rows saying whose they are.
+pub fn every_profile_rows(
+    all: &SidebarModel,
+    shown: &str,
+    view: Option<&WorkspaceView>,
+    current: Option<&WorktreeRef>,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let of = |p: &&sidebar::model::ProjectGroup| p.profile.as_deref().unwrap_or(shown).to_owned();
+    for project in all.projects.iter().filter(|p| of(p) == shown) {
+        project_window_rows(&mut rows, project, all, view, current, None);
+    }
+    for profile in all.profiles.iter().filter(|p| p.id != shown) {
+        for project in all.projects.iter().filter(|p| of(p) == profile.id) {
+            let whose = Some(profile.id.clone());
+            project_window_rows(&mut rows, project, all, view, current, whose);
+        }
+    }
+    // A project of a profile config no longer sets is listed last.
+    let known = |id: &str| id == shown || all.profile(id).is_some();
+    for project in all.projects.iter().filter(|p| !known(&of(p))) {
+        project_window_rows(
+            &mut rows,
+            project,
+            all,
+            view,
+            current,
+            project.profile.clone(),
+        );
+    }
+    rows
+}
+
+/// `project`'s worktrees, each followed by its tabs, `profile` the other
+/// profile it is of.
+fn project_window_rows(
+    rows: &mut Vec<Row>,
+    project: &sidebar::model::ProjectGroup,
+    model: &SidebarModel,
+    view: Option<&WorkspaceView>,
+    current: Option<&WorktreeRef>,
+    profile: Option<String>,
+) {
+    for group in &project.worktrees {
+        let worktree = WorktreeRef {
+            project: project.id.clone(),
+            path: group.path.clone(),
+        };
+        let tabs = view
+            .and_then(|v| v.layouts.get(&worktree))
+            .map_or_else(Vec::new, |l| {
+                workspace::tabs(l, model, |_| sidebar::Mark::default())
+            });
+        let here = current == Some(&worktree);
+        rows.push(Row {
+            target: Target::Worktree(worktree.clone()),
+            project: project.name.clone(),
+            glyph: group.folder.then(|| (Icon::Folder, style::faint())),
+            panes: 0,
+            number: None,
+            title: group.label.clone(),
+            detail: project.name.clone(),
+            path: crate::paths::tilde(&group.path),
+            current: here && tabs.is_empty(),
+            tabs: Some(tabs.len()),
+            pr: group.pr.clone(),
+            profile: profile.clone(),
+            ..Row::default()
+        });
+        for tab in tabs {
+            rows.push(Row {
+                target: Target::Tab(worktree.clone(), tab.id),
+                project: project.name.clone(),
+                glyph: tab.agent.as_ref().map(|a| sidebar::agent_glyph(Some(a))),
+                panes: tab.panes.len(),
+                number: Some(tab.number),
+                title: tab.name,
+                detail: match group.folder {
+                    true => format!("{} · {}", project.name, group.label),
+                    false => format!("{} › {}", project.name, group.label),
+                },
+                path: crate::paths::tilde(&group.path),
+                current: here && tab.active,
+                tabs: None,
+                profile: profile.clone(),
+                ..Row::default()
+            });
+        }
+    }
 }
 
 /// The project switcher's rows: the sidebar's projects in `focus`, the
@@ -872,11 +935,26 @@ struct Picker {
     now_ms: i64,
 }
 
+/// The window chooser's two lists, with profiles to tell apart: the
+/// profile shown's and every profile's.
+pub struct Scopes {
+    /// Every profile's rows, whose profiles name the others' rows.
+    pub all: Rc<SidebarModel>,
+    /// The profile shown.
+    pub shown: String,
+    /// The rows of the list not shown.
+    pub other: Vec<Row>,
+    /// Every profile's rows are shown.
+    pub everywhere: bool,
+}
+
 pub struct Chooser {
     mode: Mode,
     rows: Vec<Row>,
     /// The project picker's sources, in [`Mode::Projects`].
     picker: Option<Picker>,
+    /// The window chooser's lists, with several profiles.
+    scopes: Option<Scopes>,
     query: Entity<Editor>,
     /// The rows that match, by index.
     shown: Vec<usize>,
@@ -928,6 +1006,7 @@ impl Chooser {
             mode,
             rows,
             picker: None,
+            scopes: None,
             query,
             shown,
             ranked: false,
@@ -937,6 +1016,55 @@ impl Chooser {
             completing: None,
             _edits: edits,
         }
+    }
+
+    /// The window chooser of the profile shown, `rows`, which with
+    /// `scopes` lists every profile's when [`ToggleProfiles`] asks.
+    pub fn windows(
+        rows: Vec<Row>,
+        scopes: Option<Scopes>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(Mode::Windows, rows, window, cx);
+        this.scopes = scopes;
+        this
+    }
+
+    /// Whether the window chooser lists every profile's windows.
+    pub fn everywhere(&self) -> bool {
+        self.scopes.as_ref().is_some_and(|s| s.everywhere)
+    }
+
+    /// What the rows shown lead to, in order.
+    #[cfg(test)]
+    pub fn shown_targets(&self) -> Vec<Target> {
+        (self.shown.iter())
+            .map(|ix| self.rows[*ix].target.clone())
+            .collect()
+    }
+
+    /// Lists every profile's windows instead of the profile shown's, or
+    /// back. The highlighted row stays highlighted if listed, else what
+    /// the window shows is.
+    pub fn toggle_profiles(&mut self, cx: &mut Context<Self>) {
+        let Some(scopes) = self.scopes.as_mut() else {
+            return;
+        };
+        scopes.everywhere = !scopes.everywhere;
+        std::mem::swap(&mut self.rows, &mut scopes.other);
+        let kept = (self.shown.get(self.selected))
+            .and_then(|ix| scopes.other.get(*ix))
+            .map(|r| r.target.clone());
+        self.rebuild(cx);
+        let at =
+            |pick: &dyn Fn(&Row) -> bool| self.shown.iter().position(|ix| pick(&self.rows[*ix]));
+        self.selected = kept
+            .and_then(|t| at(&|r| r.target == t))
+            .or_else(|| at(&|r| r.current))
+            .unwrap_or(0);
+        self.scroll.scroll_to_item(self.selected);
+        cx.notify();
     }
 
     /// The project picker: the registered projects and the repositories
@@ -1277,9 +1405,17 @@ impl Chooser {
                 .shown
                 .get(prev)
                 .and_then(|ix| self.rows.get(*ix))
-                .is_none_or(|p| p.project != row.project)
+                .is_none_or(|p| p.project != row.project || p.profile != row.profile)
                 .then_some(false),
         };
+        // Another profile's row says whose: under its heading, or on
+        // itself when ranked.
+        let whose = || {
+            let scopes = self.scopes.as_ref()?;
+            crate::switcher::mark(&scopes.all, Some(&scopes.shown), row.profile.as_deref())
+        };
+        let whose_heading = heading.and_then(|_| whose());
+        let whose_row = whose().filter(|_| self.ranked);
         // A tab shown without its worktree's row above says whose it is.
         let orphan = match &row.target {
             Target::Tab(worktree, _) => !self.shown[..at]
@@ -1413,6 +1549,7 @@ impl Chooser {
                     .as_ref()
                     .map(|pr| sidebar::pr_badge(format!("chooser-pr-{at}"), pr, true)),
             )
+            .children(whose_row.map(|mark| mark.ty(style::ty::CAPTION).text_color(style::muted())))
             .when(row.current, |d| {
                 d.child(tag(if tab { "here" } else { "current" }))
             })
@@ -1443,7 +1580,11 @@ impl Chooser {
                     .ty(style::ty::CAPTION)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(style::muted())
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
                     .child(SharedString::from(row.project.clone()))
+                    .children(whose_heading)
             }))
             .child(line)
     }
@@ -1481,7 +1622,10 @@ pub(crate) fn query_style() -> EditorStyle {
     }
 }
 
-pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoElement {
+pub(crate) fn key_hint<T: Into<SharedString> + Clone>(
+    keys: &[T],
+    what: &'static str,
+) -> impl IntoElement + use<T> {
     div()
         .flex()
         .items_center()
@@ -1501,7 +1645,7 @@ pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoEl
                 .ty(style::ty::MICRO)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(style::muted())
-                .child(*key)
+                .child(Into::<SharedString>::into(key.clone()))
         }))
         .child(what)
 }
@@ -1509,6 +1653,12 @@ pub(crate) fn key_hint(keys: &[&'static str], what: &'static str) -> impl IntoEl
 impl Render for Chooser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (placeholder, enter, other, empty) = match self.mode {
+            Mode::Windows if self.everywhere() => (
+                "Choose a window in any profile: project, branch, tab or path",
+                "show",
+                None,
+                "No window or worktree matches in any profile.",
+            ),
             Mode::Windows => (
                 "Choose a window: project, branch, tab or path",
                 "show",
@@ -1566,6 +1716,20 @@ impl Render for Chooser {
             .collect();
         let none = rows.is_empty();
         let max_h = list_max_h(window);
+        // The window chooser's key, pressed again, widens it to every
+        // profile and back.
+        let profiles_hint = (self.scopes.as_ref())
+            .zip(crate::keymap::direct_shortcut(
+                crate::prefix::Cmd::ChooseWindow,
+                cx,
+            ))
+            .map(|(scopes, key)| {
+                let what = match scopes.everywhere {
+                    true => "this profile",
+                    false => "all profiles",
+                };
+                key_hint(&[SharedString::from(key)], what)
+            });
         div()
             .id("chooser-backdrop")
             .key_context(KEY_CONTEXT)
@@ -1580,6 +1744,7 @@ impl Render for Chooser {
             }))
             .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(Some("escape"), cx)))
             .on_action(cx.listener(|this, _: &Complete, window, cx| this.complete(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleProfiles, _, cx| this.toggle_profiles(cx)))
             .occlude()
             .absolute()
             .inset_0()
@@ -1642,7 +1807,21 @@ impl Render for Chooser {
                                                 .child(placeholder),
                                         )
                                     }),
-                            ),
+                            )
+                            .children(self.scopes.as_ref().map(|scopes| {
+                                let this = cx.entity().downgrade();
+                                crate::switcher::all_profiles_toggle(
+                                    "chooser-all-profiles",
+                                    scopes.everywhere,
+                                    move |window, cx| {
+                                        let _ = this.update(cx, |this, cx| {
+                                            let query = this.query.read(cx).focus_handle(cx);
+                                            window.focus(&query, cx);
+                                            this.toggle_profiles(cx);
+                                        });
+                                    },
+                                )
+                            })),
                     )
                     .children(unmade.map(|e| {
                         div()
@@ -1716,6 +1895,7 @@ impl Render for Chooser {
                             .when(self.picker.is_some(), |d| {
                                 d.child(key_hint(&["⇥"], "complete path"))
                             })
+                            .children(profiles_hint)
                             .child(div().flex_1())
                             .child(key_hint(&["esc"], "close")),
                     ),
@@ -1895,6 +2075,50 @@ mod tests {
         assert!(found("nothing").is_empty());
         // Nothing typed lists every row in order.
         assert_eq!(rank(&rows, ""), filter(&rows, ""));
+    }
+
+    #[test]
+    fn every_profile_s_rows_list_the_profile_shown_s_first_and_say_whose_the_rest_are() {
+        use crate::sidebar::model::tests::{of, profile_row, project, worktree};
+        use chasm_protocol::{DaemonPhase, DaemonRow};
+        let rows = vec![
+            IndexRow::Daemon(DaemonRow {
+                profiles: vec![
+                    profile_row("work", "Work"),
+                    profile_row("home", "Home"),
+                    profile_row("play", "Play"),
+                ],
+                phase: DaemonPhase::Ready {},
+                harnesses: vec![],
+                usage: vec![],
+                plugin_problem: None,
+            }),
+            of("work", project("w", "Job", "/w")),
+            worktree("w", "/w", Some("main"), true),
+            of("home", project("h", "Hobby", "/h")),
+            worktree("h", "/h", Some("main"), true),
+            worktree("h", "/h2", Some("side"), false),
+            project("n", "Loose", "/n"),
+            worktree("n", "/n", Some("main"), true),
+        ];
+        let all = SidebarModel::build_placed(&rows);
+        let rows = every_profile_rows(&all, "home", None, None);
+        let listed: Vec<(&str, &str, Option<&str>)> = (rows.iter())
+            .map(|r| (r.project.as_str(), r.title.as_str(), r.profile.as_deref()))
+            .collect();
+        // Home's and the project of none, then work's, saying it is.
+        assert_eq!(
+            listed,
+            [
+                ("Hobby", "main", None),
+                ("Hobby", "side", None),
+                ("Loose", "main", None),
+                ("Job", "main", Some("work")),
+            ]
+        );
+        // A search finds another profile's worktree as it does the shown's.
+        assert_eq!(titles(&rows, &rank(&rows, "job")), ["main"]);
+        assert_eq!(rows[rank(&rows, "job")[0]].profile.as_deref(), Some("work"));
     }
 
     fn repo(path: &str, project: Option<&str>, last: Option<i64>) -> Repo {

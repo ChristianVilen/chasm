@@ -81,7 +81,7 @@ Use direct shortcuts, prefix keys or the command palette to arrange panes (see [
 
 ### Switching windows, projects and searching
 
-- **`choose-window`** (`⌘P` on macOS, `Ctrl+Shift+O` on Linux, or prefix `w`): Jump between open tabs across worktrees.
+- **`choose-window`** (`⌘P` on macOS, `Ctrl+Shift+O` on Linux, or prefix `w`): Jump between open tabs across worktrees of the active profile. With two or more profiles, press the same key again while the chooser is open (or click **All profiles**) to list every profile's worktrees and tabs, the others' marked with their profile; press it once more to go back. Choosing another profile's worktree or tab switches the window to that profile first.
 - **`switch-project`** (`⇧⌘J` on macOS, or prefix `⌃J`): Lists sidebar projects most-recently-visited first and returns to where you were in the project you pick — the worktree, agent or terminal, and its tabs and splits as you left them. If that item is gone, Chasm shows the project's most recent agent or shell, or its main worktree, without starting anything new.
 - **`last-project`** (prefix `⌃L`): Jumps straight back to the project you visited before the current one.
 - **`command-palette`** (`⇧⌘P` on macOS, `Ctrl+Shift+P` on Linux, or prefix `:`): Fuzzy-search every built-in command, personal script and popup along with active shortcuts.
