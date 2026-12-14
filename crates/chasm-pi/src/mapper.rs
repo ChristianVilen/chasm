@@ -6,7 +6,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use chasm_model::{
     AgentCommand, AtKind, CanonicalEvent, CommandKind, CommandSource, Delta, Handshake, Item,
-    ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, Question, QuestionOption, Request,
+    ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, Notice, Question, QuestionOption, Request,
     RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId,
     StdoutLine, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
@@ -73,6 +73,21 @@ pub struct PiMapper {
     /// Extensions' dialogs awaiting an answer: their ID, the request chasm
     /// opened for each, and when Pi gives up on it, if it does.
     asks: Vec<(String, RequestId, Option<i64>, bool)>,
+    /// Slash commands chasm wrote that Pi hasn't answered yet. What Pi
+    /// shows while one runs is that command's output.
+    commands: Vec<Command>,
+}
+
+/// A slash command Pi is running for a prompt.
+struct Command {
+    turn: TurnId,
+    /// The command as typed, `/name`.
+    name: String,
+    /// Pi showed something while it ran: a notice or a dialog.
+    shown: bool,
+    /// The dialogs Pi opened while it ran. Pi has closed them by the
+    /// time it answers the command.
+    asks: Vec<String>,
 }
 
 enum Call {
@@ -164,6 +179,7 @@ impl PiMapper {
             done_blocks: Vec::new(),
             tools: HashMap::new(),
             asks: Vec::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -275,6 +291,19 @@ impl PiMapper {
             },
         });
         self.unanswered.push(turn);
+        let text = msg["message"].as_str().unwrap_or_default().trim_start();
+        if let Some(name) = text
+            .split_whitespace()
+            .next()
+            .filter(|_| text.starts_with('/'))
+        {
+            self.commands.push(Command {
+                turn,
+                name: name.to_owned(),
+                shown: false,
+                asks: Vec::new(),
+            });
+        }
         Call::Prompt { turn }
     }
 
@@ -293,6 +322,9 @@ impl PiMapper {
                 .to_owned()
         };
         let data = &msg["data"];
+        if let Call::Prompt { turn } = call {
+            self.command_answered(turn, ok && data["disposition"] == "handled", out);
+        }
         match call {
             Call::State if ok => self.state(data, out),
             Call::State => self.fail(error(), out),
@@ -871,12 +903,16 @@ impl PiMapper {
                 question(vec![option(CONFIRM_YES), option(CONFIRM_NO)], asked)
             }
             "input" | "editor" => question(Vec::new(), text("title")),
+            // Outside a command, Pi's info notices are extensions' status
+            // chatter. A command's info notices are its output, as `/mcp`
+            // reports the MCP servers' state.
             "notify" => {
                 let message = text("message");
-                if matches!(msg["notifyType"].as_str(), Some("error" | "warning"))
-                    && !message.trim().is_empty()
-                {
-                    self.notice(message, out);
+                match msg["notifyType"].as_str() {
+                    _ if message.trim().is_empty() => {}
+                    Some("error" | "warning") => self.notice(message, out),
+                    _ if !self.commands.is_empty() => self.note(message.trim_end().into(), out),
+                    _ => {}
                 }
                 return true;
             }
@@ -903,7 +939,46 @@ impl PiMapper {
         });
         self.asks
             .push((id.to_owned(), req_id, deadline, unsupported));
+        for command in &mut self.commands {
+            command.shown = true;
+            command.asks.push(id.to_owned());
+        }
         true
+    }
+
+    /// Pi answered the prompt of `turn`. A slash command it ran closed its
+    /// dialogs, and one it `handled` that showed nothing gets a note saying
+    /// so: a command that opens Pi's terminal UI does nothing in RPC mode.
+    fn command_answered(&mut self, turn: TurnId, handled: bool, out: &mut Vec<CanonicalEvent>) {
+        let Some(ix) = self.commands.iter().position(|c| c.turn == turn) else {
+            return;
+        };
+        let command = self.commands.remove(ix);
+        for id in &command.asks {
+            self.resolve(id, Resolution::Cancelled {}, out);
+        }
+        if handled && !command.shown && !self.running {
+            let text = format!(
+                "{} gave no output. Commands that open Pi's terminal UI don't work in chasm.",
+                command.name
+            );
+            self.note(text, out);
+        }
+    }
+
+    /// Shows `text` as a note in the transcript.
+    fn note(&mut self, text: String, out: &mut Vec<CanonicalEvent>) {
+        for command in &mut self.commands {
+            command.shown = true;
+        }
+        self.flush_text(ItemStatus::Complete, out);
+        out.push(CanonicalEvent::Noted {
+            notice: Notice::Note {
+                text,
+                warn: false,
+                detail: None,
+            },
+        });
     }
 
     fn resolve(&mut self, id: &str, how: Resolution, out: &mut Vec<CanonicalEvent>) {
@@ -988,6 +1063,9 @@ impl PiMapper {
 
     /// An error notice of what went wrong, in the running turn if any.
     fn notice(&mut self, message: String, out: &mut Vec<CanonicalEvent>) {
+        for command in &mut self.commands {
+            command.shown = true;
+        }
         self.flush_text(ItemStatus::Complete, out);
         out.push(CanonicalEvent::AgentError { message });
     }
@@ -1152,13 +1230,20 @@ fn commands(list: &Value, out: &mut Vec<CanonicalEvent>) {
     }
 }
 
+/// Pi's built-in extensions whose commands work only in its terminal UI,
+/// by the path `get_commands` gives as their source. In RPC mode they
+/// only warn that they need it.
+const TUI_ONLY: &[&str] = &["builtin:llama.cpp"];
+
 /// The commands in `get_commands`' list: an extension's command, a prompt
-/// template or a skill, each typed as `/name`. `None` for no list.
+/// template or a skill, each typed as `/name`, without the built-in ones
+/// that work only in Pi's terminal UI. `None` for no list.
 pub fn command_list(list: &Value) -> Option<Vec<AgentCommand>> {
     let list = list.as_array()?;
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let commands = list
         .iter()
+        .filter(|c| (c["sourceInfo"]["path"].as_str()).is_none_or(|path| !TUI_ONLY.contains(&path)))
         .filter_map(|c| {
             Some(AgentCommand {
                 kind: match c["source"].as_str() {
@@ -1673,6 +1758,146 @@ mod tests {
             pi("agent_settled"),
         ]);
         assert_eq!(ended[0].1, TurnOutcome::Completed {});
+    }
+
+    /// Feeds `steps` as [`turns`] does, and gives the notes and notices
+    /// shown, warnings as `!`-prefixed, and the dialogs closed.
+    fn shown(steps: &[(bool, Value)]) -> Vec<String> {
+        let mut mapper = PiMapper::new(RunSeq(1));
+        let mut shown = Vec::new();
+        for (ix, (written, msg)) in steps.iter().enumerate() {
+            let line = format!("{msg}\n");
+            let ev = if *written {
+                RunEvidence::In {
+                    req_id: ix as u128,
+                    bytes: line.as_bytes(),
+                    at_ms: ix as i64,
+                }
+            } else {
+                RunEvidence::Out {
+                    offset: ix as u64 * 1000,
+                    line: line.as_bytes(),
+                    at_ms: ix as i64,
+                }
+            };
+            for event in mapper.evidence(ev) {
+                match event {
+                    CanonicalEvent::Noted {
+                        notice: Notice::Note { text, .. },
+                    } => shown.push(text),
+                    CanonicalEvent::AgentError { message } => shown.push(format!("!{message}")),
+                    CanonicalEvent::RequestResolved { id, how } => {
+                        shown.push(format!("closed {} {how:?}", id.provider));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        shown
+    }
+
+    fn command(id: &str, message: &str) -> (bool, Value) {
+        (
+            true,
+            json!({"id": id, "type": "prompt", "message": message}),
+        )
+    }
+
+    fn notify(message: &str, kind: &str) -> (bool, Value) {
+        (
+            false,
+            json!({"type": "extension_ui_request", "id": "n", "method": "notify",
+                "message": message, "notifyType": kind}),
+        )
+    }
+
+    #[test]
+    fn a_commands_info_notices_are_its_output() {
+        // As Pi 1.9.0 answers `/mcp` in RPC mode.
+        let status = "browsermcp: connected, 1 tools (codemode)\nfastmail: needs sign-in";
+        let steps = [
+            notify("startup chatter", "info"),
+            command("p", "/mcp"),
+            notify(status, "info"),
+            answer("p", "handled"),
+            notify("later chatter", "info"),
+        ];
+        assert_eq!(shown(&steps), [status]);
+        let (_, ended) = turns(&steps);
+        assert_eq!(ended[0].1, TurnOutcome::Completed {});
+    }
+
+    #[test]
+    fn a_command_that_shows_nothing_says_so() {
+        assert_eq!(
+            shown(&[command("p", "/rewind"), answer("p", "handled")]),
+            ["/rewind gave no output. Commands that open Pi's terminal UI don't work in chasm."]
+        );
+        // Its warning is its output.
+        assert_eq!(
+            shown(&[
+                command("p", "/llama"),
+                notify("/llama is available in interactive mode", "warning"),
+                answer("p", "handled"),
+            ]),
+            ["!/llama is available in interactive mode"]
+        );
+        // A prompt template starts a run, which shows for itself.
+        let started = [command("p", "/review this"), answer("p", "started")];
+        assert!(shown(&started).is_empty());
+        // So does a prompt that isn't a command.
+        assert!(shown(&[prompt("hello"), answer("hello", "handled")]).is_empty());
+    }
+
+    #[test]
+    fn a_commands_dialogs_close_when_pi_answers_it() {
+        // `/mcp login`: Pi waits for a pasted redirect, and gives up on it
+        // once the browser's sign-in came through.
+        let input = json!({"type": "extension_ui_request", "id": "d", "method": "input",
+            "title": "Waiting for sign-in to \"docs\""});
+        assert_eq!(
+            shown(&[
+                command("p", "/mcp login docs"),
+                notify(
+                    "Sign in to MCP server \"docs\" in your browser:\nhttps://x",
+                    "info"
+                ),
+                (false, input),
+                notify("Signed in to MCP server \"docs\" (3 tools).", "info"),
+                answer("p", "handled"),
+            ]),
+            [
+                "Sign in to MCP server \"docs\" in your browser:\nhttps://x",
+                "Signed in to MCP server \"docs\" (3 tools).",
+                "closed input:d Cancelled",
+            ]
+        );
+    }
+
+    #[test]
+    fn commands_that_need_pis_terminal_ui_are_not_offered() {
+        let list = json!([
+            {"name": "mcp", "source": "extension",
+                "sourceInfo": {"path": "builtin:mcp", "source": "builtin"}},
+            {"name": "llama", "source": "extension",
+                "sourceInfo": {"path": "builtin:llama.cpp", "source": "builtin"}},
+            {"name": "llama", "source": "extension",
+                "sourceInfo": {"path": "/ext/llama.ts", "scope": "user"}},
+            {"name": "review", "source": "prompt"},
+        ]);
+        let names: Vec<_> = command_list(&list)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.name, c.source))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("mcp".to_owned(), None),
+                ("llama".to_owned(), Some(CommandSource::User)),
+                ("review".to_owned(), None),
+            ]
+        );
     }
 
     #[test]
