@@ -70,6 +70,12 @@ chasm ctl launch-agent uninstall  # unload the job, remove its plist and stop a 
 
 `install` records the installing shell's `PATH`, `XDG_CONFIG_HOME` and `CHASM_CONFIG` in the plist so `chasmd` finds your agent CLIs and config file at login. While the LaunchAgent is loaded, the app and `chasm ctl start` launch `chasmd` through `launchctl kickstart`. A clean stop via `chasm ctl stop` leaves `chasmd` stopped until a client starts it again.
 
+### Agent CLIs on Linux
+
+An app started from a desktop entry has the desktop session's `PATH`, which often lacks directories your shell startup files add, such as `~/.local/bin`, where Claude Code's installer puts `claude`. So at startup an installed `chasmd` runs your login shell (`$SHELL -l -i`) once and takes its `PATH`, adding any directories of its own `PATH` the shell lacks, then `~/.local/bin` and `~/.cargo/bin`. It also takes variables it would pass to agents and terminals, such as proxy settings or `ANTHROPIC_API_KEY`, that it doesn't have yet. Agents, terminals and scripts it starts get the same `PATH`.
+
+The shell gets 5 seconds and runs with `CHASM_RESOLVING_SHELL_ENV=1`, which startup files can check to skip slow or interactive steps. If it times out, fails or prints no environment, `chasmd` keeps its own `PATH` plus `~/.local/bin` and `~/.cargo/bin`; `chasmd.log` records which happened.
+
 ### Crash reports
 
 Every Chasm binary (`chasm-app`, `chasmd`, `chasm-shim`, `chasm`) writes panic reports with backtraces to `<data_dir>/crashes/`, keeping the newest 50 per channel. Run `chasm ctl crashes` to list them newest first. On macOS, `chasm ctl crashes` also lists non-panic system crash reports (such as `SIGSEGV` or aborts) for Chasm binaries found in `~/Library/Logs/DiagnosticReports` across all channels.

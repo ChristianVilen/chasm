@@ -82,6 +82,7 @@ pub mod seal;
 mod secrets;
 pub mod session;
 mod session_info;
+pub mod shell_env;
 pub(crate) mod side_chat;
 pub(crate) mod sidebar;
 pub mod singleton;

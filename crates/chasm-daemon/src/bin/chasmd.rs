@@ -24,6 +24,12 @@ const DEMO_IDLE_ENV: &str = "CHASM_DEMO_IDLE_SECS";
 
 fn main() -> ExitCode {
     chasm_core::startup("chasmd", chasm_build::BUILD_ID);
+    // A desktop session's PATH often lacks what the user's shell adds.
+    #[cfg(target_os = "linux")]
+    if chasm_daemon::shell_env::wanted() {
+        // SAFETY: no other thread has started yet.
+        unsafe { chasm_daemon::shell_env::adopt() };
+    }
     // Block the stop signals in every thread, so the waiter below is the
     // only one to receive them and shutdown runs `Daemon`'s cleanup.
     // SAFETY: `set` is initialized by sigemptyset before use.

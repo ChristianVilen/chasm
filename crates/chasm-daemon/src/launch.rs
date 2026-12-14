@@ -83,6 +83,12 @@ const INHERITED: &[&str] = &[
     chasm_core::clock::ENV,
 ];
 
+/// Whether a child chasmd starts takes `key` from chasmd's environment:
+/// one of [`INHERITED`], a `LC_*` one, or one [`shell_inherits`] admits.
+pub(crate) fn inherits(key: &str) -> bool {
+    INHERITED.contains(&key) || key.starts_with("LC_") || shell_inherits(key)
+}
+
 /// The agent a run runs: `driver`'s, continuing its session `resume` if
 /// given, asking before it runs a tool if `ask_approvals`.
 #[derive(Clone, Copy)]

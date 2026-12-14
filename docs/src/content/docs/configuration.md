@@ -370,6 +370,7 @@ history:
 | --- | --- |
 | `CHASM_CHANNEL` | Overrides the channel name (1–48 chars of `a-z`, `0-9`, `_`, `-`, starting with a letter or digit), ahead of the bundle/install channel and build default (`stable` for release builds, `dev-<checkout>` for debug builds). |
 | `CHASM_CONFIG` | Overrides the path to `config.yaml` when non-empty. |
+| `CHASM_SHELL_ENV` | On Linux, `1` makes `chasmd` take `PATH` from your login shell at startup and `0` stops it. Unset, an installed Chasm does and a development build doesn't (see [Agent CLIs on Linux](/overview/#agent-clis-on-linux)). |
 | `XDG_CONFIG_HOME` | When an absolute path, sets the config directory for `config.yaml` (`$XDG_CONFIG_HOME/chasm/config.yaml`), global workmux config (`$XDG_CONFIG_HOME/workmux/config.yaml`), Ghostty/Alacritty font inheritance, and `gh` config lookup. Defaults to `~/.config`. |
 | `XDG_DATA_HOME` | On Linux, when an absolute path, sets the channel data directory root (`$XDG_DATA_HOME/chasm/<channel>`, default `~/.local/share/chasm/<channel>`). On macOS, data lives in `~/Library/Application Support/chasm/<channel>`. |
 | `XDG_RUNTIME_DIR` | On Linux, when an absolute private (`0700`) directory with room for socket paths, sets the runtime directory root (`$XDG_RUNTIME_DIR/chasm/<channel>`, falling back to `/tmp/chasm-<uid>/<channel>`). |
