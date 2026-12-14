@@ -1082,7 +1082,7 @@ pub mod fake {
             );
             format!(
                 "phase={phase} check={check} offer={} seen={} held={} newer={} current={} \
-                 item={item}",
+                 updated_from={} item={item}",
                 self.offer
                     .as_ref()
                     .map_or_else(|| "none".to_owned(), |o| o.version().to_string()),
@@ -1090,6 +1090,9 @@ pub mod fake {
                 self.held.unwrap_or(0),
                 self.newer_installed.as_deref().unwrap_or("none"),
                 self.setup.current,
+                self.updated_from
+                    .as_ref()
+                    .map_or_else(|| "none".to_owned(), ToString::to_string),
             )
         }
     }

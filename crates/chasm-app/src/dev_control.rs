@@ -71,9 +71,10 @@
 //!   times `ZED_MEASUREMENTS=1` prints there into a run's parts.
 //! - `update ARGS...` reads or drives the updater (`crate::updates::control`):
 //!   `update state` answers `phase=… check=… offer=… seen=… held=…
-//!   newer=… current=… item=…`; `update check`, `open`, `whats-new` and
-//!   `restart` do what the user would; `update fake …` puts it in a state
-//!   the network or the installer would, and answers the state after.
+//!   newer=… current=… updated_from=… item=…`; `update check`, `open`,
+//!   `whats-new` and `restart` do what the user would; `update fake …`
+//!   puts it in a state the network or the installer would, and answers
+//!   the state after.
 //! - `info` answers `window=<number> x=<left> y=<top> frame=<W>x<H>
 //!   width=<points> height=<points> scale=<backing scale> visible=<bool>
 //!   active=<bool>`: the frame, title bar included, in screen points from
