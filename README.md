@@ -58,6 +58,12 @@ sha256sum -c "$archive.sha256" &&
 
 After that, Chasm updates itself, or run `chasm update`. See [Install](https://github.com/raine/chasm/blob/main/docs/src/content/docs/install.md) for the Linux packages Chasm needs, the LaunchAgent and updates.
 
+## Credits
+
+- [GPUI](https://www.gpui.rs/) from [Zed](https://github.com/zed-industries/zed) for the native UI framework.
+- [`alacritty_terminal`](https://github.com/alacritty/alacritty) and [`vte`](https://github.com/alacritty/vte) for terminal emulation.
+- [Orca](https://github.com/stablyai/orca) and [t3code](https://github.com/pingdotgg/t3code) for design and architecture inspiration.
+
 ## License
 
 [MIT](LICENSE)
