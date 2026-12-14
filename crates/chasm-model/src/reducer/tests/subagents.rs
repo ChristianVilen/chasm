@@ -373,6 +373,27 @@ fn a_background_launch_outlives_its_lead_turn_and_reports_once_it_ends() {
     assert!(matches!(f.live().turn, TurnState::Running { .. }));
 }
 
+#[test]
+fn a_subagents_start_is_its_launchs_though_its_task_tells_a_later_one() {
+    let mut f = begun();
+    let sub = tool("toolu_a");
+    f.ev(started(&sub, ItemKind::Subagent {}, main(), None));
+    let launched_ms = f.view.get(&sub).at_ms;
+    f.ev(text_delta(&sub, "{}"));
+    let later = TaskState {
+        started_ms: Some(launched_ms + 8_000),
+        ..background_task("a1", &sub)
+    };
+    f.ev(updated(&later));
+    assert_eq!(task_started(&f, "a1"), launched_ms);
+    // Its report times it from its launch too.
+    f.ev(ended(&later, TaskStatus::Completed));
+    let ItemBody::SubagentReport { stats, .. } = &one_report(&f).body else {
+        panic!("a report");
+    };
+    assert_eq!(stats.duration_ms, Some(f.at_ms_of_last() - launched_ms));
+}
+
 fn task_started(f: &Fold, id: &str) -> i64 {
     (f.live().task(&task_id(id)).unwrap().started_ms).expect("the reducer times its start")
 }

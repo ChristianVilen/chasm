@@ -59,8 +59,15 @@ impl State {
             None => {
                 let mut progress = TaskProgress::default();
                 progress.merge(task.progress.clone());
+                // A subagent started when its launch began to stream, which
+                // its task tells only later: its clock runs from the earlier.
+                let launched_ms = (task.item.as_ref())
+                    .filter(|_| task.kind == TaskKind::Subagent)
+                    .and_then(|item| self.open.iter().find(|o| &o.item.id == item))
+                    .map(|o| o.item.at_ms);
+                let started_ms = task.started_ms.unwrap_or(ev.at_ms);
                 self.live.tasks.push(TaskState {
-                    started_ms: task.started_ms.or(Some(ev.at_ms)),
+                    started_ms: Some(launched_ms.map_or(started_ms, |l| l.min(started_ms))),
                     progress,
                     tape: StepTape::default(),
                     ..task

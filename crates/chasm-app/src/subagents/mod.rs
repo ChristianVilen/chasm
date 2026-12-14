@@ -347,7 +347,12 @@ impl Subagent {
             _ => None,
         }
         .filter(|t| !t.trim().is_empty());
-        let started_ms = (task.and_then(|t| t.started_ms)).or(launch_item.map(|i| i.at_ms));
+        // The earliest known start, so its clock runs on unbroken from its
+        // launch once its task arrives.
+        let started_ms = (task.and_then(|t| t.started_ms))
+            .into_iter()
+            .chain(launch_item.map(|i| i.at_ms))
+            .min();
         let ended_ms = (launch_body.and_then(|b| *b.ended_ms))
             .or(report.map(|r| r.at_ms))
             .filter(|_| !phase.is_live());

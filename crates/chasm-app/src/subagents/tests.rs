@@ -610,3 +610,16 @@ fn an_exact_model_outranks_an_effort_of_an_earlier_one() {
         ("Gemini 4 Neon Pro".to_owned(), None)
     );
 }
+
+#[test]
+fn its_clock_runs_on_from_its_launch_once_its_task_arrives() {
+    // The task tells a start later than its launch began to stream.
+    let starting = one(State::Starting);
+    let mut working = one(State::Working);
+    working.rows[1] = starting.rows[1].clone();
+    working.live.tasks[0].started_ms = Some(fixtures::STARTED_MS + 8_000);
+    let before = all(&starting)[0].elapsed_ms(NOW_MS).unwrap();
+    let after = all(&working)[0].elapsed_ms(NOW_MS).unwrap();
+    assert_eq!(after, before);
+    assert_eq!(all(&working)[0].started_ms, Some(fixtures::STARTED_MS));
+}
