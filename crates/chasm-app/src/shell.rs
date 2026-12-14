@@ -433,6 +433,8 @@ pub struct Shell {
     chooser: Option<keys::Open>,
     /// History, shown in the main area over what's selected.
     history: Option<keys::OpenHistory>,
+    /// The settings page, shown in the main area as History is.
+    settings: Option<keys::OpenSettings>,
     /// The changes panel, kept while hidden so its comments stay.
     changes: Option<keys::Changes>,
     /// A brief word shown in the prefix bar's place, until its task ends.
@@ -829,6 +831,7 @@ impl Shell {
             submitted_titles: HashMap::new(),
             chooser: None,
             history: None,
+            settings: None,
             changes: None,
             hint: None,
             toasts: ToastStack::default(),
@@ -1575,7 +1578,7 @@ impl Shell {
         if self.switch_pending() {
             return;
         }
-        self.close_history(cx);
+        self.close_page(cx);
         self.traversal = None;
         self.commit_rename(cx);
         self.leave_loose(cx);
@@ -1616,7 +1619,7 @@ impl Shell {
         if self.jump_elsewhere(selection, cx) || self.switch_pending() {
             return;
         }
-        self.close_history(cx);
+        self.close_page(cx);
         self.traversal = None;
         self.commit_rename(cx);
         // Now, so a reveal of its line finds it.
@@ -1914,6 +1917,7 @@ impl Shell {
             | SidebarEvent::FlipProject(_)
             | SidebarEvent::Search
             | SidebarEvent::History
+            | SidebarEvent::Settings
             | SidebarEvent::OpenChanges(..)
             | SidebarEvent::HideSidebar
             | SidebarEvent::ToggleProfileSwitcher => {}
@@ -2256,7 +2260,7 @@ impl Shell {
             return;
         }
         // History or a loose session can cover even the selected worktree.
-        let select = self.history.is_some() || self.shown_worktree() != Some(&worktree);
+        let select = self.page_open() || self.shown_worktree() != Some(&worktree);
         self.layout_with_intent(
             LayoutAction::Place {
                 target: workspace::target(&worktree),
@@ -3043,7 +3047,7 @@ impl Shell {
     fn shown_terminal(&self) -> Option<TerminalId> {
         match &self.popup {
             Some(popup) => popup.shown.map(|(id, _)| id),
-            None if self.history.is_some() => None,
+            None if self.page_open() => None,
             None => self.selected().and_then(Selection::terminal),
         }
     }
@@ -3068,6 +3072,11 @@ impl Shell {
         if let Some(open) = &self.history {
             self.focus_selected = false;
             let handle = open.view.read(cx).query_focus(cx);
+            return window.focus(&handle, cx);
+        }
+        if let Some(open) = &self.settings {
+            self.focus_selected = false;
+            let handle = open.view.focus_handle(cx);
             return window.focus(&handle, cx);
         }
         let handle = match self.selected() {
@@ -3308,6 +3317,8 @@ impl Shell {
             ConnState::Ready if state.daemon_ready() => {
                 return match held {
                     Some(held) => Some(strip(style::wait(), held, None, cx).into_any_element()),
+                    // The settings page lists the file's problems itself.
+                    None if self.settings.is_some() => None,
                     None => self.config_banner(cx),
                 };
             }
@@ -3429,6 +3440,13 @@ impl Shell {
         if let Some(open) = &self.history {
             return area
                 .children(self.title_row(cx))
+                .children(self.crash_banner(cx))
+                .children(self.banner(cx))
+                .child(edge(self.main_edge.clone()))
+                .child(div().flex_1().min_h_0().child(open.view.clone()));
+        }
+        if let Some(open) = &self.settings {
+            return area
                 .children(self.crash_banner(cx))
                 .children(self.banner(cx))
                 .child(edge(self.main_edge.clone()))
@@ -3865,6 +3883,7 @@ struct PaneStamp {
     popup: Option<Option<(TerminalId, RunSeq)>>,
     notice: Option<Notice>,
     history: Option<EntityId>,
+    settings: Option<EntityId>,
     changes: Option<EntityId>,
     renaming: Option<EntityId>,
     /// The window's controls the main area's top row holds, while the
@@ -3898,6 +3917,7 @@ impl Shell {
             popup: self.popup.as_ref().map(|p| p.shown),
             notice: self.notice.clone(),
             history: self.history.as_ref().map(|h| h.view.entity_id()),
+            settings: self.settings.as_ref().map(|s| s.view.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),

@@ -125,7 +125,7 @@ impl Shell {
             }
             return;
         }
-        if self.keys_taken() || self.history.is_some() {
+        if self.keys_taken() || self.page_open() {
             return;
         }
         let Some(def) = self.interaction.popups.get(&call.name).cloned() else {
@@ -181,7 +181,10 @@ impl Shell {
             Err(e) => return self.hint(format!("Can't make the popup's result file: {e}"), cx),
         };
         let mut env = vec![
-            ("CHASM_POPUP_OUTPUT".to_owned(), output.display().to_string()),
+            (
+                "CHASM_POPUP_OUTPUT".to_owned(),
+                output.display().to_string(),
+            ),
             ("CHASM_POPUP_TARGET".to_owned(), target.name().to_owned()),
             ("CHASM_PANE_DIR".to_owned(), pane_dir),
         ];

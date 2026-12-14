@@ -18,7 +18,7 @@ impl Shell {
         }
         if let Some((pick, worktree)) = self.returning.take()
             && self.loose == Some(pick)
-            && self.history.is_none()
+            && !self.page_open()
             && self.model.selected_worktree(Some(pick)).as_ref() == Some(&worktree)
         {
             self.show(pick, cx);

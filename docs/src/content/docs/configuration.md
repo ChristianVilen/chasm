@@ -24,7 +24,21 @@ If the file does not exist, every setting uses its default.
 - UI, sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, and `agents.hide_older_models.codex` changes take effect immediately in the app.
 - Process-level settings such as `terminal.shell`, `terminal.scrollback`, `agents.direnv`, and `worktree.hook_timeout` apply to what starts afterwards. Running terminals and hooks keep the settings they started with, and `retention.prune_every` takes effect after the current wait.
 
-Chasm never rewrites `config.yaml` on its own, with one exception: picking **Use … for new … sessions** in the composer's Mode menu updates `agents.default_mode.<harness>` in place while keeping surrounding lines and comments intact. That edit is refused if the key is overridden under `channels.<channel>` or written in a non-block form (such as a flow mapping or a quoted or block scalar).
+### The Settings page
+
+**Settings…** in the command palette, <kbd>⌘</kbd><kbd>,</kbd> on macOS, or the sliders button at the sidebar's foot opens a page over the panes. It shows `config.yaml` as it applies: each setting's value, its key, and whether that value is the default, a line of the file, or the running channel's override. Clicking a line reference opens the file there in your editor.
+
+The page keeps nothing of its own. A control rewrites its key's line in `config.yaml` (or adds the key at the end of its section, creating the file if needed) and keeps every other line and comment. **Reset** removes the key's line, along with a section that leaves empty. Edits you make in the file show on the page as soon as it reloads.
+
+A setting is read-only on the page when:
+
+- the running channel's entry under `channels.<channel>` sets it, since the top-level key would not apply;
+- the file writes it in a form Chasm doesn't edit, such as a flow mapping or a quoted or block scalar;
+- the file has a whole-file error, until it reads again.
+
+Lists and mappings (profiles, keys, scripts, popups, presets, project and worktree settings) are shown as they apply, with **Edit in config.yaml** to change them.
+
+Chasm writes to `config.yaml` only from that page and from **Use … for new … sessions** in the composer's Mode menu, which sets `agents.default_mode.<harness>` the same way.
 
 ### Validation, errors and warnings
 

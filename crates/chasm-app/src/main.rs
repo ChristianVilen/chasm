@@ -29,6 +29,7 @@ mod relaunch;
 mod remove_worktree;
 mod resources;
 mod search;
+mod settings;
 mod sheet;
 mod shell;
 mod sidebar;

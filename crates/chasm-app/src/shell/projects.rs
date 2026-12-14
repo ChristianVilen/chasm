@@ -112,7 +112,7 @@ impl Shell {
     /// it, as the project switcher does.
     pub(super) fn project_clicked(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         self.clicked = Some((project.clone(), std::time::Instant::now()));
-        self.close_history(cx);
+        self.close_page(cx);
         self.switch_project(project, cx);
     }
 
@@ -149,7 +149,7 @@ impl Shell {
     /// tabs lists, once each time one does.
     pub(super) fn want_recent(&mut self, cx: &mut Context<Self>) {
         let worktree = match (&self.worktree, &self.tab, self.loose) {
-            (Some(worktree), None, None) if self.history.is_none() => worktree.clone(),
+            (Some(worktree), None, None) if !self.page_open() => worktree.clone(),
             _ => {
                 self.recent = None;
                 return;

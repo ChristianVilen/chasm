@@ -666,6 +666,12 @@ const SPECS: &[Spec] = &[
         "account work personal accounts",
     ),
     spec(
+        "show-settings",
+        "Settings…",
+        Group::App,
+        "preferences options config sound font text size terminal default mode",
+    ),
+    spec(
         "open-config",
         "Open config file",
         Group::App,

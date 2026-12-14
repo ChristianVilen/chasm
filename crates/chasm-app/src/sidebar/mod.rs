@@ -143,6 +143,8 @@ pub enum SidebarEvent {
     Search,
     /// The browser of past sessions in the main area.
     History,
+    /// The settings page in the main area.
+    Settings,
     /// Snoozes, wakes, archives or restores the session.
     Act(SessionId, FocusOp),
     /// Opens a session menu at a point in the window.
@@ -587,7 +589,8 @@ fn search_field(on_event: &OnEvent, cx: &gpui::App) -> Stateful<Div> {
 }
 
 /// The sidebar's foot: History, which browses past sessions,
-/// and beside it the archived sessions to restore, while there are any.
+/// beside it the archived sessions to restore, while there are any, and
+/// the settings page's button.
 fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
     let on_history = on_event.clone();
     let history = div()
@@ -619,6 +622,31 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
         })
         .on_click(move |_: &ClickEvent, window, cx| on_history(SidebarEvent::History, window, cx))
         .child("History");
+    let on_settings = on_event.clone();
+    let settings = div()
+        .id("settings")
+        .when(crate::dev_control::targets_enabled(), |d| {
+            d.child(crate::dev_control::target("settings"))
+        })
+        .group("settings")
+        .flex_none()
+        .size(style::r(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(style::radius::R7)
+        .border_1()
+        .border_color(style::border())
+        .text_color(style::muted())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()).text_color(style::text()))
+        .tooltip_beside(|_, cx| crate::tooltip::command("Settings", Cmd::ShowSettings, cx))
+        .on_click(move |_: &ClickEvent, window, cx| on_settings(SidebarEvent::Settings, window, cx))
+        .child(
+            icon(Icon::Sliders, style::icon::I14)
+                .text_color(style::muted())
+                .group_hover("settings", |s| s.text_color(style::text())),
+        );
     div()
         .flex_none()
         .p(style::r(8.))
@@ -628,6 +656,7 @@ fn footer(archived: &[&AgentRow], on_event: &OnEvent) -> Div {
         .border_color(style::border())
         .child(history)
         .children((!archived.is_empty()).then(|| archived_button(archived, on_event)))
+        .child(settings)
 }
 
 /// How the list holding [`item`]s is spaced in the sidebar.

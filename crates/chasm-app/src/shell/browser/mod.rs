@@ -146,7 +146,7 @@ impl Shell {
             _ => None,
         };
         owner
-            .filter(|_| self.history.is_none() && self.shown_changes().is_none())
+            .filter(|_| !self.page_open() && self.shown_changes().is_none())
             .filter(|id| self.browser_open(*id, cx))
     }
 

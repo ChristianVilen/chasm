@@ -583,6 +583,7 @@ impl Cmd {
             "open-config" => OpenConfig,
             "check-for-updates" => CheckForUpdates,
             "whats-new" => WhatsNew,
+            "show-settings" => ShowSettings,
             "command-palette" => CommandPalette,
             "switch-profile" => SwitchProfile,
             "switch-project" => SwitchProject,
@@ -764,6 +765,7 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     crate::changes::init(cx);
     crate::chooser::init(cx);
     crate::history::init(cx);
+    crate::settings::init(cx);
     crate::history::delete::init(cx);
     crate::tabs::init(cx);
     crate::shell::bind_static(cx);

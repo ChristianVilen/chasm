@@ -651,7 +651,7 @@ fn history_keeps_a_covered_chat_from_spending_the_request(cx: &mut TestAppContex
     cx.run_until_parked();
     facts(cx);
     check_form(&shell, cx, 2, false);
-    shell.update(cx, |shell, cx| shell.close_history(cx));
+    shell.update(cx, |shell, cx| shell.close_page(cx));
     cx.run_until_parked();
     check_form(&shell, cx, 2, true);
 }

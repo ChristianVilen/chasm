@@ -163,6 +163,8 @@ pub enum Cmd {
     CheckForUpdates,
     /// Shows the notes of the releases this build brought.
     WhatsNew,
+    /// Shows the settings page in the main area.
+    ShowSettings,
     /// Lists every command with its keys, to run one.
     CommandPalette,
     /// Opens the profile switcher.
@@ -538,7 +540,8 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
             ),
             row(&["text-reset"], &["⌘0"], "actual text size"),
             row(&["show-keys"], &["⌘/"], "all keys"),
-            row(&["open-config"], &["⌘,"], "open config file"),
+            row(&["show-settings"], &["⌘,"], "settings"),
+            row(&["open-config"], &[], "open config file"),
         ],
     ),
 ];

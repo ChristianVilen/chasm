@@ -23,6 +23,7 @@ use crate::history::{HistoryBrowser, HistoryEvent};
 use crate::palette::List;
 use crate::prefix::{Cmd, Held};
 use crate::search::{self, Continue, SearchEvent, SearchPalette};
+use crate::settings::{SettingsEvent, SettingsPage};
 use crate::sidebar::SidebarEvent;
 use crate::sidebar::menu::OpenIn;
 use crate::sidebar::model::AgentRow;
@@ -36,6 +37,12 @@ const HINT: Duration = Duration::from_millis(1800);
 /// The open History view.
 pub(super) struct OpenHistory {
     pub view: gpui::Entity<HistoryBrowser>,
+    _events: Subscription,
+}
+
+/// The open settings page.
+pub(super) struct OpenSettings {
+    pub view: gpui::Entity<SettingsPage>,
     _events: Subscription,
 }
 
@@ -109,6 +116,7 @@ pub(super) fn over_history(cmd: Cmd) -> OverHistory {
         | Cmd::OpenConfig
         | Cmd::CheckForUpdates
         | Cmd::WhatsNew
+        | Cmd::ShowSettings
         | Cmd::CommandPalette
         | Cmd::SwitchProfile
         | Cmd::SwitchProject
@@ -240,8 +248,8 @@ impl Shell {
         if let Some(why) = self.blocked(cmd, cx) {
             return self.hint(why, cx);
         }
-        if self.history.is_some() && over_history(cmd) == OverHistory::Closes {
-            self.close_history(cx);
+        if self.page_open() && over_history(cmd) == OverHistory::Closes {
+            self.close_page(cx);
         }
         // The app's own: it doesn't wait for chasmd.
         match cmd {
@@ -281,6 +289,7 @@ impl Shell {
                 }
                 return;
             }
+            Cmd::ShowSettings => return self.open_settings(window, cx),
             Cmd::OpenInEditor => {
                 let worktree = self.selected_worktree();
                 let in_view = self.file_in_view(cx).is_some();
@@ -794,6 +803,7 @@ impl Shell {
             let handle = open.view.read(cx).query_focus(cx);
             return window.focus(&handle, cx);
         }
+        self.settings = None;
         let hub = self.hub.clone();
         let model = self.all.clone();
         let profile = self.profile.clone().filter(|_| self.all.multi());
@@ -806,7 +816,7 @@ impl Shell {
                 this.pending_sheet = Some(PendingSheet::DeleteHistory(hit.clone()));
                 cx.notify();
             }
-            HistoryEvent::Close => this.close_history(cx),
+            HistoryEvent::Close => this.close_page(cx),
         });
         self.history = Some(OpenHistory {
             view,
@@ -814,6 +824,39 @@ impl Shell {
         });
         self.refresh_status(cx);
         cx.notify();
+    }
+
+    /// Shows the settings page in the main area, or gives it the keys if
+    /// it shows.
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal_open() {
+            return;
+        }
+        self.traversal = None;
+        self.commit_rename(cx);
+        if let Some(open) = &self.settings {
+            let handle = open.view.focus_handle(cx);
+            return window.focus(&handle, cx);
+        }
+        self.history = None;
+        let hub = self.hub.clone();
+        let view = cx.new(|cx| SettingsPage::new(hub, cx));
+        let events = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
+            SettingsEvent::OpenConfig(line) => this.open_config(*line, cx),
+            SettingsEvent::Close => this.close_page(cx),
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        self.settings = Some(OpenSettings {
+            view,
+            _events: events,
+        });
+        self.refresh_status(cx);
+        cx.notify();
+    }
+
+    /// Whether History or the settings page shows in the main area.
+    pub(super) fn page_open(&self) -> bool {
+        self.history.is_some() || self.settings.is_some()
     }
 
     /// Shows the changes panel and gives it the keys, or hides it wherever
@@ -857,7 +900,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_history(cx);
+        self.close_page(cx);
         if !self.changes.as_ref().is_some_and(|c| c.open) {
             self.toggle_changes(window, cx);
         }
@@ -880,7 +923,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_history(cx);
+        self.close_page(cx);
         if !self.changes.as_ref().is_some_and(|c| c.open) {
             self.toggle_changes(window, cx);
         }
@@ -918,7 +961,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_history(cx);
+        self.close_page(cx);
         // The panel follows the selection.
         self.select_worktree(worktree, cx);
         if !self.changes.as_ref().is_some_and(|c| c.open) {
@@ -984,7 +1027,7 @@ impl Shell {
     /// area, so no pane of the tabs, or shown by itself, is drawn. The
     /// popup still shows over either.
     pub(super) fn panes_covered(&self) -> bool {
-        self.history.is_some() || self.changes_maximised()
+        self.page_open() || self.changes_maximised()
     }
 
     /// The changes panel covers the tabs.
@@ -995,7 +1038,7 @@ impl Shell {
     /// The changes panel, while it shows: History covers it.
     pub(super) fn shown_changes(&self) -> Option<&gpui::Entity<ChangesView>> {
         (self.changes.as_ref())
-            .filter(|c| c.open && self.history.is_none())
+            .filter(|c| c.open && !self.page_open())
             .map(|c| &c.view)
     }
 
@@ -1045,9 +1088,10 @@ impl Shell {
         view.update(cx, |view, cx| view.set_target(worktree, recipient, cx))
     }
 
-    /// Stops showing History; what's selected takes the keys again.
-    pub(super) fn close_history(&mut self, cx: &mut Context<Self>) {
-        if self.history.take().is_some() {
+    /// Stops showing History or the settings page; what's selected takes
+    /// the keys again.
+    pub(super) fn close_page(&mut self, cx: &mut Context<Self>) {
+        if self.history.take().is_some() | self.settings.take().is_some() {
             self.focus_selected = true;
             self.refresh_status(cx);
             cx.notify();
@@ -1137,7 +1181,7 @@ impl Shell {
             Target::Worktree(worktree) => self.select_worktree(worktree, cx),
             Target::Tab(worktree, window) => self.select_tab_of(worktree, window, cx),
             Target::Project(project) if self.current_project().as_ref() == Some(&project) => {
-                self.close_history(cx)
+                self.close_page(cx)
             }
             Target::Project(project) => self.switch_project(project, cx),
             // The chooser makes the project before it ends.

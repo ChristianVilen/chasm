@@ -267,7 +267,7 @@ impl Shell {
     /// when it starts showing and when its row in the index changes.
     pub(super) fn want_worktree_log(&mut self, cx: &mut Context<Self>) {
         let shown = match (&self.worktree, &self.tab, self.loose) {
-            (Some(worktree), None, None) if self.history.is_none() => self
+            (Some(worktree), None, None) if !self.page_open() => self
                 .model
                 .worktree(worktree)
                 .filter(|(_, group)| !group.folder)

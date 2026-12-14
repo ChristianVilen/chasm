@@ -514,7 +514,7 @@ impl Shell {
         self.ops.supersede_selections();
         self.hide_popup(cx);
         self.close_processes(cx);
-        self.close_history(cx);
+        self.close_page(cx);
         self.commit_rename(cx);
         self.focus_selected = true;
     }

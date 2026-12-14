@@ -1,0 +1,1600 @@
+//! Settings: the config file's settings in the main area, a section at a
+//! time.
+//!
+//! The file stays the only place a setting lives. The page draws what
+//! chasmd publishes of it ([`AppConfig::settings`]): each row's value in
+//! force, the key that sets it and where the value comes from. A control
+//! asks chasmd to write that one key ([`Action::SetConfig`]), and the page
+//! shows the new value once chasmd has read the file back, as it does
+//! after a save by hand. A row is read-only while chasmd couldn't write it:
+//! the running channel's entry sets it, the file spells it in a form chasmd
+//! doesn't edit, the file doesn't read, or chasmd is away. Sections whose
+//! settings are lists and mappings with their own grammar are shown as
+//! they are in force, to be edited in the file.
+
+use chasm_client::View;
+use chasm_config::{Diagnostic, Lock, NotificationSound, Setting, Severity, Source};
+use chasm_model::Harness;
+use chasm_protocol::{ActResult, Action, AppConfig, Topic};
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, KeyBinding, ScrollHandle, SharedString, Stateful, Subscription, Window, anchored,
+    deferred, div, prelude::*, px,
+};
+
+use crate::chooser::{Dismiss, key_hint};
+use crate::icons::{Icon, icon};
+use crate::style;
+use crate::style::Typed as _;
+use crate::sync::{Lease, SyncHub};
+
+pub const KEY_CONTEXT: &str = "Settings";
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT))]);
+}
+
+pub enum SettingsEvent {
+    /// Asks for the config file in the editor, at a line if one is known.
+    OpenConfig(Option<u32>),
+    Close,
+}
+
+/// How a row's value is changed.
+#[derive(Clone, Copy)]
+enum Control {
+    /// A switch between two values.
+    Toggle { on: &'static str, off: &'static str },
+    /// One of a few values, side by side: each value and its label.
+    Segments(&'static [(&'static str, &'static str)]),
+    /// One of several values, in a menu: each value and its label. A
+    /// value in force that isn't among them is listed as it is written.
+    Select(&'static [(&'static str, &'static str)]),
+    /// The mode new sessions of a harness start in: its modes, and the
+    /// harness's own default, which takes the key out of the file.
+    Mode(Harness),
+    /// A notification sound: none or one of macOS's.
+    Sound,
+    /// A number changed a step at a time.
+    Step { step: f32, min: f32, max: f32 },
+    /// Shown as it is in force, and edited in the file.
+    Fixed,
+}
+
+struct Row {
+    key: &'static str,
+    label: &'static str,
+    about: &'static str,
+    control: Control,
+}
+
+const fn row(key: &'static str, label: &'static str, about: &'static str, control: Control) -> Row {
+    Row {
+        key,
+        label,
+        about,
+        control,
+    }
+}
+
+const SWITCH: Control = Control::Toggle {
+    on: "true",
+    off: "false",
+};
+
+const AGENTS: &[Row] = &[
+    row(
+        "agents.default_harness",
+        "Default agent",
+        "What chasm agent new starts when nothing else chooses one.",
+        Control::Segments(&[
+            ("claude", "Claude Code"),
+            ("codex", "Codex"),
+            ("agy", "Antigravity"),
+            ("pi", "Pi"),
+        ]),
+    ),
+    row(
+        "agents.default_mode.claude",
+        "Claude Code starts in",
+        "The mode a new Claude Code session starts in.",
+        Control::Mode(Harness::Claude),
+    ),
+    row(
+        "agents.default_mode.codex",
+        "Codex starts in",
+        "The mode a new Codex session starts in.",
+        Control::Mode(Harness::Codex),
+    ),
+    row(
+        "agents.default_mode.agy",
+        "Antigravity starts in",
+        "The mode a new Antigravity session starts in.",
+        Control::Mode(Harness::Agy),
+    ),
+    row(
+        "agents.idle_stop",
+        "Stop idle agents after",
+        "An agent waiting for a prompt this long has its process stopped to free memory. Its next prompt resumes the conversation.",
+        Control::Select(&[
+            ("off", "Never"),
+            ("15m", "15 minutes"),
+            ("30m", "30 minutes"),
+            ("1h", "1 hour"),
+            ("2h", "2 hours"),
+            ("4h", "4 hours"),
+            ("8h", "8 hours"),
+            ("1d", "1 day"),
+        ]),
+    ),
+    row(
+        "agents.auto_continue",
+        "Continue after a rate limit",
+        "When a rate limit ends a turn, send a short prompt to go on once the limit resets.",
+        SWITCH,
+    ),
+    row(
+        "agents.hide_older_models.codex",
+        "Hide older Codex models",
+        "The Codex model picker lists only the newest version of each GPT family.",
+        SWITCH,
+    ),
+    row(
+        "titles.generate",
+        "Name sessions with a model",
+        "Ask a model for a short title once a session has its first prompt. Without it the prompt is the title.",
+        SWITCH,
+    ),
+    row(
+        "titles.model",
+        "Model for titles",
+        "What claude --model is given to write a title.",
+        Control::Select(&[("haiku", "haiku"), ("sonnet", "sonnet"), ("opus", "opus")]),
+    ),
+];
+
+const NOTIFICATIONS: &[Row] = &[
+    row(
+        "notifications.sound.needs_you",
+        "An agent needs you",
+        "A question, an approval or a failure.",
+        Control::Sound,
+    ),
+    row(
+        "notifications.sound.finished",
+        "An agent finished",
+        "A turn that ended while you weren't looking at it.",
+        Control::Sound,
+    ),
+    row(
+        "notifications.sound.shell",
+        "A terminal program notifies",
+        "A notification from a program in a terminal.",
+        Control::Sound,
+    ),
+];
+
+const APPEARANCE: &[Row] = &[
+    row(
+        "ui.text_size",
+        "Text size",
+        "The size of the app's body text in pixels. The rest of the interface scales with it; terminals have their own size.",
+        Control::Step {
+            step: 1.,
+            min: chasm_config::Ui::MIN_TEXT_SIZE as f32,
+            max: chasm_config::Ui::MAX_TEXT_SIZE as f32,
+        },
+    ),
+    row(
+        "ui.usage_meters",
+        "Plan usage meters",
+        "How the status bar draws each provider's plan usage.",
+        Control::Segments(&[("columns", "Columns"), ("stacked", "Stacked")]),
+    ),
+    row(
+        "sidebar.outside_processes",
+        "List processes Chasm didn't start",
+        "A process found working in a worktree gets a line in its card.",
+        Control::Toggle {
+            on: "all",
+            off: "none",
+        },
+    ),
+];
+
+const TERMINAL: &[Row] = &[
+    row(
+        "terminal.font_family",
+        "Font",
+        "A monospaced family, or a list tried in order. Also the font of code, diffs and tool output.",
+        Control::Fixed,
+    ),
+    row(
+        "terminal.font_size",
+        "Font size",
+        "In points.",
+        Control::Step {
+            step: 1.,
+            min: chasm_config::TerminalFont::MIN_SIZE,
+            max: chasm_config::TerminalFont::MAX_SIZE,
+        },
+    ),
+    row(
+        "terminal.line_height",
+        "Line height",
+        "As a multiple of the font size.",
+        Control::Step {
+            step: 0.1,
+            min: chasm_config::TerminalFont::MIN_LINE_HEIGHT,
+            max: chasm_config::TerminalFont::MAX_LINE_HEIGHT,
+        },
+    ),
+    row(
+        "terminal.copy_on_select",
+        "Copy on select",
+        "Selecting text with the mouse copies it.",
+        SWITCH,
+    ),
+    row(
+        "terminal.cursor_blink",
+        "Blinking cursor",
+        "A program can still ask for one when this is off.",
+        SWITCH,
+    ),
+    row(
+        "terminal.option_as_meta",
+        "Option as Meta",
+        "Option chords reach the terminal's program as Meta instead of typing characters.",
+        SWITCH,
+    ),
+    row(
+        "terminal.remain_on_exit",
+        "Keep a pane whose program exits",
+        "The pane stays, showing how it ended, instead of closing.",
+        SWITCH,
+    ),
+    row(
+        "terminal.padding_color",
+        "Padding colour",
+        "What colours the space round a terminal's grid.",
+        Control::Select(&[
+            ("background", "Background"),
+            ("extend", "Extend"),
+            ("extend-always", "Extend always"),
+        ]),
+    ),
+    row(
+        "terminal.popup_scope",
+        "Popup shell",
+        "One popup shell for each worktree, or one shared by all of them.",
+        Control::Segments(&[("worktree", "Per worktree"), ("global", "Shared")]),
+    ),
+    row(
+        "terminal.popup_size",
+        "Popup shell size",
+        "A preset's name, a share of the window, or a width and height.",
+        Control::Fixed,
+    ),
+    row(
+        "terminal.shell",
+        "Shell",
+        "The shell terminals run.",
+        Control::Fixed,
+    ),
+    row(
+        "terminal.scrollback",
+        "Scrollback",
+        "Lines of history a terminal keeps.",
+        Control::Fixed,
+    ),
+];
+
+const SYSTEM: &[Row] = &[
+    row(
+        "power.keep_awake",
+        "Keep the machine awake while agents work",
+        "While any agent's turn runs. The display may still sleep.",
+        Control::Toggle {
+            on: "while_working",
+            off: "off",
+        },
+    ),
+    row(
+        "retention.keep",
+        "Keep old records for",
+        "How old receipts and delivered prompts get before they are deleted. Transcripts and sessions are kept.",
+        Control::Select(&[
+            ("1d", "1 day"),
+            ("3d", "3 days"),
+            ("7d", "7 days"),
+            ("14d", "14 days"),
+            ("30d", "30 days"),
+            ("90d", "90 days"),
+        ]),
+    ),
+];
+
+/// A section of the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Agents,
+    Notifications,
+    Appearance,
+    Terminal,
+    System,
+    Profiles,
+    Keys,
+    Commands,
+    Projects,
+    All,
+}
+
+impl Section {
+    /// Those with controls, then those edited in the file.
+    const FORMS: [Self; 5] = [
+        Self::Agents,
+        Self::Notifications,
+        Self::Appearance,
+        Self::Terminal,
+        Self::System,
+    ];
+    const FILE: [Self; 5] = [
+        Self::Profiles,
+        Self::Keys,
+        Self::Commands,
+        Self::Projects,
+        Self::All,
+    ];
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Agents => "agents",
+            Self::Notifications => "notifications",
+            Self::Appearance => "appearance",
+            Self::Terminal => "terminal",
+            Self::System => "system",
+            Self::Profiles => "profiles",
+            Self::Keys => "keys",
+            Self::Commands => "commands",
+            Self::Projects => "projects",
+            Self::All => "all",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Agents => "Agents",
+            Self::Notifications => "Notifications",
+            Self::Appearance => "Appearance",
+            Self::Terminal => "Terminal",
+            Self::System => "Power and storage",
+            Self::Profiles => "Profiles",
+            Self::Keys => "Keys",
+            Self::Commands => "Scripts and popups",
+            Self::Projects => "Projects and worktrees",
+            Self::All => "All settings",
+        }
+    }
+
+    fn about(self) -> &'static str {
+        match self {
+            Self::Agents => {
+                "A session's model and effort come from its agent's own settings or a preset."
+            }
+            Self::Notifications => {
+                "The sound of each kind of banner on macOS. Whether banners show is the system's setting."
+            }
+            Self::Appearance | Self::Terminal | Self::System => "",
+            Self::Profiles => "The sets of accounts agents and terminals run with.",
+            Self::Keys => "The file's own bindings, over the built-in ones.",
+            Self::Commands => "Personal commands for the palette or a key, and popup sizes.",
+            Self::Projects => {
+                "Where projects are found, what opens them and how worktrees are kept."
+            }
+            Self::All => "Every setting in force, as chasm config show lists them.",
+        }
+    }
+
+    fn rows(self) -> &'static [Row] {
+        match self {
+            Self::Agents => AGENTS,
+            Self::Notifications => NOTIFICATIONS,
+            Self::Appearance => APPEARANCE,
+            Self::Terminal => TERMINAL,
+            Self::System => SYSTEM,
+            _ => &[],
+        }
+    }
+
+    /// The settings a section lists as they are in force, after its rows.
+    fn lists(self, setting: &Setting) -> bool {
+        let key = setting.key.as_str();
+        let under = |prefixes: &[&str]| prefixes.iter().any(|p| key.starts_with(p));
+        match self {
+            Self::Agents => under(&["agents.presets."]),
+            Self::Profiles => under(&["profiles"]),
+            // The built-in bindings are Show keys' to list.
+            Self::Keys => {
+                key == "keys.prefix_key" || (under(&["keys."]) && setting.source != Source::Default)
+            }
+            Self::Commands => under(&["scripts.", "popups.", "popup_sizes."]),
+            Self::Projects => {
+                under(&["worktree.", "history."])
+                    || ["project_roots", "editor", "agents.direnv"].contains(&key)
+                    || key == "retention.prune_every"
+            }
+            Self::All => true,
+            _ => false,
+        }
+    }
+
+    /// The file's top-level key a section's list is written under.
+    fn file_key(self) -> Option<&'static str> {
+        match self {
+            Self::Agents => Some("agents"),
+            Self::Profiles => Some("profiles"),
+            Self::Keys => Some("keys"),
+            Self::Commands => Some("scripts"),
+            _ => None,
+        }
+    }
+}
+
+/// Why every control is read-only.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Away {
+    /// chasmd isn't there to write the file.
+    Daemon,
+    /// The file doesn't read, so nothing of it applies.
+    File,
+}
+
+pub struct SettingsPage {
+    hub: Entity<SyncHub>,
+    workspace: Lease,
+    focus: FocusHandle,
+    section: Section,
+    /// The key whose menu is open.
+    menu: Option<&'static str>,
+    scroll: ScrollHandle,
+    /// The key chasmd last refused to write, and why.
+    refused: Option<(String, String)>,
+    _observe: [Subscription; 2],
+}
+
+impl EventEmitter<SettingsEvent> for SettingsPage {}
+
+impl Focusable for SettingsPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl SettingsPage {
+    pub fn new(hub: Entity<SyncHub>, cx: &mut Context<Self>) -> Self {
+        let workspace = hub.update(cx, |hub, cx| hub.acquire(Topic::Workspace {}, cx));
+        let observe = [
+            cx.observe(workspace.cell(), |_, _, cx| cx.notify()),
+            cx.observe(&hub, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            hub,
+            workspace,
+            focus: cx.focus_handle(),
+            section: Section::Agents,
+            menu: None,
+            scroll: ScrollHandle::new(),
+            refused: None,
+            _observe: observe,
+        }
+    }
+
+    fn config<'a>(&self, cx: &'a App) -> Option<&'a AppConfig> {
+        match self.hub.read(cx).view(&self.workspace)? {
+            (View::Workspace(view), _) => view.config.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn away(&self, config: &AppConfig, cx: &App) -> Option<Away> {
+        if !self.hub.read(cx).state().can_act() {
+            return Some(Away::Daemon);
+        }
+        whole_file(&config.diagnostics).then_some(Away::File)
+    }
+
+    fn show(&mut self, section: Section, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.section = section;
+            self.menu = None;
+            self.scroll = ScrollHandle::new();
+            cx.notify();
+        }
+    }
+
+    /// Asks chasmd to write `value` as `key`, or to take the key out of the
+    /// file.
+    fn set(&mut self, key: &str, value: Option<String>, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.refused = None;
+        let action = Action::SetConfig {
+            key: key.to_owned(),
+            value,
+        };
+        let key = key.to_owned();
+        let this = cx.weak_entity();
+        self.hub.update(cx, |hub, _| {
+            hub.act_then(action, this, move |this, _, result, cx| {
+                if let ActResult::Rejected { reason } = result {
+                    let why = crate::actions::draft::describe(&reason);
+                    this.refused = Some((key, why));
+                    cx.notify();
+                }
+            })
+        });
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, cx: &mut Context<Self>) {
+        match self.menu.take() {
+            Some(_) => cx.notify(),
+            None => cx.emit(SettingsEvent::Close),
+        }
+    }
+
+    fn header(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
+        div()
+            .flex_none()
+            .px(style::r(16.))
+            .pt(style::r(12.))
+            .pb(style::r(10.))
+            .flex()
+            .items_center()
+            .gap(style::r(12.))
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex_none()
+                    .ty(style::ty::TITLE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::strong())
+                    .child("Settings"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .ty(style::ty::CAPTION.mono())
+                    .text_color(style::faint())
+                    .child(SharedString::from(crate::paths::tilde(&config.path))),
+            )
+            .child(button("settings-open-config", "Open config.yaml").on_click(
+                cx.listener(|_, _: &ClickEvent, _, cx| cx.emit(SettingsEvent::OpenConfig(None))),
+            ))
+            .child(
+                div()
+                    .id("settings-close")
+                    .when(crate::dev_control::targets_enabled(), |d| {
+                        d.child(target("settings-close"))
+                    })
+                    .flex_none()
+                    .cursor_pointer()
+                    .ty(style::ty::CAPTION)
+                    .text_color(style::faint())
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Close)))
+                    .child(key_hint(&["esc"], "close")),
+            )
+    }
+
+    /// What `chasm config check` says of the file, each line a click away
+    /// from the file at it.
+    fn problems(&self, config: &AppConfig, cx: &Context<Self>) -> Option<Div> {
+        let diagnostics = &config.diagnostics;
+        if diagnostics.is_empty() {
+            return None;
+        }
+        let file = file_name(&config.path);
+        let errors = diagnostics.iter().any(|d| d.severity == Severity::Error);
+        let (tone, message) = if whole_file(diagnostics) {
+            (
+                style::fail(),
+                format!(
+                    "Chasm can't read {file}. Nothing in it applies and the settings read before stay in force, read-only here until it reads."
+                ),
+            )
+        } else if errors {
+            (
+                style::fail(),
+                format!("Some settings in {file} are wrong and keep their previous values."),
+            )
+        } else {
+            (
+                style::wait(),
+                format!("Some settings in {file} may not apply as meant."),
+            )
+        };
+        let lines = diagnostics.iter().enumerate().map(|(at, d)| {
+            let line = d.line;
+            div()
+                .id(("settings-problem", at))
+                .when(line.is_some(), |d| {
+                    d.cursor_pointer().hover(|s| s.text_color(style::text()))
+                })
+                .child(SharedString::from(d.render(&file)))
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    if line.is_some() {
+                        cx.emit(SettingsEvent::OpenConfig(line));
+                    }
+                }))
+        });
+        Some(
+            div()
+                .flex_none()
+                .px(style::r(16.))
+                .py(style::r(10.))
+                .flex()
+                .gap(style::r(10.))
+                .bg(style::panel2())
+                .border_b_1()
+                .border_color(style::border())
+                .child(
+                    div()
+                        .flex_none()
+                        .h(style::ty::UI.line)
+                        .flex()
+                        .items_center()
+                        .child(crate::sidebar::status_dot(tone, false)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(style::r(4.))
+                        .child(
+                            div()
+                                .ty(style::ty::UI)
+                                .text_color(style::text())
+                                .child(message),
+                        )
+                        .child(
+                            div()
+                                .id("settings-problems")
+                                .max_h(style::r(120.))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .ty(style::ty::CAPTION.mono())
+                                .text_color(style::muted())
+                                .children(lines),
+                        ),
+                ),
+        )
+    }
+
+    fn nav(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
+        let item = |section: Section| {
+            let on = self.section == section;
+            let marked = (section.rows().iter())
+                .any(|row| problem(&config.diagnostics, row.key).is_some())
+                || (section != Section::All
+                    && (config.settings.iter()).any(|s| {
+                        section.lists(s) && problem(&config.diagnostics, &s.key).is_some()
+                    }));
+            div()
+                .id(SharedString::from(format!("settings-nav-{}", section.id())))
+                .when(crate::dev_control::targets_enabled(), |d| {
+                    d.relative()
+                        .child(target(format!("settings-nav-{}", section.id())))
+                })
+                .h(style::r(26.))
+                .px(style::r(8.))
+                .flex()
+                .items_center()
+                .gap(style::r(6.))
+                .rounded(style::radius::R6)
+                .ty(style::ty::UI)
+                .text_color(if on { style::text() } else { style::muted() })
+                .when(on, |d| d.bg(style::sel()))
+                .when(!on, |d| d.hover(|s| s.bg(style::hover())))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(section, cx)))
+                .child(div().flex_1().min_w_0().truncate().child(section.title()))
+                .when(marked, |d| {
+                    d.child(crate::sidebar::status_dot(style::fail(), false))
+                })
+        };
+        div()
+            .flex_none()
+            .w(style::r(200.))
+            .h_full()
+            .p(style::r(8.))
+            .flex()
+            .flex_col()
+            .gap(style::r(1.))
+            .border_r_1()
+            .border_color(style::border())
+            .children(Section::FORMS.map(item))
+            .child(
+                div()
+                    .px(style::r(8.))
+                    .pt(style::r(14.))
+                    .pb(style::r(4.))
+                    .ty(style::ty::MICRO)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::faint())
+                    .child("EDITED IN THE FILE"),
+            )
+            .children(Section::FILE.map(item))
+    }
+
+    fn body(&self, config: &AppConfig, cx: &Context<Self>) -> Div {
+        let section = self.section;
+        let away = self.away(config, cx);
+        let find = |key: &str| config.settings.iter().find(|s| s.key == key);
+        let rows = (section.rows().iter())
+            .filter_map(|row| Some(self.row(row, find(row.key)?, config, away, cx)));
+        let listed: Vec<&Setting> = (config.settings.iter())
+            .filter(|s| section.lists(s))
+            .collect();
+        let list_title = match section {
+            Section::Agents => Some("Agent presets"),
+            _ => None,
+        };
+        let line = (section.file_key())
+            .and_then(|key| listed.iter().find(|s| s.key.starts_with(key))?.line);
+        let has_list = !section.rows().is_empty() || !listed.is_empty();
+        let in_file = section.rows().is_empty() || !listed.is_empty();
+        div()
+            .w_full()
+            .max_w(style::r(760.))
+            .px(style::r(28.))
+            .pt(style::r(20.))
+            .pb(style::r(40.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .ty(style::ty::TITLE)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(style::strong())
+                    .child(section.title()),
+            )
+            .when(!section.about().is_empty(), |d| {
+                d.child(
+                    div()
+                        .pt(style::r(4.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::muted())
+                        .child(section.about()),
+                )
+            })
+            .when(away == Some(Away::Daemon), |d| {
+                d.child(
+                    div()
+                        .pt(style::r(10.))
+                        .ty(style::ty::LABEL)
+                        .text_color(style::wait())
+                        .child("chasmd isn't connected, so settings are read-only."),
+                )
+            })
+            .child(div().h(style::r(10.)))
+            .children(rows)
+            .when(in_file, |d| {
+                d.child(
+                    div()
+                        .pt(style::r(if section.rows().is_empty() { 4. } else { 22. }))
+                        .pb(style::r(8.))
+                        .flex()
+                        .items_center()
+                        .gap(style::r(10.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .ty(style::ty::UI)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(style::text())
+                                .children(list_title),
+                        )
+                        .child(
+                            button(
+                                "settings-edit-section",
+                                if listed.is_empty() {
+                                    "Add in config.yaml"
+                                } else {
+                                    "Edit in config.yaml"
+                                },
+                            )
+                            .on_click(cx.listener(
+                                move |_, _: &ClickEvent, _, cx| {
+                                    cx.emit(SettingsEvent::OpenConfig(line))
+                                },
+                            )),
+                        ),
+                )
+                .child(self.table(&listed, has_list, &config.diagnostics, cx))
+            })
+    }
+
+    /// Settings as they are in force: the key, the value and where it
+    /// comes from, a line set in the file a click away from it.
+    fn table(
+        &self,
+        listed: &[&Setting],
+        has_list: bool,
+        diagnostics: &[Diagnostic],
+        cx: &Context<Self>,
+    ) -> Div {
+        let card = div()
+            .flex()
+            .flex_col()
+            .rounded(style::radius::R8)
+            .border_1()
+            .border_color(style::border())
+            .bg(style::panel_low())
+            .overflow_hidden();
+        if listed.is_empty() {
+            return card.child(
+                div()
+                    .px(style::r(12.))
+                    .py(style::r(10.))
+                    .ty(style::ty::LABEL)
+                    .text_color(style::faint())
+                    .child(if has_list {
+                        "The file sets none."
+                    } else {
+                        "Nothing to show."
+                    }),
+            );
+        }
+        card.children(listed.iter().enumerate().map(|(at, setting)| {
+            let line = setting.line.filter(|_| setting.source != Source::Default);
+            let value = match setting.unset {
+                true => format!("({})", setting.value),
+                false => setting.value.clone(),
+            };
+            div()
+                .id(("settings-listed", at))
+                .px(style::r(12.))
+                .py(style::r(5.))
+                .flex()
+                .items_start()
+                .gap(style::r(12.))
+                .when(at > 0, |d| d.border_t_1().border_color(style::border()))
+                .ty(style::ty::CAPTION.mono())
+                .when(line.is_some(), |d| {
+                    d.cursor_pointer().hover(|s| s.bg(style::hover()))
+                })
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    if line.is_some() {
+                        cx.emit(SettingsEvent::OpenConfig(line));
+                    }
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(gpui::relative(0.4))
+                        .text_color(style::muted())
+                        .child(SharedString::from(setting.key.clone())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(match setting.unset {
+                            true => style::faint(),
+                            false => style::text(),
+                        })
+                        .child(SharedString::from(value))
+                        .when_some(problem(diagnostics, &setting.key), |d, problem| {
+                            d.child(
+                                div()
+                                    .text_color(style::fail())
+                                    .child(SharedString::from(problem.message.clone())),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(source_tone(setting.source))
+                        .child(source_word(setting.source)),
+                )
+        }))
+    }
+
+    fn row(
+        &self,
+        row: &'static Row,
+        setting: &Setting,
+        config: &AppConfig,
+        away: Option<Away>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let key = row.key;
+        let locked: Option<&'static str> = match (away, setting.lock) {
+            (Some(Away::Daemon), _) => Some("chasmd isn't connected."),
+            (Some(Away::File), _) => Some("config.yaml doesn't read. Fix the file first."),
+            (None, Some(Lock::Channel)) => Some(
+                "This channel's entry under channels sets it, so the top-level key wouldn't apply. Edit it in the file.",
+            ),
+            (None, Some(Lock::Form)) => {
+                Some("The file writes it in a form Chasm doesn't edit. Edit it in the file.")
+            }
+            (None, None) => None,
+        };
+        let wrong = problem(&config.diagnostics, key);
+        let refused = (self.refused.as_ref())
+            .filter(|(refused, _)| refused == key)
+            .map(|(_, why)| why.clone());
+        let line = setting.line;
+        let resets = locked.is_none()
+            && setting.source == Source::File
+            && !matches!(row.control, Control::Fixed);
+        let place = match (setting.source, line) {
+            (Source::File, Some(line)) => format!("{}:{line}", file_name(&config.path)),
+            (Source::File, None) => file_name(&config.path),
+            (Source::Channel, Some(line)) => format!("channel override, line {line}"),
+            (Source::Channel, None) => "channel override".to_owned(),
+            (Source::Ghostty, _) => "from Ghostty".to_owned(),
+            (Source::Alacritty, _) => "from Alacritty".to_owned(),
+            (Source::Default, _) => "default".to_owned(),
+        };
+        let meta = div()
+            .pt(style::r(3.))
+            .flex()
+            .items_center()
+            .gap(style::r(8.))
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(div().ty(style::ty::CAPTION.mono()).child(key))
+            .child(
+                div()
+                    .id(SharedString::from(format!("settings-place-{key}")))
+                    .text_color(source_tone(setting.source))
+                    .when(line.is_some(), |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.text_color(style::text()))
+                            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(SettingsEvent::OpenConfig(line))
+                            }))
+                    })
+                    .child(SharedString::from(place)),
+            )
+            .when(resets, |d| {
+                d.child(
+                    div()
+                        .id(SharedString::from(format!("settings-reset-{key}")))
+                        .when(crate::dev_control::targets_enabled(), |d| {
+                            d.relative().child(target(format!("settings-reset-{key}")))
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(style::text()))
+                        .tooltip(|_, cx| {
+                            crate::tooltip::text(
+                                "Take the key out of the file, back to its default",
+                                cx,
+                            )
+                        })
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.set(key, None, cx)),
+                        )
+                        .child("Reset"),
+                )
+            });
+        let note = |tone: gpui::Rgba, text: String| {
+            div()
+                .pt(style::r(4.))
+                .ty(style::ty::CAPTION)
+                .text_color(tone)
+                .child(SharedString::from(text))
+        };
+        div()
+            .py(style::r(11.))
+            .flex()
+            .items_start()
+            .gap(style::r(20.))
+            .border_b_1()
+            .border_color(style::border())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .ty(style::ty::UI)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(style::text())
+                            .child(row.label),
+                    )
+                    .child(
+                        div()
+                            .max_w(style::r(460.))
+                            .ty(style::ty::LABEL)
+                            .text_color(style::muted())
+                            .child(row.about),
+                    )
+                    .child(meta)
+                    .children(wrong.map(|d| {
+                        note(
+                            style::fail(),
+                            format!("Line {}: {}", d.line.unwrap_or_default(), d.message),
+                        )
+                    }))
+                    .children(
+                        refused.map(|why| note(style::fail(), format!("Not written: {why}"))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .min_h(style::r(26.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .children(locked.map(|why| {
+                        div()
+                            .id(SharedString::from(format!("settings-lock-{key}")))
+                            .text_color(style::faint())
+                            .tooltip(move |_, cx| crate::tooltip::text(why, cx))
+                            .child(icon(Icon::Lock, style::icon::I12).text_color(style::faint()))
+                    }))
+                    .child(self.control(row, setting, locked.is_some(), cx)),
+            )
+    }
+
+    fn control(
+        &self,
+        row: &'static Row,
+        setting: &Setting,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let key = row.key;
+        // What a control shows as chosen: the value in force, the default
+        // in words for a key with none of its own.
+        let value = setting.value.as_str();
+        match row.control {
+            Control::Toggle { on, off } => {
+                let is_on = value == on;
+                let next = if is_on { off } else { on };
+                toggle(key, is_on, locked)
+                    .when(!locked, |d| {
+                        d.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set(key, Some(next.to_owned()), cx)
+                        }))
+                    })
+                    .into_any_element()
+            }
+            Control::Segments(options) => div()
+                .h(style::r(26.))
+                .p(style::r(2.))
+                .flex()
+                .items_center()
+                .gap(style::r(2.))
+                .rounded(style::radius::R7)
+                .border_1()
+                .border_color(style::edge())
+                .bg(style::panel_low())
+                .when(locked, |d| d.opacity(0.5))
+                .children(options.iter().map(|&(option, label)| {
+                    let on = value == option;
+                    div()
+                        .id(SharedString::from(format!("settings-{key}-{option}")))
+                        .when(crate::dev_control::targets_enabled(), |d| {
+                            d.relative()
+                                .child(target(format!("settings-{key}-{option}")))
+                        })
+                        .h_full()
+                        .px(style::r(9.))
+                        .flex()
+                        .items_center()
+                        .rounded(style::radius::R5)
+                        .ty(style::ty::LABEL)
+                        .text_color(if on { style::text() } else { style::muted() })
+                        .when(on, |d| d.bg(style::sel()))
+                        .when(!locked && !on, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.text_color(style::text()))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.set(key, Some(option.to_owned()), cx)
+                                }))
+                        })
+                        .child(label)
+                }))
+                .into_any_element(),
+            Control::Select(options) => {
+                let mut items: Vec<(Option<String>, String)> = (options.iter())
+                    .map(|&(option, label)| (Some(option.to_owned()), label.to_owned()))
+                    .collect();
+                if !options.iter().any(|(option, _)| *option == value) {
+                    items.push((Some(value.to_owned()), value.to_owned()));
+                }
+                self.select(key, items, Some(value), locked, cx)
+            }
+            Control::Mode(harness) => {
+                let own = format!("{} (default)", own_mode(harness));
+                let mut items = vec![(None, own)];
+                items.extend(harness.modes().iter().map(|mode| {
+                    let name = mode.as_str();
+                    (Some(name.to_owned()), mode_label(name).to_owned())
+                }));
+                let chosen = (!setting.unset).then_some(value);
+                self.select(key, items, chosen, locked, cx)
+            }
+            Control::Sound => {
+                let mut items = vec![(Some("none".to_owned()), "No sound".to_owned())];
+                items.extend(
+                    (NotificationSound::NAMES.iter())
+                        .map(|n| (Some((*n).to_owned()), (*n).to_owned())),
+                );
+                if value != "none" && !NotificationSound::NAMES.contains(&value) {
+                    items.push((Some(value.to_owned()), value.to_owned()));
+                }
+                self.select(key, items, Some(value), locked, cx)
+            }
+            Control::Step { step, min, max } => {
+                let now: f32 = value.parse().unwrap_or(min);
+                let side = |name: &'static str, glyph: Icon, to: f32| {
+                    let ok = !locked && (min..=max).contains(&to) && to != now;
+                    div()
+                        .id(SharedString::from(format!("settings-{key}-{name}")))
+                        .when(crate::dev_control::targets_enabled(), |d| {
+                            d.relative().child(target(format!("settings-{key}-{name}")))
+                        })
+                        .h_full()
+                        .w(style::r(26.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(if ok { style::muted() } else { style::faint() })
+                        .when(!ok, |d| d.opacity(0.5))
+                        .when(ok, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(style::hover()).text_color(style::text()))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.set(key, Some(number(to)), cx)
+                                }))
+                        })
+                        .child(icon(glyph, style::icon::I11).text_color(if ok {
+                            style::muted()
+                        } else {
+                            style::faint()
+                        }))
+                };
+                div()
+                    .h(style::r(26.))
+                    .flex()
+                    .items_center()
+                    .rounded(style::radius::R7)
+                    .border_1()
+                    .border_color(style::edge())
+                    .bg(style::panel_low())
+                    .overflow_hidden()
+                    .when(locked, |d| d.opacity(0.5))
+                    .child(side("less", Icon::Minus, stepped(now, -step)))
+                    .child(
+                        div()
+                            .h_full()
+                            .min_w(style::r(40.))
+                            .px(style::r(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .border_l_1()
+                            .border_r_1()
+                            .border_color(style::border())
+                            .ty(style::ty::LABEL.mono())
+                            .text_color(style::text())
+                            .child(SharedString::from(number(now))),
+                    )
+                    .child(side("more", Icon::Plus, stepped(now, step)))
+                    .into_any_element()
+            }
+            Control::Fixed => {
+                let line = setting.line;
+                let shown = match setting.unset {
+                    true => capitalised(value),
+                    false => value.to_owned(),
+                };
+                div()
+                    .max_w(style::r(300.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(10.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .ty(match setting.unset {
+                                true => style::ty::LABEL,
+                                false => style::ty::LABEL.mono(),
+                            })
+                            .text_color(match setting.unset {
+                                true => style::faint(),
+                                false => style::text(),
+                            })
+                            .child(SharedString::from(shown)),
+                    )
+                    .child(
+                        button(
+                            SharedString::from(format!("settings-edit-{key}")),
+                            "Edit in config.yaml",
+                        )
+                        .on_click(cx.listener(
+                            move |_, _: &ClickEvent, _, cx| {
+                                cx.emit(SettingsEvent::OpenConfig(line))
+                            },
+                        )),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    /// A menu of values for `key`, each what picking it writes (`None`
+    /// takes the key out of the file) and its label; `chosen` is the
+    /// value in force.
+    fn select(
+        &self,
+        key: &'static str,
+        items: Vec<(Option<String>, String)>,
+        chosen: Option<&str>,
+        locked: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let open = self.menu == Some(key) && !locked;
+        let label = (items.iter())
+            .find(|(value, _)| value.as_deref() == chosen)
+            .map_or_else(|| chosen.unwrap_or_default().to_owned(), |(_, l)| l.clone());
+        let owner = (cx.entity_id(), key);
+        let menu = open.then(|| {
+            let rows: Vec<MenuItem<Option<String>>> = (items.into_iter())
+                .map(|(value, label)| MenuItem {
+                    label: label.into(),
+                    checked: value.as_deref() == chosen,
+                    enabled: true,
+                    action: Some(value),
+                    detail: None,
+                    heading: false,
+                    icon: None,
+                    icon_color: None,
+                    subtitle: None,
+                    danger: false,
+                    icon_image: false,
+                })
+                .collect();
+            let this = cx.entity().downgrade();
+            let dismiss = this.clone();
+            deferred(
+                anchored()
+                    .anchor(gpui::Anchor::TopRight)
+                    .offset(gpui::point(
+                        px(0.),
+                        style::r(4.).to_pixels(chasm_ui::theme::rem(cx)),
+                    ))
+                    .snap_to_window_with_margin(chasm_ui::menu::WINDOW_MARGIN)
+                    .child(
+                        div().child(
+                            menu_panel(
+                                &chasm_ui::theme::Palette::dark(),
+                                &rows,
+                                move |pick: Option<String>, window, cx| {
+                                    let _ = this.update(cx, |this, cx| {
+                                        window.focus(&this.focus, cx);
+                                        this.set(key, pick, cx);
+                                    });
+                                },
+                                move |window, cx| {
+                                    let _ = dismiss.update(cx, |this, cx| {
+                                        window.focus(&this.focus, cx);
+                                        this.menu = None;
+                                        cx.notify();
+                                    });
+                                },
+                            )
+                            .owner(owner),
+                        ),
+                    ),
+            )
+            .with_priority(1)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                div()
+                    .id(SharedString::from(format!("settings-{key}")))
+                    .when(crate::dev_control::targets_enabled(), |d| {
+                        d.relative().child(target(format!("settings-{key}")))
+                    })
+                    .h(style::r(26.))
+                    .min_w(style::r(120.))
+                    .pl(style::r(10.))
+                    .pr(style::r(8.))
+                    .flex()
+                    .items_center()
+                    .gap(style::r(8.))
+                    .rounded(style::radius::R7)
+                    .border_1()
+                    .border_color(if open { style::accent() } else { style::edge() })
+                    .bg(style::panel_low())
+                    .ty(style::ty::LABEL)
+                    .text_color(style::text())
+                    .when(locked, |d| d.opacity(0.5))
+                    .when(!locked, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(style::hover()))
+                            .on_menu_click(
+                                owner,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.menu = match this.menu {
+                                        Some(open) if open == key => None,
+                                        _ => Some(key),
+                                    };
+                                    cx.notify();
+                                }),
+                            )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(label)),
+                    )
+                    .child(icon(Icon::ChevronDown, style::icon::I11).text_color(style::faint())),
+            )
+            .children(menu.map(|m| div().absolute().bottom_0().right_0().child(m)))
+            .into_any_element()
+    }
+}
+
+impl Render for SettingsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let page = div()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss(cx)))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(style::bg());
+        let Some(config) = self.config(cx).cloned() else {
+            return page.child(
+                div()
+                    .p(style::r(20.))
+                    .ty(style::ty::UI)
+                    .text_color(style::faint())
+                    .child("Waiting for chasmd's settings…"),
+            );
+        };
+        page.child(self.header(&config, cx))
+            .children(self.problems(&config, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.nav(&config, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "settings-section-{}",
+                                        self.section.id()
+                                    )))
+                                    .when(crate::dev_control::targets_enabled(), |d| {
+                                        d.child(target(format!(
+                                            "settings-section-{}",
+                                            self.section.id()
+                                        )))
+                                    })
+                                    .size_full()
+                                    .overflow_y_scroll()
+                                    .track_scroll(&self.scroll)
+                                    .child(self.body(&config, cx)),
+                            )
+                            .child(chasm_ui::scroll_edges::scroll_edges(&self.scroll)),
+                    ),
+            )
+    }
+}
+
+/// Whether a problem is the whole file's, so nothing of it applies.
+fn whole_file(diagnostics: &[Diagnostic]) -> bool {
+    (diagnostics.iter()).any(|d| d.severity == Severity::Error && d.key.is_none())
+}
+
+/// The error the file's value for `key` has, at the top level or in a
+/// channel's entry.
+fn problem<'a>(diagnostics: &'a [Diagnostic], key: &str) -> Option<&'a Diagnostic> {
+    diagnostics.iter().find(|d| {
+        d.severity == Severity::Error
+            && d.key.as_deref().is_some_and(|k| {
+                k == key
+                    || (k.strip_prefix("channels."))
+                        .and_then(|rest| rest.split_once('.'))
+                        .is_some_and(|(_, rest)| rest == key)
+            })
+    })
+}
+
+fn file_name(path: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(
+        || "config.yaml".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+fn source_word(source: Source) -> &'static str {
+    match source {
+        Source::Default => "default",
+        Source::Ghostty => "Ghostty",
+        Source::Alacritty => "Alacritty",
+        Source::File => "file",
+        Source::Channel => "channel",
+    }
+}
+
+fn source_tone(source: Source) -> gpui::Rgba {
+    match source {
+        Source::File => style::accent(),
+        Source::Channel => style::wait(),
+        _ => style::faint(),
+    }
+}
+
+/// What a harness's new sessions start in without `agents.default_mode`.
+fn own_mode(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Claude => "Claude Code's own",
+        _ => "Bypass permissions",
+    }
+}
+
+fn mode_label(mode: &str) -> &str {
+    match mode {
+        "default" => "Default mode",
+        "acceptEdits" => "Accept edits",
+        "plan" => "Plan mode",
+        "auto" => "Auto mode",
+        "bypassPermissions" => "Bypass permissions",
+        other => other,
+    }
+}
+
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// `now` moved by `by`, kept to a tenth so steps don't drift.
+fn stepped(now: f32, by: f32) -> f32 {
+    ((now + by) * 10.).round() / 10.
+}
+
+/// A number as the file spells it: `14`, `1.5`.
+fn number(value: f32) -> String {
+    let tenths = (value * 10.).round() as i64;
+    match tenths % 10 {
+        0 => (tenths / 10).to_string(),
+        _ => format!("{}.{}", tenths / 10, (tenths % 10).abs()),
+    }
+}
+
+/// A switch (`.sw`), on or off.
+fn toggle(key: &'static str, on: bool, locked: bool) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("settings-{key}")))
+        .when(crate::dev_control::targets_enabled(), |d| {
+            d.relative().child(target(format!("settings-{key}")))
+        })
+        .flex_none()
+        .w(style::r(34.))
+        .h(style::r(20.))
+        .p(style::r(2.))
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end())
+        .rounded_full()
+        .bg(if on { style::accent() } else { style::edge() })
+        .when(locked, |d| d.opacity(0.5))
+        .when(!locked, |d| d.cursor_pointer())
+        .child(div().size(style::r(16.)).rounded_full().bg(if on {
+            style::on_accent()
+        } else {
+            style::text()
+        }))
+}
+
+/// The dev control's target for a control, its ID spelt with `-` where a
+/// key has `.`.
+fn target(id: impl Into<SharedString>) -> impl IntoElement {
+    crate::dev_control::target(id.into().replace('.', "-"))
+}
+
+fn button(id: impl Into<SharedString>, label: &'static str) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let named = id.clone();
+    div()
+        .id(id)
+        .when(crate::dev_control::targets_enabled(), |d| {
+            d.relative().child(target(named))
+        })
+        .flex_none()
+        .h(style::r(26.))
+        .px(style::r(10.))
+        .flex()
+        .items_center()
+        .rounded(style::radius::R6)
+        .border_1()
+        .border_color(style::edge())
+        .ty(style::ty::LABEL)
+        .text_color(style::text())
+        .cursor_pointer()
+        .hover(|s| s.bg(style::hover()))
+        .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_written_as_the_file_spells_them() {
+        assert_eq!(number(14.), "14");
+        assert_eq!(number(1.5), "1.5");
+        assert_eq!(number(stepped(1.5, 0.1)), "1.6");
+        assert_eq!(number(stepped(1.1, -0.1)), "1");
+        assert_eq!(number(stepped(12., 1.)), "13");
+    }
+
+    #[test]
+    fn a_rows_problem_is_found_in_the_file_or_a_channels_entry() {
+        let wrong = |key: &str| Diagnostic {
+            severity: Severity::Error,
+            line: Some(3),
+            key: Some(key.to_owned()),
+            message: "wrong".to_owned(),
+        };
+        let found = |key: &str| problem(&[wrong(key)], "ui.text_size").is_some();
+        assert!(found("ui.text_size"));
+        assert!(found("channels.dev-a.ui.text_size"));
+        assert!(!found("ui.usage_meters"));
+        assert!(!whole_file(&[wrong("ui.text_size")]));
+    }
+
+    #[test]
+    fn every_row_names_a_key_of_its_own() {
+        let mut keys: Vec<_> = (Section::FORMS.iter())
+            .flat_map(|s| s.rows())
+            .map(|r| r.key)
+            .collect();
+        let rows = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), rows);
+        // Each is a fixed key chasmd publishes.
+        let parsed = chasm_config::Parsed::defaults();
+        let settings = chasm_config::settings(parsed.config.as_ref().unwrap(), &parsed);
+        for key in keys {
+            assert!(settings.iter().any(|s| s.key == key), "{key}");
+        }
+    }
+}

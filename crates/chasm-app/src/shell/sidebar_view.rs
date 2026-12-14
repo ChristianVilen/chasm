@@ -600,6 +600,7 @@ impl Render for SidebarView {
                 // Run as ⌘K is, so the same states hold it back.
                 sidebar::SidebarEvent::Search => this.run(crate::prefix::Cmd::Search, window, cx),
                 sidebar::SidebarEvent::History => this.open_history(window, cx),
+                sidebar::SidebarEvent::Settings => this.open_settings(window, cx),
                 sidebar::SidebarEvent::OpenChanges(worktree, scope) => {
                     this.open_changes_at(worktree, scope, window, cx)
                 }
@@ -930,6 +931,7 @@ pub(super) mod tests {
                     default_modes: Default::default(),
                     hide_older_codex_models: false,
                     diagnostics: Vec::new(),
+                    settings: Vec::new(),
                 })),
                 rows: Vec::new(),
             };

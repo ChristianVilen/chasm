@@ -53,8 +53,11 @@ impl Shell {
             }
             _ => {}
         }
-        if self.history.is_some() && over_history(cmd) == OverHistory::Waits {
-            return why("History covers the tabs; Esc closes it.");
+        if self.page_open() && over_history(cmd) == OverHistory::Waits {
+            return why(match self.settings.is_some() {
+                true => "Settings cover the tabs; Esc closes them.",
+                false => "History covers the tabs; Esc closes it.",
+            });
         }
         // The app's own: they don't wait for chasmd.
         match cmd {
@@ -64,6 +67,7 @@ impl Shell {
                 return self.project_blocked(cmd, cx).and_then(why);
             }
             Cmd::ToggleChanges | Cmd::MaximiseChanges | Cmd::ShowProcesses => return None,
+            Cmd::ShowSettings => return None,
             Cmd::FocusComposer | Cmd::ShowHistory | Cmd::RevealInFileManager => {
                 return self.session_blocked(cmd, cx).map(Into::into);
             }
