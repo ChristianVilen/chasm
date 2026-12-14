@@ -69,9 +69,13 @@ def extract(which):
     run("tar", "-xzf", f"/{which}.tar.gz", "-C", dest)
     tree = dest / "chasm-linux"
     assert list(dest.iterdir()) == [tree] and not tree.is_symlink()
-    expected = {"install", "chasm.svg", "README.md", "SHA256SUMS", "chasm-file-picker"}
+    expected = {"install", "chasm.svg", "README.md", "SHA256SUMS", "chasm-file-picker",
+                "LICENSE", "THIRD_PARTY_LICENSES"}
     binaries = {"chasm-app", "chasmd", "chasm-shim", "chasm", "chasm-webkit"}
     names = {p.name for p in tree.iterdir()}
+    # Releases before the license notices can still be upgraded from.
+    if which == "old" and "LICENSE" not in names:
+        expected -= {"LICENSE", "THIRD_PARTY_LICENSES"}
     # Releases before the page helper can still be upgraded from.
     if which == "old" and "chasm-webkit" not in names:
         binaries.remove("chasm-webkit")
@@ -103,6 +107,8 @@ def install(which, desktop=True):
     if desktop:
         run("desktop-file-validate", entry)
     assert icon.samefile(app / "chasm.svg") and cli.samefile(app / "chasm")
+    for notice in {"LICENSE", "THIRD_PARTY_LICENSES"} & {p.name for p in tree.iterdir()}:
+        assert (app / notice).read_bytes() == (tree / notice).read_bytes(), notice
     assert f'Exec="{app}/chasm-app"' in entry.read_text()
     assert f"channel={channel}" in run(cli, "ctl", "channel").splitlines()
     if "chasm-webkit" in binaries:

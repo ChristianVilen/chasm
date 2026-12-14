@@ -1,0 +1,35 @@
+Third-party licenses
+====================
+
+chasm is distributed under the MIT license (LICENSE). It includes the
+third-party software below, whose licenses require these notices.
+
+Code adapted from other projects
+--------------------------------
+
+crates/chasm-ui/src/bounce.rs adapts the scroll_bounce and overscroll modules
+of gpui-base (https://github.com/longbridge/gpui-kit), Copyright 2024 - 2026
+Longbridge, under the Apache License, Version 2.0, whose text appears below.
+
+alacritty_terminal and vte, listed below, are modified copies kept in
+vendor/; each modified file says so. vte is used under the MIT license,
+except src/ansi.rs, which is under the Apache License, Version 2.0 only.
+
+Rust crates
+-----------
+
+Licenses by number of crates:
+{{#each overview}}
+- {{{name}}} ({{count}})
+{{/each}}
+{{#each licenses}}
+
+--------------------------------------------------------------------------------
+
+{{{name}}}, used by:
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

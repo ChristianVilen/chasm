@@ -18,6 +18,8 @@ script = root / "scripts/install-linux"
 installer = runpy.run_path(str(script))
 names = subprocess.check_output([root / "scripts/bundle-files", "--names"], text=True)
 assert set(names.splitlines()) | {installer["HELPER"]} == set(installer["PROGRAMS"])
+notices = subprocess.check_output([root / "scripts/bundle-files", "--notices"], text=True)
+assert [Path(p).name for p in notices.splitlines()] == list(installer["NOTICES"])
 if sys.platform != "linux":
     sys.exit(0)
 
@@ -37,6 +39,8 @@ with tempfile.TemporaryDirectory() as tmp:
     settings.write_text("keep")
     shutil.copy(script, tree / "install")
     shutil.copy(root / "assets/icon/chasm.svg", tree)
+    for name in installer["NOTICES"]:
+        shutil.copy(root / name, tree)
     for name in installer["PROGRAMS"]:
         (tree / name).write_text(f"#!/bin/sh\necho {name} build\n")
         (tree / name).chmod(0o755)
@@ -71,6 +75,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run("--bin-dir", app, channel="nested", ok=False)
     assert command.resolve() == app / "chasm"
     assert icon.read_bytes() == (tree / "chasm.svg").read_bytes()
+    for name in installer["NOTICES"]:
+        assert (app / name).read_bytes() == (tree / name).read_bytes()
     assert f'Exec="{app}/chasm-app"' in entry.read_text()
     run(channel="other")
     run()

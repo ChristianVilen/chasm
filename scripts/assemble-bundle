@@ -13,7 +13,8 @@ Usage: scripts/assemble-bundle --out PATH.app --id ID --name NAME
 Copies EXECUTABLE and the HELPERs (binaries or scripts) into Contents/MacOS, each with the
 debug symbols of a packed build (FILE.dSYM) if there are any, where panic
 backtraces find their file:line, and the chasm icon
-(assets/icon/chasm.icns) into Contents/Resources of a new bundle next to
+(assets/icon/chasm.icns) and the license notices (scripts/bundle-files
+--notices) into Contents/Resources of a new bundle next to
 PATH.app, writes its Info.plist, signs it (every executable in
 Contents/MacOS first, then the bundle, which seals Info.plist) and verifies the
 signature. Then it takes PATH.app's place: if PATH.app is a bundle with
@@ -98,6 +99,8 @@ trap 'rm -rf "$staging"' EXIT
 bundle="$staging/$(basename "$out")"
 contents="$bundle/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
+notices="$("$(dirname "${BASH_SOURCE[0]}")/bundle-files" --notices)"
+while IFS= read -r notice; do cp "$notice" "$contents/Resources/"; done <<<"$notices"
 cp "$(dirname "${BASH_SOURCE[0]}")/../assets/icon/chasm.icns" "$contents/Resources/"
 # UserNotifications looks up sound filenames in the bundle. Keep the
 # audio on the system volume and sign only the links.

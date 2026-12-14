@@ -76,7 +76,7 @@ says why it can't.
 
 | Stable install | Contents |
 | --- | --- |
-| `~/.local/lib/chasm/` | App, daemon, shim, CLI, page helper, file picker and desktop resources |
+| `~/.local/lib/chasm/` | App, daemon, shim, CLI, page helper, file picker, desktop resources and license notices (`LICENSE`, `THIRD_PARTY_LICENSES`) |
 | `~/.local/bin/chasm` | Link to the CLI |
 | `$XDG_DATA_HOME/applications/fi.zendit.chasm.desktop` | Launcher pointing at the installed app by absolute path |
 | `$XDG_DATA_HOME/icons/hicolor/scalable/apps/fi.zendit.chasm.svg` | App icon |
@@ -172,7 +172,8 @@ It tests reopening from disk. For the in-app restart path, also run
 
 The archive contains one `chasm-linux/` directory with this guide as
 `README.md`, `SHA256SUMS` and executable `scripts/install-linux` as `install`,
-alongside `assets/icon/chasm.svg` as `chasm.svg`, the executable files
+alongside `assets/icon/chasm.svg` as `chasm.svg`, the license notices
+`scripts/bundle-files --notices` lists, the executable files
 listed by `scripts/bundle-files target/release` using their basenames
 and `chasm-webkit`, the helper that `chasm-app --print-webkit-helper` names.
 The installer checks that the four binaries run with `--version` and

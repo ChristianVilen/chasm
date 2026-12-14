@@ -67,6 +67,11 @@ notify-example *args:
 package *args:
     scripts/package "$@"
 
+# Regenerate THIRD_PARTY_LICENSES with cargo-about after a dependency change
+# (see `scripts/third-party-licenses --help`)
+third-party-licenses *args:
+    scripts/third-party-licenses "$@"
+
 # Create, once, the self-signed code signing identity in the login keychain
 # that bundles are signed with, so macOS keeps a bundle's privacy permissions
 # across builds (see `scripts/signing-identity --help`)

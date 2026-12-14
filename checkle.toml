@@ -15,6 +15,11 @@ command = ["scripts/check-bundle", "--locked"]
 name = "linux-install"
 command = ["python3", "-I", "scripts/test-linux-install"]
 
+# Compares a hash of the dependency set, without cargo-about.
+[[check]]
+name = "third-party-licenses"
+command = ["python3", "-I", "scripts/third-party-licenses", "--check"]
+
 [[check]]
 name = "text-roles"
 command = ["scripts/check-text-roles"]
@@ -93,7 +98,7 @@ command = ["scripts/with-gpui-packages", "scripts/clippy-darwin", "--message-for
 # The cheap read-only checks every gate runs first.
 [[group]]
 name = "readonly"
-checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "linux-install", "file-picker", "prepare-check", "local-check-route", "merge-gate", "cargo-machete"]
+checks = ["no-gpui", "text-roles", "harness-dirs", "bundle-files", "third-party-licenses", "linux-install", "file-picker", "prepare-check", "local-check-route", "merge-gate", "cargo-machete"]
 
 # `just check` runs the read-only checks beside clippy and the tests. The
 # first check to fail stops the others (checkle 0.1.2 or later), so a gpui
