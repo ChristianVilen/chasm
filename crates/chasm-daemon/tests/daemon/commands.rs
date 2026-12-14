@@ -2759,6 +2759,8 @@ fn a_rewind_goes_back_to_before_a_prompt_and_can_be_undone() {
     };
     assert_eq!(preview.prompts, 2, "{preview:?}");
     assert_eq!(preview.refused, None);
+    // Claude goes on in its own session as it was before the prompt.
+    assert!(!preview.context, "{preview:?}");
     assert!(
         matches!(
             &preview.files,

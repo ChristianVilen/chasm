@@ -425,6 +425,10 @@ pub struct RewindPreview {
     /// Background tasks of the session's run, which stopping it ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<String>,
+    /// The agent starts a new session of its own, which has none of the
+    /// conversation kept: its next prompt carries that, as context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
 }
 
 /// Whether a rewind can restore the files, and what it would change.

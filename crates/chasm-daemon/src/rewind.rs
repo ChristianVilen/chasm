@@ -1516,6 +1516,7 @@ pub(crate) fn preview(
                     reason: String::new(),
                 },
                 tasks: Vec::new(),
+                context: false,
             });
         }
     };
@@ -1554,6 +1555,7 @@ pub(crate) fn preview(
             .filter(|t| t.status == TaskStatus::Running)
             .map(|t| t.description.clone())
             .collect(),
+        context: target.catch_up,
     })
 }
 

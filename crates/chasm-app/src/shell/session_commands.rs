@@ -202,16 +202,8 @@ impl Shell {
                 }
             }
             Cmd::EditLastPrompt => {
-                let prompts = chat
-                    .as_ref()
-                    .and_then(|c| c.read(cx).rewind_prompts(cx).ok());
-                if let (Ok(session), Some(prompts)) = (session, prompts) {
-                    self.pending_sheet = Some(PendingSheet::Rewind {
-                        session,
-                        to: None,
-                        prompts,
-                    });
-                    cx.notify();
+                if let Some(chat) = chat {
+                    chat.update(cx, |chat, cx| chat.open_rewind(None, window, cx));
                 }
             }
             Cmd::ChooseModel | Cmd::ChooseMode | Cmd::ChooseEffort | Cmd::ChooseAgent => {

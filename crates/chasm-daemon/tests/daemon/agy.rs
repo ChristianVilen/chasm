@@ -1124,6 +1124,18 @@ fn a_rewind_starts_agy_afresh_with_the_conversation_kept() {
     let second = send(&mut app, session, "What is 2+2? Plan it first.");
     wait_turn(&live, &id, RunSeq(1), 2);
 
+    // The preview says so before anything is rewound.
+    let Ok(chasm_protocol::FetchBody::RewindPreview { preview }) =
+        app.fetch(chasm_protocol::FetchReq::RewindPreview {
+            session,
+            to: chasm_model::ItemId::for_action(second),
+        })
+    else {
+        panic!("no preview\n{}", live.log());
+    };
+    assert_eq!(preview.refused, None, "{preview:?}");
+    assert!(preview.context, "{preview:?}");
+
     let rewind = chasm_client::new_action_id();
     let action = Action::Rewind {
         session,

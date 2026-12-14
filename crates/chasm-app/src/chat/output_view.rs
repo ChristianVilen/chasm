@@ -1099,15 +1099,14 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
 
     use chasm_model::{RunSeq, SpoolFile, ToolOutcome, ToolResult};
     use chasm_protocol::{FetchBody, TimelineRow};
     use gpui::{Entity, TestAppContext, VisualTestContext};
 
+    use super::super::find;
     use super::super::find::tests::frames;
     use super::super::tests::{live, mount_split, reply, scope_delta, serve_live, serve_timeline};
-    use super::super::{RewindRequested, find};
     use super::*;
 
     /// A command at `pos` that printed `output`, of which its row has only
@@ -1322,14 +1321,6 @@ mod tests {
         let (chat, cx) = chat_with(rows, &id, cx);
         let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
         cx.update(|window, cx| window.focus(&composer, cx));
-        let asked = Rc::new(RefCell::new(Vec::new()));
-        let into = asked.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&chat, move |_, r: &RewindRequested, _| {
-                into.borrow_mut().push(r.to.clone())
-            })
-            .detach()
-        });
 
         let key = RowKey::Item(ScopeId::Main {}, id.clone());
         // It has the keys from the moment it opens, before a frame draws
@@ -1361,10 +1352,10 @@ mod tests {
         frames(cx);
         assert!(cx.update(|window, _| composer.is_focused(window)));
         cx.simulate_keystrokes("escape");
-        assert!(asked.borrow().is_empty());
+        assert!(!chat.read_with(cx, |c, _| c.rewinding()));
         // Two of the chat's own still do.
         cx.simulate_keystrokes("escape");
-        assert_eq!(asked.borrow().len(), 1);
+        assert!(chat.read_with(cx, |c, _| c.rewinding()));
     }
 
     /// A running call's output grows in the view, which stays at its end,

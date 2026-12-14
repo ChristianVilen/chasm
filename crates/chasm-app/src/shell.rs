@@ -82,7 +82,6 @@ use crate::prefix::{self, ArmPrefix, Held, Prefix, Run};
 use crate::remove_worktree::{
     MergeFirst, RecentlyRemoved, RemoveEvent, RemoveWorktree, RestoreEvent,
 };
-use crate::rewind::{Rewind, RewindEvent};
 use crate::sidebar::close::Closing;
 use crate::sidebar::folds::Folds;
 use crate::sidebar::menu::{self, MenuTarget};
@@ -242,13 +241,6 @@ enum PendingSheet {
     RecentlyRemoved(ProjectId),
     /// Cleanup of the project's worktrees, else of every project's.
     Cleanup(Option<ProjectId>),
-    /// Rewinding `session` to before one of its `prompts`, starting at
-    /// `to` or the current position.
-    Rewind {
-        session: SessionId,
-        prompts: Vec<crate::rewind::Prompt>,
-        to: Option<ItemId>,
-    },
     /// Deleting a past session from History.
     DeleteHistory(Box<HistoryHit>),
     /// Closing `project`, after saying what that ends.
@@ -2553,19 +2545,6 @@ impl Shell {
                 let view =
                     cx.new(|cx| RemoveWorktree::new(worktree, name, titles, merge, window, cx));
                 let sub = cx.subscribe_in(&view, window, Self::remove_event);
-                (view.into(), sub)
-            }
-            PendingSheet::Rewind {
-                session,
-                prompts,
-                to,
-            } => {
-                let view = cx.new(|cx| Rewind::new(session, prompts, to.as_ref(), window, cx));
-                let sub = cx.subscribe_in(&view, window, |this, _, _: &RewindEvent, _, cx| {
-                    this.sheet = None;
-                    this.focus_selected = true;
-                    cx.notify();
-                });
                 (view.into(), sub)
             }
             PendingSheet::DeleteHistory(hit) => {

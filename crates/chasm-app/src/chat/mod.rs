@@ -45,7 +45,9 @@ mod patch;
 mod quote;
 mod recall;
 mod reveal;
+pub mod rewind;
 mod rewind_keys;
+mod rewinding;
 mod rows;
 mod secret;
 pub(crate) use rows::{context_row, context_text, tool_arg};
@@ -205,8 +207,10 @@ pub struct ChatView {
     /// top edge, across the chat's width.
     composer_edge: Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     /// The first Esc of an Esc Esc, while the next one would open the
-    /// rewind sheet.
+    /// rewind dock.
     esc: rewind_keys::EscPair,
+    /// The rewind dock, while it is open in the composer's place.
+    rewinding: Option<rewinding::Rewinding>,
     live: Held,
     /// The `Index`, for what [`Facts`] says of the session.
     index: Held,
@@ -376,13 +380,6 @@ pub struct ForkRequested {
 }
 
 impl EventEmitter<ForkRequested> for ChatView {}
-
-/// Open Rewind at a specific prompt, or at the current position.
-pub struct RewindRequested {
-    pub to: Option<chasm_model::ItemId>,
-}
-
-impl EventEmitter<RewindRequested> for ChatView {}
 
 impl EventEmitter<crate::file_actions::FileMenuRequested> for ChatView {}
 
@@ -629,6 +626,7 @@ impl ChatView {
             stash_tab_hovered: false,
             composer_edge: Rc::default(),
             esc: rewind_keys::EscPair::default(),
+            rewinding: None,
             latest_reply: None,
             revealing: None,
             forking: None,
@@ -774,9 +772,13 @@ impl ChatView {
         self.composer_edge.clone()
     }
 
-    /// The composer's focus, while the chat is active.
+    /// The composer's focus, while the chat is active; the rewind dock's
+    /// while that is in the composer's place.
     pub fn composer_focus(&self, cx: &App) -> Option<gpui::FocusHandle> {
-        (self.mode == Mode::Active).then(|| self.editor.read(cx).focus_handle(cx))
+        (self.mode == Mode::Active).then(|| {
+            self.rewind_focus(cx)
+                .unwrap_or_else(|| self.editor.read(cx).focus_handle(cx))
+        })
     }
 
     /// The composer's editor, for tests of what it draws.
@@ -850,6 +852,10 @@ impl ChatView {
         if self.mode.flushes_to(mode) {
             let session = self.session;
             self.actions.update(cx, |a, cx| a.flush(session, cx));
+        }
+        // Only the chat that takes input chooses where to rewind to.
+        if mode == Mode::ReadOnly {
+            self.end_rewind(false, cx);
         }
         if self.mode == Mode::ReadOnly {
             self.sync_editor(cx);
@@ -2061,6 +2067,7 @@ impl Render for ChatView {
         // Before the rows: a call that is gone closes its view, which the
         // wells under it go by.
         let output_view = self.render_output(window, cx);
+        self.sync_rewinding(window, cx);
         let end = style::r(32.);
         let transcript = ListBounce::new(
             "transcript-bounce",
@@ -2070,6 +2077,7 @@ impl Render for ChatView {
                 self.list.clone(),
                 cx.processor(|this, ix: usize, window, cx| {
                     let row = this.render_row(ix, window, cx);
+                    let row = this.rewinding_row(ix, row);
                     this.noting_shown(ix, row)
                 }),
             )
@@ -2107,6 +2115,7 @@ impl Render for ChatView {
                         selectable::area(&self.selection, cx)
                             .size_full()
                             .on_mouse_down(MouseButton::Right, cx.listener(Self::quote_menu_at))
+                            .children(self.rewinding_backdrop())
                             .child(transcript)
                             .child(self.reveal_canvas(cx))
                             .child(quote_canvas),
@@ -2122,7 +2131,12 @@ impl Render for ChatView {
                 )
                 .children(quote_button)
                 .children(quote_menu)
-                .children(self.render_minimap(window, cx))
+                // The rewind dock's timeline stands for it meanwhile.
+                .children(
+                    (!self.rewinding())
+                        .then(|| self.render_minimap(window, cx))
+                        .flatten(),
+                )
                 .children(self.render_find(window, cx))
                 .children(self.render_viewer(window, cx))
                 .children(output_view),
@@ -2146,8 +2160,12 @@ impl Render for ChatView {
         // Of no height, right above the composer.
         let edge = crate::shell::edge(self.composer_edge.clone());
         let show_composer = !self.checkout_missing || self.answering.is_some();
-        let pane = match self.mode {
-            Mode::Active => pane
+        let rewind_dock = self.rewind_dock();
+        let pane = match (self.mode, rewind_dock) {
+            // The rewind dock has the keys, and stands where the dock and
+            // the composer do.
+            (Mode::Active, Some(rewind)) => pane.child(edge).child(rewind),
+            (Mode::Active, None) => pane
                 // The open image viewer's keys are its own, as the output
                 // view's are: none reach the transcript, the dock's
                 // questions or the rewind under it.
@@ -2161,17 +2179,21 @@ impl Render for ChatView {
                 .child(edge)
                 .when(show_composer, |pane| pane.child(self.composer(window, cx))),
             // Shown as it was, but nothing under the overlay takes a click.
-            Mode::Suspended => pane.child(
-                div()
+            (Mode::Suspended, rewind) => {
+                let foot = div()
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                    .children(self.dock(window, cx))
-                    .child(edge)
-                    .when(show_composer, |pane| pane.child(self.composer(window, cx))),
-            ),
-            Mode::ReadOnly => pane.child(edge).when(show_composer, |pane| {
+                    .capture_any_mouse_down(|_, _, cx| cx.stop_propagation());
+                pane.child(match rewind {
+                    Some(rewind) => foot.child(edge).child(rewind),
+                    None => foot
+                        .children(self.dock(window, cx))
+                        .child(edge)
+                        .when(show_composer, |pane| pane.child(self.composer(window, cx))),
+                })
+            }
+            (Mode::ReadOnly, _) => pane.child(edge).when(show_composer, |pane| {
                 pane.child(self.composer_preview(window, cx))
             }),
         };
@@ -2273,6 +2295,7 @@ pub(crate) mod tests {
             find::init(cx);
             viewer::init(cx);
             output_view::init(cx);
+            rewind::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);
@@ -2484,6 +2507,7 @@ pub(crate) mod tests {
             find::init(cx);
             viewer::init(cx);
             output_view::init(cx);
+            rewind::init(cx);
             minimap::init(cx);
             SyncHub::init_offline(cx);
             Actions::init(cx);

@@ -771,6 +771,50 @@ pub fn chip(
         )
 }
 
+/// `a` in a one-line row beside a prompt's text: its picture or its kind's
+/// glyph, then, if `named`, what it is called.
+pub fn inline_chip(a: &Attachment, named: bool, window: &Window, cx: &mut App) -> Div {
+    let (lead, title): (AnyElement, String) = match a {
+        Attachment::Image { name, .. } => (
+            picture(a, 16., 16., style::radius::R3, window, cx),
+            name.clone().unwrap_or_else(|| "Image".to_owned()),
+        ),
+        Attachment::Text { lines, .. } => (
+            icon(Icon::Paste, style::icon::I12)
+                .text_color(style::faint())
+                .into_any_element(),
+            format!(
+                "Pasted text · {} {}",
+                thousands(*lines),
+                if *lines == 1 { "line" } else { "lines" }
+            ),
+        ),
+        Attachment::Video { .. } => (
+            picture(a, 16., 16., style::radius::R3, window, cx),
+            a.label(),
+        ),
+    };
+    div()
+        .flex_none()
+        .max_w(style::r(200.))
+        .h(style::height::H22)
+        .px(style::r(3.))
+        .flex()
+        .items_center()
+        .gap(style::r(6.))
+        .border_1()
+        .border_color(style::border())
+        .rounded(style::radius::R5)
+        .bg(style::panel())
+        .ty(style::ty::CAPTION)
+        .text_color(style::text2())
+        .child(div().flex_none().child(lead))
+        .when(named, |chip| {
+            chip.pr(style::r(7.))
+                .child(div().min_w_0().truncate().child(SharedString::from(title)))
+        })
+}
+
 /// A chip for what is still being attached.
 pub fn attaching() -> Div {
     div()

@@ -1,4 +1,4 @@
-//! Esc Esc opens the rewind sheet, as in Claude Code and pi: two presses
+//! Esc Esc opens the rewind dock, as in Claude Code and pi: two presses
 //! of Esc in a row that nothing else in the chat took, such as the
 //! composer's stop or closing a menu, wherever focus is in the chat, while
 //! the agent is idle. Any other keystroke between them, one an action
@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use gpui::{Context, KeyDownEvent, KeystrokeEvent, Window};
 
-use super::{ChatView, Mode, RewindRequested};
+use super::{ChatView, Mode};
 
-/// How soon after the first Esc the second one opens the sheet.
+/// How soon after the first Esc the second one opens the dock.
 pub(super) const DOUBLE_ESC: Duration = Duration::from_millis(500);
 
 /// The first Esc of a pair, waiting for the second.
@@ -30,11 +30,11 @@ impl EscPair {
 
 impl ChatView {
     /// An Esc that nothing before it took: the first of a pair, or the
-    /// second, which asks for the sheet.
+    /// second, which opens the dock.
     pub(super) fn rewind_key(
         &mut self,
         event: &KeyDownEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
@@ -51,7 +51,7 @@ impl ChatView {
         }
         if second {
             cx.stop_propagation();
-            cx.emit(RewindRequested { to: None });
+            self.open_rewind(None, window, cx);
         } else {
             self.esc = EscPair {
                 at: Some(now),
@@ -77,22 +77,15 @@ impl ChatView {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    use chasm_model::{ItemBody, ItemId, ItemStatus};
+    use chasm_model::{ItemBody, ItemStatus};
     use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
 
     use super::super::tests::{live, mount_split, reply, serve_live, serve_timeline};
     use super::*;
 
-    type Requests = Rc<RefCell<Vec<Option<ItemId>>>>;
-
     /// The first chat, its composer focused, with two prompts sent and
-    /// replied to; and the rewinds it asks for.
-    fn two_prompts(
-        cx: &mut TestAppContext,
-    ) -> (Entity<ChatView>, Requests, &mut VisualTestContext) {
+    /// replied to.
+    fn two_prompts(cx: &mut TestAppContext) -> (Entity<ChatView>, &mut VisualTestContext) {
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
         let action: chasm_model::ActionId = "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
@@ -121,71 +114,70 @@ mod tests {
             let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         });
-        let asked = Requests::default();
-        let into = asked.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(&chat, move |_, r: &RewindRequested, _| {
-                into.borrow_mut().push(r.to.clone())
-            })
-            .detach()
-        });
-        (chat, asked, cx)
+        (chat, cx)
+    }
+
+    /// Whether the rewind dock is open.
+    fn rewinding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |c, _| c.rewinding())
     }
 
     #[gpui::test]
     fn esc_esc_opens_rewind_at_the_current_position(cx: &mut TestAppContext) {
-        let (_chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         cx.simulate_keystrokes("escape");
-        assert!(asked.borrow().is_empty(), "one Esc rewound");
+        assert!(!rewinding(&chat, cx), "one Esc rewound");
         cx.simulate_keystrokes("escape");
-        assert_eq!(*asked.borrow(), vec![None]);
+        assert!(rewinding(&chat, cx));
+        let cut = chat.read_with(cx, |c, cx| c.rewind_view().unwrap().read(cx).cut().cloned());
+        assert_eq!(cut, None, "at now, nothing chosen");
     }
 
     #[gpui::test]
     fn a_key_between_the_presses_starts_over(cx: &mut TestAppContext) {
-        let (_chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         cx.simulate_keystrokes("escape a escape");
-        assert!(asked.borrow().is_empty());
+        assert!(!rewinding(&chat, cx));
         cx.simulate_keystrokes("escape");
-        assert_eq!(asked.borrow().len(), 1);
+        assert!(rewinding(&chat, cx));
     }
 
     /// A key an action takes between the presses starts over too.
     #[gpui::test]
     fn an_action_between_the_presses_starts_over(cx: &mut TestAppContext) {
-        let (_chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         cx.simulate_keystrokes("x escape backspace escape");
-        assert!(asked.borrow().is_empty());
+        assert!(!rewinding(&chat, cx));
         cx.simulate_keystrokes("escape");
-        assert_eq!(asked.borrow().len(), 1);
+        assert!(rewinding(&chat, cx));
     }
 
     #[gpui::test]
     fn leaving_the_chat_between_the_presses_starts_over(cx: &mut TestAppContext) {
-        let (chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         cx.simulate_keystrokes("escape");
         chat.update(cx, |chat, cx| {
             chat.set_mode(Mode::ReadOnly, cx);
             chat.set_mode(Mode::Active, cx);
         });
         cx.simulate_keystrokes("escape");
-        assert!(asked.borrow().is_empty());
+        assert!(!rewinding(&chat, cx));
     }
 
     #[gpui::test]
     fn esc_esc_counts_with_the_transcript_focused(cx: &mut TestAppContext) {
-        let (chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         cx.update(|window, cx| {
             let focus = chat.read(cx).selection.focus_handle(cx);
             window.focus(&focus, cx);
         });
         cx.simulate_keystrokes("escape escape");
-        assert_eq!(asked.borrow().len(), 1);
+        assert!(rewinding(&chat, cx));
     }
 
     #[gpui::test]
     fn rewind_blocked_matches_rewind_prompts(cx: &mut TestAppContext) {
-        let (chat, _asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         chat.read_with(cx, |chat, cx| {
             assert_eq!(chat.rewind_blocked(cx), None);
             let prompts = chat.rewind_prompts(cx).unwrap();
@@ -219,12 +211,12 @@ mod tests {
     /// rewinds.
     #[gpui::test]
     fn esc_in_the_image_viewer_closes_it_and_never_rewinds(cx: &mut TestAppContext) {
-        let (chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         view_image(&chat, cx);
         cx.simulate_keystrokes("escape");
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         cx.simulate_keystrokes("escape");
-        assert!(asked.borrow().is_empty());
+        assert!(!rewinding(&chat, cx));
     }
 
     /// Focus taken while another application was in front, as the shell
@@ -232,7 +224,7 @@ mod tests {
     /// back, rather than leaving it on screen with Esc going to the rewind.
     #[gpui::test]
     fn focus_taken_while_away_closes_the_viewer_on_return(cx: &mut TestAppContext) {
-        let (chat, asked, cx) = two_prompts(cx);
+        let (chat, cx) = two_prompts(cx);
         let composer = chat.read_with(cx, |c, cx| c.composer_focus(cx).unwrap());
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
@@ -247,6 +239,6 @@ mod tests {
         assert!(chat.read_with(cx, |c, _| c.viewer.is_none()));
         assert!(cx.update(|window, _| composer.is_focused(window)));
         cx.simulate_keystrokes("escape");
-        assert!(asked.borrow().is_empty());
+        assert!(!rewinding(&chat, cx));
     }
 }

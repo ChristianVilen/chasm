@@ -7,9 +7,9 @@ use chasm_model::{ItemBody, ItemId, ItemStatus, ScopeId};
 use gpui::{App, Context, Focusable as _, Window};
 
 use super::composer::Turn;
+use super::rewind::Prompt;
 use super::settings::Setting;
 use super::{ChatView, Mode, model};
-use crate::rewind::Prompt;
 
 /// A menu of the composer's foot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,25 +85,48 @@ impl ChatView {
     }
 
     /// The prompts of the main conversation that the session can be
-    /// rewound to before, oldest first; never none.
+    /// rewound to before, oldest first, each with what its turn did; never
+    /// none.
     pub fn rewind_prompts(&self, cx: &App) -> Result<Vec<Prompt>, &'static str> {
         self.rewind_eligible(cx)?;
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
-        let prompts: Vec<Prompt> = (view.into_iter().flat_map(|v| v.rows.values()))
-            .filter(|r| r.item.status == ItemStatus::Complete)
-            .filter_map(|r| match &r.item.body {
-                ItemBody::UserMessage {
+        let rows: Vec<&chasm_protocol::TimelineRow> =
+            view.into_iter().flat_map(|v| v.rows.values()).collect();
+        let harness = self.harness();
+        // Each prompt's turn runs to the next prompt, whoever sent it.
+        let turns =
+            rows.chunk_by(|_, next| !matches!(next.item.body, ItemBody::UserMessage { .. }));
+        let prompts: Vec<Prompt> = turns
+            .filter_map(|turn| {
+                let (first, work) = turn.split_first()?;
+                if !is_rewindable(first) {
+                    return None;
+                }
+                let ItemBody::UserMessage {
+                    text, attachments, ..
+                } = &first.item.body
+                else {
+                    return None;
+                };
+                let calls: Vec<&chasm_protocol::TimelineRow> = (work.iter().copied())
+                    .filter(|r| {
+                        matches!(
+                            r.item.body,
+                            ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
+                        )
+                    })
+                    .collect();
+                let work = match calls.is_empty() {
+                    true => String::new(),
+                    false => super::rows::run_sentence(&calls, harness, false),
+                };
+                Some(Prompt::from_message(
+                    first.item.id.clone(),
                     text,
-                    action: Some(_),
                     attachments,
-                    ..
-                } => Some(Prompt::from_message(
-                    r.item.id.clone(),
-                    text,
-                    attachments.len(),
-                    r.item.at_ms,
-                )),
-                _ => None,
+                    work,
+                    first.item.at_ms,
+                ))
             })
             .collect();
         if prompts.is_empty() {
@@ -127,9 +150,11 @@ impl ChatView {
         self.interrupt(cx);
     }
 
-    /// Gives the composer focus.
+    /// Gives the composer focus, or the rewind dock in its place.
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = self.editor.read(cx).focus_handle(cx);
+        let focus = self
+            .rewind_focus(cx)
+            .unwrap_or_else(|| self.editor.read(cx).focus_handle(cx));
         window.focus(&focus, cx);
     }
 

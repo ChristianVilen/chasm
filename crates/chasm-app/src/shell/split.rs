@@ -25,7 +25,7 @@ use gpui::{
     prelude::*, px, relative,
 };
 
-use super::{Notice, PendingSheet, Shell, placeholder, read_only};
+use super::{Notice, Shell, placeholder, read_only};
 use crate::chat::{self, ChatView};
 use crate::icons::{Icon, icon, status_icon};
 use crate::prefix::Cmd;
@@ -265,21 +265,6 @@ impl Shell {
             &chat,
             move |this, chat, asked: &chat::SideChatRequested, cx| {
                 this.start_side_chat(session, asked, &chat, cx);
-            },
-        )
-        .detach();
-        cx.subscribe(
-            &chat,
-            move |this, chat, rewind: &chat::RewindRequested, cx| {
-                let Ok(prompts) = chat.read(cx).rewind_prompts(cx) else {
-                    return;
-                };
-                this.pending_sheet = Some(PendingSheet::Rewind {
-                    session,
-                    to: rewind.to.clone(),
-                    prompts,
-                });
-                cx.notify();
             },
         )
         .detach();

@@ -394,8 +394,9 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A session not yet run has no transcript.
-        if self.blank_facts(cx).is_some() {
+        // A session not yet run has no transcript; one being rewound has
+        // the rewind dock's keys only.
+        if self.blank_facts(cx).is_some() || self.rewinding() {
             return;
         }
         // Not behind the image viewer or the output view.

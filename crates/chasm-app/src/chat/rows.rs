@@ -1578,10 +1578,8 @@ impl ChatView {
                 .tooltip_beside(move |_, cx| crate::tooltip::text(tip, cx))
                 .when(busy, |d| d.opacity(0.45).cursor_default())
                 .when(!busy, |d| {
-                    d.on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(super::RewindRequested {
-                            to: Some(to.clone()),
-                        })
+                    d.on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_rewind(Some(to.clone()), window, cx)
                     }))
                 })
         });
@@ -4234,7 +4232,11 @@ pub(super) enum Well {
 /// `harness`.
 /// `cut` where the calls still open will never finish, their agent
 /// having ended.
-fn run_sentence(members: &[&TimelineRow], harness: chasm_model::Harness, cut: bool) -> String {
+pub(super) fn run_sentence(
+    members: &[&TimelineRow],
+    harness: chasm_model::Harness,
+    cut: bool,
+) -> String {
     let agents: Vec<&str> = (members.iter())
         .filter_map(|m| match &m.item.body {
             ItemBody::Subagent { description, .. } => Some(description.as_str()),

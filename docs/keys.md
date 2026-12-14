@@ -356,18 +356,29 @@ These are the default bindings.
 at the model's highest and lowest levels. If the current level is unknown,
 choose one with ⌥⌘E first.
 
-While the agent is idle, press Esc twice within half a second to list the
-session's prompts with **(current)** selected. Press ↑ once to select the
-latest prompt, then ↑ again for older prompts. Press ↵ to rewind, or ⇥ to
-toggle **Also restore files** before confirming. ⇧↵ rewinds and restores
-files in one step unless another session shares the worktree and the box
-is unchecked. In that case ⇧↵ checks the box and shows a warning. Press ↵
-to confirm. Agents started by the session keep running and retain their
-worktrees and branches.
+While the agent is idle, press Esc twice within half a second to open
+Rewind in place of the composer. It lists the session's prompts as a
+timeline that ends at **Now**, which is selected and rewinds nothing. Press
+↑ once to choose the latest prompt, then ↑ again for older prompts; ↓ steps
+forward, Home chooses the oldest prompt, End returns to **Now**, and 1 to 9
+choose a prompt by its number. A click on a row, or on a prompt in the
+transcript, chooses it too.
+
+The transcript scrolls to the chosen prompt and marks where the
+conversation would end: a line above that prompt, with everything after it
+dimmed. The chosen prompt returns to the composer when you rewind.
+
+Press ↵ to rewind, or ⇥ to toggle **Also restore files** before
+confirming. ⇧↵ rewinds and restores files in one step unless another
+session shares the worktree and the box is unchecked. In that case ⇧↵
+checks the box and shows a warning. Press ↵ to confirm. Esc closes Rewind
+and puts the transcript back where it was. Agents started by the session
+keep running and retain their worktrees and branches.
 
 Double Esc works anywhere in the chat unless the first Esc stops a running
 turn or closes a menu. You can't rebind double Esc. The `edit-last-prompt`
-command opens the same list.
+command and the pencil on a prompt open Rewind too, the pencil at its
+prompt.
 
 `none` gives a key back to the text field. To send with ⌘↩, and make ↩ a
 newline:
