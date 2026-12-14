@@ -9,6 +9,7 @@ use gpui::{App, Context, FocusHandle, Window};
 
 type Events = async_channel::Sender<Event>;
 type Reply = async_channel::Sender<Option<Frame>>;
+type Answer = async_channel::Sender<Result<String, String>>;
 
 unsafe extern "C" {
     fn chasm_browser_local(url: *const c_char) -> bool;
@@ -16,6 +17,7 @@ unsafe extern "C" {
         ctx: *const c_void,
         status: unsafe extern "C" fn(*const c_void, *const c_char),
         focused: unsafe extern "C" fn(*const c_void),
+        console: *const c_char,
     ) -> *mut c_void;
     fn chasm_browser_drop(web: *mut c_void);
     fn chasm_browser_load(web: *mut c_void, address: *const c_char);
@@ -31,6 +33,13 @@ unsafe extern "C" {
         script: *const c_char,
         token: *mut c_void,
         receive: unsafe extern "C" fn(*mut c_void, *const u8, usize, usize, *const c_char),
+    );
+    fn chasm_browser_call(
+        web: *mut c_void,
+        body: *const c_char,
+        page: bool,
+        token: *mut c_void,
+        answer: unsafe extern "C" fn(*mut c_void, bool, *const c_char),
     );
 }
 
@@ -76,6 +85,15 @@ unsafe extern "C" fn receive(
     let _ = tx.try_send(frame);
 }
 
+unsafe extern "C" fn answer(ctx: *mut c_void, ok: bool, text: *const c_char) {
+    // SAFETY: call answers once, with a NUL-terminated string it owns.
+    let tx = unsafe { Box::from_raw(ctx.cast::<Answer>()) };
+    let text = unsafe { CStr::from_ptr(text) }
+        .to_string_lossy()
+        .into_owned();
+    let _ = tx.try_send(if ok { Ok(text) } else { Err(text) });
+}
+
 impl Host {
     /// A host whose page tells `Browser` what it does. No page exists
     /// until the first `load`.
@@ -101,7 +119,14 @@ impl Host {
     pub fn load(&self, address: Option<&CStr>) {
         let web = self.web.get_or_init(|| {
             // SAFETY: the box keeps the sender at a stable address on GPUI's main thread.
-            unsafe { chasm_browser_new(ptr::from_ref(&*self.events).cast(), status, focused) }
+            unsafe {
+                chasm_browser_new(
+                    ptr::from_ref(&*self.events).cast(),
+                    status,
+                    focused,
+                    concat!(include_str!("console.js"), "\0").as_ptr().cast(),
+                )
+            }
         });
         // SAFETY: all calls borrow the live retained view and copy strings immediately.
         unsafe { chasm_browser_load(*web, address.map_or(ptr::null(), CStr::as_ptr)) }
@@ -177,9 +202,49 @@ impl Host {
         unsafe { chasm_browser_focus_when_shown(web) }
     }
 
-    /// The page's pixels and layout, held still, or `None` when it
+    /// Runs `body` as an async function in the page's world, or in
+    /// Chasm's own, for its string result.
+    pub fn run(
+        &self,
+        body: &str,
+        page: bool,
+    ) -> impl Future<Output = Result<String, String>> + use<> {
+        let (tx, rx) = async_channel::bounded(1);
+        let result = async move {
+            rx.recv()
+                .await
+                .unwrap_or_else(|_| Err("The page stopped.".into()))
+        };
+        let Some(&web) = self.web.get() else {
+            let _ = tx.try_send(Err("The browser shows no page.".into()));
+            return result;
+        };
+        let Ok(body) = CString::new(body) else {
+            let _ = tx.try_send(Err("The script holds a NUL character.".into()));
+            return result;
+        };
+        // SAFETY: the completion owns the sender independently of Host, and
+        // the body is copied before the call returns.
+        unsafe {
+            chasm_browser_call(
+                web,
+                body.as_ptr(),
+                page,
+                Box::into_raw(Box::new(tx)).cast(),
+                answer,
+            )
+        }
+        result
+    }
+
+    /// The page's pixels and what `script`, which must end in a NUL,
+    /// reads of its layout, the same before and after, or `None` when it
     /// can't be captured.
-    pub fn freeze(&self, _window: &Window) -> impl Future<Output = Option<Frame>> + use<> {
+    pub fn freeze(
+        &self,
+        _window: &Window,
+        script: &'static str,
+    ) -> impl Future<Output = Option<Frame>> + use<> {
         let (tx, rx) = async_channel::bounded(1);
         let frame = async move { rx.recv().await.ok().flatten() };
         let Some(&web) = self.web.get() else {
@@ -189,7 +254,9 @@ impl Host {
         unsafe {
             chasm_browser_freeze(
                 web,
-                concat!(include_str!("layout.js"), "\0").as_ptr().cast(),
+                CStr::from_bytes_with_nul(script.as_bytes())
+                    .expect("a NUL-terminated script")
+                    .as_ptr(),
                 Box::into_raw(Box::new(tx)).cast(),
                 receive,
             )

@@ -375,6 +375,58 @@ static void allocated(GtkWidget *widget, GdkRectangle *at, gpointer unused) {
     }
 }
 
+// --- Scripts chasm-app runs for an agent ------------------------------------
+
+static void answer(uint32_t id, gboolean ok, const char *text) {
+    size_t len = text ? strlen(text) : 0;
+    uint8_t flag = ok != FALSE;
+    header('E', 5 + len);
+    put_u32(id);
+    put(&flag, 1);
+    put(text, len);
+}
+
+static void called(GObject *source, GAsyncResult *result, gpointer data) {
+    uint32_t id = GPOINTER_TO_UINT(data);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(JSCValue) value =
+        webkit_web_view_call_async_javascript_function_finish(web, result, &error);
+    if (!value)
+        return answer(id, FALSE, error ? error->message : "The script failed.");
+    if (!jsc_value_is_string(value))
+        return answer(id, FALSE, "The script returned no text.");
+    g_autofree char *text = jsc_value_to_string(value);
+    answer(id, TRUE, text);
+}
+
+// Runs `body` as an async function in the page's world, or else in chasm's,
+// answering once it settles. A committed local page is required.
+static void call(uint32_t id, gboolean page, const char *body, size_t len) {
+    if (!local(webkit_web_view_get_uri(web)))
+        return answer(id, FALSE, "The browser shows no local page.");
+    g_autofree char *script = g_strndup(body, len);
+    webkit_web_view_call_async_javascript_function(web, script, -1, NULL, page ? NULL : "chasm",
+                                                   NULL, NULL, called, GUINT_TO_POINTER(id));
+}
+
+// Runs `script` in the page's world as each of its documents starts, and
+// keeps chasm's world for the view's life.
+static void add_console(const char *script, size_t len) {
+    g_autofree char *source = g_strndup(script, len);
+    WebKitUserScript *user =
+        webkit_user_script_new(source, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+                               WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(web), user);
+    webkit_user_script_unref(user);
+    // WebKit forgets a script world nothing holds, and what chasm keeps in
+    // its world with it; this script holds it for as long as the view.
+    WebKitUserScript *keep = webkit_user_script_new_for_world(
+        ";", WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+        "chasm", NULL, NULL);
+    webkit_user_content_manager_add_script(webkit_web_view_get_user_content_manager(web), keep);
+    webkit_user_script_unref(keep);
+}
+
 // --- Input -----------------------------------------------------------------
 
 static guint32 now(void) {
@@ -752,6 +804,12 @@ static void command(const uint8_t *m, size_t len) {
         if (n >= 4)
             freeze(u32(a), (const char *)a + 4, n - 4);
         return;
+    case 'E':
+        if (n >= 5)
+            call(u32(a), a[4] != 0, (const char *)a + 5, n - 5);
+        return;
+    case 'C':
+        return add_console((const char *)a, n);
     }
 }
 
@@ -950,6 +1008,10 @@ int main(int argc, char **argv) {
     gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(web));
     gtk_widget_show(GTK_WIDGET(web));
     gtk_widget_realize(window);
+    // Showing once lays the view out at its size, so a page that loads
+    // before it is ever shown has a viewport.
+    gtk_widget_show(window);
+    gtk_widget_hide(window);
     g_signal_connect(window, "damage-event", G_CALLBACK(damaged), NULL);
 
     inbox = g_byte_array_new();

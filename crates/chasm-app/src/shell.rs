@@ -563,6 +563,14 @@ impl Shell {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &hub,
+            window,
+            |this, _, called: &crate::sync::state::BrowserCalled, window, cx| {
+                this.browser_call(called, window, cx);
+            },
+        )
+        .detach();
         cx.subscribe(&hub, |this: &mut Self, _, acked: &Acked, cx| {
             this.acked(acked, cx)
         })

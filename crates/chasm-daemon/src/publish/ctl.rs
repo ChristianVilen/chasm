@@ -4,7 +4,7 @@
 //! `CtlResult` on its connection.
 
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
 use std::thread;
 use std::time::Duration;
 
@@ -13,6 +13,10 @@ use chasm_model::reducer::ItemSeq;
 use chasm_protocol::{FetchId, ServerMsg};
 
 use super::global::GlobalMsg;
+
+/// How long a `chasm browser` call waits for the app, which answers each
+/// call well within this.
+const BROWSER_WAIT: Duration = Duration::from_secs(30);
 use super::out::Conn;
 use crate::ctl::{Request, Response, TimelinePage};
 use crate::{Shared, launch, live, now_ms, resume, stop};
@@ -101,6 +105,20 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
                 Ok(Ok(())) => Response::BrowserRequested,
                 Ok(Err(message)) => Response::Error(message.into()),
                 Err(_) => Response::Error("no response from the workspace".into()),
+            }
+        }
+        Request::Browser(request) => {
+            let (reply, result) = std::sync::mpsc::channel();
+            shared.publish(GlobalMsg::BrowserCall { request, reply });
+            match result.recv_timeout(BROWSER_WAIT) {
+                Ok(Ok(reply)) => Response::Browser(reply),
+                Ok(Err(message)) => Response::Error(message),
+                Err(RecvTimeoutError::Disconnected) => {
+                    Response::Error("the chasm app disconnected".into())
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    Response::Error("the page didn't answer in time".into())
+                }
             }
         }
         Request::Status => Response::Status(shared.status()),

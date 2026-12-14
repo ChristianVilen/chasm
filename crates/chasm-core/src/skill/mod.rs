@@ -26,7 +26,8 @@ pub const SKILL_MD: &str = concat!(
     "description: See, message and start other chasm agents, read \
      past sessions of any agent, wake yourself later, and run dev servers, \
      watchers and other commands in terminal tabs or splits. Open local web \
-     previews beside your chat. Use when the user wants a preview, \
+     previews beside your chat, and read, click through and script them \
+     to check your work. Use when the user wants a preview, \
      mentions other agents or worktrees, asks what an \
      agent did or said, wants work handed to another agent, or a process \
      should outlive your turn; or when you must wait on CI, a deploy or a \
@@ -65,3 +66,20 @@ pub const COORDINATOR_SKILL_MD: &str = concat!(
     "---\n\n",
     include_str!("skill_coordinator.md"),
 );
+
+#[cfg(test)]
+mod tests {
+    /// A harness reads each frontmatter line as plain YAML, where `: ` or
+    /// ` #` would end the value early.
+    #[test]
+    fn skill_descriptions_are_plain_yaml_scalars() {
+        for skill in [super::SKILL_MD, super::COORDINATOR_SKILL_MD] {
+            let front = skill.split("---\n").nth(1).unwrap();
+            for line in front.lines() {
+                let (key, value) = line.split_once(": ").unwrap();
+                assert!(["name", "description"].contains(&key), "{line}");
+                assert!(!value.contains(": ") && !value.contains(" #"), "{line}");
+            }
+        }
+    }
+}

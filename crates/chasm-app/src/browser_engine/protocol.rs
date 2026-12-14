@@ -5,10 +5,12 @@
 //! To the helper: `L` url (empty to retry or reload), `S` width height
 //! (points) scale (`f64` pixels per point), `H`, `F` focused, `P` kind
 //! button modifiers x y, `K` down keyval modifiers, `W` modifiers x y dx
-//! dy, `A` (a frame was taken) and `Z` id script. From it: `R` (ready), `S`
-//! some text, `U` url (empty for none), `I` width height (points) width
-//! height (pixels) pixels, `Z` id width height (pixels) layout-length
-//! layout pixels (zero width on failure) and `X` text (it couldn't start).
+//! dy, `A` (a frame was taken), `Z` id script, `E` id world script (world 1
+//! for the page's, 0 for chasm's) and `C` script (run in the page's world as
+//! each document starts). From it: `R` (ready), `S` some text, `U` url
+//! (empty for none), `I` width height (points) width height (pixels)
+//! pixels, `Z` id width height (pixels) layout-length layout pixels (zero
+//! width on failure), `E` id ok text and `X` text (it couldn't start).
 use std::io::{self, Read};
 
 use super::{Bitmap, Capture, Frame, Modifiers, read_exact_or_end};
@@ -43,6 +45,12 @@ pub(super) enum Command<'a> {
     },
     Ack,
     Freeze(u32, &'a str),
+    Run {
+        id: u32,
+        page: bool,
+        body: &'a str,
+    },
+    Console(&'a str),
 }
 
 impl Command<'_> {
@@ -91,6 +99,16 @@ impl Command<'_> {
                 b.extend_from_slice(&id.to_le_bytes());
                 b.extend_from_slice(script.as_bytes());
             }
+            Command::Run { id, page, body } => {
+                b.push(b'E');
+                b.extend_from_slice(&id.to_le_bytes());
+                b.push(page.into());
+                b.extend_from_slice(body.as_bytes());
+            }
+            Command::Console(script) => {
+                b.push(b'C');
+                b.extend_from_slice(script.as_bytes());
+            }
         }
         let len = (b.len() - 4) as u32;
         b[..4].copy_from_slice(&len.to_le_bytes());
@@ -104,6 +122,7 @@ pub(super) enum Message {
     Url(Option<String>),
     Frame(Frame),
     Frozen(u32, Option<Capture>),
+    Answer(u32, Result<String, String>),
 }
 
 fn invalid(what: &str) -> io::Error {
@@ -209,6 +228,12 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
                 })
             };
             Message::Frozen(id, capture)
+        }
+        b'E' => {
+            let id = f.u32()?;
+            let ok = f.take(1)?[0] != 0;
+            let text = text(f.0)?.unwrap_or_default();
+            Message::Answer(id, if ok { Ok(text) } else { Err(text) })
         }
         b'X' => {
             let reason = text(f.0)?.unwrap_or_default();

@@ -72,6 +72,7 @@ pub struct Acked {
 
 impl EventEmitter<Acked> for SyncHub {}
 impl EventEmitter<chasm_protocol::OpenBrowser> for SyncHub {}
+impl EventEmitter<super::state::BrowserCalled> for SyncHub {}
 
 /// A fetch's result, delivered once to the view that asked, by
 /// [`SyncHub::fetch_to`] or [`SyncHub::fetch_then`]; never broadcast.
@@ -307,6 +308,9 @@ impl SyncHub {
         }
         for open in changes.browsers {
             cx.emit(open);
+        }
+        for call in changes.browser_calls {
+            cx.emit(call);
         }
     }
 
@@ -601,6 +605,15 @@ impl SyncHub {
     /// Tells chasmd what the app shows: see [`chasm_client::Showing`].
     pub fn showing(&mut self, showing: chasm_client::Showing) {
         self.client.showing(showing);
+    }
+
+    /// Answers an agent's browser call.
+    pub fn browser_reply(
+        &mut self,
+        call: u64,
+        result: Result<chasm_protocol::BrowserReply, String>,
+    ) {
+        self.client.browser_reply(call, result);
     }
 
     /// Tells chasmd a window became active, so it can refresh what it

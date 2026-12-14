@@ -2,6 +2,7 @@
 //! the platform's: a native WKWebView on macOS, an offscreen WebKitGTK
 //! page that GPUI paints on Linux. Selection, editing and sending all
 //! belong to GPUI.
+mod agent;
 mod capture;
 mod divider;
 #[cfg(target_os = "macos")]
@@ -37,6 +38,10 @@ actions!(browser, [OpenAddress]);
 const LOADING: &str = "Loading…";
 /// The status of a navigation the page was refused, from either host.
 const NOT_LOCAL: &str = "Only local web pages can open here.";
+
+/// What Annotate reads of the page's layout, which a capture holds still.
+/// Each script a host freezes with ends in a NUL.
+const LAYOUT: &str = concat!(include_str!("layout.js"), "\0");
 
 /// What the page's host tells the browser.
 enum Event {
@@ -307,6 +312,10 @@ pub(super) struct Browser {
     loaded: bool,
     error: Option<String>,
     delivery: Delivery,
+    /// The highest element reference `chasm browser` has given out on any
+    /// of this browser's pages; a new page's start above it, so an old
+    /// one never names an element of the new.
+    refs_given: u64,
 }
 
 /// A field's editor, `rows` tall: the note's in the UI font, the
@@ -414,6 +423,7 @@ impl Browser {
             epoch: 0,
             status: None,
             loaded: false,
+            refs_given: 0,
             error: None,
             delivery: Delivery::Idle,
         }
@@ -655,7 +665,7 @@ impl Browser {
         let epoch = self.epoch;
         let size = self.bounds.get().size;
         let scale = window.scale_factor();
-        let capture = self.host.freeze(window);
+        let capture = self.host.freeze(window, LAYOUT);
         cx.spawn_in(window, async move |this, cx| {
             let frame = capture.await;
             let _ = this.update_in(cx, |b, window, cx| {

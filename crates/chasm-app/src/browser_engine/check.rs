@@ -72,7 +72,7 @@ pub(crate) fn check() -> Result<()> {
         frame.width, frame.height, frame.bitmap.width, frame.bitmap.height
     );
 
-    let frozen = engine.freeze();
+    let frozen = engine.freeze(super::LAYOUT);
     let capture = loop {
         trouble(&status)?;
         match frozen.try_recv() {

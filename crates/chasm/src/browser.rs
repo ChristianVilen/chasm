@@ -1,8 +1,12 @@
-//! Ask the running app to show a local preview beside a chat.
+//! Ask the running app to show a local preview beside a chat, and read or
+//! act on the page it shows.
+
+use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use chasm_core::channel::ChannelPaths;
-use chasm_protocol::{BrowserUrl, OpenBrowser, ctl};
+use chasm_model::SessionId;
+use chasm_protocol::{BrowserCall, BrowserCommand, BrowserUrl, OpenBrowser, ctl};
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -12,15 +16,97 @@ pub enum Command {
     Open {
         /// A local HTTP(S) URL, localhost:PORT or a port number
         url: Option<String>,
-        /// Target chat by address from `chasm agent list` or session ID.
-        /// Defaults to the calling agent (CHASM_SESSION).
-        #[arg(long)]
-        agent: Option<String>,
+        #[command(flatten)]
+        target: Target,
         /// Place the browser relative to the chat. Defaults to right for
         /// a new split and keeps an existing split on its current side.
         #[arg(long, value_enum)]
         split: Option<crate::Split>,
     },
+    /// Print the page as an outline of its visible elements. Elements you
+    /// can act on get a reference such as [ref=e4] for click, fill and
+    /// press, which names that element while it stays on the page. A
+    /// reload or navigation ends every reference.
+    Snapshot {
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Save the visible page as a PNG and print its path. The browser must
+    /// be showing beside its chat.
+    Screenshot {
+        /// Where to write the PNG. Defaults to a new temporary file.
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Click an element, given as a snapshot reference or a CSS selector.
+    Click {
+        element: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Replace the text of an input, text area or editable element, or
+    /// choose a select's option by its value or label.
+    #[command(visible_alias = "type")]
+    Fill {
+        element: String,
+        text: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Press a key or chord, such as Enter, Escape, Shift+Tab or a, on an
+    /// element or else the focused one. The page gets the key events;
+    /// chasm adds what Enter, Space, Tab, Backspace, Delete and typed
+    /// characters do, and Enter in a form field submits it.
+    Press {
+        key: String,
+        /// The element: a snapshot reference or a CSS selector
+        #[arg(long = "on", value_name = "ELEMENT")]
+        element: Option<String>,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Evaluate a JavaScript expression in the page and print the result
+    /// as JSON. Promises are awaited. Use - to read the code from stdin.
+    Eval {
+        expression: String,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Print the console messages and uncaught errors since the page
+    /// loaded.
+    Console {
+        /// Forget the printed messages, so the next read shows only newer
+        /// ones
+        #[arg(long)]
+        clear: bool,
+        #[command(flatten)]
+        target: Target,
+    },
+    /// Reload the page and wait for it to load.
+    Reload {
+        #[command(flatten)]
+        target: Target,
+    },
+}
+
+#[derive(clap::Args)]
+pub struct Target {
+    /// Target chat by address from `chasm agent list` or session ID.
+    /// Defaults to the calling agent (CHASM_SESSION).
+    #[arg(long)]
+    agent: Option<String>,
+}
+
+impl Target {
+    fn session(&self, paths: &ChannelPaths) -> Result<SessionId> {
+        match self.agent.as_deref() {
+            Some(target) => Ok(crate::agent::Ctx::connect(paths)?.resolve(target)?.id()),
+            None => crate::agent::me().context(
+                "choose a chat with --agent <address> from `chasm agent list`, e.g. chasm browser snapshot --agent feature-x",
+            ),
+        }
+    }
 }
 
 fn destination(input: String) -> Result<BrowserUrl> {
@@ -37,14 +123,90 @@ fn destination(input: String) -> Result<BrowserUrl> {
     BrowserUrl::try_from(url).map_err(anyhow::Error::msg)
 }
 
-pub fn run(paths: &ChannelPaths, Command::Open { url, agent, split }: Command) -> Result<()> {
-    let url = url.map(destination).transpose()?;
-    let session = match agent.as_deref() {
-        Some(target) => crate::agent::Ctx::connect(paths)?.resolve(target)?.id(),
-        None => crate::agent::me().context(
-            "choose a chat with --agent <address> from `chasm agent list`, e.g. chasm browser open 5173 --agent feature-x",
-        )?,
+pub fn run(paths: &ChannelPaths, command: Command) -> Result<()> {
+    let (target, command) = match command {
+        Command::Open { url, target, split } => return open(paths, url, target, split),
+        Command::Snapshot { target } => (target, BrowserCommand::Snapshot {}),
+        Command::Screenshot { path, target } => return screenshot(paths, path, target),
+        Command::Click { element, target } => (target, BrowserCommand::Click { target: element }),
+        Command::Fill {
+            element,
+            text,
+            target,
+        } => (
+            target,
+            BrowserCommand::Fill {
+                target: element,
+                text,
+            },
+        ),
+        Command::Press {
+            key,
+            element,
+            target,
+        } => (
+            target,
+            BrowserCommand::Press {
+                target: element,
+                key,
+            },
+        ),
+        Command::Eval { expression, target } => {
+            let expression = if expression == "-" {
+                std::io::read_to_string(std::io::stdin()).context("cannot read stdin")?
+            } else {
+                expression
+            };
+            (target, BrowserCommand::Eval { expression })
+        }
+        Command::Console { clear, target } => (target, BrowserCommand::Console { clear }),
+        Command::Reload { target } => (target, BrowserCommand::Reload {}),
     };
+    println!("{}", call(paths, &target, command)?);
+    Ok(())
+}
+
+/// The page's answer to `command` on `target`'s browser.
+fn call(paths: &ChannelPaths, target: &Target, command: BrowserCommand) -> Result<String> {
+    let session = target.session(paths)?;
+    let call = BrowserCall { session, command };
+    match crate::request(paths, ctl::Request::Browser(call))? {
+        ctl::Response::Browser(reply) => Ok(reply.text),
+        other => Err(crate::unexpected("browser call", other)),
+    }
+}
+
+/// Captures the page into the app's new temporary PNG, moved to `path`
+/// if one was given, and prints where it is.
+fn screenshot(paths: &ChannelPaths, path: Option<PathBuf>, target: Target) -> Result<()> {
+    let taken = PathBuf::from(call(paths, &target, BrowserCommand::Screenshot {})?);
+    let Some(path) = path else {
+        println!("{}", taken.display());
+        return Ok(());
+    };
+    // A rename can't cross file systems; a copy can.
+    if std::fs::rename(&taken, &path).is_err() {
+        std::fs::copy(&taken, &path).with_context(|| {
+            format!(
+                "cannot write {}; the screenshot is at {}",
+                path.display(),
+                taken.display()
+            )
+        })?;
+        let _ = std::fs::remove_file(&taken);
+    }
+    println!("{}", path.display());
+    Ok(())
+}
+
+fn open(
+    paths: &ChannelPaths,
+    url: Option<String>,
+    target: Target,
+    split: Option<crate::Split>,
+) -> Result<()> {
+    let url = url.map(destination).transpose()?;
+    let session = target.session(paths)?;
     let open = OpenBrowser {
         session,
         split: split.map(Into::into),
@@ -52,7 +214,7 @@ pub fn run(paths: &ChannelPaths, Command::Open { url, agent, split }: Command) -
     };
     match crate::request(paths, ctl::Request::OpenBrowser(open))? {
         ctl::Response::BrowserRequested => {
-            let target = agent.unwrap_or_else(|| session.to_string());
+            let target = target.agent.unwrap_or_else(|| session.to_string());
             println!("Requested a browser split for {target}. It appears when you view that chat.");
             Ok(())
         }

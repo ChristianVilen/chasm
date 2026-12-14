@@ -32,6 +32,9 @@ pub enum Request {
     },
     /// Ask the connected app to open the target chat's browser.
     OpenBrowser(crate::OpenBrowser),
+    /// Read or act on the page in the target chat's browser, through the
+    /// connected app.
+    Browser(crate::BrowserCall),
     /// chasmd's state, bounded whatever the outbox holds.
     Status,
     /// Outbox rows enqueued after the position `after` (0 for the first),
@@ -182,6 +185,8 @@ pub enum Response {
     },
     /// Queued on the app's connection. Page loading is asynchronous.
     BrowserRequested,
+    /// The page's answer to a `Browser` request.
+    Browser(crate::BrowserReply),
     Status(Status),
     Outbox(OutboxPage),
     ShuttingDown,

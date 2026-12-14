@@ -91,6 +91,12 @@ pub enum ClientMsg {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         terminals: Vec<TerminalId>,
     },
+    /// The app's answer to [`ServerMsg::BrowserCall`] `call`: the page's
+    /// reply or why there is none.
+    BrowserReply {
+        call: u64,
+        result: Result<BrowserReply, String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,9 +123,74 @@ pub struct OpenBrowser {
     pub url: Option<crate::BrowserUrl>,
 }
 
+/// An agent's request to read or act on the page in a chat's browser.
+/// Only the app receives it, and answers with [`ClientMsg::BrowserReply`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserCall {
+    pub session: SessionId,
+    pub command: BrowserCommand,
+}
+
+/// What a [`BrowserCall`] does. A `target` is an element reference from
+/// the latest snapshot, such as `e12`, or a CSS selector.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BrowserCommand {
+    /// The page as an outline of its visible elements, with references.
+    Snapshot {},
+    /// The visible page as a PNG in a new temporary file, whose path is
+    /// the reply.
+    Screenshot {},
+    Click {
+        target: String,
+    },
+    /// Replaces a field's text.
+    Fill {
+        target: String,
+        text: String,
+    },
+    /// A key, such as `Enter` or `a`, sent to `target` or else to the
+    /// focused element.
+    Press {
+        #[serde(default)]
+        target: Option<String>,
+        key: String,
+    },
+    /// A JavaScript expression evaluated in the page, awaited if a promise.
+    Eval {
+        expression: String,
+    },
+    /// The page's console messages and errors since it loaded, and since
+    /// the last read with `clear`.
+    Console {
+        #[serde(default)]
+        clear: bool,
+    },
+    Reload {},
+}
+
+/// What the page answered a [`BrowserCall`], as text for the agent. Its
+/// `Debug` leaves out the text, which may hold the page's private URL.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserReply {
+    pub text: String,
+}
+
+impl std::fmt::Debug for BrowserReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "BrowserReply {{ {} bytes }}", self.text.len())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ServerMsg {
     OpenBrowser(OpenBrowser),
+    /// An agent's request for the page in a chat's browser, sent only to
+    /// the app, which answers with [`ClientMsg::BrowserReply`] under the
+    /// same `call`.
+    BrowserCall {
+        call: u64,
+        request: BrowserCall,
+    },
     /// Accepts a `Hello`.
     Welcome {
         /// The protocol both sides speak: the highest in both ranges.

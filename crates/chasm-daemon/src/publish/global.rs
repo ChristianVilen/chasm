@@ -124,6 +124,18 @@ pub enum GlobalMsg {
         open: chasm_protocol::OpenBrowser,
         reply: Sender<Result<(), &'static str>>,
     },
+    /// Forward an agent's browser call to the channel's app; `reply`
+    /// gets the app's answer, or is dropped if the app goes first.
+    BrowserCall {
+        request: chasm_protocol::BrowserCall,
+        reply: Sender<Result<chasm_protocol::BrowserReply, String>>,
+    },
+    /// The app's answer to browser call `call`, on connection `conn`.
+    BrowserReply {
+        conn: ConnId,
+        call: u64,
+        result: Result<chasm_protocol::BrowserReply, String>,
+    },
     /// Sends `msg` to every welcomed connection.
     Broadcast(ServerMsg),
     /// The settings changed: merge removal sees the open pull requests
@@ -467,6 +479,10 @@ struct Actor {
     subs: Vec<(Arc<Conn>, SubId)>,
     /// `Workspace` subscriptions.
     workspace: Vec<(Arc<Conn>, SubId)>,
+    /// Browser calls the app hasn't answered, by call, with the app's
+    /// connection.
+    browser_calls: HashMap<u64, (ConnId, Sender<Result<chasm_protocol::BrowserReply, String>>)>,
+    next_browser_call: u64,
     sessions: BTreeMap<SessionId, SessionEntry>,
     /// Working directories handed to the catalog.
     cataloged: HashSet<String>,
@@ -595,6 +611,8 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         welcomed: HashMap::new(),
         subs: Vec::new(),
         workspace: Vec::new(),
+        browser_calls: HashMap::new(),
+        next_browser_call: 0,
         sessions: BTreeMap::new(),
         cataloged: HashSet::new(),
         terminals: Terminals::default(),
@@ -914,10 +932,38 @@ impl Actor {
             GlobalMsg::OpenBrowser { open, reply } => {
                 let _ = reply.send(self.open_browser(open));
             }
+            GlobalMsg::BrowserCall { request, reply } => {
+                // The app answers every call, if late; an entry whose
+                // asker gave up waits for that answer or the app to go.
+                self.next_browser_call += 1;
+                let call = self.next_browser_call;
+                match self.app_for(request.session) {
+                    Ok(app) => {
+                        let id = app.id;
+                        if app.push_global(ServerMsg::BrowserCall { call, request }) {
+                            self.browser_calls.insert(call, (id, reply));
+                        } else {
+                            let _ = reply.send(Err("the chasm app disconnected".into()));
+                        }
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e.into()));
+                    }
+                }
+            }
+            GlobalMsg::BrowserReply { conn, call, result } => {
+                if let Some((app, _)) = self.browser_calls.get(&call)
+                    && *app == conn
+                    && let Some((_, reply)) = self.browser_calls.remove(&call)
+                {
+                    let _ = reply.send(result);
+                }
+            }
             GlobalMsg::Broadcast(msg) => self.broadcast(msg),
             GlobalMsg::Rearm => self.rearm(),
             GlobalMsg::Closed(id) => {
                 self.welcomed.remove(&id);
+                self.browser_calls.retain(|_, (conn, _)| *conn != id);
                 self.subs.retain(|(conn, _)| conn.id != id);
                 self.workspace.retain(|(conn, _)| conn.id != id);
             }
@@ -1996,10 +2042,20 @@ impl Actor {
     }
 
     fn open_browser(&self, open: chasm_protocol::OpenBrowser) -> Result<(), &'static str> {
+        let app = self.app_for(open.session)?;
+        if !app.push_global(ServerMsg::OpenBrowser(open)) {
+            return Err("the chasm app disconnected");
+        }
+        Ok(())
+    }
+
+    /// The app that shows `session`'s browser: the channel's, when the
+    /// session is a main chat it can show.
+    fn app_for(&self, session: SessionId) -> Result<&Arc<Conn>, &'static str> {
         let session = self
             .index
             .sessions
-            .get(&open.session)
+            .get(&session)
             .ok_or("unknown browser session")?;
         if session.side_chat_of.is_some()
             || matches!(
@@ -2010,15 +2066,10 @@ impl Actor {
         {
             return Err("the session has no available main chat");
         }
-        let app = self
-            .welcomed
+        self.welcomed
             .values()
             .find(|c| c.is_app() && !c.is_closed())
-            .ok_or("open the chasm app on this channel first")?;
-        if !app.push_global(ServerMsg::OpenBrowser(open)) {
-            return Err("the chasm app disconnected");
-        }
-        Ok(())
+            .ok_or("open the chasm app on this channel first")
     }
 
     fn broadcast(&mut self, msg: ServerMsg) {

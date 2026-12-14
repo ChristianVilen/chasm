@@ -179,7 +179,7 @@ fn browser_engine_without_a_helper_reports_why() {
     let message = rx.try_recv().unwrap().unwrap();
     assert!(message.starts_with("Cannot start the page:"), "{message}");
     assert!(
-        futures_lite::future::block_on(engine.freeze().recv())
+        futures_lite::future::block_on(engine.freeze(super::LAYOUT).recv())
             .unwrap()
             .is_none()
     );
@@ -433,7 +433,7 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
         }
 
         fn freeze(&self) -> Option<Capture> {
-            futures_lite::future::block_on(self.engine.freeze().recv())
+            futures_lite::future::block_on(self.engine.freeze(super::LAYOUT).recv())
                 .ok()
                 .flatten()
         }
@@ -716,7 +716,10 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
         let answer = |rx: async_channel::Receiver<Option<Capture>>| {
             futures_lite::future::block_on(rx.recv()).ok().flatten()
         };
-        let (first, again) = (h.engine.freeze(), h.engine.freeze());
+        let (first, again) = (
+            h.engine.freeze(super::LAYOUT),
+            h.engine.freeze(super::LAYOUT),
+        );
         assert!(answer(first).is_some() && answer(again).is_some());
 
         // A freeze asked for just after the pane changed size waits for
@@ -763,6 +766,31 @@ for (const b of [one, two]) b.onclick = () => b.style.background = "rgb(255, 128
         assert!(!alive(pid) && !dir.exists(), "helper left behind");
         let left: Vec<_> = tree.iter().filter(|(id, _)| alive(*id)).collect();
         assert!(left.is_empty(), "left running: {left:?}");
+    }
+
+    #[test]
+    fn browser_engine_runs_scripts_on_a_page_never_shown() {
+        let url = address(&format!("127.0.0.1:{}/", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.load(Some(&url));
+        h.wait_status(None);
+        let run = |body: &str, page: bool| {
+            futures_lite::future::block_on(h.engine.run(body, page).recv()).unwrap()
+        };
+        // Chasm's world keeps what it holds from one call to the next, out
+        // of the page's sight, and the page lays out without being shown.
+        let count = "globalThis.n = (globalThis.n || 0) + 1; return String(n)";
+        assert_eq!(run(count, false).as_deref(), Ok("1"));
+        assert_eq!(run(count, false).as_deref(), Ok("2"));
+        assert_eq!(run("return typeof n", true).as_deref(), Ok("undefined"));
+        let size = run("return `${innerWidth}x${innerHeight}`", false).unwrap();
+        assert_ne!(size, "0x0");
+        // The page's console is kept from the document's start.
+        let read = r#"console.warn("careful");
+            return window[Symbol.for("chasm.console")](false).entries.map((e) => `${e.level} ${e.text}`).join("|")"#;
+        assert!(run(read, true).unwrap().contains("warn careful"));
+        let failed = run("await Promise.resolve(); throw new Error('nope')", false);
+        assert!(failed.is_err_and(|e| e.contains("nope")));
     }
 
     #[test]

@@ -563,6 +563,11 @@ impl Client {
         self.call(ClientCore::focused);
     }
 
+    /// See [`ClientCore::browser_reply`].
+    pub fn browser_reply(&self, call: u64, result: Result<chasm_protocol::BrowserReply, String>) {
+        self.call(|core| core.browser_reply(call, result));
+    }
+
     /// See [`ClientCore::showing`].
     pub fn showing(&self, showing: crate::core::Showing) {
         self.call(|core| core.showing(showing));

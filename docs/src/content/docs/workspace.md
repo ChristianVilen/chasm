@@ -79,6 +79,19 @@ Use direct shortcuts, prefix keys or the command palette to arrange panes (see [
 - Closed panes and visits in removed profiles are skipped automatically.
 - Visiting a new destination after going back clears the forward path.
 
+### Browser previews
+
+A chat can show a local web page beside it in a browser split, which only opens loopback addresses such as `http://localhost:5173`. Run `chasm browser open 5173` (or a full `http://127.0.0.1:…` URL) from the chat's agent, or from a terminal with `--agent`. The split appears when you view that chat. To mark part of the page and send a note about it, see [Annotating a browser page](/keys/#annotating-a-browser-page).
+
+The chat's agent can also check the page it opened, on the page you see:
+
+- `chasm browser snapshot` prints an outline of the page, with refs such as `e4` for the elements it can act on.
+- `chasm browser click`, `fill` and `press` act on a ref or a CSS selector. An amber outline briefly marks each element the agent acts on. The page receives these as script events (`isTrusted` is false), so native-only behavior such as file pickers doesn't happen.
+- `chasm browser eval` runs a JavaScript expression in the page and prints the result as JSON. `chasm browser console` prints the page's recent console messages and errors.
+- `chasm browser reload` reloads the page. `chasm browser screenshot [PATH]` saves a PNG, and only works while the chat is on screen.
+
+These commands also work on a page you haven't viewed yet: it loads out of sight, at 800×600 until you view the chat. While you mark an area to annotate, the agent can only take snapshots and read the console. macOS and Linux behave the same.
+
 ### Switching windows, projects and searching
 
 - **`choose-window`** (`⌘P` on macOS, `Ctrl+Shift+O` on Linux, or prefix `w`): Jump between open tabs across worktrees of the active profile. With two or more profiles, press the same key again while the chooser is open (or click **All profiles**) to list every profile's worktrees and tabs, the others' marked with their profile; press it once more to go back. Choosing another profile's worktree or tab switches the window to that profile first.

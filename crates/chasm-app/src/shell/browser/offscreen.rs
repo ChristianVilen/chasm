@@ -145,11 +145,32 @@ impl Host {
         window.focus(&self.focus, cx);
     }
 
-    /// The page's pixels and layout, held still at `window`'s scale, or
-    /// `None` when it can't be captured.
-    pub fn freeze(&self, window: &Window) -> impl Future<Output = Option<Frame>> + use<> {
+    /// Runs `body` as an async function in the page's world, or in
+    /// Chasm's own, for its string result.
+    pub fn run(
+        &self,
+        body: &str,
+        page: bool,
+    ) -> impl Future<Output = Result<String, String>> + use<> {
+        let answer = self.engine.run(body, page);
+        async move {
+            answer
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("The page stopped.".into()))
+        }
+    }
+
+    /// The page's pixels and what `script`, which ends in a NUL, reads of
+    /// its layout, the same before and after, held still at `window`'s
+    /// scale, or `None` when it can't be captured.
+    pub fn freeze(
+        &self,
+        window: &Window,
+        script: &'static str,
+    ) -> impl Future<Output = Option<Frame>> + use<> {
         self.engine.rescale(window.scale_factor());
-        let capture = self.engine.freeze();
+        let capture = self.engine.freeze(script.trim_end_matches('\0'));
         async move {
             let capture = capture.recv().await.ok().flatten()?;
             let bitmap = capture.bitmap;

@@ -19,6 +19,7 @@ bool chasm_browser_local(const char *url) { return local([NSURL URLWithString:@(
 typedef void (*Status)(void *, const char *);
 typedef void (*Focused)(void *);
 typedef void (*Receive)(void *, const void *, size_t, size_t, const char *);
+typedef void (*Answer)(void *, bool, const char *);
 
 @interface ChasmBrowser : WKWebView <WKNavigationDelegate, WKUIDelegate>
 @property NSUInteger generation;
@@ -133,11 +134,19 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
 
 // Rust owns one retained view. Delegates and the status callback are detached
 // before its event channel is dropped.
-void *chasm_browser_new(void *context, Status status, Focused focused) {
+// `console` runs in the page's world as each of its documents starts.
+void *chasm_browser_new(void *context, Status status, Focused focused, const char *console) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     config.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
     config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
-    ChasmBrowser *web = [[ChasmBrowser alloc] initWithFrame:NSZeroRect configuration:config];
+    [config.userContentController
+        addUserScript:[[WKUserScript alloc] initWithSource:@(console)
+                                             injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                          forMainFrameOnly:YES
+                                            inContentWorld:WKContentWorld.pageWorld]];
+    // A page that loads before it is first shown lays out at this size.
+    ChasmBrowser *web = [[ChasmBrowser alloc] initWithFrame:NSMakeRect(0, 0, 800, 600)
+                                            configuration:config];
     web.navigationDelegate = web;
     web.UIDelegate = web;
     web.status = ^(const char *message) {
@@ -276,4 +285,27 @@ void chasm_browser_freeze(ChasmBrowser *web, const char *script, void *token, Re
                                      }];
                              }];
           }];
+}
+
+// Runs `body` as an async function in the page's world, or else in chasm's
+// own, and answers once with its string result or an error. A committed
+// local page is required.
+void chasm_browser_call(ChasmBrowser *web, const char *body, bool page, void *token, Answer answer) {
+    if (!local(web.URL))
+        return answer(token, false, "The browser shows no local page.");
+    WKContentWorld *world = page ? WKContentWorld.pageWorld : WKContentWorld.defaultClientWorld;
+    [web callAsyncJavaScript:@(body)
+                   arguments:nil
+                     inFrame:nil
+              inContentWorld:world
+           completionHandler:^(id result, NSError *error) {
+             if (error) {
+                 NSString *message = error.userInfo[@"WKJavaScriptExceptionMessage"]
+                                         ?: error.localizedDescription;
+                 return answer(token, false, message.UTF8String ?: "The script failed.");
+             }
+             if (![result isKindOfClass:NSString.class])
+                 return answer(token, false, "The script returned no text.");
+             answer(token, true, [(NSString *)result UTF8String] ?: "");
+           }];
 }

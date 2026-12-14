@@ -312,7 +312,8 @@ impl Publisher {
             | ClientMsg::Ctl { .. }
             | ClientMsg::Focused {}
             | ClientMsg::WatchJobs { .. }
-            | ClientMsg::Showing { .. } => Ok(()),
+            | ClientMsg::Showing { .. }
+            | ClientMsg::BrowserReply { .. } => Ok(()),
         }
     }
 

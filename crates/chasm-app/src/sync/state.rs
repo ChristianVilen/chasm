@@ -29,6 +29,7 @@ pub struct SyncState {
     fetches: Vec<Fetch>,
     edges: Vec<AttentionEdge>,
     browsers: Vec<chasm_protocol::OpenBrowser>,
+    browser_calls: Vec<BrowserCalled>,
     /// Counts the connections chasmd welcomed.
     connection: u64,
 }
@@ -79,6 +80,15 @@ pub struct Changes {
     /// arrived.
     pub edges: Vec<AttentionEdge>,
     pub browsers: Vec<chasm_protocol::OpenBrowser>,
+    /// Agents' browser calls, in the order they arrived.
+    pub browser_calls: Vec<BrowserCalled>,
+}
+
+/// An agent's call on a chat's browser, to answer under `call`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BrowserCalled {
+    pub call: u64,
+    pub request: chasm_protocol::BrowserCall,
 }
 
 /// How much one pump turn may do before it lets the UI run.
@@ -110,6 +120,7 @@ impl Default for SyncState {
             fetches: Vec::new(),
             edges: Vec::new(),
             browsers: Vec::new(),
+            browser_calls: Vec::new(),
             connection: 0,
         }
     }
@@ -204,6 +215,7 @@ impl SyncState {
                     // Edges of a lost connection are not news on the next.
                     self.edges.clear();
                     self.browsers.clear();
+                    self.browser_calls.clear();
                 }
                 self.status_changed = true;
                 // Views turn stale or current with the connection.
@@ -251,6 +263,10 @@ impl SyncState {
             }
             Event::OpenBrowser(open) => {
                 self.browsers.push(open.clone());
+                return None;
+            }
+            Event::BrowserCall { call, request } => {
+                self.browser_calls.push(BrowserCalled { call, request });
                 return None;
             }
             Event::WorktreeRemoved {
@@ -364,6 +380,7 @@ impl SyncState {
             fetches: std::mem::take(&mut self.fetches),
             edges: std::mem::take(&mut self.edges),
             browsers: std::mem::take(&mut self.browsers),
+            browser_calls: std::mem::take(&mut self.browser_calls),
         }
     }
 }
@@ -522,6 +539,7 @@ pub(crate) mod tests {
                 fetches: Vec::new(),
                 edges: Vec::new(),
                 browsers: Vec::new(),
+                browser_calls: Vec::new(),
             }
         );
     }
@@ -619,6 +637,7 @@ pub(crate) mod tests {
                 fetches: Vec::new(),
                 edges: Vec::new(),
                 browsers: Vec::new(),
+                browser_calls: Vec::new(),
             }
         );
         assert_eq!(state.take_changes(), Changes::default());

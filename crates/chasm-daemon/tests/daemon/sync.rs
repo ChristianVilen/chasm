@@ -542,6 +542,65 @@ fn browser_requests_go_only_to_the_app_for_the_target_session() {
     assert_eq!(app.recv(), Some(ServerMsg::OpenBrowser(open)));
 }
 
+/// A browser call reaches the app alone and its answer reaches the caller
+/// alone; one whose app goes away fails at once.
+#[test]
+fn browser_calls_are_answered_by_the_app() {
+    let live = Live::new(&[&script(1, 1, 0)]);
+    let (session, _) = live.new_session();
+    let call = chasm_protocol::BrowserCall {
+        session: sid_of(&session),
+        command: chasm_protocol::BrowserCommand::Eval {
+            expression: "document.title".into(),
+        },
+    };
+    let request = Ctl::Browser(call.clone());
+    assert!(matches!(live.ctl(request.clone()), Response::Error(_)));
+    let connect = |kind| {
+        let mut conn = Raw::hello(&live.env.paths, kind, PROTOCOL, chasm_build::BUILD_SEQ);
+        assert!(matches!(conn.recv(), Some(ServerMsg::Welcome { .. })));
+        conn
+    };
+    let mut app = connect(ClientKind::App);
+    let mut caller = connect(ClientKind::Ctl);
+    let ask = |caller: &mut Raw, req| {
+        caller.send(&ClientMsg::Ctl {
+            req: FetchId(req),
+            request: Box::new(request.clone()),
+        })
+    };
+    ask(&mut caller, 1);
+    let Some(ServerMsg::BrowserCall { call: id, request }) = app.recv() else {
+        panic!("expected the call")
+    };
+    assert_eq!(request, call);
+    // An answer to a call chasmd never made is ignored.
+    app.send(&ClientMsg::BrowserReply {
+        call: id + 100,
+        result: Err("stray".into()),
+    });
+    let reply = chasm_protocol::BrowserReply {
+        text: "\"Settings\"".into(),
+    };
+    app.send(&ClientMsg::BrowserReply {
+        call: id,
+        result: Ok(reply.clone()),
+    });
+    let Some(ServerMsg::CtlResult { req, response }) = caller.recv() else {
+        panic!("expected the answer")
+    };
+    assert_eq!((req, *response), (FetchId(1), Response::Browser(reply)));
+
+    ask(&mut caller, 2);
+    assert!(matches!(app.recv(), Some(ServerMsg::BrowserCall { .. })));
+    drop(app);
+    let Some(ServerMsg::CtlResult { req, response }) = caller.recv() else {
+        panic!("expected the failure")
+    };
+    assert_eq!(req, FetchId(2));
+    assert!(matches!(*response, Response::Error(_)), "{response:?}");
+}
+
 /// chasmd refuses to stop for an older build, welcomes an older client, and
 /// refuses a protocol it doesn't speak; an app is refused while another
 /// holds the UI lock; unknown and terminal actions are unsupported.

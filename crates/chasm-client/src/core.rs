@@ -119,6 +119,12 @@ pub enum Incompatible {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     OpenBrowser(chasm_protocol::OpenBrowser),
+    /// An agent's browser call, to answer with
+    /// [`ClientCore::browser_reply`].
+    BrowserCall {
+        call: u64,
+        request: chasm_protocol::BrowserCall,
+    },
     State(ConnState),
     Welcome {
         instance: InstanceId,
@@ -228,6 +234,11 @@ pub struct ClientCore {
     watch: JobsWatch,
     /// What [`Self::showing`] last said, sent again on each welcome.
     showing: Option<Showing>,
+    /// The browser calls this connection's chasmd waits on, by the number
+    /// [`Event::BrowserCall`] gave each, which no other call shares; a
+    /// chasmd numbers its own calls afresh.
+    browser_calls: HashMap<u64, u64>,
+    next_browser_call: u64,
 }
 
 impl ClientCore {
@@ -245,6 +256,8 @@ impl ClientCore {
             fetches: HashSet::new(),
             watch: JobsWatch::default(),
             showing: None,
+            browser_calls: HashMap::new(),
+            next_browser_call: 0,
         }
     }
 
@@ -291,6 +304,7 @@ impl ClientCore {
         let mut fx = Effects::default();
         self.daemon_ready = false;
         self.by_sub.clear();
+        self.browser_calls.clear();
         for mounted in self.topics.values_mut() {
             mounted.sub = None;
             mounted.synced = false;
@@ -460,6 +474,15 @@ impl ClientCore {
                 body,
             }),
             ServerMsg::OpenBrowser(open) => fx.events.push(Event::OpenBrowser(open)),
+            ServerMsg::BrowserCall { call, request } => {
+                self.next_browser_call += 1;
+                let ours = self.next_browser_call;
+                self.browser_calls.insert(ours, call);
+                fx.events.push(Event::BrowserCall {
+                    call: ours,
+                    request,
+                })
+            }
             ServerMsg::WorktreeRemoved {
                 worktree,
                 branch,
@@ -682,6 +705,22 @@ impl ClientCore {
         let mut fx = Effects::default();
         if self.is_welcomed() {
             fx.send.push(ClientMsg::Focused {});
+        }
+        fx
+    }
+
+    /// Answers browser call `call`, once, on the connection it came on;
+    /// chasmd forgets the calls of a connection that closed.
+    pub fn browser_reply(
+        &mut self,
+        call: u64,
+        result: Result<chasm_protocol::BrowserReply, String>,
+    ) -> Effects {
+        let mut fx = Effects::default();
+        if self.is_welcomed()
+            && let Some(call) = self.browser_calls.remove(&call)
+        {
+            fx.send.push(ClientMsg::BrowserReply { call, result });
         }
         fx
     }
@@ -1032,6 +1071,44 @@ mod tests {
         assert!(fx.events.is_empty());
         assert!(c.daemon_ready());
         assert_eq!(acts(&c.act(id(2), send(2))), [id(2)]);
+    }
+
+    #[test]
+    fn a_browser_call_is_answered_once_on_its_own_connection() {
+        let mut c = core();
+        let call = |c: &mut ClientCore, n| {
+            let fx = c.on_msg(ServerMsg::BrowserCall {
+                call: n,
+                request: chasm_protocol::BrowserCall {
+                    session: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+                    command: chasm_protocol::BrowserCommand::Reload {},
+                },
+            });
+            match fx.events[..] {
+                [Event::BrowserCall { call, .. }] => call,
+                _ => panic!("{:?}", fx.events),
+            }
+        };
+        let reply = |text: &str| Ok(chasm_protocol::BrowserReply { text: text.into() });
+        let sent = |fx: Effects| match &fx.send[..] {
+            [] => None,
+            [ClientMsg::BrowserReply { call, .. }] => Some(*call),
+            other => panic!("{other:?}"),
+        };
+        c.connected();
+        c.on_msg(welcome(1, DaemonPhase::Ready {}));
+        let first = call(&mut c, 1);
+        assert_eq!(sent(c.browser_reply(first, reply("first"))), Some(1));
+        assert_eq!(sent(c.browser_reply(first, reply("again"))), None);
+        // A call outlives its chasmd, and the next chasmd numbers its calls
+        // from the start.
+        let old = call(&mut c, 2);
+        c.disconnected();
+        c.connected();
+        c.on_msg(welcome(2, DaemonPhase::Ready {}));
+        let new = call(&mut c, 2);
+        assert_eq!(sent(c.browser_reply(old, reply("late"))), None);
+        assert_eq!(sent(c.browser_reply(new, reply("new"))), Some(2));
     }
 
     #[test]

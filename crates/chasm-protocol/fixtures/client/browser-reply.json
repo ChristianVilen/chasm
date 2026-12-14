@@ -1,0 +1,10 @@
+{
+  "BrowserReply": {
+    "call": 7,
+    "result": {
+      "Ok": {
+        "text": "- button \"Save\" [ref=e1]"
+      }
+    }
+  }
+}

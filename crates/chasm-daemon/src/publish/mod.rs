@@ -1238,6 +1238,11 @@ fn handle(
             );
         }
         ClientMsg::Focused {} => shared.focused(),
+        ClientMsg::BrowserReply { call, result } => shared.publish(GlobalMsg::BrowserReply {
+            conn: conn.id,
+            call,
+            result,
+        }),
         ClientMsg::WatchJobs {
             worktrees,
             all,

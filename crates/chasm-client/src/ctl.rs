@@ -97,7 +97,8 @@ impl Session {
     /// connection may be partway through a frame: it is shut down, and
     /// later requests fail.
     pub fn request(&mut self, request: &Request) -> io::Result<Response> {
-        let script = matches!(request, Request::RunScript(_));
+        // chasmd waits up to 30 s for a browser call's page.
+        let script = matches!(request, Request::RunScript(_) | Request::Browser(_));
         if script {
             self.reader
                 .get_ref()

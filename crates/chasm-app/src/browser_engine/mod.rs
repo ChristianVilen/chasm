@@ -32,6 +32,9 @@ use protocol::{Command as Cmd, Message};
 /// The status of a page on its way, as `helper.c` and `WebView.m` send it.
 pub(crate) const LOADING: &str = "Loading…";
 
+/// What Annotate reads of a page's layout, for checks that freeze one.
+const LAYOUT: &str = include_str!("../shell/browser/layout.js");
+
 /// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it.
 const HELPER: Option<&str> = option_env!("CHASM_WEBKIT_HELPER");
 
@@ -221,6 +224,7 @@ impl Engine {
         if self.focused.get() {
             process.send(Cmd::Focus(true));
         }
+        process.send(Cmd::Console(include_str!("../shell/browser/console.js")));
         process.send(Cmd::Load(Some(target.as_str())));
         *self.process.borrow_mut() = Some(process);
     }
@@ -332,7 +336,7 @@ impl Engine {
     /// scale last shown. One asked for while an earlier freeze still waits on the
     /// page starts once that one is answered, and fails if a newer one is
     /// asked for first.
-    pub fn freeze(&self) -> async_channel::Receiver<Option<Capture>> {
+    pub fn freeze(&self, script: &str) -> async_channel::Receiver<Option<Capture>> {
         let (tx, rx) = async_channel::bounded(1);
         let process = self.process.borrow();
         let Some(process) = process.as_ref() else {
@@ -350,7 +354,31 @@ impl Engine {
             }
             state.freezes.insert(id, tx);
         }
-        process.send(Cmd::Freeze(id, include_str!("../shell/browser/layout.js")));
+        process.send(Cmd::Freeze(id, script));
+        rx
+    }
+
+    /// Runs `body` as an async function in the page's world, or in
+    /// Chasm's own, for its string result. The helper answers once the
+    /// script settles, or with an error; nothing answers if it never
+    /// settles, so a caller bounds its wait.
+    pub fn run(&self, body: &str, page: bool) -> async_channel::Receiver<Result<String, String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let process = self.process.borrow();
+        let Some(process) = process.as_ref() else {
+            let _ = tx.try_send(Err("The browser shows no page.".into()));
+            return rx;
+        };
+        let id = process.shared.next_run.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut state = process.shared.state.lock().unwrap();
+            if !process.alive() {
+                let _ = tx.try_send(Err("The page stopped.".into()));
+                return rx;
+            }
+            state.runs.insert(id, tx);
+        }
+        process.send(Cmd::Run { id, page, body });
         rx
     }
 
@@ -366,6 +394,7 @@ struct Shared {
     /// The process is gone or going.
     stopped: AtomicBool,
     next_freeze: AtomicU32,
+    next_run: AtomicU32,
     #[cfg(test)]
     pid: u32,
     #[cfg(test)]
@@ -377,6 +406,7 @@ struct State {
     url: Option<String>,
     frame: Option<Frame>,
     freezes: HashMap<u32, async_channel::Sender<Option<Capture>>>,
+    runs: HashMap<u32, async_channel::Sender<Result<String, String>>>,
 }
 
 /// A running helper: a writer thread feeds it commands, and a reader thread
@@ -425,6 +455,7 @@ impl Process {
             state: Mutex::default(),
             stopped: AtomicBool::new(false),
             next_freeze: AtomicU32::new(1),
+            next_run: AtomicU32::new(1),
             #[cfg(test)]
             pid: child.id(),
             #[cfg(test)]
@@ -583,6 +614,7 @@ impl Reader {
         {
             let mut state = self.shared.state.lock().unwrap();
             state.freezes.clear();
+            state.runs.clear();
             state.frame = None;
         }
         // Cleaned up before the news, which can end a process that is
@@ -617,6 +649,12 @@ impl Reader {
                 // The helper sends a frame only after the last was taken
                 // or the page hidden, so these nudges stay few.
                 let _ = self.frames.try_send(());
+            }
+            Message::Answer(id, answer) => {
+                let tx = self.shared.state.lock().unwrap().runs.remove(&id);
+                if let Some(tx) = tx {
+                    let _ = tx.try_send(answer);
+                }
             }
             Message::Frozen(id, capture) => {
                 let tx = self.shared.state.lock().unwrap().freezes.remove(&id);

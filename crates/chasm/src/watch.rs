@@ -90,6 +90,7 @@ pub fn run(paths: &ChannelPaths, topic: &str, scope: &str, tail: u32) -> Result<
                 None
             }
             Event::OpenBrowser(_)
+            | Event::BrowserCall { .. }
             | Event::Resubscribed { .. }
             | Event::Ack { .. }
             | Event::MergeWaiting { .. }
