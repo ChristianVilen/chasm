@@ -3,28 +3,411 @@ title: Configuration
 description: Reference for every config.yaml setting, channel overrides, environment variables and Chasm config.
 ---
 
+Chasm reads its settings from a single YAML file, `config.yaml`, written by hand. Every channel reads the same file, and any setting you leave out uses its default.
+
 ## Config file and commands
+
+### File location
+
+Chasm resolves `config.yaml` in this order:
+
+1. `$CHASM_CONFIG`, if set and non-empty.
+2. `$XDG_CONFIG_HOME/chasm/config.yaml`, when `$XDG_CONFIG_HOME` is an absolute path.
+3. `~/.config/chasm/config.yaml`.
+
+If the file does not exist, every setting uses its default.
+
+### Live reload and edits
+
+`chasmd` reads `config.yaml` at startup, polls its metadata every 250 ms, and reloads once the file stays unchanged for 50 ms. Atomic saves by rename, updated symlinks, and newly created files are all picked up automatically, and changes are published to the desktop app.
+
+- UI, sidebar, notification sound, terminal appearance (`cursor_blink`, `option_as_meta`, `padding_color`, `copy_on_select`, font settings), keymap, popup, script, and `agents.hide_older_models.codex` changes take effect immediately in the app.
+- Process-level settings such as `terminal.shell`, `terminal.scrollback`, `agents.direnv`, and `worktree.hook_timeout` apply to what starts afterwards. Running terminals and hooks keep the settings they started with, and `retention.prune_every` takes effect after the current wait.
+
+Chasm never rewrites `config.yaml` on its own, with one exception: picking **Use … for new … sessions** in the composer's Mode menu updates `agents.default_mode.<harness>` in place while keeping surrounding lines and comments intact. That edit is refused if the key is overridden under `channels.<channel>` or written in a non-block form (such as a flow mapping or a quoted or block scalar).
+
+### Validation, errors and warnings
+
+- **Whole-file error**: if the file cannot be read, is invalid YAML, or its top level is not a mapping, nothing in the file applies and `chasmd` keeps the last valid configuration it loaded (or defaults if none was ever loaded).
+- **Multiple YAML documents**: only the first document is read, and Chasm emits a warning.
+- **Null values**: a plain `~`, `null`, or empty value leaves the key unset so it inherits from the layer below.
+- **Invalid key value**: the bad key is reported as an error and keeps the value from below it; valid keys still apply.
+- **Unknown keys**: reported as warnings, except inside `profiles.<id>` where an unknown key is an error so a typo never silently falls back to another account's default directory.
+
+Every diagnostic includes the file path, line number, and dotted key path.
+
+### Value formats
+
+- **Durations**: written with units such as `30s`, `10m`, `1h`, `1h 30m`, or `7d`. Must be longer than `0`.
+- **Paths**: a leading `~` or `~/` expands to `$HOME`. Directory and executable keys require an absolute path after expansion.
+- **Booleans**: `true` or `false`.
+- **Names** (presets, popups, popup sizes, scripts, and profile IDs): non-empty ASCII letters, digits, `-`, and `_`.
+
+### `chasm config` commands
+
+The `chasm config` subcommands read `config.yaml` directly for the active channel and work without a running `chasmd`:
+
+| Command | Effect |
+| --- | --- |
+| `chasm config path` | Print the resolved path to `config.yaml`. |
+| `chasm config check` | Validate `config.yaml` for the current channel and print errors and warnings. If `chasmd` is running, also warns about projects or sessions owned by profiles missing from `config.yaml`. Exits `1` if any diagnostic is an error. |
+| `chasm config show` | Print every effective setting for the current channel and where it came from (`# default`, `# ghostty`, `# alacritty`, `# file`, or `# channels.<channel>`). Diagnostics go to stderr; exits `1` on errors. Values in `profiles.<id>.env` are omitted—only variable names are shown. |
+| `chasm config edit` | Create the parent directory if needed, open `config.yaml` in `$VISUAL` or `$EDITOR` (falling back to `vi`), and run `chasm config check` when the editor exits. |
 
 ## Channel overrides
 
+All channels share one `config.yaml` (see [Daemon and channels](/overview/#daemon-and-channels)). Put channel-specific settings under `channels.<channel>`:
+
+```yaml
+retention:
+  keep: 7d
+
+channels:
+  dev-feature:
+    retention:
+      keep: 1h
+    terminal:
+      remain_on_exit: true
+```
+
+Only the active channel's entry is evaluated; other channels' entries are ignored. Nesting `channels` inside a channel entry produces a warning and has no effect.
+
+### Merge precedence
+
+Settings merge in order from lowest to highest priority:
+
+1. Built-in default (or inherited terminal font from Ghostty or Alacritty)
+2. Top-level `config.yaml`
+3. `channels.<channel>`
+
+How each kind of setting merges across layers:
+
+- **Fixed keys**: each dotted key overrides independently.
+- **`keys`, `popups`, `popup_sizes`, `scripts`, `agents.presets`**: merged per entry. Overriding one named entry (for example `popups.files` or `agents.presets.reviewer`) replaces that entry as a whole while keeping all other top-level entries. Under `keys.prefix`, a binding in a higher layer drops overlapping single-key or two-key sequence bindings from lower layers.
+- **`profiles`**: replaced as a whole section. Defining `profiles` under `channels.<channel>` replaces the entire top-level `profiles` set for that channel.
+
+### Source tags in `chasm config show`
+
+Each row printed by `chasm config show` ends with a comment naming its source:
+
+| Tag | Meaning |
+| --- | --- |
+| `default` | Built-in default. |
+| `ghostty` | `terminal.font_family` inherited from Ghostty's configuration. |
+| `alacritty` | `terminal.font_family` inherited from Alacritty's configuration. |
+| `file` | Set at the top level of `config.yaml`. |
+| `channels.<name>` | Set under `channels.<name>` for the running channel. |
+
 ## Projects and editor
+
+See [Projects and sidebar](/workspace/#projects-and-sidebar) and [Opening files in an editor](/workspace/#opening-files-in-an-editor) for workflows and examples.
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `project_roots` | List of absolute directory paths (`~/` allowed) | `[~/code]` | Directories whose direct child git repositories the app discovers and offers to open. Missing directories are kept. |
+| `editor` | Command string or mapping (see below) | Auto-detected | Command used to open worktrees and files, and where it runs. |
+
+When `editor` is unset, Chasm picks the first of `$VISUAL` and `$EDITOR` that names an editor it knows (GUI or terminal). If neither matches, it falls back on macOS to the first installed app bundle of Zed, Cursor, VS Code, or Sublime Text, and on Linux to the first installed GUI editor on `PATH` (`zed`, `zeditor`, `cursor`, `code`, `codium`, `subl`, `kate`, `kwrite`, `gedit`, `gnome-text-editor`).
+
+Setting `editor` to a string (such as `editor: zed` or `editor: code --new-window`) is shorthand for setting `editor.command`. Use a mapping to configure all fields:
+
+| Sub-key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `editor.command` | Command string | Auto-detected | Opens worktrees (and files when `editor.file` is omitted). Split into shell-like words without invoking a shell; the path is appended, using the editor's line syntax when known. |
+| `editor.file` | Command template string | Derived from `editor.command` | Command used to open a file at a line. Must start with a literal program word (no placeholders) and include `{path}`. |
+| `editor.in` | `auto` \| `split-right` \| `split-down` \| `tab` \| `popup` \| `app` | `auto` | Where the editor runs. `auto` opens known terminal editors (`vi`, `vim`, `nvim`, `lvim`, `hx`, `helix`, `kak`, `nano`, `pico`, `micro`, `emacs`, `emacsclient`, `mg`, `ne`, `joe`, `jed`, `amp`) in a new terminal tab and all others as a separate process. |
+| `editor.keep` | Boolean | `false` | When running in a terminal pane, keep the pane open after the editor exits (showing exit status, with Enter to start a shell) instead of closing it. |
+| `editor.size` | Size spec | `big` | Popup size when `editor.in` is `popup`. Uses the same size syntax as [Popups](/configuration/#popups). |
+
+`editor.file` is split into words without a shell, and each placeholder expands inside its word so paths with spaces or special characters stay a single argument:
+
+- `{path}`: the file's absolute path.
+- `{line}`: 1-based line number (`1` when unknown).
+- `{column}`: 1-based column number (`1` when unknown).
+- `{root}`: the worktree root, or the file's directory outside a worktree.
+- `{{` and `}}`: literal `{` and `}`.
 
 ## Agents and titles
 
+See [Harnesses and modes](/agents/#harnesses-and-modes), [Presets](/agents/#presets), and [Lifecycle and titles](/agents/#lifecycle-and-titles) for full details.
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `agents.default_mode.claude` | `default` \| `acceptEdits` \| `plan` \| `auto` \| `bypassPermissions` | Claude Code's own `permissions.defaultMode` | Permission mode for new Claude Code sessions. |
+| `agents.default_mode.agy` | `default` \| `acceptEdits` \| `plan` \| `bypassPermissions` | `bypassPermissions` | Permission mode for new Antigravity (`agy`) sessions. |
+| `agents.default_mode.codex` | `default` \| `bypassPermissions` | `bypassPermissions` | Approval mode for new Codex sessions. |
+| `agents.hide_older_models.codex` | Boolean | `false` | Show only the newest version per GPT suffix family in the Codex model picker (keeping the checked model visible; presets, sessions, effort choices, and the CLI still use the full catalog). |
+| `agents.idle_stop` | Duration or `off` | `1h` | Stop an idle agent process after this long waiting for a prompt to free memory; the session stays open and resumes on the next prompt. Agents with background tasks, open requests, or queued prompts are left running. |
+| `agents.auto_continue` | Boolean | `true` | After a rate limit with a reported reset time ends the latest turn, automatically send a short continuation prompt once the limit resets (unless you messaged, archived, or snoozed the session). |
+| `agents.direnv` | Boolean | `true` | Load `direnv export json` (3-second timeout) in the run's directory when `direnv` is on `PATH` for agents, `chasm terminal create --command`, popups, and personal scripts. Respects `direnv allow`; missing, blocked, failing, or slow direnv is skipped. Profile settings, harness variables, `CHASM_*`, and Chasm's `PATH` prefix always override direnv. |
+| `agents.default_harness` | `claude` \| `agy` \| `pi` \| `codex` | `claude` | Fallback harness for `chasm agent new` when `--harness`, `--agent`, and the calling session do not specify one. |
+| `titles.generate` | Boolean | `true` | Generate short session titles using `claude -p` (in the session's profile, with no tools or session persistence, kept out of history). Runs at turn start for Codex and after the first turn for other harnesses. |
+| `titles.model` | Model name (no whitespace, cannot start with `-`) | `haiku` | Model alias or full name passed to `claude --model` when generating titles. |
+
+Pi (`pi`) has no permission modes, so there is no `agents.default_mode.pi` key.
+
+### Agent presets
+
+`agents.presets.<name>` defines named agent configurations applied with `chasm agent new --agent <name>`. Preset names use letters, digits, `-`, and `_`. A preset with an error is ignored.
+
+| Field | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `harness` | `claude` \| `agy` \| `pi` \| `codex` | Resolved by `chasm agent new` | Harness to launch. When omitted, `model` and `effort` are validated against `claude`. |
+| `model` | Model string | Harness default | Initial model. For `claude`: `fable`, `opus`, `sonnet`, or `haiku`. For `pi`: `<provider>/<model>`. For `agy` and `codex`: any non-empty model ID (verified against the harness's reported models at runtime). |
+| `effort` | Effort string | Harness default | Initial reasoning effort. For `claude`: `low`, `medium`, `high`, `xhigh`, `max`. For `agy`: `low`, `medium`, `high`, `xhigh`. For `pi`: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. For `codex`: any non-empty effort supported by the model. |
+
+```yaml
+agents:
+  presets:
+    reviewer:
+      harness: codex
+      model: gpt-5.5
+      effort: high
+```
+
 ## Worktree
+
+These settings control Chasm's own worktree lifecycle and never override workmux project configuration (`.workmux.yaml` or `$XDG_CONFIG_HOME/workmux/config.yaml`). See [Project setup with workmux](/worktrees/#project-setup-with-workmux), [Hooks](/worktrees/#hooks), [Automatic removal on merge](/worktrees/#automatic-removal-on-merge), and [Removing, cleaning up and restoring](/worktrees/#removing-cleaning-up-and-restoring).
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `worktree.hook_timeout` | Duration | `10m` | Maximum time a single `post_create`, `pre_merge`, or `pre_remove` hook may run before its process group is stopped. |
+| `worktree.cleanup.idle_after` | Duration | `14d` | Time without activity before `clean-up-worktrees` and `chasm worktree clean` classify a worktree as idle. |
+| `worktree.cleanup.disposable` | List of filenames (no `/`, `.`, or `..`; `[]` allowed) | `[target, node_modules, .venv, dist, build, .next, .DS_Store, __pycache__, .pytest_cache, .mypy_cache, .ruff_cache, .turbo, .cache]` | Git-ignored file and directory names that worktree removal may delete anywhere inside the worktree without asking. |
+| `worktree.remove_on_merge` | List of project names (no `/`, `.`, or `..`) | `[]` | Projects whose worktrees `chasmd` removes automatically once their pull request merges and nothing holds them. |
 
 ## Terminal
 
+See [Terminals](/workspace/#terminals) and [Popup shell](/popups/#popup-shell) for terminal workflows.
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `terminal.shell` | Absolute path to an executable (`~/` allowed) | Login shell, else `/bin/zsh` | Shell used for new terminals, popup shells, command popups, and personal scripts. |
+| `terminal.scrollback` | Non-negative integer (`0` for none) | `10000` (capped at `1000000` lines and `4000000` cells) | Lines of primary-screen scrollback history kept by new terminals. Very wide terminals keep fewer lines to stay within the cell cap. |
+| `terminal.cursor_blink` | Boolean | `false` | Whether a focused terminal's cursor blinks by default. Programs can still request blinking through `DECSCUSR`. |
+| `terminal.option_as_meta` | Boolean | `false` on macOS, `true` on Linux | Send Option/Alt chords as Meta (`Esc`-prefixed) to the terminal program instead of composing characters. |
+| `terminal.padding_color` | `background` \| `extend` \| `extend-always` | `extend` | How padding around the terminal grid is colored: `background` uses the terminal (or OSC 11) background; `extend` extends edge cell colors (keeping top/bottom rows as terminal background when mixed or containing powerline glyphs); `extend-always` extends unconditionally. |
+| `terminal.font_family` | Font family string or non-empty list of them | Ghostty, then Alacritty, else first installed of `[JetBrains Mono, SF Mono, Menlo]` | Monospaced font stack for terminals and chat code blocks, inline code, diffs, and tool output. The first installed family renders primary text and later ones act as fallbacks. On macOS, missing families are skipped with a warning and a non-monospaced primary family warns. |
+| `terminal.font_size` | Number, `6`–`72` (points) | `12` | Base terminal font size, independent of `ui.text_size`. Zoom shortcuts in a focused terminal adjust from this size. |
+| `terminal.line_height` | Number, `1`–`3` | `1.5` | Terminal line height as a multiple of font size (never smaller than the font's own height). |
+| `terminal.remain_on_exit` | Boolean | `false` | Keep a terminal pane open after its process exits on its own (showing exit status, with Enter to start a new shell) instead of closing the pane. |
+| `terminal.copy_on_select` | Boolean | `true` | Copy mouse-selected terminal text to the clipboard on button release while keeping the selection. |
+| `terminal.popup_size` | Size spec (preset name or dimensions) | `big` | Size of the built-in popup shell (`toggle-popup`). See [Popups](/configuration/#popups) for size syntax. |
+| `terminal.popup_scope` | `worktree` \| `global` | `worktree` | Whether `toggle-popup` shows a per-worktree popup shell (started in the worktree) or one global popup shell per profile (started in `$HOME`, shared across worktrees and projects). |
+
+When `terminal.font_family` is unset (or none of the configured families are installed), Chasm looks for an installed monospaced family in Ghostty (`$XDG_CONFIG_HOME/ghostty/{config,config.ghostty}`, plus `~/Library/Application Support/com.mitchellh.ghostty/` on macOS) and then Alacritty (`alacritty.toml` in `$XDG_CONFIG_HOME/alacritty/`, `$XDG_CONFIG_HOME/`, `~/.config/alacritty/`, or `~/.alacritty.toml`) before falling back to its built-in stack.
+
 ## UI, sidebar and notifications
+
+See [Tabs and splits](/workspace/#tabs-and-splits), [Processes and ports](/workspace/#processes-and-ports), and [Lifecycle and titles](/agents/#lifecycle-and-titles).
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `ui.text_size` | Integer, `11`–`22` (pixels) | `14` | Body text size for the app UI (rows and icons scale with it; terminals use `terminal.font_size`). Zoom shortcuts outside a terminal adjust from this size. |
+| `ui.usage_meters` | `columns` \| `stacked` | `columns` | How the status bar draws provider plan usage windows (5-hour before weekly): `columns` draws side-by-side upright bars without a number; `stacked` draws thin stacked bars with the percentage of the window furthest ahead of pace (or the fullest). |
+| `sidebar.outside_processes` | `all` \| `none` | `none` | Show processes Chasm did not start that are working in a worktree as lines in its sidebar card (`all`), or keep them summarized in the hover card and Processes popover (`none`). `tmux`, interactive shells, and workmux helpers are always excluded. |
+| `notifications.sound.needs_you` | macOS sound name, filename, or `none` | `none` | Sound for macOS banners when an agent waits on your approval or answer. |
+| `notifications.sound.finished` | macOS sound name, filename, or `none` | `none` | Sound for macOS banners when an unseen agent finishes a turn. |
+| `notifications.sound.shell` | macOS sound name, filename, or `none` | `none` | Sound for macOS banners posted by a program in a hidden terminal. |
+
+Notification sounds apply to macOS banners; Linux notifications stay silent. Each `notifications.sound.*` key accepts:
+
+- `none` (silent)
+- A built-in macOS sound name: `Basso`, `Blow`, `Bottle`, `Frog`, `Funk`, `Glass`, `Hero`, `Morse`, `Ping`, `Pop`, `Purr`, `Sosumi`, `Submarine`, or `Tink`
+- A `.wav`, `.aiff`, or `.caf` filename in `~/Library/Sounds` (plain filename only: no `/`, `\`, `:`, leading `.`, or control characters)
 
 ## Popups
 
+See [Custom popups](/popups/#custom-popups) and [Popup sizes](/popups/#popup-sizes) for worked examples and `$CHASM_POPUP_OUTPUT` delivery.
+
+### Popup entries
+
+`popups.<name>` defines named commands that run in an overlay terminal when invoked by a key binding (`popup <name> [args]`). Popup names use letters, digits, `-`, and `_`.
+
+| Field | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `command` | Non-empty command string (required) | — | Passed to your configured shell with `-c`. Any arguments on the key binding are appended after a space. |
+| `dir` | `pane` \| `worktree` \| `project` \| path | `pane` | Working directory: the focused pane's directory (`pane`), selected worktree root (`worktree`), repository main checkout (`project`), or a custom path (`~/` expands to `$HOME`; relative paths resolve from the pane's directory). |
+| `size` | Size spec (preset name or dimensions) | `medium` | Overlay size, resolved against the window and terminal font cells. |
+| `paste` | `paste` \| `typed` | `paste` | How text written to `$CHASM_POPUP_OUTPUT` enters a terminal target: as a paste (bracketed when supported) or as typed input. |
+| `title` | String | Popup's name | Label shown on the prefix key help card. |
+
+### Popup sizes
+
+`popup_sizes.<name>` defines custom size presets or overrides the built-in presets used by `popups.<name>.size`, `terminal.popup_size`, and `editor.size`. Preset names use letters, digits, `-`, and `_`.
+
+Built-in presets (percentage of the window):
+
+| Preset | Size |
+| --- | --- |
+| `small` | `40%` |
+| `medium` | `60%` |
+| `big` | `80%` |
+| `large` | `92%` |
+
+A size spec can be:
+
+- A preset name (allowed in `size` fields, not inside `popup_sizes`)
+- One dimension applied to both axes: a percentage (`1%`–`100%`) or cell count (`1`–`1000`), such as `70%`
+- A mapping with both `width` and `height`, mixing percentages and cell counts freely, such as `{ width: 120, height: 80% }`
+
+Every preset (built-in or custom) enforces a `60×16` cell minimum, clamped to the window size. An unknown preset name falls back to `medium`.
+
+```yaml
+popup_sizes:
+  tall: { width: 100, height: 85% }
+
+popups:
+  files:
+    command: chasm-file-picker
+    size: 60%
+    dir: pane
+```
+
 ## Scripts
+
+See [Personal scripts](/popups/#personal-scripts) and [Using Chasm pane](/popups/#using-chasm-pane) for examples.
+
+`scripts.<name>` defines personal commands shown in the command palette and bindable with `script <name>`. Script names use letters, digits, `-`, and `_`. Chasm only reads scripts from `config.yaml` and never auto-discovers them from repositories.
+
+| Field | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `command` | Non-empty command string (required) | — | Executed with `<shell> -c` in the selected worktree root, with no terminal attached and a 30-second timeout. Non-zero exits and timeouts show a notice with stderr output. |
+| `title` | String | Script's name | Display label in the command palette. |
+
+Scripts receive the active channel's `chasm` binary first on `PATH` and the `CHASM_*` context variables listed under [Environment variables](/configuration/#environment-variables).
 
 ## Keys
 
+See [Keys](/keys/) and [Rebinding keys](/keys/#rebinding-keys) for full default tables, modifier rules, and every bindable command name.
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `keys.prefix_key` | Keystroke with `ctrl`, `alt`, or `cmd`, or `none` | `ctrl-f` on macOS, `ctrl-shift-space` on Linux | Key that arms the prefix table. `none` disables prefix keys completely. Cannot use OS or pane-reserved keys (`cmd-v`, `cmd-c`, `cmd-x`, `cmd-a`, `cmd-z`, `cmd-q`, `cmd-w`, `cmd-h`, `cmd-m` on macOS; `ctrl-shift-q` and pane keys `ctrl-v`, `ctrl-shift-v`, `ctrl-c`, `ctrl-shift-c`, `ctrl-x`, `ctrl-a`, `ctrl-z`, `ctrl-shift-z`, `ctrl-y` on Linux). |
+| `keys.prefix` | Mapping of `<key>` or `<key1> <key2>` → binding | Built-in prefix table + `<prefix_key>: send-prefix` | Keys active after `keys.prefix_key`. Values are `<command>`, `popup <name> [args]`, `script <name>`, or `none`. Binding a single key replaces built-in sequences starting with it, and binding a sequence replaces a built-in single key it starts with. Warns if set while `prefix_key` is `none`. |
+| `keys.direct` | Mapping of `<key>` → binding | Platform built-in direct table | Keys active without the prefix. Same value forms as `keys.prefix`. Cannot bind the active `prefix_key` (dropped with an error) or `ctrl-shift-q` on Linux. Warns if a binding hides a terminal or composer key. |
+| `keys.composer` | Mapping of `<key>` → composer command or `none` | Platform built-in composer table | Keys active in the chat composer text field. Commands: `send`, `steer`, `stash-draft`, `stop`, `cycle-agent`, `increase-effort`, `decrease-effort`, or `none` (returns the key to the text field). Cannot bind unmodified typing keys, pane clipboard/undo keys, or `ctrl-shift-q` on Linux. |
+
+Modifiers accept `ctrl`/`control`, `alt`/`option`, `shift`, `cmd`/`super`/`win`, and `fn`. On Linux, write shifted symbols as the typed character without `shift` (for example `ctrl-+` instead of `ctrl-shift-=`).
+
 ## Profiles
+
+See [How profiles isolate accounts](/profiles/#how-profiles-isolate-accounts) and [Configuring profiles](/profiles/#configuring-profiles) for setup guides and CLI commands.
+
+Without a `profiles` section, Chasm runs a single implicit profile (`default`) whose children inherit `chasmd`'s environment. When `profiles` is present, each child receives its profile's harness directories and `env`, and `chasmd` strips its own login and API credentials.
+
+- Each profile is validated all-or-nothing: a profile with any error (including an unknown key) is omitted rather than half-applied. If every profile has an error, no profiles are active—chasm does not fall back to the implicit profile.
+- Duplicate profile IDs keep the first definition and report an error.
+- Explicitly configured harness directories that do not exist, or harness directories shared by two profiles (other than `gh_config_dir`), emit warnings.
+- Under `channels.<channel>`, `profiles` replaces the entire top-level `profiles` section.
+
+### Profile fields
+
+Each `profiles.<id>` key uses letters, digits, `-`, and `_`, and is recorded on projects and sessions.
+
+| Field | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `label` | Non-empty string | `<id>` with first letter capitalized | Display name in the UI. |
+| `color` | `#rrggbb` hex color | Assigned by position (`#7aa2f7`, `#5cc8dc`, `#e0af68`, `#bb9af7`, `#9ece6a`, `#f7768e`) | Accent color for the profile. |
+| `roots` | List of absolute directory paths (`~/` allowed) | `[]` | Directories whose projects belong to this profile; the longest matching root wins. |
+| `claude_dir` | Absolute directory path (`~/` allowed) | `~/.claude` | Sets `CLAUDE_CONFIG_DIR` for children (left unset when it resolves to `$HOME/.claude` so Claude's default keychain login applies). |
+| `pi_dir` | Absolute directory path (`~/` allowed) | `~/.pi/agent` | Sets `PI_CODING_AGENT_DIR` for children. |
+| `codex_dir` | Absolute directory path (`~/` allowed) | `~/.codex` | Sets `CODEX_HOME` for children. |
+| `gh_config_dir` | Absolute directory path (`~/` allowed) | Unset (`gh`'s own config) | Sets `GH_CONFIG_DIR` for children. |
+| `env` | Mapping of `VAR: value` strings (`~`/`null` becomes `""`; no NUL bytes) | `{}` | Extra environment variables (such as API keys) set on every child of the profile, overriding other sources. Cannot set `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `CODEX_HOME`, `GH_CONFIG_DIR`, or any `CHASM_*` variable. |
+| `codex` | Boolean | `true` | Whether Codex can run in this profile. |
+| `agy` | Boolean | `true` | Whether Antigravity (`agy`) can run in this profile. |
+| `default` | Boolean | `false` (first profile becomes default if none sets `true`, with a warning when multiple exist) | Marks the default profile shown on startup and offered first for directories outside every profile's `roots`. At most one profile may set `default: true`. |
 
 ## History, power and retention
 
+See [History and search](/agents/#history-and-search) and [Lifecycle and titles](/agents/#lifecycle-and-titles).
+
+| Key | Type / values | Default | Effect |
+| --- | --- | --- | --- |
+| `history.hidden_sources` | List of source mappings (`[]` hides nothing) | `consult-llm`'s `history.jsonl` and `active/` under `$XDG_STATE_HOME/consult-llm/sessions` | External tool logs and run directories whose harness sessions are hidden from History, search, and recent-session lists (still visible via the "Tool sessions" filter or `--hidden`). Sessions started by Chasm are never hidden. |
+| `power.keep_awake` | `while_working` \| `off` | `while_working` | While `while_working`, `chasmd` prevents idle system sleep whenever any agent turn is running and not waiting on a request (`caffeinate -i` on macOS, `systemd-inhibit --what=idle` on Linux). Display sleep and lid close still sleep the machine. |
+| `retention.keep` | Duration | `7d` | How long `chasmd` keeps old receipts, delivered prompts, and other records no session reads any more before deleting them. Sessions and transcripts are kept. |
+| `retention.prune_every` | Duration | `10m` | Interval between `chasmd` retention pruning passes. |
+
+### Hidden source fields
+
+Each entry in `history.hidden_sources` describes either a JSON Lines log file or a directory of `*.json` files, where each JSON object identifies one session:
+
+| Field | Type / values | Required | Effect |
+| --- | --- | --- | --- |
+| `path` | Absolute file path (`~/` allowed) | Either `path` or `dir` | JSON Lines file, one object per line. |
+| `dir` | Absolute directory path (`~/` allowed) | Either `path` or `dir` | Directory of `*.json` files, one object per file. |
+| `id_field` | Non-empty string | Yes | Top-level JSON string field holding the harness's session ID. |
+| `harness` | `claude` \| `codex` \| `agy` \| `pi` | Either `harness` or `harness_field` | Fixed harness for every entry in this source. Cannot be combined with `harness_field` or `harness_values`. |
+| `harness_field` | Non-empty string | Either `harness` or `harness_field` | Top-level JSON string field naming the harness. Without `harness_values`, values must be `claude`, `codex`, `agy`, or `pi`. |
+| `harness_values` | Non-empty mapping of string → `claude` \| `codex` \| `agy` \| `pi` | No (only with `harness_field`) | Maps custom values in `harness_field` to Chasm harness names. |
+
+```yaml
+history:
+  hidden_sources:
+    - path: ~/.local/state/my-tool/runs.jsonl
+      id_field: session_id
+      harness: claude
+    - path: ~/.local/state/other-tool/calls.jsonl
+      id_field: thread_id
+      harness_field: backend
+      harness_values: { codex_cli: codex, claude_cli: claude }
+```
+
 ## Environment variables
+
+### Read by Chasm
+
+| Variable | Effect |
+| --- | --- |
+| `CHASM_CHANNEL` | Overrides the channel name (1–48 chars of `a-z`, `0-9`, `_`, `-`, starting with a letter or digit), ahead of the bundle/install channel and build default (`stable` for release builds, `dev-<checkout>` for debug builds). |
+| `CHASM_CONFIG` | Overrides the path to `config.yaml` when non-empty. |
+| `XDG_CONFIG_HOME` | When an absolute path, sets the config directory for `config.yaml` (`$XDG_CONFIG_HOME/chasm/config.yaml`), global workmux config (`$XDG_CONFIG_HOME/workmux/config.yaml`), Ghostty/Alacritty font inheritance, and `gh` config lookup. Defaults to `~/.config`. |
+| `XDG_DATA_HOME` | On Linux, when an absolute path, sets the channel data directory root (`$XDG_DATA_HOME/chasm/<channel>`, default `~/.local/share/chasm/<channel>`). On macOS, data lives in `~/Library/Application Support/chasm/<channel>`. |
+| `XDG_RUNTIME_DIR` | On Linux, when an absolute private (`0700`) directory with room for socket paths, sets the runtime directory root (`$XDG_RUNTIME_DIR/chasm/<channel>`, falling back to `/tmp/chasm-<uid>/<channel>`). |
+| `XDG_STATE_HOME` | When an absolute path, sets the state root used by the default `consult-llm` entries in `history.hidden_sources` (`$XDG_STATE_HOME/consult-llm/sessions`, default `~/.local/state`). |
+| `VISUAL`, `EDITOR` | Used in order by `chasm config edit` (falling back to `vi`), and as the editor fallback when `editor` is unset in `config.yaml` and the command names a known editor. |
+| `CHASM_FILE_PICKER_FD_FLAGS` | Replaces `fd`'s default flags in `chasm-file-picker` (see [File picker](/popups/#file-picker)). |
+
+### Set on agents, terminals and scripts
+
+`chasmd` prepends the matching `chasm` binary's directory to `PATH` and sets these variables on child processes:
+
+| Variable | Set on | Value |
+| --- | --- | --- |
+| `CHASM_CHANNEL` | Agents, terminals, popups, scripts | Active channel name, so nested `chasm` commands reach the same daemon. |
+| `CHASM_PROFILE` | Agents, terminals, popups, scripts, hooks | Active profile ID when `profiles` are configured (unset for the implicit profile). |
+| `CHASM_SESSION` | Agents | Current agent session ID. |
+| `CHASM_WORKTREE` | Agents (in a registered worktree), scripts | Absolute path to the worktree root. |
+| `CHASM_WINDOW` | Personal scripts | Active window ID. |
+| `CHASM_PANE` | Personal scripts | Active pane ID. |
+| `CHASM_PANE_DIR` | Personal scripts, custom popups | Working directory of the focused pane (falling back to the worktree root). |
+| `CHASM_CHAT` | Personal scripts (from a chat pane) | Focused agent session ID. |
+| `CHASM_TERMINAL` | Personal scripts (from a terminal pane) | Focused terminal ID. |
+
+Configured profiles also set `CLAUDE_CONFIG_DIR` (when not `$HOME/.claude`), `PI_CODING_AGENT_DIR`, `CODEX_HOME`, `GH_CONFIG_DIR` (if configured), and any variables in `profiles.<id>.env`. `chasmd` sets `WORKMUX_DISABLE_SET_WINDOW_STATUS=1` on child processes.
+
+### Set on custom popups
+
+In addition to `CHASM_CHANNEL`, `CHASM_PROFILE`, and `CHASM_PANE_DIR`:
+
+| Variable | Value |
+| --- | --- |
+| `CHASM_POPUP_OUTPUT` | Path to a private temporary file (`0600`). When the popup exits `0`, text written to this file is sent to the target (or copied to the clipboard). |
+| `CHASM_POPUP_TARGET` | Destination for output: `composer`, `terminal`, or `none`. |
+| `CHASM_POPUP_FG` | Foreground process name of the focused terminal, when `CHASM_POPUP_TARGET` is `terminal` and known. |
+| `CHASM_POPUP_HARNESS` | Harness name (`claude`, `codex`, `agy`, or `pi`) of the focused chat, when `CHASM_POPUP_TARGET` is `composer`. |
+
+### Set on worktree hooks
+
+See [Hooks](/worktrees/#hooks) for hook execution order and behavior.
+
+| Variable | Hooks | Value |
+| --- | --- | --- |
+| `WM_HANDLE`, `WORKMUX_HANDLE` | `post_create`, `pre_merge`, `pre_remove` | Worktree directory name. |
+| `WM_WORKTREE_PATH` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the worktree. |
+| `WM_PROJECT_ROOT` | `post_create`, `pre_merge`, `pre_remove` | Absolute path to the repository's main checkout. |
+| `WM_CONFIG_DIR` | `post_create`, `pre_merge` | Directory holding `.workmux.yaml` inside the worktree. |
+| `WM_BRANCH` | `pre_merge` | Worktree branch being merged. |
+| `WM_TARGET_BRANCH` | `pre_merge` | Target branch being merged into. |
