@@ -6,6 +6,8 @@
 //! read off the main thread and kept, so checking a citation is a lookup.
 //! Explicit HTML and Markdown links can also open unindexed documents, and
 //! explicit links to PNG and JPEG files open them in the chat's image viewer.
+//! An explicit link or image naming a local video shows the video's card
+//! under its paragraph, and plays it in the system's default app.
 //! An explicit link to any other existing local file, optionally with a
 //! line, opens it in the changes panel's file viewer, wherever it is
 //! ([`ViewFile`]); directories, bundles and executables are revealed.
@@ -14,13 +16,14 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chasm_markup_view::{ExplicitLink, FileLinks, MarkupStyle};
+use chasm_markup_view::{ExplicitLink, FileLinks, LinkCard, MarkupStyle};
 use chasm_protocol::WorktreeRef;
 use chasm_ui::inline_text::{Link, LinkAction};
 use gpui::{Context, SharedString, WeakEntity};
 use markup::file_links;
 
 use super::ChatView;
+use super::attachments::video;
 use crate::files::{FileIndex, Paths};
 use crate::style;
 
@@ -95,6 +98,9 @@ fn local_document_link(
     workspace: Option<&(PathBuf, String)>,
     chat: Option<&WeakEntity<ChatView>>,
 ) -> Option<Link> {
+    if let Some(path) = local_video(target, workspace) {
+        return Some(video_link(target.to_owned().into(), path));
+    }
     if let Some((path, fallback)) = image_target(target, workspace) {
         return Some(image_link(
             target.to_owned().into(),
@@ -139,6 +145,51 @@ fn image_target(
         .iter()
         .any(|e| ext.eq_ignore_ascii_case(e))
         .then_some((path, fallback))
+}
+
+/// Cards for the local videos explicit links and images name in `chat`,
+/// whose links play them.
+pub(crate) fn local_video_cards(
+    workspace: Option<(PathBuf, String)>,
+    chat: WeakEntity<ChatView>,
+) -> LinkCard {
+    Rc::new(move |target, text, body| {
+        let path = local_video(target, workspace.as_ref())?;
+        let card = video::local::card(path.clone(), text, chat.clone(), body? / 2);
+        Some((card, video_link(target.to_owned().into(), path)))
+    })
+}
+
+/// The video a link's `target` names, if it is a regular file Chasm can
+/// read and that isn't marked executable.
+fn local_video(target: &str, workspace: Option<&(PathBuf, String)>) -> Option<PathBuf> {
+    let (path, fallback) = locate(target, workspace)?;
+    if !video::is_video_path(&path) {
+        return None;
+    }
+    std::iter::once(path)
+        .chain(fallback)
+        .find(|p| video::is_plain_file(p) && readable(p))
+}
+
+/// Whether this process may read the file at `path`.
+fn readable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
+}
+
+/// Plays the video at `path` in the system's default app.
+fn video_link(target: SharedString, path: PathBuf) -> Link {
+    let tip: SharedString = path.display().to_string().into();
+    Link::Action(Rc::new(LinkAction {
+        target,
+        open: Box::new(move |_, cx| video::open(&path, cx)),
+        tooltip: Box::new(move |_, cx| crate::tooltip::text(tip.clone(), cx)),
+    }))
 }
 
 /// Where the file a link's `target` names would be: an absolute path, or
@@ -401,9 +452,11 @@ impl ChatView {
             self.links_for.as_ref().map(|k| k.cwd.clone()),
             cx.weak_entity(),
         );
+        let cards = local_video_cards(workspace.clone(), cx.weak_entity());
         let documents = local_document_links(workspace, Some(cx.weak_entity()));
         let styled = |mut markup: MarkupStyle| {
             markup.file_links = links.clone();
+            markup.link_card = Some(cards.clone());
             markup.explicit_link = Some(documents.clone());
             markup.image = Some(images.clone());
             Rc::new(markup)
@@ -715,6 +768,54 @@ mod tests {
         assert!(viewed.take().is_empty());
         assert_eq!(cx.opened_url(), None);
         assert!(!ran.exists());
+    }
+
+    /// An explicit link to a local video plays it in the system's default
+    /// app, wherever the link is shown; a missing video stays plain text
+    /// and an executable one is only revealed, as other files are.
+    #[gpui::test]
+    fn explicit_video_links_play_the_video(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("walkthrough.MP4");
+        std::fs::write(&video, b"video").unwrap();
+        let script = dir.path().join("run.mp4");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let data = dir.path().join("dump.bin");
+        std::fs::write(&data, [0u8]).unwrap();
+        let root = Some((dir.path().to_path_buf(), String::new()));
+        assert_eq!(
+            local_video(&video.display().to_string(), None).as_ref(),
+            Some(&video)
+        );
+        assert_eq!(
+            local_video("walkthrough.MP4", root.as_ref()),
+            Some(video.clone())
+        );
+        for target in [
+            script.display().to_string(),
+            data.display().to_string(),
+            dir.path().join("gone.mp4").display().to_string(),
+            "walkthrough.MP4".to_owned(),
+        ] {
+            assert!(local_video(&target, None).is_none(), "{target}");
+        }
+        let link = local_document_links(None, None);
+        assert!(link(&format!("{}/gone.mp4", dir.path().display())).is_none());
+
+        let style = || Rc::new(style::chat_markup(true, 1.));
+        click_first(&format!("[Run](<{}>)", script.display()), style(), cx);
+        assert_eq!(cx.opened_url(), None);
+        assert_eq!(crate::shell::REVEALED.take(), [script]);
+
+        let markdown = format!(
+            "[Watch the walkthrough](<{}>) — 33 seconds",
+            video.display()
+        );
+        click_first(&markdown, style(), cx);
+        assert_eq!(cx.opened_url(), Some(format!("file://{}", video.display())));
+        assert!(crate::shell::REVEALED.take().is_empty());
     }
 
     #[test]

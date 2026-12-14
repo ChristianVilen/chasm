@@ -130,11 +130,19 @@ pub struct MarkupStyle {
     pub explicit_link: Option<ExplicitLink>,
     /// A preview and fallback link for an image in a text leaf.
     pub image: Option<ImagePreview>,
+    /// A card under its paragraph for what an explicit link or an image
+    /// names, such as a local video, tried before [`Self::image`] and the
+    /// other resolvers.
+    pub link_card: Option<LinkCard>,
 }
 
 /// The link to the file `text` cites, if it cites one that exists.
 pub type FileLinks = Rc<dyn Fn(&str, bool) -> Option<Link>>;
 pub type ImagePreview = Rc<dyn Fn(&str, Option<usize>) -> Option<(RenderPreview, Link)>>;
+/// The card for a link or image to `target`, given its text and the
+/// body it is in, and the link that opens `target` from its text and its
+/// card.
+pub type LinkCard = Rc<dyn Fn(&str, &str, Option<usize>) -> Option<(RenderPreview, Link)>>;
 /// Returns the preview only when its pixels are available for this frame.
 pub type RenderPreview = Box<dyn FnOnce(&mut Window, &mut App) -> Option<Preview>>;
 
@@ -467,6 +475,7 @@ impl MarkupStyle {
             file_links: None,
             explicit_link: None,
             image: None,
+            link_card: None,
         }
     }
 }
@@ -1103,23 +1112,61 @@ impl<'a> Renderer<'a> {
         let style = self.style;
         let files = style.file_links.as_ref();
         let explicit = style.explicit_link.as_ref();
+        let body = self.select.as_ref().map(|s| s.body);
+        let card = |target: &str, text: &str| style.link_card.as_ref()?(target, text, body);
         let mut segments = Vec::new();
         let mut images = Vec::new();
-        for span in spans {
+        // The card a run of spans with the same link shows, under its first.
+        let mut run: Option<(&str, Link)> = None;
+        for (i, span) in spans.iter().enumerate() {
             let fallback = span.image.as_deref().and_then(|src| {
-                let (preview, link) =
-                    style.image.as_ref()?(src, self.select.as_ref().map(|s| s.body))?;
                 let own = span.link.as_deref() == Some(src);
+                let (preview, link) = match card(src, &span.text) {
+                    Some(card) => card,
+                    None => style.image.as_ref()?(src, body)?,
+                };
                 images.push(Image {
                     segment: segments.len(),
                     render: preview,
                     own,
+                    keep: false,
                 });
                 own.then_some(link)
             });
+            let carded = match span.link.as_deref() {
+                Some(url) if span.image.is_none() && !is_openable(url) => match &run {
+                    Some((at, link)) if *at == url => Some(link.clone()),
+                    _ => {
+                        let same = |s: &&Span| s.link == span.link && s.image.is_none();
+                        let text: String = spans[i..]
+                            .iter()
+                            .take_while(same)
+                            .map(|s| &*s.text)
+                            .collect();
+                        card(url, &text).map(|(render, link)| {
+                            // Alone in its paragraph, the link's text gives
+                            // way to its card, as an image's alt text does.
+                            let alone = spans
+                                .iter()
+                                .enumerate()
+                                .all(|(j, s)| j == i || s.text.trim().is_empty());
+                            images.push(Image {
+                                segment: segments.len(),
+                                render,
+                                own: true,
+                                keep: !alone,
+                            });
+                            link
+                        })
+                    }
+                },
+                _ => None,
+            };
+            run = span.link.as_deref().zip(carded.clone());
             let link = match span.link.as_deref() {
                 Some(url) if is_openable(url) => Some(Link::Url(url.to_owned().into())),
                 Some(_) if fallback.is_some() => fallback,
+                Some(_) if carded.is_some() => carded,
                 Some(url) => files
                     .and_then(|files| files(url, false))
                     .or_else(|| explicit.and_then(|resolve| resolve(url))),
@@ -1333,6 +1380,9 @@ struct Image {
     /// Whether its link goes to its own source rather than to a destination
     /// the document wrapped it in.
     own: bool,
+    /// Whether its text stays in the paragraph, linked, with the card
+    /// under it.
+    keep: bool,
 }
 
 /// Resolve the image and its fallback together so remeasurement sees
@@ -1361,12 +1411,17 @@ impl RenderOnce for ImageParagraph {
             let Some(Preview { element, zoom }) = (image.render)(window, cx) else {
                 continue;
             };
-            alt.hidden = true;
             let mut preview = element.id(ix).aria_label(alt.text.clone());
-            if let Some(select) = &self.select {
-                preview = preview.child(select.clone().replacement(start..end));
-            }
-            let link = alt.link.take();
+            let link = match image.keep {
+                true => alt.link.clone(),
+                false => {
+                    alt.hidden = true;
+                    if let Some(select) = &self.select {
+                        preview = preview.child(select.clone().replacement(start..end));
+                    }
+                    alt.link.take()
+                }
+            };
             // A click that ends a drag over the image selected its text.
             let selection = self.select.as_ref().map(|s| s.state.clone());
             if let Some(zoom) = zoom.filter(|_| image.own || link.is_none()) {
@@ -1833,6 +1888,70 @@ mod tests {
             joined,
             plain.iter().map(|s| s.text.as_ref()).collect::<String>()
         );
+    }
+
+    /// A link with a card keeps its text, linked, unless it is alone in
+    /// its paragraph; a run of spans under one link has one card, labelled
+    /// with the whole run; an image with a card shows it for its alt text.
+    #[test]
+    fn cards_go_under_their_links() {
+        use chasm_ui::inline_text::{Link, LinkAction};
+        let mut style = super::MarkupStyle::github(true);
+        let labels = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        style.link_card = Some({
+            let labels = labels.clone();
+            std::rc::Rc::new(move |target: &str, text: &str, _| {
+                target.ends_with(".mp4").then(|| {
+                    labels.borrow_mut().push(text.to_owned());
+                    let render: super::RenderPreview = Box::new(|_, _| None);
+                    let link = Link::Action(std::rc::Rc::new(LinkAction {
+                        target: target.to_owned().into(),
+                        open: Box::new(|_, _| {}),
+                        tooltip: Box::new(|_, _| unreachable!()),
+                    }));
+                    (render, link)
+                })
+            })
+        });
+        let cards = |markdown: &str| {
+            let doc = markup::github::parse(markdown);
+            let markup::Block::Paragraph(spans) = &doc.blocks[0] else {
+                panic!("a paragraph");
+            };
+            let (segments, images) = super::Renderer::new(&style, None).segments(spans);
+            let linked: Vec<String> = segments
+                .iter()
+                .filter(|s| matches!(&s.link, Some(Link::Action(a)) if a.target.ends_with(".mp4")))
+                .map(|s| s.text.to_string())
+                .collect();
+            let kept: Vec<(usize, bool)> = images.iter().map(|i| (i.segment, i.keep)).collect();
+            (linked, kept, labels.take())
+        };
+        assert_eq!(
+            cards("[Watch **the** run](/a.mp4) — 33 seconds, [notes](/a.md)."),
+            (
+                vec!["Watch ".into(), "the".into(), " run".into()],
+                vec![(0, true)],
+                vec!["Watch the run".into()]
+            )
+        );
+        assert_eq!(
+            cards("[Watch the run](/a.mp4)"),
+            (
+                vec!["Watch the run".into()],
+                vec![(0, false)],
+                vec!["Watch the run".into()]
+            )
+        );
+        assert_eq!(
+            cards("See ![The run](/a.mp4)"),
+            (
+                vec!["The run".into()],
+                vec![(1, false)],
+                vec!["The run".into()]
+            )
+        );
+        assert_eq!(cards("[Plan](/a.md)"), (vec![], vec![], vec![]));
     }
 
     #[test]

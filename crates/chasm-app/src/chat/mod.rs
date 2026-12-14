@@ -3376,6 +3376,56 @@ pub(crate) mod tests {
         }
     }
 
+    /// A reply's link to a local video keeps its text, linked, with the
+    /// video's card under its paragraph; a link alone in its paragraph
+    /// gives way to its card. The card plays the video.
+    #[gpui::test]
+    fn video_links_in_a_reply_show_cards(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        chats[0].update(cx, |chat, cx| {
+            chat.facts = Some(facts(
+                chasm_model::Harness::Codex,
+                dir.path().display().to_string(),
+            ));
+            chat.style_links(false, cx);
+        });
+        for (n, link) in [
+            "[Watch the walkthrough](<{}>) — 33 seconds.",
+            "[Watch the walkthrough](<{}>)",
+            "![Watch the walkthrough](walkthrough-2.mp4)",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Each its own file, so each click is told apart.
+            let video = dir.path().join(format!("walkthrough-{n}.mp4"));
+            std::fs::write(&video, b"video").unwrap();
+            let source = link.replace("{}", &video.display().to_string());
+            let mut row = reply(
+                1,
+                &format!("Done.\n\n{source}\n\nAfter"),
+                ItemStatus::Complete,
+            );
+            row.rev.n += n as u64;
+            match n {
+                0 => serve_timeline(cx, 1, vec![row]),
+                _ => timeline_delta(cx, n as u64, upsert(row)),
+            }
+            find::tests::frames(cx);
+            let card = cx.debug_bounds("markdown-video").expect(&source);
+            cx.simulate_click(card.center(), gpui::Modifiers::none());
+            find::tests::frames(cx);
+            assert_eq!(
+                cx.opened_url(),
+                Some(format!("file://{}", video.display())),
+                "{source}"
+            );
+            assert!(chats[0].read_with(cx, |chat, _| chat.viewer.is_none()));
+        }
+    }
+
     /// The latest reply's Copy shows in room kept for it, which the
     /// pointer coming doesn't move, and says it copied for a moment after
     /// the pointer leaves.

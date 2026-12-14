@@ -753,7 +753,7 @@ pub fn chip(
             chip.cursor_pointer()
                 .hover(|s| s.bg(style::panel2()))
                 .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-                .on_click(move |_, _, cx| video::open(&path, cx))
+                .on_click(move |_, _, cx| video::open(Path::new(&*path), cx))
         })
         .child(
             div()
@@ -861,17 +861,35 @@ fn sent_video(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> AnyEle
     else {
         return div().into_any_element();
     };
-    let detail = video::detail(*duration_ms, *bytes);
+    let still = poster.as_ref().map(|poster| {
+        let (w, h) = thumbnail_size(poster.width, poster.height);
+        picture(a, w, h, style::radius::R7, window, cx)
+    });
     let tip = SharedString::from(path.clone());
-    let path = path.clone();
-    let base = div()
-        .id(("video", i))
-        .flex_none()
-        .cursor_pointer()
-        .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
-        .on_click(move |_, _, cx| video::open(&path, cx));
-    let Some(poster) = poster else {
-        return base
+    let path = PathBuf::from(path);
+    video_card(
+        a.label().into(),
+        video::detail(*duration_ms, *bytes).into(),
+        still,
+    )
+    .id(("video", i))
+    .flex_none()
+    .cursor_pointer()
+    .tooltip(move |_, cx| crate::tooltip::text(tip.clone(), cx))
+    .on_click(move |_, _, cx| video::open(&path, cx))
+    .into_any_element()
+}
+
+/// A video's card: its `still` with a play mark and `label` and `detail`
+/// over its foot, or without a still a chip with its icon, `label` and
+/// `detail`.
+pub(super) fn video_card(
+    label: SharedString,
+    detail: SharedString,
+    still: Option<AnyElement>,
+) -> Div {
+    let Some(picture) = still else {
+        return div()
             .h(style::height::H26)
             .max_w(style::r(260.))
             .pl(style::r(9.))
@@ -893,17 +911,10 @@ fn sent_video(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> AnyEle
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .child(SharedString::from(a.label())),
+                    .child(label),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(style::faint())
-                    .child(SharedString::from(detail)),
-            )
-            .into_any_element();
+            .child(div().flex_none().text_color(style::faint()).child(detail));
     };
-    let (w, h) = thumbnail_size(poster.width, poster.height);
     let play = div()
         .absolute()
         .inset_0()
@@ -938,7 +949,7 @@ fn sent_video(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> AnyEle
                 .overflow_hidden()
                 .text_ellipsis()
                 .whitespace_nowrap()
-                .child(SharedString::from(a.label())),
+                .child(label),
         )
         .child(div().flex_1())
         .child(
@@ -948,17 +959,17 @@ fn sent_video(i: usize, a: &Attachment, window: &Window, cx: &mut App) -> AnyEle
                 .rounded(style::radius::R4)
                 .bg(gpui::rgba(0x0000_0099))
                 .text_color(gpui::white())
-                .child(SharedString::from(detail)),
+                .child(detail),
         );
-    base.relative()
+    div()
+        .relative()
         .rounded(style::radius::R8)
         .border_1()
         .border_color(style::border())
         .hover(|s| s.border_color(style::edge()))
-        .child(picture(a, w, h, style::radius::R7, window, cx))
+        .child(picture)
         .child(play)
         .child(caption)
-        .into_any_element()
 }
 
 #[cfg(test)]

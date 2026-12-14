@@ -11,6 +11,8 @@ use chasm_core::channel::ChannelPaths;
 use chasm_model::{Attachment, Poster};
 use gpui::App;
 
+pub(in crate::chat) mod local;
+
 /// Whether `path` names a video by its extension.
 pub fn is_video_path(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
@@ -83,7 +85,7 @@ fn spellings(line: &str) -> Vec<String> {
 
 /// Whether `path` is an existing regular file, after links, that isn't
 /// marked executable.
-fn is_plain_file(path: &Path) -> bool {
+pub fn is_plain_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 == 0)
 }
@@ -301,8 +303,7 @@ pub fn poster_image(poster: &Poster) -> Attachment {
 /// Opens the video at `path` in the system's default app for it, or
 /// reveals it if it is gone from a plain file or marked executable. It
 /// never runs it.
-pub fn open(path: &str, cx: &App) {
-    let path = Path::new(path);
+pub fn open(path: &Path, cx: &App) {
     if !path.exists() {
         return;
     }
