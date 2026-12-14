@@ -31,10 +31,6 @@ Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions
 
 Coming with the first release (starting with macOS).
 
-## Docs
-
-See [docs/src/content/docs/overview.md](docs/src/content/docs/overview.md) or run `chasm docs`.
-
 ## License
 
 [MIT](LICENSE)
