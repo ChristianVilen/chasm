@@ -538,12 +538,8 @@ fn browser_requests_go_only_to_the_app_for_the_target_session() {
     let Some(ServerMsg::CtlResult { response, .. }) = caller.recv() else {
         panic!("expected only a receipt")
     };
-    if cfg!(target_os = "macos") {
-        assert_eq!(*response, Response::BrowserRequested);
-        assert_eq!(app.recv(), Some(ServerMsg::OpenBrowser(open)));
-    } else {
-        assert!(matches!(*response, Response::Error(_)));
-    }
+    assert_eq!(*response, Response::BrowserRequested);
+    assert_eq!(app.recv(), Some(ServerMsg::OpenBrowser(open)));
 }
 
 /// chasmd refuses to stop for an older build, welcomes an older client, and

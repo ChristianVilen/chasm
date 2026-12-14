@@ -68,7 +68,6 @@ icons! {
     Folder => "folder.svg",
     Fork => "fork.svg",
     Gauge => "gauge.svg",
-    #[cfg(target_os = "macos")]
     Globe => "globe.svg",
     Image => "image.svg",
     Info => "info.svg",

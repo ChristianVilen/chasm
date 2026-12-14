@@ -1,0 +1,373 @@
+//! The page on Linux: WebKitGTK offscreen in a helper process of its own
+//! (`crate::browser_engine`). The pane draws the frames the page streams
+//! and forwards GPUI's pointer, wheel and keys to it. The page has its own
+//! focus handle inside the browser's: while that is focused, the page has
+//! the keys, as a WKWebView that is first responder has them on macOS.
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, Context, DispatchPhase, FocusHandle, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, RenderImage, ScrollEvent, Window, img,
+};
+
+use super::capture::{self, Frame};
+use super::{Browser, Event, Mode, Rect};
+use crate::browser_engine::{Button, Engine, Modifiers, Pointer};
+use crate::dev_control::target;
+use gpui::prelude::*;
+use gpui::{Div, Pixels, Point, Stateful, div, px};
+
+pub(super) use crate::browser_engine::address;
+
+pub(super) struct Host {
+    engine: Engine,
+    /// The page's own place in GPUI's focus.
+    pub(super) focus: FocusHandle,
+    /// A page was asked for, so there is one to reload or go back to.
+    asked: Cell<bool>,
+    shown: Cell<bool>,
+    /// Whether the page was told it has the keys.
+    keys: Cell<bool>,
+    /// The newest frame, drawn at its own size from the page's top left.
+    frame: RefCell<Option<Arc<RenderImage>>>,
+    /// Buttons pressed on the page: their moves and release go to it
+    /// wherever the pointer is, and no other press's do.
+    pub(super) pressed: Cell<u8>,
+    /// Keys that went down to the page, whose release it alone hears,
+    /// with the text each typed, which names the key it releases.
+    pub(super) down: RefCell<HashMap<String, Option<String>>>,
+}
+
+impl Host {
+    /// A host whose page tells `Browser` what it does. Its helper starts
+    /// with the first `load`.
+    pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> Rc<Self> {
+        // The latest status is the one that counts, and a frame waits in
+        // the engine until taken, so a nudge holds no pixels.
+        let (status_tx, status) = async_channel::bounded(1);
+        let (frames_tx, frames) = async_channel::bounded(1);
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(message) = status.recv().await {
+                let heard = this.update_in(cx, |b, window, cx| {
+                    b.hear(Event::Status(message), window, cx)
+                });
+                if heard.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            while frames.recv().await.is_ok() {
+                let heard = this.update_in(cx, |b, window, cx| b.hear(Event::Frame, window, cx));
+                if heard.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        cx.on_blur(&focus, window, |b, _, _| b.host.return_focus())
+            .detach();
+        Rc::new(Self {
+            engine: Engine::new(status_tx, frames_tx),
+            focus,
+            asked: Cell::new(false),
+            shown: Cell::new(false),
+            keys: Cell::new(false),
+            frame: RefCell::new(None),
+            pressed: Cell::new(0),
+            down: RefCell::new(HashMap::new()),
+        })
+    }
+
+    pub fn has_page(&self) -> bool {
+        self.asked.get()
+    }
+
+    pub fn load(&self, address: Option<&chasm_protocol::BrowserUrl>) {
+        if address.is_some() {
+            self.asked.set(true)
+        }
+        self.engine.load(address)
+    }
+
+    /// The address of the page that is loaded, once one is.
+    pub fn url(&self) -> Option<String> {
+        self.engine.url()
+    }
+
+    /// Lays the page out at `r`'s size, at one pixel per point, and gives
+    /// it the keys if its handle has GPUI's in the active window.
+    pub fn show(&self, r: Rect, window: &Window) {
+        let side = |p: Pixels| f32::from(p).round().max(1.) as u32;
+        self.engine.show(side(r.size.width), side(r.size.height));
+        self.shown.set(true);
+        self.set_keys(window.is_window_active() && self.focus.is_focused(window));
+    }
+
+    /// Stops the page painting and lets go of what it held: its frame,
+    /// buttons, keys and the keyboard.
+    pub fn hide(&self, cx: &mut App) {
+        if self.shown.replace(false) {
+            self.engine.hide();
+        } else if self.keys.get() {
+            self.engine.focus(false);
+        }
+        self.keys.set(false);
+        self.pressed.set(0);
+        self.down.borrow_mut().clear();
+        if let Some(frame) = self.frame.borrow_mut().take() {
+            // A window being updated rejoins the app's window list after dispatch.
+            cx.defer(move |cx| cx.drop_image(frame, None));
+        }
+    }
+
+    pub fn return_focus(&self) {
+        self.set_keys(false);
+        self.down.borrow_mut().clear();
+    }
+
+    /// Whether the page has the keys.
+    pub fn has_focus(&self) -> bool {
+        self.keys.get()
+    }
+
+    /// Gives the page the keys once it shows next, unless they go
+    /// elsewhere first.
+    pub fn focus_when_shown(&self, _pane: &FocusHandle, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// The page's pixels and layout, held still, or `None` when it can't
+    /// be captured.
+    pub fn freeze(&self) -> impl Future<Output = Option<Frame>> + use<> {
+        let capture = self.engine.freeze();
+        async move {
+            let capture = capture.recv().await.ok().flatten()?;
+            let bitmap = capture.bitmap;
+            Frame::new(
+                bitmap.width,
+                bitmap.height,
+                bitmap.bgra,
+                capture.layout.as_bytes(),
+            )
+        }
+    }
+
+    /// Takes the page's newest frame to draw, and whether there was one to
+    /// draw. One that comes after the page hid is let go unseen.
+    pub fn take_frame(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(bitmap) = self.engine.take_frame() else {
+            return false;
+        };
+        if !self.shown.get() {
+            return false;
+        }
+        let Some(image) = capture::page_image(bitmap.width, bitmap.height, bitmap.bgra) else {
+            return false;
+        };
+        if let Some(old) = self.frame.borrow_mut().replace(image) {
+            cx.drop_image(old, Some(window));
+        }
+        true
+    }
+
+    fn set_keys(&self, keys: bool) {
+        if self.keys.replace(keys) != keys {
+            self.engine.focus(keys)
+        }
+    }
+
+    /// Moves and the release of a press on the page go to it wherever the
+    /// pointer goes, as a drag that selects text needs, `origin` being
+    /// the page's top left in the window.
+    fn follow_presses(self: &Rc<Self>, origin: Point<Pixels>, window: &mut Window) {
+        let host = Rc::downgrade(self);
+        window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, _| {
+            if let Some(host) = host.upgrade()
+                && phase == DispatchPhase::Capture
+                && host.pressed.get() != 0
+            {
+                host.pointer(Pointer::Move, e.position - origin, e.modifiers)
+            }
+        });
+        let host = Rc::downgrade(self);
+        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, _| {
+            if let Some(host) = host.upgrade()
+                && phase == DispatchPhase::Capture
+                && let Some(button) = button(e.button)
+                && host.pressed.get() & bit(button) != 0
+            {
+                host.pressed.set(host.pressed.get() & !bit(button));
+                host.pointer(Pointer::Up(button), e.position - origin, e.modifiers)
+            }
+        });
+    }
+
+    fn pointer(&self, pointer: Pointer, at: Point<Pixels>, modifiers: gpui::Modifiers) {
+        let modifiers = keys(modifiers);
+        self.engine
+            .pointer(pointer, at.x.into(), at.y.into(), modifiers)
+    }
+}
+
+fn button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Left),
+        MouseButton::Middle => Some(Button::Middle),
+        MouseButton::Right => Some(Button::Right),
+        _ => None,
+    }
+}
+
+fn bit(button: Button) -> u8 {
+    match button {
+        Button::Left => 1,
+        Button::Middle => 2,
+        Button::Right => 4,
+    }
+}
+
+fn keys(m: gpui::Modifiers) -> Modifiers {
+    Modifiers {
+        shift: m.shift,
+        control: m.control,
+        alt: m.alt,
+        platform: m.platform,
+    }
+}
+
+impl Browser {
+    /// Whether the page takes input: live, loaded or not, and in view.
+    fn page_live(&self) -> bool {
+        matches!(self.mode, Mode::Live) && !self.covered.get()
+    }
+
+    /// The live page, as its newest frame shows it. A press on it gives
+    /// it the keys, and a press anywhere else in the window takes them
+    /// back for GPUI.
+    pub(super) fn page(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let frame = self.host.frame.borrow().clone();
+        let painted = frame.is_some();
+        let host = Rc::downgrade(&self.host);
+        div()
+            .id("browser-page")
+            .absolute()
+            .inset_0()
+            .track_focus(&self.host.focus)
+            .children(frame.map(|image| {
+                let size = image.size(0);
+                img(image)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(px(u32::from(size.width) as f32))
+                    .h(px(u32::from(size.height) as f32))
+            }))
+            .children(painted.then(|| target("browser-page")))
+            .child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, _| {
+                        if let Some(host) = host.upgrade() {
+                            host.follow_presses(bounds.origin, window)
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .on_any_mouse_down(cx.listener(Self::page_pressed))
+            .on_mouse_down_out(cx.listener(|b, _: &MouseDownEvent, window, cx| {
+                if b.host.focus.is_focused(window) {
+                    window.focus(&b.focus, cx)
+                }
+            }))
+            .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _, cx| {
+                // A press elsewhere, as on the divider, isn't the page's.
+                if b.page_live() && e.pressed_button.is_none() && !cx.has_active_drag() {
+                    b.host
+                        .pointer(Pointer::Move, b.on_live_page(e.position), e.modifiers)
+                }
+            }))
+            .on_hover(cx.listener(|b, hovered: &bool, _, _| {
+                if !hovered && b.host.pressed.get() == 0 {
+                    b.host
+                        .pointer(Pointer::Leave, Point::default(), Default::default())
+                }
+            }))
+            .on_scroll(cx.listener(|b, e: &ScrollEvent, window, cx| {
+                if !b.page_live() || cx.has_active_drag() {
+                    return;
+                }
+                cx.stop_propagation();
+                let at = b.on_live_page(e.position);
+                // GPUI's positive delta shows what is above; the page's
+                // what is below.
+                let delta = e.delta.pixel_delta(window.line_height());
+                let modifiers = keys(e.modifiers);
+                b.host.engine.scroll(
+                    at.x.into(),
+                    at.y.into(),
+                    -f32::from(delta.x),
+                    -f32::from(delta.y),
+                    modifiers,
+                )
+            }))
+            .on_key_down(cx.listener(|b, e: &KeyDownEvent, window, cx| {
+                if !b.page_live() || !b.host.focus.is_focused(window) {
+                    return;
+                }
+                let key = &e.keystroke;
+                let sent =
+                    b.host
+                        .engine
+                        .key(&key.key, key.key_char.as_deref(), keys(key.modifiers), true);
+                if sent {
+                    let text = key.key_char.clone();
+                    b.host.down.borrow_mut().insert(key.key.clone(), text);
+                    cx.stop_propagation()
+                }
+            }))
+            .on_key_up(cx.listener(|b, e: &KeyUpEvent, _, cx| {
+                let key = &e.keystroke;
+                let Some(text) = b.host.down.borrow_mut().remove(&key.key) else {
+                    return;
+                };
+                let modifiers = keys(key.modifiers);
+                b.host
+                    .engine
+                    .key(&key.key, text.as_deref(), modifiers, false);
+                cx.stop_propagation()
+            }))
+    }
+
+    fn on_live_page(&self, at: Point<Pixels>) -> Point<Pixels> {
+        at - self.bounds.get().origin
+    }
+
+    fn page_pressed(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.page_live() || cx.has_active_drag() {
+            return;
+        }
+        let Some(pressed) = button(e.button) else {
+            return;
+        };
+        // The keys first, so the page sees the press land in a focused
+        // document.
+        window.focus(&self.host.focus, cx);
+        window.prevent_default();
+        self.host.set_keys(true);
+        let host = &self.host;
+        host.pressed.set(host.pressed.get() | bit(pressed));
+        host.pointer(
+            Pointer::Down(pressed),
+            self.on_live_page(e.position),
+            e.modifiers,
+        );
+    }
+}

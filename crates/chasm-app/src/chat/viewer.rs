@@ -426,7 +426,6 @@ const MARGIN_X: gpui::Rems = style::r(24.);
 const MARGIN_Y: gpui::Rems = style::r(56.);
 
 impl ChatView {
-    #[cfg(target_os = "macos")]
     pub(crate) fn viewer_open(&self) -> bool {
         self.viewer.is_some()
     }

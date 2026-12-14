@@ -55,10 +55,7 @@ impl Shell {
         }
         // The app's own: they don't wait for chasmd.
         match cmd {
-            #[cfg(target_os = "macos")]
             Cmd::AnnotatePage => return self.annotate_blocked(cx).and_then(why),
-            #[cfg(not(target_os = "macos"))]
-            Cmd::AnnotatePage => return why("Local pages open beside a chat on macOS."),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
                 return self.project_blocked(cmd, cx).and_then(why);

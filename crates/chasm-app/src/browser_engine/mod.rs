@@ -25,6 +25,7 @@ use chasm_protocol::BrowserUrl;
 use protocol::{Command as Cmd, Message};
 
 /// The status of a page on its way, as `helper.c` and `WebView.m` send it.
+#[cfg(test)]
 pub(crate) const LOADING: &str = "Loading…";
 
 /// The helper `build.rs` compiled, when WebKitGTK 4.1 was there to build it.
@@ -285,7 +286,9 @@ struct Shared {
     /// The process is gone or going.
     stopped: AtomicBool,
     next_freeze: AtomicU32,
+    #[cfg(test)]
     pid: u32,
+    #[cfg(test)]
     dir: PathBuf,
 }
 
@@ -332,7 +335,9 @@ impl Process {
             state: Mutex::default(),
             stopped: AtomicBool::new(false),
             next_freeze: AtomicU32::new(1),
+            #[cfg(test)]
             pid: child.id(),
+            #[cfg(test)]
             dir: dir.0.clone(),
         });
         // If this thread can't start, the closure drops the socket, so the

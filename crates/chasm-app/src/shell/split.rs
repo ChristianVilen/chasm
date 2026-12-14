@@ -1504,7 +1504,6 @@ impl Shell {
                     .child(title),
             )
             .children(self.side_chats_button(id, cx));
-        #[cfg(target_os = "macos")]
         let top = top.when(chat.is_some(), |top| {
             let open = self.browser_open(id, cx);
             let label = if open {

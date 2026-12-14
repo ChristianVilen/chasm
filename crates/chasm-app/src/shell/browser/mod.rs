@@ -1,8 +1,15 @@
 //! A local browser beside the initiating session. Only the page itself is
-//! native. Selection, editing and sending all belong to GPUI.
+//! the platform's: a native WKWebView on macOS, an offscreen WebKitGTK
+//! page that GPUI paints on Linux. Selection, editing and sending all
+//! belong to GPUI.
 mod capture;
 mod divider;
-mod native;
+#[cfg(target_os = "macos")]
+#[path = "native.rs"]
+mod host;
+#[cfg(target_os = "linux")]
+#[path = "offscreen.rs"]
+mod host;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -17,7 +24,7 @@ use divider::split_layout;
 use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;
 use gpui::{Bounds, EventEmitter, Size};
-use native::Host;
+use host::Host;
 use std::cell::Cell;
 
 type Rect = Bounds<Pixels>;
@@ -34,7 +41,11 @@ enum Event {
     /// What the page is doing: [`LOADING`], trouble, or `None` once loaded.
     Status(Option<String>),
     /// The page took the keyboard, natively, from a click into it.
+    #[cfg(target_os = "macos")]
     Focused,
+    /// The page painted a new frame for the pane to draw.
+    #[cfg(target_os = "linux")]
+    Frame,
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
@@ -188,11 +199,12 @@ impl Shell {
                 .chain(&self.loose_chat)
                 .any(|c| c.read(cx).viewer_open());
         let mut shown = None;
+        let mut hidden = Vec::new();
         for (&id, browser) in &self.browsers {
             let b = browser.read(cx);
             let visible = owner == Some(id);
             if !visible || covered {
-                b.host.hide()
+                hidden.push(b.host.clone())
             }
             if !visible {
                 b.annotate_when_shown.set(false);
@@ -201,6 +213,9 @@ impl Shell {
             if visible {
                 shown = Some(browser.clone())
             }
+        }
+        for host in hidden {
+            host.hide(cx)
         }
         let Some(browser) = shown else {
             return (pane, toasts);
@@ -328,22 +343,12 @@ fn shown_address(url: &str) -> String {
 
 impl Browser {
     fn new(owner: SessionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (tx, rx) = async_channel::unbounded();
-        let host = Host::new(tx);
-        cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                if this
-                    .update_in(cx, |b, window, cx| b.hear(event, window, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let host = Host::new(window, cx);
         let focus = cx.focus_handle();
         // GPUI's keys and the page's go together: a page keeping the
-        // keyboard natively would take what was typed for elsewhere.
+        // keyboard natively would take what was typed for elsewhere. A
+        // Linux page's own handle, inside this one, decides alone.
+        #[cfg(target_os = "macos")]
         cx.on_blur(&focus, window, |b, _, _| b.host.return_focus())
             .detach();
         cx.subscribe_in(
@@ -369,7 +374,7 @@ impl Browser {
         )
         .detach();
         cx.on_release(|b, cx| {
-            b.host.hide();
+            b.host.hide(cx);
             b.discard(cx)
         })
         .detach();
@@ -398,6 +403,7 @@ impl Browser {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn return_focus(&self) {
         self.host.return_focus()
     }
@@ -418,11 +424,20 @@ impl Browser {
             // GPUI saw nothing of the click, and its keys would still go
             // to where they went before it, a chat's composer perhaps.
             // Unless the keys went elsewhere since.
+            #[cfg(target_os = "macos")]
             Event::Focused if !self.host.has_focus() => {}
+            #[cfg(target_os = "macos")]
             Event::Focused if matches!(self.mode, Mode::Live) && !self.covered.get() => {
                 window.focus(&self.focus, cx)
             }
+            #[cfg(target_os = "macos")]
             Event::Focused => self.host.return_focus(),
+            #[cfg(target_os = "linux")]
+            Event::Frame => {
+                if self.host.take_frame(window, cx) {
+                    cx.notify()
+                }
+            }
         }
     }
 
@@ -475,8 +490,7 @@ impl Browser {
         match self.restore.take() {
             Some(Restore::Field(handle)) if !self.covered.get() => window.focus(&handle, cx),
             Some(Restore::Page) if !self.covered.get() => {
-                window.focus(&self.focus, cx);
-                self.host.focus_when_shown();
+                self.host.focus_when_shown(&self.focus, window, cx)
             }
             _ => window.focus(&self.focus, cx),
         }
@@ -550,7 +564,7 @@ impl Browser {
     }
 
     fn navigate(&mut self, url: &str, cx: &mut Context<Self>) {
-        if let Some(address) = native::address(url) {
+        if let Some(address) = host::address(url) {
             let shown = shown_address(url);
             self.address.update(cx, |e, cx| e.set_text(&shown, cx));
             self.page = Some(shown);
@@ -567,7 +581,7 @@ impl Browser {
     /// Puts the page aside for the address field, holding the page's
     /// address selected, so typing replaces it.
     fn edit_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.host.hide();
+        self.host.hide(cx);
         self.mode = Mode::Address;
         self.error = None;
         let page = self.page.clone().unwrap_or_default();
@@ -594,9 +608,9 @@ impl Browser {
         self.focus(window, cx);
         let epoch = self.epoch;
         let size = self.bounds.get().size;
-        let rx = self.host.freeze();
+        let capture = self.host.freeze();
         cx.spawn_in(window, async move |this, cx| {
-            let frame = rx.recv().await.ok().flatten();
+            let frame = capture.await;
             let _ = this.update_in(cx, |b, window, cx| {
                 if epoch != b.epoch || !matches!(b.mode, Mode::Capturing) {
                     return;
@@ -604,7 +618,7 @@ impl Browser {
                 if let Some(frame) =
                     frame.filter(|_| size == b.bounds.get().size && !b.covered.get())
                 {
-                    b.host.hide();
+                    b.host.hide(cx);
                     b.error = None;
                     b.mode = Mode::Frozen {
                         frame,
@@ -615,7 +629,12 @@ impl Browser {
                 } else {
                     b.mode = Mode::Live;
                     b.error = Some("Capture failed or page changed. Try Annotate again.".into());
-                    b.refocus(window, cx);
+                    // Unless the keyboard went elsewhere while it waited.
+                    if b.focus.contains_focused(window, cx) {
+                        b.refocus(window, cx)
+                    } else {
+                        b.restore = None
+                    }
                 }
                 cx.notify();
             });

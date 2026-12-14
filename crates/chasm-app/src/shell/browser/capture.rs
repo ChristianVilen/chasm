@@ -20,6 +20,12 @@ fn image(bitmap: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![image::Frame::new(bitmap)]))
 }
 
+/// A page's tightly packed premultiplied BGRA pixels as GPUI draws them,
+/// which keeps them in that order whatever the buffer's type says.
+pub(super) fn page_image(w: u32, h: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+    image::RgbaImage::from_raw(w, h, bgra).map(image)
+}
+
 pub(super) fn selection(start: Point<Pixels>, end: Point<Pixels>, size: Size<Pixels>) -> Rect {
     Rect::from_corners(
         point(start.x.min(end.x), start.y.min(end.y)),
@@ -35,7 +41,7 @@ impl Frame {
             return None;
         }
         Some(Self {
-            image: image(image::RgbaImage::from_raw(w, h, bytes)?),
+            image: page_image(w, h, bytes)?,
             layout,
         })
     }

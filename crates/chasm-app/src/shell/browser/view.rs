@@ -12,6 +12,17 @@ const NOTE_HEIGHT: f32 = 190.;
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
 const NARROW: f32 = 340.;
+/// The note's field sends with the key that submits a field: ⌘↵ on
+/// macOS and ⌃↵ elsewhere.
+const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
+/// What the pane is for, as it says before a page opens.
+#[cfg(target_os = "macos")]
+const INTRO: &str = "Pages served from this Mac open here, beside the chat. Annotate marks \
+                     an area and sends the agent your note with a picture of it and its layout.";
+#[cfg(not(target_os = "macos"))]
+const INTRO: &str = "Pages served from this computer open here, beside the chat. Annotate \
+                     marks an area and sends the agent your note with a picture of it and its \
+                     layout.";
 
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
@@ -122,7 +133,7 @@ impl Browser {
                 self.resume(cx);
                 self.focus(window, cx);
             }
-            (Mode::Frozen { crop: Some(_), .. }, "enter") if key.modifiers.platform => {
+            (Mode::Frozen { crop: Some(_), .. }, "enter") if key.modifiers.secondary(cx) => {
                 cx.stop_propagation();
                 if !event.is_held {
                     self.send(cx)
@@ -508,11 +519,12 @@ impl Browser {
                             .text_color(style::strong())
                             .child("Open a local page"),
                     )
-                    .child(div().ty(style::ty::UI).text_color(style::muted()).child(
-                        "Pages served from this Mac open here, beside the chat. \
-                             Annotate marks an area and sends the agent your note \
-                             with a picture of it and its layout.",
-                    )),
+                    .child(
+                        div()
+                            .ty(style::ty::UI)
+                            .text_color(style::muted())
+                            .child(INTRO),
+                    ),
             )
             .child(if servers.is_empty() {
                 div()
@@ -727,7 +739,7 @@ impl Browser {
         .child(target("browser-send"))
         .when(!sending, |button| {
             button
-                .child(ui::kbd("⌘↵", ui::Cap::OnAccent))
+                .child(ui::kbd(SEND_KEY, ui::Cap::OnAccent))
                 .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.send(cx)))
         });
         div()
@@ -866,18 +878,22 @@ impl Render for Browser {
                     bounds.set(r);
                     r.intersect(&w.content_mask().bounds)
                 },
-                move |_, r, w, _| {
+                move |_, r, w, cx| {
                     let Some(host) = host.upgrade() else { return };
                     if visible && r.size.width > px(0.) && r.size.height > px(0.) {
                         host.show(r, w)
                     } else {
-                        host.hide()
+                        host.hide(cx)
                     }
                 },
             )
             .absolute()
             .inset_0(),
         );
+        #[cfg(target_os = "linux")]
+        if matches!(self.mode, Mode::Live | Mode::Capturing) {
+            body = body.child(self.page(cx));
+        }
         // The note says what is wrong with it; the rest shows under the bar.
         let mut noted = false;
         match &self.mode {

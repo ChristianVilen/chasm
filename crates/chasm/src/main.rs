@@ -54,7 +54,7 @@ enum Commands {
     Terminal(terminal::Terminal),
     /// Inspect and arrange the panes of a worktree
     Pane(pane::Pane),
-    /// Show a local web page in a chat split on macOS
+    /// Show a local web page in a chat split
     #[command(subcommand)]
     Browser(browser::Command),
     /// List and restore removed worktrees

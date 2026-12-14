@@ -95,9 +95,6 @@ fn answer(shared: &Arc<Shared>, request: Request) -> Response {
             Response::Error("cannot confirm current pane state".into())
         }
         Request::OpenBrowser(open) => {
-            if !cfg!(target_os = "macos") {
-                return Response::Error("the browser pane requires macOS".into());
-            }
             let (reply, result) = std::sync::mpsc::channel();
             shared.publish(GlobalMsg::OpenBrowser { open, reply });
             match result.recv_timeout(Duration::from_secs(5)) {

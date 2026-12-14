@@ -191,7 +191,7 @@ hit starts with its ref: an agent address, or `<harness>:<id>` for a
 session outside Chasm. `show` prints prompts and replies, without tool
 calls.
 
-## Browser previews on macOS
+## Browser previews
 
 When the user wants to see a local app beside this chat, check its dev
 server first. Start it in a Chasm terminal if needed. Once it responds,

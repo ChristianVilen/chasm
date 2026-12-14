@@ -4,7 +4,8 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr;
 
 use super::capture::Frame;
-use super::{Event, Rect};
+use super::{Browser, Event, Rect};
+use gpui::{App, Context, FocusHandle, Window};
 
 type Events = async_channel::Sender<Event>;
 type Reply = async_channel::Sender<Option<Frame>>;
@@ -78,10 +79,24 @@ impl Host {
     pub fn has_page(&self) -> bool {
         self.web.get().is_some()
     }
-    pub fn new(events: Events) -> std::rc::Rc<Self> {
+    /// A host whose page tells `Browser` what it does. No page exists
+    /// until the first `load`.
+    pub fn new(window: &mut Window, cx: &mut Context<Browser>) -> std::rc::Rc<Self> {
+        let (tx, rx) = async_channel::unbounded();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                if this
+                    .update_in(cx, |b, window, cx| b.hear(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         std::rc::Rc::new(Self {
             web: Default::default(),
-            events: Box::new(events),
+            events: Box::new(tx),
         })
     }
 
@@ -125,7 +140,7 @@ impl Host {
         }
     }
 
-    pub fn hide(&self) {
+    pub fn hide(&self, _: &mut App) {
         let Some(&web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_hide(web) }
@@ -147,17 +162,21 @@ impl Host {
     }
 
     /// Gives the page the keys natively once it shows next, unless it
-    /// hides first.
-    pub fn focus_when_shown(&self) {
+    /// hides first, with GPUI's on `pane`, the browser's own.
+    pub fn focus_when_shown(&self, pane: &FocusHandle, window: &mut Window, cx: &mut App) {
+        window.focus(pane, cx);
         let Some(&web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_focus_when_shown(web) }
     }
 
-    pub fn freeze(&self) -> async_channel::Receiver<Option<Frame>> {
+    /// The page's pixels and layout, held still, or `None` when it
+    /// can't be captured.
+    pub fn freeze(&self) -> impl Future<Output = Option<Frame>> + use<> {
         let (tx, rx) = async_channel::bounded(1);
+        let frame = async move { rx.recv().await.ok().flatten() };
         let Some(&web) = self.web.get() else {
-            return rx;
+            return frame;
         };
         // SAFETY: the completion owns the sender independently of Host.
         unsafe {
@@ -168,7 +187,7 @@ impl Host {
                 receive,
             )
         }
-        rx
+        frame
     }
 }
 

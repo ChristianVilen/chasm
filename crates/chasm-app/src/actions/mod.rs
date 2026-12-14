@@ -47,7 +47,7 @@ pub enum Busy {
     Rewind(SessionId),
     /// Review comments sent as a prompt ([`Actions::send_text`]).
     Comments(SessionId),
-    #[cfg(target_os = "macos")]
+    /// A browser page's note sent as a prompt.
     BrowserNote(SessionId),
     /// An answer sent as a prompt, independent of the composer's draft.
     AsyncAnswer(SessionId, String),
@@ -63,7 +63,6 @@ pub enum Busy {
 impl Busy {
     fn session(&self) -> SessionId {
         match self {
-            #[cfg(target_os = "macos")]
             Self::BrowserNote(s) => *s,
             Self::Request(s, _)
             | Self::Interrupt(s)

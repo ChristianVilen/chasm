@@ -7,7 +7,6 @@
 //! shows in the main area by itself until something else is selected.
 
 mod banners;
-#[cfg(target_os = "macos")]
 mod browser;
 mod command_popup;
 mod commands;
@@ -140,7 +139,6 @@ pub(crate) fn reveal(path: &std::path::Path, cx: &App) {
 /// wins.
 pub fn bind_static(cx: &mut App) {
     use chasm_config::QUIT_KEY as QUIT;
-    #[cfg(target_os = "macos")]
     browser::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new(QUIT, Quit, None),
@@ -278,11 +276,8 @@ struct OpenMenu {
 }
 
 pub struct Shell {
-    #[cfg(target_os = "macos")]
     browsers: HashMap<SessionId, Entity<browser::Browser>>,
-    #[cfg(target_os = "macos")]
     browser_owner: Option<SessionId>,
-    #[cfg(target_os = "macos")]
     browser_divider: browser::Divider,
     hub: Entity<SyncHub>,
     paths: ChannelPaths,
@@ -560,7 +555,6 @@ pub struct Shell {
 impl Shell {
     pub fn new(paths: ChannelPaths, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hub = SyncHub::global(cx);
-        #[cfg(target_os = "macos")]
         cx.subscribe_in(
             &hub,
             window,
@@ -779,11 +773,8 @@ impl Shell {
             forking: None,
             handing_over: None,
             closed_side_chats: Default::default(),
-            #[cfg(target_os = "macos")]
             browsers: HashMap::new(),
-            #[cfg(target_os = "macos")]
             browser_owner: None,
-            #[cfg(target_os = "macos")]
             browser_divider: Default::default(),
             closing: HashMap::new(),
             opening: None,
@@ -3844,7 +3835,6 @@ impl Shell {
             cx.entity().into_any_element()
         };
         let toasts = self.toast_stack(window, cx);
-        #[cfg(target_os = "macos")]
         let (pane, toasts) = self.browser_split(pane, toasts, !resources.is_empty(), cx);
         self.drag
             .follow(div())
@@ -3854,11 +3844,7 @@ impl Shell {
             .on_action(cx.listener(|this, Run(cmd): &Run, window, cx| {
                 // Where no page shows to annotate its key does nothing,
                 // and goes on to the focused page or field.
-                #[cfg(target_os = "macos")]
-                let inert = |this: &Self, cx: &App| !this.annotate_key_applies(cx);
-                #[cfg(not(target_os = "macos"))]
-                let inert = |_: &Self, _: &App| true;
-                if *cmd == prefix::Cmd::AnnotatePage && inert(this, cx) {
+                if *cmd == prefix::Cmd::AnnotatePage && !this.annotate_key_applies(cx) {
                     return cx.propagate();
                 }
                 this.run(*cmd, window, cx)
@@ -3884,19 +3870,20 @@ impl Shell {
             // the window see it or not.
             .capture_any_mouse_up(cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
                 this.release_drag(event.position, cx);
-                #[cfg(target_os = "macos")]
                 this.release_browser_divider(event, cx);
             }))
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
                     this.release_drag(event.position, cx);
-                    #[cfg(target_os = "macos")]
                     this.release_browser_divider(event, cx);
                 }),
             )
             // A click disarms the prefix and goes on to what it clicked.
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                // GPUI never sees a press on a native page, so this one
+                // was elsewhere. A Linux page hears GPUI's presses and
+                // gives the keys back itself.
                 #[cfg(target_os = "macos")]
                 for browser in this.browsers.values() {
                     browser.read(cx).return_focus();

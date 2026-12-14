@@ -570,8 +570,11 @@ mod in_the_shell {
 
         // A page that had the keys and lost them before GPUI heard leaves
         // them where they went.
-        browser.update_in(cx, |b, w, cx| b.hear(super::super::Event::Focused, w, cx));
-        assert!(cx.update(|w, _| composer.is_focused(w)));
+        #[cfg(target_os = "macos")]
+        {
+            browser.update_in(cx, |b, w, cx| b.hear(super::super::Event::Focused, w, cx));
+            assert!(cx.update(|w, _| composer.is_focused(w)));
+        }
 
         load(&browser, cx);
 
@@ -582,6 +585,107 @@ mod in_the_shell {
         cx.simulate_keystrokes("cmd-shift-m");
         assert_eq!(mode(cx), "live");
         assert!(cx.update(|w, _| composer.is_focused(w)));
+    }
+
+    /// A capture that fails once the keyboard has gone elsewhere, as to
+    /// another chat, leaves the keyboard there.
+    #[gpui::test]
+    fn a_failed_capture_leaves_the_keyboard_where_it_went(cx: &mut TestAppContext) {
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        let composer = cx.update(|window, cx| window.focused(cx)).unwrap();
+        browser.update_in(cx, |b, w, cx| w.focus(&b.focus, cx));
+        cx.run_until_parked();
+        browser.update_in(cx, |b, w, cx| {
+            b.annotate(w, cx);
+            assert!(matches!(b.mode, Mode::Capturing));
+            w.focus(&composer, cx);
+        });
+        cx.run_until_parked();
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert!(
+                b.error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("Capture failed"))
+            );
+        });
+        assert!(cx.update(|w, _| composer.is_focused(w)));
+    }
+
+    /// GPUI hears a Linux page's presses and keys: a press gives the page
+    /// the keys, which it then takes before the chat, Annotate from it
+    /// gives them back to it, and a press elsewhere takes them away. The
+    /// page has them only while the window is active.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn a_pressed_page_takes_the_keys_until_a_press_elsewhere(cx: &mut TestAppContext) {
+        let (_shell, browser, cx) = shown(cx);
+        load(&browser, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let page = browser.read_with(cx, |b, _| b.bounds.get());
+        let chat = point(page.left() - px(200.), page.center().y);
+        let keys = |cx: &mut VisualTestContext| {
+            cx.update(|w, cx| {
+                let host = &browser.read(cx).host;
+                (host.focus.is_focused(w), host.has_focus())
+            })
+        };
+        let typed = |key: &str, cx: &mut VisualTestContext| {
+            browser.read_with(cx, |b, _| b.host.down.borrow().contains_key(key))
+        };
+        assert_eq!(keys(cx), (false, false));
+
+        // A press, released over the chat, still ends on the page.
+        cx.simulate_mouse_down(page.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(keys(cx), (true, true));
+        assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 1);
+        cx.simulate_mouse_up(chat, MouseButton::Left, Modifiers::none());
+        assert_eq!(browser.read_with(cx, |b, _| b.host.pressed.get()), 0);
+        cx.simulate_keystrokes("x");
+        assert!(typed("x", cx));
+
+        // Annotate from the page; the capture fails (there is no helper
+        // here), and the keys go back to the page.
+        cx.simulate_keystrokes("cmd-shift-m");
+        browser.read_with(cx, |b, _| {
+            assert!(matches!(b.mode, Mode::Live));
+            assert!(
+                b.error
+                    .as_deref()
+                    .is_some_and(|e| e.starts_with("Capture failed"))
+            );
+        });
+        assert_eq!(keys(cx), (true, true));
+
+        // From the browser's own handle, as after an address is entered,
+        // a press gives the page the keys and they stay.
+        browser.update_in(cx, |b, w, cx| w.focus(&b.focus, cx));
+        cx.run_until_parked();
+        assert_eq!(keys(cx), (false, false));
+        cx.simulate_mouse_down(page.center(), MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(page.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(keys(cx), (true, true));
+
+        // Another app's window takes them, however often the page paints,
+        // until this one is active again.
+        cx.deactivate_window();
+        cx.run_until_parked();
+        assert_eq!(keys(cx), (true, false));
+        browser.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(keys(cx), (true, false));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        assert_eq!(keys(cx), (true, true));
+
+        // A press over the chat takes them; typing no longer reaches it.
+        cx.simulate_mouse_down(chat, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(chat, MouseButton::Left, Modifiers::none());
+        assert_eq!(keys(cx), (false, false));
+        cx.simulate_keystrokes("y");
+        assert!(!typed("y", cx));
     }
 
     #[gpui::test]
