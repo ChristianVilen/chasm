@@ -1,0 +1,18 @@
+[package]
+name = "chasm-docs"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The user docs in docs/, compiled in for `chasm docs`: the pages in
+# docs/sidebar.yaml's order, with heading anchors, sections, search and links
+# rewritten to `chasm docs` commands. A leaf crate, so editing the docs
+# rebuilds only the CLI.
+[build-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"

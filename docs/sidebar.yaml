@@ -1,0 +1,6 @@
+# The docs' groups and page order, for `chasm docs` and the docs site. Each
+# slug is a page at src/content/docs/<slug>.md:
+#
+# - group: Guides
+#   pages: [worktrees, agents]
+[]

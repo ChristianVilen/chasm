@@ -2034,6 +2034,7 @@ dependencies = [
  "chasm-client",
  "chasm-config",
  "chasm-core",
+ "chasm-docs",
  "chasm-fake",
  "chasm-model",
  "chasm-protocol",
@@ -2244,6 +2245,14 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "ulid",
+]
+
+[[package]]
+name = "chasm-docs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_yaml_ng",
 ]
 
 [[package]]

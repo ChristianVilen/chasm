@@ -44,6 +44,10 @@ base=$(git merge-base HEAD "$ref")
         echo "$package"
       fi
       ;;
+    docs/*)
+      # chasm-docs compiles the docs in, and chasm prints them.
+      printf '%s\n' chasm-docs chasm
+      ;;
   esac
 done | sort -u | {
   packages=$(cat)

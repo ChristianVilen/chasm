@@ -73,9 +73,11 @@ crate chasm-protocol
 crate chasm-app chasm-protocol
 crate chasm-daemon chasm-protocol
 crate chasm-lone
-mkdir prototype docs
+crate chasm-docs
+mkdir prototype docs dev
 echo x >prototype/a.js
 echo x >docs/a.md
+echo x >dev/a.md
 cargo generate-lockfile --offline -q
 git add -A
 git commit -qm base
@@ -114,15 +116,22 @@ change() {
   git commit -qm "change $1"
 }
 
-branch docs
-change docs/a.md
+branch dev-docs
+change dev/a.md
+change README.md
 change prototype/a.js
-gate "docs and prototype only skips" 0 "" "nothing to check"
+gate "dev docs, other Markdown and prototype only skips" 0 "" "nothing to check"
 probes ""
 
-branch keys
-change docs/keys.md
-gate "docs/keys.md is checked" 0 "check,app" "running 'just check-app'"
+branch docs
+change docs/a.md
+change docs/sidebar.yaml
+gate "docs/ is checked without the app" 0 "check" "skipping 'just check-app'"
+
+branch docs-and-app
+change docs/a.md
+change crates/chasm-daemon/src/lib.rs
+gate "docs/ with an app crate runs both" 0 "check,app" "can affect chasm-app"
 
 branch crate-docs
 change crates/chasm-lone/NOTES.md
@@ -163,15 +172,15 @@ ROUTE_FAIL=check gate "a failing check fails the gate" 1 "check" "logs are in ta
 
 branch stale
 git checkout -q main
-change docs/b.md
+change dev/b.md
 git checkout -q stale
-change docs/a.md
+change dev/a.md
 gate "an unrebased branch is refused" 1 "" "rebase"
 
 git rebase -q main
-echo dirty >>docs/a.md
+echo dirty >>dev/a.md
 gate "uncommitted changes are refused" 1 "" "uncommitted"
-git checkout -q -- docs/a.md
+git checkout -q -- dev/a.md
 
 branch off
 change crates/chasm-daemon/src/lib.rs

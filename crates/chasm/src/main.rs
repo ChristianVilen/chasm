@@ -66,6 +66,15 @@ enum Commands {
         #[arg(value_enum)]
         topic: Option<SkillTopic>,
     },
+    /// Read chasm's docs: the index of pages, a page, or one section of a
+    /// page as `<page>#<section>`
+    Docs {
+        /// The page, or the page and section as `<page>#<section>`
+        page: Option<String>,
+        /// Print the sections that contain every one of these words
+        #[arg(long, value_name = "WORDS", conflicts_with = "page")]
+        search: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -271,6 +280,25 @@ enum Session {
     },
 }
 
+/// Prints the docs index, a page or section, or search results.
+fn docs(page: Option<&str>, search: Option<&str>) -> ExitCode {
+    let shown = match (page, search) {
+        (_, Some(query)) => Ok(chasm_docs::search(query)),
+        (Some(page), None) => chasm_docs::show(page),
+        (None, None) => Ok(chasm_docs::index()),
+    };
+    match shown {
+        Ok(text) => {
+            print!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("chasm docs: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// How often `tail --follow` asks for new lines.
 const TAIL_POLL: Duration = Duration::from_millis(200);
 
@@ -305,10 +333,15 @@ fn run() -> Result<ExitCode> {
         );
         return Ok(ExitCode::SUCCESS);
     }
+    if let Commands::Docs { page, search } = command {
+        return Ok(docs(page.as_deref(), search.as_deref()));
+    }
     let paths = ChannelPaths::current()?;
     let ctl = match command {
         Commands::Ctl(ctl) => ctl,
-        Commands::Secret(_) | Commands::Skill { .. } => unreachable!("handled above"),
+        Commands::Secret(_) | Commands::Skill { .. } | Commands::Docs { .. } => {
+            unreachable!("handled above")
+        }
         Commands::Agent(cmd) => return agent::run(&paths, cmd),
         Commands::History(cmd) => {
             history::run(&paths, cmd)?;

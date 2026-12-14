@@ -6,6 +6,11 @@ sessions of any agent, and run commands in terminal tabs or splits the
 user can see. Every command takes `--help`; most take `--json` (one
 object, or one per line for lists).
 
+## Docs
+
+For Chasm's own features and configuration, run `chasm docs` for the index
+and `chasm docs <page>` to read one.
+
 ## Agents
 
 ```sh
