@@ -21,7 +21,7 @@ use super::{
 };
 use crate::style;
 
-pub(in crate::chat) mod local;
+pub(crate) mod local;
 
 fn png_preview<R: std::io::BufRead + Seek>(
     rows: PngRows<R>,
@@ -102,10 +102,10 @@ static HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// Counts a bitmap no cache counts, such as the viewer's full-size one,
 /// for as long as it is kept.
-pub(in crate::chat) struct Held(usize);
+pub(crate) struct Held(usize);
 
 impl Held {
-    pub(in crate::chat) fn new(image: &RenderImage) -> Self {
+    pub(crate) fn new(image: &RenderImage) -> Self {
         let bytes = (0..image.frame_count())
             .filter_map(|i| image.as_bytes(i))
             .map(<[u8]>::len)

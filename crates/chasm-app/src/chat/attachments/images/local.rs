@@ -23,7 +23,7 @@ use crate::icons::{Icon, icon};
 use crate::style;
 
 const BOUNDS: (u32, u32) = (1280, 840);
-const MAX_FILE: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_FILE: u64 = 32 * 1024 * 1024;
 const MAX_DECODED: u64 = 96 * 1024 * 1024;
 const BUDGET: usize = 48 * 1024 * 1024;
 
@@ -113,8 +113,8 @@ impl Preview {
         });
         let decoded = state.read(cx).0.clone()?;
         let (image, natural) = (decoded.image.clone(), decoded.natural);
-        let size = image.size(0);
-        let (w, _) = fit((size.width.0 as u32, size.height.0 as u32), (640, 420));
+        // Its own size, as an SVG's bitmap is drawn denser than that.
+        let (w, _) = fit(natural, (640, 420));
         let translucent = decoded.translucent;
         let zoom: chasm_markup_view::Zoom = Rc::new(move |window, cx| {
             let _ = chat.update(cx, |chat, cx| {
@@ -181,8 +181,9 @@ impl Preview {
 
 /// The file at `path` at its own size, within the limits its preview was
 /// read under.
-pub(in crate::chat) fn original(path: PathBuf, cx: &App) -> Task<Option<Decoded>> {
-    cx.background_spawn(async move { read(&path, None) })
+pub(crate) fn original(path: PathBuf, cx: &App) -> Task<Option<Decoded>> {
+    let svg = cx.svg_renderer();
+    cx.background_spawn(async move { read(&path, None, &svg) })
 }
 
 /// The first of `paths` that is a file, read as [`original`] reads it.
@@ -190,15 +191,16 @@ pub(in crate::chat) fn first_original(
     paths: Vec<PathBuf>,
     cx: &App,
 ) -> Task<Option<(PathBuf, Decoded)>> {
+    let svg = cx.svg_renderer();
     cx.background_spawn(async move {
         let path = paths.into_iter().find(|p| p.is_file())?;
-        read(&path, None).map(|image| (path, image))
+        read(&path, None, &svg).map(|image| (path, image))
     })
 }
 
 /// An image file as read.
 #[derive(Clone)]
-pub(in crate::chat) struct Decoded {
+pub(crate) struct Decoded {
     pub image: Arc<RenderImage>,
     /// The file's own size in pixels.
     pub natural: Size,
@@ -207,7 +209,7 @@ pub(in crate::chat) struct Decoded {
 }
 
 /// Whether any pixel of `image`'s first frame is less than opaque.
-pub(in crate::chat) fn translucent(image: &RenderImage) -> bool {
+pub(crate) fn translucent(image: &RenderImage) -> bool {
     // BGRA, alpha last.
     image.as_bytes(0).is_some_and(|bytes| {
         bytes
@@ -246,7 +248,8 @@ fn start(cx: &mut App) {
         }
         reads.active += 1;
         let Preview { path, chat, ix } = preview;
-        let task = cx.background_spawn(async move { read(&path, Some(BOUNDS)) });
+        let svg = cx.svg_renderer();
+        let task = cx.background_spawn(async move { read(&path, Some(BOUNDS), &svg) });
         cx.spawn(async move |cx| {
             let image = task.await;
             cx.update(|cx| {
@@ -276,19 +279,7 @@ fn start(cx: &mut App) {
 }
 
 /// The image at `path`, scaled down to `bounds` if given.
-fn read(path: &Path, bounds: Option<Size>) -> Option<Decoded> {
-    let (image, natural) = decode(path, bounds)?;
-    let translucent = translucent(&image);
-    Some(Decoded {
-        image,
-        natural,
-        translucent,
-    })
-}
-
-/// The image at `path` and its own size in pixels, scaled down to `bounds`
-/// if given.
-fn decode(path: &Path, bounds: Option<Size>) -> Option<(Arc<RenderImage>, Size)> {
+pub(crate) fn read(path: &Path, bounds: Option<Size>, svg: &gpui::SvgRenderer) -> Option<Decoded> {
     if !path.metadata().ok()?.is_file() {
         return None;
     }
@@ -303,11 +294,79 @@ fn decode(path: &Path, bounds: Option<Size>) -> Option<(Arc<RenderImage>, Size)>
     }
     let mut bytes = Vec::new();
     file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+    read_bytes(bytes, bounds, svg)
+}
+
+/// The image `bytes` hold, scaled down to `bounds` if given, under the
+/// limits a file is read under. An animated image shows its first frame.
+pub(crate) fn read_bytes(
+    bytes: Vec<u8>,
+    bounds: Option<Size>,
+    svg: &gpui::SvgRenderer,
+) -> Option<Decoded> {
+    let (image, natural) = decode(bytes, bounds, svg)?;
+    let translucent = translucent(&image);
+    Some(Decoded {
+        image,
+        natural,
+        translucent,
+    })
+}
+
+/// Whether `bytes` look like an SVG document: XML whose first element is
+/// `<svg`, after any declaration, comments and doctype.
+pub(crate) fn is_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(4096)];
+    let Ok(text) =
+        std::str::from_utf8(head).or_else(|e| std::str::from_utf8(&head[..e.valid_up_to()]))
+    else {
+        return false;
+    };
+    let mut rest = text.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        if rest.starts_with("<svg") {
+            return true;
+        }
+        let skip = ["<?", "<!--", "<!"]
+            .into_iter()
+            .find(|p| rest.starts_with(p));
+        let Some(open) = skip else {
+            return false;
+        };
+        let close = if open == "<!--" { "-->" } else { ">" };
+        let Some(end) = rest.find(close) else {
+            return false;
+        };
+        rest = rest[end + close.len()..].trim_start();
+    }
+}
+
+/// The longest side an SVG is drawn with, in pixels.
+const SVG_SIDE: f32 = 4096.;
+
+/// The image `bytes` hold and its own size in pixels, scaled down to
+/// `bounds` if given.
+fn decode(
+    bytes: Vec<u8>,
+    bounds: Option<Size>,
+    svg: &gpui::SvgRenderer,
+) -> Option<(Arc<RenderImage>, Size)> {
     if bytes.len() as u64 > MAX_FILE {
         return None;
     }
+    if is_svg(&bytes) {
+        return decode_svg(&bytes, bounds, svg);
+    }
     let format = image::guess_format(&bytes).ok()?;
-    if !matches!(format, ImageFormat::Png | ImageFormat::Jpeg) {
+    if !matches!(
+        format,
+        ImageFormat::Png
+            | ImageFormat::Jpeg
+            | ImageFormat::Gif
+            | ImageFormat::WebP
+            | ImageFormat::Bmp
+            | ImageFormat::Tiff
+    ) {
         return None;
     }
     if format == ImageFormat::Png
@@ -330,7 +389,9 @@ fn decode(path: &Path, bounds: Option<Size>) -> Option<(Arc<RenderImage>, Size)>
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) * 4 + decoder.total_bytes() > MAX_DECODED {
         return None;
     }
-    let orientation = decoder.orientation().ok()?;
+    let orientation = decoder
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut image = image::DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(orientation);
     let natural = (image.width(), image.height());
@@ -338,9 +399,47 @@ fn decode(path: &Path, bounds: Option<Size>) -> Option<(Arc<RenderImage>, Size)>
     Some((animation(std::iter::once(frame), bounds)?, natural))
 }
 
+/// An SVG drawn sharp at up to [`SVG_SIDE`] pixels on its longest side,
+/// or within `bounds` at up to twice its own size; its own size is the
+/// size its document gives.
+fn decode_svg(
+    bytes: &[u8],
+    bounds: Option<Size>,
+    svg: &gpui::SvgRenderer,
+) -> Option<(Arc<RenderImage>, Size)> {
+    let parsed = svg.parse_svg(bytes).ok()?;
+    // GPUI draws a scale factor's SVG at twice it.
+    let probe = svg.render_parsed(&parsed, 0.5).ok()?;
+    let at = probe.size(0);
+    let natural = (at.width.0.max(1) as u32, at.height.0.max(1) as u32);
+    let longest = natural.0.max(natural.1) as f32;
+    // Within bounds, at most twice its own size: sharp on a high density
+    // display, and no larger than the document asks to be shown.
+    let scale = match bounds {
+        Some((w, h)) => (w.max(h) as f32 / longest).min(2.),
+        None => SVG_SIDE / longest,
+    };
+    let image = match scale.min(SVG_SIDE / longest) {
+        k if (k - 1.).abs() < 0.01 => probe,
+        k => {
+            let drawn = svg.render_parsed(&parsed, k / 2.).ok()?;
+            match bounds {
+                // Within the bounds on both sides, as other images are.
+                Some(bounds) => super::downsample(drawn, bounds)?,
+                None => drawn,
+            }
+        }
+    };
+    Some((image, natural))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn svg() -> gpui::SvgRenderer {
+        gpui::SvgRenderer::new(std::sync::Arc::new(()))
+    }
 
     #[test]
     fn resolves_local_file_urls_and_literal_filename_characters() {
@@ -396,19 +495,19 @@ mod tests {
             .encode(&[20, 40, 60], 1, 1, image::ExtendedColorType::Rgb8)
             .unwrap();
         drop(encoder);
-        assert!(read(&path, Some(BOUNDS)).is_some());
+        assert!(read(&path, Some(BOUNDS), &svg()).is_some());
     }
 
     #[test]
     fn previews_bound_reads_and_decode_to_bgra() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.png");
-        assert!(read(dir.path(), Some(BOUNDS)).is_none());
-        assert!(read(&path, Some(BOUNDS)).is_none());
+        assert!(read(dir.path(), Some(BOUNDS), &svg()).is_none());
+        assert!(read(&path, Some(BOUNDS), &svg()).is_none());
         std::fs::write(&path, "broken").unwrap();
-        assert!(read(&path, Some(BOUNDS)).is_none());
+        assert!(read(&path, Some(BOUNDS), &svg()).is_none());
         image::RgbaImage::new(16385, 1).save(&path).unwrap();
-        assert!(read(&path, Some(BOUNDS)).is_none());
+        assert!(read(&path, Some(BOUNDS), &svg()).is_none());
         image::RgbaImage::from_pixel(2560, 20, image::Rgba([1, 2, 3, 255]))
             .save(&path)
             .unwrap();
@@ -416,7 +515,7 @@ mod tests {
             image: bitmap,
             natural,
             ..
-        } = read(&path, Some(BOUNDS)).unwrap();
+        } = read(&path, Some(BOUNDS), &svg()).unwrap();
         assert_eq!(bitmap.size(0), gpui::size(1280.into(), 10.into()));
         assert_eq!(&bitmap.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
         assert_eq!(natural, (2560, 20));
@@ -425,7 +524,7 @@ mod tests {
             image: original,
             natural,
             ..
-        } = read(&path, None).unwrap();
+        } = read(&path, None, &svg()).unwrap();
         assert_eq!(original.size(0), gpui::size(2560.into(), 20.into()));
         assert_eq!(&original.as_bytes(0).unwrap()[..4], &[3, 2, 1, 255]);
         assert_eq!(natural, (2560, 20));
@@ -435,7 +534,37 @@ mod tests {
             .unwrap()
             .set_len(MAX_FILE + 1)
             .unwrap();
-        assert!(read(&path, Some(BOUNDS)).is_none());
+        assert!(read(&path, Some(BOUNDS), &svg()).is_none());
+    }
+
+    #[test]
+    fn svgs_and_gifs_read_at_their_own_size() {
+        let svg_doc = br#"<?xml version="1.0"?>
+<!-- a comment -->
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">
+<rect width="60" height="60" fill="red"/></svg>"#;
+        assert!(is_svg(svg_doc));
+        assert!(!is_svg(b"<html><svg/></html>"));
+        assert!(!is_svg(b"\x89PNG"));
+        let read = read_bytes(svg_doc.to_vec(), None, &svg()).unwrap();
+        assert_eq!(read.natural, (120, 60));
+        // Drawn sharp, far past its own size.
+        assert_eq!(read.image.size(0).width.0, SVG_SIDE as i32);
+        assert!(read.translucent);
+        let bounded = read_bytes(svg_doc.to_vec(), Some((60, 60)), &svg()).unwrap();
+        assert_eq!(bounded.image.size(0), gpui::size(60.into(), 30.into()));
+
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode_frames([image::Frame::new(image::RgbaImage::from_pixel(
+                7,
+                5,
+                image::Rgba([200, 0, 0, 255]),
+            ))])
+            .unwrap();
+        let read = read_bytes(gif, None, &svg()).unwrap();
+        assert_eq!(read.natural, (7, 5));
+        assert_eq!(&read.image.as_bytes(0).unwrap()[..4], &[0, 0, 200, 255]);
     }
 
     /// Only a file with a pixel below full alpha reads as translucent,
@@ -446,7 +575,7 @@ mod tests {
         let save = |name: &str, image: image::DynamicImage| {
             let path = dir.path().join(name);
             image.save(&path).unwrap();
-            read(&path, Some(BOUNDS)).unwrap().translucent
+            read(&path, Some(BOUNDS), &svg()).unwrap().translucent
         };
         let rgb = image::RgbImage::from_pixel(2400, 900, image::Rgb([20, 21, 24]));
         assert!(!save("rgb.png", rgb.clone().into()));

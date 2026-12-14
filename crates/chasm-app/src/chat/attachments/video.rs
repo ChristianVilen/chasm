@@ -116,8 +116,11 @@ pub fn import(paths: &ChannelPaths, path: &Path) -> Result<Attachment, String> {
 }
 
 /// A still from the start of the video at `path`, stored as a PNG.
+/// The longest side of a video's still, in pixels.
+const POSTER_SIDE: u32 = 480;
+
 fn poster(paths: &ChannelPaths, path: &Path) -> Option<Poster> {
-    let png = still(path)?;
+    let png = still(path, POSTER_SIDE)?;
     match super::import_image::bytes(paths, png, None).ok()? {
         Attachment::Image {
             blob,
@@ -133,14 +136,13 @@ fn poster(paths: &ChannelPaths, path: &Path) -> Option<Poster> {
     }
 }
 
-/// A PNG still of the video at `path`, made by Quick Look, which reads
-/// the file and never runs it.
+/// A PNG still of the file at `path`, at most `side` pixels on its longest
+/// side: a video's start, a document's first page. Quick Look makes it,
+/// which reads the file and never runs it.
 #[cfg(target_os = "macos")]
-fn still(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn still(path: &Path, side: u32) -> Option<Vec<u8>> {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
-    /// The longest side of a video's still, in pixels.
-    const POSTER_SIDE: u32 = 480;
     /// How long making a still may take before the video goes without one.
     const POSTER_TIMEOUT: Duration = Duration::from_secs(10);
     let out = std::env::temp_dir().join(format!(
@@ -154,7 +156,7 @@ fn still(path: &Path) -> Option<Vec<u8>> {
     std::fs::create_dir(&out).ok()?;
     let made = (|| {
         let mut child = Command::new("/usr/bin/qlmanage")
-            .args(["-t", "-s", &POSTER_SIDE.to_string(), "-o"])
+            .args(["-t", "-s", &side.to_string(), "-o"])
             .arg(&out)
             .arg(path)
             .stdin(Stdio::null())
@@ -184,9 +186,9 @@ fn still(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// Elsewhere there is no tool sure to be there to make a still, so the
-/// video shows its icon.
+/// file goes without one.
 #[cfg(not(target_os = "macos"))]
-fn still(_: &Path) -> Option<Vec<u8>> {
+pub(crate) fn still(_: &Path, _: u32) -> Option<Vec<u8>> {
     None
 }
 

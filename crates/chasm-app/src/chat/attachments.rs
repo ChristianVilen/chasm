@@ -7,7 +7,7 @@
 //! the windows draw again as each arrives. Read images are kept up to
 //! a byte budget, the least recently drawn dropped first.
 
-pub(super) mod images;
+pub(crate) mod images;
 mod import_image;
 mod png_rows;
 pub(crate) mod video;

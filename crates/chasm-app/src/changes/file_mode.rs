@@ -27,7 +27,7 @@ use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
 
 /// How often the file shown is checked for a change on disk.
-const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const REREAD: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The width under which a bar with a switch or a diff drops the file's
 /// folder, its buttons' labels and the diff's split and wrap buttons.
@@ -208,9 +208,9 @@ pub(super) enum MenuPick {
 }
 
 /// A file's modification time and size: it changed when they did.
-type Stamp = Option<(std::time::SystemTime, u64)>;
+pub(super) type Stamp = Option<(std::time::SystemTime, u64)>;
 
-fn stamp(path: &Path) -> Stamp {
+pub(super) fn stamp(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -409,13 +409,27 @@ impl ChangesView {
                         let root = PathBuf::from(&worktree.path);
                         let absolute = root.join(&path);
                         let inside = path.clone();
-                        let read = Arc::new(move || read_whole(&root, &inside));
+                        let read: Reader = match picture::kind(&absolute) {
+                            Some(kind) => Reader::Picture(
+                                kind,
+                                Arc::new(move |svg| {
+                                    picture::load(kind, &within(&root, &inside)?, None, svg)
+                                }),
+                            ),
+                            None => Reader::Text(Arc::new(move || read_whole(&root, &inside))),
+                        };
                         (path, None, absolute, read)
                     }
                     FileRef::Local(path) => {
                         let shown = crate::paths::tilde(&path.to_string_lossy());
                         let file = path.clone();
-                        let read = Arc::new(move || read_text(&file));
+                        let read: Reader = match picture::kind(&path) {
+                            Some(kind) => Reader::Picture(
+                                kind,
+                                Arc::new(move |svg| picture::load(kind, &file, None, svg)),
+                            ),
+                            None => Reader::Text(Arc::new(move || read_text(&file))),
+                        };
                         (shown, Some(path.clone()), path, read)
                     }
                 };
@@ -444,7 +458,23 @@ impl ChangesView {
         cx: &mut Context<Self>,
     ) {
         let shown = path.clone();
-        let external = crate::chat::opens_externally(&absolute);
+        let (read, picture) = match read {
+            Reader::Text(read) => (read, None),
+            Reader::Picture(kind, read) => {
+                let task = self.read_picture(read, absolute.clone(), cx);
+                let picture = picture::Picture::new(kind);
+                return self.show_viewing(
+                    path,
+                    local,
+                    absolute,
+                    line,
+                    top,
+                    task,
+                    Some(picture),
+                    cx,
+                );
+            }
+        };
         let markdown = rendered::is_markdown(&absolute);
         let task_absolute = absolute.clone();
         let task = cx.spawn(async move |this, cx| {
@@ -479,9 +509,28 @@ impl ChangesView {
                 cx.background_executor().timer(REREAD).await;
             }
         });
+        self.show_viewing(path, local, absolute, line, top, task, picture, cx);
+        if markdown && let Some(viewing) = &mut self.viewing {
+            viewing.rendered = Some(rendered::Rendered::new(&viewing.absolute, cx));
+        }
+    }
+
+    /// Shows the file at `absolute` as `path`, which `task` reads.
+    #[allow(clippy::too_many_arguments)]
+    fn show_viewing(
+        &mut self,
+        path: String,
+        local: Option<PathBuf>,
+        absolute: PathBuf,
+        line: Option<u32>,
+        top: Option<usize>,
+        task: Task<()>,
+        picture: Option<picture::Picture>,
+        cx: &mut Context<Self>,
+    ) {
+        let external = crate::chat::opens_externally(&absolute);
         let list = ListState::new(0, ListAlignment::Top, px(200.));
         let selection = code_selection(&list, cx);
-        let rendered = markdown.then(|| rendered::Rendered::new(&absolute, cx));
         let source = self.sources.contains(&absolute);
         self.viewing = Some(Viewing {
             path,
@@ -492,8 +541,9 @@ impl ChangesView {
             cut: None,
             external,
             absolute,
-            rendered,
+            rendered: None,
             source,
+            picture,
             selection,
             list,
             land: None,
@@ -869,7 +919,7 @@ impl ChangesView {
         };
         let mut items = Vec::new();
         // A narrow bar leaves Find and Edit to the menu.
-        if !bar_fit(self.width, 0, false).tools {
+        if !bar_fit(self.width, 0, false).tools && !lines_less(viewing) {
             let keyed = |label, pick, cmd| MenuItem {
                 detail: crate::keymap::shortcut(cmd, cx).map(Into::into),
                 ..item(label, Some(pick))
@@ -889,16 +939,18 @@ impl ChangesView {
             items.push(item("Copy path", Some(MenuPick::CopyAbsolute)));
         }
         items.push(separator());
-        items.push(MenuItem {
-            detail: Some(chasm_config::display_key("ctrl-g").into()),
-            ..item("Go to line…", Some(MenuPick::GoToLine))
-        });
-        items.push(MenuItem {
-            checked: self.wrap_on,
-            enabled: (!self.split_on || viewing.tab == Tab::File) && self.rendered().is_none(),
-            ..item("Wrap long lines", Some(MenuPick::Wrap))
-        });
-        items.push(separator());
+        if viewing.picture.is_none() {
+            items.push(MenuItem {
+                detail: Some(chasm_config::display_key("ctrl-g").into()),
+                ..item("Go to line…", Some(MenuPick::GoToLine))
+            });
+            items.push(MenuItem {
+                checked: self.wrap_on,
+                enabled: (!self.split_on || viewing.tab == Tab::File) && self.rendered().is_none(),
+                ..item("Wrap long lines", Some(MenuPick::Wrap))
+            });
+            items.push(separator());
+        }
         if let Some(label) = viewing.external {
             items.push(item(label, Some(MenuPick::OpenExternally)));
         }
@@ -1023,18 +1075,38 @@ impl ChangesView {
                             .child(line)
                     })),
             )
-            .when(fit.labels && !dir.is_empty(), |d| {
-                d.child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink(1000.)
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .ty(style::ty::CAPTION.code())
-                        .text_color(style::faint())
-                        .child(SharedString::from(dir)),
-                )
-            });
+            .children(
+                (viewing.picture.as_ref())
+                    .filter(|_| viewing.tab == Tab::File && fit.tools)
+                    .and_then(|p| p.header())
+                    .map(|header| {
+                        div()
+                            .min_w_0()
+                            // After the folder, before the name.
+                            .flex_shrink(100.)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .debug_selector(|| "changes-picture-header".to_owned())
+                            .ty(style::ty::CAPTION)
+                            .text_color(style::muted())
+                            .child(header)
+                    }),
+            )
+            .when(
+                fit.labels && !dir.is_empty() && viewing.picture.is_none(),
+                |d| {
+                    d.child(
+                        div()
+                            .min_w_0()
+                            .flex_shrink(1000.)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .ty(style::ty::CAPTION.code())
+                            .text_color(style::faint())
+                            .child(SharedString::from(dir)),
+                    )
+                },
+            );
         let chip = |label: &'static str| {
             div()
                 .flex_none()
@@ -1111,6 +1183,7 @@ impl ChangesView {
                 ]
             }
         };
+        let lines_less = lines_less(viewing);
         let switch = (!segs.is_empty()).then(|| {
             div()
                 .flex_none()
@@ -1126,45 +1199,46 @@ impl ChangesView {
                 .into_any_element()
         });
         let state = chip.into_iter().chain(switch);
-        let diff_controls = (viewing.tab == Tab::Diff && fit.diff_controls).then(|| {
-            let fits = self.split_fits(self.ch);
-            let split = control(
-                "changes-file-split",
-                Icon::SideBySide,
-                self.split_on,
-                fits,
-                match (fits, self.split_on) {
-                    (true, true) => "Show the diff stacked",
-                    (true, false) => "Show the diff side by side",
-                    (false, _) => "Side by side needs more room: maximise the panel",
-                },
-            )
-            .when(fits, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| {
-                    this.split = !this.split_on;
-                    cx.notify();
-                }))
+        let diff_controls =
+            (viewing.tab == Tab::Diff && fit.diff_controls && !lines_less).then(|| {
+                let fits = self.split_fits(self.ch);
+                let split = control(
+                    "changes-file-split",
+                    Icon::SideBySide,
+                    self.split_on,
+                    fits,
+                    match (fits, self.split_on) {
+                        (true, true) => "Show the diff stacked",
+                        (true, false) => "Show the diff side by side",
+                        (false, _) => "Side by side needs more room: maximise the panel",
+                    },
+                )
+                .when(fits, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.split = !this.split_on;
+                        cx.notify();
+                    }))
+                });
+                let wrap_on = self.wrap_on;
+                let wrap = control(
+                    "changes-file-wrap",
+                    Icon::Wrap,
+                    wrap_on,
+                    !self.split_on,
+                    match (self.split_on, wrap_on) {
+                        (true, _) => "Side by side always wraps long lines",
+                        (false, true) => "Scroll long lines",
+                        (false, false) => "Wrap long lines",
+                    },
+                )
+                .when(!self.split_on, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        this.wrap = Some(!wrap_on);
+                        cx.notify();
+                    }))
+                });
+                [split, wrap]
             });
-            let wrap_on = self.wrap_on;
-            let wrap = control(
-                "changes-file-wrap",
-                Icon::Wrap,
-                wrap_on,
-                !self.split_on,
-                match (self.split_on, wrap_on) {
-                    (true, _) => "Side by side always wraps long lines",
-                    (false, true) => "Scroll long lines",
-                    (false, false) => "Wrap long lines",
-                },
-            )
-            .when(!self.split_on, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| {
-                    this.wrap = Some(!wrap_on);
-                    cx.notify();
-                }))
-            });
-            [split, wrap]
-        });
         let find = button("changes-file-find", Icon::Search, self.find.is_some(), true)
             .tooltip_beside(|_, cx| crate::tooltip::command("Find in the file", Cmd::Find, cx))
             .on_click(cx.listener(|this, _, window, cx| this.open_find(None, window, cx)));
@@ -1279,7 +1353,7 @@ impl ChangesView {
             .children(state)
             .child(div().flex_1())
             .children(diff_controls.into_iter().flatten())
-            .when(fit.tools, |d| d.child(find).child(edit))
+            .when(fit.tools && !lines_less, |d| d.child(find).child(edit))
             .child(more)
             .child(
                 div()
@@ -1296,6 +1370,9 @@ impl ChangesView {
 
     /// The file shown whole: its lines, or why it has none to show.
     pub(super) fn file_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(picture) = self.picture_view(cx) {
+            return picture;
+        }
         let Some(viewing) = &self.viewing else {
             return div().into_any_element();
         };
@@ -1318,34 +1395,8 @@ impl ChangesView {
         });
         let body = match &viewing.patch {
             None => message("Reading the file…"),
-            Some(Patch::Note(note)) => match viewing.local.clone() {
-                None => message(note),
-                // It may open in another app: one picked, never launched.
-                Some(local) => div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(style::space::S8)
-                    .child(message(note))
-                    .child(
-                        div()
-                            .id("changes-view-reveal-note")
-                            .px(style::space::S8)
-                            .py(style::space::S4)
-                            .rounded(style::radius::R4)
-                            .border_1()
-                            .border_color(style::border())
-                            .ty(style::ty::LABEL)
-                            .text_color(style::text())
-                            .cursor_pointer()
-                            .hover(|d| d.bg(style::hover()))
-                            .child(crate::open_in::REVEAL)
-                            .on_click(move |_, _, cx| crate::shell::reveal(&local, cx)),
-                    )
-                    .into_any_element(),
-            },
+            // It may open in another app: one picked, never launched.
+            Some(Patch::Note(note)) => picture::note(note, &viewing.absolute),
             Some(Patch::Ready { widest, .. }) => {
                 let max_x = match self.wrap_on {
                     true => px(0.),
@@ -1393,8 +1444,18 @@ impl ChangesView {
     }
 }
 
-/// Reads a file's lines, off the main thread.
-type Reader = Arc<dyn Fn() -> Result<Text, &'static str> + Send + Sync>;
+/// Reads a file, off the main thread: its lines, or its picture.
+enum Reader {
+    Text(Arc<dyn Fn() -> Result<Text, &'static str> + Send + Sync>),
+    Picture(picture::Kind, picture::Reader),
+}
+
+/// Whether the file shows no lines to find or edit: a picture shown
+/// whole, or a picture's diff unless it is text, as an SVG's is.
+fn lines_less(viewing: &Viewing) -> bool {
+    let binary = matches!(&viewing.git, Git::Changed(f) if f.lines.is_none());
+    viewing.picture.is_some() && (viewing.tab == Tab::File || binary)
+}
 
 #[cfg(test)]
 mod tests {

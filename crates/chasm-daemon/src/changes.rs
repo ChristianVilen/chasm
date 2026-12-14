@@ -219,6 +219,11 @@ pub(crate) fn fetch(
                         omitted: (list.omitted + list.files.len() - files.len()) as u32,
                         files,
                         live: to == End::Live,
+                        to: match &to {
+                            End::Tree(tree) => Some(tree.clone()),
+                            End::Live => None,
+                        },
+                        from: Some(from),
                         ..Changes::default()
                     })
                 })

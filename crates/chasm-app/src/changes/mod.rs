@@ -33,6 +33,7 @@ mod diff_view;
 mod file_list;
 mod file_mode;
 pub mod find;
+mod picture;
 mod rendered;
 pub mod review;
 mod toolbar;
@@ -277,6 +278,8 @@ struct Viewing {
     rendered: Option<rendered::Rendered>,
     /// A Markdown file shows its source rather than rendered.
     source: bool,
+    /// An image's, a video's or a document's picture, in place of lines.
+    picture: Option<picture::Picture>,
     list: ListState,
     /// Over its code, a line's at the line's key.
     selection: Entity<TextSelection>,
@@ -369,6 +372,10 @@ pub struct ChangesView {
     /// Counts the listings read, so a patch asked before the last one is
     /// read again.
     generation: u64,
+    /// Changed images before and after, by path.
+    compares: HashMap<String, picture::Compare>,
+    /// Bitmaps no longer drawn, dropped from the GPU at the next frame.
+    graveyard: picture::Graveyard,
     /// The file tree shows.
     tree_open: bool,
     /// Where the file tree is scrolled to.
@@ -510,6 +517,8 @@ impl ChangesView {
             asked: Vec::new(),
             wanted: Vec::new(),
             generation: 0,
+            compares: HashMap::new(),
+            graveyard: Default::default(),
             tree_open: true,
             tree_scroll: gpui::UniformListScrollHandle::new(),
             marks: HashMap::new(),
@@ -787,6 +796,7 @@ impl ChangesView {
         self.rows.clear();
         self.selected = None;
         self.patches.clear();
+        self.compares.clear();
         self.wanted.clear();
         self.went_to = None;
         self.scroll_x = px(0.);
@@ -995,6 +1005,8 @@ impl ChangesView {
             }
             matches!(patch, Patch::Ready { .. }) && listed.contains(path.as_str())
         });
+        self.compares
+            .retain(|path, _| listed.contains(path.as_str()));
         self.wanted.clear();
         self.went_to = None;
         self.listing = Listing::Ready(changes);
@@ -1768,13 +1780,19 @@ fn ready(prepared: Prepared) -> Patch {
 /// for one that can't be shown, or leads out of the worktree through a
 /// link.
 fn read_whole(root: &std::path::Path, path: &str) -> Result<Text, &'static str> {
+    read_text(&within(root, path)?)
+}
+
+/// The file at `path` in the worktree at `root`, unless a link leads out
+/// of the worktree.
+fn within(root: &std::path::Path, path: &str) -> Result<std::path::PathBuf, &'static str> {
     let (Ok(root), Ok(file)) = (root.canonicalize(), root.join(path).canonicalize()) else {
         return Err(UNREADABLE);
     };
     if !file.starts_with(&root) {
         return Err("The file is outside the worktree.");
     }
-    read_text(&file)
+    Ok(file)
 }
 
 const UNREADABLE: &str = "The file can't be read.";
@@ -2037,6 +2055,10 @@ impl Render for ChangesView {
         }
         self.settle_layout(window);
         self.apply_paging(window, cx);
+        let dropped = std::mem::take(&mut *self.graveyard.borrow_mut());
+        for image in dropped {
+            cx.drop_image(image, Some(window));
+        }
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus)
@@ -3521,6 +3543,44 @@ mod tests {
         assert!(view.read_with(cx, |view, _| {
             matches!(view.viewing.as_ref().unwrap().patch, Some(Patch::Note(_)))
         }));
+    }
+
+    #[gpui::test]
+    fn an_image_shows_as_a_picture_and_is_read_again_as_it_changes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shot.png");
+        image::RgbaImage::from_pixel(40, 30, image::Rgba([9, 9, 9, 0]))
+            .save(&file)
+            .unwrap();
+        let (view, cx) = file_panel(dir.path(), &["a.txt"], cx);
+        view.update(cx, |view, cx| view.open_file("shot.png".into(), None, cx));
+        cx.run_until_parked();
+        let header = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |view, _| {
+                let viewing = view.viewing.as_ref().unwrap();
+                assert!(viewing.patch.is_none(), "no lines are read");
+                viewing.picture.as_ref().expect("a picture").header()
+            })
+        };
+        let bytes = std::fs::metadata(&file).unwrap().len();
+        let size = crate::fmt::bytes(bytes);
+        assert_eq!(header(cx), Some(format!("40×30 · {size}")));
+        image::RgbaImage::from_pixel(80, 30, image::Rgba([9, 9, 9, 255]))
+            .save(&file)
+            .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(header(cx).unwrap().starts_with("80×30 · "));
+        // One that can't be decoded says so.
+        std::fs::write(&file, b"not a png").unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            let picture = view.viewing.as_ref().unwrap().picture.as_ref().unwrap();
+            assert!(matches!(picture.read, Some(Err(_))));
+        });
     }
 
     #[test]

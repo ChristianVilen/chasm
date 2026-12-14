@@ -95,45 +95,45 @@ const PAN_STEP: Pixels = px(96.);
 
 /// How large the image is drawn, and which part of it is in view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Zoom {
+pub(crate) struct Zoom {
     /// Screen pixels per image pixel; `None` fits the image to the stage.
-    level: Option<f32>,
+    pub level: Option<f32>,
     /// The image's centre from the stage's.
-    pan: Point<Pixels>,
+    pub pan: Point<Pixels>,
 }
 
 /// What an image is fitted into and magnified in.
 #[derive(Clone, Copy, Debug)]
-struct Stage {
+pub(crate) struct Stage {
     /// The image's own size, in its pixels.
-    image: Size<f32>,
+    pub image: Size<f32>,
     /// The part of the window a fitted image stays inside, clear of the
     /// controls.
-    area: Bounds<Pixels>,
+    pub area: Bounds<Pixels>,
     /// Screen pixels per point.
-    scale: f32,
+    pub scale: f32,
 }
 
 impl Stage {
     /// The level that shows the whole image, never larger than its own
     /// pixels.
-    fn fit(&self) -> f32 {
+    pub(crate) fn fit(&self) -> f32 {
         let across = f32::from(self.area.size.width) * self.scale / self.image.width;
         let down = f32::from(self.area.size.height) * self.scale / self.image.height;
         across.min(down).clamp(f32::MIN_POSITIVE, 1.)
     }
 
-    fn level(&self, zoom: &Zoom) -> f32 {
+    pub(crate) fn level(&self, zoom: &Zoom) -> f32 {
         zoom.level.unwrap_or_else(|| self.fit())
     }
 
     /// The level a click on a fitted image goes to: its own pixels, or
     /// twice them for an image that already shows at them.
-    fn detail(&self) -> f32 {
+    pub(crate) fn detail(&self) -> f32 {
         if self.fit() < 1. { 1. } else { 2. }
     }
 
-    fn size(&self, level: f32) -> Size<Pixels> {
+    pub(crate) fn size(&self, level: f32) -> Size<Pixels> {
         size(
             px(self.image.width * level / self.scale),
             px(self.image.height * level / self.scale),
@@ -143,7 +143,7 @@ impl Stage {
     /// Keeps `zoom` within the levels on offer and the image over the
     /// stage: an edge leaves the stage's edge only while the image is
     /// narrower than the stage, and then the image is centred.
-    fn settle(&self, zoom: &mut Zoom) {
+    pub(crate) fn settle(&self, zoom: &mut Zoom) {
         let fit = self.fit();
         zoom.level = zoom
             .level
@@ -159,7 +159,7 @@ impl Stage {
     }
 
     /// Goes to `level`, the image point under `at` staying under it.
-    fn zoom_to(&self, zoom: &mut Zoom, level: f32, at: Point<Pixels>) {
+    pub(crate) fn zoom_to(&self, zoom: &mut Zoom, level: f32, at: Point<Pixels>) {
         let old = self.level(zoom);
         let level = level.clamp(self.fit(), MAX_LEVEL);
         let at = at - self.area.center();
@@ -186,7 +186,7 @@ impl Stage {
 
     /// Where the image is drawn, on whole screen pixels so that its own
     /// pixels land on them at 100%.
-    fn bounds(&self, zoom: &Zoom) -> Bounds<Pixels> {
+    pub(crate) fn bounds(&self, zoom: &Zoom) -> Bounds<Pixels> {
         let shown = self.size(self.level(zoom));
         let centre = self.area.center() + zoom.pan;
         let snap = |at: Pixels| px((f32::from(at) * self.scale).round() / self.scale);

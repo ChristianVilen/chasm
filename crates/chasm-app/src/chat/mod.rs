@@ -3268,7 +3268,11 @@ pub(crate) mod tests {
             .save(cwd.join("diagram.png"))
             .unwrap();
         std::fs::write(cwd.join("broken.png"), b"broken").unwrap();
-        std::fs::write(cwd.join("vector.svg"), b"<svg/>").unwrap();
+        std::fs::write(
+            cwd.join("vector.svg"),
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="80"><rect width="160" height="80" fill="red"/></svg>"#,
+        )
+        .unwrap();
         let revealed = Rc::new(std::cell::RefCell::new(None));
         let (chats, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
@@ -3300,7 +3304,7 @@ pub(crate) mod tests {
             ("missing.png", None),
             ("https://example.org/a.png", None),
             ("broken.png", None),
-            ("vector.svg", None),
+            ("vector.svg", Some(160.)),
         ]
         .into_iter()
         .enumerate()

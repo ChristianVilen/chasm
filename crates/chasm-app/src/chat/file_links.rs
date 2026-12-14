@@ -361,6 +361,15 @@ const TEXT_EXTENSIONS: [&str; 22] = [
     "yml", "toml", "ini", "cfg", "conf", "diff", "patch", "rst", "md", "markdown",
 ];
 
+/// Extensions of documents and media the system's default app may open to
+/// show: nothing that runs, installs, mounts or unpacks itself.
+const DOCUMENT_EXTENSIONS: [&str; 41] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "ico", "svg", "heic", "heif",
+    "avif", "pdf", "mp4", "mov", "m4v", "webm", "mkv", "avi", "mpg", "mpeg", "mp3", "m4a", "wav",
+    "flac", "aac", "ogg", "opus", "rtf", "epub", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+    "key", "pages", "numbers", "psd",
+];
+
 /// Opens any other local file at `path`: a regular file that isn't
 /// executable in `chat`'s host's viewer at `line`, anything else revealed.
 /// Without a chat, plain text opens in the system's default app, which
@@ -430,7 +439,7 @@ fn viewable(path: &Path) -> Option<bool> {
 
 /// What opens the file at `path` outside chasm, as a menu names it, if
 /// anything may: the browser for an HTML document, the system's default
-/// app for plain text. Only a viewable file opens.
+/// app for plain text, a document or media. Only a viewable file opens.
 pub(crate) fn opens_externally(path: &Path) -> Option<&'static str> {
     let has = |exts: &[&str]| {
         path.extension()
@@ -438,7 +447,7 @@ pub(crate) fn opens_externally(path: &Path) -> Option<&'static str> {
     };
     let label = if has(&["html", "htm"]) {
         "Open in browser"
-    } else if has(&TEXT_EXTENSIONS) {
+    } else if has(&TEXT_EXTENSIONS) || has(&DOCUMENT_EXTENSIONS) {
         "Open in the default app"
     } else {
         return None;

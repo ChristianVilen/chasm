@@ -363,6 +363,14 @@ pub struct Changes {
     /// discarded it: `files` is empty, `turns` lists those left.
     #[serde(default, skip_serializing_if = "is_false")]
     pub turn_gone: bool,
+    /// The commit or tree the comparison starts from, as git names it;
+    /// `None` when not read with the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The commit or tree it ends at; `None` when it ends at the files
+    /// now (`live`) or wasn't read with the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
 }
 
 /// The files a [`Changes`] lists at most.

@@ -184,6 +184,9 @@ impl ChangesView {
             Item::Header(_) => self.file_header(file, false, cx),
             Item::Note(_) => {
                 self.want(file, cx);
+                if let Some(compare) = self.image_compare(file, cx) {
+                    return compare;
+                }
                 let note = match self.patches.get(&path) {
                     Some(Patch::Note(note)) => note.as_str(),
                     _ => "Reading the file's changes…",

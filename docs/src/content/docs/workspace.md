@@ -180,7 +180,7 @@ In the sidebar, bright diff counts show uncommitted edits and dimmed counts show
 
 ### Viewing cited and local files
 
-Plain-clicking a file link or citation in a chat opens the file in the changes panel in place of the changes. The whole file shows read-only with the cited line marked, about a third of the way down. Files outside the worktree open the same way. Chasm reads up to 2 MiB and does not show binary or non-UTF-8 files. A file that changes on disk while it is shown is read again and keeps its scroll position.
+Plain-clicking a file link or citation in a chat opens the file in the changes panel in place of the changes. The whole file shows read-only with the cited line marked, about a third of the way down. Files outside the worktree open the same way. Chasm reads up to 2 MiB of text and does not show other binary or non-UTF-8 files; they offer **Open in the default app**. A file that changes on disk while it is shown is read again and keeps its scroll position.
 
 The bar above the file shows:
 
@@ -195,6 +195,12 @@ A `.md` or `.markdown` file opens rendered, as the chat renders a reply: heading
 In a narrow panel the switch shrinks to one button naming the view that shows; click it for the next. **Find** and **Edit** move into the **⋯** menu.
 
 Links in a rendered file open from the file's folder. Another Markdown or text file opens in the panel, `#heading` scrolls to that heading, an HTML file opens in the browser, and a web address opens in your browser. Markdown links in a chat also open rendered in the panel. Find and go to line work on the rendered file too.
+
+### Images
+
+PNG, JPEG, GIF, WebP, BMP, TIFF and SVG files open as images, up to 32 MB, fitted to the panel on a checkerboard where they are transparent. Click the image to see it at 100%, where scrolling or dragging moves around it, and click again to fit it. The bar shows its size in pixels, its file size and, at 100%, the zoom. An image that changes on disk is read again. **Diff** on a changed image shows it before and after the branch's change, side by side.
+
+On macOS, a PDF shows its first page and a video, HEIC or AVIF file a still, with **Open in the default app**.
 
 ### Find and go to line
 
