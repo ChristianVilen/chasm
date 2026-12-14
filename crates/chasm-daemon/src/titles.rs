@@ -6,23 +6,24 @@
 //! is offered when next loaded. A single worker claims sessions in
 //! `chasm.sqlite` (`sessions.title_claimed`). It skips sessions already
 //! named by the user or a model, forks, handovers, imports and side chats.
-//! It then runs `claude -p` on the session's first prompt with the session
-//! profile's environment, in [`DIR`] under the channel's data directory,
-//! with no tools, hooks or MCP servers and `--no-session-persistence`, so
-//! the call leaves no transcript for History or search to find. Claude's
-//! user settings are loaded, as they hold the login of an account signed
-//! in through an `apiKeyHelper` or a gateway's `env`. The answer, cleaned
+//! It then asks `titles.harness` once about the session's first prompt
+//! with the session profile's environment, in [`DIR`] under the channel's
+//! data directory, with no tools, hooks or MCP servers and no session
+//! kept, so the call leaves no transcript for History or search to find:
+//! `claude -p` loads Claude's user settings, as they hold the login of an
+//! account signed in through an `apiKeyHelper` or a gateway's `env`;
+//! `codex exec` reads only its login ([`chasm_codex::launch::exec_args`]).
+//! The answer, cleaned
 //! up ([`clean`]), is stored as `generated_title` and the session
 //! republished. A call that fails or times out is logged as a warning and
 //! releases its claim, so the session is offered again by its next actor;
 //! until then it is titled by its first prompt. Claims no generation holds
 //! are released when the thread starts.
 //!
-//! [`CLAUDE_BIN_ENV`] doesn't apply: [`TITLE_BIN_ENV`] names the program
-//! instead, and set empty turns generation off.
+//! The harnesses' own `CHASM_*_BIN` don't apply: [`TITLE_BIN_ENV`] names
+//! the program instead, and set empty turns generation off.
 //!
 //! [`Engine::offer_title`]: crate::session::Engine::offer_title
-//! [`CLAUDE_BIN_ENV`]: crate::harness::claude::CLAUDE_BIN_ENV
 
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -38,7 +39,8 @@ use rusqlite::{OptionalExtension, params};
 use crate::Shared;
 use crate::harness::HarnessDriver;
 
-/// The program run instead of `claude` on `PATH`; empty, none is run.
+/// The program run instead of `claude` or `codex` on `PATH`; empty, none
+/// is run.
 pub const TITLE_BIN_ENV: &str = "CHASM_TITLE_BIN";
 
 /// The directory the calls run in, under the channel's data directory.
@@ -122,25 +124,37 @@ fn generate(shared: &Arc<Shared>, session: &str) -> Result<Option<String>, Strin
         return Ok(None);
     }
     // The session's own account writes its title, if its profile can run
-    // Claude.
+    // the harness.
+    let harness = config.titles.harness;
     let Ok(profile) = crate::profile::of_session(&shared.db(), &config, session).inspect_err(|e| {
         eprintln!("chasmd: warning: session {session}: no profile to title it with: {e}")
     }) else {
         return Ok(None);
     };
-    if profile.unavailable(Harness::Claude).is_some() {
+    if profile.unavailable(harness).is_some() {
         return Ok(None);
     }
     let Some(prompt) = claim(&shared.db(), session).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
-    let driver = crate::harness::driver(Harness::Claude);
+    let driver = crate::harness::driver(harness);
     let env = crate::launch::agent_env(&profile, driver, None)?;
-    let program = crate::harness::find_bin("claude", bin.as_deref(), &env)?;
+    let message = format!("<message>\n{}\n</message>", excerpt(&prompt));
+    let model = config.titles.model();
+    let (name, args) = match harness {
+        Harness::Codex => (
+            "codex",
+            chasm_codex::launch::exec_args(model, &format!("{INSTRUCTIONS}\n\n{message}")),
+        ),
+        _ => {
+            let mut args = argv(model.unwrap_or(chasm_config::Titles::CLAUDE_MODEL));
+            args.push(message);
+            ("claude", args)
+        }
+    };
+    let program = crate::harness::find_bin(name, bin.as_deref(), &env)?;
     let dir = shared.paths.data_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut args = argv(&config.titles.model);
-    args.push(format!("<message>\n{}\n</message>", excerpt(&prompt)));
     let out = call(&program, &args, &env, &dir)?;
     let Some(title) = clean(&out) else {
         let shown: String = out.trim().chars().take(MAX_TITLE).collect();
@@ -216,7 +230,8 @@ fn release_stale(db: &rusqlite::Connection) -> rusqlite::Result<usize> {
     )
 }
 
-/// The arguments of the call, after the program and before the message:
+/// The arguments of a `claude` call, after the program and before the
+/// message:
 /// no tools, hooks, MCP servers or slash commands, and no session kept.
 /// Only the user's settings are read, for the account's login.
 fn argv(model: &str) -> Vec<String> {

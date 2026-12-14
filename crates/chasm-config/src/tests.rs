@@ -1374,14 +1374,36 @@ fn updates_are_checked_for_unless_turned_off() {
 fn titles_are_generated_with_haiku_unless_set_otherwise() {
     let c = Config::default();
     assert!(c.titles.generate);
-    assert_eq!(c.titles.model, "haiku");
+    assert_eq!(c.titles.harness, Harness::Claude);
+    assert_eq!(c.titles.model(), Some("haiku"));
     let c = config("titles: { generate: false, model: claude-haiku-5-5 }\n");
     assert!(!c.titles.generate);
-    assert_eq!(c.titles.model, "claude-haiku-5-5");
-    assert_eq!(config("titles: { model: '  ' }\n").titles.model, "haiku");
+    assert_eq!(c.titles.model(), Some("claude-haiku-5-5"));
     assert_eq!(
-        config("titles: { model: '--help' }\n").titles.model,
-        "haiku"
+        config("titles: { model: '  ' }\n").titles.model(),
+        Some("haiku")
+    );
+    assert_eq!(
+        config("titles: { model: '--help' }\n").titles.model(),
+        Some("haiku")
+    );
+}
+
+#[test]
+fn titles_can_come_from_codex_with_its_own_model() {
+    let c = config("titles: { harness: codex }\n");
+    assert_eq!(c.titles.harness, Harness::Codex);
+    assert_eq!(c.titles.model(), None);
+    let c = config("titles: { harness: codex, model: gpt-6-luna }\n");
+    assert_eq!(c.titles.model(), Some("gpt-6-luna"));
+    let parsed = parse("titles: { harness: pi }\n");
+    assert_eq!(
+        parsed.config.as_ref().unwrap().titles.harness,
+        Harness::Claude
+    );
+    assert_eq!(
+        rendered(&parsed),
+        ["config.yaml:1: titles.harness: expected claude or codex, not \"pi\""]
     );
 }
 

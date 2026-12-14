@@ -90,6 +90,32 @@ pub(crate) fn modes(ask_approvals: bool) -> Modes {
     }
 }
 
+/// The arguments, after the binary, of a one-shot `codex exec` answering
+/// `prompt` with `model`, else Codex's default: its final message is
+/// written to stdout. No session is kept and neither `config.toml` (its
+/// MCP servers, hooks and plugins) nor rules are read; the login still
+/// is, from `CODEX_HOME`. It runs read-only, with low reasoning effort.
+pub fn exec_args(model: Option<&str>, prompt: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "exec",
+        "--ephemeral",
+        "--ignore-user-config",
+        "--ignore-rules",
+        "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "-c",
+        "model_reasoning_effort=\"low\"",
+    ]
+    .map(str::to_owned)
+    .into();
+    if let Some(model) = model {
+        args.extend(["--model".to_owned(), model.to_owned()]);
+    }
+    args.push(prompt.to_owned());
+    args
+}
+
 /// Whether `id` is a thread ID chasm writes back to Codex: letters, digits
 /// and `-`, starting and ending with a letter or digit.
 pub fn valid_thread_id(id: &str) -> bool {
@@ -115,6 +141,25 @@ mod tests {
         for id in ["", "-a", "a-", "a b", "a/b", "a.b", &"a".repeat(65)] {
             assert!(!valid_thread_id(id), "{id}");
         }
+    }
+
+    #[test]
+    fn a_one_shot_exec_keeps_nothing_and_reads_only_the_login() {
+        let args = exec_args(None, "hi");
+        assert_eq!(
+            args[..5],
+            [
+                "exec",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--skip-git-repo-check"
+            ]
+        );
+        assert!(!args.contains(&"--model".to_owned()));
+        assert_eq!(args.last().unwrap(), "hi");
+        let args = exec_args(Some("gpt-6-luna"), "hi");
+        assert_eq!(args[args.len() - 3..], ["--model", "gpt-6-luna", "hi"]);
     }
 
     #[test]

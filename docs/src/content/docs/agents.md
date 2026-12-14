@@ -216,8 +216,9 @@ Ask a quick question about a session's work without interrupting its running tur
 
 An unnamed session displays its first prompt until a title is available. Precedence from highest to lowest is: manual rename (`rename-session`) > the agent's own title > generated title > first prompt.
 
-- `titles.generate` (default `true`): `chasmd` runs `claude -p` using the session profile's account in a private directory with no tools, hooks, MCP servers or session persistence, so title calls never show up in History. For `codex` it runs as soon as the first prompt starts a turn; for other harnesses it waits until the first turn ends. Forks, handoffs, imports and side chats are skipped. Failed calls log a warning and retry the next time the session loads.
-- `titles.model` (default `haiku`): model alias or full model name passed to `claude --model`.
+- `titles.generate` (default `true`): `chasmd` asks the `titles.harness` agent once, using the session profile's account in a private directory with no tools, hooks, MCP servers or session persistence, so title calls never show up in History. For `codex` it runs as soon as the first prompt starts a turn; for other harnesses it waits until the first turn ends. Forks, handoffs, imports and side chats are skipped. Failed calls log a warning and retry the next time the session loads.
+- `titles.harness` (default `claude`): the agent that writes titles and names branches for worktrees created from a prompt. `claude` runs `claude -p`. `codex` runs `codex exec` read-only with low reasoning effort, reading only your Codex login and not your `config.toml` or rules. Prompts go to that agent's provider.
+- `titles.model` (default `haiku` for `claude`, Codex's own default model for `codex`): model alias or full model name passed to the agent's `--model`.
 
 ### Archiving, restoring and snoozing
 

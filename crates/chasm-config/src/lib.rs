@@ -606,23 +606,44 @@ impl Default for Agents {
 pub struct Titles {
     /// `titles.generate`: whether chasmd asks a model for a session's title.
     /// For Codex it asks when the first prompt starts a turn. For other
-    /// agents it waits until the turn ends. It runs `claude -p` with the
-    /// session profile's account in a directory of chasmd's own, with no
-    /// tools or session persistence. The call stays out of chasm's history.
-    /// On failure, chasmd logs a warning and retries the next time it
-    /// loads the session. Until then the first prompt serves as the title.
-    /// Default `true`.
+    /// agents it waits until the turn ends. It runs [`Titles::harness`]
+    /// once with the session profile's account in a directory of chasmd's
+    /// own, with no tools or session persistence. The call stays out of
+    /// chasm's history. On failure, chasmd logs a warning and retries the
+    /// next time it loads the session. Until then the first prompt serves
+    /// as the title. Default `true`.
     pub generate: bool,
-    /// `titles.model`: the model `claude --model` is given for it, an
-    /// alias like `haiku` or a full model name. Default `haiku`.
-    pub model: String,
+    /// `titles.harness`: the agent asked for titles and for the names of
+    /// branches made for a prompt, `claude` (`claude -p`) or `codex`
+    /// (`codex exec`). Default `claude`.
+    pub harness: Harness,
+    /// `titles.model`: the model the harness is given for it, an alias
+    /// like `haiku` or a full model name. Default: `haiku` for Claude Code,
+    /// Codex's own default model for Codex.
+    pub model: Option<String>,
+}
+
+impl Titles {
+    /// The model `claude` is given without `titles.model`.
+    pub const CLAUDE_MODEL: &str = "haiku";
+
+    /// The model [`Titles::harness`] is given: `titles.model`, else
+    /// Claude Code's [`Titles::CLAUDE_MODEL`]; `None` for Codex's own.
+    pub fn model(&self) -> Option<&str> {
+        match (&self.model, self.harness) {
+            (Some(model), _) => Some(model),
+            (None, Harness::Claude) => Some(Self::CLAUDE_MODEL),
+            (None, _) => None,
+        }
+    }
 }
 
 impl Default for Titles {
     fn default() -> Self {
         Self {
             generate: true,
-            model: "haiku".to_owned(),
+            harness: Harness::Claude,
+            model: None,
         }
     }
 }
@@ -1351,10 +1372,23 @@ const KEYS: &[Key] = &[
             if model.starts_with('-') || model.contains(char::is_whitespace) {
                 return Err(format!("expected a model name, not {model:?}"));
             }
-            c.titles.model = model;
+            c.titles.model = Some(model);
             Ok(())
         },
-        get: |c| Some(c.titles.model.clone()),
+        get: |c| c.titles.model.clone(),
+        default: "haiku for claude, Codex's default model for codex",
+    },
+    Key {
+        path: "titles.harness",
+        set: |c, n, _| {
+            let text = scalar(n, "claude or codex")?;
+            c.titles.harness = match text.trim().parse::<Harness>() {
+                Ok(harness @ (Harness::Claude | Harness::Codex)) => harness,
+                _ => return Err(format!("expected claude or codex, not {text:?}")),
+            };
+            Ok(())
+        },
+        get: |c| Some(c.titles.harness.as_str().to_owned()),
         default: "",
     },
     Key {

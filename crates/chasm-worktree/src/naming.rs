@@ -10,65 +10,80 @@ use std::time::Duration;
 
 use chasm_catalog::proc::Run;
 
-/// The model `claude` is asked with.
-pub const MODEL: &str = "haiku";
 /// The longest branch name made, in bytes.
 const MAX_LEN: usize = 40;
 /// The most bytes of the prompt the model is shown.
 const MAX_PROMPT: usize = 4000;
-const INSTRUCTIONS: &str = "Name a git branch for the task below. Answer with the \
+/// What the model is told to do with the task.
+pub const INSTRUCTIONS: &str = "Name a git branch for the task below. Answer with the \
 branch name only: 2 to 5 lowercase English words joined by hyphens, no prefix, no \
 quotes, no explanation.";
 
-/// Asks `claude`, run as `program` in `cwd` with `env`, for a branch name
-/// for `prompt`. The answer is made a branch name with [`branch_name`].
-/// No tools, no session kept, no settings' hooks or MCP servers.
-pub fn ask(
-    program: &Path,
-    cwd: &Path,
-    env: &[(OsString, OsString)],
-    prompt: &str,
-    timeout: Duration,
-) -> Result<String, String> {
+/// The task the model is shown: `prompt`, trimmed and cut to
+/// [`MAX_PROMPT`] bytes, marked as the task.
+pub fn task(prompt: &str) -> String {
     let mut shown = prompt.trim();
     if shown.len() > MAX_PROMPT {
         shown = &shown[..shown.floor_char_boundary(MAX_PROMPT)];
     }
+    format!("<task>\n{shown}\n</task>")
+}
+
+/// The arguments `claude` is asked with for `prompt`, with `model`: no
+/// tools, no session kept, no settings' hooks or MCP servers.
+pub fn claude_args(model: &str, prompt: &str) -> Vec<String> {
+    let mut args: Vec<String> = [
+        "-p",
+        "--model",
+        model,
+        "--no-session-persistence",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands",
+        "--setting-sources",
+        "",
+        "--system-prompt",
+        INSTRUCTIONS,
+    ]
+    .map(str::to_owned)
+    .into();
+    args.push(task(prompt));
+    args
+}
+
+/// Runs `program` with `args` in `cwd` with `env` for a branch name: its
+/// answer made a branch name with [`branch_name`].
+pub fn ask(
+    program: &Path,
+    cwd: &Path,
+    env: &[(OsString, OsString)],
+    args: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
+    let name = program.file_name().unwrap_or(program.as_os_str());
+    let name = name.to_string_lossy();
     let mut cmd = Command::new(program);
     cmd.env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .args([
-            "-p",
-            "--model",
-            MODEL,
-            "--no-session-persistence",
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--setting-sources",
-            "",
-            "--system-prompt",
-            INSTRUCTIONS,
-        ])
-        .arg(format!("<task>\n{shown}\n</task>"));
+        .args(args);
     let mut run = Run::spawn(&mut cmd, 4096)
         .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
     let status = run
         .wait(timeout)
-        .map_err(|e| format!("reading claude's answer failed: {e}"))?;
+        .map_err(|e| format!("reading {name}'s answer failed: {e}"))?;
     match status {
         Some(status) if status.success() => {
             let answer = String::from_utf8_lossy(&run.stdout).into_owned();
-            branch_name(&answer).ok_or_else(|| format!("claude answered {:?}", answer.trim()))
+            branch_name(&answer).ok_or_else(|| format!("{name} answered {:?}", answer.trim()))
         }
         Some(status) => {
             let log = run.log();
-            Err(format!("claude failed ({status}): {}", log.text.trim()))
+            Err(format!("{name} failed ({status}): {}", log.text.trim()))
         }
-        None => Err(format!("claude didn't answer in {}s", timeout.as_secs())),
+        None => Err(format!("{name} didn't answer in {}s", timeout.as_secs())),
     }
 }
 

@@ -40,7 +40,7 @@ For harness, preset, model and effort flags, see [Agents](/agents/#presets).
 
 ### Auto-naming unnamed worktrees
 
-In the app, you can leave the branch field empty and send your prompt right away. chasmd asks `claude` (`haiku`, with no tools, hooks or saved session) for a short 2–5 word hyphenated branch name based on your prompt, falling back to the prompt's first words if the model cannot answer.
+In the app, you can leave the branch field empty and send your prompt right away. chasmd asks the `titles.harness` agent (`claude` with `haiku` by default, with no tools, hooks or saved session) for a short 2–5 word hyphenated branch name based on your prompt, falling back to the prompt's first words if the model cannot answer.
 
 - If a name arrives within 3 seconds, Chasm uses it (appending `-2`, `-3`… if taken) for both the branch and the worktree directory.
 - Otherwise, Chasm creates the worktree with a temporary `wt-xxxx` name (four lowercase letters or digits) as its directory name, then renames the branch in the final creation step once the name arrives—before the agent starts or pushes. If the branch was switched away or already pushed, Chasm keeps the temporary name.

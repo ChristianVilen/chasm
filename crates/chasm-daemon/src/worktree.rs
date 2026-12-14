@@ -1106,9 +1106,10 @@ fn name_first(shared: &Shared, action_id: ActionId, profile: &Profile, prompt: &
         shared.paths.data_dir.join("naming"),
         profile.clone(),
     );
+    let titles = shared.settings.config().titles.clone();
     let spawned = thread::Builder::new()
         .name("chasmd-naming".into())
-        .spawn(move || ask_name(profile, &prompt, &dir));
+        .spawn(move || ask_name(profile, &titles, &prompt, &dir));
     let namer = match spawned {
         Ok(namer) => namer,
         Err(e) => {
@@ -2566,17 +2567,25 @@ fn namer(shared: &Shared, op: &Op) -> Option<Namer> {
     let prompt = op.request.prompt.clone()?;
     let dir = shared.paths.data_dir.join("naming");
     let profile = crate::profile::of_project(shared, &op.project);
+    let titles = shared.settings.config().titles.clone();
     thread::Builder::new()
         .name("chasmd-naming".into())
-        .spawn(move || ask_name(profile?, &prompt, &dir))
+        .spawn(move || ask_name(profile?, &titles, &prompt, &dir))
         .ok()
 }
 
-/// Asks `claude`, or what [`NAMING_BIN_ENV`] names, for a branch name for
-/// `prompt`, in the empty directory `dir`, with the Claude account of the
-/// project's `profile`: a prompt stays with the account its project is in.
-fn ask_name(profile: Profile, prompt: &str, dir: &Path) -> Result<String, String> {
-    if let Some(reason) = profile.unavailable(Harness::Claude) {
+/// Asks the harness of `titles` (`claude` or `codex`), or what
+/// [`NAMING_BIN_ENV`] names, for a branch name for `prompt`, in the empty
+/// directory `dir`, with the account of the project's `profile`: a prompt
+/// stays with the account its project is in.
+fn ask_name(
+    profile: Profile,
+    titles: &chasm_config::Titles,
+    prompt: &str,
+    dir: &Path,
+) -> Result<String, String> {
+    let harness = titles.harness;
+    if let Some(reason) = profile.unavailable(harness) {
         return Err(reason);
     }
     let tools = profile_tools(&profile)?;
@@ -2585,15 +2594,35 @@ fn ask_name(profile: Profile, prompt: &str, dir: &Path) -> Result<String, String
         .iter()
         .filter_map(|(k, v)| Some((k.to_str()?.to_owned(), v.to_str()?.to_owned())))
         .collect();
+    let model = titles.model();
+    let (name, bin_env, args) = match harness {
+        Harness::Codex => {
+            let task = chasm_worktree::naming::task(prompt);
+            let instructions = chasm_worktree::naming::INSTRUCTIONS;
+            (
+                "codex",
+                chasm_codex::launch::BIN_ENV,
+                chasm_codex::launch::exec_args(model, &format!("{instructions}\n\n{task}")),
+            )
+        }
+        _ => (
+            "claude",
+            crate::harness::claude::CLAUDE_BIN_ENV,
+            chasm_worktree::naming::claude_args(
+                model.unwrap_or(chasm_config::Titles::CLAUDE_MODEL),
+                prompt,
+            ),
+        ),
+    };
     let program = crate::harness::find_bin(
-        "claude",
+        name,
         std::env::var_os(NAMING_BIN_ENV)
-            .or_else(|| std::env::var_os(crate::harness::claude::CLAUDE_BIN_ENV))
+            .or_else(|| std::env::var_os(bin_env))
             .as_deref(),
         &env,
     )?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    chasm_worktree::naming::ask(Path::new(&program), dir, &tools.env, prompt, NAMING_TIMEOUT)
+    chasm_worktree::naming::ask(Path::new(&program), dir, &tools.env, &args, NAMING_TIMEOUT)
 }
 
 /// The naming step: renames the temporary branch to what `namer` found,
@@ -2624,7 +2653,8 @@ fn name_branch(
         None => {
             let (prompt, dir) = (prompt.clone(), shared.paths.data_dir.join("naming"));
             let profile = crate::profile::of_project(shared, &op.project);
-            thread::spawn(move || ask_name(profile?, &prompt, &dir))
+            let titles = shared.settings.config().titles.clone();
+            thread::spawn(move || ask_name(profile?, &titles, &prompt, &dir))
         }
     };
     // The answer is waited for until a stop; the model's run then ends at
@@ -2645,9 +2675,10 @@ fn name_branch(
     let wanted = match asked {
         Ok(name) => Some(name),
         Err(e) => {
+            let titles = &shared.settings.config().titles;
             progress.line(&format!(
                 "naming with {}: {e}",
-                chasm_worktree::naming::MODEL
+                titles.model().unwrap_or(titles.harness.as_str())
             ));
             chasm_worktree::naming::fallback(prompt)
         }

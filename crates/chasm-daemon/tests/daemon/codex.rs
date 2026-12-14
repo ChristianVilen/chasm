@@ -1456,6 +1456,8 @@ fn a_goal_goes_to_codex_and_each_change_of_it_shows() {
     );
 }
 
+/// With `titles.harness: codex`, the title comes from a one-shot
+/// `codex exec` that keeps no session and reads no user config.
 #[test]
 fn codex_is_titled_once_while_the_first_turn_is_running() {
     use chasm_protocol::{SessionStatus, Topic};
@@ -1469,6 +1471,7 @@ fn codex_is_titled_once_while_the_first_turn_is_running() {
     );
     live.os_vars
         .push((chasm_daemon::titles::TITLE_BIN_ENV, bin.into_os_string()));
+    live.env.write_config("titles: { harness: codex }\n");
     live.start();
     let mut app = App::new(&live);
     let index = app.subscribe(Topic::Index {});
@@ -1503,6 +1506,19 @@ fn codex_is_titled_once_while_the_first_turn_is_running() {
     let calls = fs::read_to_string(live.fake.path().join("title.calls")).unwrap();
     assert_eq!(calls.matches("<message>").count(), 1);
     assert!(calls.contains("<message>\nPick a colour.\n</message>"));
+    let args: Vec<&str> = calls.lines().take(5).collect();
+    assert_eq!(
+        args,
+        [
+            "exec",
+            "--ephemeral",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--skip-git-repo-check"
+        ]
+    );
+    assert!(!calls.contains("--model"), "{calls}");
+    assert!(calls.contains("Write a title for a coding agent session"));
 }
 
 /// A prompt sent as a steer while Codex's turn runs joins that turn,
