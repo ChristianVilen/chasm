@@ -388,7 +388,7 @@ pub(super) fn queued_text(
         .optional()?;
     Ok(match row {
         Some((status, text, attachments)) if status == "queued" => {
-            Ok((text, attach::from_json(&attachments)))
+            Ok(attach::editable(text, attach::from_json(&attachments)))
         }
         Some(_) => Err(Rejection::AlreadyResolved {}),
         None => Err(Rejection::NotFound {}),

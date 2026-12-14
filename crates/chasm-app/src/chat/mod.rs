@@ -1589,9 +1589,9 @@ impl ChatView {
             rows::Well::Activity => self
                 .disclosed
                 .contains(&(k.clone(), rows::Disclosure::Activity)),
-            rows::Well::Layout => self
+            rows::Well::Layout(image) => self
                 .disclosed
-                .contains(&(k.clone(), rows::Disclosure::Layout)),
+                .contains(&(k.clone(), rows::Disclosure::Layout(*image))),
             rows::Well::Report => {
                 open.contains(k)
                     || self
@@ -4137,6 +4137,7 @@ pub(crate) mod tests {
             height: 600,
             bytes: 1,
             name: Some("shot.png".into()),
+            layout: None,
         };
         chat.update_in(cx, |c, window, cx| c.open_image(image, window, cx));
         cx.run_until_parked();

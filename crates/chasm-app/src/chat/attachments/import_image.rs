@@ -139,6 +139,7 @@ fn stored(
         height,
         bytes: chunks.iter().map(|c| c.as_ref().len() as u64).sum(),
         name,
+        layout: None,
     })
 }
 

@@ -202,16 +202,16 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
                 matches!(action,Action::Send {session, attachments, consumes_draft_rev:None,from:None,..}
                     if *session==owner && *attachments==sent.attachments)));
             assert_eq!(sent.mode, SendMode::Queue);
-            let note = chasm_model::browser_note::parse(&sent.text).unwrap();
-            assert_eq!(note.comment, "fix\ngap");
-            assert!(note.layout.contains("button"));
+            // The text is the comment alone; the layout rides on the crop.
+            assert_eq!(sent.text, "fix\ngap");
             assert!(matches!(
                 &sent.attachments[..],
                 [chasm_model::Attachment::Image {
                     width: 150,
                     height: 70,
+                    layout: Some(layout),
                     ..
-                }]
+                }] if layout.contains("button") && chasm_model::browser_note::is_layout(layout)
             ));
             assert_eq!(actions.draft(owner).unwrap().text(), "unfinished");
             sent.id

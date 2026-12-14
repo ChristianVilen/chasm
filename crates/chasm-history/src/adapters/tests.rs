@@ -651,3 +651,45 @@ fn claude_reads_a_real_forked_session_file() {
         ]
     );
 }
+
+#[test]
+fn a_browser_note_keeps_only_its_comment_and_no_attachment_paths() {
+    let hex = "0f".repeat(32);
+    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[{"selector":"body > section","bounds":[40,160,240,140]}]}"#;
+    let note = format!(
+        "tighten card\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{layout}"
+    );
+    let content = serde_json::json!([
+        {"type": "text", "text": format!("[Image: source: /tmp/run/attachments/{hex}]")},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw=="}},
+        {"type": "text", "text": note},
+    ]);
+    let user = serde_json::json!({"type": "user", "message": {"role": "user", "content": content}});
+    let reply = serde_json::json!({"type": "assistant", "message": {"id": "m1", "content": [{"type": "text", "text": note}]}});
+    let quoted = format!("what is [Image: source: /home/me/{hex}]?");
+    let plain = serde_json::json!({"type": "user", "message": {"role": "user", "content": quoted}});
+    // A line like chasm's typed among the user's own words is theirs.
+    let typed = format!("why\n\n[Image: source: /tmp/run/attachments/{hex}]\n\nis this here?");
+    let pasted = serde_json::json!({"type": "user", "message": {"role": "user", "content": [
+        {"type": "text", "text": typed},
+    ]}});
+    let p = parse(
+        &Claude::at(PathBuf::new()),
+        &[
+            &user.to_string(),
+            &reply.to_string(),
+            &plain.to_string(),
+            &pasted.to_string(),
+        ],
+    );
+    assert_eq!(
+        texts(&p),
+        [
+            (Role::User, "tighten card"),
+            // An agent quoting a note is left as it wrote it.
+            (Role::Assistant, note.as_str()),
+            (Role::User, quoted.as_str()),
+            (Role::User, typed.as_str()),
+        ]
+    );
+}

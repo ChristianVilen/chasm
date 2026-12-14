@@ -712,7 +712,8 @@ impl Browser {
         let Some(paths) = attachments::paths(cx) else {
             return self.failed("Image storage unavailable.".into(), cx);
         };
-        let prompt = chasm_model::browser_note::prompt(comment, &crop.layout);
+        let prompt = comment.trim().to_owned();
+        let layout = crop.layout.clone();
         let image = crop.image.clone();
         self.error = None;
         self.delivery = Delivery::Encoding;
@@ -720,13 +721,19 @@ impl Browser {
         cx.notify();
         let task = cx.background_spawn(async move {
             let bytes = capture::png(&image)?;
-            attachments::import(
+            let mut attachment = attachments::import(
                 &paths,
                 Pending::Image {
                     bytes,
                     name: Some("browser-note.png".into()),
                 },
-            )
+            )?;
+            // The layout goes with the crop, out of the text a composer
+            // edits.
+            if let chasm_model::Attachment::Image { layout: slot, .. } = &mut attachment {
+                *slot = Some(layout);
+            }
+            Ok(attachment)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

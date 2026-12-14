@@ -160,7 +160,13 @@ impl Parsed {
         });
     }
 
+    /// Keeps `text`, of a user's browser note only the comment
+    /// ([`chasm_model::browser_note::shown`]).
     fn push(&mut self, role: Role, at_ms: Option<i64>, text: &str) {
+        let text = match role {
+            Role::User => chasm_model::browser_note::shown(text),
+            _ => text,
+        };
         let mut text = text.trim();
         if text.len() > MAX_TEXT {
             let mut end = MAX_TEXT;

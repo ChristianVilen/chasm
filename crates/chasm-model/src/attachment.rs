@@ -79,6 +79,13 @@ pub enum Attachment {
         /// The file it came from, to show.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
+        /// For the crop of a browser note, the page's layout of the region
+        /// it shows, as the page reported it: one line of JSON, untrusted
+        /// (see [`crate::browser_note`]). The agent gets it after the
+        /// prompt's text, numbered for this image; it goes wherever the
+        /// image goes and with it when the image is removed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<String>,
     },
     /// A paste too large to show in the composer, as UTF-8.
     Text {
@@ -132,6 +139,14 @@ impl Attachment {
         matches!(self, Self::Image { .. })
     }
 
+    /// The layout a browser note's crop carries.
+    pub fn layout(&self) -> Option<&str> {
+        match self {
+            Self::Image { layout, .. } => layout.as_deref(),
+            Self::Text { .. } | Self::Video { .. } => None,
+        }
+    }
+
     /// A short label for it, where only words fit: a title, a preview.
     pub fn label(&self) -> String {
         match self {
@@ -148,6 +163,54 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').find(|s| !s.is_empty()).unwrap_or(path)
 }
 
+/// The line that goes to the agent before an attachment stored at `path`,
+/// an image if `image`, as Claude Code names an image it reads:
+/// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`.
+pub fn source_line(image: bool, path: &std::path::Path) -> String {
+    let kind = if image { "Image" } else { "Pasted text" };
+    format!("[{kind}: source: {}]", path.display())
+}
+
+/// Whether `line` is a [`source_line`] of a file in an attachment store:
+/// an absolute path to a file named by a [`BlobId`] in a directory named
+/// `attachments`.
+pub fn is_source_line(line: &str) -> bool {
+    let Some(path) = ["[Image: source: ", "[Pasted text: source: "]
+        .iter()
+        .find_map(|kind| line.strip_prefix(kind)?.strip_suffix(']'))
+    else {
+        return false;
+    };
+    let Some((dir, file)) = path.rsplit_once('/') else {
+        return false;
+    };
+    path.starts_with('/')
+        && (dir == "/attachments" || dir.ends_with("/attachments"))
+        && file.parse::<BlobId>().is_ok()
+}
+
+/// `text`, a prompt's parts as one text, without the lines of its own that
+/// are [`source_line`]s, nor the blank line that parted each from what
+/// follows. Where a harness keeps a prompt's parts apart, telling one part
+/// that is a source line from the user's words is surer.
+pub fn without_source_lines(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.lines().any(is_source_line) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        if is_source_line(line.trim_end_matches(['\n', '\r'])) {
+            if lines.peek().is_some_and(|l| l.trim().is_empty()) {
+                lines.next();
+            }
+            continue;
+        }
+        out.push_str(line);
+    }
+    out.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,5 +225,46 @@ mod tests {
         let json = serde_json::to_string(&hex.parse::<BlobId>().unwrap()).unwrap();
         assert_eq!(json, format!("\"{hex}\""));
         assert!(serde_json::from_str::<BlobId>("\"../etc/passwd\"").is_err());
+    }
+
+    #[test]
+    fn an_image_stored_without_a_layout_decodes_as_one_without() {
+        let blob = "a".repeat(64);
+        let old = format!(
+            r#"[{{"Image":{{"blob":"{blob}","media_type":"image/png","width":1,"height":1,"bytes":4}}}}]"#
+        );
+        let decoded: Vec<Attachment> = serde_json::from_str(&old).unwrap();
+        assert_eq!(decoded[0].layout(), None);
+        // Without a layout, it encodes as it did.
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), old);
+    }
+
+    #[test]
+    fn only_lines_naming_a_stored_attachment_are_source_lines() {
+        let hex = "0123456789abcdef".repeat(4);
+        let image = format!("[Image: source: /tmp/chasm/attachments/{hex}]");
+        let paste = format!("[Pasted text: source: /home/u/.local/share/chasm/attachments/{hex}]");
+        assert!(is_source_line(&image));
+        assert!(is_source_line(&paste));
+        assert_eq!(
+            source_line(
+                true,
+                std::path::Path::new(&format!("/tmp/chasm/attachments/{hex}"))
+            ),
+            image
+        );
+        for line in [
+            "[Image: source: /home/me/photo.png]".to_owned(),
+            format!("[Image: source: tmp/attachments/{hex}]"),
+            format!("[Image: source: /tmp/other/{hex}]"),
+            format!("[Image: source: /tmp/attachments/{}]", hex.to_uppercase()),
+            format!("[Image: source: /tmp/attachments/{hex}] and more"),
+            format!("see [Image: source: /tmp/attachments/{hex}]"),
+        ] {
+            assert!(!is_source_line(&line), "{line}");
+        }
+        let text = format!("{image}\n\n{paste}\n\nlong\npaste\n\nfix it\n{image}");
+        assert_eq!(without_source_lines(&text), "long\npaste\n\nfix it\n");
+        assert_eq!(without_source_lines("plain"), "plain");
     }
 }

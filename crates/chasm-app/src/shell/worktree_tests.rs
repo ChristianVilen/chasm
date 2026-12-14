@@ -379,6 +379,7 @@ fn send_worktree(
                     height: 1,
                     bytes: 1,
                     name: None,
+                    layout: None,
                 }],
                 cx,
             );

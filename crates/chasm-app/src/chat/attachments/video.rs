@@ -297,6 +297,7 @@ pub fn poster_image(poster: &Poster) -> Attachment {
         height: poster.height,
         bytes: 0,
         name: None,
+        layout: None,
     }
 }
 

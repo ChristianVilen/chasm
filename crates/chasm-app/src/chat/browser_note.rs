@@ -98,21 +98,38 @@ pub(super) fn listing(layout: &str) -> Listing {
     }
 }
 
+/// The paragraphs an open [`ChatView::layout_line`] lists `layout` in.
+pub(super) fn paragraphs(layout: &str) -> usize {
+    1 + 2 * listing(layout).elements.len()
+}
+
 impl ChatView {
     /// The line under a browser note on row `key`, for the `layout` sent
-    /// with it. Open, it lists the layout in paragraphs from `select` on.
+    /// with the prompt's image number `image`, which it names if
+    /// `numbered`. Open, it lists the layout in paragraphs from `select`
+    /// on.
     pub(super) fn layout_line(
         &mut self,
         key: &RowKey,
+        image: usize,
+        numbered: bool,
         layout: &str,
         select: Select,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.disclosed.contains(&(key.clone(), Disclosure::Layout));
+        let disclosure = Disclosure::Layout(image);
+        let open = self.disclosed.contains(&(key.clone(), disclosure));
         let toggled = key.clone();
+        let summary = match numbered {
+            true => format!("image {image} · {}", summary(layout)),
+            false => summary(layout),
+        };
         let header = div()
-            .id("layout")
-            .debug_selector(|| "layout-line".to_owned())
+            .id(("layout", image))
+            .debug_selector(move || match numbered {
+                true => format!("layout-line-{image}"),
+                false => "layout-line".to_owned(),
+            })
             .self_end()
             .max_w_full()
             .min_h(style::height::H20)
@@ -125,7 +142,7 @@ impl ChatView {
             .hover(|s| s.text_color(style::text()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if !this.dragged(cx) {
-                    this.toggle_disclosure(toggled.clone(), Disclosure::Layout, cx)
+                    this.toggle_disclosure(toggled.clone(), disclosure, cx)
                 }
             }))
             .child(icon(Icon::Region, style::icon::I12).text_color(style::faint()))
@@ -135,17 +152,19 @@ impl ChatView {
                     .min_w_0()
                     .truncate()
                     .text_color(style::faint())
-                    .child(SharedString::from(summary(layout))),
+                    .child(SharedString::from(summary)),
             )
             .child(ui::chevron(open, style::icon::I12));
+        // Its own ID keeps the panel's controls apart from another crop's.
         let mut line = div()
+            .id(("layout-note", image))
             .w_full()
             .flex()
             .flex_col()
             .gap(style::space::S4)
             .child(header);
         if open {
-            line = line.child(self.layout_panel(key, layout, select, cx));
+            line = line.child(self.layout_panel(key, image, layout, select, cx));
         }
         line.into_any_element()
     }
@@ -155,12 +174,13 @@ impl ChatView {
     fn layout_panel(
         &mut self,
         key: &RowKey,
+        image: usize,
         layout: &str,
         select: Select,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let of = match key {
-            RowKey::Item(_, id) => Some(CopyOf::Layout(id.clone())),
+            RowKey::Item(_, id) => Some(CopyOf::Layout(id.clone(), image)),
             _ => None,
         };
         let copied = of.as_ref().is_some_and(|of| self.copying(of).is_some());
@@ -240,7 +260,7 @@ impl ChatView {
             .rounded(style::radius::R8)
             .overflow_hidden()
             .child(header)
-            .child(self.capped(key, Well::Layout, body, false, cx))
+            .child(self.capped(key, Well::Layout(image), body, false, cx))
     }
 }
 
@@ -278,15 +298,31 @@ mod tests {
         );
     }
 
-    #[gpui::test]
-    fn a_note_shows_its_comment_and_keeps_the_layout_a_click_away(cx: &mut TestAppContext) {
+    fn crop(layout: &str) -> chasm_model::Attachment {
+        chasm_model::Attachment::Image {
+            blob: "a".repeat(64).parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 2,
+            height: 2,
+            bytes: 4,
+            name: Some("browser-note.png".into()),
+            layout: Some(layout.to_owned()),
+        }
+    }
+
+    /// A chat whose one prompt is `text` with `attachments`.
+    fn mount_prompt(
+        cx: &mut TestAppContext,
+        text: String,
+        attachments: Vec<chasm_model::Attachment>,
+    ) -> &mut gpui::VisualTestContext {
         cx.update(chasm_ui::selectable::init);
         let (_, cx) = mount_split(cx);
         serve_live(cx, (1..=3).map(|n| (n, live(1, "draft"))).collect(), 0);
         let mut note = row(1, "", ItemStatus::Complete);
         note.item.body = ItemBody::UserMessage {
-            text: chasm_model::browser_note::prompt("Tighten this row", LAYOUT),
-            attachments: vec![],
+            text,
+            attachments,
             action: None,
             source: None,
         };
@@ -295,6 +331,12 @@ mod tests {
             serve_timeline(cx, n, vec![]);
         }
         frames(cx);
+        cx
+    }
+
+    /// The bubble shows only the comment, and the layout opens and closes
+    /// from the line under it.
+    fn shows_comment_and_layout_line(cx: &mut gpui::VisualTestContext) {
         // The bubble holds the comment's one line, not the layout's many.
         let line = cx.debug_bounds("layout-line").unwrap();
         let bubble = cx.debug_bounds("prompt-bubble").unwrap();
@@ -310,5 +352,34 @@ mod tests {
         cx.simulate_click(line.center(), Modifiers::none());
         frames(cx);
         assert!(cx.debug_bounds("layout-panel").is_none());
+    }
+
+    #[gpui::test]
+    fn a_note_shows_its_comment_and_keeps_the_layout_a_click_away(cx: &mut TestAppContext) {
+        let cx = mount_prompt(cx, "Tighten this row".into(), vec![crop(LAYOUT)]);
+        shows_comment_and_layout_line(cx);
+    }
+
+    #[gpui::test]
+    fn a_note_sent_with_its_layout_in_its_text_shows_the_same(cx: &mut TestAppContext) {
+        let text = chasm_model::browser_note::wire("Tighten this row", &[crop(LAYOUT)]);
+        let cx = mount_prompt(cx, text.into_owned(), vec![]);
+        shows_comment_and_layout_line(cx);
+    }
+
+    #[gpui::test]
+    fn each_crop_of_a_prompt_opens_its_own_layout(cx: &mut TestAppContext) {
+        let other = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let cx = mount_prompt(cx, "Both".into(), vec![crop(LAYOUT), crop(other)]);
+        assert!(cx.debug_bounds("layout-line").is_none());
+        let second = cx.debug_bounds("layout-line-2").unwrap();
+        cx.simulate_click(second.center(), Modifiers::none());
+        frames(cx);
+        // Only the second opens, and the first's line stays above it.
+        let panel = cx.debug_bounds("layout-panel").unwrap();
+        let first = cx.debug_bounds("layout-line-1").unwrap();
+        let second = cx.debug_bounds("layout-line-2").unwrap();
+        assert!(first.bottom() <= second.top());
+        assert!(panel.top() >= second.bottom());
     }
 }

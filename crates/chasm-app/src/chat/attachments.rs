@@ -1324,6 +1324,7 @@ mod tests {
             height: 1,
             bytes: 1,
             name: None,
+            layout: None,
         };
         let text = Attachment::Text {
             blob,

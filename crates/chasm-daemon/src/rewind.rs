@@ -339,7 +339,7 @@ pub(crate) fn target(
     else {
         return Err(cannot("chasm has no record of sending that prompt"));
     };
-    let attachments = crate::attach::from_json(&attachments);
+    let (text, attachments) = crate::attach::editable(text, crate::attach::from_json(&attachments));
     // Pruning blanks only prompts without attachments; one of attachments
     // alone was sent so.
     if text.is_empty() && attachments.is_empty() {
@@ -1378,12 +1378,12 @@ pub(crate) fn undo(
         return Ok(Err(Rejection::AlreadyResolved {}));
     }
     // The prompt leaves the draft again, unless it was edited there.
-    let attachments: Option<String> = tx
+    let sent: Option<(String, String)> = tx
         .query_row(
-            "SELECT p.attachments FROM session_rewinds r \
+            "SELECT p.text, p.attachments FROM session_rewinds r \
              JOIN prompts p ON p.action_id = r.prompt_action WHERE r.action_id = ?1",
             [rewind.to_string()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     tx.execute(
@@ -1400,9 +1400,24 @@ pub(crate) fn undo(
         }
         drop_refs(tx, &step.top, &refs)?;
     }
-    let attachments = crate::attach::from_json(&attachments.unwrap_or_default());
+    let attachments = sent.map_or_else(Vec::new, |(text, attachments)| {
+        drafted_attachments(&latest.prompt_text, text, &attachments)
+    });
     crate::command::draft_unprepend(tx, session, &latest.prompt_text, &attachments)?;
     Ok(Ok(Undone { put_back }))
+}
+
+/// The attachments a rewind that drafted `drafted` put into the draft for
+/// the prompt sent as `text` with `attachments` (JSON): with a note's
+/// layouts on its crops ([`crate::attach::editable`]), unless the rewind
+/// drafted the prompt as it was sent.
+fn drafted_attachments(drafted: &str, text: String, attachments: &str) -> Vec<Attachment> {
+    let sent = crate::attach::from_json(attachments);
+    if text == drafted {
+        sent
+    } else {
+        crate::attach::editable(text, sent).1
+    }
 }
 
 /// After the undo of a rewind committed: has the session projected
@@ -1640,6 +1655,35 @@ mod tests {
             undoable(&db, session, action).unwrap().err(),
             Some(Rejection::AlreadyResolved {})
         );
+    }
+
+    /// Undone, a rewind takes out of the draft the note's crop as it put
+    /// it in: with its layout if it drafted only the comment, as sent if
+    /// it drafted the note's whole text.
+    #[test]
+    fn an_undone_rewind_takes_back_a_note_as_it_drafted_it() {
+        let layout = r#"{"viewport":[1,1],"region":[0,0,1,1],"elements":[]}"#;
+        let text = chasm_model::browser_note::wire(
+            "tighten card",
+            &[Attachment::Image {
+                blob: "a".repeat(64).parse().unwrap(),
+                media_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                bytes: 1,
+                name: Some("browser-note.png".into()),
+                layout: Some(layout.into()),
+            }],
+        )
+        .into_owned();
+        let crop = format!(
+            r#"[{{"Image":{{"blob":"{}","media_type":"image/png","width":1,"height":1,"bytes":1,"name":"browser-note.png"}}}}]"#,
+            "a".repeat(64)
+        );
+        let adopted = drafted_attachments("tighten card", text.clone(), &crop);
+        assert_eq!(adopted[0].layout(), Some(layout));
+        let as_sent = drafted_attachments(&text, text.clone(), &crop);
+        assert_eq!(as_sent, crate::attach::from_json(&crop));
     }
 
     #[test]

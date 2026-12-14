@@ -367,6 +367,12 @@ enum Part {
     },
 }
 
+/// Whether a block `text` of a user's prompt is theirs: not the line chasm
+/// sent before an attachment, naming its file ([`chasm_model::source_line`]).
+fn typed(text: &str) -> bool {
+    !chasm_model::is_source_line(text.trim())
+}
+
 impl Content {
     /// The text of blocks of a type in `kinds`, a string counting as text.
     fn text(&self, kinds: &[&str]) -> String {
@@ -704,7 +710,7 @@ impl Adapter for Claude {
                         return Some(Cow::Owned(typed));
                     }
                     let trimmed = t.trim_start();
-                    (!CLAUDE_GENERATED.iter().any(|p| trimmed.starts_with(p)))
+                    (!CLAUDE_GENERATED.iter().any(|p| trimmed.starts_with(p)) && typed(t))
                         .then_some(Cow::Borrowed(t))
                 });
                 // A context command is told by its notice: a clear by its
@@ -865,7 +871,10 @@ impl Adapter for Pi {
                     _ => return out.saw(at),
                 };
                 let content = m.content.unwrap_or_default();
-                let text = content.text(&["text"]);
+                let text = match role {
+                    Role::User => content.text_where(&["text"], |t| typed(t).then_some(t.into())),
+                    _ => content.text(&["text"]),
+                };
                 if text.trim().is_empty() {
                     out.saw(at);
                 } else {
@@ -996,14 +1005,16 @@ impl Adapter for Agy {
         };
         let at = step.at_ms();
         let text = if step.is_user_input() {
-            step.user_request().map(|t| (Role::User, t))
+            // The blocks of a prompt come as one text, the lines naming
+            // its attachments' files among them.
+            (step.user_request()).map(|t| (Role::User, chasm_model::without_source_lines(t)))
         } else if step.is_model_call() {
-            step.content.as_deref().map(|t| (Role::Assistant, t))
+            step.content.as_deref().map(|t| (Role::Assistant, t.into()))
         } else {
             None
         };
         match text {
-            Some((role, text)) => out.push(role, at, text),
+            Some((role, text)) => out.push(role, at, &text),
             None => out.saw(at),
         }
         if !step.is_model_call() {
@@ -1333,7 +1344,7 @@ impl Adapter for Codex {
                 match p.role.as_deref() {
                     Some("user") => {
                         let text = content.text_where(&["input_text"], |t| {
-                            (!codex_generated(t)).then_some(Cow::Borrowed(t))
+                            (!codex_generated(t) && typed(t)).then_some(Cow::Borrowed(t))
                         });
                         out.push(Role::User, at, &text);
                     }

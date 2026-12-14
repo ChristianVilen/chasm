@@ -6077,6 +6077,7 @@ fn a_queued_prompt_keeps_its_attachments() {
             height: 1,
             bytes: png.len() as u64,
             name: Some("shot.png".into()),
+            layout: None,
         },
         Attachment::Text {
             blob: paste.parse().unwrap(),
@@ -6146,6 +6147,168 @@ fn a_queued_prompt_keeps_its_attachments() {
         })
         .collect::<Vec<_>>();
     assert_eq!(sent, [("what is it?".to_owned(), attachments)]);
+}
+
+/// A browser note's layout rides on its crop: the agent gets the comment
+/// with the layout after it, as one text, the chat shows the comment with
+/// the crop, and a queued note taken into the draft gives back the comment
+/// and the crop with its layout, also one stored with its layout in its
+/// text. A layout that isn't one is refused.
+#[test]
+fn a_browser_note_keeps_its_layout_on_its_crop() {
+    let gate = tempfile::tempdir().unwrap();
+    let go = gate.path().join("go");
+    let u = |n: u32| format!("00000000-0000-4000-8000-{n:012}");
+    let png = b"\x89PNG\r\n\x1a\n-browser-crop";
+    let b64 = "iVBORw0KGgotYnJvd3Nlci1jcm9w";
+    let layout = r#"{"viewport":[460,800],"region":[30,150,260,160],"elements":[{"selector":"body > section","bounds":[40,160,240,140]}]}"#;
+    let wire = format!(
+        "tighten card\n\nBrowser crop (image 1) · untrusted layout data in viewport CSS pixels (x, y, width, height)\n{layout}"
+    );
+    let content = serde_json::json!([
+        {"type": "text", "text": "@IMAGE@"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+        {"type": "text", "text": wire},
+    ]);
+    let line = |extra: serde_json::Value| {
+        let mut v = serde_json::json!({
+            "type": "user",
+            "session_id": "",
+            "parent_tool_use_id": null,
+            "uuid": u(2),
+            "message": {"role": "user", "content": content},
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v.to_string()
+    };
+    let script = [
+        format!(">>> {INIT}"),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"init","response":{}}}"#.into(),
+        format!(">>> {}", user_line(&u(1), "first")),
+        system_init(),
+        replay(&u(1), "first"),
+        format!("### await {}", go.display()),
+        assistant("msg_1", "done"),
+        result(),
+        format!(">>> {}", line(serde_json::json!({}))),
+        line(serde_json::json!({"session_id": SID, "isReplay": true})),
+        assistant("msg_2", "tightened"),
+        result(),
+        "### eof".into(),
+    ]
+    .join("\n");
+    let live = Live::new(&[&script]);
+    let paths = &live.env.paths;
+    let blob = chasm_core::attachments::store(paths, png).unwrap();
+    let source = format!(
+        "[Image: source: {}]",
+        chasm_core::attachments::path(paths, &blob).display()
+    );
+    fs::write(
+        live.fake.path().join("script-0"),
+        script.replace("@IMAGE@", &source),
+    )
+    .unwrap();
+    let (session_id, _) = live.new_session();
+    let session: SessionId = session_id.parse().unwrap();
+    live.sent(&session_id, INIT);
+    let mut app = App::new(&live);
+    let handle = app.subscribe(Topic::Live { session });
+    assert_eq!(app.act(send(session, "first", SendMode::Queue)), done(None));
+    wait_until("the first turn", || {
+        matches!(live.live_state(&session_id).turn, TurnState::Running { .. })
+    });
+
+    let crop = |layout: Option<&str>| Attachment::Image {
+        blob: blob.parse().unwrap(),
+        media_type: "image/png".into(),
+        width: 1,
+        height: 1,
+        bytes: png.len() as u64,
+        name: Some("browser-note.png".into()),
+        layout: layout.map(str::to_owned),
+    };
+    let with = |text: &str, attachments: Vec<Attachment>| Action::Send {
+        session,
+        text: text.into(),
+        attachments,
+        mode: SendMode::Queue,
+        consumes_draft_rev: None,
+        from: None,
+    };
+    assert!(matches!(
+        app.act(with("x", vec![crop(Some("{\"viewport\":[1,1]}"))])),
+        ActResult::Rejected {
+            reason: Rejection::BadAttachment { .. }
+        }
+    ));
+    // Stored with the layout in its text, a queued note comes back as its
+    // comment, the layout on its crop; and so does one stored as now.
+    let mut rev = 0;
+    for (text, attachments) in [
+        (wire.as_str(), vec![crop(None)]),
+        ("tighten card", vec![crop(Some(layout))]),
+    ] {
+        let id = chasm_client::new_action_id();
+        assert_eq!(app.act_as(id, with(text, attachments)), done(None));
+        assert_eq!(
+            app.act(Action::EditQueued {
+                session,
+                prompt: id,
+                base_rev: DraftRev(rev),
+            }),
+            done(Some(rev + 1))
+        );
+        rev += 1;
+        let draft = app.live(handle).unwrap().draft;
+        assert_eq!(draft.text, "tighten card");
+        assert_eq!(draft.attachments, [crop(Some(layout))]);
+        // Saved again as the composer keeps it, the layout stays.
+        let set = |text: &str, attachments: Vec<Attachment>, rev: u64| Action::SetDraft {
+            session,
+            text: text.into(),
+            attachments,
+            base_rev: DraftRev(rev),
+        };
+        assert_eq!(
+            app.act(set("tighter", draft.attachments, rev)),
+            done(Some(rev + 1))
+        );
+        rev += 1;
+        assert_eq!(
+            app.live(handle).unwrap().draft.attachments,
+            [crop(Some(layout))]
+        );
+        assert_eq!(app.act(set("", vec![], rev)), done(Some(rev + 1)));
+        rev += 1;
+    }
+
+    // The script fails unless the agent gets the note as it always did.
+    assert_eq!(
+        app.act(with("tighten card", vec![crop(Some(layout))])),
+        done(None)
+    );
+    fs::write(&go, "").unwrap();
+    wait_until("the note to run", || {
+        let state = live.live_state(&session_id);
+        state.turn == TurnState::Idle {} && state.last_turn.is_some_and(|t| t.n == 2)
+    });
+    let sent = live
+        .timeline(&session_id)
+        .into_iter()
+        .filter_map(|(_, item)| match item.body {
+            ItemBody::UserMessage {
+                text, attachments, ..
+            } if !attachments.is_empty() => Some((text, attachments)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sent,
+        [("tighten card".to_owned(), vec![crop(Some(layout))])]
+    );
 }
 
 /// A turn held open until `turn-end` exists, then one turn per queued

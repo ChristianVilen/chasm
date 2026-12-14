@@ -193,8 +193,9 @@ pub(super) enum CopyOf {
     Reply(ItemId),
     /// A prompt as it was typed.
     Prompt(ItemId),
-    /// The layout sent with a browser note, as JSON.
-    Layout(ItemId),
+    /// The layout sent with a browser note's crop, as JSON, by the
+    /// image's number.
+    Layout(ItemId, usize),
     /// The path of a file its turn's files card lists.
     Path(chasm_model::TurnId, String),
 }
@@ -250,7 +251,7 @@ impl ChatView {
             | CopyOf::Input(_)
             | CopyOf::Reply(_)
             | CopyOf::Prompt(_)
-            | CopyOf::Layout(_)
+            | CopyOf::Layout(..)
             | CopyOf::Path(..) => text,
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));

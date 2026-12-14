@@ -599,8 +599,8 @@ impl ChatView {
         );
         let dirs = self.dirs();
         let opened = [Disclosure::Prompt, Disclosure::Activity, Disclosure::Report]
-            .map(|part| self.disclosed.contains(&(key.clone(), part)));
-        let is_open = |part: Disclosure| opened[part as usize];
+            .map(|part| (part, self.disclosed.contains(&(key.clone(), part))));
+        let is_open = |part: Disclosure| opened.contains(&(part, true));
         let prompt = prompt.trim();
         let steps = child.map_or(&[][..], |c| c.steps.as_slice());
         let working = child.is_some_and(|c| c.status == chasm_model::ChildStatus::Working);
@@ -1270,10 +1270,26 @@ impl ChatView {
         // how to end it.
         let reply = chasm_model::async_questions::display(text);
         let text = reply.as_deref().unwrap_or(text);
-        // A browser note shows its comment. The layout sent with it opens
-        // from a line under the bubble.
-        let note = chasm_model::browser_note::parse(text);
-        let text = note.as_ref().map_or(text, |note| note.comment);
+        // A browser note shows its comment. The layout sent with each crop
+        // opens from a line under the bubble. One sent with the layout in
+        // its text shows the same.
+        let mut layouts: Vec<(usize, String)> = (attachments.iter().filter(|a| a.is_image()))
+            .enumerate()
+            .filter_map(|(i, a)| Some((i + 1, a.layout()?.to_owned())))
+            .collect();
+        let note = layouts
+            .is_empty()
+            .then(|| chasm_model::browser_note::parse(text))
+            .flatten();
+        let text = match note {
+            Some(note) => {
+                layouts = (note.layouts.iter())
+                    .map(|(image, layout)| (*image, (*layout).to_owned()))
+                    .collect();
+                note.comment
+            }
+            None => text,
+        };
         let full = text;
         let (head, text, foot) = match &from {
             Some(Sender::Chasm(chasm_model::ChasmSource::Heartbeat { .. })) => {
@@ -1433,17 +1449,29 @@ impl ChatView {
         // A typed skill says it loaded under the prompt, with what the
         // agent received with it.
         let skill = self.typed_skill_line(key, full, attachments.len(), instructions, ix, cx);
-        let layout = note.map(|note| {
-            let body = self.select_body(ix, 1);
-            let select = Select {
-                state: body.state,
-                // Past the pasted texts' and the skill line's paragraphs.
-                key: (body.body, attachments.len() + LAYOUT_PARAGRAPH),
-                color: body.color,
-                registry: None,
-            };
-            self.layout_line(key, note.layout, select, cx)
-        });
+        let mut paragraph = attachments.len() + LAYOUT_PARAGRAPH;
+        // Numbered as the agent got them, where the prompt has more images
+        // than the one crop.
+        let numbered = attachments.iter().filter(|a| a.is_image()).count() > 1
+            || layouts.iter().any(|(image, _)| *image != 1);
+        let last = layouts.len().saturating_sub(1);
+        let layout: Vec<AnyElement> = (layouts.iter().enumerate())
+            .map(|(i, (image, layout))| {
+                let body = self.select_body(ix, 1);
+                let select = Select {
+                    state: body.state,
+                    // Past the pasted texts', the skill line's and the
+                    // layouts' before it paragraphs.
+                    key: (body.body, paragraph),
+                    color: body.color,
+                    registry: None,
+                };
+                if i < last {
+                    paragraph += super::browser_note::paragraphs(layout);
+                }
+                self.layout_line(key, *image, numbered, layout, select, cx)
+            })
+            .collect();
         let prompt_group = group_name("prompt", key);
         div()
             .group(prompt_group.clone())
@@ -1568,8 +1596,12 @@ impl ChatView {
     ) -> AnyElement {
         let of = CopyOf::Prompt(item.id.clone());
         let copied = self.copying(&of).is_some();
+        let attachments = match &item.body {
+            ItemBody::UserMessage { attachments, .. } => attachments.as_slice(),
+            _ => &[],
+        };
         let source = chasm_model::async_questions::display(text)
-            .unwrap_or_else(|| chasm_model::browser_note::shown(text).to_owned());
+            .unwrap_or_else(|| chasm_model::browser_note::shown_with(text, attachments).to_owned());
         let copy = action_button(
             "copy-prompt",
             if copied { Icon::Check } else { Icon::Copy },
@@ -3953,7 +3985,7 @@ impl ChatView {
             CopyOf::Input(_) => "Copy the input as JSON",
             CopyOf::Reply(_) => "Copy the reply as Markdown",
             CopyOf::Prompt(_) => "Copy the prompt",
-            CopyOf::Layout(_) => "Copy the layout as JSON",
+            CopyOf::Layout(..) => "Copy the layout as JSON",
             CopyOf::Path(..) => "Copy path",
         };
         div()
@@ -4242,8 +4274,8 @@ pub(super) enum Well {
     Activity,
     /// The thoughts of a row.
     Thought,
-    /// The layout sent with a browser note.
-    Layout,
+    /// The layout sent with a browser note's crop, by the image's number.
+    Layout(usize),
 }
 
 /// "Read 2 files, searched once and ran 3 commands", for a session of
@@ -5057,8 +5089,8 @@ pub(super) enum Disclosure {
     Activity,
     /// What it sent back.
     Report,
-    /// The layout sent with a browser note.
-    Layout,
+    /// The layout sent with a browser note's crop, by the image's number.
+    Layout(usize),
 }
 
 impl Disclosure {
@@ -5068,7 +5100,7 @@ impl Disclosure {
             Self::Prompt => Well::Prompt,
             Self::Activity => Well::Activity,
             Self::Report => Well::Report,
-            Self::Layout => Well::Layout,
+            Self::Layout(image) => Well::Layout(image),
         }
     }
 }

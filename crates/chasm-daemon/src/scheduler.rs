@@ -1630,7 +1630,10 @@ fn prepare(
     if let Some(owed) = owed {
         let carried: u64 = attachments
             .iter()
-            .filter_map(|a| a.sent().map(|(_, bytes)| bytes))
+            .filter_map(|a| {
+                a.sent()
+                    .map(|(_, bytes)| bytes + crate::attach::layout_bytes(a))
+            })
             .sum();
         let budget = carry_budget(carried as usize, &prompt.text);
         if let Some(text) = crate::carry::render(shared, session, owed, budget)? {

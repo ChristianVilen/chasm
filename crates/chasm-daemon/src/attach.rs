@@ -8,7 +8,7 @@ use base64::Engine;
 use chasm_core::attachments;
 use chasm_core::channel::ChannelPaths;
 use chasm_model::PromptContent;
-use chasm_model::{Attachment, IMAGE_TYPES, MAX_ATTACHMENTS};
+use chasm_model::{Attachment, IMAGE_TYPES, MAX_ATTACHMENTS, browser_note};
 use chasm_shim_protocol::MAX_WRITE;
 
 /// The longest name an image attachment carries, in characters.
@@ -28,6 +28,17 @@ pub fn from_json(json: &str) -> Vec<Attachment> {
         eprintln!("chasmd: cannot decode stored attachments: {e}");
         Vec::new()
     })
+}
+
+/// A stored prompt of `text` with `attachments` as a draft takes it back:
+/// a browser note stored with its layout in its text, as notes once were,
+/// becomes its comment, with the layout on its crop
+/// ([`browser_note::adopt`]).
+pub fn editable(text: String, mut attachments: Vec<Attachment>) -> (String, Vec<Attachment>) {
+    match browser_note::adopt(&text, &mut attachments) {
+        Some(comment) => (comment, attachments),
+        None => (text, attachments),
+    }
 }
 
 /// Why `attachments` can't be kept with a draft or prompt, if they
@@ -58,6 +69,9 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
             }
             Attachment::Text { .. } => {}
         }
+        if a.layout().is_some_and(|l| !browser_note::is_layout(l)) {
+            return Err("a browser crop's layout isn't one".to_owned());
+        }
     }
     Ok(())
 }
@@ -68,16 +82,18 @@ pub fn check_refs(attachments: &[Attachment]) -> Result<(), String> {
 /// It reads no file, and doesn't look for a video, which goes by path.
 pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), String> {
     check_refs(attachments)?;
-    // As written: an image in base64, each with its source line.
+    // As written: an image in base64, each with its source line, and a
+    // crop's layout.
     let written: u64 = attachments
         .iter()
         .map(|a| {
             let line = source_line(paths, a).len() as u64;
-            line + match a {
-                Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
-                Attachment::Text { bytes, .. } => *bytes,
-                Attachment::Video { .. } => 0,
-            }
+            line + layout_bytes(a)
+                + match a {
+                    Attachment::Image { bytes, .. } => bytes.div_ceil(3) * 4,
+                    Attachment::Text { bytes, .. } => *bytes,
+                    Attachment::Video { .. } => 0,
+                }
         })
         .sum();
     if written > MAX_WRITE as u64 {
@@ -106,15 +122,17 @@ pub fn check(paths: &ChannelPaths, attachments: &[Attachment]) -> Result<(), Str
 
 /// What the agent gets for a prompt of `text` with `attachments`: each
 /// attachment in order, its [`source_line`] then an image as an image and
-/// a pasted text as text, or a video as its path alone, then `text`
-/// unless it is empty. The line lets the agent pass the file on by path.
-/// An attachment whose file can't be
-/// read, or no longer holds what it named, becomes a note saying so, so
-/// the prompt still goes. Each file read is [refreshed]: see
-/// [`attachments`] for how long that keeps it.
+/// a pasted text as text, or a video as its path alone. The prompt ends
+/// with `text` and the layouts of the delivered browser crops unless
+/// both are empty (see [`browser_note::wire`]). The source line
+/// lets the agent pass the file on by path. An attachment whose file can't
+/// be read, or no longer holds what it named, becomes a note saying so, so
+/// the prompt still goes, without its layout. Each file read is
+/// [refreshed]: see [`attachments`] for how long that keeps it.
 ///
 /// [refreshed]: attachments::refresh
 pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> Vec<PromptContent> {
+    let mut sent = Vec::with_capacity(attachments.len());
     let mut content: Vec<PromptContent> = attachments
         .iter()
         .flat_map(|a| match (a, part(paths, a)) {
@@ -123,30 +141,35 @@ pub fn content(paths: &ChannelPaths, text: &str, attachments: &[Attachment]) -> 
                 if let Some(blob) = a.blob() {
                     attachments::refresh(paths, blob.as_str());
                 }
+                sent.push(a.clone());
                 vec![PromptContent::Text(source_line(paths, a)), part]
             }
             (_, Err(note)) => vec![PromptContent::Text(note)],
         })
         .collect();
+    let text = browser_note::wire(text, &sent);
     if !text.is_empty() || content.is_empty() {
-        let instructions = crate::skill::prompt_prefix(text);
+        let instructions = crate::skill::prompt_prefix(&text);
         content.push(PromptContent::Text(format!("{instructions}{text}")));
     }
     content
 }
 
+/// The bytes at most a browser crop `a` adds to the prompt's text
+/// ([`browser_note::wire_bytes`]). None for any other attachment.
+pub fn layout_bytes(a: &Attachment) -> u64 {
+    a.layout().map_or(0, |l| browser_note::wire_bytes(l) as u64)
+}
+
 /// The line naming the file of attachment `a` that goes with it to the
-/// agent, as Claude Code names an image it reads:
-/// `[Image: source: /abs/path]`, or `[Pasted text: source: /abs/path]`;
-/// a video's own path, which is all it sends.
+/// agent ([`chasm_model::source_line`]), or a video's own path.
 pub fn source_line(paths: &ChannelPaths, a: &Attachment) -> String {
-    let (kind, blob) = match a {
-        Attachment::Image { blob, .. } => ("Image", blob),
-        Attachment::Text { blob, .. } => ("Pasted text", blob),
+    let blob = match a {
+        Attachment::Image { blob, .. } | Attachment::Text { blob, .. } => blob,
         Attachment::Video { path, .. } => return path.clone(),
     };
     let path = attachments::path(paths, blob.as_str());
-    format!("[{kind}: source: {}]", path.display())
+    chasm_model::source_line(a.is_image(), &path)
 }
 
 /// What pasted text attachment `a` holds; `None` for an image or one that
@@ -205,6 +228,7 @@ pub(crate) fn image_prompt(home: &std::path::Path) -> (Vec<PromptContent>, Strin
         height: 1,
         bytes: 4,
         name: None,
+        layout: None,
     };
     let line = source_line(&paths, &image);
     (content(&paths, "what is it?", &[image]), line)
@@ -233,6 +257,7 @@ mod tests {
                 height: 1,
                 bytes: 4,
                 name: None,
+                layout: None,
             },
             Attachment::Text {
                 blob: paste.parse().unwrap(),
@@ -295,6 +320,44 @@ mod tests {
     }
 
     #[test]
+    fn a_crop_sends_its_layout_only_if_it_goes_itself() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = paths(home.path());
+        let png = attachments::store(&paths, b"\x89PNG").unwrap();
+        let layout = |n: u32| format!(r#"{{"viewport":[{n}],"region":[],"elements":[]}}"#);
+        let crop = |blob: &str, n: u32| Attachment::Image {
+            blob: blob.parse().unwrap(),
+            media_type: "image/png".into(),
+            width: 1,
+            height: 1,
+            bytes: 4,
+            name: Some("browser-note.png".into()),
+            layout: Some(layout(n)),
+        };
+        let atts = [crop(&"0".repeat(64), 1), crop(&png, 2)];
+        let text = |content: Vec<PromptContent>| match content.last() {
+            Some(PromptContent::Text(text)) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        // The missing crop's layout stays out; the other is the agent's
+        // first image.
+        assert_eq!(
+            text(content(&paths, "fix", &atts)),
+            browser_note::wire("fix", &atts[1..])
+        );
+        assert!(text(content(&paths, "fix", &atts)).contains("(image 1)"));
+        assert!(!text(content(&paths, "fix", &atts)).contains(&layout(1)));
+        // With no comment, the layout still goes.
+        assert!(text(content(&paths, "", &atts[1..])).ends_with(&layout(2)));
+        assert_eq!(check_refs(&atts), Ok(()));
+        let mut bad = atts[1].clone();
+        if let Attachment::Image { layout, .. } = &mut bad {
+            *layout = Some("{}".into());
+        }
+        assert!(check_refs(&[bad]).is_err());
+    }
+
+    #[test]
     fn chasm_skills_expand_only_as_the_leading_command() {
         let home = tempfile::tempdir().unwrap();
         let paths = paths(home.path());
@@ -351,6 +414,7 @@ mod tests {
             height: 1,
             bytes: 3,
             name: None,
+            layout: None,
         };
         assert!(check(&paths, &[tiff]).is_err());
     }
@@ -367,6 +431,7 @@ mod tests {
             height: 1,
             bytes,
             name,
+            layout: None,
         };
         assert!(check_refs(&[image(&id, 3, Some("x".repeat(255)))]).is_ok());
         assert!(check_refs(&[image(&id, 3, Some("x".repeat(256)))]).is_err());

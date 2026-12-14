@@ -1711,6 +1711,7 @@ mod tests {
             height: 1,
             bytes: 1,
             name: None,
+            layout: None,
         };
         chat.update(cx, |chat, cx| {
             chat.facts = Some(super::super::facts::Facts {
