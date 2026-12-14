@@ -791,6 +791,178 @@ pub fn filter(rows: &[Row], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// A row the window chooser lists under a query, with the characters it
+/// matched, by index, in its title and path, and in its project's name,
+/// which its group's heading shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hit {
+    pub row: usize,
+    pub title: Vec<usize>,
+    pub path: Vec<usize>,
+    pub project: Vec<usize>,
+    /// A worktree listed only as the place of its tabs that match.
+    pub context: bool,
+}
+
+/// The window chooser's rows that match `query`, kept under their
+/// projects, and which of them matches best, by its place in the list.
+///
+/// Each word of the query must match a row's title, its project's name,
+/// or its path, as a run of characters or as the initials of its words,
+/// or else scattered: scattered matches are listed only when nothing
+/// matches better. A tab matches by its worktree's branch too. A match
+/// that starts a word, or is the whole text, beats one inside a word; a
+/// title beats a project's name, which beats a path.
+///
+/// The projects with a match are listed, best first, each with its
+/// worktrees that match or have a tab that does, best first, then those
+/// tabs in strip order. A worktree listed only for its tabs is
+/// [`Hit::context`]. Nothing typed lists every row, in order.
+pub fn group(rows: &[Row], query: &str) -> (Vec<Hit>, usize) {
+    use chasm_core::fuzzy::{Fit, STEP, find};
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        let hits = (0..rows.len()).map(|row| Hit {
+            row,
+            ..Hit::default()
+        });
+        return (hits.collect(), 0);
+    }
+    /// What a row's match ranks by: the weakest word's fit, then where
+    /// the words matched, then how well.
+    type Key = (Fit, i32, i32);
+    // A heading marks its project's name wherever a word is in it.
+    let in_project = |name: &str| {
+        let mut at: Vec<usize> = (words.iter())
+            .filter_map(|w| find(w, name).filter(|f| f.fit > Fit::Scattered))
+            .flat_map(|f| f.at)
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        at
+    };
+    // Each row's worktree row: its own, or the one listing its tabs.
+    let mut place = vec![0; rows.len()];
+    for (ix, row) in rows.iter().enumerate() {
+        place[ix] = match row.target {
+            Target::Tab(..) if ix > 0 => place[ix - 1],
+            _ => ix,
+        };
+    }
+    let matched: Vec<Option<(Key, Hit)>> = (rows.iter().enumerate())
+        .map(|(ix, row)| {
+            let mut hit = Hit {
+                row: ix,
+                ..Hit::default()
+            };
+            let mut key: Key = (Fit::Whole, 0, 0);
+            for word in &words {
+                let typed = crate::paths::tilde(word);
+                let typed = typed.trim_end_matches('/');
+                let branch = (place[ix] != ix).then(|| rows[place[ix]].title.as_str());
+                // By weight: the title, the project, a tab's branch, the
+                // path, which only a run matches.
+                let fields = [
+                    (3, Some(row.title.as_str()), word.to_owned()),
+                    (2, Some(row.project.as_str()), word.to_owned()),
+                    (1, branch, word.to_owned()),
+                    (0, Some(row.path.as_str()), typed),
+                ];
+                let (weight, found) = (fields.into_iter())
+                    .filter_map(|(weight, text, word)| {
+                        let found = find(word, text?)?;
+                        (weight > 0 || found.fit >= Fit::Inside).then_some((weight, found))
+                    })
+                    .max_by_key(|(weight, f)| (f.fit, *weight, f.score))?;
+                key = (key.0.min(found.fit), key.1 + weight, key.2 + found.score);
+                // The title is marked wherever the word runs in it, though
+                // the path matched better.
+                match weight {
+                    3 => hit.title.extend(found.at),
+                    0 => hit.path.extend(found.at),
+                    _ => {}
+                }
+                if weight != 3
+                    && let Some(f) = find(word, &row.title).filter(|f| f.fit >= Fit::Inside)
+                {
+                    hit.title.extend(f.at);
+                }
+            }
+            hit.project = in_project(&row.project);
+            for at in [&mut hit.title, &mut hit.path] {
+                at.sort_unstable();
+                at.dedup();
+            }
+            Some((key, hit))
+        })
+        .collect();
+    // Scattered matches only when nothing matches better.
+    let strong = matched.iter().flatten().any(|(k, _)| k.0 > Fit::Scattered);
+    let key = |ix: usize| {
+        matched[ix]
+            .as_ref()
+            .filter(|(k, _)| !strong || k.0 > Fit::Scattered)
+            .map(|(k, _)| (k.0, k.1, k.2.div_euclid(STEP)))
+    };
+    // Projects, by their worktrees, by their rows, in the rows' order.
+    let mut projects: Vec<Vec<Vec<usize>>> = Vec::new();
+    for (ix, row) in rows.iter().enumerate() {
+        let same =
+            ix > 0 && rows[ix - 1].project == row.project && rows[ix - 1].profile == row.profile;
+        if !same {
+            projects.push(Vec::new());
+        }
+        let project = projects.last_mut().expect("pushed");
+        match place[ix] == ix {
+            true => project.push(vec![ix]),
+            false => match project.last_mut() {
+                Some(worktree) => worktree.push(ix),
+                None => project.push(vec![ix]),
+            },
+        }
+    }
+    let best = |ixs: &[usize]| ixs.iter().filter_map(|ix| key(*ix)).max();
+    /// A worktree's rows that match, by its best.
+    type Ranked<'a> = Vec<(Key, &'a Vec<usize>)>;
+    let mut ranked: Vec<(Key, Ranked)> = projects
+        .iter()
+        .filter_map(|project| {
+            let mut worktrees: Vec<(Key, &Vec<usize>)> = (project.iter())
+                .filter_map(|w| Some((best(w)?, w)))
+                .collect();
+            // Stable: ties keep the rows' order.
+            worktrees.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+            Some((worktrees.first()?.0, worktrees))
+        })
+        .collect();
+    ranked.sort_by_key(|(k, _)| std::cmp::Reverse(*k));
+    let mut hits = Vec::new();
+    let mut top: Option<(Key, usize)> = None;
+    for (_, worktrees) in ranked {
+        for (_, rows_of) in worktrees {
+            for (n, ix) in rows_of.iter().enumerate() {
+                let Some(k) = key(*ix) else {
+                    // The worktree, for its tabs.
+                    if n == 0 {
+                        hits.push(Hit {
+                            row: *ix,
+                            project: in_project(&rows[*ix].project),
+                            context: true,
+                            ..Hit::default()
+                        });
+                    }
+                    continue;
+                };
+                if top.is_none_or(|(t, _)| k > t) {
+                    top = Some((k, hits.len()));
+                }
+                hits.push(matched[*ix].clone().expect("matched").1);
+            }
+        }
+    }
+    (hits, top.map_or(0, |(_, at)| at))
+}
+
 /// The picker's rows that match `query`, by index: each of its words
 /// matches a row's name, or a worktree's project and branch, as a
 /// subsequence, separators skipped, or is somewhere in its path. Without
@@ -961,6 +1133,11 @@ pub struct Chooser {
     shown: Vec<usize>,
     /// `shown` is best match first, not under section headings.
     ranked: bool,
+    /// The window chooser's rows shown under a query, as `shown`, with
+    /// what each matched; empty otherwise.
+    hits: Vec<Hit>,
+    /// Which of `shown` matches best: what typing highlights.
+    best: usize,
     /// The highlighted one of those.
     selected: usize,
     scroll: Reveal,
@@ -1014,6 +1191,8 @@ impl Chooser {
             query,
             shown,
             ranked: false,
+            hits: Vec::new(),
+            best: 0,
             selected,
             scroll,
             left: None,
@@ -1208,9 +1387,20 @@ impl Chooser {
                 self.shown = rank(&self.rows, &query);
                 self.ranked = !query.trim().is_empty();
             }
+            None if self.mode == Mode::Windows => {
+                let (hits, best) = group(&self.rows, &query);
+                self.shown = hits.iter().map(|h| h.row).collect();
+                self.hits = if query.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    hits
+                };
+                self.best = best;
+                self.ranked = false;
+            }
             None => {
                 self.shown = rank(&self.rows, &query);
-                self.ranked = self.mode == Mode::Windows && !query.trim().is_empty();
+                self.best = 0;
             }
         }
     }
@@ -1261,8 +1451,8 @@ impl Chooser {
             picker.unmade = None;
         }
         self.rebuild(cx);
-        self.selected = 0;
-        self.scroll.scroll_to_item(0);
+        self.selected = self.best;
+        self.scroll.scroll_to_item(self.best);
         cx.notify();
     }
 
@@ -1441,14 +1631,18 @@ impl Chooser {
                 .is_none_or(|p| p.project != row.project || p.profile != row.profile)
                 .then_some(false),
         };
-        // Another profile's row says whose: under its heading, or on
-        // itself when ranked.
-        let whose = || {
-            let scopes = self.scopes.as_ref()?;
-            crate::switcher::mark(&scopes.all, Some(&scopes.shown), row.profile.as_deref())
+        // Listing every profile's, each heading says whose its project is.
+        let whose_heading = heading.and_then(|_| {
+            let scopes = self.scopes.as_ref().filter(|s| s.everywhere)?;
+            let profile = row.profile.as_deref().unwrap_or(&scopes.shown);
+            crate::switcher::mark(&scopes.all, None, Some(profile))
+        });
+        // What it matched, and whether it is listed only for its tabs.
+        let hit = self.hits.get(at);
+        let context = hit.is_some_and(|h| h.context);
+        let marks = |text: &str, at: Option<&Vec<usize>>| {
+            crate::chat::composer::marked(text, at.map_or(&[][..], Vec::as_slice), &[])
         };
-        let whose_heading = heading.and_then(|_| whose());
-        let whose_row = whose().filter(|_| self.ranked);
         // A tab shown without its worktree's row above says whose it is.
         let orphan = match &row.target {
             Target::Tab(worktree, _) => !self.shown[..at]
@@ -1492,7 +1686,13 @@ impl Chooser {
             .rounded(style::radius::R7)
             .when(!unusable, |d| d.cursor_pointer())
             .when(selected, |d| d.bg(style::sel()))
-            .when(!selected, |d| d.hover(|s| s.bg(style::hover())))
+            // The pointer moves the highlight, so only one row is lit.
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if this.selected != at {
+                    this.selected = at;
+                    cx.notify();
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -1528,7 +1728,11 @@ impl Chooser {
                     .overflow_hidden()
                     .text_ellipsis()
                     .whitespace_nowrap()
-                    .text_color(style::text())
+                    .text_color(if context {
+                        style::faint()
+                    } else {
+                        style::text()
+                    })
                     .map(|d| {
                         // A worktree is named by its branch, a shell's tab
                         // by what it runs; a project to make by its name,
@@ -1555,7 +1759,7 @@ impl Chooser {
                         }
                     })
                     .when(row.verb.is_none(), |d| {
-                        d.child(SharedString::from(row.title.clone()))
+                        d.child(marks(&row.title, hit.map(|h| &h.title)))
                     }),
             )
             .child(
@@ -1572,7 +1776,7 @@ impl Chooser {
                     })
                     // The switcher says where a project resumes.
                     .when(!tab && !switch, |d| {
-                        d.child(SharedString::from(row.path.clone()))
+                        d.child(marks(&row.path, hit.map(|h| &h.path)))
                     })
                     .when(switch, |d| d.child(SharedString::from(row.detail.clone())))
                     .when(orphan, |d| d.child(SharedString::from(row.detail.clone()))),
@@ -1582,7 +1786,6 @@ impl Chooser {
                     .as_ref()
                     .map(|pr| sidebar::pr_badge(format!("chooser-pr-{at}"), pr, true)),
             )
-            .children(whose_row.map(|mark| mark.ty(style::ty::CAPTION).text_color(style::muted())))
             .when(row.current, |d| {
                 d.child(tag(if tab { "here" } else { "current" }))
             })
@@ -1616,7 +1819,7 @@ impl Chooser {
                     .flex()
                     .items_center()
                     .gap(style::r(8.))
-                    .child(SharedString::from(row.project.clone()))
+                    .child(marks(&row.project, hit.map(|h| &h.project)))
                     .children(whose_heading)
             }))
             .child(line)
@@ -2097,7 +2300,7 @@ mod tests {
     fn the_window_chooser_matches_names_across_separators() {
         let view = view();
         let rows = window_rows(&model(), Some(&view), None);
-        let found = |q: &str| titles(&rows, &rank(&rows, q));
+        let found = |q: &str| titles(&rows, &grouped(&rows, q));
         assert_eq!(found("featlogin"), ["feat-login"]);
         assert_eq!(found("FIXCRASH"), ["fix-crash"]);
         // A worktree named by the query comes before its tabs, which
@@ -2108,7 +2311,133 @@ mod tests {
         assert_eq!(found("fc")[0], "fix-crash");
         assert!(found("nothing").is_empty());
         // Nothing typed lists every row in order.
-        assert_eq!(rank(&rows, ""), filter(&rows, ""));
+        assert_eq!(grouped(&rows, ""), filter(&rows, ""));
+    }
+
+    /// The rows [`group`] lists for `query`, by index.
+    fn grouped(rows: &[Row], query: &str) -> Vec<usize> {
+        group(rows, query).0.iter().map(|h| h.row).collect()
+    }
+
+    /// The window chooser's rows of two projects: "aven", whose
+    /// macos-test-speed worktree has a tab "Rotate keys", and whose main
+    /// one has "Troubleshooting Vault"; then "scratch", whose main
+    /// worktree is in ~/code/test-repo, with a tab "Contest notes".
+    fn search_rows() -> Vec<Row> {
+        let worktree = |project: &str, path: &str, branch: &str| Row {
+            target: Target::Worktree(wt(path)),
+            project: project.into(),
+            title: branch.into(),
+            path: path.into(),
+            ..Row::default()
+        };
+        let tab = |project: &str, path: &str, n: u16, name: &str| Row {
+            target: Target::Tab(wt(path), ulid(n)),
+            project: project.into(),
+            title: name.into(),
+            path: path.into(),
+            ..Row::default()
+        };
+        vec![
+            worktree("aven", "~/code/aven", "main"),
+            tab("aven", "~/code/aven", 1, "Troubleshooting Vault"),
+            worktree(
+                "aven",
+                "~/code/aven__worktrees/macos-test-speed",
+                "macos-test-speed",
+            ),
+            tab(
+                "aven",
+                "~/code/aven__worktrees/macos-test-speed",
+                2,
+                "Rotate keys",
+            ),
+            worktree("scratch", "~/code/test-repo", "main"),
+            tab("scratch", "~/code/test-repo", 3, "Contest notes"),
+        ]
+    }
+
+    #[test]
+    fn a_query_keeps_matches_under_their_projects_best_first() {
+        let rows = search_rows();
+        let found = |q: &str| titles(&rows, &grouped(&rows, q));
+        // Each project's matches stay under it; a matching tab keeps its
+        // worktree above it, as context when it doesn't match itself.
+        let (hits, best) = group(&rows, "contest");
+        assert_eq!(
+            titles(&rows, &hits.iter().map(|h| h.row).collect::<Vec<_>>()),
+            ["main", "Contest notes"]
+        );
+        assert_eq!(
+            hits.iter().map(|h| h.context).collect::<Vec<_>>(),
+            [true, false]
+        );
+        // The best match is highlighted first, not its worktree.
+        assert_eq!(best, 1);
+        // A project's name lists all of it.
+        assert_eq!(found("scratch"), ["main", "Contest notes"]);
+        // A tab matches by its worktree's branch too.
+        assert_eq!(found("macos rotate"), ["macos-test-speed", "Rotate keys"]);
+        // The project with the best match leads.
+        assert_eq!(found("rotate")[0], "macos-test-speed");
+        let (hits, _) = group(&rows, "notes");
+        assert_eq!(rows[hits[0].row].project, "scratch");
+    }
+
+    #[test]
+    fn runs_and_word_starts_rank_over_scattered_matches_which_drop_out() {
+        let rows = search_rows();
+        let (hits, best) = group(&rows, "test");
+        let listed: Vec<(&str, &str, bool)> = (hits.iter())
+            .map(|h| {
+                (
+                    rows[h.row].project.as_str(),
+                    rows[h.row].title.as_str(),
+                    h.context,
+                )
+            })
+            .collect();
+        // "macos-test-speed" by its name beats ~/code/test-repo by its
+        // path, which beats "Contest" inside a word. "Troubleshooting
+        // Vault" only has the letters scattered: left out. "Rotate keys"
+        // matches by its worktree's branch.
+        assert_eq!(
+            listed,
+            [
+                ("aven", "macos-test-speed", false),
+                ("aven", "Rotate keys", false),
+                ("scratch", "main", false),
+                ("scratch", "Contest notes", false),
+            ]
+        );
+        assert_eq!(best, 0);
+        // With nothing better, scattered matches are listed.
+        assert_eq!(
+            titles(&rows, &grouped(&rows, "tbvt")),
+            ["main", "Troubleshooting Vault"]
+        );
+    }
+
+    #[test]
+    fn hits_mark_the_characters_matched() {
+        let rows = search_rows();
+        let (hits, _) = group(&rows, "test");
+        // The run starting a word in the name.
+        assert_eq!(hits[0].title, [6, 7, 8, 9]);
+        assert!(hits[0].path.is_empty());
+        // A tab found by its branch marks nothing of its name.
+        assert!(hits[1].title.is_empty());
+        // Found by its path: marked there, its branch not.
+        assert!(hits[2].title.is_empty());
+        assert_eq!(hits[2].path, [7, 8, 9, 10]);
+        // Inside a word, though its path matches better.
+        assert_eq!(hits[3].title, [3, 4, 5, 6]);
+        // The heading marks its project's name, for each word in it; a
+        // context row marks nothing of its own.
+        let (hits, _) = group(&rows, "av rot");
+        assert_eq!(hits[0].project, [0, 1]);
+        assert!(hits[0].context && hits[0].title.is_empty());
+        assert_eq!(hits[1].title, [0, 1, 2]);
     }
 
     #[test]
@@ -2151,8 +2480,11 @@ mod tests {
             ]
         );
         // A search finds another profile's worktree as it does the shown's.
-        assert_eq!(titles(&rows, &rank(&rows, "job")), ["main"]);
-        assert_eq!(rows[rank(&rows, "job")[0]].profile.as_deref(), Some("work"));
+        assert_eq!(titles(&rows, &grouped(&rows, "job")), ["main"]);
+        assert_eq!(
+            rows[grouped(&rows, "job")[0]].profile.as_deref(),
+            Some("work")
+        );
     }
 
     /// The window chooser of a profile shown with more windows than fit,

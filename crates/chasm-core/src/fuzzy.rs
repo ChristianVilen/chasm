@@ -28,10 +28,7 @@ pub const STEP: i32 = 32;
 
 /// `text` lowercased without the separators `-`, `_`, `.` and space.
 fn compact(text: &[char]) -> Vec<char> {
-    text.iter()
-        .copied()
-        .filter(|c| !matches!(c, '-' | '_' | '.' | ' '))
-        .collect()
+    text.iter().copied().filter(|c| !is_separator(*c)).collect()
 }
 
 /// How well `query` matches `text` as a subsequence, ignoring case: the
@@ -52,6 +49,107 @@ pub fn positions(query: &str, text: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// How a query's characters fall in a text, weakest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Fit {
+    /// Spread over the text, some of it inside words: "test" in
+    /// "Troubleshooting".
+    Scattered,
+    /// In runs that each start a word: "sad" in "slack-agent-dev".
+    Initials,
+    /// In one run inside a word, separators aside: "est" in "test".
+    Inside,
+    /// In one run starting a word, separators aside: "repo" in
+    /// "test-repo".
+    WordStart,
+    /// The text starts with it, separators aside.
+    Prefix,
+    /// It is the whole text, separators aside.
+    Whole,
+}
+
+/// How a query matches a text: how it falls, its [`score`], and the
+/// characters it matched, by index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub fit: Fit,
+    pub score: i32,
+    pub at: Vec<usize>,
+}
+
+/// How `query` matches `text`, ignoring case; `None` if it doesn't. A
+/// run of the query's characters in the text, separators skipped, is
+/// matched where it starts a word if it does anywhere, else where it
+/// first is; otherwise the characters are [`positions`]'. An empty
+/// query matches everything whole.
+pub fn find(query: &str, text: &str) -> Option<Found> {
+    let (score, aligned) = align(query, text, true)?;
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let typed: Vec<char> = query.chars().map(lower).collect();
+    let q = compact(&typed);
+    if q.is_empty() {
+        return Some(Found {
+            fit: Fit::Whole,
+            score,
+            at: Vec::new(),
+        });
+    }
+    let raw: Vec<char> = text.chars().collect();
+    let t: Vec<char> = raw.iter().copied().map(lower).collect();
+    let whole = compact(&t);
+    let runs: Vec<Vec<usize>> = (0..t.len()).filter_map(|s| run(&q, &t, s)).collect();
+    let (fit, at) = match runs.iter().find(|r| boundary(&raw, r[0])) {
+        Some(r) if whole == q => (Fit::Whole, r.clone()),
+        Some(r) if whole.starts_with(&q) && r[0] == runs[0][0] => (Fit::Prefix, r.clone()),
+        Some(r) => (Fit::WordStart, r.clone()),
+        None if !runs.is_empty() => (Fit::Inside, runs[0].clone()),
+        None => {
+            let initials = (aligned.iter().enumerate())
+                .filter(|(i, j)| *i == 0 || aligned[i - 1] + 1 != **j)
+                .all(|(_, j)| boundary(&raw, *j));
+            let fit = match initials {
+                true => Fit::Initials,
+                false => Fit::Scattered,
+            };
+            (fit, aligned)
+        }
+    };
+    Some(Found { fit, score, at })
+}
+
+/// The characters of `t` that match `q` in one run from `start`, skipping
+/// separators after its first.
+fn run(q: &[char], t: &[char], start: usize) -> Option<Vec<usize>> {
+    if t[start] != q[0] {
+        return None;
+    }
+    let mut at = vec![start];
+    let mut j = start + 1;
+    for &c in &q[1..] {
+        while t.get(j).is_some_and(|x| *x != c && is_separator(*x)) {
+            j += 1;
+        }
+        if t.get(j) != Some(&c) {
+            return None;
+        }
+        at.push(j);
+        j += 1;
+    }
+    Some(at)
+}
+
+fn is_separator(c: char) -> bool {
+    matches!(c, '-' | '_' | '.' | ' ')
+}
+
+/// Whether the character at `j` starts a word: the text's first, one
+/// after a separator, `/` or `:`, or a capital after a small letter.
+fn boundary(raw: &[char], j: usize) -> bool {
+    j == 0
+        || matches!(raw[j - 1], '/' | '-' | '_' | '.' | ':' | ' ')
+        || (raw[j - 1].is_lowercase() && raw[j].is_uppercase())
+}
+
 /// [`score`], and with `trace` the characters it matched.
 fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
     let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
@@ -69,12 +167,7 @@ fn align(query: &str, text: &str, trace: bool) -> Option<(i32, Vec<usize>)> {
     if q.len() > t.len() {
         return None;
     }
-    let bonus = |j: usize| {
-        let boundary = j == 0
-            || matches!(raw[j - 1], '/' | '-' | '_' | '.' | ':' | ' ')
-            || (raw[j - 1].is_lowercase() && raw[j].is_uppercase());
-        if boundary { BOUNDARY } else { 0 }
-    };
+    let bonus = |j: usize| if boundary(&raw, j) { BOUNDARY } else { 0 };
     const NONE: i32 = i32::MIN / 2;
     // `row[j]`: the best score of the query so far with its last
     // character matched at `j`.
@@ -222,5 +315,36 @@ mod tests {
         // Word starts are preferred over earlier letters inside words.
         assert_eq!(positions("sad", "slack-agent-dev"), [0, 6, 12]);
         assert!(positions("x", "slack-agent-dev").is_empty());
+    }
+
+    #[test]
+    fn find_says_how_the_query_falls() {
+        let fit = |q: &str, t: &str| find(q, t).map(|f| f.fit);
+        assert_eq!(fit("test", "test"), Some(Fit::Whole));
+        assert_eq!(fit("testrepo", "test-repo"), Some(Fit::Whole));
+        assert_eq!(fit("test", "test-repo"), Some(Fit::Prefix));
+        assert_eq!(fit("test", "macos-test-speed"), Some(Fit::WordStart));
+        assert_eq!(fit("test", "~/code/test-repo"), Some(Fit::WordStart));
+        assert_eq!(fit("test", "contest"), Some(Fit::Inside));
+        assert_eq!(fit("sad", "slack-agent-dev"), Some(Fit::Initials));
+        assert_eq!(
+            fit("test", "Troubleshooting Slow Font Loading"),
+            Some(Fit::Scattered)
+        );
+        assert_eq!(fit("x", "test"), None);
+        assert!(Fit::Scattered < Fit::Initials && Fit::Inside < Fit::WordStart);
+    }
+
+    #[test]
+    fn find_marks_the_run_at_a_word_start_first() {
+        let at = |q: &str, t: &str| find(q, t).map(|f| f.at).unwrap_or_default();
+        // "contest-test": the run starting a word, not the earlier one.
+        assert_eq!(at("test", "contest-test"), [8, 9, 10, 11]);
+        assert_eq!(at("test", "contest"), [3, 4, 5, 6]);
+        // Separators inside the run are skipped, not marked.
+        assert_eq!(at("testrepo", "test-repo"), [0, 1, 2, 3, 5, 6, 7, 8]);
+        // Scattered, as aligned.
+        assert_eq!(at("sad", "slack-agent-dev"), [0, 6, 12]);
+        assert_eq!(find("", "x").map(|f| f.fit), Some(Fit::Whole));
     }
 }

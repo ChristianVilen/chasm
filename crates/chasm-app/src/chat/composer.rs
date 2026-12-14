@@ -2810,7 +2810,7 @@ fn menu_row(lit: bool) -> Div {
 
 /// `text` with the characters at `hits` in the accent, bold, and those
 /// at `colored` in their color.
-fn marked(text: &str, hits: &[usize], colored: &[(usize, gpui::Rgba)]) -> StyledText {
+pub(crate) fn marked(text: &str, hits: &[usize], colored: &[(usize, gpui::Rgba)]) -> StyledText {
     let mut runs: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
     for (n, (at, c)) in text.char_indices().enumerate() {
         let hit = hits.contains(&n);
