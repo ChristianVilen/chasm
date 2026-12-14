@@ -3879,6 +3879,7 @@ impl Shell {
                         .update(cx, |pane, cx| pane.modifiers_changed(cx));
                 }
             }))
+            .on_key_down(cx.listener(Self::unclaimed_esc))
             .on_action(|_: &Quit, window, cx| Actions::close_window(window, cx))
             .relative()
             .size_full()

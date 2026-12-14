@@ -80,15 +80,28 @@ impl ChatView {
             return Some(why);
         }
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
-        let any = (view.into_iter().flat_map(|v| v.rows.values().rev())).any(is_rewindable);
+        let any = (view.into_iter().flat_map(|v| v.rows.values().rev())).any(is_rewindable)
+            || self.minimap.earlier.iter().any(|p| p.rewindable);
         (!any).then_some("No prompt of this session can be edited from.")
     }
 
     /// The prompts of the main conversation that the session can be
-    /// rewound to before, oldest first, each with what its turn did; never
-    /// none.
+    /// rewound to before, oldest first; never none. Those on pages the
+    /// transcript hasn't loaded are as chasmd listed them; each loaded one
+    /// has what its turn did too.
     pub fn rewind_prompts(&self, cx: &App) -> Result<Vec<Prompt>, &'static str> {
         self.rewind_eligible(cx)?;
+        let earlier = (self.minimap.earlier.iter())
+            .filter(|p| p.rewindable)
+            .map(|p| {
+                Prompt::from_message(
+                    p.id.clone(),
+                    &p.text,
+                    &p.attachments,
+                    String::new(),
+                    p.at_ms,
+                )
+            });
         let view = self.view(self.hub.read(cx), &ScopeId::Main {});
         let rows: Vec<&chasm_protocol::TimelineRow> =
             view.into_iter().flat_map(|v| v.rows.values()).collect();
@@ -96,39 +109,38 @@ impl ChatView {
         // Each prompt's turn runs to the next prompt, whoever sent it.
         let turns =
             rows.chunk_by(|_, next| !matches!(next.item.body, ItemBody::UserMessage { .. }));
-        let prompts: Vec<Prompt> = turns
-            .filter_map(|turn| {
-                let (first, work) = turn.split_first()?;
-                if !is_rewindable(first) {
-                    return None;
-                }
-                let ItemBody::UserMessage {
-                    text, attachments, ..
-                } = &first.item.body
-                else {
-                    return None;
-                };
-                let calls: Vec<&chasm_protocol::TimelineRow> = (work.iter().copied())
-                    .filter(|r| {
-                        matches!(
-                            r.item.body,
-                            ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
-                        )
-                    })
-                    .collect();
-                let work = match calls.is_empty() {
-                    true => String::new(),
-                    false => super::rows::run_sentence(&calls, harness, false),
-                };
-                Some(Prompt::from_message(
-                    first.item.id.clone(),
-                    text,
-                    attachments,
-                    work,
-                    first.item.at_ms,
-                ))
-            })
-            .collect();
+        let loaded = turns.filter_map(|turn| {
+            let (first, work) = turn.split_first()?;
+            if !is_rewindable(first) {
+                return None;
+            }
+            let ItemBody::UserMessage {
+                text, attachments, ..
+            } = &first.item.body
+            else {
+                return None;
+            };
+            let calls: Vec<&chasm_protocol::TimelineRow> = (work.iter().copied())
+                .filter(|r| {
+                    matches!(
+                        r.item.body,
+                        ItemBody::ToolCall { .. } | ItemBody::Subagent { .. }
+                    )
+                })
+                .collect();
+            let work = match calls.is_empty() {
+                true => String::new(),
+                false => super::rows::run_sentence(&calls, harness, false),
+            };
+            Some(Prompt::from_message(
+                first.item.id.clone(),
+                text,
+                attachments,
+                work,
+                first.item.at_ms,
+            ))
+        });
+        let prompts: Vec<Prompt> = earlier.chain(loaded).collect();
         if prompts.is_empty() {
             return Err("No prompt of this session can be edited from.");
         }

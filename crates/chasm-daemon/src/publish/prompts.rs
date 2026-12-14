@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 
 use chasm_model::reducer::ItemSeq;
-use chasm_model::{Item, ItemBody, ScopeId};
+use chasm_model::{Item, ItemBody, ItemStatus, ScopeId};
 use chasm_protocol::{PromptSummary, TimelinePos};
 use rusqlite::params;
 
@@ -34,12 +34,19 @@ enum Found {
 impl Found {
     fn of(seq: ItemSeq, item: &Item) -> Self {
         match &item.body {
-            ItemBody::UserMessage { text, .. } => Found::Prompt(PromptSummary {
+            ItemBody::UserMessage {
+                text,
+                action,
+                attachments,
+                ..
+            } => Found::Prompt(PromptSummary {
                 id: item.id.clone(),
                 pos: TimelinePos(seq.0),
                 text: start(text),
                 at_ms: item.at_ms,
                 reply_ms: None,
+                attachments: attachments.clone(),
+                rewindable: action.is_some() && item.status == ItemStatus::Complete,
             }),
             ItemBody::AssistantText { .. } | ItemBody::Reasoning { .. } => Found::Reply(item.at_ms),
             _ => Found::Other,
@@ -79,7 +86,11 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                CASE WHEN bare GLOB 'user:*' \
                  THEN substr(ltrim(json_extract(item, '$.body.UserMessage.text'), \
                    ' ' || char(9, 10, 13)), 1, ?4) END, \
-               reply \
+               reply, \
+               CASE WHEN bare GLOB 'user:*' \
+                 THEN json_extract(item, '$.body.UserMessage.attachments') END, \
+               bare GLOB 'user:*' AND json_extract(item, '$.status') = 'Complete' \
+                 AND json_extract(item, '$.body.UserMessage.action') IS NOT NULL \
              FROM (SELECT seq, item_id, bare, item, \
                  bare GLOB 'msg:*' OR bare GLOB 'text:*' OR bare GLOB 'reasoning:*' AS reply \
                FROM (SELECT seq, item_id, replace(item_id, 'fork:', '') AS bare, item \
@@ -117,6 +128,17 @@ pub fn before(items: &Items, before: TimelinePos) -> Result<Vec<PromptSummary>, 
                             text: start(&text),
                             at_ms,
                             reply_ms: None,
+                            attachments: match r.get::<_, Option<String>>(5)? {
+                                Some(json) => serde_json::from_str(&json).map_err(|e| {
+                                    rusqlite::Error::FromSqlConversionFailure(
+                                        5,
+                                        rusqlite::types::Type::Text,
+                                        Box::new(e),
+                                    )
+                                })?,
+                                None => Vec::new(),
+                            },
+                            rewindable: r.get(6)?,
                         }),
                         (None, true) => Found::Reply(at_ms),
                         (None, false) => Found::Other,
@@ -271,6 +293,59 @@ mod tests {
         assert_eq!(
             got[MAX_PROMPTS - 1],
             ("added".to_owned(), n + 2, 3 * MAX_PROMPTS as i64 + 1, None)
+        );
+    }
+
+    /// A complete prompt chasm sent can be rewound to, cached or not, and
+    /// each carries its attachments; one chasm didn't send or that didn't
+    /// complete can't.
+    #[test]
+    fn prompts_say_whether_they_can_be_rewound_to() {
+        let sent = |n: u64, status: ItemStatus, attachments: Vec<chasm_model::Attachment>| {
+            let mut item = prompt(n, &format!("p{n}"));
+            item.status = status;
+            if let ItemBody::UserMessage {
+                action,
+                attachments: carried,
+                ..
+            } = &mut item.body
+            {
+                *action = Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap());
+                *carried = attachments;
+            }
+            item
+        };
+        let pasted = chasm_model::Attachment::Text {
+            blob: "a".repeat(64).parse().unwrap(),
+            bytes: 6,
+            lines: 1,
+        };
+        let (_tmp, cache) = fixture(vec![
+            sent(0, ItemStatus::Complete, vec![pasted.clone()]),
+            prompt(1, "typed in the agent"),
+            sent(2, ItemStatus::Interrupted, Vec::new()),
+        ]);
+        let mut added = sent(4, ItemStatus::Complete, vec![pasted.clone()]);
+        added.id = ItemId::user("u-added");
+        let newer = [(ItemSeq(3), &added)];
+        let items = Items {
+            cache: &cache,
+            session: SESSION,
+            newer: newer.to_vec(),
+        };
+        let got: Vec<(bool, Vec<chasm_model::Attachment>)> = before(&items, TimelinePos(10))
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.rewindable, p.attachments))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (true, vec![pasted.clone()]),
+                (false, Vec::new()),
+                (false, Vec::new()),
+                (true, vec![pasted]),
+            ]
         );
     }
 

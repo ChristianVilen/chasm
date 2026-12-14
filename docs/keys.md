@@ -358,7 +358,9 @@ choose one with ⌥⌘E first.
 
 While the agent is idle, press Esc twice within half a second to open
 Rewind in place of the composer. It lists the session's prompts as a
-timeline that ends at **Now**, which is selected and rewinds nothing. Press
+timeline of every prompt the session can be rewound to, including those
+too far back for the transcript to have loaded yet, that ends at **Now**,
+which is selected and rewinds nothing. Press
 ↑ once to choose the latest prompt, then ↑ again for older prompts; ↓ steps
 forward, Home chooses the oldest prompt, End returns to **Now**, and 1 to 9
 choose a prompt by its number. A click on a row, or on a prompt in the
@@ -376,7 +378,9 @@ and puts the transcript back where it was. Agents started by the session
 keep running and retain their worktrees and branches.
 
 Double Esc works anywhere in the chat unless the first Esc stops a running
-turn or closes a menu. You can't rebind double Esc. The `edit-last-prompt`
+turn or closes a menu. It also works while a chat is shown and focus is in
+no pane, such as after launch or a click in the sidebar; a terminal, an
+editor or an open dialog keeps its Esc. You can't rebind double Esc. The `edit-last-prompt`
 command and the pencil on a prompt open Rewind too, the pencil at its
 prompt.
 

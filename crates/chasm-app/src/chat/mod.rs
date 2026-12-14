@@ -1613,7 +1613,8 @@ impl ChatView {
         let prompts = self.prompt_rows(cx);
         self.list_earlier(cx);
         self.minimap.set_prompts(prompts);
-        self.resume_jump(cx);
+        self.refresh_rewind(cx);
+        self.resume_jump(window, cx);
         self.refresh_find(cx);
         // A first match in a new page or live edit can open a run
         // during render. Its calls need another projection to appear.
@@ -1972,7 +1973,7 @@ fn timeline_view<'a>(hub: &'a SyncHub, held: &Held) -> Option<&'a TimelineView> 
     }
 }
 
-fn timeline(session: SessionId, scope: ScopeId) -> Topic {
+pub(crate) fn timeline(session: SessionId, scope: ScopeId) -> Topic {
     Topic::Timeline {
         session,
         scope,

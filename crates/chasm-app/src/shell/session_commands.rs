@@ -258,6 +258,37 @@ impl Shell {
         });
         cx.notify();
     }
+
+    /// An Esc that reached the window's root untaken while the keys are
+    /// the shell's own, as after launch or a click on the sidebar, or the
+    /// shown chat's pane holds them: the chat shown counts it toward its
+    /// Esc Esc as one inside it. Focus in a pane, a chat's, a terminal's
+    /// or an editor's, keeps its Esc there, and an overlay, the prefix or
+    /// a menu keeps it too.
+    pub(super) fn unclaimed_esc(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "escape" || self.holds_focus() {
+            return;
+        }
+        let Some(chat) = self.selected_chat().cloned() else {
+            return;
+        };
+        if !self.visible_chats().contains(&chat.entity_id()) {
+            return;
+        }
+        let parked = self.selected_slot().map(|slot| &slot.focus);
+        let shells = match window.focused(cx) {
+            None => true,
+            Some(focused) => focused == self.focus || parked == Some(&focused),
+        };
+        if shells {
+            chat.update(cx, |chat, cx| chat.rewind_key(event, window, cx));
+        }
+    }
 }
 
 fn composer_menu(cmd: Cmd) -> ComposerMenu {
@@ -266,5 +297,120 @@ fn composer_menu(cmd: Cmd) -> ComposerMenu {
         Cmd::ChooseEffort => ComposerMenu::Effort,
         Cmd::ChooseAgent => ComposerMenu::Agent,
         _ => ComposerMenu::Model,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_model::{Item, ItemBody, ItemStatus, ScopeId};
+    use chasm_protocol::{ItemRev, ServerMsg, SessionStatus, SubId, TimelinePos, TimelineRow};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+
+    use super::super::side_chat::tests::{PARENT, shown};
+    use super::super::tests::id;
+    use super::*;
+    use crate::sync::SyncHub;
+
+    /// The shown chat, its session's transcript a prompt Chasm sent and
+    /// its reply.
+    fn shown_chat(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Shell>, Entity<ChatView>, &mut VisualTestContext) {
+        let (shell, cx) = shown(cx, SessionStatus::Idle {}, false, 1);
+        let chat = shell.read_with(cx, |shell, _| shell.slots[&id(1)].chat.clone().unwrap());
+        let row = |pos: u64, body: ItemBody| TimelineRow {
+            pos: TimelinePos(pos),
+            rev: ItemRev { epoch: 1, n: 1 },
+            item: Item {
+                id: chasm_model::ItemId::user(&format!("i{pos}")),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: None,
+                status: ItemStatus::Complete,
+                at_ms: 0,
+                body,
+            },
+            text_total: None,
+        };
+        let rows = vec![
+            row(
+                0,
+                ItemBody::UserMessage {
+                    text: "first".into(),
+                    action: Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap()),
+                    attachments: Vec::new(),
+                    source: None,
+                },
+            ),
+            row(
+                1,
+                ItemBody::AssistantText {
+                    text: "One.".into(),
+                    resume_at: None,
+                },
+            ),
+        ];
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let topic = crate::chat::timeline(id(PARENT), ScopeId::Main {});
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&topic).unwrap());
+        let sub = SubId(400);
+        let events = vec![
+            chasm_client::Event::Resubscribed { handle, sub },
+            chasm_client::Event::Topic {
+                handle,
+                msg: ServerMsg::Snapshot {
+                    sub,
+                    seq: 0,
+                    body: chasm_protocol::TopicSnapshot::Timeline {
+                        rows,
+                        len: 2,
+                        older: None,
+                    },
+                },
+            },
+        ];
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+        (shell, chat, cx)
+    }
+
+    fn rewinding(chat: &Entity<ChatView>, cx: &mut VisualTestContext) -> bool {
+        chat.read_with(cx, |chat, _| chat.rewinding())
+    }
+
+    /// With the shell's own focus, as after launch or a click on the
+    /// sidebar, Esc Esc opens the shown chat's rewind; one Esc doesn't.
+    #[gpui::test]
+    fn esc_esc_rewinds_the_shown_chat_from_the_shells_focus(cx: &mut TestAppContext) {
+        let (shell, chat, cx) = shown_chat(cx);
+        let own = shell.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&own, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| own.is_focused(window)));
+        cx.simulate_keystrokes("escape");
+        assert!(!rewinding(&chat, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(rewinding(&chat, cx));
+    }
+
+    /// The armed prefix keeps its Esc, which disarms it and begins no
+    /// pair.
+    #[gpui::test]
+    fn the_armed_prefix_keeps_its_esc(cx: &mut TestAppContext) {
+        let (shell, chat, cx) = shown_chat(cx);
+        let own = shell.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&own, cx));
+        shell.update_in(cx, |shell, window, cx| shell.arm_prefix(window, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        assert!(!shell.read_with(cx, |shell, _| shell.prefix.is_armed()));
+        // Until it is let go, a key the prefix took is its own.
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse("escape").unwrap(),
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(!rewinding(&chat, cx), "the prefix's Esc began no pair");
+        cx.simulate_keystrokes("escape");
+        assert!(rewinding(&chat, cx));
     }
 }

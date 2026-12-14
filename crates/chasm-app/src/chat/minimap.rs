@@ -229,6 +229,12 @@ impl Minimap {
         self.list.is_some()
     }
 
+    /// The ask for the earlier prompts on its way.
+    #[cfg(test)]
+    pub(super) fn asking(&self) -> Option<FetchId> {
+        self.asking.map(|(req, _)| req)
+    }
+
     /// The list's filter field.
     #[cfg(test)]
     pub(super) fn filter_focus(&self, cx: &App) -> Option<FocusHandle> {
@@ -343,12 +349,23 @@ impl ChatView {
         let earlier = self.minimap.earlier.len();
         self.minimap.jump = None;
         if let Some(p) = self.minimap.earlier.get(k) {
-            self.minimap.jump = Some(p.id.clone());
-            self.load_older(&ScopeId::Main {}, cx);
+            let id = p.id.clone();
+            self.jump_to_earlier(&id, cx);
         } else if let Some(&row) = self.minimap.prompts.get(k - earlier) {
             self.scroll_to_prompt(row);
         }
         cx.notify();
+    }
+
+    /// Loads pages until the earlier prompt `id` arrives, if it is one;
+    /// whether it is.
+    pub(super) fn jump_to_earlier(&mut self, id: &ItemId, cx: &mut Context<Self>) -> bool {
+        if !self.minimap.earlier.iter().any(|p| p.id == *id) {
+            return false;
+        }
+        self.minimap.jump = Some(id.clone());
+        self.load_older(&ScopeId::Main {}, cx);
+        true
     }
 
     /// Whether a jump waits for an earlier page.
@@ -362,8 +379,9 @@ impl ChatView {
     }
 
     /// Goes on with a jump to an earlier prompt once rows changed: to the
-    /// prompt once it is loaded, else to the next older page.
-    pub(super) fn resume_jump(&mut self, cx: &mut Context<Self>) {
+    /// prompt once it is loaded, else to the next older page. Rewinding,
+    /// the transcript goes to where the conversation would end instead.
+    pub(super) fn resume_jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.minimap.jump.clone() else {
             return;
         };
@@ -373,7 +391,10 @@ impl ChatView {
             .position(|r| matches!(&r.key, RowKey::Item(ScopeId::Main {}, item) if *item == id));
         if let Some(row) = loaded {
             self.minimap.jump = None;
-            self.scroll_to_prompt(row);
+            match self.rewinding() {
+                true => self.follow_cut(window, cx),
+                false => self.scroll_to_prompt(row),
+            }
         } else if self.minimap.earlier.iter().any(|p| p.id == id) {
             self.load_older(&ScopeId::Main {}, cx);
         } else {
@@ -456,6 +477,7 @@ impl ChatView {
         self.minimap.earlier = prompts.clone();
         self.list_earlier(cx);
         self.minimap.recount();
+        self.refresh_rewind(cx);
         cx.notify();
     }
 
@@ -1310,6 +1332,8 @@ mod tests {
                 text: format!("Question {t}"),
                 at_ms: 0,
                 reply_ms: None,
+                attachments: Vec::new(),
+                rewindable: false,
             })
             .collect();
         let body = Ok(FetchBody::SessionPrompts { prompts });

@@ -264,7 +264,7 @@ impl Shell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use chasm_protocol::layout::{Node, Ratio, WorkspaceSelection, WorktreeLayout};
     use chasm_protocol::{Disposition, Row, SessionStatus};
     use gpui::{TestAppContext, VisualTestContext};
@@ -274,7 +274,7 @@ mod tests {
     use super::*;
 
     /// The parent, and its side chats: the one in a pane, and one closed.
-    const PARENT: u8 = 0;
+    pub(in crate::shell) const PARENT: u8 = 0;
     const OPEN: u8 = 1;
     const CLOSED: u8 = 2;
 
@@ -349,7 +349,7 @@ mod tests {
 
     /// A shell showing `/w/0`'s tab, `selected` its selected pane, with
     /// the open side chat's pane if `split`.
-    fn shown(
+    pub(in crate::shell) fn shown(
         cx: &mut TestAppContext,
         open: SessionStatus,
         split: bool,

@@ -1,7 +1,8 @@
 //! Esc Esc opens the rewind dock, as in Claude Code and pi: two presses
 //! of Esc in a row that nothing else in the chat took, such as the
-//! composer's stop or closing a menu, wherever focus is in the chat, while
-//! the agent is idle. Any other keystroke between them, one an action
+//! composer's stop or closing a menu, wherever focus is in the chat or
+//! while the shell itself has it and shows the chat, while the agent is
+//! idle. Any other keystroke between them, one an action
 //! took too, starts over.
 
 use std::time::{Duration, Instant};
@@ -30,8 +31,9 @@ impl EscPair {
 
 impl ChatView {
     /// An Esc that nothing before it took: the first of a pair, or the
-    /// second, which opens the dock.
-    pub(super) fn rewind_key(
+    /// second, which opens the dock. The shell passes on one that reached
+    /// it untaken while the keys were its own.
+    pub fn rewind_key(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,

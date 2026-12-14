@@ -468,6 +468,13 @@ pub struct PromptSummary {
     /// has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_ms: Option<i64>,
+    /// What it carried beside its text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<chasm_model::Attachment>,
+    /// Whether the session can be rewound to before it: a complete prompt
+    /// that chasm sent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rewindable: bool,
 }
 
 impl PromptSummary {

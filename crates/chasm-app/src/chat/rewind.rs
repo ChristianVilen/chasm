@@ -273,6 +273,35 @@ impl Rewind {
             .map_or(self.prompts.len() - self.selected, |p| p.prompts as usize)
     }
 
+    /// Takes the session's prompts anew, as chasmd lists those on pages the
+    /// transcript hasn't loaded or the pages load. The choice stays on its
+    /// prompt, or at now; a chosen prompt no longer listed moves it to now.
+    /// While a rewind is on its way, nothing changes.
+    pub fn set_prompts(&mut self, prompts: Vec<Prompt>, cx: &mut Context<Self>) {
+        if self.rewinding.is_some() || prompts.is_empty() || prompts == self.prompts {
+            return;
+        }
+        let chosen = self.cut().cloned();
+        let at = match &chosen {
+            Some(id) => prompts.iter().position(|p| p.id == *id),
+            None => Some(prompts.len()),
+        };
+        self.prompts = prompts;
+        match at {
+            Some(at) => self.selected = at,
+            None => {
+                self.selected = self.prompts.len();
+                self.files = false;
+                self.error = None;
+                self.schedule_check(Duration::ZERO, cx);
+                cx.emit(RewindEvent::Moved);
+            }
+        }
+        self.scroll
+            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
     /// Chooses the prompt `id`, if it is one of them.
     pub fn pick(&mut self, id: &ItemId, cx: &mut Context<Self>) {
         if let Some(at) = self.prompts.iter().position(|p| p.id == *id) {

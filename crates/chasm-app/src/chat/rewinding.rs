@@ -166,9 +166,20 @@ impl ChatView {
         }
     }
 
+    /// Gives the open dock the session's prompts as they are now.
+    pub(super) fn refresh_rewind(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.rewinding.as_ref().map(|r| r.view.clone()) else {
+            return;
+        };
+        if let Ok(prompts) = self.rewind_prompts(cx) {
+            view.update(cx, |view, cx| view.set_prompts(prompts, cx));
+        }
+    }
+
     /// Scrolls the transcript to where the conversation would end, the
-    /// end of what stays in view above it; at now, to where it was.
-    fn follow_cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// end of what stays in view above it; at now, to where it was. A
+    /// prompt on a page not loaded yet loads pages until it arrives.
+    pub(super) fn follow_cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.rewinding else {
             return;
         };
@@ -176,9 +187,9 @@ impl ChatView {
         let (moves, back) = (open.moves, open.back);
         let cut = open.view.read(cx).cut().cloned();
         self.cancel_jump();
-        let row = cut.and_then(|cut| {
+        let row = cut.as_ref().and_then(|cut| {
             (self.rows.iter())
-                .position(|r| matches!(&r.key, RowKey::Item(ScopeId::Main {}, id) if *id == cut))
+                .position(|r| matches!(&r.key, RowKey::Item(ScopeId::Main {}, id) if id == cut))
         });
         match row {
             Some(row) => {
@@ -196,6 +207,9 @@ impl ChatView {
                     }
                 });
             }
+            None if cut
+                .as_ref()
+                .is_some_and(|cut| self.jump_to_earlier(cut, cx)) => {}
             None => self.scroll_back(back),
         }
         cx.notify();
@@ -710,6 +724,111 @@ mod tests {
         assert!(!rewinding(&chat, cx), "a turn started");
         chat.update_in(cx, |c, window, cx| c.open_rewind(None, window, cx));
         assert!(!rewinding(&chat, cx), "not while the agent works");
+    }
+
+    /// Turns `from..to` as Chasm sent their prompts: prompt `t` at
+    /// position `2t`.
+    fn sent_turns(from: u64, to: u64) -> Vec<chasm_protocol::TimelineRow> {
+        let mut rows = super::super::find::tests::turns(from, to, &[]);
+        for row in &mut rows {
+            if let ItemBody::UserMessage { action, .. } = &mut row.item.body {
+                *action = Some("01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap());
+            }
+        }
+        rows
+    }
+
+    /// The dock lists every prompt of the session, those on pages the
+    /// transcript hasn't loaded as chasmd lists them, and only those that
+    /// can be rewound to. Choosing the oldest loads the pages down to it,
+    /// and the transcript then shows where the conversation would end.
+    #[gpui::test]
+    fn the_dock_lists_prompts_on_pages_not_loaded(cx: &mut TestAppContext) {
+        use chasm_client::Event;
+        use chasm_protocol::{FetchBody, PromptSummary, ServerMsg, SubId, TimelinePos};
+
+        let (chats, cx) = mount_split(cx);
+        serve_live(cx, (1..=3).map(|n| (n, live(1, ""))).collect(), 0);
+        // The latest 20 turns are loaded; 10 earlier ones are on a page.
+        super::super::find::tests::serve(cx, sent_turns(10, 30), Some(20));
+        for n in 2..=3 {
+            serve_timeline(cx, n, Vec::new());
+        }
+        let chat = chats[0].clone();
+        cx.update(|window, cx| {
+            let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        });
+        frames(cx);
+        let listed = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |c, cx| {
+                let dock = c.rewind_view().unwrap().read(cx);
+                dock.prompts().cloned().collect::<Vec<_>>()
+            })
+        };
+        // Opened before chasmd lists the earlier ones, it has the loaded.
+        chat.update_in(cx, |c, window, cx| c.open_rewind(None, window, cx));
+        frames(cx);
+        assert_eq!(listed(cx).len(), 20);
+        let req = chat.read_with(cx, |c, _| c.minimap.asking().unwrap());
+        // The second earlier prompt wasn't sent by chasm.
+        let prompts = (0..10)
+            .map(|t| PromptSummary {
+                id: prompt_id(t * 2),
+                pos: TimelinePos(t * 2),
+                text: format!("Question {t}"),
+                at_ms: 0,
+                reply_ms: None,
+                attachments: Vec::new(),
+                rewindable: t != 1,
+            })
+            .collect();
+        let body = Ok(FetchBody::SessionPrompts { prompts });
+        chat.update(cx, |c, cx| {
+            c.earlier_listed(&crate::sync::Fetched { req, body }, cx)
+        });
+        frames(cx);
+        let all = listed(cx);
+        assert_eq!(all.len(), 29);
+        assert_eq!(all[0], prompt_id(0));
+        assert!(!all.contains(&prompt_id(2)));
+        assert_eq!(all[28], prompt_id(58));
+        assert_eq!(cut(&chat, cx), None, "still at now");
+
+        // The oldest waits for its page.
+        cx.simulate_keystrokes("home");
+        frames(cx);
+        assert_eq!(cut(&chat, cx), Some(prompt_id(0)));
+        assert!(chat.read_with(cx, |c, _| c.jumping()));
+        assert!(!shows(cx, "rewind-cut"));
+        let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| {
+            let topic = super::super::timeline(super::super::tests::session(1), ScopeId::Main {});
+            hub.handle(&topic).unwrap()
+        });
+        let mut page = sent_turns(0, 10);
+        if let ItemBody::UserMessage { action, .. } = &mut page[2].item.body {
+            *action = None;
+        }
+        let page = Event::Topic {
+            handle,
+            msg: ServerMsg::PageAdded {
+                sub: SubId(201),
+                seq: 1,
+                rows: page,
+                older: None,
+            },
+        };
+        hub.update(cx, |hub, cx| hub.apply_events(vec![page], cx));
+        frames(cx);
+        assert!(!chat.read_with(cx, |c, _| c.jumping()));
+        assert_eq!(cut(&chat, cx), Some(prompt_id(0)), "the choice stays");
+        // Loaded, the prompt Chasm didn't send is still left out.
+        assert_eq!(listed(cx), all);
+        let line = cx.debug_bounds("rewind-cut").expect("the line is in view");
+        let viewport = chat.read_with(cx, |c, _| c.list.viewport_bounds());
+        assert!(line.top() >= viewport.top() && line.bottom() <= viewport.bottom());
+        assert!(shows(cx, "rewind-going-2"), "the rows after it go");
     }
 
     /// The find bar's shortcut does nothing while rewinding, and a find
