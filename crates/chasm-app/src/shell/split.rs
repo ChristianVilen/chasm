@@ -921,6 +921,30 @@ impl Shell {
         cx: &Context<Self>,
     ) -> AnyElement {
         let header = self.agent_header(id, chat.as_ref(), at.as_ref(), cx);
+        // Files dropped on the header go into the chat's composer, as on
+        // the chat itself.
+        let header = match &chat {
+            Some(chat) => {
+                let (over, dropped) = (chat.downgrade(), chat.downgrade());
+                div()
+                    .flex_none()
+                    .on_drag_move(
+                        move |event: &gpui::DragMoveEvent<gpui::ExternalPaths>, _, cx| {
+                            let inside = event.bounds.contains(&event.event.position);
+                            over.update(cx, |chat, cx| chat.drag_over_host(inside, cx))
+                                .ok();
+                        },
+                    )
+                    .on_drop(move |paths: &gpui::ExternalPaths, window, cx| {
+                        dropped
+                            .update(cx, |chat, cx| chat.drop_files(paths, window, cx))
+                            .ok();
+                    })
+                    .child(header)
+                    .into_any_element()
+            }
+            None => header.into_any_element(),
+        };
         let body = match chat {
             // A cached view: typing in another chat, or output in another
             // pane, doesn't draw this one again.

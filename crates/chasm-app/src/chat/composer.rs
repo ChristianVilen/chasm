@@ -32,9 +32,9 @@ use chasm_model::{ApprovalMode, Attachment, Harness, LiveState};
 use chasm_protocol::{Action, FetchBody, FetchReq, LiveSnapshot, SendMode};
 use chasm_ui::menu::{MenuItem, MenuTrigger as _, menu_panel};
 use gpui::{
-    AnimationExt as _, AnyElement, App, Context, Div, Entity, ExternalPaths, Focusable, FollowMode,
-    FontWeight, HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString,
-    StyledText, Task, Window, actions, anchored, deferred, div, font, prelude::*, px,
+    AnimationExt as _, AnyElement, App, Context, Div, Entity, Focusable, FollowMode, FontWeight,
+    HighlightStyle, Hsla, KeyBinding, MouseButton, ScrollHandle, SharedString, StyledText, Task,
+    Window, actions, anchored, deferred, div, font, prelude::*, px,
 };
 
 use super::completion::{self, Choice, Entry, Kind, Trigger};
@@ -390,7 +390,7 @@ impl ChatView {
     /// thread.
     pub(crate) fn take_in(
         &mut self,
-        intakes: Vec<attachments::Intake>,
+        mut intakes: Vec<attachments::Intake>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -398,6 +398,9 @@ impl ChatView {
             return;
         }
         let answering = self.answering.clone();
+        // Text first: the draft takes the edit before an import changes
+        // it, which would otherwise put the draft's older text back.
+        intakes.sort_by_key(|i| !matches!(i, attachments::Intake::Text(_)));
         for intake in intakes {
             match intake {
                 attachments::Intake::Text(text) => {
@@ -1820,12 +1823,11 @@ impl ChatView {
         })
         .relative()
         .children(self.completion_menu(focused, window, cx))
-        .when(self.mode == Mode::Active, |b| {
-            b.drag_over::<ExternalPaths>(|s, _, _, _| s.border_color(style::accent()))
-                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                    this.take_in(attachments::dropped(paths.paths()), window, cx);
-                }))
-        });
+        // The chat around it takes the drop (`ChatView::render`).
+        .when(
+            self.takes_drops() && (self.drop_over || self.drop_over_host) && cx.has_active_drag(),
+            |b| b.border_color(style::accent()),
+        );
 
         let context = match self.completing.showing() {
             true if self.completing.entries.is_empty() => EMPTY_MENU_CONTEXT,

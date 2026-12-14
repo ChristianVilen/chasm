@@ -79,9 +79,9 @@ use chasm_protocol::{ItemRev, LiveSnapshot, Topic};
 use chasm_ui::bounce::{Bounce, ListBounce};
 use chasm_ui::selectable::{self, Scroller, TextSelection};
 use gpui::{
-    App, Context, Entity, EventEmitter, Focusable, FollowMode, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, Render, ScrollHandle, Subscription, Window, div, list,
-    prelude::*, px,
+    App, Context, Entity, EventEmitter, ExternalPaths, Focusable, FollowMode, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, Render, ScrollHandle, Subscription, Window,
+    div, list, prelude::*, px,
 };
 
 use crate::actions::prompts::{Gate, Pending};
@@ -145,6 +145,11 @@ pub struct ChatView {
     /// editor shows its own answer, and the follow-up draft waits in
     /// [`Actions`] until the form closes.
     answering: Option<(RequestId, usize)>,
+    /// Whether files dragged in from outside are over the chat, or over
+    /// what its host shows with it (`over_host`), either of which then
+    /// takes them into the composer as a drop on it does.
+    drop_over: bool,
+    drop_over_host: bool,
     /// Where the follow-up's caret was as the composer took up answering.
     follow_up_caret: Option<std::ops::Range<usize>>,
     /// Counts the follow-ups put back as forms closed, each flashing as
@@ -599,6 +604,8 @@ impl ChatView {
             async_shown: (None, None),
             forms: HashMap::new(),
             answering: None,
+            drop_over: false,
+            drop_over_host: false,
             follow_up_caret: None,
             restored: 0,
             model_menu: false,
@@ -792,6 +799,37 @@ impl ChatView {
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// Whether files dropped on the chat go into its composer: only while
+    /// it is typed into and shows one.
+    fn takes_drops(&self) -> bool {
+        self.mode == Mode::Active && (!self.checkout_missing || self.answering.is_some())
+    }
+
+    /// Takes files dropped on the chat or beside it into the composer, as
+    /// a drop on the composer would; a chat that takes no drops ignores
+    /// them.
+    pub fn drop_files(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.drop_over, self.drop_over_host) = (false, false);
+        cx.notify();
+        if self.takes_drops() {
+            self.take_in(attachments::dropped(paths.paths()), window, cx);
+        }
+    }
+
+    /// The host says whether files dragged in are over what it shows with
+    /// the chat, such as its header.
+    pub fn drag_over_host(&mut self, over: bool, cx: &mut Context<Self>) {
+        if over != self.drop_over_host {
+            self.drop_over_host = over;
+            cx.notify();
+        }
     }
 
     /// Changes what the chat lets the user do. The transcript stays as it
@@ -2126,6 +2164,29 @@ impl Render for ChatView {
         };
         // The open subagent's pane beside the lead's conversation.
         let pane = self.with_subagent_pane(pane.into_any_element(), window, cx);
+        // Files dropped anywhere on the chat go into the composer.
+        if !cx.has_active_drag() {
+            (self.drop_over, self.drop_over_host) = (false, false);
+        }
+        let pane = match self.takes_drops() {
+            true => div()
+                .size_full()
+                .on_drag_move(cx.listener(
+                    |this, event: &gpui::DragMoveEvent<ExternalPaths>, _, cx| {
+                        let over = event.bounds.contains(&event.event.position);
+                        if over != this.drop_over {
+                            this.drop_over = over;
+                            cx.notify();
+                        }
+                    },
+                ))
+                .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                    this.drop_files(paths, window, cx)
+                }))
+                .child(pane)
+                .into_any_element(),
+            false => pane,
+        };
         // Read-only, a click anywhere, the agent pane's too, asks for focus
         // and goes on to what it hit.
         let pane = match self.mode {
@@ -4348,6 +4409,52 @@ pub(crate) mod tests {
         assert_eq!(text(&chat, cx), "first ");
         cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
         assert_eq!(text(&chat, cx), "first 日本");
+    }
+
+    #[gpui::test]
+    fn files_dropped_on_the_transcript_go_into_the_composer(cx: &mut TestAppContext) {
+        use gpui::{FileDropEvent, point};
+
+        let (chat, cx) = asked(cx, live(1, ""));
+        let (home, _paths) = store(cx);
+        let png = home.path().join("shot.png");
+        image::RgbImage::from_pixel(4, 3, image::Rgb([9, 8, 7]))
+            .save(&png)
+            .unwrap();
+        let paths = ExternalPaths(vec![png, "/tmp/notes.txt".into()].into());
+        let drop_over = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, _| chat.drop_over);
+        // The first chat's transcript, far above its composer.
+        let at = point(px(40.), px(40.));
+        cx.simulate_event(FileDropEvent::Entered {
+            position: at,
+            paths: paths.clone(),
+        });
+        assert!(drop_over(cx), "the composer doesn't show it takes the drop");
+        cx.simulate_event(FileDropEvent::Submit { position: at });
+        cx.run_until_parked();
+        assert!(!drop_over(cx));
+        assert!(matches!(
+            &chips(&chat, cx)[..],
+            [chasm_model::Attachment::Image {
+                width: 4,
+                height: 3,
+                ..
+            }]
+        ));
+        assert_eq!(text(&chat, cx), "/tmp/notes.txt ");
+
+        // A read-only chat beside it takes none.
+        let width = cx.update(|window, _| window.viewport_size().width);
+        let beside = point(width / 2., px(40.));
+        cx.simulate_event(FileDropEvent::Entered {
+            position: beside,
+            paths,
+        });
+        assert!(!drop_over(cx));
+        cx.simulate_event(FileDropEvent::Submit { position: beside });
+        cx.run_until_parked();
+        assert_eq!(chips(&chat, cx).len(), 1);
+        assert_eq!(text(&chat, cx), "/tmp/notes.txt ");
     }
 
     #[gpui::test]
