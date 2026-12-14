@@ -62,7 +62,8 @@ Then add the secrets to the environment (`gh secret set NAME --env release
 | `CHASM_MANIFEST_KEY` | The contents of `chasm-release.key` |
 
 The Apple values are the ones aven's release uses. The workflow's first job
-fails, naming the secret, when any of them is missing.
+fails, naming the secret, when any of them is missing; `CHASM_MANIFEST_KEY`
+is needed only by a run that publishes.
 
 ## Versions
 
@@ -108,15 +109,18 @@ signing and notarization, without publishing. It builds the workspace
 version and dates `## Unreleased` in its copy of the changelog. A tag with a
 `-` (`v0.3.0-rc.1`, whose `0.3.0` must be the workspace version) does the
 same. Download the assets of such a run with `gh run download RUN -n
-release-assets`. While no release key is compiled in, these runs sign the
-manifest with `--test-key`.
+release-assets`. These runs never use `CHASM_MANIFEST_KEY`: they sign the
+manifest with `--test-key` and a key `chasm-release keygen` makes for the
+run, whose public key the "Write and sign the manifest" step prints. Give
+it as `CHASM_UPDATE_PUBKEY` to an `update-test` build to install the assets.
 
 ## What the workflow does
 
 1. **preflight** (`release` environment) checks the secrets, that the tag
    is `v` plus the workspace version, and for a publishing run that the
-   changelog has the dated `## vX.Y.Z (YYYY-MM-DD)` heading. It fixes
-   `CHASM_BUILD_SEQ` for the other jobs.
+   changelog has the dated `## vX.Y.Z (YYYY-MM-DD)` heading and that Chasm
+   has a release key compiled in. It fixes `CHASM_BUILD_SEQ` for the other
+   jobs.
 2. **macos-build** (macos-15, arm64) runs `scripts/package --no-symbols`
    as a release build, signed ad hoc, and packs the bundle and the binaries'
    dSYMs. It has no secrets.
@@ -126,18 +130,25 @@ manifest with `--test-key`.
    it checks that the archive holds only `Chasm.app`'s directories and
    regular files and that the extracted copy passes
    `scripts/verify-macos-release --notarized`.
-4. **linux** (ubuntu-22.04) runs `scripts/release-linux build` in the
+4. **macos-verify** (macos-15) runs `chasm-release verify-archive` on the
+   final macOS archive: the updater's extractor and the checks it makes
+   before installing (Info.plist, the release code signing requirement,
+   each binary's `--version`). It has no secrets.
+5. **linux** (ubuntu-22.04) runs `scripts/release-linux build` in the
    pinned Ubuntu 22.04 container. It checks that each binary prints
-   `NAME X.Y.Z` for `--version` and lacks the `update-test` feature. When an
-   earlier release exists, `scripts/release-linux check` upgrades its Linux
-   archive to the new one with live sessions. It has no secrets.
-5. **release** (`release` environment) checks the exact set of assets and
+   `NAME X.Y.Z` for `--version` and lacks the `update-test` feature, and
+   runs `chasm-release verify-archive` on the archive (extraction,
+   `SHA256SUMS`, `--version`). When an earlier release exists,
+   `scripts/release-linux check` upgrades its Linux archive to the new one
+   with live sessions. It has no secrets.
+6. **release** (`release` environment) checks the exact set of assets and
    their checksums, and writes and signs `manifest.json` with `chasm-release`
    and `CHASM_MANIFEST_KEY`. It creates the GitHub release `vX.Y.Z` as a
    draft, with the changelog section as its notes, and publishes it once
    every asset is uploaded, marked latest unless a newer release exists. A
    draft keeps `releases/latest` from pointing at a release without its
-   manifest.
+   manifest. Only one release job runs at a time in the repository, and it
+   fails when it can't tell which release is latest.
 
 ### macOS signing
 
