@@ -50,7 +50,11 @@ pub(crate) fn run(paths: &ChannelPaths, cmd: &UpdateCmd) -> Result<ExitCode> {
         Err(e) if cmd.check => return Ok(check_failed(cmd, &e)),
         Err(e) => return Err(e.into()),
     };
-    chasm_update::cleanup(&updater.state);
+    // `--check` only reports, so it leaves an earlier update's previous
+    // installation alone.
+    if !cmd.check {
+        chasm_update::cleanup(&updater.state);
+    }
     let cancel = AtomicBool::new(false);
     let current = updater.current.version.clone();
     let offer = match updater.check(&cancel) {
@@ -116,9 +120,12 @@ pub(crate) fn run(paths: &ChannelPaths, cmd: &UpdateCmd) -> Result<ExitCode> {
         }
     );
     let app_open = app_connected(paths);
-    let installed = updater
-        .install(&download, &target, &cancel)
-        .context("cannot install the update")?;
+    let installed = match updater.install(&download, &target, &cancel) {
+        Ok(installed) => installed,
+        // Says the new build is installed already.
+        Err(e @ Error::AfterSwap(_)) => return Err(e.into()),
+        Err(e) => return Err(e).context("cannot install the update"),
+    };
     let version = offer.version();
     if !cmd.json {
         if installed.already {

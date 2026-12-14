@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use chasm_core::channel::{BUNDLE_CHANNEL_KEY, plist_string};
 
-use super::{Installed, NotUpdatable, Target};
+use super::{Installed, NotUpdatable, Target, made_by_updater, mark};
 use crate::archive;
 use crate::error::{Error, Result};
 use crate::manifest::Manifest;
@@ -42,32 +42,48 @@ const BINARIES: [&str; 4] = ["chasm-app", "chasmd", "chasm-shim", "chasm"];
 /// that exited mid-install.
 const STAGING_GRACE: Duration = Duration::from_secs(60);
 
-/// The bundle `exe` runs from, if it may update itself.
+/// The bundle `exe` runs from, if it may update itself. A link to the
+/// executable, as `~/.local/bin/chasm` is, is followed; the directories
+/// above the bundle are resolved, but not the bundle itself, so a linked
+/// bundle is refused rather than replaced by the swap.
 pub fn target(exe: &Path) -> Result<Target, NotUpdatable> {
     let source = || NotUpdatable::SourceBuild {
         exe: exe.to_owned(),
     };
-    let real = fs::canonicalize(exe).map_err(|_| source())?;
-    let bundle = bundle_of(&real).ok_or_else(source)?;
+    let exe = follow_links(exe).ok_or_else(source)?;
+    let bundle = bundle_of(&exe).ok_or_else(source)?;
+    let parent = bundle
+        .parent()
+        .and_then(|p| fs::canonicalize(p).ok())
+        .ok_or_else(source)?;
+    let bundle = parent.join(bundle.file_name().ok_or_else(source)?);
     check_bundle(&bundle)?;
     Ok(Target::MacBundle { bundle })
 }
 
-/// The `.app` whose `Contents/MacOS` holds `exe`.
-fn bundle_of(exe: &Path) -> Option<PathBuf> {
-    let macos = exe.parent()?;
-    let contents = macos.parent()?;
-    let bundle = contents.parent()?;
-    (macos.file_name()? == "MacOS"
-        && contents.file_name()? == "Contents"
-        && bundle.extension()? == "app")
-        .then(|| bundle.to_owned())
+/// `path` with its own symbolic links followed, but none of its
+/// directories'; `None` if it doesn't exist or links in a loop.
+fn follow_links(path: &Path) -> Option<PathBuf> {
+    let mut path = path.to_owned();
+    for _ in 0..40 {
+        if !fs::symlink_metadata(&path).ok()?.is_symlink() {
+            return Some(path);
+        }
+        let target = fs::read_link(&path).ok()?;
+        path = path.parent()?.join(target);
+    }
+    None
 }
 
-fn plist(bundle: &Path, key: &str) -> Option<String> {
-    plist_string(&bundle.join("Contents/Info.plist"), key)
-        .ok()
-        .flatten()
+/// The `.app` whose `Contents/MacOS` holds `exe`.
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    chasm_core::channel::bundle_of(exe)
+}
+
+/// A string from the bundle's Info.plist: `None` if absent, an error if
+/// the plist can't be read or the key holds something else.
+fn plist(bundle: &Path, key: &str) -> Result<Option<String>, String> {
+    plist_string(&bundle.join("Contents/Info.plist"), key).map_err(|e| e.to_string())
 }
 
 /// Whether the bundle may take a release: chasm's stable bundle, from its
@@ -87,20 +103,24 @@ pub fn check_bundle(bundle: &Path) -> Result<(), NotUpdatable> {
         return Err(unknown("not a bundle directory"));
     }
     match plist(bundle, "CFBundleIdentifier") {
-        Some(id) if id == BUNDLE_ID => {}
-        id => {
+        Ok(Some(id)) if id == BUNDLE_ID => {}
+        Ok(id) => {
             return Err(other(format!(
                 "its bundle id is {}, releases are {BUNDLE_ID}",
                 id.as_deref().unwrap_or("missing")
             )));
         }
+        Err(e) => return Err(other(e)),
     }
-    if let Some(channel) = plist(bundle, BUNDLE_CHANNEL_KEY)
-        && channel != "stable"
-    {
-        return Err(other(format!(
-            "it is on channel {channel}, releases are stable"
-        )));
+    match plist(bundle, BUNDLE_CHANNEL_KEY) {
+        Ok(None) => {}
+        Ok(Some(channel)) if channel == "stable" => {}
+        Ok(Some(channel)) => {
+            return Err(other(format!(
+                "it is on channel {channel}, releases are stable"
+            )));
+        }
+        Err(e) => return Err(other(e)),
     }
     if bundle.to_string_lossy().contains("/AppTranslocation/") {
         return Err(unknown(
@@ -121,14 +141,14 @@ pub fn check_bundle(bundle: &Path) -> Result<(), NotUpdatable> {
 
 /// The installed bundle's build sequence (`CFBundleVersion`).
 pub fn installed_build_seq(bundle: &Path) -> Option<u64> {
-    plist(bundle, "CFBundleVersion")?.parse().ok()
+    plist(bundle, "CFBundleVersion").ok()??.parse().ok()
 }
 
 /// Installs the verified `archive` of `manifest`'s release over `bundle`,
 /// unless the bundle already has that build or a newer one.
 pub(crate) fn install(
     bundle: &Path,
-    archive: &Path,
+    archive: fs::File,
     manifest: &Manifest,
     trust: &Trust,
     state: &StateDir,
@@ -151,7 +171,8 @@ pub(crate) fn install(
         .tempdir_in(parent)
         .map_err(Error::at("create a staging directory in", parent))?;
     let _held = lock_dir(staging.path()).map_err(Error::at("lock", staging.path()))?;
-    let staged = archive::extract(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
+    mark(staging.path()).map_err(Error::at("mark", staging.path()))?;
+    let staged = archive::extract_from(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
     verify_staged(&staged, manifest, trust)?;
     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
         return Err(Error::Cancelled);
@@ -172,8 +193,11 @@ pub(crate) fn install(
 
 /// Fails unless the staged bundle is the release `manifest` describes.
 pub(crate) fn verify_staged(staged: &Path, manifest: &Manifest, trust: &Trust) -> Result<()> {
+    let read = |key: &str| {
+        plist(staged, key).map_err(|e| Error::Verification(format!("the update's {e}")))
+    };
     let expect = |key: &str, want: &str| -> Result<()> {
-        match plist(staged, key) {
+        match read(key)? {
             Some(got) if got == want => Ok(()),
             got => Err(Error::Verification(format!(
                 "the update's {key} is {}, expected {want}",
@@ -182,7 +206,7 @@ pub(crate) fn verify_staged(staged: &Path, manifest: &Manifest, trust: &Trust) -
         }
     };
     expect("CFBundleIdentifier", BUNDLE_ID)?;
-    if let Some(channel) = plist(staged, BUNDLE_CHANNEL_KEY)
+    if let Some(channel) = read(BUNDLE_CHANNEL_KEY)?
         && channel != "stable"
     {
         return Err(Error::Verification(format!(
@@ -212,13 +236,19 @@ pub(crate) fn rename_swap(a: &Path, b: &Path) -> io::Result<()> {
 }
 
 /// Moves the previous bundle at `old` to [`PREVIOUS_DIR`] beside
-/// `bundle`, replacing an older one there, and returns that directory.
+/// `bundle`, replacing an older one the updater kept there, and returns
+/// that directory. A [`PREVIOUS_DIR`] the updater didn't make stays, and
+/// nothing is kept.
 fn keep_previous(old: &Path, bundle: &Path) -> Option<PathBuf> {
     let dir = bundle.parent()?.join(PREVIOUS_DIR);
-    if dir.exists() {
+    if fs::symlink_metadata(&dir).is_ok() {
+        if !made_by_updater(&dir) {
+            return None;
+        }
         fs::remove_dir_all(&dir).ok()?;
     }
     fs::create_dir(&dir).ok()?;
+    mark(&dir).ok()?;
     fs::rename(old, dir.join(bundle.file_name()?)).ok()?;
     Some(dir)
 }
@@ -231,9 +261,10 @@ fn lock_dir(dir: &Path) -> io::Result<fs::File> {
     Ok(file)
 }
 
-/// Removes the staging directories beside the bundle that no process
-/// holds, left by one that exited mid-install. A directory younger than
-/// [`STAGING_GRACE`] may be about to be locked.
+/// Removes the staging directories beside the bundle that the updater
+/// made (they have its marker) and no process holds, left by one that
+/// exited mid-install. A directory younger than [`STAGING_GRACE`] may be
+/// about to be locked.
 fn sweep_staging(parent: &Path) {
     let Ok(entries) = fs::read_dir(parent) else {
         return;
@@ -253,7 +284,7 @@ fn sweep_staging(parent: &Path) {
                     .and_then(|m| m.elapsed().ok())
                     .is_some_and(|age| age >= STAGING_GRACE)
         });
-        if !settled {
+        if !settled || !made_by_updater(&path) {
             continue;
         }
         if let Ok(_held) = lock_dir(&path) {
@@ -347,6 +378,56 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_bundle_or_an_unreadable_channel_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(dir.path()).unwrap();
+        let real = bundle(&dir.join("real"), "Chasm.app", BUNDLE_ID, None);
+        // The bundle directory itself a link: the swap would replace the
+        // link, not the bundle.
+        let linked = dir.join("Chasm.app");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        assert!(
+            matches!(
+                target(&linked.join("Contents/MacOS/chasm")),
+                Err(NotUpdatable::UnknownLayout { .. })
+            ),
+            "{:?}",
+            target(&linked.join("Contents/MacOS/chasm"))
+        );
+        // A link to the CLI in the linked bundle is refused too.
+        let cli = dir.join("cli");
+        std::os::unix::fs::symlink(linked.join("Contents/MacOS/chasm"), &cli).unwrap();
+        assert!(target(&cli).is_err());
+
+        let odd = bundle(&dir, "odd.app", BUNDLE_ID, None);
+        fs::write(
+            odd.join("Contents/Info.plist"),
+            format!(
+                "<plist><dict><key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>\
+                 <key>ChasmChannel</key><integer>1</integer></dict></plist>"
+            ),
+        )
+        .unwrap();
+        assert!(
+            target(&odd.join("Contents/MacOS/chasm")).is_err(),
+            "a ChasmChannel that isn't a string counted as absent"
+        );
+    }
+
+    #[test]
+    fn a_previous_directory_the_updater_didn_t_make_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Chasm.app");
+        let foreign = dir.path().join(PREVIOUS_DIR);
+        fs::create_dir(&foreign).unwrap();
+        fs::write(foreign.join("precious"), "x").unwrap();
+        let old = dir.path().join("staged");
+        fs::create_dir(&old).unwrap();
+        assert_eq!(keep_previous(&old, &bundle), None);
+        assert!(foreign.join("precious").exists());
+    }
+
+    #[test]
     fn rename_swap_exchanges_directories() {
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a");
@@ -376,14 +457,22 @@ mod tests {
         }
         let abandoned = dir.path().join(".chasm-update-abandoned");
         fs::create_dir(&abandoned).unwrap();
+        mark(&abandoned).unwrap();
         fs::File::open(&abandoned)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        // Someone else's directory that only shares the prefix.
+        let unmarked = dir.path().join(".chasm-update-notes");
+        fs::create_dir(&unmarked).unwrap();
+        fs::File::open(&unmarked)
             .unwrap()
             .set_modified(old)
             .unwrap();
         let _lock = lock_dir(&held).unwrap();
         sweep_staging(dir.path());
         assert!(!abandoned.exists());
-        for d in [&held, &fresh, &other, &previous] {
+        for d in [&held, &fresh, &other, &previous, &unmarked] {
             assert!(d.exists(), "{}", d.display());
         }
     }

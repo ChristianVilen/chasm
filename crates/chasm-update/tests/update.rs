@@ -35,6 +35,8 @@ struct Served {
     /// Close the connection after this many bytes of the body, though the
     /// headers promise all of it.
     truncate_at: Option<usize>,
+    /// Answer `302 Found` to this location instead.
+    redirect: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +117,13 @@ fn serve(stream: TcpStream, shared: &Mutex<Shared>) {
         shared.files.get(&path).cloned()
     };
     let mut out = stream;
+    if let Some(location) = served.as_ref().and_then(|s| s.redirect.clone()) {
+        let _ = write!(
+            out,
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
     let Some(served) = served else {
         let _ = out
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -222,7 +231,7 @@ impl TestFeed {
             Served {
                 body: json.clone().into_bytes(),
                 etag: Some(format!("\"{}\"", hex(json.as_bytes()))),
-                truncate_at: None,
+                ..Served::default()
             },
         );
         manifest
@@ -349,12 +358,90 @@ fn releases_that_dont_replace_the_build_are_not_offered() {
 }
 
 #[test]
-fn a_feed_without_releases_offers_nothing() {
+fn only_chasm_s_own_feed_may_have_no_releases() {
+    // chasm's feed answers 404 before the first release; any other feed
+    // without a latest manifest is misconfigured or broken.
     let feed = TestFeed::new();
     let data = tempfile::tempdir().unwrap();
     let updater = feed.updater(data.path(), "0.2.0", 100);
-    assert_eq!(check(&updater).unwrap(), None);
-    assert_eq!(updater.state.load().failures, 0);
+    assert!(!updater.feed.is_default());
+    let error = check(&updater).unwrap_err();
+    assert!(matches!(error, Error::Network(_)), "{error}");
+    assert_eq!(updater.state.load().failures, 1);
+}
+
+#[test]
+fn a_loopback_feed_follows_no_redirects() {
+    let feed = TestFeed::new();
+    let other = TestFeed::new();
+    let data = tempfile::tempdir().unwrap();
+    other.publish(&release("0.3.0", 200));
+    feed.server.put(
+        "latest/download/manifest.json",
+        Served {
+            redirect: Some(format!(
+                "http://localhost:{}/releases/latest/download/manifest.json",
+                other.server.port
+            )),
+            ..Served::default()
+        },
+    );
+    let mut updater = feed.updater(data.path(), "0.2.0", 100);
+    updater.trust.public_key = Some(other.key.pk.to_base64());
+    let error = check(&updater).unwrap_err();
+    assert!(matches!(error, Error::Network(_)), "{error}");
+    assert!(other.server.take_log().is_empty(), "followed the redirect");
+}
+
+#[test]
+fn concurrent_checks_share_the_changelog_cache() {
+    let feed = TestFeed::new();
+    let data = tempfile::tempdir().unwrap();
+    let mut long = release("0.3.0", 200);
+    let changelog = format!("{CHANGELOG}{}", "\n- Fix: padding\n".repeat(20_000));
+    long.changelog = &changelog;
+    feed.publish(&long);
+    let downloads = data.path().join("update/downloads");
+    for round in 0..20 {
+        let _ = fs::remove_dir_all(&downloads);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let checks: Vec<_> = (0..4)
+                .map(|_| {
+                    let updater = feed.updater(data.path(), "0.2.0", 100);
+                    scope.spawn(move || check(&updater).map(|o| o.map(|o| o.changelog)))
+                })
+                .collect();
+            checks.into_iter().map(|c| c.join().unwrap()).collect()
+        });
+        for result in results {
+            match result {
+                Ok(Some(text)) => assert_eq!(text, changelog, "round {round}"),
+                other => panic!("round {round}: {other:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_download_keeps_another_process_s_partial_files() {
+    let feed = TestFeed::new();
+    let data = tempfile::tempdir().unwrap();
+    feed.publish(&release("0.3.0", 200));
+    let updater = feed.updater(data.path(), "0.2.0", 100);
+    let offer = check(&updater).unwrap().unwrap();
+    let downloads = data.path().join("update/downloads");
+    // A changelog another process is writing, and a file the updater
+    // doesn't know.
+    let partial = downloads.join(format!("{}.md.part", "1".repeat(64)));
+    let foreign = downloads.join("notes.txt");
+    fs::write(&partial, "half").unwrap();
+    fs::write(&foreign, "mine").unwrap();
+    let stale = downloads.join(format!("{}.tar.gz", "2".repeat(64)));
+    fs::write(&stale, "an older release").unwrap();
+    updater.download(&offer, &mut |_| {}, &no_cancel()).unwrap();
+    assert!(partial.exists(), "an active partial download was swept");
+    assert!(foreign.exists());
+    assert!(!stale.exists(), "an older download was kept");
 }
 
 #[test]
@@ -804,6 +891,12 @@ mod linux {
     /// installer as `install`, the license notices and `SHA256SUMS`. `wrong`
     /// prints another version.
     fn archive(version: &str, wrong: Option<&str>) -> Vec<u8> {
+        archive_with(version, wrong, None)
+    }
+
+    /// [`archive`], with `installer` as the script `install` runs instead
+    /// of the real installer.
+    fn archive_with(version: &str, wrong: Option<&str>, installer: Option<&str>) -> Vec<u8> {
         let stage = tempfile::tempdir().unwrap();
         let tree = stage.path().join("chasm-linux");
         fs::create_dir(&tree).unwrap();
@@ -831,8 +924,13 @@ mod linux {
             ),
         );
         script(&tree.join("chasm-file-picker"), "exit 0");
-        let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-linux");
-        fs::copy(installer, tree.join("install")).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-linux");
+        match installer {
+            Some(text) => script(&tree.join("install"), text),
+            None => {
+                fs::copy(path, tree.join("install")).unwrap();
+            }
+        }
         fs::write(
             tree.join("chasm.svg"),
             "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
@@ -963,8 +1061,30 @@ mod linux {
     fn a_binary_of_another_version_keeps_the_installed_tree() {
         let setup = setup(archive("0.3.0", Some("chasmd")));
         let error = install(&setup).unwrap_err();
-        assert!(matches!(error, Error::Install(_)), "{error}");
+        assert!(matches!(error, Error::Verification(_)), "{error}");
         assert_eq!(setup.version(), "chasm 0.2.0\n");
+    }
+
+    #[test]
+    fn staged_binaries_are_probed_before_the_installer_runs() {
+        let marker = tempfile::tempdir().unwrap();
+        let ran = marker.path().join("ran");
+        let installer = format!("touch '{}'", ran.display());
+        for wrong in ["chasm", "chasmd", "chasm-shim", "chasm-app"] {
+            let setup = setup(archive_with("0.3.0", Some(wrong), Some(&installer)));
+            let error = install(&setup).unwrap_err();
+            assert!(matches!(error, Error::Verification(_)), "{wrong}: {error}");
+            assert!(!ran.exists(), "{wrong}: the installer ran");
+        }
+    }
+
+    #[test]
+    fn a_failure_after_the_installer_ran_says_the_tree_changed() {
+        // An installer that claims success but leaves a tree that isn't
+        // the release: whatever is installed now, it isn't the old tree.
+        let setup = setup(archive_with("0.3.0", None, Some("exit 0")));
+        let error = install(&setup).unwrap_err();
+        assert!(matches!(error, Error::AfterSwap(_)), "{error}");
     }
 
     #[test]

@@ -32,6 +32,10 @@ pub enum Error {
     Busy,
     #[error("cancelled")]
     Cancelled,
+    /// Something failed after the new build replaced the installed one:
+    /// it is on disk, and quitting and reopening chasm runs it.
+    #[error("the update was installed, but {0}")]
+    AfterSwap(String),
     /// Installing failed; the installed build is unchanged unless the
     /// message says otherwise.
     #[error("{0}")]

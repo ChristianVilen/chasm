@@ -19,8 +19,10 @@
 //! the new build runs ([`cleanup`]).
 
 use std::fs;
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use semver::Version;
 use serde::Deserialize;
@@ -106,7 +108,11 @@ struct Latest {
     version: Version,
 }
 
-fn now_ms() -> i64 {
+/// A partial download this old belongs to no running process.
+const PART_GRACE: Duration = Duration::from_secs(10 * 60);
+
+/// The time now, in ms since the epoch, as the state records times.
+pub fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
@@ -162,6 +168,14 @@ impl Updater {
             manifest::MAX_MANIFEST,
         )?;
         let (manifest_text, signature, etag, discovered) = match latest {
+            // Only chasm's own feed lacks a latest release, before the
+            // first one; another is misconfigured or broken.
+            feed::Fetched::NotFound if !self.feed.is_default() => {
+                return Err(Error::Network(format!(
+                    "{} was not found",
+                    self.feed.latest(manifest::MANIFEST)
+                )));
+            }
             feed::Fetched::NotFound => {
                 self.state.modify(|s| {
                     s.etag = None;
@@ -232,20 +246,43 @@ impl Updater {
         }))
     }
 
-    /// The release's changelog, from the download cache or the feed.
+    /// The release's changelog, from the download cache or the feed. The
+    /// bytes verified are the bytes returned; the cache is only kept for
+    /// the next check.
     fn changelog(&self, manifest: &Manifest, cancel: &AtomicBool) -> Result<String> {
         let asset = &manifest.changelog;
         let cached = self.state.downloads().join(format!("{}.md", asset.sha256));
-        if !verify::file_matches(&cached, asset) {
-            self.fetch_verified(&manifest.tag(), asset, &cached, cancel, &mut |_| {})?;
+        let matches = |bytes: &[u8]| {
+            verify::copy_checked(&mut &bytes[..], &mut io::sink(), asset, cancel, &mut |_| {})
+        };
+        let mut bytes = Vec::new();
+        let read = fs::File::open(&cached)
+            .and_then(|file| file.take(asset.size + 1).read_to_end(&mut bytes));
+        if read.is_err() || matches(&bytes).is_err() {
+            let url = self.feed.pinned(&manifest.tag(), &asset.name);
+            bytes = self.feed.fetch_file(&url, asset.size)?;
+            matches(&bytes)?;
+            // Without a cache the next check fetches it again.
+            let _ = self.store(&cached, &bytes);
         }
-        let text = fs::read(&cached).map_err(Error::at("read", &cached))?;
-        String::from_utf8(text)
+        String::from_utf8(bytes)
             .map_err(|_| Error::Verification(format!("{} is not UTF-8", asset.name)))
     }
 
-    /// Downloads `asset` of release `tag` to `path`, through a `.part`
-    /// file, checking its size and hash.
+    /// Writes `bytes` to `path` in the downloads through a partial file of
+    /// this process's own, so concurrent writers never share one.
+    fn store(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        self.state.ensure()?;
+        let mut part = part_file(path)?;
+        part.write_all(bytes)
+            .map_err(Error::at("write", part.path()))?;
+        part.persist(path)
+            .map_err(|e| Error::at("write", path)(e.error))?;
+        Ok(())
+    }
+
+    /// Downloads `asset` of release `tag` to `path`, through a partial
+    /// file of its own, checking its size and hash.
     fn fetch_verified(
         &self,
         tag: &str,
@@ -260,18 +297,15 @@ impl Updater {
             .feed
             .open(&url)?
             .ok_or_else(|| Error::Network(format!("{url} was not found")))?;
-        let part = path.with_extension(format!(
-            "{}.part",
-            path.extension().unwrap_or_default().to_string_lossy()
-        ));
-        let mut file = fs::File::create(&part).map_err(Error::at("create", &part))?;
-        let copied = verify::copy_checked(&mut reader, &mut file, asset, cancel, progress)
-            .and_then(|()| file.sync_all().map_err(Error::at("write", &part)));
-        if let Err(e) = copied {
-            let _ = fs::remove_file(&part);
-            return Err(e);
-        }
-        fs::rename(&part, path).map_err(Error::at("rename", &part))
+        // Removed on drop unless persisted.
+        let mut part = part_file(path)?;
+        verify::copy_checked(&mut reader, part.as_file_mut(), asset, cancel, progress)?;
+        part.as_file()
+            .sync_all()
+            .map_err(Error::at("write", part.path()))?;
+        part.persist(path)
+            .map_err(|e| Error::at("write", path)(e.error))?;
+        Ok(())
     }
 
     /// Downloads and verifies the offer's archive, unless it is in the
@@ -308,7 +342,8 @@ impl Updater {
     }
 
     /// Removes the downloads other than `keep` and the manifest's
-    /// changelog.
+    /// changelog, and partial files old enough that no process still
+    /// writes them. Anything else in the directory stays.
     fn sweep_downloads(&self, keep: &[PathBuf], manifest: &Manifest) {
         let changelog = self
             .state
@@ -319,7 +354,18 @@ impl Updater {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path != changelog && !keep.contains(&path) {
+            if path == changelog || keep.contains(&path) {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let stale_part = name.ends_with(".part")
+                && fs::symlink_metadata(&path)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|m| m.elapsed().ok())
+                    .is_some_and(|age| age >= PART_GRACE);
+            if is_download_name(&name) || stale_part {
                 let _ = fs::remove_file(&path);
             }
         }
@@ -336,25 +382,33 @@ impl Updater {
     ) -> Result<Installed> {
         let _lock = self.state.lock()?;
         let manifest = &download.offer.manifest;
-        if !verify::file_matches(&download.archive, &download.offer.asset) {
-            return Err(Error::Verification(format!(
-                "{} changed since it was downloaded",
-                download.archive.display()
-            )));
+        // Hashed and extracted through one descriptor, so what is
+        // extracted is what was verified.
+        let path = &download.archive;
+        let mut archive = fs::File::open(path)
+            .map_err(|e| Error::Verification(format!("{} is gone: {e}", path.display())))?;
+        let asset = &download.offer.asset;
+        match verify::copy_checked(&mut archive, &mut io::sink(), asset, cancel, &mut |_| {}) {
+            Ok(()) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => {
+                // Named by a hash it doesn't have: useless to anyone.
+                let _ = fs::remove_file(path);
+                return Err(Error::Verification(format!(
+                    "{} changed since it was downloaded: {e}",
+                    path.display()
+                )));
+            }
         }
+        archive.rewind().map_err(Error::at("read", path))?;
         match target {
             #[cfg(target_os = "macos")]
-            Target::MacBundle { bundle } => install::macos::install(
-                bundle,
-                &download.archive,
-                manifest,
-                &self.trust,
-                &self.state,
-                cancel,
-            ),
+            Target::MacBundle { bundle } => {
+                install::macos::install(bundle, archive, manifest, &self.trust, &self.state, cancel)
+            }
             #[cfg(target_os = "linux")]
             Target::LinuxTree { .. } => {
-                install::linux::install(target, &download.archive, manifest, &self.state, cancel)
+                install::linux::install(target, archive, manifest, &self.state, cancel)
             }
             #[allow(unreachable_patterns)]
             other => Err(Error::NotUpdatable(NotUpdatable::UnknownLayout {
@@ -365,17 +419,38 @@ impl Updater {
     }
 }
 
+/// A partial file beside `path`, named after it, that no other writer
+/// shares.
+fn part_file(path: &Path) -> Result<tempfile::NamedTempFile> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    tempfile::Builder::new()
+        .prefix(&format!("{name}."))
+        .suffix(".part")
+        .tempfile_in(dir)
+        .map_err(Error::at("create a partial file in", dir))
+}
+
+/// `<sha256>.tar.gz` or `<sha256>.md`: a finished download.
+fn is_download_name(name: &str) -> bool {
+    let hash = name
+        .strip_suffix(".tar.gz")
+        .or_else(|| name.strip_suffix(".md"));
+    hash.is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Deletes the installation an earlier update replaced, if any: call it
-/// once the new build runs. Only `.chasm-update-previous` directories are
-/// removed.
+/// once the new build runs. Only a `.chasm-update-previous` directory the
+/// updater made, with its marker, is removed.
 pub fn cleanup(state: &StateDir) {
     let Some(previous) = state.load().pending_cleanup else {
         return;
     };
     let ours = previous
         .file_name()
-        .is_some_and(|n| n == ".chasm-update-previous");
-    if ours && previous.exists() && fs::remove_dir_all(&previous).is_err() {
+        .is_some_and(|n| n == ".chasm-update-previous")
+        && install::made_by_updater(&previous);
+    if ours && fs::remove_dir_all(&previous).is_err() {
         return;
     }
     let _ = state.modify(|s| {
@@ -383,4 +458,25 @@ pub fn cleanup(state: &StateDir) {
             s.pending_cleanup = None;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_deletes_only_a_previous_installation_the_updater_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let state = StateDir::new(data.path());
+        let previous = dir.path().join(".chasm-update-previous");
+        fs::create_dir(&previous).unwrap();
+        fs::write(previous.join("precious"), "x").unwrap();
+        state
+            .modify(|s| s.pending_cleanup = Some(previous.clone()))
+            .unwrap();
+        cleanup(&state);
+        assert!(previous.join("precious").exists(), "not the updater's");
+        assert_eq!(state.load().pending_cleanup, None);
+    }
 }

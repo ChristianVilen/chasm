@@ -48,7 +48,8 @@ enum Kind {
 pub enum Fetched {
     /// The ETag still matches.
     NotModified,
-    /// No such file: for the latest manifest, no release yet.
+    /// No such file: for chasm's own feed's latest manifest, no release
+    /// yet.
     NotFound,
     Body {
         bytes: Vec<u8>,
@@ -74,9 +75,8 @@ impl Feed {
         let kind = if base.starts_with("https://") {
             Kind::Https
         } else if let Some(rest) = base.strip_prefix("http://") {
-            let host = rest.split('/').next().unwrap_or_default();
-            let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
-            if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            if !is_loopback(authority) {
                 return Err(invalid("plain http only on a loopback address"));
             }
             Kind::Loopback
@@ -126,6 +126,9 @@ impl Feed {
         ureq::Agent::config_builder()
             .tls_config(tls)
             .https_only(self.kind == Kind::Https)
+            // A loopback feed answers itself; a redirect could only lead
+            // off the machine over plain http.
+            .max_redirects(if self.kind == Kind::Loopback { 0 } else { 10 })
             .http_status_as_error(false)
             .proxy(if self.kind == Kind::Https {
                 ureq::Proxy::try_from_env()
@@ -223,6 +226,25 @@ impl Feed {
     }
 }
 
+/// Whether a URL authority is a loopback host with an optional numeric
+/// port, and nothing else: `127.0.0.1`, `localhost` or `[::1]`. User info
+/// (`127.0.0.1@example.com`) would name another host.
+fn is_loopback(authority: &str) -> bool {
+    let (host, port) = match authority.strip_prefix("[::1]") {
+        Some(port) => ("[::1]", port),
+        None => authority
+            .find(':')
+            .map_or((authority, ""), |i| authority.split_at(i)),
+    };
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|digits| {
+            !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && digits.parse::<u16>().is_ok()
+        });
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]") && port_ok
+}
+
 fn network(url: &str, error: ureq::Error) -> Error {
     Error::Network(format!("cannot fetch {url}: {error}"))
 }
@@ -265,6 +287,8 @@ mod tests {
             "http://127.0.0.1:8000/",
             "http://localhost:1/feed",
             "http://[::1]:9/x",
+            "http://[::1]/",
+            "http://localhost",
             "file:///tmp/feed",
         ] {
             let feed = Feed::parse(ok).unwrap();
@@ -274,6 +298,13 @@ mod tests {
         for bad in [
             "http://example.com/feed",
             "http://127.0.0.1.example.com/",
+            "http://127.0.0.1:80@evil.com/",
+            "http://127.0.0.1@evil.com/",
+            "http://127.0.0.1:x/",
+            "http://127.0.0.1:/",
+            "http://127.0.0.1:99999/",
+            "http://[::1]evil.com/",
+            "http://[::2]/",
             "ftp://x",
             "file://relative",
             "",

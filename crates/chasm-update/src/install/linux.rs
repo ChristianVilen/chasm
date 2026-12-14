@@ -4,16 +4,17 @@
 //! The tree records its channel in `.chasm-channel` and its links in
 //! `.chasm-links`: the CLI link in the bin directory, the desktop entry and
 //! the icon under the data home. The release is extracted into a private
-//! directory, its `SHA256SUMS` checked, and its `install` run with the
-//! options those files give, so the installer stages, probes and exchanges
-//! the tree as a manual upgrade would.
+//! directory, its `SHA256SUMS` checked and its programs' `--version`
+//! probed, and only then its `install` run with the options those files
+//! give, so the installer stages, probes and exchanges the tree as a
+//! manual upgrade would.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use sha2::{Digest, Sha256};
 
@@ -28,6 +29,8 @@ use crate::version::parse_version;
 /// The tree directory in a release archive.
 pub const ARCHIVE_ROOT: &str = "chasm-linux";
 const APP_ID: &str = "fi.zendit.chasm";
+/// The programs in a release tree whose `--version` must match.
+const BINARIES: [&str; 4] = ["chasm", "chasmd", "chasm-shim", "chasm-app"];
 
 /// The tree `exe` runs from, if it may update itself.
 pub fn target(exe: &Path) -> Result<Target, NotUpdatable> {
@@ -112,10 +115,12 @@ fn tree_target(tree: &Path) -> Result<Target, String> {
 }
 
 /// Installs the verified `archive` of `manifest`'s release over the tree
-/// of `target`, unless its `chasm` already is that version or newer.
+/// of `target`, unless its `chasm` already is that version or newer. A
+/// failure once the installer may have exchanged the tree is
+/// [`Error::AfterSwap`].
 pub(crate) fn install(
     target: &Target,
-    archive: &Path,
+    archive: fs::File,
     manifest: &Manifest,
     state: &StateDir,
     cancel: &AtomicBool,
@@ -141,8 +146,15 @@ pub(crate) fn install(
         .prefix("staging-")
         .tempdir_in(state.path())
         .map_err(Error::at("create a staging directory in", state.path()))?;
-    let root = archive::extract(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
+    let root = archive::extract_from(archive, staging.path(), ARCHIVE_ROOT, cancel)?;
     check_sums(&root)?;
+    let version = manifest.version.to_string();
+    for name in BINARIES {
+        verify::probe_version(&root.join(name), name, &version)?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     let output = chasm_core::spawn::output(
         Command::new(root.join("install"))
             .arg("--channel")
@@ -156,13 +168,23 @@ pub(crate) fn install(
     )
     .map_err(Error::at("run", &root.join("install")))?;
     if !output.status.success() {
-        return Err(Error::Install(format!(
+        let message = format!(
             "the release's installer failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
-        )));
+        );
+        // The installer exchanges the tree last: if the tree is the
+        // release, only what came after failed.
+        return Err(
+            if installed_version(tree).is_some_and(|v| v == manifest.version) {
+                Error::AfterSwap(message)
+            } else {
+                Error::Install(message)
+            },
+        );
     }
-    verify::probe_version(&tree.join("chasm"), "chasm", &manifest.version.to_string())?;
+    verify::probe_version(&tree.join("chasm"), "chasm", &version)
+        .map_err(|e| Error::AfterSwap(e.to_string()))?;
     Ok(Installed {
         target: target.clone(),
         already: false,

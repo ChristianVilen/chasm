@@ -17,6 +17,28 @@ pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
 
+/// The file the updater writes into each directory it creates beside an
+/// installation, so cleanup removes only those.
+pub(crate) const OWNER_MARKER: &str = ".chasm-update-owner";
+pub(crate) const OWNER_TEXT: &str = "made by chasm's updater; safe to delete\n";
+
+/// Whether `dir` is a real directory, not a link, that the updater made:
+/// its marker file is there with the updater's text.
+pub(crate) fn made_by_updater(dir: &Path) -> bool {
+    use std::fs;
+    let real_dir = fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir());
+    let marker = dir.join(OWNER_MARKER);
+    real_dir
+        && fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file())
+        && fs::read_to_string(&marker).is_ok_and(|text| text == OWNER_TEXT)
+}
+
+/// Marks `dir`, a directory the updater just made, as its own.
+#[cfg(target_os = "macos")]
+pub(crate) fn mark(dir: &Path) -> std::io::Result<()> {
+    std::fs::write(dir.join(OWNER_MARKER), OWNER_TEXT)
+}
+
 /// An installation that can update itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -127,7 +149,9 @@ impl Installed {
     }
 }
 
-/// Runs `cli ctl upgrade [--start]`, the new build replacing chasmd.
+/// Runs `cli ctl upgrade [--start]`, the new build replacing chasmd. The
+/// installation has changed by then, so a failure is
+/// [`Error::AfterSwap`].
 pub fn handover(cli: &Path, start: bool) -> Result<String> {
     let mut command = Command::new(cli);
     command.args(["ctl", "upgrade"]);
@@ -138,10 +162,11 @@ pub fn handover(cli: &Path, start: bool) -> Result<String> {
     for var in ["CHASMD_BIN", "CHASM_SHIM_BIN", "CHASM_CLI_BIN"] {
         command.env_remove(var);
     }
-    let output = chasm_core::spawn::output(&mut command).map_err(Error::at("run", cli))?;
+    let output = chasm_core::spawn::output(&mut command)
+        .map_err(|e| Error::AfterSwap(format!("cannot run {}: {e}", cli.display())))?;
     if !output.status.success() {
-        return Err(Error::Install(format!(
-            "chasm was updated, but restarting chasmd failed ({}): {}",
+        return Err(Error::AfterSwap(format!(
+            "restarting chasmd failed ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
