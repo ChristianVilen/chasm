@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Runs a routed lab demo from this Mac on the Linux worker and drives it:
+# a click and keys, a pasted file, a shot that lands here, then down,
+# after which nothing of it is left on the worker. A cargo that fails
+# stands first on PATH, so this Mac never builds. Needs the worker.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+demo="$root/scripts/demo-app"
+[[ $(uname -s) == Darwin ]] || {
+  echo "test-demo-routed: run it on the Mac" >&2
+  exit 2
+}
+work="$(mktemp -d)"
+state="$work/demo"
+fixture=""
+cleanup() {
+  [[ ! -f "$state/routed.env" ]] || "$demo" down --state "$state" >/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+fail() {
+  echo "test-demo-routed: $*" >&2
+  exit 1
+}
+
+mkdir "$work/bin"
+printf '#!/bin/sh\necho "test-demo-routed: cargo ran on the Mac" >&2\nexit 97\n' >"$work/bin/cargo"
+chmod +x "$work/bin/cargo"
+export PATH="$work/bin:$PATH"
+unset CHASM_CHANNEL CHASM_SESSION
+
+RROUTE=1 "$demo" up --remote --control --state "$state" >"$work/up.log" 2>&1 ||
+  fail "up failed: $(tail -20 "$work/up.log")"
+grep -q 'chasm-app: ready' "$work/up.log" || fail "the app never got ready"
+fixture="$(sed -n 's/^fixture=//p' "$state/routed.env")"
+[[ "$fixture" =~ ^/tmp/chasm-routed-[0-9a-f]{16}/fixture$ ]] || fail "no routed fixture"
+[[ "$(ls -A "$state")" == routed.env ]] || fail "the handle holds more than routed.env"
+
+[[ "$("$demo" front --state "$state" --size 1360x860)" == *"frame=1360x860"*"visible=false"* ]] ||
+  fail "expected a hidden 1360x860 window"
+"$demo" click-id --state "$state" history
+"$demo" wait-id --state "$state" history-close
+"$demo" keys --state "$state" escape
+! "$demo" wait-id --state "$state" history-close 2>/dev/null || fail "escape left History open"
+"$demo" trigger --state "$state" "done" >/dev/null
+printf 'pasted from the Mac\n' >"$work/note.txt"
+"$demo" paste --state "$state" "$work/note.txt"
+[[ "$("$demo" shot --state "$state" "$work/shot.png")" == "$work/shot.png 2720x1720" ]] ||
+  fail "unexpected shot"
+[[ "$(sips -g pixelWidth "$work/shot.png" | awk '/pixelWidth/ { print $2 }')" == 2720 ]] ||
+  fail "the shot isn't a 2720-pixel PNG"
+echo "test-demo-routed: drove the demo and got its shot"
+
+"$demo" down --state "$state" >/dev/null
+[[ ! -e "$state" ]] || fail "down left the handle"
+base="${fixture%/fixture}"
+# shellcheck disable=SC2016
+(cd "$root" && RROUTE=1 scripts/route-check exec --exclude history -- bash -c '
+  ! ls -d "$1" 2>/dev/null || exit 1
+  ! grep -lq "$2" /proc/[0-9]*/environ 2>/dev/null || exit 1' left "$base" "$base") ||
+  fail "down left files or processes on the worker"
+echo "test-demo-routed: nothing left on the worker"

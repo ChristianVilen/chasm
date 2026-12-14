@@ -7,7 +7,7 @@ usage() {
 Usage:
   scripts/demo-app [up] [--scenario lab|showcase|agents] [--story S]
                    [--clock frozen|live] [--headless] [--state DIR]
-                   [--no-build] [--control] [--paused]
+                   [--no-build] [--control] [--paused] [--remote]
   scripts/demo-app shoot [--size WxH] [--scale N] [--scenes S,...]
                    [--no-build] OUTDIR
   scripts/demo-app pause|play --state DIR
@@ -34,10 +34,23 @@ Usage:
 Starts chasmd on a demo channel with fixture projects and fake agents,
 then runs chasm-app. Reaps leftover channels first (see reap).
 
-On Linux use --scenario showcase with --headless or --control and a
-private directory outside HOME. Linux reaps interrupted setups and
-abandoned controlled runs belonging to this checkout only. A finished
-headless --state fixture stays until down. Vision checks need macOS.
+On Linux use --headless or --control and a private directory outside
+HOME. Linux reaps interrupted setups and abandoned controlled runs
+belonging to this checkout only. A finished headless --state fixture
+stays until down. Vision checks need macOS.
+
+Routed demos: on macOS, `up --remote` (or RROUTE=1) with --control or
+--headless and --state DIR runs the demo on the Linux worker that checks
+route to (see docs/routed-checks.md), which builds the binaries. DIR on
+this Mac is only a handle: every command given --state DIR runs on the
+worker, `shot` writes its PNG here, `paste` and `drop` copy their files
+there, and `scan` scans the fixture there and SHOTS_DIR here. `up`
+returns once the app is ready; the demo keeps running there until
+`down --state DIR`, which also removes DIR. Without a worker that
+answers, --remote runs the demo here (RROUTE=1 fails instead, RROUTE=0
+never routes). `reap` also reaps this checkout's routed demos, and those
+of checkouts that are gone. Keys follow Linux's bindings there: ctrl
+where macOS has cmd, ctrl-shift-space for the ctrl-f prefix.
 
 Every demo runs isolated from the user: chasmd, the app, agents and
 terminals get only an environment of the fixture's own (HOME in DIR/home,
@@ -157,6 +170,7 @@ Options:
   --story      The agents scenario's story (one by default).
   --clock      frozen or live, for the showcase (frozen by default).
   --paused     Start the showcase without playing its streaming reply.
+  --remote     Run the demo on the Linux worker (see routed demos above).
   --headless   Don't build or run chasm-app. Without --state, waits until
                interrupted, then cleans up as the app run does.
   --state DIR  Keep the fixture, channel and agents in DIR (created if
@@ -300,6 +314,8 @@ fi
 # Only --control lets the app be driven.
 unset CHASM_DEV_CONTROL
 
+# The arguments as given, which a routed demo passes on.
+orig_args=("$@")
 command=run
 case "${1:-}" in
   up) shift ;;
@@ -310,7 +326,7 @@ case "${1:-}" in
     ;;
 esac
 headless=false build=true control=false state="" size="" scale="" dry_run=false visible=false
-as_text=false
+as_text=false remote=false detach=false
 scenario=lab clock="" paused=false hold=false scenes="" leaving="" story=""
 args=()
 while (($#)); do
@@ -323,6 +339,9 @@ while (($#)); do
     --as-text) as_text=true ;;
     --paused) paused=true ;;
     --hold) hold=true ;;
+    --remote) remote=true ;;
+    # A routed up's own, on the worker (see detach_up).
+    --detach) detach=true ;;
     --size | --scale | --scenario | --clock | --scenes | --leaving | --story)
       [[ $# -ge 2 ]] || {
         usage >&2
@@ -361,6 +380,7 @@ done
 [[ (-z "$size" || "$command" =~ ^(front|shot|shoot)$) &&
   ($visible == false || "$command" == front) && (-z "$leaving" || "$command" == reap) &&
   ($dry_run == false || "$command" == down || "$command" == reap) &&
+  (($remote == false && $detach == false) || "$command" == run) &&
   (-z "$scale" || ("$command" =~ ^(shot|shoot)$ && "$scale" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$)) &&
   "$scenario" =~ ^(lab|showcase|agents)$ && (-z "$clock" || "$clock" =~ ^(frozen|live)$) &&
   (-z "$story" || ("$scenario" == agents && "$story" =~ ^[a-z]+$)) ]] || {
@@ -850,6 +870,208 @@ png_size() {
   fi
 }
 
+
+# --- Routed demos (see the usage). On the Mac, DIR holds only
+# $routed_file, naming the worker, the fixture there and this checkout;
+# the fixture is /tmp/chasm-routed-<id>/fixture on the worker, beside the
+# launcher's log and uploaded files (see demo_linux.py).
+routed_file=routed.env
+routed_fixture='^/tmp/chasm-routed-[0-9a-f]{16}/fixture$'
+# In this checkout's git directory once it has routed a demo, for reap.
+routed_mark() {
+  printf '%s/chasm-demo-routed' "$(git -C "$root" rev-parse --absolute-git-dir)"
+}
+
+# Runs $@ on the routed demo's worker, in this checkout's mirror there.
+on_worker() {
+  (cd "$root" && RROUTE=1 RROUTE_HOST="$r_host" "$root/scripts/route-check" exec \
+    --exclude history -- "$@")
+}
+
+# Reads handle $state into r_host and r_fixture.
+load_routed() {
+  local key value r_root=""
+  r_host="" r_fixture=""
+  while IFS='=' read -r key value; do
+    case "$key" in
+      host) r_host=$value ;;
+      fixture) r_fixture=$value ;;
+      root) r_root=$value ;;
+    esac
+  done <"$state/$routed_file"
+  [[ "$r_fixture" =~ $routed_fixture && -n "$r_host" && "$r_host" != -* ]] ||
+    die "$state/$routed_file names no routed demo"
+  [[ "$r_root" == "$root" ]] || die "$state is a demo of $r_root; use its scripts/demo-app"
+}
+
+# Sets fwd to the arguments as given, for the worker: --state names the
+# fixture there, without --remote.
+routed_args() {
+  local i=0 a passthrough=false
+  fwd=()
+  while ((i < ${#orig_args[@]})); do
+    a=${orig_args[i]}
+    i=$((i + 1))
+    if ! $passthrough; then
+      case "$a" in
+        --) passthrough=true ;;
+        --state)
+          fwd+=(--state "$r_fixture")
+          i=$((i + 1))
+          continue
+          ;;
+        --remote) continue ;;
+      esac
+    fi
+    fwd+=("$a")
+  done
+}
+
+# Starts the demo on the worker, or returns to run it here when no worker
+# answers and RROUTE allows that.
+routed_up() {
+  local status=0 line
+  [[ -n "$state" ]] || die "a routed demo needs --state DIR"
+  if [[ -f "$state/$routed_file" ]]; then
+    load_routed
+  else
+    [[ ! -e "$state" || (-d "$state" && -z "$(ls -A "$state")") ]] ||
+      die "--state $state: a routed demo needs a new or empty directory"
+    "$root/scripts/route-check" gate-status || status=$?
+    case $status in
+      0) ;;
+      1)
+        [[ ${RROUTE-} != 1 ]] || die "RROUTE=1: no Linux worker answers"
+        say "no Linux worker answers; running the demo on this Mac"
+        return 0
+        ;;
+      *) die "cannot reach the Linux worker (route-check gate-status exited $status)" ;;
+    esac
+    r_host="$("$root/scripts/route-check" host)"
+    [[ -n "$r_host" ]] || die "no Linux worker is configured"
+    r_fixture="/tmp/chasm-routed-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')/fixture"
+    (umask 077 && mkdir -p "$state" &&
+      printf 'host=%s\nfixture=%s\nroot=%s\n' "$r_host" "$r_fixture" "$root" >"$state/$routed_file")
+  fi
+  : >"$(routed_mark)"
+  routed_args
+  [[ "${fwd[0]:-}" == up ]] || fwd=(up "${fwd[@]}")
+  say "routed to $r_host, where the demo runs until down --state $state"
+  # Its hints name the handle, not the fixture there.
+  on_worker scripts/demo-app "${fwd[@]}" --detach | while IFS= read -r line; do
+    printf '%s\n' "${line//"--state $r_fixture"/"--state $(printf %q "$state")"}"
+  done || status=$?
+  ((status == 0)) || say "if it left anything there: scripts/demo-app down --state $state"
+  exit "$status"
+}
+
+# Takes the shot there and writes it to the PNG args[0] names here.
+routed_shot() {
+  local dest dims opts=()
+  [[ ${#args[@]} -eq 1 ]] || {
+    usage >&2
+    exit 2
+  }
+  dest="$(cd "$(dirname "${args[0]}")" && pwd)/$(basename "${args[0]}")"
+  [[ -z "$size" ]] || opts+=(--size "$size")
+  [[ -z "$scale" ]] || opts+=(--scale "$scale")
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/shot.XXXXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+  # Its size on a line, then the PNG in base64.
+  # shellcheck disable=SC2016
+  on_worker bash -c 'set -euo pipefail
+    t="$(mktemp -d)"
+    trap "rm -rf \"\$t\"" EXIT
+    line="$(scripts/demo-app shot --state "$@" "$t/shot.png")"
+    printf "%s\n" "${line##* }"
+    base64 -w0 "$t/shot.png"' routed-shot "$r_fixture" ${opts[@]+"${opts[@]}"} >"$tmp/out"
+  { read -r dims && base64 --decode >"$tmp/shot.png"; } <"$tmp/out" || die "no shot came back"
+  [[ "$dims" =~ ^[1-9][0-9]*x[1-9][0-9]*$ && "$(png_size "$tmp/shot.png")" == "${dims/x/ }" ]] ||
+    die "invalid PNG"
+  mv "$tmp/shot.png" "$dest"
+  printf '%s %s\n' "${args[0]}" "$dims"
+}
+
+# Copies the files paste or drop names to the worker, then pastes or
+# drops those copies there.
+routed_upload() {
+  local dir f name files=() names=" " there=() tarred=()
+  if [[ "$command" == paste ]]; then
+    [[ ${#args[@]} -eq 1 ]] || {
+      usage >&2
+      exit 2
+    }
+    files=("${args[0]}")
+  else
+    [[ ${#args[@]} -ge 3 ]] || {
+      usage >&2
+      exit 2
+    }
+    files=("${args[@]:2}")
+  fi
+  dir="$(dirname "$r_fixture")/in/$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  for f in "${files[@]}"; do
+    [[ -e "$f" ]] || die "no file $f"
+    name="$(basename "$f")"
+    [[ "$names" != *" $name "* && "$name" != *" "* ]] ||
+      die "$f: routed files need distinct names without spaces"
+    names+="$name "
+    tarred+=(-C "$(cd "$(dirname "$f")" && pwd)" "$name")
+    there+=("$dir/$name")
+  done
+  COPYFILE_DISABLE=1 tar --format ustar -cf - "${tarred[@]}" |
+    ssh -o BatchMode=yes "$r_host" "umask 077 && mkdir -p '$dir' && tar -C '$dir' -xf -" ||
+    die "cannot copy the files to $r_host"
+  if [[ "$command" == paste ]]; then
+    if $as_text; then
+      on_worker scripts/demo-app paste --state "$r_fixture" --as-text "${there[0]}"
+    else
+      on_worker scripts/demo-app paste --state "$r_fixture" "${there[0]}"
+    fi
+  else
+    on_worker scripts/demo-app drop --state "$r_fixture" "${args[0]}" "${args[1]}" "${there[@]}"
+  fi
+}
+
+# Also reaps the routed demos on the worker, if this checkout has routed
+# any and the worker answers without waking it.
+routed_reap() {
+  local fwd=(reap)
+  [[ -f "$(routed_mark)" && ${RROUTE-} != 0 ]] || return 0
+  $dry_run && fwd+=(--dry-run)
+  [[ -z "$leaving" ]] || fwd+=(--leaving "$leaving")
+  (cd "$root" && RROUTE=1 "$root/scripts/route-check" exec --no-wake --exclude history -- \
+    scripts/demo-app "${fwd[@]}") || say "could not reap the routed demos on the Linux worker"
+}
+
+if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then
+  if [[ "$command" == run ]] && { $control || $headless; } &&
+    { [[ -n "$state" && -f "$state/$routed_file" ]] ||
+      { [[ ${RROUTE-} != 0 ]] && { $remote || [[ ${RROUTE-} == 1 ]]; }; }; }; then
+    routed_up
+  elif [[ "$command" != run && -n "$state" && -f "$state/$routed_file" ]]; then
+    load_routed
+    routed_args
+    case "$command" in
+      shot) routed_shot ;;
+      paste | drop) routed_upload ;;
+      scan)
+        on_worker scripts/demo-app scan --state "$r_fixture"
+        [[ ${#args[@]} -eq 0 ]] || "$root/scripts/demo-app" scan-shots "${args[0]}"
+        ;;
+      down)
+        on_worker scripts/demo-app "${fwd[@]}"
+        if ! $dry_run; then
+          rm -f "$state/$routed_file"
+          rmdir "$state" 2>/dev/null || say "kept $state, which holds other files"
+        fi
+        ;;
+      *) on_worker scripts/demo-app "${fwd[@]}" ;;
+    esac
+    exit
+  fi
+fi
+
 case "$command" in
   front | keys | move | click | wait-id | click-id | opened | revealed | drag | release | paste | drop | shot | back)
     case "$command:${#args[@]}" in
@@ -1009,6 +1231,7 @@ case "$command" in
       leaving="$(cd "$leaving" && pwd)"
     fi
     reap
+    if ! $linux && [[ -z ${RROUTE_SIDE-} ]]; then routed_reap; fi
     exit
     ;;
 esac
@@ -1495,15 +1718,63 @@ case "$command" in
     ;;
 esac
 
+# Whether pid $1 runs and isn't a zombie.
+running() {
+  local stat
+  { stat="$(<"/proc/$1/stat")"; } 2>/dev/null || return 1
+  stat=${stat##*) }
+  [[ ${stat%% *} != Z ]]
+}
+
+# A routed up, on the worker: starts the rest of this up in a session of
+# its own, which outlives the rroute job and frees its command slot, then
+# prints its output once the app is ready (with --headless, once it is set
+# up) and returns.
+detach_up() {
+  local base log pid status=0 arg relaunch=() end=$((SECONDS + 180))
+  base="$(dirname "$state")"
+  [[ "$base" =~ ^/tmp/chasm-routed-[0-9a-f]{16}$ && "$(basename "$state")" == fixture ]] ||
+    die "--detach needs --state /tmp/chasm-routed-ID/fixture"
+  (umask 077 && mkdir -p "$base")
+  [[ -O "$base" && ! -L "$base" && "$(stat -c %a "$base")" == 700 ]] ||
+    die "$base is not a private directory"
+  log="$base/up.log"
+  for arg in "${orig_args[@]}"; do
+    [[ "$arg" == --detach ]] || relaunch+=("$arg")
+  done
+  # setsid runs in place: a background job of a script leads no group.
+  setsid "$0" "${relaunch[@]}" --no-build </dev/null >"$log" 2>&1 &
+  pid=$!
+  while :; do
+    if ! running "$pid"; then
+      wait "$pid" || status=$?
+      # A controlled app runs until down.
+      ! $control || ((status)) || status=1
+      break
+    fi
+    if $control && grep -q 'chasm-app: ready' "$log"; then
+      break
+    fi
+    if ((SECONDS > end)); then
+      say "the demo didn't start within 180s"
+      status=1
+      break
+    fi
+    sleep 0.2
+  done
+  cat "$log"
+  exit "$status"
+}
+
 if [[ "$command" == run ]]; then
   # An app without --control is a normal one, on the user's screen.
   $headless || $control || "$root/scripts/agent-visible-guard" "run the app without --control or --headless"
   # Whatever demos of gone worktrees left behind.
   if $linux; then
     $headless || $control || die "Linux requires --headless or --control"
-    [[ $scenario == showcase || -f "$state/demo.env" ]] || die "Linux requires --scenario showcase"
     [[ ! -d "$state" ]] || fixture="$(cd "$state" && pwd -P)"
   fi
+  $detach && [[ ${RROUTE_SIDE-} == remote ]] || ! $detach || die "--detach is a routed up's own"
   reap
 
   if $build; then
@@ -1517,6 +1788,7 @@ if [[ "$command" == run ]]; then
     ! $control || features=(--features demo-capture)
     $headless || cargo build --manifest-path "$root/Cargo.toml" -p chasm-app "${features[@]}"
   fi
+  ! $detach || detach_up
 
   # Agents' records hold their environment.
   umask 077
@@ -1535,7 +1807,6 @@ if [[ "$command" == run ]]; then
     trap 'exit 143' TERM
   fi
   if $linux; then
-    scenario=showcase
     persistent=false
     if $headless && [[ -n "$state" ]]; then persistent=true; fi
     exec 9<"$fixture"
@@ -1543,6 +1814,9 @@ if [[ "$command" == run ]]; then
     export CHASM_CHANNEL=$channel
     trap 'exec 9<&-; [[ -f "$fixture/demo.env" ]] || teardown "$fixture"' EXIT
     cd "$fixture"
+    if [[ -f "$fixture/demo.env" ]]; then
+      scenario="$(sed -n 's/^scenario=//p' "$fixture/demo.env")"
+    fi
   elif [[ -f "$fixture/demo.env" ]]; then
     load "$fixture"
     scenario="$(sed -n 's/^scenario=//p' "$fixture/demo.env")"
@@ -1588,6 +1862,24 @@ fake="$fixture/fake"
 [[ "$command" == __inner && "${CHASM_CHANNEL:-}" == demo-* && -n "$fixture" ]] ||
   die "the isolated demo runs only as demo-app's own __inner, on a demo channel"
 
+if $linux; then
+  [[ $HOME == "$fixture/home" && -e /proc/$$/fd/9 ]] || die "missing fixture lock"
+  $headless || $control || die "Linux requires --headless or --control"
+fi
+
+# On Linux, the fixture's lock on fd 9 (see demo_linux.py) is held until
+# the setup has finished; a held run is torn down when it is interrupted.
+setup_done() {
+  if $linux; then
+    exec 9<&-
+    if $hold; then
+      trap 'teardown "$fixture"' EXIT
+      trap 'exit 130' INT
+      trap 'exit 143' TERM
+    fi
+  fi
+}
+
 # Runs the app, or with --headless and a temporary fixture waits until
 # interrupted.
 run_app() {
@@ -1615,10 +1907,6 @@ if [[ "$scenario" == showcase ]]; then
   export PI_CODING_AGENT_DIR="$HOME/.pi/agent" CHASM_AGY_STORE="$HOME/.agy"
   # Its sessions keep the titles their prompts give them.
   export CHASM_TITLE_BIN=""
-  if $linux; then
-    [[ $HOME == "$fixture/home" && -e /proc/$$/fd/9 ]] || die "missing fixture lock"
-    $headless || $control || die "Linux requires --headless or --control"
-  fi
   if [[ -f "$fixture/demo.env" ]]; then
     "$bin/chasm" ctl start 9<&- >/dev/null
   else
@@ -1628,14 +1916,7 @@ if [[ "$scenario" == showcase ]]; then
     /usr/bin/python3 -I "$root/scripts/demo_showcase.py" "$fixture" "$root" "${clock:-frozen}"
     trap - EXIT INT TERM
   fi
-  if $linux; then
-    exec 9<&-
-    if $hold; then
-      trap 'teardown "$fixture"' EXIT
-      trap 'exit 130' INT
-      trap 'exit 143' TERM
-    fi
-  fi
+  setup_done
   load "$fixture"
   # Agents that stream do so until paused.
   if $paused; then
@@ -1653,14 +1934,15 @@ if [[ "$scenario" == agents ]]; then
   # The lead's session is named by the story; the others by their prompts.
   export CHASM_TITLE_BIN=""
   if [[ -f "$fixture/demo.env" ]]; then
-    "$bin/chasm" ctl start >/dev/null
+    "$bin/chasm" ctl start 9<&- >/dev/null
   else
-    trap 'teardown "$fixture"' EXIT
+    trap 'exec 9<&-; teardown "$fixture"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     /usr/bin/python3 -I "$root/scripts/demo_agents.py" setup "$fixture" "$root" "${story:-one}"
     trap - EXIT INT TERM
   fi
+  setup_done
   load "$fixture"
   echo "demo channel $CHASM_CHANNEL, fixture in $fixture, story $story at $moment"
   echo "moments: $(/usr/bin/python3 -I "$root/scripts/demo_agents.py" moments "$story")"
@@ -1786,6 +2068,15 @@ GH
   chmod +x "$fixture/bin/gh"
 }
 
+# Prints the UTC time $1 (seconds since the epoch) in date's format $2.
+utc() {
+  if $linux; then
+    date -u -d "@$1" "+$2"
+  else
+    date -u -r "$1" "+$2"
+  fi
+}
+
 # Sets up the fixture in the empty directory $fixture and starts its
 # agents, writing demo.env last.
 # Writes past sessions of Claude, Pi and Codex for History to list, in the
@@ -1794,7 +2085,7 @@ write_history() {
   local now=$(($(date +%s) - 1800)) n=0 harness ago cwd prompt reply follow answer
   local id at slug file day
   # The time $1 seconds before now, as the harnesses write it.
-  stamp() { date -u -r $((now - $1)) +%Y-%m-%dT%H:%M:%SZ; }
+  stamp() { utc $((now - $1)) %Y-%m-%dT%H:%M:%SZ; }
   while IFS='|' read -r harness ago cwd prompt reply follow answer; do
     [[ -n $harness ]] || continue
     n=$((n + 1))
@@ -1835,7 +2126,7 @@ write_history() {
         } >"$file"
         ;;
       codex)
-        day="$(date -u -r $((now - at - 600)) +%Y/%m/%d)"
+        day="$(utc $((now - at - 600)) %Y/%m/%d)"
         mkdir -p "$fixture/history/codex/sessions/$day"
         file="$fixture/history/codex/sessions/$day/rollout-$(stamp $((at + 600)) | tr -d Z | tr ':' '-')-$id.jsonl"
         entry() {
@@ -1980,6 +2271,11 @@ setup() {
   [[ $CHASM_DEMO_AGY == ready ]] ||
     die "CHASM_DEMO_AGY=$CHASM_DEMO_AGY: set up with ready, then start DIR again"
   mkdir -p "$fake"
+  if $linux; then
+    # A working turn can stay paused indefinitely on a shared worker.
+    mkdir -p "$HOME/.config/chasm"
+    printf 'power: { keep_awake: off }\n' >"$HOME/.config/chasm/config.yaml"
+  fi
 
   # The fixture repositories, with initial commits.
   repo="$fixture/acme"
@@ -2206,25 +2502,25 @@ setup() {
   printf '#!/usr/bin/env bash\nFAKE_AGY_DIR=%q exec %q "$@"\n' "$fake_agy" "$bin/fake-agy" >"$fixture/agy"
   chmod +x "$fixture/claude" "$fixture/agy"
 
-  "$bin/chasm" ctl start
-  "$bin/chasm" ctl project add "$repo" >/dev/null
-  "$bin/chasm" ctl project add "$beacon" >/dev/null
-  "$bin/chasm" ctl project add "$atlas" >/dev/null
+  "$bin/chasm" 9<&- ctl start
+  "$bin/chasm" 9<&- ctl project add "$repo" >/dev/null
+  "$bin/chasm" 9<&- ctl project add "$beacon" >/dev/null
+  "$bin/chasm" 9<&- ctl project add "$atlas" >/dev/null
 
   local main login sidebar jobs flaky
   main="$(start_agent "$repo" 0)"
-  "$bin/chasm" ctl send-raw "$main" "$(user "$main_prompt")" >/dev/null
+  "$bin/chasm" 9<&- ctl send-raw "$main" "$(user "$main_prompt")" >/dev/null
   login="$(start_agent "$fixture/acme-login" 1)"
-  "$bin/chasm" ctl send-raw "$login" "$(user "$login_prompt")" >/dev/null
+  "$bin/chasm" 9<&- ctl send-raw "$login" "$(user "$login_prompt")" >/dev/null
   sidebar="$(start_agent "$fixture/acme-sidebar" 2)"
-  "$bin/chasm" ctl send-raw "$sidebar" "$(user "$sidebar_prompt")" >/dev/null
+  "$bin/chasm" 9<&- ctl send-raw "$sidebar" "$(user "$sidebar_prompt")" >/dev/null
   jobs="$(start_agent "$fixture/acme-jobs" 3)"
-  "$bin/chasm" ctl send-raw "$jobs" "$(user "$jobs_prompt")" >/dev/null
+  "$bin/chasm" 9<&- ctl send-raw "$jobs" "$(user "$jobs_prompt")" >/dev/null
   flaky="$(start_agent "$fixture/acme-flaky" 4)"
-  "$bin/chasm" ctl send-raw "$flaky" "$(user "$flaky_prompt")" >/dev/null
+  "$bin/chasm" 9<&- ctl send-raw "$flaky" "$(user "$flaky_prompt")" >/dev/null
 
   local env session n=5
-  env="channel=$CHASM_CHANNEL"
+  env="channel=$CHASM_CHANNEL"$'\n'"scenario=lab"
   for cause in "${causes[@]}"; do
     session="$(start_agent "$fixture/beacon-$cause" "$n")"
     env+=$'\n'"session_${cause//-/_}=$session"
@@ -2232,11 +2528,11 @@ setup() {
   done
   local atlas_main forms ask
   atlas_main="$(start_agent "$atlas" 0 agy)"
-  "$bin/chasm" ctl act send "$atlas_main" "$atlas_prompt" >/dev/null
+  "$bin/chasm" 9<&- ctl act send "$atlas_main" "$atlas_prompt" >/dev/null
   forms="$(start_agent "$fixture/atlas-forms" 1 agy)"
-  "$bin/chasm" ctl act send "$forms" "$forms_prompt" >/dev/null
+  "$bin/chasm" 9<&- ctl act send "$forms" "$forms_prompt" >/dev/null
   ask="$(start_agent "$fixture/atlas-ask" 2 agy --ask-approvals)"
-  "$bin/chasm" ctl act send "$ask" "$ask_prompt" >/dev/null
+  "$bin/chasm" 9<&- ctl act send "$ask" "$ask_prompt" >/dev/null
   start_agent "$fixture/atlas-auth" 3 agy >/dev/null
   printf '%s\n' "$env" >"$fixture/demo.env.tmp"
   mv "$fixture/demo.env.tmp" "$fixture/demo.env"
@@ -2247,7 +2543,7 @@ setup() {
 start_agent() {
   local session dir=$fake
   [[ ${3:-claude} != agy ]] || dir=$fake_agy
-  session="$("$bin/chasm" ctl session new --cwd "$1" --harness "${3:-claude}" ${4:+"$4"} |
+  session="$("$bin/chasm" 9<&- ctl session new --cwd "$1" --harness "${3:-claude}" ${4:+"$4"} |
     sed -n 's/^session=//p')"
   [[ -n "$session" ]] || die "no session started in $1"
   for _ in $(seq 100); do
@@ -2262,16 +2558,17 @@ start_agent() {
 
 if [[ -f "$fixture/demo.env" ]]; then
   load "$fixture"
-  "$bin/chasm" ctl start
+  "$bin/chasm" ctl start 9<&-
 else
   # Undone if it fails: a partial fixture can't be reattached.
-  trap 'teardown "$fixture"' EXIT
+  trap 'exec 9<&-; teardown "$fixture"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   setup
   trap - EXIT INT TERM
   load "$fixture"
 fi
+setup_done
 
 echo "demo channel $CHASM_CHANNEL, fixture in $fixture"
 printf 'trigger a cause: scripts/demo-app trigger --state %q approval\n' "$fixture"

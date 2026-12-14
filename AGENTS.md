@@ -24,6 +24,12 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
 - Checks may run on a Linux machine. A failure there is real: gate macOS-only
   code with `cfg(target_os = "macos")`, and press editor keys in tests through
   `chasm_editor::secondary!`.
+- Check app behaviour in a routed demo, which builds and runs on the Linux
+  worker: `scripts/demo-app up --remote --control --state DIR`, then drive it
+  with the same `--state DIR`. Use a local demo on the Mac only for macOS-only
+  features (the memory breakdown, Quick Look posters, AppKit), `shoot`, and
+  pixel-level design the user will judge. See [routed
+  demos](docs/routed-checks.md#routed-demos).
 
 # Safety
 
@@ -33,7 +39,8 @@ A chasmd protocol change bumps `chasm_protocol::PROTOCOL` and moves
   `--dest` and `--bin-dir`.
 - Drive demos only through `scripts/demo-app`, never with OS-level clicks or
   keys. Don't click links, Open In or Reveal in Finder in a demo. Stop a demo
-  with `scripts/demo-app down --state DIR`.
+  with `scripts/demo-app down --state DIR`, a routed one too; it cleans up on
+  the worker.
 - Never show a window on the user's screen: demos stay offscreen, and only the
   user opts in to visible ones (`CHASM_DEMO_VISIBLE=1`).
 

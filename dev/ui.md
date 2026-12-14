@@ -180,7 +180,7 @@ scripts/demo-app wait-id --state "$state" history-close
 
 Only controls marked with `dev_control::target` participate. See `scripts/demo-app --help` for the IDs. For example, `search-query` appears when the search field has focus, so a script can wait for it before typing.
 
-The safety rules for demos are in `AGENTS.md`.
+For behaviour checks, run the demo on the Linux worker with `up --remote`; see [routed demos](routed-checks.md#routed-demos) and when to stay on the Mac. The safety rules for demos are in `AGENTS.md`.
 
 ## Offscreen regression tests on Cachy
 

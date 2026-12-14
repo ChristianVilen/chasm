@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise the real Linux showcase without ever launching the GUI."""
+"""Exercise the real Linux demos without ever launching the GUI."""
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+import secrets
 from pathlib import Path
 import shutil
 import socket
@@ -185,6 +186,76 @@ def orphaned_child(state, name):
             assert (state / "bin/.channel").read_text().strip() == name
 
 
+def scenarios(tmp):
+    # The lab and agents fixtures set up, reattach and come down like the
+    # showcase's.
+    for name, args, agents in (("lab", (), {"fake-claude", "fake-agy"}),
+                               ("agents", ("--scenario", "agents", "--story", "three"),
+                                {"fake-claude"})):
+        state = tmp / name
+        try:
+            demo("up", "--headless", "--no-build", "--state", state, *args)
+            ready = (state / "demo.env").read_text()
+            assert f"channel={channel(state)}\nscenario={name}\n" in ready, ready
+            before = live(channel(state))
+            assert {"chasmd", "chasm-shim"} | agents <= set(before.values()), before
+            if name == "lab":
+                demo("trigger", "--state", state, "done")
+            else:
+                demo("trigger", "--state", state, "needs-approval")
+            demo("up", "--headless", "--no-build", "--state", state, *args)
+            demo("down", "--state", state)
+            assert not state.exists() and not live(channel(state))
+        finally:
+            if (state / "bin/.channel").exists():
+                demo("down", "--state", state)
+    print("lab and agents fixtures set up, reattached and came down", flush=True)
+
+
+def routed():
+    # A routed fixture's base directory goes with it, and so does a routed
+    # fixture whose checkout's mirror is gone.
+    base = Path("/tmp") / f"chasm-routed-{secrets.token_hex(8)}"
+    state = base / "fixture"
+    try:
+        base.mkdir(mode=0o700)
+        (base / "up.log").write_text("log\n")
+        demo("down", "--state", state)
+        assert not base.exists()
+        base.mkdir(mode=0o700)
+        demo(*UP, "--no-build", "--state", state)
+        (base / "up.log").write_text("log\n")
+        demo("down", "--state", state)
+        assert not base.exists() and not (RUNTIME / channel(state)).exists()
+
+        base.mkdir(mode=0o700)
+        state.mkdir(mode=0o700)
+        gone = base / "gone-checkout"
+        gone.mkdir()
+        with patch.object(demo_linux, "ROOT", gone), \
+                patch.object(demo_linux, "processes", return_value=[]):
+            pid = os.fork()
+            if not pid:
+                fd = os.open(state, os.O_RDONLY)
+                os.dup2(fd, 9)
+                demo_linux.main("prepare", str(state), "false", str(os.getpid()))
+                os._exit(0)
+            assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+        owner = RUNTIME / channel(state) / "demo-owner"
+        with patch.object(demo_linux, "processes", return_value=[]):
+            # Not while its checkout is there, though another checkout reaps.
+            demo_linux.main("reap", "false", "", "")
+            assert owner.exists()
+            gone.rmdir()
+            demo_linux.main("reap", "false", "", "")
+        assert not base.exists() and not owner.parent.exists()
+    finally:
+        if (RUNTIME / channel(state)).exists():
+            demo("down", "--state", state)
+        shutil.rmtree(base, ignore_errors=True)
+    print("routed fixtures and orphans were removed with their base", flush=True)
+
+
 def lifecycle(tmp):
     state = tmp / "fixture"
     name = channel(state)
@@ -273,6 +344,8 @@ if __name__ == "__main__":
     try:
         interruptions(directory)
         lifecycle(directory)
+        scenarios(directory)
+        routed()
     finally:
         # If down failed, keep its ownership evidence for recovery.
         if not (directory / "fixture").exists() and not (directory / "partial").exists():

@@ -52,6 +52,12 @@ if [[ ${1-} == machine || ( ${RROUTE-} != 0 && -z ${RROUTE_SIDE-} ) ]]; then
   fi
 fi
 
+# Print the SSH destination routed commands use, empty without one.
+if [[ ${1-} == host ]]; then
+  printf '%s\n' "${RROUTE_HOST-}"
+  exit
+fi
+
 probe() {
   status=0
   diagnostic=$(rroute machine "$1" 2>&1 >/dev/null) || status=$?

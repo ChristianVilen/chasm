@@ -1,7 +1,13 @@
-"""Linux showcase ownership and teardown for demo-app.
+"""Linux demo ownership and teardown for demo-app.
 
 The private runtime directory is also the registry. Never infer ownership
 from the absence of a checkout on a worker shared by multiple checkouts.
+
+A routed demo (started from a Mac checkout through rroute) keeps its
+fixture in /tmp/chasm-routed-<id>/fixture, beside its launcher's log and
+uploaded files. Its owner is the checkout's mirror, which rroute deletes
+once the client's worktree is gone; a routed fixture whose mirror is
+gone is reaped by any checkout.
 """
 
 from contextlib import contextmanager, ExitStack
@@ -10,6 +16,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shutil
 import signal
@@ -19,6 +26,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = Path(f"/tmp/chasm-{os.getuid()}")
+ROUTED = re.compile(r"chasm-routed-[0-9a-f]{16}")
+SCENARIOS = ("showcase", "lab", "agents")
 ROLES = {"chasm-app": "app", "chasmd": "daemon", "chasm-shim": "shim",
          "fake-claude": "agent", "fake-agy": "agent", "fake-pi": "agent", "fake-codex": "agent"}
 
@@ -32,6 +41,24 @@ def private(path):
     info = path.lstat()
     require(info.st_uid == os.getuid() and info.st_mode == stat.S_IFDIR | 0o700,
             f"expected a private directory owned by this user: {path}")
+
+
+def routed(state):
+    """Whether `state` is a routed demo's fixture."""
+    return (state.name == "fixture" and ROUTED.fullmatch(state.parent.name) is not None
+            and state.parent.parent == Path("/tmp"))
+
+
+def remove_routed(state, dry):
+    """Removes a routed fixture's base directory once the fixture is gone."""
+    base = state.parent
+    if not routed(state) or state.exists() or not (base.exists() or base.is_symlink()):
+        return
+    private(base)
+    if dry:
+        print(f"would remove {base}")
+    else:
+        shutil.rmtree(base)
 
 
 def channel(state):
@@ -177,8 +204,9 @@ class Cleanup:
             time.sleep(0.05)
         with locked(RUNTIME):
             runtime = RUNTIME / name
-            verify(state, name, missing=True)
-            slot = clear_claim()
+            root = owner["root"]
+            verify(state, name, missing=True, root=root)
+            slot = clear_claim(root)
             if state.exists():
                 write_owner(runtime, dict(owner, removing=True))
                 shutil.rmtree(state)
@@ -192,7 +220,7 @@ class Cleanup:
                 else:
                     entry.unlink()
             runtime.rename(slot)
-            clear_claim()
+            clear_claim(root)
 
 
 @contextmanager
@@ -223,16 +251,17 @@ def write_owner(runtime, owner):
     tmp.replace(runtime / "demo-owner")
 
 
-def clear_claim(*, dry=False):
+def clear_claim(root=None, *, dry=False):
     # The registry lock serializes publication and retirement. A checkout
     # needs just one slot, even when the interrupted fixture is gone.
-    slot = RUNTIME / f".{channel(ROOT)}.claim"
+    root = root or str(ROOT)
+    slot = RUNTIME / f".{channel(Path(root))}.claim"
     if slot.exists() or slot.is_symlink():
         private(slot)
         entries = list(slot.iterdir())
         if entries:
             require(entries == [slot / "demo-owner"]
-                    and read_owner(slot)["root"] == str(ROOT), "foreign demo claim")
+                    and read_owner(slot)["root"] == root, "foreign demo claim")
         if dry:
             print(f"would remove {slot}")
         else:
@@ -242,11 +271,12 @@ def clear_claim(*, dry=False):
     return slot
 
 
-def verify(state, name, *, missing=False):
+def verify(state, name, *, missing=False, root=None):
+    root = root or str(ROOT)
     require(state.is_absolute() and state.resolve() == state and name == channel(state),
             "fixture path does not match channel")
     owner = read_owner(RUNTIME / name)
-    require(owner["root"] == str(ROOT) and owner["fixture"] == str(state),
+    require(owner["root"] == root and owner["fixture"] == str(state),
             "foreign demo owner")
     if missing and not state.exists():
         return owner
@@ -265,7 +295,7 @@ def verify(state, name, *, missing=False):
     require(marker.read_text() == name + "\n", "foreign staged binaries")
     if env.exists():
         lines = env.read_text().splitlines()
-        require("scenario=showcase" in lines and
+        require(any(f"scenario={s}" in lines for s in SCENARIOS) and
                 [s for s in lines if s.startswith("channel=")] == [f"channel={name}"],
                 "foreign demo.env")
     return owner
@@ -278,7 +308,7 @@ def prepare(state, persistent, pid):
     require(os.path.samestat(os.fstat(9), state.stat()), "fixture changed")
     private(state)
     require(not state.is_relative_to(Path.home().resolve()) and not state.is_relative_to(RUNTIME)
-            and not any(c in str(state) for c in "\n\r:'"), "unsafe showcase path")
+            and not any(c in str(state) for c in "\n\r:'"), "unsafe demo path")
     name = channel(state)
     runtime = RUNTIME / name
     owner = dict(root=str(ROOT), fixture=str(state), inode=state.stat().st_ino,
@@ -359,14 +389,17 @@ def main(action, arg, *args):
         for runtime in RUNTIME.glob("demo-*"):
             try:
                 owner = read_owner(runtime)
-                if owner["root"] != str(ROOT):
-                    continue
                 state = Path(owner["fixture"])
+                # A routed demo whose checkout's mirror rroute removed.
+                orphan = routed(state) and not Path(owner["root"]).exists()
+                if owner["root"] != str(ROOT) and not orphan:
+                    continue
                 if state == Path(keep) and (state / "demo.env").exists() and not owner.get("removing"):
                     continue
             except (KeyError, ValueError, OSError):
                 continue
-            down(state, runtime.name, cleanup, reap=True, departing=departing)
+            down(state, runtime.name, cleanup, reap=True, departing=departing or orphan,
+                 root=owner["root"])
         return
     state = Path(arg)
     if action == "prepare":
@@ -375,16 +408,22 @@ def main(action, arg, *args):
     elif action == "verify":
         verify(state, args[0])
     elif action == "down":
-        down(state, channel(state), Cleanup(args[0] == "true"))
+        dry = args[0] == "true"
+        # A routed setup that failed before claiming its fixture leaves
+        # only the base directory.
+        if not (routed(state) and not state.exists()
+                and not (RUNTIME / channel(state)).exists()):
+            down(state, channel(state), Cleanup(dry))
+        remove_routed(state, dry)
 
 
-def down(state, name, cleanup, *, reap=False, departing=False):
+def down(state, name, cleanup, *, reap=False, departing=False, root=None):
     with ExitStack() as stack:
         try:
             stack.enter_context(locked(RUNTIME / name, wait=False))
             if state.exists():
                 stack.enter_context(locked(state, wait=False))
-            owner = verify(state, name, missing=True)
+            owner = verify(state, name, missing=True, root=root)
             if reap and not departing and not stale(owner, state):
                 return
         except (KeyError, ValueError, OSError):
@@ -393,6 +432,7 @@ def down(state, name, cleanup, *, reap=False, departing=False):
                 return
             raise
         cleanup.down(state, name, owner)
+    remove_routed(state, cleanup.dry)
 
 
 if __name__ == "__main__":

@@ -103,6 +103,59 @@ messages free of private data. Take at least one native 1360×860-point
 capture per case with `ui.shot(name)` using unique lowercase names without
 extensions. The suite handles scanning and teardown.
 
+## Routed demos
+
+A routed demo runs `scripts/demo-app` on the Linux worker, so the Mac
+builds nothing. Use it for behaviour checks. It takes the same scenarios
+and stories as a local demo, such as the default lab or `--scenario agents
+--story three`, and runs hidden, headless and isolated in the same way.
+
+```sh
+state=$(mktemp -d)/demo
+scripts/demo-app up --remote --control --state "$state"
+scripts/demo-app front --state "$state" --size 1360x860
+scripts/demo-app click-id --state "$state" history
+scripts/demo-app keys --state "$state" escape
+scripts/demo-app trigger --state "$state" done
+scripts/demo-app shot --state "$state" "$state.png"
+scripts/demo-app down --state "$state"
+```
+
+`--remote` (or `RROUTE=1`) with `--control` or `--headless` routes the
+demo. On the Mac, `DIR` holds only `routed.env`, a handle naming the
+worker and the fixture there, `/tmp/chasm-routed-<id>/fixture`. Every
+command given the same `--state DIR` runs on the worker. `shot` writes its
+PNG on the Mac, and `paste` and `drop` copy their files to the worker.
+`scan` looks for the worker user's strings in the fixture there, and
+reads `SHOTS_DIR` with Vision on the Mac, looking for the Mac user's.
+`up` builds on the worker and returns once the app is ready. The demo
+keeps running until `down --state DIR`, which removes the fixture and
+its processes on the worker and then `DIR`.
+
+Each command holds an rroute slot only while it runs, so an idle demo
+doesn't block other checks. A demo still uses worker memory, so bring it
+down when you're done. `scripts/demo-app reap` also reaps this
+checkout's routed demos. On the worker, `reap` from any checkout removes
+routed demos whose checkout mirror rroute has deleted.
+
+Routing follows the merge gate's choice: when no worker answers,
+`--remote` runs the demo on the Mac and says so. `RROUTE=1` fails instead,
+and `RROUTE=0` never routes.
+
+Linux key bindings differ: press `ctrl` where macOS has `cmd`, and
+`ctrl-shift-space` for the `ctrl-f` prefix. `front --visible` is refused
+on Linux. Names of files you paste or drop must be distinct and free of
+spaces.
+
+Use a local Mac demo instead for:
+
+- macOS-only features, such as the memory breakdown, Quick Look posters
+  and AppKit windows, menus and focus.
+- `shoot`, which captures and scans the showcase's scenes in one run on
+  the Mac.
+- Pixel-level design review the user will judge. Linux renders with
+  Cosmic Text and other fonts, so spacing and glyphs differ.
+
 ## Temporary checkouts
 
 The worker mirrors a checkout at its absolute path. For a merge preview or
