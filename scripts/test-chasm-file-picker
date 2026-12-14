@@ -87,6 +87,7 @@ check "…once with --include-ignored" ".local/deep/plan.md " "'plan.md" termina
 check "files .gitignore excludes are not listed" "" "'out.md" terminal zsh
 check "…nor their directories with -d" "" "'build" terminal zsh -d
 check "files the global gitignore excludes are not listed" "" "'global-secret" terminal zsh
+check "…once inside an excluded directory" "$(printf '%q' "$work/repo/docs/.local/deep/plan.md") " "'plan.md" terminal zsh "$work/repo/docs/.local"
 CHASM_FILE_PICKER_FD_FLAGS="--type f" check "CHASM_FILE_PICKER_FD_FLAGS lists fd's files alone" "" "'plan.md" terminal zsh
 
 dir="$work/repo/src"

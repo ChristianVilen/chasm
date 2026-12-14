@@ -203,10 +203,12 @@ fi
 # directory, the untracked files below it that only .git/info/exclude
 # excludes: of the files .gitignore and the global gitignore leave, those
 # git still ignores. With -d, prints their ignored ancestor directories.
+# fd already lists everything below a directory that is itself ignored.
 locally_excluded() {
   local exclude global
   exclude="$(git rev-parse --git-path info/exclude 2>/dev/null)" || return 0
   grep -qv '^[[:space:]]*\(#\|$\)' "$exclude" 2>/dev/null || return 0
+  git check-ignore -q . 2>/dev/null && return 0
   global="$(git config --path core.excludesFile 2>/dev/null ||
     echo "${XDG_CONFIG_HOME:-$HOME/.config}/git/ignore")"
   local args=(ls-files -z --others --exclude-per-directory=.gitignore)

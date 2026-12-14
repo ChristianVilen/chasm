@@ -153,7 +153,9 @@ chasm-file-picker [-g|--git-root] [-d|--directories] [--include-ignored] [--zoxi
 
 Without `PATH`, `--zoxide` or `--git-root`, `chasm-file-picker` searches `$CHASM_PANE_DIR` and outputs paths relative to it.
 
-Set `CHASM_FILE_PICKER_FD_FLAGS` to replace `fd`'s default flags (files default to `-H --follow --type f --exclude .git`; directories default to `-H --follow --type d --exclude .git`).
+The list hides files that `.gitignore` files or your global gitignore exclude, but includes files that only `.git/info/exclude` excludes, such as local notes or agent prompts you keep out of the repository.
+
+Set `CHASM_FILE_PICKER_FD_FLAGS` to replace `fd`'s default flags (files default to `-H --follow --type f --exclude .git`; directories default to `-H --follow --type d --exclude .git`). The list then contains only what `fd` finds, so files that `.git/info/exclude` excludes appear only if your flags include them.
 
 ### Output formatting
 
