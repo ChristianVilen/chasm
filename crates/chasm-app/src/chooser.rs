@@ -29,10 +29,11 @@ use chasm_protocol::{
     ActResult, Action, Created, FetchBody, FetchError, FetchId, FetchReq, ProjectId, ProjectKind,
     PullRequest, Repo, RepoRoot, WorktreeRef,
 };
+use chasm_ui::reveal::Reveal;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding,
-    MouseButton, MouseDownEvent, Pixels, Point, Rgba, ScrollHandle, SharedString, Subscription,
-    Task, Window, actions, div, font, prelude::*, px,
+    MouseButton, MouseDownEvent, Pixels, Point, Rgba, SharedString, Subscription, Task, Window,
+    actions, div, font, prelude::*, px,
 };
 
 use crate::icons::{Icon, icon};
@@ -962,10 +963,7 @@ pub struct Chooser {
     ranked: bool,
     /// The highlighted one of those.
     selected: usize,
-    scroll: ScrollHandle,
-    /// The highlighted row is still to be scrolled into view: the list
-    /// can't scroll until it has been laid out once.
-    reveal: bool,
+    scroll: Reveal,
     /// The profile shown's list as it was when every profile's was
     /// asked for: the row highlighted and how far it was scrolled.
     left: Option<(Target, Point<Pixels>)>,
@@ -1006,6 +1004,8 @@ impl Chooser {
             Mode::Switch => 0,
             _ => rows.iter().position(|r| r.current).unwrap_or(0),
         };
+        let scroll = Reveal::new();
+        scroll.scroll_to_item(selected);
         Self {
             mode,
             rows,
@@ -1015,8 +1015,7 @@ impl Chooser {
             shown,
             ranked: false,
             selected,
-            scroll: ScrollHandle::new(),
-            reveal: true,
+            scroll,
             left: None,
             focus: cx.focus_handle(),
             completing: None,
@@ -1750,17 +1749,7 @@ impl Render for Chooser {
             .collect();
         let none = rows.is_empty();
         let max_h = list_max_h(window);
-        if self.reveal {
-            // Until laid out, the list doesn't know it scrolls and would
-            // drop the scroll; it is asked for again on the next frame.
-            match self.scroll.bounds().size.height > px(0.) {
-                true => {
-                    self.reveal = false;
-                    self.scroll.scroll_to_item(self.selected);
-                }
-                false => window.request_animation_frame(),
-            }
-        }
+        self.scroll.retry(window);
         // The window chooser's key, pressed again, widens it to every
         // profile and back.
         let profiles_hint = (self.scopes.as_ref())

@@ -12,6 +12,7 @@ pub mod fade;
 pub mod inline_text;
 pub mod menu;
 pub mod notify;
+pub mod reveal;
 pub mod scroll_edges;
 pub mod selectable;
 pub mod sound;

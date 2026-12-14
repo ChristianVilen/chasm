@@ -25,12 +25,13 @@ use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use chasm_model::{ItemBody, ItemId, ScopeId, SpoolPos, SubagentPhase, TaskId};
+use chasm_ui::reveal::Reveal;
 use chasm_ui::selectable::{Scroller, TextSelection};
 use gpui::{
     AnimationExt as _, AnyElement, App, Context, CursorStyle, Div, DragMoveEvent, ElementId,
     EmptyView, Entity, EntityId, Focusable as _, FollowMode, Global, ListAlignment, ListOffset,
-    ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollHandle, SharedString,
-    Stateful, Window, canvas, div, list, prelude::*, px, relative,
+    ListState, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, SharedString, Stateful, Window,
+    canvas, div, list, prelude::*, px, relative,
 };
 use serde_json::{Map, Value};
 
@@ -82,7 +83,7 @@ pub(super) struct State {
     brief_open: bool,
     launch_open: bool,
     /// The tab strip, which scrolls sideways once its tabs outgrow it.
-    tabs: ScrollHandle,
+    tabs: Reveal,
     /// An agent was opened: its tab is scrolled into view.
     reveal_tab: bool,
 }
@@ -114,7 +115,7 @@ impl State {
             drawing: false,
             brief_open: false,
             launch_open: false,
-            tabs: ScrollHandle::new(),
+            tabs: Reveal::new(),
             reveal_tab: false,
         }
     }
@@ -269,7 +270,7 @@ impl ChatView {
         let rem = window.rem_size();
         let fit = (self.agent_pane.tape_width.get())
             .map_or(COMPACT_FALLBACK, |w| subagents::tape::wide_fit(w, rem));
-        let Some(pane) = self.subagent_pane(fit, cx) else {
+        let Some(pane) = self.subagent_pane(fit, window, cx) else {
             return div()
                 .size_full()
                 .relative()
@@ -439,12 +440,17 @@ impl ChatView {
 
     /// The pane of the open subagent: its tabs and header, its tape `fit`
     /// ticks wide, then its list.
-    fn subagent_pane(&mut self, fit: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn subagent_pane(
+        &mut self,
+        fit: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let task = self.subagent_open()?.clone();
         let agent = self.open_agent(cx);
         let lead = self.lead_name(cx);
         self.measure_slots(agent.as_ref(), &lead, cx);
-        let tabs = self.subagent_pane_tabs(&task, cx);
+        let tabs = self.subagent_pane_tabs(&task, window, cx);
         let header = self.subagent_pane_header(&task, agent.as_ref(), &lead, fit, cx);
         let count = self.agent_pane.rows.len() + 2;
         let body = list(
@@ -750,7 +756,12 @@ impl ChatView {
 
     /// A tab per subagent of the session that has a transcript to show,
     /// and the pane's close.
-    fn subagent_pane_tabs(&mut self, open: &TaskId, cx: &mut Context<Self>) -> Div {
+    fn subagent_pane_tabs(
+        &mut self,
+        open: &TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let mut agents = self.session_subagents(cx);
         agents.retain(|a| a.openable && a.task.is_some());
         // The open one has a tab even when nothing in view lists it.
@@ -759,15 +770,12 @@ impl ChatView {
         {
             agents.push(agent);
         }
-        // The strip scrolls only once it has been laid out, so the reveal
-        // is asked again until then; the pane's first frame is followed by
-        // another as it measures its width.
         if let Some(ix) = agents.iter().position(|a| a.task.as_ref() == Some(open))
-            && self.agent_pane.reveal_tab
+            && std::mem::take(&mut self.agent_pane.reveal_tab)
         {
             self.agent_pane.tabs.scroll_to_item(ix);
-            self.agent_pane.reveal_tab = self.agent_pane.tabs.bounds().size.width <= px(0.);
         }
+        self.agent_pane.tabs.retry(window);
         let tabs = agents.into_iter().filter_map(|agent| {
             let task = agent.task.clone()?;
             let on = task == *open;
