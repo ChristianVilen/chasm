@@ -332,7 +332,8 @@ pub struct Worker<'a> {
     /// The worker's agent line, its worktree's only line.
     pub line: Line<'a>,
     /// Where in its branch the part that tells it from its siblings starts,
-    /// in bytes: what comes before is common to them.
+    /// in bytes: what comes before is common to them. At 0 when no part of
+    /// it is shared with another sibling.
     pub tail: usize,
 }
 
@@ -958,7 +959,7 @@ fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a
                 continue;
             };
             let labels: Vec<&str> = rows.iter().map(|c| c.group.label.as_str()).collect();
-            let tails = tails(&labels, &card.group.label);
+            let tails = tails(&labels);
             card.workers.push(Workers {
                 lead,
                 at: k,
@@ -979,17 +980,14 @@ fn group_workers<'a>(cards: Vec<Card<'a>>, folds: Option<&Folds>) -> Vec<Card<'a
 
 /// Where the part of each of `labels` that tells it apart starts: after
 /// the last `-`, `_`, `/` or `.` of what they all begin with, or after a
-/// separator of its own right after that. A lone label is told apart
-/// from its lead's, `lead`, so. Never at a label's end.
-fn tails(labels: &[&str], lead: &str) -> Vec<usize> {
+/// separator of its own right after that. Never at a label's end. Unless
+/// at least two labels have a common part before their cut, every label
+/// is told apart whole, at 0.
+fn tails(labels: &[&str]) -> Vec<usize> {
     let Some(&first) = labels.first() else {
         return Vec::new();
     };
-    let mut others: Vec<&str> = labels.to_vec();
-    if labels.len() == 1 {
-        others.push(lead);
-    }
-    let common = (others.iter().skip(1)).fold(first.len(), |n, l| {
+    let common = (labels.iter().skip(1)).fold(first.len(), |n, l| {
         (first.char_indices().zip(l.chars()))
             .take_while(|((_, a), b)| a == b)
             .last()
@@ -1000,7 +998,7 @@ fn tails(labels: &[&str], lead: &str) -> Vec<usize> {
         .map_or(0, |i| i + 1);
     // Every label begins with `first[..common]`, so both cuts fall on a
     // character boundary of each.
-    labels
+    let cuts: Vec<usize> = labels
         .iter()
         .map(|l| {
             let cut = match l.as_bytes().get(common) {
@@ -1009,7 +1007,11 @@ fn tails(labels: &[&str], lead: &str) -> Vec<usize> {
             };
             if cut < l.len() { cut } else { 0 }
         })
-        .collect()
+        .collect();
+    if cuts.iter().filter(|c| **c > 0).count() < 2 {
+        return vec![0; labels.len()];
+    }
+    cuts
 }
 
 /// The quiet worktrees shown: every one when `open` or few, else the
@@ -2604,31 +2606,32 @@ mod tests {
 
     #[test]
     fn a_workers_tail_follows_what_its_siblings_share() {
-        let lead = "refactor-cleanup-audit";
-        let cut = |labels: &[&str], lead: &str| -> Vec<String> {
-            let tails = tails(labels, lead);
-            (labels.iter().zip(tails))
+        let cut = |labels: &[&str]| -> Vec<String> {
+            (labels.iter().zip(tails(labels)))
                 .map(|(l, t)| l[t..].to_owned())
                 .collect()
         };
-        assert_eq!(
-            cut(&["audit-a", "audit-b2", "audit-c"], lead),
-            ["a", "b2", "c"]
-        );
+        assert_eq!(cut(&["audit-a", "audit-b2", "audit-c"]), ["a", "b2", "c"]);
         // Only at a separator, not mid-word.
-        assert_eq!(cut(&["fix-ab", "fix-ac"], lead), ["ab", "ac"]);
-        assert_eq!(cut(&["one", "two"], lead), ["one", "two"]);
-        // A lone worker goes by its lead's branch.
-        assert_eq!(cut(&["feat/x-tests"], "feat/x"), ["tests"]);
-        assert_eq!(cut(&["feat/x"], "feat/x-tests"), ["x"]);
-        assert_eq!(cut(&["other"], lead), ["other"]);
-        // Never empty.
-        assert_eq!(cut(&["fix-", "fix-"], lead), ["fix-", "fix-"]);
-        assert_eq!(cut(&["été-a", "été-b"], lead), ["a", "b"]);
-        // Each label's own separator, never a cut inside a character or
-        // depending on the order.
-        assert_eq!(cut(&["foo-bar", "fooé"], lead), ["bar", "fooé"]);
-        assert_eq!(cut(&["fooé", "foo-bar"], lead), ["fooé", "bar"]);
-        assert_eq!(cut(&["foo-bar", "foobaz"], lead), ["bar", "foobaz"]);
+        assert_eq!(cut(&["fix-ab", "fix-ac"]), ["ab", "ac"]);
+        assert_eq!(tails(&["fix-ab", "fix-ac"]), [4, 4]);
+        // Nothing shared, nothing to tell apart.
+        assert_eq!(tails(&["one", "two"]), [0, 0]);
+        assert_eq!(tails(&["bp-note-review"]), [0]);
+        assert_eq!(tails(&["feat/x-tests"]), [0]);
+        assert_eq!(tails(&["fix-", "fix-"]), [0, 0]);
+        assert_eq!(cut(&["été-a", "été-b"]), ["a", "b"]);
+        // Some of three share only what none of the others shows.
+        assert_eq!(tails(&["audit-a", "audit-b", "other"]), [0, 0, 0]);
+        // A part shown by one alone tells nothing apart.
+        assert_eq!(tails(&["foo-bar", "fooé"]), [0, 0]);
+        assert_eq!(tails(&["fooé", "foo-bar"]), [0, 0]);
+        assert_eq!(tails(&["foo-bar", "foobaz"]), [0, 0]);
+        // Two that show it keep it; the third shows its own whole.
+        assert_eq!(
+            cut(&["foo-bar", "foobaz", "foo-qux"]),
+            ["bar", "foobaz", "qux"]
+        );
+        assert_eq!(tails(&["foo-bar", "foobaz", "foo-qux"]), [4, 0, 4]);
     }
 }

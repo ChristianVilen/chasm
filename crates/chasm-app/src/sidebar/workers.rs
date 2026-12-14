@@ -1,5 +1,6 @@
 //! A lead's workers under its line, a compact row each along a guide:
-//! the worker's branch, its tail bright, its diff and its time. A
+//! the worker's branch, with the tail that tells it from its siblings
+//! bright, its diff and its time. A
 //! disclosure beside the lead's line folds them, and while folded a badge
 //! counts them, or names how many wait on the user and goes to the most
 //! pressing: on the worktree's line when the card has one lead, else on
@@ -200,6 +201,18 @@ fn guided(w: &Worker, first: bool, last: bool, cx: &Ctx) -> Div {
         .child(compact_row(w, cx))
 }
 
+/// The colour of a worker's branch after its common part: `attention`'s
+/// when it needs the user, bright when it is a tail its siblings share a
+/// part before, else an agent title's.
+fn branch_color(tail: bool, attention: Option<Rgba>, selected: bool) -> Rgba {
+    match attention {
+        Some(color) => color,
+        None if tail => style::strong(),
+        None if selected => style::text(),
+        None => style::muted(),
+    }
+}
+
 /// A worker's row: its number and status, its branch with the tail that
 /// tells it from its siblings bright, its diff and its time. Its title
 /// shows in its hover card.
@@ -219,6 +232,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
     };
     let label = &w.group.label;
     let (common, tail) = label.split_at(w.tail.min(label.len()));
+    let tail_color = branch_color(w.tail > 0, needs.then_some(color), selected);
     let branch = div()
         .flex_1()
         .min_w_0()
@@ -240,7 +254,7 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_color(if needs { color } else { style::strong() })
+                .text_color(tail_color)
                 .child(SharedString::from(tail.to_owned())),
         );
     let op = cx.props.ops.get(&w.worktree);
@@ -290,4 +304,22 @@ fn compact_row(w: &Worker, cx: &Ctx) -> AnyElement {
         .children(row.and_then(|r| subagent_rows(r, GUIDE - 1., cx)))
         .children(reveal_mark(|s| l.shows(s), cx))
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_shared_tail_is_bright() {
+        let red = style::ask();
+        assert_eq!(branch_color(true, None, false), style::strong());
+        assert_eq!(branch_color(true, None, true), style::strong());
+        // A branch told apart whole reads as an agent title does.
+        assert_eq!(branch_color(false, None, false), style::muted());
+        assert_eq!(branch_color(false, None, true), style::text());
+        // What needs the user keeps its colour either way.
+        assert_eq!(branch_color(true, Some(red), false), red);
+        assert_eq!(branch_color(false, Some(red), true), red);
+    }
 }
