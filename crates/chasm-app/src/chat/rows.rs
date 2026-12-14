@@ -3098,9 +3098,7 @@ pub(super) fn row_gap(gap: Gap) -> gpui::Rems {
 /// A row placed in the centered column, indented under its subagents.
 fn frame(row: &Row, content: AnyElement) -> AnyElement {
     let gap = row_gap(row.gap);
-    // The viewport and cap determine the width. An automatic flex minimum
-    // would also measure the entire row at its min-content width.
-    let mut inner = div().w_full().min_w_0().max_w(style::column::MAX_WIDTH);
+    let mut inner = column();
     // Inside a subagent the gap is part of the indent, so its rule runs on.
     inner = if row.depth > 0 {
         inner.child(
@@ -3115,14 +3113,25 @@ fn frame(row: &Row, content: AnyElement) -> AnyElement {
     } else {
         inner.pt(gap).child(content)
     };
+    centered(inner).id(row_id(&row.key)).into_any_element()
+}
+
+/// The readable column a transcript's rows share: as wide as its pane
+/// allows, up to the cap. Place it with [`centered`].
+pub(super) fn column() -> Div {
+    // The viewport and cap determine the width. An automatic flex minimum
+    // would also measure the entire row at its min-content width.
+    div().w_full().min_w_0().max_w(style::column::MAX_WIDTH)
+}
+
+/// `column` centered in its pane, inside the gutters.
+pub(super) fn centered(column: impl IntoElement) -> Div {
     div()
-        .id(row_id(&row.key))
         .w_full()
         .flex()
         .justify_center()
         .px(style::column::GUTTER)
-        .child(inner)
-        .into_any_element()
+        .child(column)
 }
 
 /// The status row's line: one height whatever it shows, so the rows

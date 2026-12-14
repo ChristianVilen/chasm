@@ -3,7 +3,7 @@
 
 use chasm_model::{ItemBody, ScopeId, TaskId};
 use chasm_protocol::TimelineRow;
-use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, px};
 use serde_json::json;
 
 use super::super::ChatView;
@@ -569,4 +569,46 @@ fn an_agent_that_ends_in_the_live_state_alone_cuts_its_calls_off(cx: &mut TestAp
         state
     });
     assert_eq!(state, ToolState::Interrupted);
+}
+
+#[gpui::test]
+fn the_pane_reads_at_the_transcripts_width(cx: &mut TestAppContext) {
+    let (chat, cx) = shown(cx, &one(State::Finished));
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    serve_scope(cx, 1, ScopeId::Agent { task: a.clone() }, 400, work("a"));
+    frames(cx);
+    let width = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.debug_bounds(selector).unwrap().size.width
+    };
+    let rem = cx.update(|window, _| window.rem_size());
+    let cap = crate::style::column::MAX_WIDTH.to_pixels(rem);
+    let chat_width = |chat: &Entity<ChatView>, cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, _| chat.agent_pane.width.get().unwrap())
+    };
+
+    // Wide: both columns at the cap, the pane no wider than its own and
+    // the lead keeping the rest.
+    cx.simulate_resize(gpui::size(px(6000.), px(1600.)));
+    frames(cx);
+    assert!(chat_width(&chat, cx) > super::pane_max_width(rem) * 2.);
+    assert_eq!(width(cx, "subagent-handoff"), cap);
+    assert_eq!(width(cx, "agent-pane-brief-text"), cap);
+    assert_eq!(width(cx, "agent-pane"), super::pane_max_width(rem));
+    chat.update(cx, |chat, _| chat.agent_pane.list.scroll_to_end());
+    frames(cx);
+    assert_eq!(width(cx, "agent-pane-report"), cap);
+
+    // Narrower than both caps: the two columns share the width alike.
+    cx.simulate_resize(gpui::size(px(2400.), px(1600.)));
+    frames(cx);
+    let half = chat_width(&chat, cx) / 2.;
+    assert!(half < super::pane_max_width(rem));
+    assert_eq!(width(cx, "agent-pane"), half);
+    let lead = width(cx, "subagent-handoff");
+    let pane = width(cx, "agent-pane-report");
+    assert!(
+        lead < cap && (lead - pane).abs() <= px(1.),
+        "{lead:?} vs {pane:?}"
+    );
 }

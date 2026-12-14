@@ -131,8 +131,18 @@ impl State {
 /// The chat's width from which the pane goes beside the conversation
 /// rather than over it.
 const BESIDE_FROM: Pixels = px(760.);
-/// The share of the chat's width the pane takes beside the conversation.
-const SHARE: f32 = 0.45;
+/// The share of the chat's width the pane takes beside the conversation
+/// until its column reaches the cap. Halves let both columns reach the
+/// cap from the same chat width, and the lead's keeps what the pane's
+/// can't use.
+const SHARE: f32 = 0.5;
+/// The widest the pane gets beside the conversation: its column at the
+/// cap, its gutters and its border.
+pub(super) fn pane_max_width(rem: Pixels) -> Pixels {
+    let gutters = style::column::GUTTER.to_pixels(rem) * 2.;
+    style::column::MAX_WIDTH.to_pixels(rem) + gutters + style::border::HAIRLINE
+}
+
 /// The ticks the wide tape shows before its width is known.
 const COMPACT_FALLBACK: usize = subagents::COMPACT_TICKS;
 /// The lines of the brief shown until it is opened.
@@ -156,7 +166,6 @@ impl ChatView {
         // draws with it.
         let measure = measure_width(width, view);
         let beside = (self.agent_pane.width.get()).is_none_or(|w| w >= BESIDE_FROM);
-        let share = if beside { SHARE } else { 1. };
         let rem = window.rem_size();
         let fit = (self.agent_pane.tape_width.get())
             .map_or(COMPACT_FALLBACK, |w| subagents::tape::wide_fit(w, rem));
@@ -180,7 +189,8 @@ impl ChatView {
                 .child(measure)
                 .child(div().flex_1().min_w_0().h_full().child(lead))
                 .child(
-                    pane.w(relative(share))
+                    pane.w(relative(SHARE))
+                        .max_w(pane_max_width(rem))
                         .flex_none()
                         .h_full()
                         .border_l_1()
@@ -226,6 +236,7 @@ impl ChatView {
         Some(
             div()
                 .id("agent-pane")
+                .debug_selector(|| "agent-pane".to_owned())
                 // Capture runs from the chat's root in, so a press here
                 // lands after the root's has cleared it.
                 .capture_any_mouse_down(cx.listener(|this, _, _, _| {
@@ -877,9 +888,7 @@ impl ChatView {
                     }
                 }))
         });
-        div()
-            .w_full()
-            .px(style::column::GUTTER)
+        let column = super::rows::column()
             .pt(style::space::S16)
             .flex()
             .flex_col()
@@ -897,8 +906,8 @@ impl ChatView {
                     .max_w(relative(0.92))
                     .child(text)
                     .children(more),
-            )
-            .into_any_element()
+            );
+        super::rows::centered(column).into_any_element()
     }
 
     /// What follows its transcript: how it ended, its report, the files
@@ -962,9 +971,7 @@ impl ChatView {
             }));
         let cwd = (self.facts.as_ref()).map(|f| crate::paths::shown_path(&f.cwd, &[]));
         let details = open.then(|| launch_details(agent, lead, cwd, now));
-        div()
-            .w_full()
-            .px(style::column::GUTTER)
+        let column = super::rows::column()
             .pt(style::space::S16)
             .flex()
             .flex_col()
@@ -979,8 +986,8 @@ impl ChatView {
                     .gap(style::space::S6)
                     .child(launch)
                     .children(details),
-            )
-            .into_any_element()
+            );
+        super::rows::centered(column).into_any_element()
     }
 
     /// Asks for the whole report of `agent` once it has ended, unless it
