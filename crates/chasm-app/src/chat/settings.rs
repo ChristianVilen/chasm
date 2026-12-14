@@ -6,6 +6,10 @@
 //! menu ticks it and says when it takes over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
 //! agents from their next turn. Only Claude cycles through Bypass.
 //!
+//! An effort or mode shows from the moment it is chosen: `Index` updates
+//! that come before chasmd answers the choice don't take it back, and a
+//! refused one gives way to the `Index`'s again with a notice saying why.
+//!
 //! Codex takes approvals on each new turn. Agy takes them at launch
 //! and restarts when switching between asking and bypassing.
 
@@ -1238,45 +1242,101 @@ impl ChatView {
 
     /// Asks chasmd to put the agent in `mode` from its next turn.
     fn set_agent_mode(&mut self, mode: AgentMode, cx: &mut Context<Self>) {
-        self.setting_menu = None;
-        // Shown, and stepped on from, until the Index has it.
         let running = self.run_alive(cx);
-        if let Some(facts) = &mut self.facts {
-            facts.mode = Some(mode);
-            if facts.caps().approvals_mode {
-                let next = match mode {
-                    AgentMode::Bypass => ApprovalMode::Skip,
-                    _ => ApprovalMode::Ask,
-                };
-                // A running agent keeps the one it launched with until
-                // chasmd restarts it.
-                if running && facts.harness.approvals_require_restart() {
-                    let ran = facts.run_approvals.unwrap_or(facts.approvals);
-                    facts.run_approvals = (ran != next).then_some(ran);
-                }
-                facts.approvals = next;
-            }
-        }
         let action = Action::SetMode {
             session: self.session,
             mode,
         };
-        self.hub.update(cx, |hub, _| hub.act(action));
-        cx.notify();
+        self.send_choice(Choice::Mode { mode, running }, action, cx);
     }
 
     /// Asks chasmd to give the agent `effort` from its next turn.
     fn set_effort(&mut self, effort: String, cx: &mut Context<Self>) {
-        self.setting_menu = None;
-        if let Some(facts) = &mut self.facts {
-            facts.effort = Some(effort.clone());
-        }
         let action = Action::SetEffort {
             session: self.session,
-            effort,
+            effort: effort.clone(),
         };
-        self.hub.update(cx, |hub, _| hub.act(action));
+        self.send_choice(Choice::Effort(effort), action, cx);
+    }
+
+    /// Sends `action` for `choice`, which the pills show, and step on
+    /// from, until chasmd answers it: an `Index` update from before chasmd
+    /// took it doesn't take it back.
+    fn send_choice(&mut self, choice: Choice, action: Action, cx: &mut Context<Self>) {
+        self.setting_menu = None;
+        if let Some(facts) = &mut self.facts {
+            choice.apply(facts);
+        }
+        let id = self.hub.update(cx, |hub, _| hub.act(action));
+        self.unanswered.push((id, choice));
         cx.notify();
+    }
+
+    /// `facts`, as the `Index` says them, with the choices chasmd hasn't
+    /// answered over them.
+    pub(super) fn unanswered_over(&self, facts: &mut super::facts::Facts) {
+        for (_, choice) in &self.unanswered {
+            choice.apply(facts);
+        }
+    }
+
+    /// Lets go of a choice chasmd answered, showing what the `Index` says
+    /// from then on, and says why it was refused, if it was.
+    pub(super) fn choice_acked(&mut self, acked: &crate::sync::Acked, cx: &mut Context<Self>) {
+        let Some(at) = self.unanswered.iter().position(|(id, _)| *id == acked.id) else {
+            return;
+        };
+        let (_, choice) = self.unanswered.remove(at);
+        if let chasm_protocol::ActResult::Rejected { reason } = &acked.result {
+            let what = match choice {
+                Choice::Effort(_) => "the effort",
+                Choice::Mode { .. } => "the mode",
+            };
+            let text = format!(
+                "Couldn't change {what}: {}",
+                crate::actions::draft::describe(reason)
+            );
+            let session = self.session;
+            self.actions
+                .update(cx, |a, cx| a.set_notice(session, text, cx));
+        }
+        self.index_changed(cx);
+    }
+}
+
+/// An effort or mode chosen for the agent's next turns.
+#[derive(Clone, Debug)]
+pub(super) enum Choice {
+    Effort(String),
+    /// `running`: whether the agent ran when it was chosen.
+    Mode {
+        mode: AgentMode,
+        running: bool,
+    },
+}
+
+impl Choice {
+    /// Makes `facts` say what they will once chasmd takes the choice.
+    fn apply(&self, facts: &mut super::facts::Facts) {
+        match self {
+            Self::Effort(effort) => facts.effort = Some(effort.clone()),
+            Self::Mode { mode, running } => {
+                facts.mode = Some(*mode);
+                if facts.caps().approvals_mode {
+                    let next = match mode {
+                        AgentMode::Bypass => ApprovalMode::Skip,
+                        _ => ApprovalMode::Ask,
+                    };
+                    // A running agent keeps the one it launched with until
+                    // chasmd restarts it.
+                    if *running && facts.harness.approvals_require_restart() {
+                        let ran = facts.run_approvals.unwrap_or(facts.approvals);
+                        facts.run_approvals = (ran != next).then_some(ran);
+                    }
+                    facts.approvals = next;
+                }
+            }
+        }
     }
 }
 
@@ -1473,6 +1533,145 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("alt-up");
         assert_eq!(effort_actions(cx).len(), 5);
+    }
+
+    /// Session 1's `Index` row, a Claude agent in `/` on `effort`.
+    fn indexed(effort: &str, title: &str) -> chasm_protocol::SessionSummary {
+        chasm_protocol::SessionSummary {
+            parent: None,
+            side_chat_of: None,
+            profile: String::new(),
+            harness: Harness::Claude,
+            approvals: Default::default(),
+            model: None,
+            mode: None,
+            effort: Some(effort.into()),
+            defaults: None,
+            run_approvals: None,
+            id: session(1),
+            cwd: "/".into(),
+            project: None,
+            worktree: None,
+            title: Some(title.into()),
+            status: chasm_protocol::SessionStatus::Idle {},
+            clock: None,
+            effective_attention: None,
+            disposition: None,
+            unseen: false,
+            completed: false,
+            draft_preview: None,
+            queued: 0,
+            background: None,
+            subagents: Vec::new(),
+            open_request: None,
+            open_request_ids: Vec::new(),
+            stop: None,
+            created_ms: 0,
+            last_activity_ms: 0,
+        }
+    }
+
+    /// chasmd's batch of `row` at `Index` delta `seq`, then the results
+    /// `acks`.
+    fn serve_index(
+        cx: &mut VisualTestContext,
+        seq: u64,
+        row: chasm_protocol::SessionSummary,
+        acks: Vec<(chasm_model::ActionId, chasm_protocol::ActResult)>,
+    ) {
+        use chasm_client::Event;
+        use chasm_protocol::{Op, Row, ServerMsg, SubId, Topic};
+        let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
+        let handle = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        let mut events = vec![Event::Topic {
+            handle,
+            msg: ServerMsg::Delta {
+                sub: SubId(99),
+                seq,
+                ops: vec![Op::Upsert(Box::new(Row::Session(row)))],
+            },
+        }];
+        events
+            .extend((acks.into_iter()).map(|(action_id, result)| Event::Ack { action_id, result }));
+        hub.update(cx, |hub, cx| hub.apply_events(events, cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_chosen_effort_shows_until_chasmd_answers_it(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let label = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, cx| chat.effort_text(cx).unwrap().label)
+        };
+        let last_action = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let hub = crate::sync::SyncHub::global(cx).read(cx);
+                hub.acted().last().unwrap().0
+            })
+        };
+        let done = chasm_protocol::ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        serve_index(cx, 1, indexed("high", "a"), Vec::new());
+        assert_eq!(label(cx), "High effort");
+
+        chat.update(cx, |chat, cx| chat.set_effort("xhigh".into(), cx));
+        cx.run_until_parked();
+        let chosen = last_action(cx);
+        assert_eq!(label(cx), "Extra-high effort");
+        // An update from before chasmd took the choice leaves it shown.
+        serve_index(cx, 2, indexed("high", "b"), Vec::new());
+        assert_eq!(label(cx), "Extra-high effort");
+        serve_index(cx, 3, indexed("xhigh", "b"), vec![(chosen, done)]);
+        assert_eq!(label(cx), "Extra-high effort");
+        assert!(chat.read_with(cx, |chat, _| chat.unanswered.is_empty()));
+
+        // A refused choice gives way to the Index's, and says why.
+        chat.update(cx, |chat, cx| chat.set_effort("max".into(), cx));
+        cx.run_until_parked();
+        let refused = last_action(cx);
+        serve_index(cx, 4, indexed("xhigh", "c"), Vec::new());
+        assert_eq!(label(cx), "Max effort");
+        let rejected = chasm_protocol::ActResult::Rejected {
+            reason: chasm_protocol::Rejection::Unsupported {},
+        };
+        serve_index(cx, 5, indexed("xhigh", "c"), vec![(refused, rejected)]);
+        assert_eq!(label(cx), "Extra-high effort");
+        let notice = cx.update(|_, cx| {
+            crate::actions::Actions::global(cx)
+                .read(cx)
+                .notice(session(1))
+                .map(str::to_owned)
+        });
+        assert!(notice.unwrap().starts_with("Couldn't change the effort"));
+    }
+
+    #[gpui::test]
+    fn a_chosen_mode_shows_until_chasmd_answers_it(cx: &mut TestAppContext) {
+        let (chat, cx) = asked(cx, live(1, ""));
+        let mode = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| chat.facts.as_ref().unwrap().mode)
+        };
+        serve_index(cx, 1, indexed("high", "a"), Vec::new());
+        assert_eq!(mode(cx), None);
+        chat.update(cx, |chat, cx| chat.set_agent_mode(AgentMode::Plan, cx));
+        cx.run_until_parked();
+        serve_index(cx, 2, indexed("high", "b"), Vec::new());
+        assert_eq!(mode(cx), Some(AgentMode::Plan));
+        let chosen = cx.update(|_, cx| {
+            let hub = crate::sync::SyncHub::global(cx).read(cx);
+            hub.acted().last().unwrap().0
+        });
+        let mut row = indexed("high", "b");
+        row.mode = Some(AgentMode::Plan);
+        let done = chasm_protocol::ActResult::Done {
+            created: None,
+            draft_rev: None,
+        };
+        serve_index(cx, 3, row, vec![(chosen, done)]);
+        assert_eq!(mode(cx), Some(AgentMode::Plan));
+        assert!(chat.read_with(cx, |chat, _| chat.unanswered.is_empty()));
     }
 
     #[gpui::test]

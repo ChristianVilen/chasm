@@ -208,6 +208,9 @@ pub struct ChatView {
     workspace: Held,
     /// The mode menu's ask to make a mode the default, until answered.
     default_asked: Option<chasm_model::ActionId>,
+    /// Effort and mode choices chasmd hasn't answered, in the order made:
+    /// shown over what the `Index` says until it answers.
+    unanswered: Vec<(chasm_model::ActionId, settings::Choice)>,
     /// chasmd is looking again at which harnesses can run, for the blank
     /// chat's Recheck.
     rechecking: bool,
@@ -509,6 +512,7 @@ impl ChatView {
         cx.subscribe(&hub, |this, _, acked: &crate::sync::Acked, cx| {
             this.setup_acked(acked, cx);
             this.default_acked(acked, cx);
+            this.choice_acked(acked, cx);
             this.goal_acked(acked, cx);
         })
         .detach();
@@ -626,6 +630,7 @@ impl ChatView {
             index,
             workspace,
             default_asked: None,
+            unanswered: Vec::new(),
             rechecking: false,
             facts: None,
             main,
@@ -699,6 +704,10 @@ impl ChatView {
             Some((View::Index(rows), _)) => Facts::of(rows, self.session),
             _ => None,
         };
+        let facts = facts.map(|mut f| {
+            self.unanswered_over(&mut f);
+            f
+        });
         if facts != self.facts {
             self.facts = facts;
             self.sync_mcp(cx);
