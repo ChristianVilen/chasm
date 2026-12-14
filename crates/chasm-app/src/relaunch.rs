@@ -66,10 +66,20 @@ fn forwarded() -> impl Iterator<Item = (&'static str, OsString)> {
         "XDG_RUNTIME_DIR",
         "CHASM_NO_UPDATE_CHECK",
         chasm_update::feed::FEED_ENV,
-        chasm_update::verify::PUBLIC_KEY_ENV,
-        chasm_update::verify::CODESIGN_REQUIREMENT_ENV,
     ]
     .into_iter()
+    // Only builds with the update-test feature read the trust overrides,
+    // and a release build must not even name them: the release check
+    // looks for these names in every binary.
+    .chain(
+        #[cfg(feature = "update-test")]
+        [
+            chasm_update::verify::PUBLIC_KEY_ENV,
+            chasm_update::verify::CODESIGN_REQUIREMENT_ENV,
+        ],
+        #[cfg(not(feature = "update-test"))]
+        [],
+    )
     .filter_map(|name| Some((name, std::env::var_os(name)?)))
 }
 

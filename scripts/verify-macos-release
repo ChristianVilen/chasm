@@ -76,6 +76,9 @@ Contents/Resources/chasm.icns
 Contents/_CodeSignature
 Contents/_CodeSignature/CodeResources"
 for name in "${names[@]}"; do expected+=$'\n'"Contents/MacOS/$name"; done
+while IFS= read -r notice; do
+  expected+=$'\n'"Contents/Resources/${notice##*/}"
+done < <("$script_dir/bundle-files" --notices)
 $notarized && expected+=$'\n'"Contents/CodeResources"
 expected="$(LC_ALL=C sort <<<"$expected")"
 layout="$(cd "$app" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort)"
