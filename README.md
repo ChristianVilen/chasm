@@ -29,34 +29,13 @@ Measured on an Apple M2 Max (120 Hz) with 8 projects, 60 worktrees, 151 sessions
 
 ## Install
 
-Releases are on the [releases page](https://github.com/raine/chasm/releases) for Apple silicon Macs and x86-64 Linux. Chasm runs the agent CLIs you use (`claude`, `codex`, `agy`, `pi`) but doesn't ship them.
-
-macOS: the app is signed and notarized. Install it into `~/Applications`, so it can update itself, and link the CLI onto your PATH:
+On an Apple silicon Mac or x86-64 Linux:
 
 ```sh
-archive=chasm-macos-aarch64.tar.gz
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive"
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha256"
-shasum -a 256 -c "$archive.sha256" &&
-  mkdir -p ~/Applications ~/.local/bin &&
-  tar --xattrs -xzf "$archive" -C ~/Applications &&
-  ln -s ~/Applications/Chasm.app/Contents/MacOS/chasm ~/.local/bin/chasm &&
-  open ~/Applications/Chasm.app
+curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
 ```
 
-Linux (glibc 2.35 or later, such as Ubuntu 22.04): the installer puts Chasm in `~/.local/lib/chasm`, links `~/.local/bin/chasm` and adds Chasm to the applications menu:
-
-```sh
-archive=chasm-linux-x86_64.tar.gz
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive"
-curl -fLO "https://github.com/raine/chasm/releases/latest/download/$archive.sha256"
-sha256sum -c "$archive.sha256" &&
-  dest=$(mktemp -d) &&
-  tar -xzf "$archive" -C "$dest" &&
-  (cd "$dest/chasm-linux" && sha256sum -c SHA256SUMS && ./install)
-```
-
-After that, Chasm updates itself, or run `chasm update`. See [Install](https://github.com/raine/chasm/blob/main/docs/src/content/docs/install.md) for the Linux packages Chasm needs, the LaunchAgent and updates.
+This installs the latest release, `Chasm.app` in `~/Applications` on macOS or `~/.local/lib/chasm` on Linux, and links the `chasm` CLI into `~/.local/bin`. Chasm updates itself from then on. See [Install](docs/src/content/docs/install.md) for the packages Linux needs and the manual steps.
 
 ## Credits
 

@@ -113,4 +113,5 @@ jobs:
       - name: Run public script fixtures
         run: |
           scripts/test-chasm-file-picker
+          scripts/test-install-sh
           python3 -I scripts/test-linux-install

@@ -7,6 +7,18 @@ Chasm releases are published on [GitHub](https://github.com/raine/chasm/releases
 
 Install the CLI of each agent you use (`claude`, `codex`, `agy`, `pi`) as well; Chasm runs them but doesn't ship them.
 
+## Install script
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash
+```
+
+The script downloads the latest release for your platform and checks its SHA-256 checksum. On macOS it installs `Chasm.app` into `~/Applications`; on Linux it runs the release's installer (below), which installs into `~/.local/lib/chasm`. Either way it links the CLI as `~/.local/bin/chasm` and says how to open Chasm. On Linux, install the [packages](#linux) first. Run on an existing installation, the script updates it.
+
+`CHASM_VERSION=0.1.0` installs that version rather than the latest. `CHASM_INSTALL_DIR` replaces `~/Applications` on macOS or `~/.local/lib` on Linux, and `CHASM_BIN_DIR` replaces `~/.local/bin`, for example `curl ... | CHASM_BIN_DIR=~/bin bash`.
+
+The sections below install a release by hand.
+
 ## macOS
 
 The macOS release is `Chasm.app`, signed with Chasm's Developer ID and notarized by Apple. Install it into `~/Applications`, so it can update itself without administrator rights. These commands download the [latest release](https://github.com/raine/chasm/releases/latest):

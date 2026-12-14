@@ -143,7 +143,7 @@ soak *args:
 
 # Lint the shell scripts and hooks
 shellcheck:
-    shellcheck $(find scripts hooks -maxdepth 1 -type f -exec grep -lE '^#!/.*[ /](ba|da|k)?sh$' {} + | sort)
+    shellcheck install.sh $(find scripts hooks -maxdepth 1 -type f -exec grep -lE '^#!/.*[ /](ba|da|k)?sh$' {} + | sort)
 
 # Configure Git to use the repository hooks
 install-hooks:

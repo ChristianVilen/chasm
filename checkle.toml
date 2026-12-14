@@ -28,6 +28,10 @@ command = ["scripts/check-harness-dirs"]
 name = "file-picker"
 command = ["scripts/test-chasm-file-picker"]
 
+[[check]]
+name = "install-sh"
+command = ["scripts/test-install-sh"]
+
 # Without --workspace, clippy and tests cover the default members only, so
 # they never build gpui. `just check-app` lints and tests the packages in
 # scripts/lib/gpui-packages.

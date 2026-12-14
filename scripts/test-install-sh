@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Tests install.sh, the one-line installer, against a local release feed of
+# fake archives for this platform: a fresh install, a pinned version, a bad
+# checksum, a rerun over an installation, unsupported platforms and --help.
+set -euo pipefail
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+installer="$here/../install.sh"
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+work="$(cd "$work" && pwd -P)"
+
+case "$(uname -s)" in
+  Darwin) platform=macos-aarch64 ;;
+  Linux) platform=linux-x86_64 ;;
+  *)
+    echo "skipped: no chasm release for $(uname -s)"
+    exit 0
+    ;;
+esac
+[[ $platform != linux-x86_64 || $(uname -m) == x86_64 ]] || {
+  echo "skipped: no chasm release for Linux $(uname -m)"
+  exit 0
+}
+archive="chasm-$platform.tar.gz"
+
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
+# A fake chasm CLI printing version $1 and logging its other calls to
+# $CHASM_TEST_LOG.
+fake_cli() {
+  cat <<EOF
+#!/usr/bin/env bash
+if [[ \$1 == --version ]]; then echo "chasm $1"; exit 0; fi
+echo "chasm \$*" >>"\$CHASM_TEST_LOG"
+EOF
+}
+
+# Builds the platform's archive of version $1 into feed directory $2.
+make_release() {
+  local version=$1 out=$2 tree="$work/tree-$1"
+  mkdir -p "$out" "$tree"
+  if [[ $platform == macos-aarch64 ]]; then
+    local bin="$tree/Chasm.app/Contents/MacOS"
+    mkdir -p "$bin"
+    fake_cli "$version" >"$bin/chasm"
+    chmod +x "$bin/chasm"
+    cat >"$tree/Chasm.app/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>chasm</string>
+<key>CFBundleIdentifier</key><string>fi.zendit.chasm.test</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+</dict></plist>
+EOF
+    codesign --force --sign - "$tree/Chasm.app" 2>/dev/null
+    COPYFILE_DISABLE=1 /usr/bin/tar -czf "$out/$archive" -C "$tree" Chasm.app
+  else
+    mkdir -p "$tree/chasm-linux"
+    fake_cli "$version" >"$tree/chasm-linux/chasm"
+    # The fake installer copies the CLI into --dest/chasm and links it.
+    cat >"$tree/chasm-linux/install" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "install $*" >>"$CHASM_TEST_LOG"
+dest=$2 bin=$4
+mkdir -p "$dest/chasm" "$bin"
+cp "$(dirname "$0")/chasm" "$dest/chasm/chasm"
+ln -sfn "$dest/chasm/chasm" "$bin/chasm"
+echo "Installed $dest/chasm."
+EOF
+    chmod +x "$tree/chasm-linux/chasm" "$tree/chasm-linux/install"
+    (cd "$tree/chasm-linux" && sha256sum chasm install >SHA256SUMS)
+    tar -czf "$out/$archive" -C "$tree" chasm-linux
+  fi
+  (cd "$out" && sha256 "$archive" >"$archive.sha256")
+}
+
+feed="$work/feed"
+make_release 0.2.0 "$feed/latest/download"
+make_release 0.1.0 "$feed/download/v0.1.0"
+mkdir -p "$work/bin"
+
+fails=0
+fail() {
+  echo "FAIL: $*"
+  fails=$((fails + 1))
+}
+
+# Runs the installer as `curl | bash` does, with HOME $1 and the remaining
+# arguments as extra environment; output in $out, status in $status.
+run() {
+  local home=$1
+  shift
+  mkdir -p "$home" "$work/tmp"
+  set +e
+  out="$(env -i PATH="$work/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$home" TMPDIR="$work/tmp" \
+    CHASM_RELEASES_URL="file://$feed" CHASM_TEST_LOG="$home/log" "$@" bash <"$installer" 2>&1)"
+  status=$?
+  set -e
+}
+
+# Whether the last run failed, saying $1.
+refused() { [[ $status != 0 ]] && grep -q -- "$1" <<<"$out"; }
+
+installed() {
+  if [[ $platform == macos-aarch64 ]]; then
+    echo "$1/Applications/Chasm.app/Contents/MacOS/chasm"
+  else
+    echo "$1/.local/lib/chasm/chasm"
+  fi
+}
+
+# A fresh install of the latest release.
+home="$work/fresh"
+run "$home"
+[[ $status == 0 ]] || fail "fresh install failed: $out"
+[[ "$("$home/.local/bin/chasm" --version 2>&1)" == "chasm 0.2.0" ]] ||
+  fail "fresh install: ~/.local/bin/chasm isn't 0.2.0: $out"
+[[ "$(readlink "$home/.local/bin/chasm")" == "$(installed "$home")" ]] ||
+  fail "fresh install: the CLI link points at $(readlink "$home/.local/bin/chasm")"
+grep -q "chasm 0.2.0 is installed" <<<"$out" || fail "fresh install doesn't say it's installed: $out"
+grep -q "isn't on your PATH" <<<"$out" || fail "fresh install gives no PATH hint: $out"
+[[ -z "$(ls -A "$work/tmp")" ]] || fail "the installer left files in TMPDIR: $(ls -A "$work/tmp")"
+if [[ $platform == macos-aarch64 ]]; then
+  [[ -z "$(find "$home/Applications" -maxdepth 1 -name '.chasm-install.*')" ]] ||
+    fail "the installer left its staging directory"
+fi
+
+# Rerun over that installation: it updates in place.
+rm -f "$home/log"
+run "$home"
+[[ $status == 0 ]] || fail "rerun failed: $out"
+if [[ $platform == macos-aarch64 ]]; then
+  [[ "$(cat "$home/log" 2>/dev/null)" == "chasm update --yes" ]] ||
+    fail "rerun didn't run chasm update --yes: $(cat "$home/log" 2>/dev/null)"
+else
+  { grep -q "^install --dest $home/.local/lib --bin-dir $home/.local/bin$" "$home/log" &&
+    grep -q '^chasm ctl upgrade$' "$home/log"; } ||
+    fail "rerun didn't reinstall and upgrade chasmd: $(cat "$home/log" 2>/dev/null)"
+fi
+
+# A pinned version, with the install and link directories overridden.
+home="$work/pinned"
+run "$home" CHASM_VERSION=v0.1.0 CHASM_INSTALL_DIR="$home/apps" CHASM_BIN_DIR="$home/bin"
+[[ $status == 0 ]] || fail "pinned install failed: $out"
+[[ "$("$home/bin/chasm" --version 2>&1)" == "chasm 0.1.0" ]] || fail "pinned install isn't 0.1.0: $out"
+if [[ $platform == macos-aarch64 ]]; then
+  # A different pinned version over it refuses rather than downgrading.
+  run "$home" CHASM_VERSION=0.2.0 CHASM_INSTALL_DIR="$home/apps" CHASM_BIN_DIR="$home/bin"
+  refused "remove it to install 0.2.0" ||
+    fail "a second pinned version didn't refuse: $out"
+fi
+run "$work/bad-version" CHASM_VERSION=latest
+refused "isn't a version" || fail "CHASM_VERSION=latest accepted: $out"
+
+# A checksum that doesn't match installs nothing.
+cp "$feed/latest/download/$archive.sha256" "$work/sha.good"
+printf '%064d  %s\n' 0 "$archive" >"$feed/latest/download/$archive.sha256"
+home="$work/badsum"
+run "$home"
+refused "checksum of $archive doesn't match" ||
+  fail "a bad checksum wasn't refused: $out"
+[[ ! -e "$home/.local/bin/chasm" && ! -e "$(installed "$home")" ]] || fail "a bad checksum installed chasm"
+cp "$work/sha.good" "$feed/latest/download/$archive.sha256"
+
+# Unsupported platforms.
+unsupported() {
+  # shellcheck disable=SC2016 # $1 is the fake uname's own argument
+  printf '#!/bin/sh\ncase "$1" in -s) echo %s ;; -m) echo %s ;; esac\n' "$1" "$2" >"$work/bin/uname"
+  chmod +x "$work/bin/uname"
+  run "$work/unsupported"
+  rm "$work/bin/uname"
+  refused "$3" || fail "$1 $2 not refused with '$3': $out"
+}
+unsupported FreeBSD amd64 "supports macOS (Apple silicon) and Linux (x86-64), not FreeBSD"
+unsupported Linux aarch64 "for x86-64 only; this machine is aarch64"
+if [[ $platform != macos-aarch64 ]]; then
+  # sysctl tells Rosetta apart from an Intel Mac; only check where it's absent.
+  unsupported Darwin x86_64 "Apple silicon Macs only; this Mac is x86_64"
+fi
+
+out="$(bash "$installer" --help)"
+grep -q "^Usage: curl -fsSL https://raw.githubusercontent.com/raine/chasm/main/install.sh | bash" <<<"$out" ||
+  fail "--help: $out"
+
+if ((fails)); then
+  echo "$fails failed"
+  exit 1
+fi
+echo "install.sh: all checks passed ($platform)"

@@ -198,7 +198,7 @@ A release `vX.Y.Z` has these assets:
 | `chasm-X.Y.Z-macos-aarch64.tar.gz` | `Chasm.app/` at the root, signed, notarized and stapled |
 | `chasm-X.Y.Z-macos-aarch64-dsym.tar.gz` | The macOS binaries' debug symbols (`NAME.dSYM`), to symbolicate crash reports |
 | `chasm-X.Y.Z-linux-x86_64.tar.gz` | `chasm-linux/` from `scripts/release-linux` |
-| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz` | Copies of the two platform archives without the version, for install instructions that download `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
+| `chasm-macos-aarch64.tar.gz`, `chasm-linux-x86_64.tar.gz` | Copies of the two platform archives without the version, for `install.sh` and install instructions that download `releases/latest/download/NAME`. The manifest and the updater use only the versioned names |
 | `*.sha256` | Each archive's checksum, in `shasum -a 256` format, naming the file beside it |
 | `CHANGELOG.md` | The repository's changelog at the tag |
 | `manifest.json`, `manifest.json.sig` | From `chasm-release manifest` |
