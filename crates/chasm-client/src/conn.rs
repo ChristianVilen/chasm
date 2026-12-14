@@ -94,9 +94,78 @@ pub enum Upgrade {
 /// `Hello`, and only on that connection. chasmd refuses a build older than
 /// its own.
 pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upgrade> {
-    let ClientMsg::Hello { build_seq, .. } = hello else {
-        return Err(io::Error::other("not a Hello"));
+    let build_seq = hello_build_seq(hello)?;
+    let (mut reader, mut writer) = say_hello(paths, hello)?;
+    match answer(&mut reader)? {
+        ServerMsg::Welcome { .. } => Ok(Upgrade::Welcomed),
+        ServerMsg::Refused {
+            reason: Refusal::Protocol { .. },
+        } => Ok(match ask_to_exit(&mut reader, &mut writer, build_seq)? {
+            None => Upgrade::Asked,
+            Some(reason) => Upgrade::Refused(reason),
+        }),
+        ServerMsg::Refused { reason } => Ok(Upgrade::Refused(reason)),
+        _ => unreachable!("answer returns a Welcome or a refusal"),
+    }
+}
+
+/// What [`replace_older_build`] came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Replace {
+    /// chasmd is this build or a newer one, and stays.
+    Current { build_id: String, build_seq: u64 },
+    /// chasmd, of the older build `build_id`, accepted `ShutdownForUpgrade`;
+    /// it exits once it has stopped.
+    Asked { build_id: String },
+    /// chasmd refused the `Hello` for another reason than its protocol, or
+    /// refused to exit for this build ([`Refusal::OlderBuild`]).
+    Refused(Refusal),
+}
+
+/// Asks the channel's chasmd to exit for this build if it is an older one,
+/// whether it speaks this build's protocol or not: by `ShutdownForUpgrade`
+/// on the welcomed connection, or after chasmd refused the protocol. A
+/// chasmd of this build or a newer one stays. Shims keep running either
+/// way; only chasmd exits.
+pub fn replace_older_build(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Replace> {
+    let ours = hello_build_seq(hello)?;
+    let (mut reader, mut writer) = say_hello(paths, hello)?;
+    let build_id = match answer(&mut reader)? {
+        ServerMsg::Welcome {
+            build_id,
+            build_seq,
+            ..
+        } if build_seq >= ours => {
+            return Ok(Replace::Current {
+                build_id,
+                build_seq,
+            });
+        }
+        ServerMsg::Welcome { build_id, .. }
+        | ServerMsg::Refused {
+            reason: Refusal::Protocol { build_id, .. },
+        } => build_id,
+        ServerMsg::Refused { reason } => return Ok(Replace::Refused(reason)),
+        _ => unreachable!("answer returns a Welcome or a refusal"),
     };
+    Ok(match ask_to_exit(&mut reader, &mut writer, ours)? {
+        None => Replace::Asked { build_id },
+        Some(reason) => Replace::Refused(reason),
+    })
+}
+
+fn hello_build_seq(hello: &ClientMsg) -> io::Result<u64> {
+    match hello {
+        ClientMsg::Hello { build_seq, .. } => Ok(*build_seq),
+        _ => Err(io::Error::other("not a Hello")),
+    }
+}
+
+/// Connects to the channel's chasmd and sends `hello`.
+fn say_hello(
+    paths: &ChannelPaths,
+    hello: &ClientMsg,
+) -> io::Result<(BufReader<UnixStream>, UnixStream)> {
     let stream = UnixStream::connect(
         paths
             .connection_paths()?
@@ -106,32 +175,41 @@ pub fn shutdown_older(paths: &ChannelPaths, hello: &ClientMsg) -> io::Result<Upg
     stream.set_read_timeout(Some(UPGRADE_TIMEOUT))?;
     stream.set_write_timeout(Some(UPGRADE_TIMEOUT))?;
     let mut writer = stream.try_clone()?;
-    let mut reader = BufReader::new(stream);
     wire::write(&mut writer, hello).map_err(wire::io_error)?;
-    let reply = loop {
-        match wire::read::<ServerMsg>(&mut reader).map_err(wire::io_error)? {
-            Some(ServerMsg::Welcome { .. }) => return Ok(Upgrade::Welcomed),
-            Some(ServerMsg::Refused { reason }) => break reason,
+    Ok((BufReader::new(stream), writer))
+}
+
+/// chasmd's answer to a `Hello`: a `Welcome` or a `Refused`.
+fn answer(reader: &mut BufReader<UnixStream>) -> io::Result<ServerMsg> {
+    loop {
+        match wire::read::<ServerMsg>(reader).map_err(wire::io_error)? {
+            Some(msg @ (ServerMsg::Welcome { .. } | ServerMsg::Refused { .. })) => return Ok(msg),
             Some(_) => {}
             None => return Err(io::ErrorKind::UnexpectedEof.into()),
         }
-    };
-    if !matches!(reply, Refusal::Protocol { .. }) {
-        return Ok(Upgrade::Refused(reply));
     }
-    let ask = ClientMsg::ShutdownForUpgrade {
-        build_seq: *build_seq,
-    };
-    wire::write(&mut writer, &ask).map_err(wire::io_error)?;
-    // chasmd refuses, or closes the connection as it starts to stop.
-    match wire::read::<ServerMsg>(&mut reader) {
-        Ok(Some(ServerMsg::Refused { reason })) => Ok(Upgrade::Refused(reason)),
-        Ok(None) => Ok(Upgrade::Asked),
-        Err(wire::Error::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => Ok(Upgrade::Asked),
-        Ok(Some(other)) => Err(io::Error::other(format!(
-            "chasmd answered ShutdownForUpgrade with {other:?}"
-        ))),
-        Err(e) => Err(wire::io_error(e)),
+}
+
+/// Sends `ShutdownForUpgrade` for `build_seq` and waits until chasmd closes
+/// the connection as it starts to stop (`None`), or refuses.
+fn ask_to_exit(
+    reader: &mut BufReader<UnixStream>,
+    writer: &mut UnixStream,
+    build_seq: u64,
+) -> io::Result<Option<Refusal>> {
+    wire::write(writer, &ClientMsg::ShutdownForUpgrade { build_seq }).map_err(wire::io_error)?;
+    loop {
+        match wire::read::<ServerMsg>(reader) {
+            Ok(Some(ServerMsg::Refused { reason })) => return Ok(Some(reason)),
+            // A welcomed connection may still carry what chasmd published
+            // before it read the request.
+            Ok(Some(_)) => {}
+            Ok(None) => return Ok(None),
+            Err(wire::Error::Io(e)) if e.kind() == io::ErrorKind::ConnectionReset => {
+                return Ok(None);
+            }
+            Err(e) => return Err(wire::io_error(e)),
+        }
     }
 }
 

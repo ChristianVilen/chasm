@@ -189,7 +189,30 @@ fn old_chasmd(
     paths: chasm_core::channel::ChannelPaths,
     data_dir: &std::path::Path,
 ) -> std::thread::JoinHandle<bool> {
-    use chasm_protocol::{ClientMsg, Refusal, ServerMsg, wire};
+    use chasm_protocol::{Refusal, ServerMsg};
+    older_chasmd(
+        paths,
+        data_dir,
+        ServerMsg::Refused {
+            reason: Refusal::Protocol {
+                min: 1,
+                max: 1,
+                build_id: "old".into(),
+                build_seq: 0,
+            },
+        },
+    )
+}
+
+/// A chasmd of an older build that answers every `Hello` with `answer` and
+/// takes `ShutdownForUpgrade` after it. Returns whether it was asked, after
+/// holding its lock a while longer.
+fn older_chasmd(
+    paths: chasm_core::channel::ChannelPaths,
+    data_dir: &std::path::Path,
+    answer: chasm_protocol::ServerMsg,
+) -> std::thread::JoinHandle<bool> {
+    use chasm_protocol::{ClientMsg, wire};
     let lock = chasm_core::daemon::DaemonLock::try_acquire(data_dir)
         .unwrap()
         .unwrap();
@@ -205,15 +228,7 @@ fn old_chasmd(
             let Ok(Some(ClientMsg::Hello { .. })) = wire::read::<ClientMsg>(&mut reader) else {
                 continue;
             };
-            let refused = ServerMsg::Refused {
-                reason: Refusal::Protocol {
-                    min: 1,
-                    max: 1,
-                    build_id: "old".into(),
-                    build_seq: 0,
-                },
-            };
-            wire::write(&mut writer, &refused).unwrap();
+            wire::write(&mut writer, &answer).unwrap();
             if let Ok(Some(ClientMsg::ShutdownForUpgrade { .. })) = wire::read(&mut reader) {
                 drop((writer, reader));
                 let _ = std::fs::remove_file(&socket);
@@ -284,6 +299,108 @@ fn stop_replaces_a_chasmd_of_an_older_protocol() {
     assert!(old.join().unwrap(), "no ShutdownForUpgrade");
     let (ok, stdout, stderr) = ctl(&["stop"]);
     assert!(ok && stdout == "stopped\n", "{stdout}{stderr}");
+}
+
+#[test]
+fn upgrade_replaces_only_a_chasmd_of_an_older_build() {
+    use chasm_protocol::{DaemonPhase, ServerMsg};
+    let channel = format!("test-ctl-upgrade-{}", std::process::id());
+    let home = tempfile::tempdir().unwrap();
+    let _end = ended(&channel, home.path());
+    let paths = paths(&channel, home.path());
+    let data_dir = paths.data_dir.clone();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let chasmd = chasm_fake::locate::cargo_bin("chasm-daemon", "chasmd", "CHASM_TEST_CHASMD_BIN");
+    let ctl = |args: &[&str]| {
+        let out = chasm_fake::locate::channel_command(chasm_bin())
+            .arg("ctl")
+            .args(args)
+            .env("CHASM_CHANNEL", &channel)
+            .env("CHASMD_BIN", &chasmd)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{args:?}: {stdout}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout
+    };
+    let ours = ctl(&["upgrade", "--start"]);
+    let ours = ours
+        .strip_prefix("started chasmd ")
+        .unwrap_or_else(|| panic!("{ours}"));
+    let ours = ours.split(' ').next().unwrap().to_owned();
+    assert_eq!(ctl(&["upgrade"]), format!("chasmd already runs {ours}\n"));
+    assert_eq!(ctl(&["stop"]), "stopped\n");
+    assert_eq!(
+        ctl(&["upgrade"]),
+        "not running\n",
+        "starts none without --start"
+    );
+
+    // An older build of this protocol, on the welcomed connection, and
+    // one of another protocol, after its refusal.
+    let welcome = ServerMsg::Welcome {
+        protocol: chasm_protocol::PROTOCOL,
+        instance: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        build_id: "old".into(),
+        build_seq: 0,
+        projection_epoch: 1,
+        phase: DaemonPhase::Ready {},
+    };
+    for welcome in [Some(welcome), None] {
+        let old = match welcome {
+            Some(welcome) => older_chasmd(paths.clone(), &data_dir, welcome),
+            None => old_chasmd(paths.clone(), &data_dir),
+        };
+        let replaced = ctl(&["upgrade"]);
+        assert!(
+            replaced.starts_with(&format!("replaced chasmd old with {ours} (pid ")),
+            "{replaced}"
+        );
+        assert!(old.join().unwrap(), "no ShutdownForUpgrade");
+        assert_eq!(ctl(&["stop"]), "stopped\n");
+    }
+
+    // A newer build stays.
+    let newer = ServerMsg::Welcome {
+        protocol: chasm_protocol::PROTOCOL,
+        instance: "01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap(),
+        build_id: "newer".into(),
+        build_seq: u64::MAX,
+        projection_epoch: 1,
+        phase: DaemonPhase::Ready {},
+    };
+    let newer = older_chasmd(paths.clone(), &data_dir, newer);
+    let kept = ctl(&["upgrade"]);
+    assert!(
+        kept.starts_with("chasmd runs newer, newer than this build"),
+        "{kept}"
+    );
+    // Let it go, as a still newer build would.
+    let hello = chasm_client::Config {
+        channel: channel.clone(),
+        kind: chasm_protocol::ClientKind::Ctl,
+        build_id: "newest".into(),
+        build_seq: u64::MAX,
+    }
+    .hello();
+    let stream = std::os::unix::net::UnixStream::connect(
+        paths.socket_path(chasm_core::daemon::SOCKET).unwrap(),
+    )
+    .unwrap();
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut writer = stream;
+    chasm_protocol::wire::write(&mut writer, &hello).unwrap();
+    let _ = chasm_protocol::wire::read::<ServerMsg>(&mut reader);
+    let ask = chasm_protocol::ClientMsg::ShutdownForUpgrade {
+        build_seq: u64::MAX,
+    };
+    chasm_protocol::wire::write(&mut writer, &ask).unwrap();
+    assert!(newer.join().unwrap());
 }
 
 /// Kills the recorded agent and stops the channel's chasmd when dropped,

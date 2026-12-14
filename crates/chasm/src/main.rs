@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use chasm_client::ctl::{self, Phase, Response};
-use chasm_client::{Config, Incompatible, Upgrade};
+use chasm_client::{Config, Incompatible, Replace, Upgrade};
 use chasm_core::channel::ChannelPaths;
 use chasm_core::daemon::{self, ALREADY_RUNNING};
 use chasm_protocol::{ClientKind, Refusal};
@@ -126,6 +126,14 @@ enum Ctl {
     /// Stop the channel's chasmd and start it again, leaving its shims
     /// running; waits until the new one has recovered
     Restart,
+    /// Replace the channel's chasmd with this build's if it runs an older
+    /// build, leaving its shims running; waits until the new one has
+    /// recovered. A chasmd of this build or a newer one stays
+    Upgrade {
+        /// Also start chasmd if none runs
+        #[arg(long)]
+        start: bool,
+    },
     /// Run chasmd's retention pass now and print what it deleted
     Prune,
     /// Stop the agents idle for `agents.idle_stop` now, and print their
@@ -408,6 +416,7 @@ fn run() -> Result<ExitCode> {
         },
         Ctl::Stop => stop(&paths)?,
         Ctl::Restart => restart(&paths)?,
+        Ctl::Upgrade { start } => upgrade(&paths, start)?,
         Ctl::Prune => match request(&paths, ctl::Request::Prune)? {
             Response::Pruned(pruned) => println!("{pruned}"),
             other => bail!(crate::unexpected("response", other)),
@@ -1110,6 +1119,57 @@ fn restart(paths: &ChannelPaths) -> Result<()> {
     start(paths)
 }
 
+/// Replaces a chasmd of an older build than this one, of this protocol or
+/// another, with this build's, as an update's new CLI does: asks it to exit
+/// (`ShutdownForUpgrade`), then starts this build's chasmd as [`start`] does
+/// and checks that it is this build. Shims keep running. With `start_none`,
+/// also starts chasmd if none runs.
+fn upgrade(paths: &ChannelPaths, start_none: bool) -> Result<()> {
+    let ours = chasm_build::BUILD_ID;
+    let old = match chasm_client::replace_older_build(paths, &config(paths).hello()) {
+        Ok(Replace::Current {
+            build_id,
+            build_seq,
+        }) => {
+            if build_seq > chasm_build::BUILD_SEQ {
+                println!("chasmd runs {build_id}, newer than this build ({ours}); left running");
+            } else {
+                println!("chasmd already runs {build_id}");
+            }
+            return Ok(());
+        }
+        Ok(Replace::Asked { build_id }) => Some(build_id),
+        Ok(Replace::Refused(reason)) => {
+            bail!(
+                "chasmd refused to stop for this build: {}",
+                ctl::Refused(reason)
+            )
+        }
+        Err(e) if gone(&e) && start_none => None,
+        Err(e) if gone(&e) => {
+            println!("not running");
+            return Ok(());
+        }
+        Err(e) => return Err(e).context("cannot reach chasmd"),
+    };
+    start_with(paths, false)?;
+    match probe(paths)? {
+        Probe::Running(status) if status.build_id.as_deref() == Some(ours) => {
+            match old {
+                Some(old) => println!("replaced chasmd {old} with {ours} (pid {})", status.pid),
+                None => println!("started chasmd {ours} (pid {})", status.pid),
+            }
+            Ok(())
+        }
+        Probe::Running(status) => bail!(
+            "the chasmd that started is {}, not this build ({ours}); \
+             is the LaunchAgent another installation's? See `chasm ctl launch-agent`",
+            status.build_id.as_deref().unwrap_or("of an unknown build")
+        ),
+        Probe::NotRunning | Probe::OtherProtocol(_) => bail!("chasmd stopped after starting"),
+    }
+}
+
 /// Asks the chasmd of `epoch` to stop; one that answers for another epoch
 /// stays.
 fn shutdown_epoch(paths: &ChannelPaths, epoch: u64) -> Result<()> {
@@ -1162,6 +1222,11 @@ fn crashes(paths: &ChannelPaths) -> Result<()> {
 /// refuses this build's protocol is asked once to exit for it, and
 /// replaced.
 fn start(paths: &ChannelPaths) -> Result<()> {
+    start_with(paths, true)
+}
+
+/// [`start`], printing chasmd's status at the end if `report`.
+fn start_with(paths: &ChannelPaths, report: bool) -> Result<()> {
     let deadline = Instant::now() + START_TIMEOUT;
     let log_path = paths.data_dir.join(daemon::LOG_FILE);
     let mut child: Option<Child> = None;
@@ -1208,11 +1273,13 @@ fn start(paths: &ChannelPaths) -> Result<()> {
         };
         match &current {
             Some(status) if recovered(status) => {
-                // One the LaunchAgent started was asked for.
-                if kicked.is_none() && child.as_ref().is_none_or(|c| c.id() != status.pid) {
-                    println!("already running");
+                if report {
+                    // One the LaunchAgent started was asked for.
+                    if kicked.is_none() && child.as_ref().is_none_or(|c| c.id() != status.pid) {
+                        println!("already running");
+                    }
+                    print!("{}", status.to_lines());
                 }
-                print!("{}", status.to_lines());
                 return Ok(());
             }
             Some(_) => {}
